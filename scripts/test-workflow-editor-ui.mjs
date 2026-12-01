@@ -128,10 +128,11 @@ try {
     assert(layout.height > (width >= 768 ? 300 : 100), JSON.stringify({ width, ...layout }));
     assert(layout.bottomGap < 24, `execution list must fill remaining height: ${JSON.stringify({ width, ...layout })}`);
     assert(layout.overflow <= 1, `no whole-page horizontal overflow: ${JSON.stringify({ width, ...layout })}`);
-    const footer = executionList.locator('[data-auto-table-footer]');
+    // Phones (<768px) list executions as rows with "load more" instead of a paginated table.
+    const footer = width < 768 ? executionList.locator('[data-phone-row]').last() : executionList.locator('[data-auto-table-footer]');
     await footer.scrollIntoViewIfNeeded();
     const footerBox = await footer.boundingBox();
-    assert(footerBox && footerBox.y >= 0 && footerBox.y + footerBox.height <= height + 1, `pagination remains reachable at ${width}px`);
+    assert(footerBox && footerBox.y >= 0 && footerBox.y + footerBox.height <= height + 1, `pagination or last row remains reachable at ${width}px`);
     await page.screenshot({ path: join(directory, `execution-list-${width}.png`), fullPage: true });
   }
   passed('execution history fills remaining height on desktop, tablet and phone without page overflow');
