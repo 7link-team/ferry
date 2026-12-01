@@ -97,6 +97,8 @@ try {
     await openWorkspace.waitFor();
   }
   await page.setViewportSize({ width: 1280, height: 800 });
+  // Back at desktop width the phone list turns into the table again.
+  await row.getByRole('cell', { name: 'First workspace', exact: true }).waitFor();
   const enter = row.getByRole('link', { name: '进入工作空间', exact: true });
   if (!(await enter.isVisible())) await row.getByRole('button').last().click();
   const entryPath = new URL(await enter.getAttribute('href'), origin).pathname;
