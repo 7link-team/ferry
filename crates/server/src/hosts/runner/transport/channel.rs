@@ -40,21 +40,18 @@ fn require_resource_policy(kind: wire::SessionKind, supported: bool) -> Result<(
     Ok(())
 }
 
-fn require_process_timezone(
-    kind: wire::SessionKind,
-    zone: Option<&str>,
-    supported: bool,
-) -> Result<()> {
+/// Old Runners cannot apply a process time zone. The workspace zone is a
+/// default, never a precondition: their commands run in the host's own zone.
+fn note_process_timezone(kind: wire::SessionKind, zone: Option<&str>, supported: bool) {
     if !supported
         && matches!(kind, wire::SessionKind::Exec | wire::SessionKind::Terminal)
         && let Some(zone) = zone
     {
-        return Err(ApiError::localized(
-            StatusCode::CONFLICT,
-            crate::i18n::Message::new("runner.timezoneUpgrade").with("timezone", zone),
-        ));
+        tracing::info!(
+            zone,
+            "Runner cannot apply TZ; running in the host time zone"
+        );
     }
-    Ok(())
 }
 
 pub struct RunnerChannel {
@@ -97,7 +94,7 @@ pub(crate) async fn cluster_open(
             crate::i18n::Message::new("runner.agentUpgrade"),
         ));
     }
-    require_process_timezone(kind, timezone, registration.supports_process_timezone)?;
+    note_process_timezone(kind, timezone, registration.supports_process_timezone);
     require_resource_policy(kind, registration.supports_resource_policy)?;
     if kind == wire::SessionKind::AgentProbe && !registration.supports_agent_probe {
         return Err(ApiError::localized(
@@ -153,8 +150,8 @@ pub async fn open(s: &AppState, host: &Host) -> Result<Box<dyn HostChannel>> {
 }
 
 impl RunnerChannel {
-    fn require_process_timezone(&self, kind: wire::SessionKind, supported: bool) -> Result<()> {
-        require_process_timezone(kind, self.timezone.as_deref(), supported)
+    fn note_process_timezone(&self, kind: wire::SessionKind, supported: bool) {
+        note_process_timezone(kind, self.timezone.as_deref(), supported);
     }
 
     /// Asks the runner to dial a dedicated connection and waits for it.
@@ -175,13 +172,13 @@ impl RunnerChannel {
                     crate::cluster::diagnostic("nats", "open", "owner_missing");
                     offline(&self.name)
                 })?;
-            self.require_process_timezone(
+            self.note_process_timezone(
                 kind,
                 owner
                     .info
                     .as_ref()
                     .is_some_and(|info| info.supports_process_timezone),
-            )?;
+            );
             let id = secret();
             require_resource_policy(
                 kind,
@@ -242,7 +239,7 @@ impl RunnerChannel {
                 crate::i18n::Message::new("runner.agentUpgrade"),
             ));
         }
-        self.require_process_timezone(kind, registration.supports_process_timezone)?;
+        self.note_process_timezone(kind, registration.supports_process_timezone);
         require_resource_policy(kind, registration.supports_resource_policy)?;
         if kind == wire::SessionKind::AgentProbe && !registration.supports_agent_probe {
             return Err(ApiError::localized(
@@ -798,25 +795,6 @@ mod tests {
             commands.try_recv().is_err(),
             "unsupported work must never be dispatched"
         );
-        let mut scoped = channel;
-        scoped
-            .set_timezone(Some("Asia/Kuala_Lumpur".into()))
-            .unwrap();
-        for kind in [wire::SessionKind::Exec, wire::SessionKind::Terminal] {
-            let local = scoped
-                .session(kind)
-                .await
-                .err()
-                .expect("old Runner must reject process zone");
-            let peer = cluster_open(&host, "unused", kind, None, Some("Asia/Kuala_Lumpur"))
-                .await
-                .unwrap_err();
-            for error in [local, peer] {
-                assert_eq!(error.0, StatusCode::CONFLICT);
-                assert_eq!(error.2.unwrap().key, "runner.timezoneUpgrade");
-            }
-        }
-        assert!(commands.try_recv().is_err());
         live().remove(&host);
         for error in [local, remote] {
             assert_eq!(error.0, StatusCode::CONFLICT);

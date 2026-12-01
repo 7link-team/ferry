@@ -33,13 +33,6 @@ pub(crate) fn with_timezone<T>(
     EXECUTION_TIMEZONE.scope(timezone, Box::pin(work))
 }
 
-pub(crate) fn timezone_unsupported(zone: &str) -> ApiError {
-    ApiError::localized(
-        axum::http::StatusCode::CONFLICT,
-        crate::i18n::Message::new("channel.timezoneUnsupported").with("zone", zone),
-    )
-}
-
 pub type ByteStream = Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -95,10 +88,9 @@ pub trait Pty: Send {
 #[async_trait::async_trait]
 pub trait HostChannel: Send + Sync {
     /// Captured on this connection only, never on the host or a shared Runner.
-    fn set_timezone(&mut self, timezone: Option<String>) -> Result<()> {
-        if let Some(zone) = timezone {
-            return Err(timezone_unsupported(&zone));
-        }
+    /// Connections that cannot set a process time zone run in the host's own
+    /// zone: the workspace zone is a default, not a precondition for running.
+    fn set_timezone(&mut self, _timezone: Option<String>) -> Result<()> {
         Ok(())
     }
 

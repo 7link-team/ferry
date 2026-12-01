@@ -551,14 +551,15 @@ fn host(os: &str, detected: &str, supported: bool) -> crate::entities::hosts::Mo
 }
 
 #[test]
-fn a_required_zone_refuses_runners_that_cannot_apply_it() {
+fn hosts_that_cannot_apply_the_zone_run_in_their_own() {
     assert_eq!(
         timezone_for(String::new(), &host("linux", "", false)).unwrap(),
         None
     );
-    let error = timezone_for("Asia/Tokyo".into(), &host("linux", "", false)).unwrap_err();
-    assert_eq!(error.0, StatusCode::CONFLICT);
-    assert!(format!("{error:?}").contains("runner.timezoneUpgrade"));
+    assert_eq!(
+        timezone_for("Asia/Tokyo".into(), &host("linux", "", false)).unwrap(),
+        None
+    );
     assert_eq!(
         timezone_for("Asia/Tokyo".into(), &host("linux", "UTC", true))
             .unwrap()
@@ -881,10 +882,12 @@ async fn confirmed_workspace_zone_controls_cli_and_frozen_legacy_does_not_follow
             .as_deref(),
         Some("America/New_York")
     );
-    assert!(
+    // A host that cannot apply the zone still runs, in its own zone.
+    assert_eq!(
         cli_timezone(&s, 1.into(), 0, &host("linux", "UTC", false))
             .await
-            .is_err()
+            .unwrap(),
+        None
     );
     assert_eq!(cli_timezone(&s, 2.into(), 0, &runner).await.unwrap(), None);
 }

@@ -94,7 +94,6 @@
   "runner.release.payloadHash": "更新文件哈希不匹配。",
   "runner.release.urlControl": "下载地址包含控制字符。",
   "runner.timezoneInvalid": "无法识别的时区。请使用 IANA 名称（如 Asia/Shanghai），或留空。",
-  "runner.timezoneUpgrade": "该模型要求时区 {timezone}，但此主机的 Runner 版本过旧，无法应用。请升级 Runner 后重试。",
   "runner.reason.timeout": "新版本 {seconds} 秒内未连上平台",
   "runner.reason.exit": "新版本启动后退出（退出码 {code}）",
   "runner.reason.signal": "新版本启动时被信号 {signal} 终止",

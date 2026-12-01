@@ -362,24 +362,37 @@ impl SshChannel {
     async fn process_channel(&self) -> Result<Channel<client::Msg>> {
         let mut channel = self.session_channel().await?;
         if let Some(zone) = &self.timezone {
-            let rejected = || crate::hosts::channel::timezone_unsupported(zone);
-            channel
-                .set_env(true, "TZ", zone.as_str())
-                .await
-                .map_err(|_| rejected())?;
-            let accepted = tokio::time::timeout(Duration::from_secs(15), async {
-                loop {
-                    match channel.wait().await {
-                        Some(ChannelMsg::Success) => return true,
-                        Some(ChannelMsg::Failure | ChannelMsg::Close) | None => return false,
-                        _ => {}
-                    }
+            // The workspace time zone is a default, never a precondition: OpenSSH
+            // accepts only LANG/LC_* unless AcceptEnv allows TZ, and a refused
+            // request must not stop the command. It then runs in the host's own
+            // time zone; commands that need one can still set TZ themselves.
+            // Ok(true) accepted, Ok(false) refused on a usable channel, Err(()) channel unusable.
+            let reply: std::result::Result<bool, ()> =
+                if channel.set_env(true, "TZ", zone.as_str()).await.is_err() {
+                    Err(())
+                } else {
+                    tokio::time::timeout(Duration::from_secs(15), async {
+                        loop {
+                            match channel.wait().await {
+                                Some(ChannelMsg::Success) => return Ok(true),
+                                Some(ChannelMsg::Failure) => return Ok(false),
+                                Some(ChannelMsg::Close) | None => return Err(()),
+                                _ => {}
+                            }
+                        }
+                    })
+                    .await
+                    .unwrap_or(Ok(false))
+                };
+            match reply {
+                Ok(true) => {}
+                Ok(false) => {
+                    tracing::info!(zone = %zone, "SSH host did not accept TZ; running in the host time zone");
                 }
-            })
-            .await
-            .map_err(|_| rejected())?;
-            if !accepted {
-                return Err(rejected());
+                Err(()) => {
+                    tracing::info!(zone = %zone, "SSH host closed the TZ request; retrying in the host time zone");
+                    return self.session_channel().await;
+                }
             }
         }
         Ok(channel)
@@ -1564,8 +1577,8 @@ mod process_timezone_tests {
             session: &mut russh::server::Session,
         ) -> std::result::Result<(), Self::Error> {
             assert_eq!(name, "TZ");
-            self.timezone = Some(value.to_owned());
             if self.accept {
+                self.timezone = Some(value.to_owned());
                 session.channel_success(channel)?;
             } else {
                 session.channel_failure(channel)?;
@@ -1592,7 +1605,7 @@ mod process_timezone_tests {
         }
     }
     #[tokio::test]
-    async fn ssh_process_timezone_requires_a_real_positive_environment_acknowledgement() {
+    async fn ssh_process_timezone_is_applied_when_accepted_and_never_blocks_the_command() {
         use russh::keys::ssh_key::private::{Ed25519Keypair, KeypairData};
         for accept in [false, true] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1639,18 +1652,13 @@ mod process_timezone_tests {
             let result = channel
                 .exec("original user command", Duration::from_secs(5))
                 .await;
-            if accept {
-                assert_eq!(result.unwrap().stdout, "Asia/Kuala_Lumpur");
-            } else {
-                assert_eq!(
-                    result.unwrap_err().2.unwrap().key,
-                    "channel.timezoneUnsupported"
-                );
-            }
-            assert_eq!(
+            // Accepted: the command sees the workspace zone. Refused: it still
+            // runs, in the host's own zone.
+            let expected = if accept { "Asia/Kuala_Lumpur" } else { "" };
+            assert_eq!(result.unwrap().stdout, expected);
+            assert!(
                 executed.load(Ordering::SeqCst),
-                accept,
-                "rejected TZ must never start the command"
+                "a refused TZ never stops the command"
             );
             serving.abort();
             let _ = serving.await;

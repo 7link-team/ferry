@@ -738,11 +738,10 @@ fn timezone_for(zone: String, host: &crate::entities::hosts::Model) -> Result<Op
     if zone.is_empty() {
         return Ok(None);
     }
+    // A host that cannot apply the zone runs in its own: the zone is a default,
+    // never a reason to refuse the work.
     if host.timezone_supported == 0 {
-        return Err(ApiError::localized(
-            StatusCode::CONFLICT,
-            Message::new("runner.timezoneUpgrade").with("timezone", zone),
-        ));
+        return Ok(None);
     }
     Ok(Some(zone))
 }
