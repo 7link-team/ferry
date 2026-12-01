@@ -156,6 +156,14 @@ try {
     checks.push(`${width}px centered equal-width detail/edit/create cards, full action footer, long-form sticky actions and saved field`);
 
     await page.goto(`${base}?page_size=100`);
+    if (width < 768) {
+      // Phones list rows instead of a two-axis table: rows stay inside the screen width.
+      await page.locator('[data-phone-row]').filter({ hasText: 'Layout dictionary 100' }).waitFor();
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `${width}px phone list has no horizontal overflow`);
+      await page.screenshot({ path: resolve(output, `table-${width}.png`) });
+      checks.push(`${width}px phone list instead of table`);
+      continue;
+    }
     const table = page.locator('[data-auto-table-root]');
     await table.getByRole('row').filter({ hasText: 'Layout dictionary 100' }).waitFor();
     const scroller = table.locator(':scope > div[aria-busy]');

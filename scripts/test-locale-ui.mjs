@@ -100,6 +100,19 @@ try {
     await page.setViewportSize({ width, height: 768 });
     for (const path of ['/en-US/account', '/zh-CN/platform/users', '/ms-MY/workspaces/2/nodes', '/ja-JP/workspaces/2/nodes/42/workspace?tool=files']) {
       await page.goto(origin + path, { waitUntil: 'commit' });
+      if (width < 640) {
+        // Phones keep the header to navigation and the account menu; language
+        // and theme live in the account page's preferences instead.
+        await page.locator('header').first().waitFor();
+        assert.equal(await page.locator('header').getByRole('button', { name: /^(Language|语言|語言|言語|언어|Bahasa)$/ }).filter({ visible: true }).count(), 0, `phone header keeps no language button: ${path}`);
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${width}px header fits: ${path}`);
+        if (!path.endsWith('/account')) continue;
+        const select = languageTrigger(page);
+        await select.waitFor({ state: 'visible' });
+        const box = await select.boundingBox();
+        assert(box && box.x >= 0 && box.x + box.width <= width + 1, `${width}px account language selector outside viewport ${JSON.stringify(box)}`);
+        continue;
+      }
       const select = languageTrigger(page);
       await select.waitFor({ state: 'visible' });
       // The header reflows while workspace data and long translations load;

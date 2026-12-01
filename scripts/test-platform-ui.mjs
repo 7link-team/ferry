@@ -74,9 +74,12 @@ try {
   const row = page.getByRole('row').filter({ hasText: 'First workspace' });
   const detailsPath = new URL(await row.getByRole('link', { name: '查看', exact: true }).getAttribute('href'), origin).pathname;
   assert.match(detailsPath, /^\/zh-CN\/platform\/workspaces\/\d+$/, 'workspace exposes its existing detail route');
+  // Phones (<768px) show the list as tappable rows instead of a table.
+  const openWorkspace = row.getByRole('cell', { name: 'First workspace', exact: true })
+    .or(page.locator('[data-phone-row] button').filter({ hasText: 'First workspace' }));
   for (const width of [1280, 900, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
-    await row.getByRole('cell', { name: 'First workspace', exact: true }).click();
+    await openWorkspace.click();
     const details = page.locator('form.resource-detail');
     await details.waitFor();
     await page.getByRole('heading', { name: 'First workspace', exact: true }).waitFor();
@@ -91,7 +94,7 @@ try {
     await page.getByRole('textbox', { name: '名称', exact: true }).waitFor();
     assert.equal(new URL(page.url()).pathname, detailsPath + '/edit', 'editing has its own explicit route');
     await page.getByRole('link', { name: '取消', exact: true }).click();
-    await row.getByRole('cell', { name: 'First workspace', exact: true }).waitFor();
+    await openWorkspace.waitFor();
   }
   await page.setViewportSize({ width: 1280, height: 800 });
   const enter = row.getByRole('link', { name: '进入工作空间', exact: true });

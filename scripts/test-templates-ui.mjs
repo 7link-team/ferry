@@ -213,6 +213,7 @@ try {
     assert(await p.locator('input, textarea').evaluateAll(nodes=>nodes.some(node=>node.value==='nginx:stable')));
   }
   console.log('PASS Office chooser: server pagination/search, fixed header/actions, retained parameters, continuous form and section highlighting at four widths');
+  await p.setViewportSize({width:1280,height:960});
   await p.goto(`${origin}/zh-CN/workspaces/${workspace_tenant}/config-templates`);
   await p.getByRole('button',{name:'创建',exact:true}).click();
   await p.getByLabel('名称',{exact:true}).fill('Runtime file');
@@ -229,6 +230,29 @@ try {
     await p.setViewportSize({width,height:960});
     if (locale !== 'zh-CN') await p.goto(configURL.replace('/zh-CN/',`/${locale}/`));
     await p.evaluate(scale => document.documentElement.style.fontSize = scale === 1 ? '' : `${scale * 100}%`, fontScale);
+    if (width < 768) {
+      // Phones list templates as rows: search box, one row per template, actions behind its menu.
+      const phoneRow = p.locator('[data-phone-row]').filter({hasText:'Runtime file'});
+      await phoneRow.waitFor();
+      const inView = locator => locator.evaluateAll(elements => elements.every(element => {
+        const rect = element.getBoundingClientRect();
+        return rect.left >= -1 && rect.right <= innerWidth + 1;
+      }));
+      assert(await inView(p.locator('[data-phone-search] input,[data-phone-search] button')), `${locale} ${width}px ${fontScale}x font: search stays in view`);
+      assert(await inView(phoneRow.locator('button')), `${locale} ${width}px ${fontScale}x font: row and its menu stay in view`);
+      assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `${locale} ${width}px: no whole-page horizontal overflow`);
+      await phoneRow.locator('button[aria-haspopup="menu"]').click();
+      const menu = p.getByRole('menu');
+      await menu.waitFor();
+      assert(await inView(menu.locator('button,a')), `${locale} ${width}px ${fontScale}x font: all row actions stay in view`);
+      await menu.locator('button,a').last().click();
+      await p.getByRole('dialog').waitFor();
+      // Phones have no Escape key: dismiss with the dialog's own first (cancel) button.
+      await p.getByRole('dialog').getByRole('button').first().click();
+      await p.getByRole('dialog').waitFor({state:'hidden'});
+      if (process.env.FERRY_TEMPLATE_EVIDENCE) await p.screenshot({path:`${process.env.FERRY_TEMPLATE_EVIDENCE}-${locale}-${width}-font-${fontScale}.png`});
+      continue;
+    }
     const row = p.getByRole('row').filter({hasText:'Runtime file'});
     await row.waitFor();
     await p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -262,6 +286,7 @@ try {
     if (process.env.FERRY_TEMPLATE_EVIDENCE) await p.screenshot({path:`${process.env.FERRY_TEMPLATE_EVIDENCE}-${locale}-${width}-font-${fontScale}.png`});
     assert(controlBounds.every(rect => rect.left >= -1 && rect.right <= width + 1), `${locale} ${width}px ${fontScale}x font: pagination controls stay in view: ${JSON.stringify(controlBounds)}`);
   }
+  await p.setViewportSize({width:1280,height:960});
   await p.goto(configURL);
   await p.getByRole('row').filter({hasText:'Runtime file'}).getByRole('button',{name:'删除模板',exact:true}).click();
   await p.getByRole('dialog').getByRole('button',{name:'确认删除模板',exact:true}).click();

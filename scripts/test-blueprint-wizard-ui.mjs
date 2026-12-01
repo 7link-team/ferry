@@ -134,13 +134,18 @@ try {
 
     // Market: the cluster template offers Deploy, which imports it and opens the wizard.
     await page.goto(`${origin}/zh-CN/workspaces/${workspace}/marketplace?q=NATS`);
-    const entry = page.getByRole('row').filter({ hasText: 'NATS JetStream 集群' }).first();
+    // Phones (<768px) list market entries as rows with a ⋮ actions menu.
+    const entry = page.getByRole('row').filter({ hasText: 'NATS JetStream 集群' })
+      .or(page.locator('[data-phone-row]').filter({ hasText: 'NATS JetStream 集群' })).first();
     await entry.waitFor();
     await fits(`market ${width}`);
     await shot(`market-${width}`);
     const deploy = entry.getByRole('button', { name: '部署', exact: true });
     if (await deploy.isVisible()) await deploy.click();
-    else { await entry.getByRole('button').last().click(); await page.getByRole('menuitem', { name: '部署', exact: true }).click(); }
+    else {
+      await entry.getByRole('button').last().click();
+      await page.getByRole('menuitem', { name: '部署', exact: true }).or(page.getByRole('menu').getByRole('button', { name: '部署', exact: true })).click();
+    }
     await page.waitForURL(url => url.pathname.endsWith('/deployments/new') && url.searchParams.get('wizard') === 'blueprint');
     const templateId = new URL(page.url()).searchParams.get('template');
     const template = await get(`${root}/app-templates/${templateId}`);

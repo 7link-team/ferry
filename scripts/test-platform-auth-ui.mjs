@@ -141,6 +141,8 @@ try {
  assert.equal(await page.getByRole('textbox',{name:'邮箱',exact:true}).inputValue(),'typed@example.invalid');
  await admin.unroute('**/api/setup');
  report.checks.push('login form is visible and editable while setup API is held; resolving setup does not clear input or flash initialization text');
+ // Back to desktop: the phone checks above leave a 390px viewport, where lists render as rows.
+ await page.setViewportSize({width:1280,height:900});
  const target='/zh-CN/platform/users?tab=events#latest';
  await page.goto(origin+target);await page.waitForURL(/\/zh-CN\/login\?redirect=/);
  assert.equal(new URL(page.url()).searchParams.get('redirect'),target);

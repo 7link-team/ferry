@@ -245,7 +245,10 @@ try {
   for(const locale of ['zh-CN','en-US','ms-MY'])for(const width of [1440,900,390,320]){
     await memberPage.setViewportSize({width,height:900});
     await memberPage.goto(`${origin}/${locale}/workspaces/${memberWorkspace.id}/members`);
-    await memberPage.getByRole('cell',{name:memberProfile.email,exact:true}).waitFor();
+    // Phones (<768px) list members as rows (name with avatar, email, gender) instead of a table.
+    const phone=width<768;
+    if(phone)await memberPage.locator('[data-phone-row]').filter({hasText:memberProfile.email}).waitFor();
+    else await memberPage.getByRole('cell',{name:memberProfile.email,exact:true}).waitFor();
     await memberPage.getByRole('button',{name:invitationLabels[locale]['invitation.email'],exact:true}).click();
     const emailField=memberPage.getByRole('textbox',{name:invitationLabels[locale]['invitation.recipient'],exact:true});
     await emailField.fill('recipient+responsive@example.invalid');
@@ -255,6 +258,17 @@ try {
     if(width<1200)assert(sendBox.width>=44&&sendBox.height>=44,'Pad/phone invitation actions must retain 44px touch targets');
     assert(await memberPage.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await memberPage.screenshot({path:join(work,`members-${locale}-${width}.png`),fullPage:true});
+    if(phone){
+      const ownRow=memberPage.locator('[data-phone-row]').filter({hasText:ownMember.name}).first();
+      await ownRow.scrollIntoViewIfNeeded();
+      assert(await ownRow.evaluate(el=>{const box=el.getBoundingClientRect();return box.height>0&&box.top>=0&&box.bottom<=innerHeight;}),'Full member identity must remain reachable after expanding invitation');
+      assert(await ownRow.locator('span[aria-hidden="true"]').first().evaluate(el=>{const box=el.getBoundingClientRect();return el.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2));}),'Member avatar must be visible in the phone list');
+      const female=identityLabels.female[{'en-US':0,'zh-CN':1,'ms-MY':5}[locale]];
+      assert(await memberPage.locator('[data-phone-row]').filter({hasText:female}).count()>=1,'Existing profile gender must be readable in the phone list');
+      (report.memberLayouts??=[]).push({locale,width,phoneList:true});
+      await memberPage.screenshot({path:join(work,`members-data-${locale}-${width}.png`),fullPage:true});
+      continue;
+    }
     const memberTable=memberPage.getByRole('table');
     const tableHeight=await memberTable.evaluate(el=>el.parentElement.clientHeight);
     assert(tableHeight>=160,`Expanded invitation must retain a readable member table viewport: ${locale}/${width}, ${tableHeight}px`);

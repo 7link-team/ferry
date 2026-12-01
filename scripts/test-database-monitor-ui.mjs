@@ -79,6 +79,19 @@ try {
   for (const width of [1440, 900, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(path);
+    if (width < 768) {
+      // Phones list tables as rows (name, type, rows) with a search box and load more.
+      await page.locator('[data-phone-row]').first().waitFor();
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `${width}: page overflow`);
+      assert(await search.isVisible(), `${width}: search box reachable`);
+      await page.screenshot({ path: join(work, `tables-${width}.png`), fullPage: true });
+      const more = page.getByRole('button', { name: '加载更多', exact: true });
+      await more.scrollIntoViewIfNeeded();
+      assert(await more.isVisible(), `${width}: load more reachable`);
+      await page.screenshot({ path: join(work, `table-content-${width}.png`), fullPage: true });
+      checks.push(`${width}: phone list, search and load more reachable, no page overflow`);
+      continue;
+    }
     await page.getByRole('cell', { name: /KiB/ }).first().waitFor();
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `${width}: page overflow`);
     await page.getByRole('button', { name: '搜索', exact: true }).scrollIntoViewIfNeeded();
@@ -91,7 +104,7 @@ try {
   }
   await search.fill('nonexistent_catalog_fixture');
   const empty = page.waitForResponse(tableResponse);
-  await page.getByRole('button', { name: '搜索', exact: true }).click();
+  await search.press('Enter'); // phone search submits on Enter
   assert.equal((await (await empty).json()).total, 0);
   await page.screenshot({ path: join(work, 'empty-320.png'), fullPage: true });
   checks.push('empty search');
@@ -105,10 +118,10 @@ try {
   const gate = new Promise(resolve => { release = resolve; });
   await page.route('**/api/platform/monitor/database/tables?**', async route => { await gate; await route.continue(); });
   await page.goto(path);
-  await page.locator('[data-auto-table-root] [aria-busy="true"]').waitFor();
+  await page.locator('[data-auto-table-root] [aria-busy="true"]').or(page.locator('[data-phone-list] [aria-busy="true"]')).waitFor();
   await page.screenshot({ path: join(work, 'loading-320.png'), fullPage: true });
   release();
-  await page.getByRole('cell', { name: /KiB/ }).first().waitFor();
+  await page.locator('[data-phone-row]').first().waitFor();
   checks.push('loading skeleton and recovery to real data');
   assert.deepEqual(errors, []);
   await writeFile(join(work, 'acceptance.json'), JSON.stringify({ checks, errors, boundary: 'real local SQLite; error response uses a controlled fixture; PostgreSQL/MySQL and production not exercised' }, null, 2));

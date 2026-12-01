@@ -50,6 +50,13 @@ try {
   for (const width of [1366, 390]) {
     await page.setViewportSize({ width, height: 900 });
     const selector = languageTrigger(page);
+    if (width < 640) {
+      // Phones move language/theme to the account page; the editor header keeps
+      // no hidden selector and still fits the screen.
+      assert.equal(await selector.filter({ visible: true }).count(), 0, 'phone editor header keeps no language button');
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${width}px pipeline editor fits`);
+      continue;
+    }
     const box = await selector.boundingBox();
     assert(box && box.x >= 0 && box.x + box.width <= width + 1, `${width}px pipeline locale selector outside viewport`);
     const overlaps = await selector.evaluate(element => {

@@ -512,6 +512,11 @@ try {
   assert.ok(result.host_tab_source_cell.within_clip && result.host_tab_source_cell.topmost, 'Desktop source link must be visible and not hidden by sticky actions');
   await shots(page, 'host-holes-tab', async () => {
     await tabPanel.getByText('工作流执行 · preview').first().waitFor({ timeout: 30000 });
+    // Phones (<768px) list previews as rows instead of a table.
+    if (page.viewportSize().width < 768) {
+      assert(await tabPanel.locator('[data-phone-row]').count() >= 3, 'Phone preview list shows every preview');
+      return;
+    }
     const table=tabPanel.locator('table').first();
     assert(await table.evaluate(element=>element.parentElement.clientHeight>=120),'Preview table viewport must leave room to see and operate rows');
     assert(await table.evaluate(element => {

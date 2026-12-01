@@ -13,7 +13,8 @@
 | T11 | 已完成(Android) | Android 固定签名+release 构建；iOS 待 Apple 账号 | 密钥在 GitHub 环境 ferry（android 任务 environment: ferry，9d86ed1）；CI run 45557796674 读到密钥(无未配置警告)且打包按固定证书指纹校验通过；下个标签起正式签名 |
 | T12 | 待验证 | 手机端会话照 WhatsApp/Telegram：先列表→点开全屏聊天页(左上返回，无底部导航)；自己消息靠右无头像，他人靠左带头像，Agent回复保持整宽卡片 | 本地：vitest 1012 全过、build、pending-ui(1440/900/390/320+H5键盘/大字/深色) 与 relay-ui 浏览器验收通过；聊天可视高度 467→532；待推送/CI/用户真机确认 |
 | T13 | 进行中 | 手机 App 原生感改造（顺序：1 bug+外壳 → 2 常用页 → 3 表格页改列表 → 4 写入CI） | 1 完成(2cc6193)；2 完成(074fa0e/89beaf7/0e865a8)；3 完成(0d1b117：所有资源列表手机端改列表+搜索框+筛选按需+加载更多+行菜单，分组侧栏改横向标签)；vitest 1013 通过，模拟器真实服务端截图验证(.tmp/e2e)。遗留小项：工作流页顶部“分区下拉+标题+标签页”重复、新建按钮独占一行。下一步 4：CI 端到端(Android 模拟器装 release 包+真实服务端；手机尺寸浏览器 DOM 断言)，iOS 模拟器同理 |
-| T14 | 待验证 | 时区不得阻断主机命令：SSH 不接受 TZ/旧 Runner 时按主机本地时区执行，不再报“主机未接受必需的进程时区” | 本地 cargo test -p ferry-server 1286 通过；ADR 2026-12-01；待推送/CI/用户在 ygcloud 复测 |
+| T14 | 进行中 | 时区不得阻断主机命令 + 发版 v0.11.1-alpha（用户已批准） | bf78b06；CI 46619454847 因手机列表致 e2e 脚本找表格失败；16 个脚本适配手机宽度(桌面断言不变)，本机除缺 Actions worker/沙箱外全过；推送后等 CI 绿打标签 |
+| T15 | 待处理 | 手机行 ⋮ 菜单打开的删除确认框按 Esc 不关闭（桌面正常） | 子代理在 test-templates-ui 观察到；低优先 |
 | T7 | 待验证 | 工作流列表与流水线列表分组一致 | ee24aea 合并推送(d8058b7)；vitest/build/Rust ordering 通过；待 CI |
 | T8 | 待验证 | ai.agent.run 提示词当前项($json)拦截+明确报错+MCP说明 | 5ca8a8a 合并推送(d8058b7)；只检查{{}}内代码、仅Agent节点保存期拦截；workflows 191 测试通过；待 CI |
 | T9 | 已完成 | 本地垃圾清理与目录规范 | 2026-11-24 删除 target 183G、desktop 构建 15G、data/backups+maintenance 等 45G、根目录41个日志；保留 data/dev-backend 与7天内证据；D盘 0→242G 空闲。Git 仓库仅17.6MB无垃圾提交。新增 AGENTS.md 规则 + npm run clean:local + /.tmp/ |

@@ -52,7 +52,8 @@ try {
   assert.equal(await page.getByRole('button', { name: 'All', exact: true }).count(), 1);
   assert.equal(await page.getByRole('button', { name: 'Ungrouped', exact: true }).count(), 1);
   await page.setViewportSize({ width: 375, height: 800 });
-  const svg = page.locator('table [role=status] svg');
+  // At phone width the list replaces the table; its empty state is a text status line.
+  const svg = page.locator('[data-phone-list] [role=status]');
   await svg.waitFor();
   const box = await svg.boundingBox();
   assert.ok(box.x >= 0 && box.x + box.width <= 375);

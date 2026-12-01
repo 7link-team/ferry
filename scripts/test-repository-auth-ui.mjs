@@ -328,8 +328,10 @@ try {
   const appCredential=await post(owner,root+'/credentials',{scope:'deploy',name:'Application only',kind:'token',secret:'app-only-fixture-token'});
   for (const [scope, visible, hidden] of [['host','Node SSH only',['Reusable Git password','Application only']],['build','Reusable Git password',['Node SSH only','Application only']],['deploy','Application only',['Reusable Git password','Node SSH only']]]) {
     await p.goto(`${origin}${root}/credentials?scope=${scope}`);
-    await p.getByRole('cell',{name:visible,exact:true}).waitFor();
-    for(const name of hidden)assert.equal(await p.getByRole('cell',{name,exact:true}).count(),0,scope+' list excludes other modules');
+    // The page is still at phone width here, where lists render as rows instead of table cells.
+    const listed=name=>p.getByRole('cell',{name,exact:true}).or(p.locator('[data-phone-row]').filter({hasText:name}));
+    await listed(visible).waitFor();
+    for(const name of hidden)assert.equal(await listed(name).count(),0,scope+' list excludes other modules');
   }
   await p.goto(`${origin}${root}/nodes/new`);
   await p.getByRole('tab',{name:'SSH',exact:true}).click();

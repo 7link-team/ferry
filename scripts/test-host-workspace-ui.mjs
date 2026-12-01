@@ -109,6 +109,8 @@ try {
   assert.equal(mobilePanes.length, 3);
   for (let index = 1; index < mobilePanes.length; index++) assert(mobilePanes[index].top >= mobilePanes[index - 1].bottom - 1, 'mobile panes do not overlap');
   if (process.env.FERRY_SCREENSHOT_DIR) await page.screenshot({ path: join(process.env.FERRY_SCREENSHOT_DIR, 'ferry-host-workspace-mobile.png'), fullPage: true });
+  // The host table and group sidebar are desktop/tablet layouts; phones get a list (checked below).
+  await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(`${origin}/zh-CN/workspaces/109124796398174208/nodes`);
   const terminalLink = page.getByRole('link', { name: '打开终端' });
   await terminalLink.waitFor();
@@ -133,6 +135,16 @@ try {
     const labels = [...document.querySelectorAll('aside[aria-label="主机分组"] button')].map(button => button.textContent.trim());
     return labels.indexOf('Beta') < labels.indexOf('Alpha');
   });
+  // Phones: tappable rows, with every row action in the row menu.
+  await page.setViewportSize({ width: 390, height: 844 });
+  const phoneRow = page.locator('[data-phone-row]').filter({ hasText: 'build-01' });
+  await phoneRow.waitFor();
+  assert.equal(await page.locator('table').count(), 0, 'phones show the host list instead of a table');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'host list fits the mobile viewport');
+  await phoneRow.getByRole('button', { name: '操作', exact: true }).click();
+  const menu = page.getByRole('menu');
+  for (const label of ['打开终端', '打开文件', '测试连接', '查看', '编辑', '删除']) await menu.getByText(label, { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
   await page.setViewportSize({ width: 1280, height: 800 });
   if (process.env.FERRY_SCREENSHOT_DIR) await page.screenshot({ path: join(process.env.FERRY_SCREENSHOT_DIR, 'ferry-host-groups.png'), fullPage: true });
   await page.setViewportSize({ width: 1920, height: 900 });

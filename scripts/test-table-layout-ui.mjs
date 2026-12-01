@@ -56,6 +56,13 @@ try {
   }
   await post('/setup', { name: 'Layout Admin', email: 'layout@example.invalid', password: 'temporary-layout-password', token: (await readFile(join(work, 'setup-token'), 'utf8')).trim() });
   const workspace_layout = (await post('/workspaces', { name: 'Layout', slug: 'layout' })).id;
+  // Phones (<768px) render lists as rows: no table, pagination or refresh control.
+  async function openPhoneList(path) {
+    await page.goto(origin + path);
+    await page.locator('[data-phone-list] [data-phone-row]').first().waitFor();
+    assert.equal(await page.locator('table').count(), 0, 'phones show a list, not a table');
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'phone list never scrolls sideways');
+  }
   async function openList(path) {
     await page.goto(origin + path);
     await page.getByRole('navigation', { name: '分页', exact: true }).waitFor().catch(async error => {
@@ -109,6 +116,15 @@ try {
   for (let i = 1; i < 65; i++) await seed(i);
   for (const viewport of [{ width: 1280, height: 800 }, { width: 900, height: 600 }, { width: 390, height: 844 }]) {
     await page.setViewportSize(viewport);
+    if (viewport.width < 768) {
+      await openPhoneList(`/workspaces/${workspace_layout}/credentials?page_size=100`);
+      const rows = page.locator('[data-phone-row]');
+      assert(await rows.count() >= 20, 'phone list shows the loaded rows');
+      // Every row and its action menu stay inside the screen.
+      assert(await rows.evaluateAll(items => items.every(item => { const r = item.getBoundingClientRect(); return r.left >= -1 && r.right <= innerWidth + 1; })), 'phone rows fit the screen');
+      console.log(`PASS ${viewport.width}x${viewport.height}: rows listed without sideways scrolling`);
+      continue;
+    }
     await openList(`/workspaces/${workspace_layout}/credentials?page_size=100`);
     const before = await geometry();
     fills(before, `many rows ${viewport.width}`);
@@ -208,26 +224,18 @@ try {
   console.log('PASS actual member rows scroll internally without moving or overlapping pagination');
   const invitationLabels = JSON.parse(await readFile(new URL('../src/shared/i18n/locales/common-domain.json', import.meta.url), 'utf8'))['zh-CN'];
   await page.setViewportSize({ width: 390, height: 844 });
-  await openList(`/workspaces/${workspace_layout}/members?page_size=100`);
+  await openPhoneList(`/workspaces/${workspace_layout}/members?page_size=100`);
   await page.getByRole('button', { name: invitationLabels['invitation.email'], exact: true }).click();
   await page.getByRole('textbox', { name: invitationLabels['invitation.recipient'], exact: true }).fill('recipient@example.invalid');
-  const memberData = page.locator('table').locator('..');
-  await memberData.scrollIntoViewIfNeeded();
-  await page.locator('table').evaluate(table => { table.parentElement.scrollTop = 0; table.parentElement.scrollLeft = 0; });
-  const owner = page.getByRole('cell', { name: 'Layout Admin', exact: true });
+  const owner = page.locator('[data-phone-row]').filter({ hasText: 'Layout Admin' }).first();
   await owner.scrollIntoViewIfNeeded();
-  assert(await page.locator('main').evaluate(main => main.scrollTop > 0), 'narrow expanded invitation exercises main scrolling');
-  assert(await memberData.evaluate(data => {
-    const box = data.getBoundingClientRect(), main = data.closest('main').getBoundingClientRect();
-    return data.clientHeight >= 160 && Math.min(box.bottom, main.bottom, innerHeight) - Math.max(box.top, main.top, 0) >= 160;
-  }), 'narrow expanded invitation retains 160px of actual member data');
+  assert(await owner.evaluate(row => { const box = row.getBoundingClientRect(); return box.height > 0 && box.top >= 0 && box.bottom <= innerHeight; }), 'narrow expanded invitation keeps member rows reachable');
   assert(await owner.locator('span[aria-hidden="true"]').first().evaluate(avatar => {
     const box = avatar.getBoundingClientRect();
     return avatar.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
-  }), 'narrow expanded invitation pagination cannot cover the member avatar');
-  await page.getByRole('navigation', { name: invitationLabels['table.pagination'], exact: true }).scrollIntoViewIfNeeded();
-  fills(await geometry(), 'narrow expanded actual members');
-  console.log('PASS expanded narrow invitation preserves visible member data and reachable pagination');
+  }), 'narrow expanded invitation cannot cover the member avatar');
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'narrow expanded invitation never scrolls sideways');
+  console.log('PASS expanded narrow invitation keeps member rows and avatars reachable in the phone list');
   await page.setViewportSize({ width: 1280, height: 800 });
   await openList('/platform/users');
   fills(await geometry(), 'platform list', 20);

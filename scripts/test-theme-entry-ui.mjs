@@ -45,10 +45,17 @@ try{
     // The theme class is applied after the menu closes; wait for it rather than reading once.
     await page.waitForFunction(()=>document.documentElement.classList.contains('dark'),undefined,{timeout:5000}).catch(()=>{throw new Error(name+': dark theme not applied');});
     await page.reload();await ready();if(path.endsWith('/new'))await startBlank(page);await theme().waitFor();await page.waitForFunction(()=>document.documentElement.classList.contains('dark'),undefined,{timeout:5000}).catch(()=>{throw new Error(name+': dark theme not restored after reload');});
-    await page.setViewportSize({width:390,height:844});const box=await theme().boundingBox();assert(box&&box.x>=0&&box.x+box.width<=390);
+    await page.setViewportSize({width:390,height:844});
+    // Signed-out and floating pages keep the entry on phones; app headers move
+    // language/theme to the account page's 偏好设置 section to stay uncluttered.
+    const floating=['initialization','login','workspace-onboarding'].includes(name);
+    const phoneTheme=floating?theme():name==='account'?page.getByRole('region',{name:'偏好设置'}).getByRole('button',{name:'主题',exact:true}):null;
+    if(!floating)assert.equal(await page.locator('header,[data-app-header]').getByRole('button',{name:'主题',exact:true}).filter({visible:true}).count(),0,name+': phone header keeps no theme button');
+    if(phoneTheme){const box=await phoneTheme.boundingBox();assert(box&&box.x>=0&&box.x+box.width<=390,name+': phone theme entry inside viewport');}
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await page.screenshot({path:join(work,name+'.png')});
-    await theme().click();await page.getByRole('menuitem',{name:'浅色',exact:true}).click();
+    if(!phoneTheme)await page.setViewportSize({width:1280,height:900});
+    await (phoneTheme??theme()).click();await page.getByRole('menuitem',{name:'浅色',exact:true}).click();
     await page.waitForFunction(()=>!document.documentElement.classList.contains('dark'),undefined,{timeout:5000}).catch(()=>{throw new Error(name+': light theme not applied');});
     await page.setViewportSize({width:1280,height:900});report.checks.push(name);
   };

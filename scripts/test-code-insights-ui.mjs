@@ -386,6 +386,8 @@ try {
   });
   insight.repository_count = 4;
   insight.sources = [{ repository: 'team/project', state: 'complete', synced_at: Date.now() }];
+  // Desktop dashboard: the phone shell (previous loop ended at 320px) hides the breadcrumb.
+  await page.setViewportSize({ width: 1366, height: 900 });
   await page.clock.install();
   await page.goto(origin + '/zh-CN/workspaces/2/code-insights/31');
   await page.locator('ol').first().waitFor();
