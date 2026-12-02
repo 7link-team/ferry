@@ -58,11 +58,32 @@ async function requestApi<T>(path: string, options: RequestInit): Promise<T> {
   if (response.status === 401 && path !== "/sessions" && !deferUnauthorized())
     window.dispatchEvent(new Event("ferry:unauthorized"));
   const plainText = response.headers?.get("content-type")?.startsWith("text/plain") ?? false;
-  const data = plainText ? {} : await response.json().catch(() => ({}));
+  const data = plainText ? {} : await readJson(response, options.signal);
   if (response.ok && path === "/me") observeSession(data.session);
   if (response.ok && path === "/sessions" && options.method === "DELETE") clearSession();
   if (!response.ok) throw new ApiError(data.error ?? (plainText ? await plainError(response) : undefined) ?? failure(response.status), response.status);
   return data as T;
+}
+
+/**
+ * A successful response whose body was cut off or is not JSON (an interrupted
+ * transfer, a proxy page) is a failed request, never an empty result: callers
+ * would otherwise render `{}` as real data. Empty bodies stay `{}`.
+ */
+async function readJson(response: Response, signal?: AbortSignal | null): Promise<any> {
+  const broken = (error?: unknown) => {
+    if (signal?.aborted) throw error;
+    if (!response.ok) return {};
+    throw new ApiError(i18n.t("errors.network"), 0);
+  };
+  // Minimal stand-ins (tests, adapters) may only implement json().
+  if (typeof response.text !== "function") return response.json().catch(broken);
+  let text: string;
+  try { text = await response.text(); }
+  catch (error) { return broken(error); }
+  if (!text.trim()) return {};
+  try { return JSON.parse(text); }
+  catch (error) { return broken(error); }
 }
 
 /** A generic, localized failure that still says which HTTP status came back. */

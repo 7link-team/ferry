@@ -15,6 +15,7 @@
 | T13 | 进行中 | 手机 App 原生感改造（顺序：1 bug+外壳 → 2 常用页 → 3 表格页改列表 → 4 写入CI） | 1 完成(2cc6193)；2 完成(074fa0e/89beaf7/0e865a8)；3 完成(0d1b117：所有资源列表手机端改列表+搜索框+筛选按需+加载更多+行菜单，分组侧栏改横向标签)；vitest 1013 通过，模拟器真实服务端截图验证(.tmp/e2e)。遗留小项：工作流页顶部“分区下拉+标题+标签页”重复、新建按钮独占一行。下一步 4：CI 端到端(Android 模拟器装 release 包+真实服务端；手机尺寸浏览器 DOM 断言)，iOS 模拟器同理 |
 | T14 | 已完成 | 时区不得阻断主机命令 + 发版 v0.12.0-alpha | 标签→e21b3d3（main CI 首次全绿）；Release 31 资产(prerelease)；latest.json/runner-update.json 均 0.12.0-alpha 且 5 平台签名；runner linux SHA256 与 SHA256SUMS 一致；Android 正式签名。v0.11.1-alpha 作废(ghcr 镜像已推,无 Release)。生产部署未执行；待用户在 ygcloud 部署后确认 |
 | T16 | 已完成 | CI 部署测试 mirror.gcr.io 配额 | 372e825 退避重试；e21b3d3 CI 部署测试一次通过 |
+| T17 | 待验证 | 标签页放置一天后切回全白 | 根因：会话请求 HTTP/2 中断时 api() 把截断响应当 {} 返回→读 messages.at 崩溃，无错误兜底→白屏；另旧页面在新版部署后取不到旧资源。修复：截断/非 JSON 成功响应按网络错误；RecoveryBoundary 显示重新加载；vite:preloadError 自动刷新一次(60s 防循环)。vitest 1016、build 通过；待推送/CI/发版/用户确认 |
 | T15 | 待处理 | 手机行 ⋮ 菜单打开的删除确认框按 Esc 不关闭（桌面正常） | 子代理在 test-templates-ui 观察到；低优先 |
 | T7 | 待验证 | 工作流列表与流水线列表分组一致 | ee24aea 合并推送(d8058b7)；vitest/build/Rust ordering 通过；待 CI |
 | T8 | 待验证 | ai.agent.run 提示词当前项($json)拦截+明确报错+MCP说明 | 5ca8a8a 合并推送(d8058b7)；只检查{{}}内代码、仅Agent节点保存期拦截；workflows 191 测试通过；待 CI |

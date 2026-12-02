@@ -7,6 +7,7 @@ import { initTheme } from "./shared/theme/theme";
 import { Toaster } from "./shared/ui/sonner";
 import { ActivityProgress } from "./shared/ui/ActivityProgress";
 import { beginRoute } from "./shared/api/progress";
+import { RecoveryBoundary, watchStaleBuild } from "./app/RecoveryBoundary";
 import "./style.css";
 
 // Before React mounts, so the first paint is already the chosen theme and
@@ -14,11 +15,12 @@ import "./style.css";
 initTheme();
 initLocale();
 beginRoute(location.pathname + location.search);
+watchStaleBuild();
 
 createRoot(document.getElementById("root")!).render(
   <>
     <ActivityProgress />
-    <PlatformFrame><App /></PlatformFrame>
+    <RecoveryBoundary><PlatformFrame><App /></PlatformFrame></RecoveryBoundary>
     <Toaster />
   </>,
 );

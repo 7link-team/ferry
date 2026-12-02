@@ -1,6 +1,8 @@
 {
   "en-US": {
     "app.serverConnection": "Server connection",
+    "app.crashed": "This page stopped working.",
+    "app.reload": "Reload",
     "nav.sections.access": "Identity & permissions",
     "nav.sections.models": "Model services",
     "nav.sections.hosts": "Hosts",
@@ -429,6 +431,8 @@
   },
   "zh-CN": {
     "app.serverConnection": "服务器连接",
+    "app.crashed": "页面出错了，请重新加载。",
+    "app.reload": "重新加载",
     "nav.sections.access": "身份与权限",
     "nav.sections.models": "模型服务",
     "nav.sections.hosts": "主机",
@@ -857,6 +861,8 @@
   },
   "zh-TW": {
     "app.serverConnection": "伺服器連線",
+    "app.crashed": "頁面發生錯誤，請重新載入。",
+    "app.reload": "重新載入",
     "nav.sections.access": "身分與權限",
     "nav.sections.models": "模型服務",
     "nav.sections.hosts": "主機",
@@ -1285,6 +1291,8 @@
   },
   "ja-JP": {
     "app.serverConnection": "サーバー接続",
+    "app.crashed": "ページでエラーが発生しました。再読み込みしてください。",
+    "app.reload": "再読み込み",
     "nav.sections.access": "IDと権限",
     "nav.sections.models": "モデルサービス",
     "nav.sections.hosts": "ホスト",
@@ -1713,6 +1721,8 @@
   },
   "ko-KR": {
     "app.serverConnection": "서버 연결",
+    "app.crashed": "페이지에 오류가 발생했습니다. 다시 불러오세요.",
+    "app.reload": "다시 불러오기",
     "nav.sections.access": "ID 및 권한",
     "nav.sections.models": "모델 서비스",
     "nav.sections.hosts": "호스트",
@@ -2141,6 +2151,8 @@
   },
   "ms-MY": {
     "app.serverConnection": "Sambungan pelayan",
+    "app.crashed": "Halaman ini berhenti berfungsi.",
+    "app.reload": "Muat semula",
     "nav.sections.access": "Identiti & kebenaran",
     "nav.sections.models": "Perkhidmatan model",
     "nav.sections.hosts": "Hos",

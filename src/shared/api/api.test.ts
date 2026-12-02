@@ -71,3 +71,15 @@ it("localizes network failures but preserves abort identity and server diagnosti
   vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("offline"); }));
   await expect(api("/me")).rejects.toMatchObject({ status: 0, message: "无法连接服务，请检查网络后重试。" });
 });
+
+it("treats a successful response with a cut-off or non-JSON body as a failed request", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response('{"id":"1","messa', { status: 200, headers: { "Content-Type": "application/json" } })));
+  await expect(api("/conversation")).rejects.toMatchObject({ status: 0 });
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("<!doctype html><p>proxy</p>", { status: 200, headers: { "Content-Type": "text/html" } })));
+  await expect(api("/conversation")).rejects.toMatchObject({ status: 0 });
+  const broken = new ReadableStream({ start(controller) { controller.error(new TypeError("network error")); } });
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(broken, { status: 200 })));
+  await expect(api("/conversation")).rejects.toMatchObject({ status: 0 });
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 204 })));
+  await expect(api("/conversation", { method: "DELETE" })).resolves.toEqual({});
+});
