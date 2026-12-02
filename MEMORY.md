@@ -13,8 +13,8 @@
 | T11 | 已完成(Android) | Android 固定签名+release 构建；iOS 待 Apple 账号 | 密钥在 GitHub 环境 ferry（android 任务 environment: ferry，9d86ed1）；CI run 45557796674 读到密钥(无未配置警告)且打包按固定证书指纹校验通过；下个标签起正式签名 |
 | T12 | 待验证 | 手机端会话照 WhatsApp/Telegram：先列表→点开全屏聊天页(左上返回，无底部导航)；自己消息靠右无头像，他人靠左带头像，Agent回复保持整宽卡片 | 本地：vitest 1012 全过、build、pending-ui(1440/900/390/320+H5键盘/大字/深色) 与 relay-ui 浏览器验收通过；聊天可视高度 467→532；待推送/CI/用户真机确认 |
 | T13 | 进行中 | 手机 App 原生感改造（顺序：1 bug+外壳 → 2 常用页 → 3 表格页改列表 → 4 写入CI） | 1 完成(2cc6193)；2 完成(074fa0e/89beaf7/0e865a8)；3 完成(0d1b117：所有资源列表手机端改列表+搜索框+筛选按需+加载更多+行菜单，分组侧栏改横向标签)；vitest 1013 通过，模拟器真实服务端截图验证(.tmp/e2e)。遗留小项：工作流页顶部“分区下拉+标题+标签页”重复、新建按钮独占一行。下一步 4：CI 端到端(Android 模拟器装 release 包+真实服务端；手机尺寸浏览器 DOM 断言)，iOS 模拟器同理 |
-| T14 | 进行中 | 时区不得阻断主机命令 + 发版 | v0.11.1-alpha 标签漏改版本号，移动端版本校验失败、无 Release，ghcr 镜像已推(不可改)，作废；改发 v0.12.0-alpha（版本号+发布说明已改），等 main CI 绿后打标签；生产部署未执行 |
-| T16 | 待验证 | CI 部署测试 mirror.gcr.io 每分钟配额反复超限 | test-deployments.py：预览 400+toomanyrequests 及 Swarm 节点拉镜像时等 65s 重试(最多6次)；待 main CI 验证 |
+| T14 | 已完成 | 时区不得阻断主机命令 + 发版 v0.12.0-alpha | 标签→e21b3d3（main CI 首次全绿）；Release 31 资产(prerelease)；latest.json/runner-update.json 均 0.12.0-alpha 且 5 平台签名；runner linux SHA256 与 SHA256SUMS 一致；Android 正式签名。v0.11.1-alpha 作废(ghcr 镜像已推,无 Release)。生产部署未执行；待用户在 ygcloud 部署后确认 |
+| T16 | 已完成 | CI 部署测试 mirror.gcr.io 配额 | 372e825 退避重试；e21b3d3 CI 部署测试一次通过 |
 | T15 | 待处理 | 手机行 ⋮ 菜单打开的删除确认框按 Esc 不关闭（桌面正常） | 子代理在 test-templates-ui 观察到；低优先 |
 | T7 | 待验证 | 工作流列表与流水线列表分组一致 | ee24aea 合并推送(d8058b7)；vitest/build/Rust ordering 通过；待 CI |
 | T8 | 待验证 | ai.agent.run 提示词当前项($json)拦截+明确报错+MCP说明 | 5ca8a8a 合并推送(d8058b7)；只检查{{}}内代码、仅Agent节点保存期拦截；workflows 191 测试通过；待 CI |
