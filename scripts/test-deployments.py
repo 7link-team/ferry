@@ -125,13 +125,21 @@ def main():
         print('  ok ' + label, flush=True)
 
     def api(path, body=None, method=None, status=200, client=None):
-        req = urllib.request.Request(origin + '/api' + path, data=None if body is None else json.dumps(body).encode(),
-            headers={'Content-Type': 'application/json', 'X-Ferry-Request': '1', 'Accept-Language': 'zh-CN'}, method=method or ('POST' if body is not None else 'GET'))
-        try:
-            with (client or opener).open(req, timeout=150) as r:
-                code, data = r.status, r.read()
-        except urllib.error.HTTPError as e:
-            code, data = e.code, e.read()
+        # Previews `docker pull` the test image to pin its digest. Parallel CI jobs
+        # share the registry's per-minute quota; a throttled pull fails before
+        # anything is deployed, so wait out the window and ask again.
+        for attempt in range(6):
+            req = urllib.request.Request(origin + '/api' + path, data=None if body is None else json.dumps(body).encode(),
+                headers={'Content-Type': 'application/json', 'X-Ferry-Request': '1', 'Accept-Language': 'zh-CN'}, method=method or ('POST' if body is not None else 'GET'))
+            try:
+                with (client or opener).open(req, timeout=150) as r:
+                    code, data = r.status, r.read()
+            except urllib.error.HTTPError as e:
+                code, data = e.code, e.read()
+            if code == status or code != 400 or b'toomanyrequests' not in data or attempt == 5:
+                break
+            print(f'  registry quota hit on {path}; retrying in 65s', flush=True)
+            time.sleep(65 + random.uniform(0, 10))
         assert code == status, (path, code, status, data[:1000])
         return json.loads(data) if data else None
 
@@ -300,7 +308,13 @@ RUN sed -i 's|http://archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu
             join=engine(['swarm','join-token','-q','worker']).decode().strip()
             for node in swarm_nodes[1:]:
                 engine(['swarm','join','--token',join,manager_ip+':2377'],node)
-            for node in swarm_nodes: engine(['pull',os.environ.get('FERRY_TEST_IMAGE','busybox:1.36')],node)
+            for node in swarm_nodes:
+                for attempt in range(6):
+                    try:
+                        engine(['pull',os.environ.get('FERRY_TEST_IMAGE','busybox:1.36')],node); break
+                    except subprocess.CalledProcessError as error:
+                        if attempt == 5 or b'toomanyrequests' not in error.stderr: raise
+                        time.sleep(65 + random.uniform(0, 10))
             swarm_ids = {node: engine(['info','--format','{{.Swarm.NodeID}}'],node).decode().strip() for node in swarm_nodes}
             if swarm_ha:
                 for node_id in swarm_ids.values():
