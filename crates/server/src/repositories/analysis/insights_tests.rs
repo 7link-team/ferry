@@ -1178,3 +1178,88 @@ async fn dynamic_insight_groups_include_future_sources_without_editing_membershi
     );
     assert_eq!(detail(&s, id).await["repository_count"], 0);
 }
+
+#[tokio::test]
+async fn mappings_with_the_same_nickname_are_one_contributor() {
+    let (_dir, s) = fixture().await;
+    grant(&s).await;
+    managed(&s, 4).await;
+    let id = create_one(&s, body("Same nickname", vec![member(4, "team/repo")])).await;
+    let claim = claimed(&s).await;
+    for (index, (name, email)) in [
+        ("robotism", "me@example.test"),
+        ("robotism", "123+robotism@users.noreply.example.test"),
+        ("Other", "other@example.test"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut fact = commit(char::from(b'a' + index as u8));
+        fact.sha = format!("{:040x}", index + 1);
+        fact.author_name = name.into();
+        fact.author_email = email.into();
+        sync::store(&s, &claim, fact).await.unwrap();
+    }
+    let contributors = |value: &Value| -> BTreeMap<String, String> {
+        value["aliases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|alias| alias["nickname"] != "")
+            .map(|alias| {
+                (
+                    alias["email"].as_str().unwrap().to_owned(),
+                    alias["contributor_id"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    // Map one identity first, then give a second identity the same nickname later.
+    edit(&s, id, |body| {
+        for alias in &mut body.config.aliases {
+            if alias.email == "me@example.test" {
+                alias.nickname = "robotism".into();
+            }
+        }
+    })
+    .await;
+    let first = contributors(&detail(&s, id).await)["me@example.test"].clone();
+    edit(&s, id, |body| {
+        for alias in &mut body.config.aliases {
+            if alias.name == "robotism" {
+                alias.nickname = "robotism".into();
+            }
+            if alias.name == "Other" {
+                alias.nickname = "Other".into();
+            }
+        }
+    })
+    .await;
+    let mapped = contributors(&detail(&s, id).await);
+    assert_eq!(mapped["me@example.test"], first);
+    assert_eq!(
+        mapped["123+robotism@users.noreply.example.test"], first,
+        "the same nickname merges both Git identities into the existing contributor"
+    );
+    assert_ne!(mapped["other@example.test"], first);
+    let links = crate::entities::code_insight_identity_links::Entity::find()
+        .filter(crate::entities::code_insight_identity_links::Column::InsightId.eq(id))
+        .all(&s.db)
+        .await
+        .unwrap();
+    let first: i64 = first.parse().unwrap();
+    assert_eq!(
+        links
+            .iter()
+            .filter(|link| link.contributor_id == first)
+            .count(),
+        2
+    );
+    let people = crate::entities::code_insight_people::Entity::find()
+        .filter(crate::entities::code_insight_people::Column::InsightId.eq(id))
+        .filter(crate::entities::code_insight_people::Column::DisplayName.eq("robotism"))
+        .all(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(people.len(), 1, "no duplicate contributor is left behind");
+}

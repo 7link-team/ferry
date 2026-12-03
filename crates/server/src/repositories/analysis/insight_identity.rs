@@ -129,6 +129,10 @@ pub(super) async fn prepare_aliases(
     new: &mut [Alias],
 ) -> Result<()> {
     let mut labels = BTreeMap::new();
+    // Mappings given the same nickname are one contributor: the nickname is how
+    // a user says "these Git identities are the same person".
+    let mut by_nickname: BTreeMap<String, i64> = BTreeMap::new();
+    let mut created = BTreeSet::new();
     for alias in new.iter_mut() {
         alias.nickname = alias.nickname.trim().into();
         if alias.nickname.is_empty() || alias.nickname.chars().count() > 255 {
@@ -179,6 +183,8 @@ pub(super) async fn prepare_aliases(
         }
         let mut row = if let Some(id) = ids.first() {
             person(tx, insight, *id).await?
+        } else if let Some(id) = by_nickname.get(&alias.nickname) {
+            person(tx, insight, *id).await?
         } else {
             people::Entity::insert(
                 people::Model {
@@ -192,7 +198,10 @@ pub(super) async fn prepare_aliases(
                 .into_active_model(),
             )
             .exec_with_returning(tx)
-            .await?
+            .await
+            .inspect(|row| {
+                created.insert(row.id);
+            })?
         };
         let rename = prior.is_empty()
             || prior
@@ -213,6 +222,7 @@ pub(super) async fn prepare_aliases(
         }
         alias.nickname = row.display_name;
         alias.contributor_id = row.id.to_string();
+        by_nickname.entry(alias.nickname.clone()).or_insert(row.id);
         if labels
             .insert(row.id, alias.nickname.clone())
             .is_some_and(|label| label != alias.nickname)
@@ -222,6 +232,28 @@ pub(super) async fn prepare_aliases(
                 crate::i18n::Message::new("repository.analysis.nicknameConflict"),
             ));
         }
+    }
+    // Earlier contributors sharing a nickname absorb later ones, whatever the
+    // mapping order; the oldest ID keeps author filters stable.
+    let mut canonical: BTreeMap<String, i64> = BTreeMap::new();
+    for alias in new.iter() {
+        let id = alias.contributor_id.parse::<i64>().unwrap_or_default();
+        canonical
+            .entry(alias.nickname.clone())
+            .and_modify(|current| *current = std::cmp::min(*current, id))
+            .or_insert(id);
+    }
+    for alias in new.iter_mut() {
+        alias.contributor_id = canonical[&alias.nickname].to_string();
+    }
+    let used: BTreeSet<i64> = canonical.values().copied().collect();
+    let unused: Vec<i64> = created.difference(&used).copied().collect();
+    if !unused.is_empty() {
+        people::Entity::delete_many()
+            .filter(people::Column::InsightId.eq(insight.id))
+            .filter(people::Column::Id.is_in(unused))
+            .exec(tx)
+            .await?;
     }
     validate_rules(&rules(new)?)
 }
