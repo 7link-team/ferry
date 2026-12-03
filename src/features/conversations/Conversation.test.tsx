@@ -18,7 +18,7 @@ it.each(["private", "group"])("shows server execution for an API Agent in a %s c
     messages: [], turns: [], version: 1, revision_id: "1", members_version: "1",
     config: { name: "API Agent", runtime: "api", model: "model", cwd: "" }, binding: null, host: null,
   };
-  const mocked = vi.spyOn(apiModule, "api").mockImplementation(async path => /\/(events|live)\?/.test(String(path))
+  const mocked = vi.spyOn(apiModule, "api").mockImplementation(async path => /\/(events|live)\?|\/runs$/.test(String(path))
     ? { items: [], next: 0, has_more: false } as never : structuredClone(row) as never);
   const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
   try {
@@ -53,7 +53,7 @@ it("keeps reply context and draft after failure, then clears them only after a s
   let fail = true;
   const sent: Record<string, unknown>[] = [];
   const mocked = vi.spyOn(apiModule, "api").mockImplementation(async (path, options) => {
-    if (/\/(events|live)\?/.test(String(path))) return { items: [], next: 0, has_more: false } as never;
+    if (/\/(events|live)\?|\/runs$/.test(String(path))) return { items: [], next: 0, has_more: false } as never;
     if (String(path).endsWith("/messages") && options?.method === "POST") {
       sent.push(JSON.parse(String(options.body)));
       if (fail) throw Error("Send failed");
@@ -158,7 +158,7 @@ it("folds settled tool calls into one audit section and keeps pending approvals 
   let state="completed";
   const current={...turn("10"),usage:{input_tokens:12,output_tokens:4},decisions:{settled:{tool:"ferry_request",input:{method:"POST",path:"/workflows"},decision:true,dispatching:false,sent:true},pending:{tool:"ferry_request",input:{method:"POST",path:"/workflows/1/executions"},decision:null,dispatching:false,sent:false}}};
   const mocked=vi.spyOn(apiModule,"api").mockImplementation(async path => {
-    if(/\/(events|live)\?/.test(String(path)))return {items:[],next:0,has_more:false} as never;
+    if(/\/(events|live)\?|\/runs$/.test(String(path)))return {items:[],next:0,has_more:false} as never;
     return {id:"2",title:"Audit",kind:"private",state:"active",viewer_id:"2",owner_id:"2",can_manage:true,members:[],agents:[],messages:[message("9","user"),message("11","assistant","9","10")],turns:[{...current,state}],version:1,revision_id:"1",members_version:"1",config:{name:"Agent",runtime:"codex",model:"",cwd:"/tmp"},binding:{execution_user:"user",canonical_directory:"/tmp"}} as never;
   });
   try {
@@ -193,7 +193,7 @@ it("allows typing in an interrupted conversation and explicitly retries without 
   };
   const requests: {method:string;body:Record<string,unknown>}[] = [];
   const mocked = vi.spyOn(apiModule,"api").mockImplementation(async (path, options) => {
-    if (/\/(events|live)\?/.test(String(path))) return {items:[],next:0,has_more:false} as never;
+    if (/\/(events|live)\?|\/runs$/.test(String(path))) return {items:[],next:0,has_more:false} as never;
     if (options?.method) {
       const body=JSON.parse(String(options.body)); requests.push({method:options.method,body});
       if(options.method==="PATCH") row={...row,state:"active",version:3};
@@ -236,7 +236,7 @@ it("shows the bound host, platform notices, and offers another host when a chose
   };
   const posts: {path:string;body:unknown}[] = [];
   const mocked = vi.spyOn(apiModule,"api").mockImplementation(async (path, options) => {
-    if (/\/(events|live)\?/.test(String(path))) return {items:[],next:0,has_more:false} as never;
+    if (/\/(events|live)\?|\/runs$/.test(String(path))) return {items:[],next:0,has_more:false} as never;
     if (options?.method === "POST") {
       posts.push({path:String(path),body:JSON.parse(String(options.body))});
       row = {...row,binding:null,host:null};
@@ -270,7 +270,7 @@ it("says when the Agent has no model instead of claiming a default model", async
     config:{name:"Agent",runtime:"codex",model:"",cwd:""},binding:null,host:{id:"31",name:"alpha"},
   };
   const mocked = vi.spyOn(apiModule,"api").mockImplementation(async (path) => {
-    if (/\/(events|live)\?/.test(String(path))) return {items:[],next:0,has_more:false} as never;
+    if (/\/(events|live)\?|\/runs$/.test(String(path))) return {items:[],next:0,has_more:false} as never;
     return structuredClone(row) as never;
   });
   const host=document.createElement("div");document.body.append(host);const root=createRoot(host);
@@ -299,7 +299,7 @@ it("offers another host only for that failure", async () => {
     config:{name:"Agent",runtime:"codex",model:"",cwd:""},binding:null,host:null,
   };
   const mocked = vi.spyOn(apiModule,"api").mockImplementation(async (path) => {
-    if (/\/(events|live)\?/.test(String(path))) return {items:[],next:0,has_more:false} as never;
+    if (/\/(events|live)\?|\/runs$/.test(String(path))) return {items:[],next:0,has_more:false} as never;
     return structuredClone(row) as never;
   });
   const host=document.createElement("div");document.body.append(host);const root=createRoot(host);
@@ -320,7 +320,7 @@ it.each(['private', 'group'])("retries a failed model introduction without sendi
   const posts: { path: string; body: Record<string, unknown> }[] = [];
   let fail = true;
   const mocked = vi.spyOn(apiModule, 'api').mockImplementation(async (path, options) => {
-    if (/\/(events|live)\?/.test(String(path))) return { items: [], next: 0, has_more: false } as never;
+    if (/\/(events|live)\?|\/runs$/.test(String(path))) return { items: [], next: 0, has_more: false } as never;
     if (options?.method === 'POST') {
       posts.push({ path: String(path), body: JSON.parse(String(options.body)) });
       if (fail) throw Error('Temporary failure');
@@ -358,7 +358,7 @@ it('starts a fresh explicit introduction retry after a confirmed attempt also fa
   const row = { id: '2', title: 'Introduction', kind: 'private', state: 'active', viewer_id: '2', owner_id: '2', agent_id: '1', can_manage: true, members: [], agents: [], messages: [], turns: [intro], version: 1, revision_id: '1', members_version: '1', config: { name: 'Agent', runtime: 'api', model: 'model', cwd: '' }, binding: null };
   const tokens: string[] = [];
   const mocked = vi.spyOn(apiModule, 'api').mockImplementation(async (path, options) => {
-    if (/\/(events|live)\?/.test(String(path))) return { items: [], next: 0, has_more: false } as never;
+    if (/\/(events|live)\?|\/runs$/.test(String(path))) return { items: [], next: 0, has_more: false } as never;
     if (options?.method === 'POST') { tokens.push(JSON.parse(String(options.body)).client_id); return { id: String(10 + tokens.length) } as never; }
     // The accepted new attempt failed before this refresh; the root is retryable again.
     return structuredClone(row) as never;

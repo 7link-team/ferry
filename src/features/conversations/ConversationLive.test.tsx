@@ -15,7 +15,7 @@ const row = (state: string, decisions: Record<string, unknown> = {}) => ({
   messages: [chat("10", "user", "fix it"), chat("11", "assistant", "Checking. Done")], turns: [turn(state, decisions)],
   config: { name: "Agent", runtime: "claude", model: "", cwd: "/tmp" }, binding: { execution_user: "u", canonical_directory: "/tmp" },
 });
-const events = [
+const events: { sequence: number; turn_id: string; event: Record<string, unknown> }[] = [
   { sequence: 1, turn_id: "10", event: { type: "text", item_id: "a", text: "Checking." } },
   { sequence: 2, turn_id: "10", event: { type: "tool", item_id: "w", name: "Write", state: "running", input: { file_path: "a.rs" } } },
   { sequence: 3, turn_id: "10", event: { type: "approval", request_id: "r1", tool: "Write", input: { file_path: "a.rs" } } },
@@ -30,11 +30,23 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-function serve(current: () => unknown) {
-  vi.spyOn(apiModule, "api").mockImplementation(async path => (/\/(events|live)\?/.test(String(path))
-    ? { items: events, next: 3, has_more: false, revision: "1", nodes: [] }
-    : structuredClone(current())) as never);
+function serve(current: () => unknown, live: () => { items?: unknown[]; nodes?: unknown[]; revision?: string } = () => ({})) {
+  return vi.spyOn(apiModule, "api").mockImplementation(async path => {
+    const url = String(path);
+    if (/\/(events|live)\?|\/runs$/.test(url)) {
+      const extra = live();
+      const items = extra.items ?? events;
+      return { items, next: items.length, has_more: false, revision: extra.revision ?? "1", nodes: extra.nodes ?? [] } as never;
+    }
+    if (/\/runs(\?|$)/.test(url)) return { items: [], next: null, has_more: false } as never;
+    return structuredClone(current()) as never;
+  });
 }
+const runNode = (id: string, extra: Record<string, unknown> = {}) => ({
+  id, kind: "turn", parent: null, root_message_id: "10", turn_id: id.split(":")[1], agent_name: "Agent", state: "running",
+  current: null, waiting: null, steps: 1, started_at: 0, updated_at: 0, steer: false, ...extra,
+});
+const permissions = new Set(["conversations.read", "conversations.run"]);
 
 it("shows a running reply as text and steps in order, with the approval after its step", async () => {
   serve(() => row("running", { r1: write }));
@@ -57,4 +69,41 @@ it("shows the plain reply once the turn has finished", async () => {
   const reply = host.querySelector('article[data-turn-id="10"]')!;
   expect(reply.querySelector("[data-node-timeline]")).toBeNull();
   expect(reply.querySelector("[data-agent-text]")?.textContent).toContain("Checking. Done");
+});
+
+it("shows the run tree under its root message and a status bar above the composer", async () => {
+  const nodes = [runNode("turn:10"), runNode("sub:10:t", { kind: "subagent", parent: "turn:10", agent_name: "explorer" })];
+  serve(() => row("running"), () => ({ nodes }));
+  await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
+  const question = host.querySelector('article[data-message-id="10"]')!;
+  expect([...question.querySelectorAll("[data-run-node]")].map(n => n.getAttribute("data-run-node"))).toEqual(["turn:10", "sub:10:t"]);
+  expect(host.querySelectorAll("[data-run-status] [data-run-chip]")).toHaveLength(2);
+});
+
+it("follows new steps only while the reader is at the bottom", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    let current = events.slice(0, 2);
+    serve(() => row("running"), () => ({ items: current, nodes: [runNode("turn:10")] }));
+    await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
+    const feed = host.querySelector(".conversation-feed") as HTMLDivElement;
+    let top = 0;
+    Object.defineProperty(feed, "scrollHeight", { configurable: true, get: () => 2000 });
+    Object.defineProperty(feed, "clientHeight", { configurable: true, get: () => 500 });
+    Object.defineProperty(feed, "scrollTop", { configurable: true, get: () => top, set: (value: number) => { top = value; } });
+    // Reading further up: new steps do not move the view.
+    top = 100;
+    await act(async () => { feed.dispatchEvent(new Event("scroll")); });
+    current = [...events.slice(0, 2), { sequence: 3, turn_id: "10", event: { type: "tool", item_id: "x", name: "Bash", state: "running", input: { command: "ls" } } }];
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(top).toBe(100);
+    // At the bottom: new steps keep the latest in view.
+    top = 1500;
+    await act(async () => { feed.dispatchEvent(new Event("scroll")); });
+    current = [...current, { sequence: 4, turn_id: "10", event: { type: "tool", item_id: "y", name: "Bash", state: "running", input: { command: "pwd" } } }];
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(top).toBe(2000);
+  } finally {
+    vi.useRealTimers();
+  }
 });

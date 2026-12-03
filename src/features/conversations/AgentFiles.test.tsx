@@ -29,7 +29,7 @@ it("shows files an Agent produced on its reply with type, size and a download li
     turns: [{ id: "12", owner_id: "2", state: "completed", prompt: "做一个周报 PPT", attachments: [], error: "", usage: null, decisions: {} }],
   };
   const mocked = vi.spyOn(apiModule, "api").mockImplementation(async (path) => {
-    if (/\/(events|live)\?/.test(String(path))) return { items: [], next: 0, has_more: false } as never;
+    if (/\/(events|live)\?|\/runs$/.test(String(path))) return { items: [], next: 0, has_more: false } as never;
     return structuredClone(row) as never;
   });
   const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);

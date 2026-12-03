@@ -11,7 +11,10 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "
 import { api, errorText } from "../../shared/api/api";
 import { useLive } from "./use-live";
 import { NodeTimeline } from "./NodeTimeline";
-import type { LiveEvent } from "./run-tree";
+import { buildForest, type LiveEvent, type RunNode } from "./run-tree";
+import { RunTreeBlock } from "./RunTreeBlock";
+import { RunStatusBar } from "./RunStatusBar";
+import { usePhone } from "../../shared/ui/use-phone";
 import { base } from "../../shared/api/resource";
 import { AlertDialog, Dialog } from "radix-ui";
 import { toast } from "sonner";
@@ -443,6 +446,28 @@ export function Conversation({
     },
   });
   const connection = liveFeed.connection;
+  const phone = usePhone();
+  // Finished trees come from /runs; live ones replace them by root.
+  const [listed, setListed] = useState<RunNode[]>([]);
+  const liveRoots = useMemo(
+    () => [...new Set(liveFeed.nodes.map((node) => node.root_message_id))].sort().join(","),
+    [liveFeed.nodes],
+  );
+  useEffect(() => {
+    const controller = new AbortController();
+    api<{ items?: unknown }>(`${endpoint}/runs`, { signal: controller.signal })
+      .then((page) => { if (!controller.signal.aborted) setListed(Array.isArray(page?.items) ? (page.items as RunNode[]) : []); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [endpoint, liveRoots]);
+  const forest = useMemo(() => {
+    const live = new Set(liveFeed.nodes.map((node) => node.root_message_id));
+    return buildForest([...listed.filter((node) => !live.has(node.root_message_id)), ...liveFeed.nodes]);
+  }, [listed, liveFeed.nodes]);
+  const openRun = (nodeId: string) => {
+    const node = [...listed, ...liveFeed.nodes].find((item) => item.id === nodeId);
+    if (node) document.querySelector(`[data-message-id="${CSS.escape(node.root_message_id)}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+  };
   useEffect(() => {
     applied.current = "";
   }, [endpoint]);
@@ -453,7 +478,7 @@ export function Conversation({
     if (follow.current && scroll.current)
       scroll.current.scrollTop = scroll.current.scrollHeight;
     else if (data?.messages.length) setNewBelow(true);
-  }, [messageVersion, data?.turns.length]);
+  }, [messageVersion, data?.turns.length, events.length]);
   const loaded = !!data;
   useEffect(() => {
     const node = scroll.current;
@@ -1360,6 +1385,11 @@ export function Conversation({
                         )}
                       </div>
                     )}
+                    {m && (m.role === "user" || m.role === "relay") && forest.has(m.id) && (
+                      <div className={`min-w-0 basis-full ${own ? "flex justify-end" : "ps-12"}`}>
+                        <RunTreeBlock roots={forest.get(m.id)!} group={data.kind === "group"} onOpen={openRun} />
+                      </div>
+                    )}
                   </article>
                 </Fragment>
               );
@@ -1403,6 +1433,7 @@ export function Conversation({
       {data.kind === "group" && data.turns.some(turn => turn.state === "held") && (
         <HeldRelays endpoint={endpoint} onChanged={async () => setData(await fetchConversation(endpoint))} />
       )}
+      <RunStatusBar nodes={liveFeed.nodes} compact={phone} onOpen={openRun} />
       <div className="shrink-0 px-3 pb-3 pt-2 sm:px-6 sm:pb-5">
         {error && (
           <InlineAlert className="mb-2" onDismiss={() => setError("")}>

@@ -47,7 +47,7 @@ beforeEach(async () => {
   mocked = vi.spyOn(apiModule, "api").mockImplementation(async (path, options) => {
     const url = String(path);
     // Every poll reports a change, so details are re-read on each poll.
-    if (/\/(events|live)\?/.test(url)) return { items: events, next: events.length, has_more: false, revision: String(Math.random()) } as never;
+    if (/\/(events|live)\?|\/runs$/.test(url)) return { items: events, next: events.length, has_more: false, revision: String(Math.random()) } as never;
     if (options?.method === "POST") {
       if (url.endsWith("/read")) return { ok: true } as never;
       posts.push({ path: url, body: JSON.parse(String(options.body)) });
