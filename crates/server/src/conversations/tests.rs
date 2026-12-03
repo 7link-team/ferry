@@ -407,6 +407,124 @@ async fn persisted_chat_is_independent_of_execution_logs_and_final_text_replaces
     );
 }
 
+fn tool_with_output(id: &str, parent: Option<&str>, text: &str) -> Event {
+    Event::Tool {
+        item_id: id.into(),
+        name: "Bash".into(),
+        state: "finished".into(),
+        input: Some(json!({"command":"ls","api_key":"sk-SHOULD-NOT-LEAK"})),
+        parent_item_id: parent.map(str::to_owned),
+        output: Some(ferry_protocol::agent::ToolOutput {
+            text: text.into(),
+            truncated: false,
+            exit_code: Some(0),
+            diff: None,
+        }),
+        duration_ms: Some(5),
+    }
+}
+
+#[tokio::test]
+async fn subagent_text_does_not_join_reply() {
+    let (_dir, s, id) = seeded().await;
+    let turn = sent(&s, id, "subagent-text").await;
+    let (row, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
+    for event in [
+        Event::Text {
+            item_id: "inner".into(),
+            text: "inner".into(),
+            replace: true,
+            parent_item_id: Some("task1".into()),
+        },
+        Event::Text {
+            item_id: "outer".into(),
+            text: "outer".into(),
+            replace: true,
+            parent_item_id: None,
+        },
+    ] {
+        run::append(&s, &row, &owner, event).await.unwrap();
+    }
+    let messages = detail(State(s.clone()), admin(1), Path(("1".into(), id)))
+        .await
+        .unwrap()
+        .0["messages"]
+        .clone();
+    let reply = messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "assistant")
+        .unwrap();
+    assert_eq!(reply["prompt"], "outer");
+    let Json(page) = history(
+        State(s.clone()),
+        admin(1),
+        Path(("1".into(), id)),
+        Query(Cursor { after: 0 }),
+    )
+    .await
+    .unwrap();
+    let texts = page["items"].to_string();
+    assert!(texts.contains("\"inner\"") && texts.contains("\"outer\""));
+}
+
+#[tokio::test]
+async fn event_list_carries_output_preview_and_detail_full() {
+    let (_dir, s, id) = seeded().await;
+    let turn = sent(&s, id, "tool-output").await;
+    let (row, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
+    let full: String = (1..=30).map(|n| format!("line {n}\n")).collect();
+    run::append(&s, &row, &owner, tool_with_output("t1", None, &full))
+        .await
+        .unwrap();
+    let Json(page) = history(
+        State(s.clone()),
+        admin(1),
+        Path(("1".into(), id)),
+        Query(Cursor { after: 0 }),
+    )
+    .await
+    .unwrap();
+    let item = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["event"]["type"] == "tool")
+        .unwrap()
+        .clone();
+    let preview = item["event"]["output"]["text"].as_str().unwrap();
+    assert!(
+        preview.contains("line 10") && !preview.contains("line 11"),
+        "{preview}"
+    );
+    assert_eq!(item["event"]["output"]["truncated"], true);
+    // The stored input is still redacted.
+    assert!(!item.to_string().contains("sk-SHOULD-NOT-LEAK"));
+    let sequence = item["sequence"].as_i64().unwrap();
+    let Json(one) = event_detail(State(s.clone()), admin(1), Path(("1".into(), id, sequence)))
+        .await
+        .unwrap();
+    assert!(
+        one["event"]["output"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("line 30")
+    );
+    assert_eq!(one["event"]["output"]["truncated"], false);
+    assert_eq!(
+        event_detail(
+            State(s.clone()),
+            admin(1),
+            Path(("1".into(), id, sequence + 99))
+        )
+        .await
+        .unwrap_err()
+        .0,
+        StatusCode::NOT_FOUND
+    );
+}
+
 #[tokio::test]
 async fn legacy_private_chat_backfill_is_lossless_and_idempotent() {
     use crate::entities::ai_chat_messages as chat;
@@ -428,6 +546,12 @@ async fn legacy_private_chat_backfill_is_lossless_and_idempotent() {
             text: "历史回复 ✅".into(),
             replace: true,
             parent_item_id: None,
+        },
+        Event::Text {
+            item_id: "inner".into(),
+            text: "sub-agent notes".into(),
+            replace: true,
+            parent_item_id: Some("task1".into()),
         },
     ] {
         run::append(&s, &row, &owner, event).await.unwrap();

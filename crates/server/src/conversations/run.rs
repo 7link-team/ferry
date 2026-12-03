@@ -516,6 +516,11 @@ pub(super) async fn append(
     let (tx, mut current, mut c) = leased(s, row, owner).await?;
     let event_id = s.next_id()?;
     match &event {
+        // A sub-agent's words are part of its own process, not the reply.
+        Event::Text {
+            parent_item_id: Some(_),
+            ..
+        } => {}
         Event::Text {
             item_id,
             text,

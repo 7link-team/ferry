@@ -586,6 +586,11 @@ impl Session<'_> {
         outcome: &mut Option<Outcome>,
     ) {
         match event {
+            // A sub-agent's words are its own process, not the step's output.
+            Event::Text {
+                parent_item_id: Some(_),
+                ..
+            } => {}
             // Message text folds per item: deltas append, a replacement is authoritative.
             Event::Text {
                 item_id,
