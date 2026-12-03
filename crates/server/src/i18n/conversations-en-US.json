@@ -8,6 +8,8 @@
   "conversations.loginRequired": "Log in to the native CLI as the Runner account before starting.",
   "conversations.bindingChanged": "The execution account, CLI or directory changed. Create a new conversation.",
   "conversations.busy": "Wait for the active turn to finish or stop it first.",
+  "conversations.steerUnsupported": "This Agent's CLI or Runner cannot take messages during a run. Send it after this turn finishes.",
+  "conversations.steerEnded": "This turn is no longer running. Send a new message instead.",
   "conversations.archived": "This conversation is archived or interrupted. Reopen it or create a new conversation as appropriate.",
   "conversations.staleDecision": "This permission request is no longer active or already has a decision.",
   "conversations.leaseLost": "This turn already ended elsewhere or timed out, so later results were not recorded. Refresh to see the latest state.",

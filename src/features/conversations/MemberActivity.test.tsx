@@ -80,7 +80,7 @@ it("clicking a past run closes the panel and scrolls to its message", async () =
     binding: { execution_user: "user", canonical_directory: "/tmp" },
   };
   vi.spyOn(apiModule, "api").mockImplementation(async (path) =>
-    (String(path).includes("/events?") ? { items: [], next: 0, has_more: false } : structuredClone(row)) as never);
+    (/\/(events|live)\?|\/runs$/.test(String(path)) ? { items: [], next: 0, has_more: false } : structuredClone(row)) as never);
   await act(async () => root.render(<Conversation workspace="1" id="2" permissions={new Set(["conversations.read"])} />));
   const avatar = [...host.querySelectorAll("button")].find((b) => b.getAttribute("aria-label")?.includes("Builder"))!;
   await act(async () => avatar.click());

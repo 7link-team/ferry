@@ -3,6 +3,38 @@
 use super::*;
 use anyhow::Context;
 
+/// ACP tool content: text blocks become output, diff blocks become a diff.
+fn acp_output(content: &Value) -> Option<ToolOutput> {
+    let blocks = content.as_array()?;
+    let mut text = Vec::new();
+    let mut diff = Vec::new();
+    for block in blocks {
+        match block["type"].as_str() {
+            Some("content") if block["content"]["type"] == "text" => {
+                text.push(block["content"]["text"].as_str().unwrap_or("").to_owned());
+            }
+            Some("diff") => diff.push(format!(
+                "--- {}\n-{}\n+{}",
+                block["path"].as_str().unwrap_or(""),
+                block["oldText"].as_str().unwrap_or(""),
+                block["newText"].as_str().unwrap_or("")
+            )),
+            _ => {}
+        }
+    }
+    if text.is_empty() && diff.is_empty() {
+        return None;
+    }
+    let (text, text_cut) = super::super::output::clip_output(&text.join("\n"));
+    let (diff, diff_cut) = super::super::output::clip_output(&diff.join("\n"));
+    Some(ToolOutput {
+        text,
+        truncated: text_cut || diff_cut,
+        exit_code: None,
+        diff: (!diff.is_empty()).then_some(diff),
+    })
+}
+
 impl Protocol {
     pub(super) fn acp(&mut self, value: Value) -> Result<Step> {
         let mut step = Step::default();
@@ -153,6 +185,9 @@ impl Protocol {
                                     _ => "running",
                                 }
                                 .into(),
+                                duration_ms: None,
+                                output: acp_output(&update["content"]),
+                                parent_item_id: None,
                             });
                         }
                         _ => {}

@@ -72,6 +72,8 @@ async fn connect_runner(
         supports_process_timezone: false,
         supports_resource_policy: false,
         timezone: "Asia/Tokyo".into(),
+        supports_agent_steer: false,
+        supports_agent_tree: false,
     };
     socket
         .send(WsMessage::Text(

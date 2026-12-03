@@ -772,7 +772,7 @@ mod tests {
                 ready: std::sync::atomic::AtomicBool::new(true),
                 failed_version: Mutex::new(None),
                 failed_reason: Mutex::new(None),
-                update_error: Mutex::new(None),
+                update_error: Mutex::new(None), supports_agent_steer: false, 
             }),
         );
         let channel = RunnerChannel {
@@ -833,7 +833,7 @@ mod tests {
                 ready: std::sync::atomic::AtomicBool::new(true),
                 failed_version: Mutex::new(None),
                 failed_reason: Mutex::new(None),
-                update_error: Mutex::new(None),
+                update_error: Mutex::new(None), supports_agent_steer: false, 
             }),
         );
         let channel = RunnerChannel {

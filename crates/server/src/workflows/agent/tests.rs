@@ -269,6 +269,7 @@ fn text(id: &str, text: &str, replace: bool) -> AgentStep {
         item_id: id.into(),
         text: text.into(),
         replace,
+        parent_item_id: None,
     })
 }
 fn finished() -> AgentStep {
@@ -996,6 +997,26 @@ async fn fenced_json_in_streamed_deltas_is_accepted_from_the_last_message() {
         text("plan", "```json\n{\"summary\":\"draft\"}\n```", true),
         text("final", "Here is the result:\n```json\n{\"summ", false),
         text("final", "ary\":\"done\"}\n```\nThanks.", false),
+        finished(),
+    ]);
+    let items = fixture.execute().await.unwrap();
+    assert_eq!(
+        Value::Object(items[0].json.clone()),
+        json!({"summary":"done"})
+    );
+}
+
+#[tokio::test]
+async fn sub_agent_text_never_becomes_the_step_answer() {
+    let fixture = Fixture::new().await;
+    fixture.script(vec![
+        text("final", "{\"summary\":\"done\"}", true),
+        AgentStep::Event(Event::Text {
+            item_id: "inner".into(),
+            text: "{\"summary\":\"sub-agent scratch\"}".into(),
+            replace: true,
+            parent_item_id: Some("task1".into()),
+        }),
         finished(),
     ]);
     let items = fixture.execute().await.unwrap();

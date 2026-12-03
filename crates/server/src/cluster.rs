@@ -90,6 +90,8 @@ pub struct RunnerInfo {
     pub supports_process_timezone: bool,
     #[serde(default)]
     pub supports_resource_policy: bool,
+    #[serde(default)]
+    pub supports_agent_steer: bool,
     pub managed: bool,
     #[serde(default)]
     pub installation_scope: Option<String>,

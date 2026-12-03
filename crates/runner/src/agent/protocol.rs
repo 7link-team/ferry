@@ -1,13 +1,26 @@
 //! Native wire adaptation, independent of sockets and process ownership.
 //! Codex: https://developers.openai.com/codex/app-server/
 use anyhow::{Result, bail, ensure};
-use ferry_protocol::agent::{Event, Input, Outcome, Permission, Request, Runtime, Usage};
+use ferry_protocol::agent::{
+    Event, Input, Outcome, Permission, Request, Runtime, ToolOutput, Usage,
+};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 mod acp;
 mod pi;
 
 /// CLIs driven through the Agent Client Protocol.
+/// JSON-RPC ids at and above this are steering requests, never lifecycle ones.
+const STEER_IDS: u64 = 1_000_000;
+
+/// The sub-agent tool a Claude stream message belongs to.
+fn parent_tool(value: &Value) -> Option<String> {
+    value["parent_tool_use_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
 pub(super) fn is_acp(runtime: Runtime) -> bool {
     matches!(
         runtime,
@@ -42,6 +55,13 @@ pub(super) struct Protocol {
     ready: bool,
     pending: HashMap<String, Pending>,
     streamed: HashMap<String, String>,
+    /// Tools in flight: when each started and its name, for completion events.
+    started: HashMap<String, (std::time::Instant, String)>,
+    /// Codex sub-agent threads, each mapped to the collab call that spawned it.
+    codex_children: HashMap<String, String>,
+    next_steer: u64,
+    /// Steers that arrived before the CLI could take one, in order.
+    held: Vec<String>,
     usage: Option<Usage>,
     /// A new invocation gets a distinct token namespace, even if native ids repeat.
     scope: String,
@@ -62,6 +82,10 @@ impl Protocol {
             ready: false,
             pending: HashMap::new(),
             streamed: HashMap::new(),
+            started: HashMap::new(),
+            codex_children: HashMap::new(),
+            next_steer: STEER_IDS,
+            held: Vec::new(),
             usage: None,
             scope,
             next_request: 0,
@@ -93,6 +117,17 @@ impl Protocol {
     }
 
     pub fn receive(&mut self, value: Value) -> Result<Step> {
+        let mut step = self.dispatch(value)?;
+        // Hand over steers held until the CLI was ready for them.
+        while !self.held.is_empty() {
+            let Some(write) = self.steer_write(&self.held[0].clone()) else { break };
+            self.held.remove(0);
+            step.writes.push(write);
+        }
+        Ok(step)
+    }
+
+    fn dispatch(&mut self, value: Value) -> Result<Step> {
         match self.request.runtime {
             Runtime::Codex => self.codex(value),
             Runtime::Claude => self.claude(value),
@@ -103,8 +138,10 @@ impl Protocol {
     }
 
     pub fn input(&mut self, input: Input) -> Result<Step> {
-        let Input::Decision { request_id, allow } = input else {
-            bail!("cancel is handled by the process owner")
+        let (request_id, allow) = match input {
+            Input::Decision { request_id, allow } => (request_id, allow),
+            Input::Steer { text } => return self.steer(text),
+            _ => bail!("cancel is handled by the process owner"),
         };
         let pending = self
             .pending
@@ -177,6 +214,38 @@ impl Protocol {
         })
     }
 
+    /// A message for the running turn, written where the CLI reads its input.
+    /// One that arrives before the CLI can take it waits for that moment.
+    fn steer(&mut self, text: String) -> Result<Step> {
+        ensure!(
+            matches!(self.request.runtime, Runtime::Claude | Runtime::Codex),
+            "steer unsupported"
+        );
+        let mut step = Step::default();
+        match self.held.is_empty().then(|| self.steer_write(&text)).flatten() {
+            Some(write) => step.writes.push(write),
+            None => self.held.push(text),
+        }
+        Ok(step)
+    }
+
+    fn steer_write(&mut self, text: &str) -> Option<Value> {
+        if !self.ready || self.session.is_none() {
+            return None;
+        }
+        Some(match self.request.runtime {
+            Runtime::Claude => json!({"type":"user","message":{"role":"user","content":text},
+                "parent_tool_use_id":null,"session_id":self.session.clone().unwrap_or_default()}),
+            _ => {
+                let turn = self.turn.clone()?;
+                let id = self.next_steer;
+                self.next_steer += 1;
+                json!({"id":id,"method":"turn/steer","params":{"threadId":self.session,
+                    "expectedTurnId":turn,"input":[{"type":"text","text":text}]}})
+            }
+        })
+    }
+
     fn bind(&mut self, id: &str) -> Result<Event> {
         ensure!(
             !id.is_empty() && id.len() <= 256,
@@ -194,16 +263,136 @@ impl Protocol {
         })
     }
 
+    /// Duration and name of a tool that just completed, if it was seen starting.
+    fn finish(&mut self, id: &str) -> (Option<u64>, String) {
+        match self.started.remove(id) {
+            Some((at, name)) => (Some(at.elapsed().as_millis() as u64), name),
+            None => (None, String::new()),
+        }
+    }
+
     fn text(&mut self, id: &str, text: &str, replace: bool) -> Event {
         Event::Text {
             item_id: id.into(),
             text: text.into(),
             replace,
+            parent_item_id: None,
         }
+    }
+
+    /// One Codex item notification, on the main thread or a sub-agent's.
+    fn codex_item(&mut self, method: &str, params: &Value) -> Result<Step> {
+        let mut step = Step::default();
+        if method == "item/agentMessage/delta" {
+            let id = params["itemId"].as_str().unwrap_or("");
+            let delta = params["delta"].as_str().unwrap_or("");
+            ensure!(!id.is_empty(), "missing native item id");
+            self.streamed.entry(id.into()).or_default().push_str(delta);
+            step.events.push(self.text(id, delta, false));
+            return Ok(step);
+        }
+        let item = &params["item"];
+        let id = item["id"].as_str().unwrap_or("");
+        let kind = item["type"].as_str().unwrap_or("");
+        if kind == "agentMessage" && method == "item/completed" {
+            let text = item["text"].as_str().unwrap_or("");
+            if self.streamed.remove(id).as_deref() != Some(text) {
+                step.events.push(self.text(id, text, true));
+            }
+            return Ok(step);
+        }
+        if kind == "collabAgentToolCall" {
+            for thread in item["receiverThreadIds"].as_array().into_iter().flatten() {
+                if let Some(thread) = thread.as_str() {
+                    self.codex_children.insert(thread.into(), id.into());
+                }
+            }
+        }
+        if !matches!(
+            kind,
+            "commandExecution" | "fileChange" | "mcpToolCall" | "collabAgentToolCall"
+        ) {
+            return Ok(step);
+        }
+        let completed = method == "item/completed";
+        let failed = matches!(item["status"].as_str(), Some("failed" | "declined"))
+            || item["exitCode"].as_i64().is_some_and(|code| code != 0);
+        let output = match kind {
+            "commandExecution" if completed => {
+                let (text, truncated) =
+                    super::output::clip_output(item["aggregatedOutput"].as_str().unwrap_or(""));
+                Some(ToolOutput {
+                    text,
+                    truncated,
+                    exit_code: item["exitCode"].as_i64().map(|code| code as i32),
+                    diff: None,
+                })
+            }
+            "fileChange" if completed => {
+                let diff = item["changes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|change| {
+                        format!(
+                            "--- {}\n{}",
+                            change["path"].as_str().unwrap_or(""),
+                            change["diff"].as_str().unwrap_or("")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let (diff, truncated) = super::output::clip_output(&diff);
+                Some(ToolOutput {
+                    text: String::new(),
+                    truncated,
+                    exit_code: None,
+                    diff: Some(diff),
+                })
+            }
+            _ => None,
+        };
+        step.events.push(Event::Tool {
+            item_id: id.into(),
+            name: match kind {
+                "collabAgentToolCall" => item["tool"].as_str().unwrap_or(kind),
+                _ => kind,
+            }
+            .into(),
+            input: match kind {
+                "commandExecution" => item.get("command"),
+                "fileChange" => item.get("changes"),
+                "mcpToolCall" => item.get("arguments"),
+                "collabAgentToolCall" => item.get("prompt"),
+                _ => None,
+            }
+            .filter(|value| !value.is_null())
+            .cloned(),
+            state: if !completed {
+                "running"
+            } else if failed {
+                "failed"
+            } else {
+                "finished"
+            }
+            .into(),
+            duration_ms: item["durationMs"].as_u64(),
+            output,
+            parent_item_id: None,
+        });
+        Ok(step)
     }
 
     fn codex(&mut self, value: Value) -> Result<Step> {
         if value.get("method").is_none() {
+            // Steering is best effort: a turn that already ended rejects it,
+            // and that is no reason to fail the turn it was meant for.
+            if value["id"].as_u64().is_some_and(|id| id >= STEER_IDS) {
+                if let Some(error) = value.get("error") {
+                    tracing::warn!(%error, "Codex 拒绝了插话");
+                }
+                return Ok(Step::default());
+            }
             ensure!(
                 value.get("error").is_none(),
                 "Codex rejected a protocol request"
@@ -275,6 +464,28 @@ impl Protocol {
         let relevant = method.starts_with("turn/")
             || method.starts_with("item/")
             || method == "thread/tokenUsage/updated";
+        // A sub-agent runs on its own thread: its items belong to the collab
+        // call that spawned it, and its turn lifecycle is not this turn's.
+        let child = params["threadId"]
+            .as_str()
+            .and_then(|thread| self.codex_children.get(thread))
+            .cloned();
+        if let Some(parent) = child {
+            return match method {
+                "item/started" | "item/completed" | "item/agentMessage/delta" => {
+                    let mut step = self.codex_item(method, params)?;
+                    for event in &mut step.events {
+                        if let Event::Tool { parent_item_id, .. }
+                        | Event::Text { parent_item_id, .. } = event
+                        {
+                            *parent_item_id = Some(parent.clone());
+                        }
+                    }
+                    Ok(step)
+                }
+                _ => Ok(Step::default()),
+            };
+        }
         if relevant {
             ensure!(
                 self.session
@@ -323,44 +534,8 @@ impl Protocol {
                 }
                 self.turn = Some(id.into());
             }
-            "item/agentMessage/delta" => {
-                let id = params["itemId"].as_str().unwrap_or("");
-                let delta = params["delta"].as_str().unwrap_or("");
-                ensure!(!id.is_empty(), "missing native item id");
-                self.streamed.entry(id.into()).or_default().push_str(delta);
-                step.events.push(self.text(id, delta, false));
-            }
-            "item/started" | "item/completed" => {
-                let item = &params["item"];
-                let id = item["id"].as_str().unwrap_or("");
-                if item["type"] == "agentMessage" && method == "item/completed" {
-                    let text = item["text"].as_str().unwrap_or("");
-                    if self.streamed.remove(id).as_deref() != Some(text) {
-                        step.events.push(self.text(id, text, true));
-                    }
-                } else if matches!(
-                    item["type"].as_str(),
-                    Some("commandExecution" | "fileChange" | "mcpToolCall")
-                ) {
-                    step.events.push(Event::Tool {
-                        item_id: id.into(),
-                        name: item["type"].as_str().unwrap().into(),
-                        input: match item["type"].as_str() {
-                            Some("commandExecution") => item.get("command"),
-                            Some("fileChange") => item.get("changes"),
-                            Some("mcpToolCall") => item.get("arguments"),
-                            _ => None,
-                        }
-                        .filter(|value| !value.is_null())
-                        .cloned(),
-                        state: if method == "item/started" {
-                            "running"
-                        } else {
-                            "finished"
-                        }
-                        .into(),
-                    });
-                }
+            "item/agentMessage/delta" | "item/started" | "item/completed" => {
+                step = self.codex_item(method, params)?;
             }
             "thread/tokenUsage/updated" => {
                 let usage = &params["tokenUsage"]["last"];
@@ -443,6 +618,7 @@ impl Protocol {
                     self.ready && self.session.is_some(),
                     "assistant output before initialization"
                 );
+                let parent = parent_tool(&value);
                 if let Some(content) = value["message"]["content"].as_array() {
                     let id = value["message"]["id"].as_str().unwrap_or("assistant");
                     let text = content
@@ -451,16 +627,72 @@ impl Protocol {
                         .filter_map(|v| v["text"].as_str())
                         .collect::<String>();
                     if !text.is_empty() {
-                        step.events.push(self.text(id, &text, true));
+                        let mut event = self.text(id, &text, true);
+                        if let Event::Text { parent_item_id, .. } = &mut event {
+                            *parent_item_id = parent.clone();
+                        }
+                        step.events.push(event);
                     }
                     for item in content.iter().filter(|v| v["type"] == "tool_use") {
+                        let item_id = item["id"].as_str().unwrap_or("").to_owned();
+                        let name = item["name"].as_str().unwrap_or("").to_owned();
+                        self.started
+                            .insert(item_id.clone(), (std::time::Instant::now(), name.clone()));
                         step.events.push(Event::Tool {
-                            item_id: item["id"].as_str().unwrap_or("").into(),
-                            name: item["name"].as_str().unwrap_or("").into(),
+                            item_id,
+                            name,
                             input: item.get("input").filter(|value| !value.is_null()).cloned(),
                             state: "running".into(),
+                            duration_ms: None,
+                            output: None,
+                            parent_item_id: parent.clone(),
                         });
                     }
+                }
+            }
+            Some("user") => {
+                // Tool results come back as user messages; anything else here is
+                // the CLI echoing a prompt and is not news.
+                let parent = parent_tool(&value);
+                for block in value["message"]["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|v| v["type"] == "tool_result")
+                {
+                    let Some(id) = block["tool_use_id"].as_str().filter(|id| !id.is_empty()) else {
+                        continue;
+                    };
+                    let raw = match &block["content"] {
+                        Value::String(text) => text.clone(),
+                        Value::Array(parts) => parts
+                            .iter()
+                            .filter_map(|part| part["text"].as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                        _ => String::new(),
+                    };
+                    let (text, truncated) = super::output::clip_output(&raw);
+                    let (duration_ms, name) = self.finish(id);
+                    step.events.push(Event::Tool {
+                        item_id: id.into(),
+                        name,
+                        input: None,
+                        state: if block["is_error"] == true {
+                            "failed"
+                        } else {
+                            "finished"
+                        }
+                        .into(),
+                        parent_item_id: parent.clone(),
+                        output: Some(ToolOutput {
+                            text,
+                            truncated,
+                            exit_code: None,
+                            diff: None,
+                        }),
+                        duration_ms,
+                    });
                 }
             }
             Some("result") => {

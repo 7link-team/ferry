@@ -586,11 +586,17 @@ impl Session<'_> {
         outcome: &mut Option<Outcome>,
     ) {
         match event {
+            // A sub-agent's words are its own process, not the step's output.
+            Event::Text {
+                parent_item_id: Some(_),
+                ..
+            } => {}
             // Message text folds per item: deltas append, a replacement is authoritative.
             Event::Text {
                 item_id,
                 text,
                 replace,
+                ..
             } => match texts.iter_mut().find(|(id, _)| *id == item_id) {
                 Some((_, current)) if replace => *current = text,
                 Some((_, current)) => current.push_str(&text),

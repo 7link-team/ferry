@@ -8,9 +8,14 @@ import { cliToolLabel } from "../../shared/forms/cli-tools";
 import { randomUUID } from "../../shared/uuid";
 import { IdentityAvatar, type AvatarValue } from "../../shared/ui/identity-avatar";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ApiError, api, errorText } from "../../shared/api/api";
-import { canResumeSession } from "../../shared/api/session";
-import { watchPageResume } from "../../shared/api/use-auto-refresh";
+import { api, errorText } from "../../shared/api/api";
+import { useLive } from "./use-live";
+import { NodeTimeline } from "./NodeTimeline";
+import { buildForest, type LiveEvent, type RunNode } from "./run-tree";
+import { RunTreeBlock } from "./RunTreeBlock";
+import { RunStatusBar } from "./RunStatusBar";
+import { RunThreadPanel } from "./RunThreadPanel";
+import { usePhone } from "../../shared/ui/use-phone";
 import { base } from "../../shared/api/resource";
 import { AlertDialog, Dialog } from "radix-ui";
 import { toast } from "sonner";
@@ -131,6 +136,22 @@ interface ConversationData {
   members_version: string;
   threads?: RoomThread[];
 }
+const readRunView = () => {
+  const query = new URLSearchParams(location.search);
+  const root = query.get("run");
+  return root ? { root, node: query.get("node") ?? "" } : undefined;
+};
+const runUrl = (view: { root: string; node: string } | undefined) => {
+  const url = new URL(location.href);
+  if (view) {
+    url.searchParams.set("run", view.root);
+    url.searchParams.set("node", view.node);
+  } else {
+    url.searchParams.delete("run");
+    url.searchParams.delete("node");
+  }
+  return url;
+};
 const fetchConversation = (endpoint: string, init?: RequestInit) =>
   api<ConversationData>(endpoint, init).then(row => normalizeRoom(row));
 interface Event {
@@ -309,7 +330,6 @@ export function Conversation({
   const [search, setSearch] = useState("");
   const [newBelow, setNewBelow] = useState(false);
   const [error, setError] = useState("");
-  const [connection, setConnection] = useState("");
   const [busy, setBusy] = useState(false);
   const pending = useRef<{ signature: string; client_id: string } | undefined>(
     undefined,
@@ -358,6 +378,16 @@ export function Conversation({
       let list = index.get(turn_id);
       if (!list) index.set(turn_id, (list = []));
       list.push(event);
+    }
+    return index;
+  }, [events]);
+  // Every event per turn, for the live step timeline of a running reply.
+  const turnLive = useMemo(() => {
+    const index = new Map<string, LiveEvent[]>();
+    for (const item of events) {
+      let list = index.get(item.turn_id);
+      if (!list) index.set(item.turn_id, (list = []));
+      list.push(item as LiveEvent);
     }
     return index;
   }, [events]);
@@ -412,71 +442,74 @@ export function Conversation({
       node?.removeEventListener("scroll", mark);
     };
   }, [lastMessage, endpoint, activity, thread, executing]);
-  useEffect(() => {
-    let controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    async function refresh(controller: AbortController) {
-      if (document.hidden) return;
-      try {
-        const revision = decisionRevision.current;
-        const row = await fetchConversation(endpoint, {
-          signal: controller.signal,
-        });
-        if (controller.signal.aborted) return;
-        const snapshot = JSON.stringify(row);
-        if (revision === decisionRevision.current && snapshot !== applied.current) {
-          applied.current = snapshot;
-          setData(row);
-        }
-        let more = true;
-        while (more && !controller.signal.aborted) {
-          const result = await api<{
-            items: Event[];
-            next: number;
-            has_more: boolean;
-          }>(`${endpoint}/events?after=${cursor.current}`, {
-            signal: controller.signal,
-          });
-          if (controller.signal.aborted) return;
-          const previous = cursor.current;
-          cursor.current = result.next;
-          const fresh = result.items.filter((event) => event.sequence > previous);
-          if (fresh.length) setEvents((old) => [...old, ...fresh]);
-          more = result.has_more;
-        }
-        setConnection("");
-      } catch (cause) {
-        if (controller.signal.aborted) return;
-        if (
-          cause instanceof ApiError &&
-          [401, 403, 404].includes(cause.status) &&
-          !(cause.status === 401 && canResumeSession())
-        ) {
-          setData(undefined);
-          setEvents([]);
-          cursor.current = 0;
-          applied.current = "";
-        }
-        setConnection(errorText(cause));
-      } finally {
-        if (!controller.signal.aborted && !document.hidden)
-          timer = setTimeout(() => void refresh(controller), 1000);
+  const liveFeed = useLive(endpoint, {
+    cursor,
+    load: async (signal) => {
+      const revision = decisionRevision.current;
+      const row = await fetchConversation(endpoint, { signal });
+      if (signal.aborted) return;
+      const snapshot = JSON.stringify(row);
+      if (revision === decisionRevision.current && snapshot !== applied.current) {
+        applied.current = snapshot;
+        setData(row);
       }
-    }
+    },
+    onEvents: (fresh) => setEvents((old) => [...old, ...(fresh as Event[])]),
+    onLost: () => {
+      setData(undefined);
+      setEvents([]);
+      cursor.current = 0;
+      applied.current = "";
+    },
+  });
+  const connection = liveFeed.connection;
+  const phone = usePhone();
+  // Finished trees come from /runs; live ones replace them by root.
+  const [listed, setListed] = useState<RunNode[]>([]);
+  const liveRoots = useMemo(
+    () => [...new Set(liveFeed.nodes.map((node) => node.root_message_id))].sort().join(","),
+    [liveFeed.nodes],
+  );
+  useEffect(() => {
+    const controller = new AbortController();
+    api<{ items?: unknown }>(`${endpoint}/runs`, { signal: controller.signal })
+      .then((page) => { if (!controller.signal.aborted) setListed(Array.isArray(page?.items) ? (page.items as RunNode[]) : []); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [endpoint, liveRoots]);
+  const forest = useMemo(() => {
+    const live = new Set(liveFeed.nodes.map((node) => node.root_message_id));
+    return buildForest([...listed.filter((node) => !live.has(node.root_message_id)), ...liveFeed.nodes]);
+  }, [listed, liveFeed.nodes]);
+  // The open run thread lives in the address (?run=<root>&node=<node>), so
+  // reload, share and the phone's back button all work.
+  const [runView, setRunView] = useState(readRunView);
+  useEffect(() => {
+    const sync = () => setRunView(readRunView());
+    window.addEventListener("popstate", sync);
+    return () => window.removeEventListener("popstate", sync);
+  }, []);
+  const openRun = (nodeId: string) => {
+    const node = [...listed, ...liveFeed.nodes].find((item) => item.id === nodeId);
+    if (!node) return;
+    const view = { root: node.root_message_id, node: nodeId };
+    if (runView) history.replaceState(history.state, "", runUrl(view));
+    else history.pushState({ ...(history.state ?? {}), ferryRun: true }, "", runUrl(view));
+    setRunView(view);
+  };
+  const selectRunNode = (nodeId: string) => {
+    if (!runView) return;
+    const view = { root: runView.root, node: nodeId };
+    history.replaceState(history.state, "", runUrl(view));
+    setRunView(view);
+  };
+  const closeRun = () => {
+    if ((history.state as { ferryRun?: boolean } | null)?.ferryRun) history.back();
+    else history.replaceState(history.state, "", runUrl(undefined));
+    setRunView(undefined);
+  };
+  useEffect(() => {
     applied.current = "";
-    const resume = () => {
-      controller.abort();
-      clearTimeout(timer);
-      controller = new AbortController();
-      void refresh(controller);
-    };
-    const stop = watchPageResume(resume);
-    if (!document.hidden) void refresh(controller);
-    return () => {
-      stop();
-      controller.abort();
-      clearTimeout(timer);
-    };
   }, [endpoint]);
   const messageVersion = data?.messages
     .map((message) => `${message.id}:${message.prompt.length}`)
@@ -485,7 +518,7 @@ export function Conversation({
     if (follow.current && scroll.current)
       scroll.current.scrollTop = scroll.current.scrollHeight;
     else if (data?.messages.length) setNewBelow(true);
-  }, [messageVersion, data?.turns.length]);
+  }, [messageVersion, data?.turns.length, events.length]);
   const loaded = !!data;
   useEffect(() => {
     const node = scroll.current;
@@ -622,6 +655,11 @@ export function Conversation({
     } finally {
       setBusy(false);
     }
+  }
+  /** A follow-up for the Agent that ran a turn (rooms address that Agent). */
+  function runMessage(text: string, turnId: string) {
+    const turn = data?.turns.find((item) => item.id === turnId);
+    return send(undefined, { prompt: text, targets: data?.kind === "group" && turn?.agent_id ? [turn.agent_id] : [] });
   }
   async function removeConversation() {
     setDeleting(true);
@@ -1031,6 +1069,8 @@ export function Conversation({
                   dayKey(previous.created_at, timezone, "device") !==
                     dayKey(date, timezone, "device"));
               const reply = m?.role === "assistant" ? m : undefined;
+              // While a reply runs and its events are here, show them as they happen.
+              const running = !!turn && m?.role !== "user" && active(turn.state) && !!turnLive.get(turn.id)?.length;
               const items =
                 (m?.role !== "user" && turn ? turnItems.get(turn.id) : undefined) ?? NO_ITEMS;
               return (
@@ -1164,7 +1204,7 @@ export function Conversation({
                       )}
                       <div className="space-y-3">
                         {turn?.purpose === "introduction" && <p data-model-introduction className="text-xs text-muted-foreground">{t("modelIntroduction")}</p>}
-                        {reply && !reply.retracted_at && (
+                        {reply && !reply.retracted_at && !running && (
                           <div
                             data-agent-text
                             className="min-w-0 text-sm leading-relaxed break-words"
@@ -1194,22 +1234,30 @@ export function Conversation({
                           const turnActivity = turnEvents.get(turn.id) ?? NO_EVENTS;
                           const hasDetails = !!turnActivity.length || !!items.size || !!turn.usage || Object.values(turn.decisions).some((decision) => decision.decision !== null || turn.state !== "running");
                           const counts = timelineSummary(turnActivity, turn.decisions, turn);
+                          const card = ([request, decision]: (typeof live)[number]) => (
+                            <PendingDecisionCard
+                              key={request}
+                              request={request}
+                              decision={decision}
+                              canDecide={runnable && owner}
+                              ownerName={ownerName}
+                              busy={busy}
+                              onDecide={(allow) => void act(`/turns/${turn.id}/decisions`, { request_id: request, allow }, () => updateDecision(turn.id, request, { decision: allow }))}
+                            />
+                          );
+                          const placed = running
+                            ? new Set((turnLive.get(turn.id) ?? []).flatMap(({ event }) => event.type === "approval" && event.request_id ? [event.request_id] : []))
+                            : new Set<string>();
                           return (
                             <>
+                              {running && (
+                                <NodeTimeline nodeId={`turn:${turn.id}`} events={turnLive.get(turn.id)!} endpoint={endpoint} streaming
+                                  renderApproval={(request) => { const found = live.find(([id]) => id === request); return found ? card(found) : null; }} />
+                              )}
                               {questions.map(([request,decision])=><QuestionCard key={request} request={request} decision={decision} canAnswer={owner&&permissions.has("conversations.run")} busy={busy} executing={active(turn.state)} onAnswer={async response=>{
                                 setBusy(true);try {await api(endpoint+`/turns/${turn.id}/question-answers`,{method:"POST",body:JSON.stringify({request_id:request,...response})});decisionRevision.current++;setData(await fetchConversation(endpoint));}finally{setBusy(false);}
                               }}/>) }
-                              {live.map(([request, decision]) => (
-                                <PendingDecisionCard
-                                  key={request}
-                                  request={request}
-                                  decision={decision}
-                                  canDecide={runnable && owner}
-                                  ownerName={ownerName}
-                                  busy={busy}
-                                  onDecide={(allow) => void act(`/turns/${turn.id}/decisions`, { request_id: request, allow }, () => updateDecision(turn.id, request, { decision: allow }))}
-                                />
-                              ))}
+                              {live.filter(([request]) => !placed.has(request)).map(card)}
                               {ended.map(([request, decision]) => (
                                 <EndedDecisionCard
                                   key={request}
@@ -1382,6 +1430,11 @@ export function Conversation({
                         )}
                       </div>
                     )}
+                    {m && (m.role === "user" || m.role === "relay") && forest.has(m.id) && (
+                      <div className={`min-w-0 basis-full ${own ? "flex justify-end" : "sm:ps-12"}`}>
+                        <RunTreeBlock roots={forest.get(m.id)!} group={data.kind === "group"} onOpen={openRun} />
+                      </div>
+                    )}
                   </article>
                 </Fragment>
               );
@@ -1424,6 +1477,29 @@ export function Conversation({
       )}
       {data.kind === "group" && data.turns.some(turn => turn.state === "held") && (
         <HeldRelays endpoint={endpoint} onChanged={async () => setData(await fetchConversation(endpoint))} />
+      )}
+      <RunStatusBar nodes={liveFeed.nodes} compact={phone} onOpen={openRun} />
+      {runView && (
+        <RunThreadPanel
+          endpoint={endpoint}
+          root={runView.root}
+          node={runView.node}
+          nodes={[...listed, ...liveFeed.nodes]}
+          events={events as LiveEvent[]}
+          canAct={(turnId) => permissions.has("conversations.run") && data.turns.find((turn) => turn.id === turnId)?.owner_id === data.viewer_id}
+          onSelect={selectRunNode}
+          onClose={closeRun}
+          onQueue={async (text, turnId) => {
+            if (data.kind === "group") return runMessage(text, turnId);
+            // Private chats queue in the page and send once this reply ends,
+            // never over something the user is already writing.
+            if (draft.trim() && draft !== text) return false;
+            setDraft(text);
+            setQueue({ after: turnId, state: "waiting" });
+            return true;
+          }}
+          onMessage={runMessage}
+        />
       )}
       <div className="shrink-0 px-3 pb-3 pt-2 sm:px-6 sm:pb-5">
         {error && (

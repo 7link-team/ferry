@@ -63,6 +63,7 @@ fn reply(session: &str, text: &str) -> Vec<AgentStep> {
             item_id: "answer".into(),
             text: text.into(),
             replace: true,
+            parent_item_id: None,
         }),
         AgentStep::Event(Event::Finished {
             outcome: Outcome::Completed,
@@ -592,6 +593,7 @@ fn producing(session: &str, writes: &[(&str, &str)], text: &str) -> Vec<AgentSte
         item_id: "answer".into(),
         text: text.into(),
         replace: true,
+        parent_item_id: None,
     }));
     steps.push(AgentStep::Event(Event::Finished {
         outcome: Outcome::Completed,
@@ -779,11 +781,13 @@ async fn resource_policy_checks_final_queued_events_before_persisting_them() {
                     item_id: "first".into(),
                     text: "a".repeat(64),
                     replace: true,
+                    parent_item_id: None,
                 }),
                 AgentStep::Event(Event::Text {
                     item_id: "second".into(),
                     text: "must-not-store".repeat(5),
                     replace: true,
+                    parent_item_id: None,
                 }),
                 AgentStep::Event(Event::Finished {
                     outcome: Outcome::Completed,

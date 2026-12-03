@@ -1120,6 +1120,7 @@ setTimeout(()=>process.exit(0),2500);
                                 item_id: id.to_string(),
                                 text: "x".repeat(1024 * 1024),
                                 replace: false,
+                                parent_item_id: None,
                             })
                             .await
                             .unwrap();

@@ -12,6 +12,10 @@ mod questions;
 mod relay;
 mod room_agents;
 pub(crate) mod run;
+mod runs;
+mod steers;
+#[cfg(test)]
+mod steers_tests;
 #[cfg(test)]
 mod tests;
 mod threads;
@@ -64,6 +68,12 @@ pub fn routes() -> Router<AppState> {
             post(placement::rebind),
         )
         .route("/{workspace}/conversations/{id}/events", get(history))
+        .route("/{workspace}/conversations/{id}/live", get(runs::live))
+        .route("/{workspace}/conversations/{id}/runs", get(runs::runs))
+        .route(
+            "/{workspace}/conversations/{id}/events/{sequence}",
+            get(event_detail),
+        )
         .route(
             "/{workspace}/conversations/{id}/approval-mode",
             axum::routing::put(approval::update),
@@ -77,6 +87,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/{workspace}/conversations/{id}/turns/{turn}/cancellations",
             post(cancel),
+        )
+        .route(
+            "/{workspace}/conversations/{id}/turns/{turn}/steers",
+            post(steers::create),
         )
         .route(
             "/{workspace}/conversations/{id}/turns/{turn}/decisions",
@@ -958,12 +972,16 @@ async fn history(
     if cursor.after < 0 {
         return Err(invalid());
     }
+    Ok(Json(history_page(&s.db, id, cursor.after).await?))
+}
+/// Events after a sequence, with tool output cut to previews.
+async fn history_page(conn: &sea_orm::DatabaseConnection, id: Id, after: i64) -> Result<Value> {
     let mut stream = events::Entity::find()
         .filter(events::Column::ConversationId.eq(id))
-        .filter(events::Column::Sequence.gt(cursor.after))
+        .filter(events::Column::Sequence.gt(after))
         .order_by_asc(events::Column::Sequence)
         .limit(200)
-        .stream(&s.db)
+        .stream(conn)
         .await?;
     let mut rows = Vec::new();
     let mut bytes = 0;
@@ -979,9 +997,64 @@ async fn history(
         rows.push(row);
         has_more = rows.len() == 200;
     }
+    Ok(
+        json!({"items":rows.iter().map(|r|json!({"sequence":r.sequence,"turn_id":Id::from(r.turn_id),"event":preview(serde_json::from_str::<Value>(&r.payload).unwrap_or(Value::Null)),"created_at":r.created_at})).collect::<Vec<_>>(),
+        "next":rows.last().map_or(after,|r|r.sequence),"has_more":has_more}),
+    )
+}
+/// Lines and bytes of tool output an event list carries; the rest is fetched
+/// one event at a time.
+const PREVIEW_LINES: usize = 10;
+const PREVIEW_BYTES: usize = 1024;
+
+/// Cuts a tool event's output text and diff to a preview. `truncated` stays
+/// true when the Runner already cut it, and becomes true when this cuts more.
+pub(super) fn preview(mut event: Value) -> Value {
+    let Some(output) = event.get_mut("output").and_then(Value::as_object_mut) else {
+        return event;
+    };
+    let mut cut = false;
+    for key in ["text", "diff"] {
+        let Some(full) = output.get(key).and_then(Value::as_str) else {
+            continue;
+        };
+        let mut end = full
+            .match_indices('\n')
+            .nth(PREVIEW_LINES - 1)
+            .map_or(full.len(), |(at, _)| at + 1)
+            .min(PREVIEW_BYTES);
+        while !full.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end < full.len() {
+            let short = full[..end].to_owned();
+            output.insert(key.into(), json!(short));
+            cut = true;
+        }
+    }
+    if cut {
+        output.insert("truncated".into(), json!(true));
+    }
+    event
+}
+
+/// One event in full; the list carries only previews of tool output.
+async fn event_detail(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id, sequence)): Path<(String, Id, i64)>,
+) -> Result<Json<Value>> {
+    find(&s.db, &scope, id).await?;
+    let row = events::Entity::find()
+        .filter(events::Column::ConversationId.eq(id))
+        .filter(events::Column::Sequence.eq(sequence))
+        .one(&s.db)
+        .await?
+        .ok_or_else(ApiError::missing)?;
     Ok(Json(
-        json!({"items":rows.iter().map(|r|json!({"sequence":r.sequence,"turn_id":Id::from(r.turn_id),"event":serde_json::from_str::<Value>(&r.payload).unwrap_or(Value::Null),"created_at":r.created_at})).collect::<Vec<_>>(),
-        "next":rows.last().map_or(cursor.after,|r|r.sequence),"has_more":has_more}),
+        json!({"sequence":row.sequence,"turn_id":Id::from(row.turn_id),
+        "event":serde_json::from_str::<Value>(&row.payload).unwrap_or(Value::Null),
+        "created_at":row.created_at}),
     ))
 }
 async fn find_turn(

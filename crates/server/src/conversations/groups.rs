@@ -498,6 +498,7 @@ pub(super) async fn send_message(
                 state: "queued",
                 hop: 0,
                 caller: 0,
+                caller_turn: 0,
             },
         )
         .await?;
@@ -677,6 +678,8 @@ pub(super) struct Queued<'a> {
     pub state: &'static str,
     pub hop: i64,
     pub caller: i64,
+    /// The turn that relayed this one; 0 when a person asked.
+    pub caller_turn: i64,
 }
 pub(super) async fn queue_turn(
     s: &AppState,
@@ -724,6 +727,7 @@ pub(super) async fn queue_turn(
             chat_agent_id: a.id,
             hop: q.hop,
             caller_chat_agent_id: q.caller,
+            caller_turn_id: q.caller_turn,
         }
         .into_active_model(),
     )

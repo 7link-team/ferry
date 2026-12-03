@@ -262,6 +262,10 @@ pub async fn scheduler(s: AppState, mut stop: watch::Receiver<bool>) {
                 if ticks % 10 == 0 && let Err(error) = super::threads::sweep(&s).await {
                     tracing::warn!(%error, "Cannot report room runs");
                 }
+                // Steers whose turn ended before taking them become messages.
+                if ticks % 10 == 5 && let Err(error) = super::steers::settle(&s).await {
+                    tracing::warn!(error = %error.1, "Cannot queue undelivered steers");
+                }
                 let policy = match crate::accounts::resource_policy::load(&s.db).await { Ok(policy) => policy, Err(error) => {tracing::warn!(%error,"Cannot read conversation resource policy");continue;} };
                 if policy.conversation_concurrent_runs.is_some_and(|limit| tasks.len() as u64 >= limit) {continue;}
                 let mut query=turns::Entity::find().filter(sea_orm::Condition::any()
@@ -273,7 +277,10 @@ pub async fn scheduler(s: AppState, mut stop: watch::Receiver<bool>) {
                 match rows {
                     Ok(rows)=>for row in rows {
                         let s=s.clone();let stop=stop.clone();
-                        tasks.spawn(async move {if let Err(e)=execute(s,row.id.into(),stop).await {tracing::warn!(error=%e.1,"Conversation execution interrupted");}});
+                        tasks.spawn(async move {
+                            if let Err(e)=execute(s.clone(),row.id.into(),stop).await {tracing::warn!(error=%e.1,"Conversation execution interrupted");}
+                            if let Err(e)=super::steers::settle(&s).await {tracing::warn!(error=%e.1,"Cannot queue undelivered steers");}
+                        });
                     },
                     Err(e)=>tracing::warn!(error=%e,"Cannot poll conversation turns"),
                 }
@@ -516,10 +523,16 @@ pub(super) async fn append(
     let (tx, mut current, mut c) = leased(s, row, owner).await?;
     let event_id = s.next_id()?;
     match &event {
+        // A sub-agent's words are part of its own process, not the reply.
+        Event::Text {
+            parent_item_id: Some(_),
+            ..
+        } => {}
         Event::Text {
             item_id,
             text,
             replace,
+            ..
         } => {
             let execution = groups::execution(&tx, &current, c.clone()).await?;
             messages::append_text(
@@ -597,7 +610,7 @@ pub(super) async fn heartbeat(
     row: &turns::Model,
     owner: &str,
 ) -> Result<(bool, Vec<Input>)> {
-    let (tx, mut current, c) = leased(s, row, owner).await?;
+    let (tx, mut current, mut c) = leased(s, row, owner).await?;
     // Resolve the current account and grants in the same serialized transaction.
     let scope =
         Scope::for_actor_in(&tx, current.workspace_id.into(), current.owner_id.into()).await?;
@@ -943,12 +956,16 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
     loop {
         tokio::select! {
             permit=inputs.reserve(),if !pending_inputs.is_empty() && !stopping => match permit {
-                Ok(permit) => { permit.send(pending_inputs.pop_front().unwrap()); },
+                Ok(permit) => {
+                    let (input, steer) = pending_inputs.pop_front().unwrap();
+                    permit.send(input);
+                    if let Some(id) = steer { super::steers::delivered(&s, id).await?; }
+                },
                 Err(_) => { cancel.send_replace(true); stopping=true; }
             },
             Some(result)=tool_tasks.join_next(),if !tool_tasks.is_empty()=> {
                 if let Ok((request_id,result))=result {
-                    if !result.is_null() { pending_inputs.push_back(Input::PlatformResult{request_id,result}); }
+                    if !result.is_null() { pending_inputs.push_back((Input::PlatformResult{request_id,result},None)); }
                 } else { cancel.send_replace(true);stopping=true; }
             },
             result=&mut running=>{
@@ -1010,7 +1027,10 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                                 continue;
                             }
                         }
-                        pending_inputs.push_back(input);
+                        pending_inputs.push_back((input,None));
+                    }
+                    for (id,text) in super::steers::take(&s,row.id).await? {
+                        pending_inputs.push_back((Input::Steer{text},Some(id)));
                     }}
                 }
                 Err(_)=>{
@@ -1021,6 +1041,8 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
             }
         }
     }
+    // Steers still waiting here never reached the CLI; settle queues them.
+    super::steers::release(&s, row.id).await?;
     // Do not cancel a task between receiving a call and storing its approval.
     // The CLI has ended, so results cannot be delivered to it, but the durable
     // receipt must survive for the owner to continue in another turn.

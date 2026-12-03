@@ -8,6 +8,8 @@
   "conversations.loginRequired": "请先使用 Runner 执行账号登录原生 CLI。",
   "conversations.bindingChanged": "执行账号、CLI 或目录已变化，请新建会话。",
   "conversations.busy": "请先等待当前回合结束，或停止当前回合。",
+  "conversations.steerUnsupported": "该 Agent 的 CLI 或 Runner 不支持运行中插话，请在本轮结束后再发送。",
+  "conversations.steerEnded": "本轮已不在运行，请改为发送新消息。",
   "conversations.archived": "此会话已归档或中断，请按实际情况恢复归档或新建会话。",
   "conversations.staleDecision": "此授权请求已失效或已有决定。",
   "conversations.leaseLost": "此回合已在其他位置结束或超时，后续结果未写入；请刷新查看。",

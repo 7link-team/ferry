@@ -72,6 +72,8 @@ async fn a_reported_rollback_reason_is_kept_with_the_failed_version() {
         supports_process_timezone: false,
         supports_resource_policy: false,
         timezone: String::new(),
+        supports_agent_steer: false,
+        supports_agent_tree: false,
     };
     socket
         .send(WsMessage::Text(

@@ -1154,6 +1154,92 @@ async fn live_native_cancel_pending_tool() {
     assert!(!dir.path().join("cancelled-marker.txt").exists());
 }
 
+// Opt-in acceptance for the live execution tree: real steps carry output and
+// duration, Claude sub-agent steps point at their parent, and a steer sent
+// mid-turn reaches the running turn. Writes only inside a temporary directory.
+#[tokio::test]
+#[ignore = "requires installed, authenticated native CLI; real model usage"]
+async fn live_native_steps_subagent_and_steer() {
+    let runtime = match std::env::var("AGENT_TEST_RUNTIME").as_deref() {
+        Ok("claude") => Runtime::Claude,
+        _ => Runtime::Codex,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("notes.txt"), "orchid-5521").unwrap();
+    let mut req = request(runtime);
+    req.cwd = dir.path().to_string_lossy().into_owned();
+    req.timeout_seconds = 240;
+    req.prompt = if runtime == Runtime::Claude {
+        "First use the Task tool to start one general-purpose sub-agent that reads notes.txt and reports its content. Then use Bash to run exactly: sleep 15 && echo slept. Then write one short final answer that includes the content of notes.txt.".into()
+    } else {
+        "Run exactly this shell command in the current directory: powershell.exe -NoProfile -NonInteractive -Command \"Start-Sleep -Seconds 15; Get-Content notes.txt\". Then write one short final answer that includes its output.".into()
+    };
+    let (events, mut received) = mpsc::channel(64);
+    let (input, inputs) = mpsc::channel(4);
+    let (_stop, cancel) = watch::channel(false);
+    let task = tokio::spawn(run(req, events, inputs, cancel));
+    let (mut text, mut steered, mut finished_steps, mut nested) = (String::new(), false, 0, 0);
+    let mut log = Vec::new();
+    while let Some(event) = received.recv().await {
+        log.push(serde_json::to_string(&event).unwrap());
+        match event {
+            Event::Approval { request_id, .. } => input
+                .send(Input::Decision { request_id, allow: true })
+                .await
+                .unwrap(),
+            Event::Tool {
+                name,
+                state,
+                parent_item_id,
+                output,
+                duration_ms,
+                ..
+            } => {
+                if parent_item_id.is_some() {
+                    nested += 1;
+                }
+                let command = name.contains("Bash") || name.contains("command") || name.contains("shell");
+                if command && state == "running" && !steered && parent_item_id.is_none() {
+                    steered = true;
+                    input
+                        .send(Input::Steer {
+                            text: "Also end your final answer with the word KIWI-4417.".into(),
+                        })
+                        .await
+                        .unwrap();
+                }
+                if state != "running" && output.is_some() && duration_ms.is_some() {
+                    finished_steps += 1;
+                }
+            }
+            Event::Text {
+                text: value,
+                replace,
+                parent_item_id: None,
+                ..
+            } => {
+                if replace {
+                    text = value;
+                } else {
+                    text.push_str(&value);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Ok(path) = std::env::var("AGENT_TEST_EVENT_LOG") {
+        std::fs::write(path, log.join("\n")).unwrap();
+    }
+    assert_eq!(task.await.unwrap().unwrap(), Outcome::Completed);
+    assert!(steered, "a command step must be seen running");
+    assert!(finished_steps > 0, "finished steps carry output and duration");
+    if runtime == Runtime::Claude {
+        assert!(nested > 0, "sub-agent steps must name their parent item");
+    }
+    assert!(text.contains("orchid-5521"), "actual answer: {text}");
+    assert!(text.contains("KIWI-4417"), "steer must reach the turn: {text}");
+}
+
 // Opt-in acceptance against a local mock upstream (data/maintenance/cli-e2e):
 // FERRY_E2E_UPSTREAM=http://127.0.0.1:18431 FERRY_E2E_RUNTIMES=claude,codex,...
 // Proves each real CLI reaches the configured address, key and model through
@@ -1443,4 +1529,229 @@ fn claude_may_run_its_own_subagents_only_where_it_may_use_tools() {
             "{tools}"
         );
     }
+}
+
+fn claude_fixture() -> (protocol::Protocol, Vec<Event>) {
+    let mut p = protocol::Protocol::new(request(Runtime::Claude), "fixture".into());
+    p.receive(json!({"type":"control_response","response":{"request_id":"initialize","subtype":"success"}})).unwrap();
+    let mut events = Vec::new();
+    for line in include_str!("fixtures/claude-stream.jsonl")
+        .lines()
+        .filter(|l| !l.is_empty())
+    {
+        let step = p.receive(serde_json::from_str(line).unwrap()).unwrap();
+        events.extend(step.events);
+    }
+    (p, events)
+}
+
+fn last_tool(
+    events: &[Event],
+    id: &str,
+) -> (String, Option<ToolOutput>, Option<u64>, Option<String>) {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Tool {
+                item_id,
+                state,
+                output,
+                duration_ms,
+                parent_item_id,
+                ..
+            } if item_id == id => Some((
+                state.clone(),
+                output.clone(),
+                *duration_ms,
+                parent_item_id.clone(),
+            )),
+            _ => None,
+        })
+        .last()
+        .unwrap_or_else(|| panic!("no tool event {id}"))
+}
+
+#[test]
+fn claude_subagent_events_carry_parent_item_id() {
+    let (_, events) = claude_fixture();
+    let agent = "toolu_01D8uMugsWZKGD9WNLH6Vegm";
+    assert_eq!(
+        last_tool(&events, "toolu_01SibGqns7aJGqdrTdmLJikV")
+            .3
+            .as_deref(),
+        Some(agent)
+    );
+    assert_eq!(last_tool(&events, agent).3, None);
+    assert_eq!(last_tool(&events, "toolu_01YS3zDMPjPKzSWYhbThRLdP").3, None);
+}
+
+#[test]
+fn claude_tool_result_completes_tool_with_output() {
+    let (_, events) = claude_fixture();
+    let (state, output, duration, _) = last_tool(&events, "toolu_01YS3zDMPjPKzSWYhbThRLdP");
+    assert_eq!(state, "failed");
+    assert!(output.unwrap().text.contains("spike-output"));
+    assert!(duration.is_some());
+    let (state, output, _, _) = last_tool(&events, "toolu_01SibGqns7aJGqdrTdmLJikV");
+    assert_eq!(state, "finished");
+    assert!(output.unwrap().text.contains("gamma"));
+    // Text inside a sub-agent is attributed to it, never to the reply.
+    assert!(events.iter().all(|e| !matches!(e,
+        Event::Text { parent_item_id: None, text, .. } if text.contains("chars=17"))));
+}
+
+#[test]
+fn claude_steer_writes_user_message_to_stdin() {
+    let (mut p, _) = claude_fixture();
+    let step = p
+        .input(Input::Steer {
+            text: "stop and use pnpm".into(),
+        })
+        .unwrap();
+    assert_eq!(step.writes[0]["type"], "user");
+    assert_eq!(step.writes[0]["message"]["content"], "stop and use pnpm");
+}
+
+#[test]
+fn steer_before_the_cli_is_ready_is_held_and_written_once_ready() {
+    let mut p = protocol::Protocol::new(request(Runtime::Claude), "early".into());
+    let early = p
+        .input(Input::Steer {
+            text: "use pnpm".into(),
+        })
+        .expect("an early steer is held, not rejected");
+    assert!(early.writes.is_empty());
+    let mut writes = Vec::new();
+    p.receive(json!({"type":"control_response","response":{"request_id":"initialize","subtype":"success"}})).unwrap();
+    for line in include_str!("fixtures/claude-stream.jsonl")
+        .lines()
+        .filter(|l| !l.is_empty())
+    {
+        writes.extend(p.receive(serde_json::from_str(line).unwrap()).unwrap().writes);
+    }
+    let sent: Vec<_> = writes
+        .iter()
+        .filter(|w| w["type"] == "user" && w["message"]["content"] == "use pnpm")
+        .collect();
+    assert_eq!(sent.len(), 1, "{writes:?}");
+}
+
+fn codex_fixture() -> (protocol::Protocol, Vec<Event>) {
+    let mut p = codex();
+    let mut events = Vec::new();
+    for line in include_str!("fixtures/codex-items.jsonl")
+        .lines()
+        .filter(|l| !l.is_empty())
+    {
+        events.extend(
+            p.receive(serde_json::from_str(line).unwrap())
+                .unwrap()
+                .events,
+        );
+    }
+    (p, events)
+}
+
+#[test]
+fn codex_command_completion_carries_output_and_exit_code() {
+    let (_, events) = codex_fixture();
+    let (state, output, duration, parent) = last_tool(&events, "cmd-1");
+    let output = output.unwrap();
+    assert_eq!(state, "failed");
+    assert!(output.text.contains("1 failing"));
+    assert_eq!(output.exit_code, Some(1));
+    assert_eq!(duration, Some(2400));
+    assert_eq!(parent, None);
+}
+
+#[test]
+fn codex_file_change_carries_diff() {
+    let (_, events) = codex_fixture();
+    let (state, output, _, _) = last_tool(&events, "patch-1");
+    assert_eq!(state, "finished");
+    let diff = output.unwrap().diff.unwrap();
+    assert!(diff.contains("src/session.ts") && diff.contains("+const ttl = 3;"));
+}
+
+#[test]
+fn codex_child_thread_items_belong_to_their_collab_call() {
+    let (_, events) = codex_fixture();
+    let (state, output, _, parent) = last_tool(&events, "cmd-child");
+    assert_eq!(state, "finished");
+    assert_eq!(parent.as_deref(), Some("collab-1"));
+    assert!(output.unwrap().text.contains("3 notes.txt"));
+    assert_eq!(last_tool(&events, "collab-1").3, None);
+}
+
+#[test]
+fn codex_steer_uses_turn_steer_method() {
+    let (mut p, _) = codex_fixture();
+    let step = p
+        .input(Input::Steer {
+            text: "use pnpm".into(),
+        })
+        .unwrap();
+    let write = &step.writes[0];
+    assert_eq!(write["method"], "turn/steer");
+    assert_eq!(write["params"]["threadId"], "thread-a");
+    assert_eq!(write["params"]["expectedTurnId"], "turn-a");
+    assert_eq!(write["params"]["input"][0]["text"], "use pnpm");
+    // A rejected steer is answered, not fatal to the turn.
+    let id = write["id"].clone();
+    assert!(
+        p.receive(json!({"id":id,"error":{"message":"turn ended"}}))
+            .is_ok()
+    );
+}
+
+#[test]
+fn acp_tool_update_content_becomes_output() {
+    let mut p = acp_ready(Runtime::Gemini, Permission::OnRequest);
+    let step = p
+        .receive(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-acp","update":{
+            "sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed",
+            "content":[{"type":"content","content":{"type":"text","text":"done ok"}},
+                       {"type":"diff","path":"a.txt","oldText":"x","newText":"y"}]}}}))
+        .unwrap();
+    let Some(Event::Tool {
+        output: Some(output),
+        state,
+        ..
+    }) = step.events.last()
+    else {
+        panic!("{:?}", step.events)
+    };
+    assert_eq!(state, "finished");
+    assert!(output.text.contains("done ok"));
+    assert!(output.diff.as_deref().unwrap().contains("a.txt"));
+}
+
+#[tokio::test]
+async fn an_undeliverable_steer_does_not_end_the_turn() {
+    let req = request(Runtime::Codex);
+    let (events, mut received) = mpsc::channel(8);
+    let (input, inputs) = mpsc::channel(2);
+    let (stop, cancel) = watch::channel(false);
+    let task = tokio::spawn(run_command(req, fixture("hang"), events, inputs, cancel));
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(10), received.recv())
+            .await
+            .unwrap(),
+        Some(Event::Session { .. })
+    ));
+    input
+        .send(Input::Steer {
+            text: "nobody is listening".into(),
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!task.is_finished(), "a failed steer must not end the turn");
+    stop.send(true).unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome, Outcome::Cancelled);
 }
