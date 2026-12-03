@@ -464,11 +464,11 @@ async fn insights_merge_rename_and_unmap_independently_without_changing_raw_fact
         contributor_id: String::new(),
     });
     change_insight_aliases(&s, &mut first, &old, &mut aliases).await;
-    let independent = insight_contributors(&s, &first).await;
+    let joined = insight_contributors(&s, &first).await;
     assert_eq!(
-        independent.len(),
-        2,
-        "equal nicknames never merge author pairs"
+        joined.len(),
+        1,
+        "mappings given the same nickname are one contributor"
     );
     let old = aliases.clone();
     aliases[1].contributor_id = aliases[0].contributor_id.clone();

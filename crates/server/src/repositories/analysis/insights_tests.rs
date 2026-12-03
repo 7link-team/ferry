@@ -1258,6 +1258,7 @@ async fn mappings_with_the_same_nickname_are_one_contributor() {
     let people = crate::entities::code_insight_people::Entity::find()
         .filter(crate::entities::code_insight_people::Column::InsightId.eq(id))
         .filter(crate::entities::code_insight_people::Column::DisplayName.eq("robotism"))
+        .filter(crate::entities::code_insight_people::Column::RawIdentityId.is_null())
         .all(&s.db)
         .await
         .unwrap();

@@ -1428,3 +1428,6 @@ Decision: reverses the 2026-11-22 rule that SSH must acknowledge TZ and old Runn
 
 ## 2026-12-02 - v0.11.1-alpha superseded by v0.12.0-alpha
 v0.11.1-alpha was tagged on 829208f before the version files were bumped; the mobile version-binding check failed, so no GitHub Release was published, but ghcr ferry-server:v0.11.1-alpha was pushed from that commit and cannot be repointed. The tag stays as-is and the changes ship as v0.12.0-alpha (minor bump: phone lists and other features since v0.11.0). Release preparation must bump Cargo.toml, desktop/Cargo.toml, desktop/tauri.conf.json, package.json and both lockfiles, and add docs/releases/<tag>.md, before CI and tagging.
+
+## 2026-12-03 - Code insight mappings with the same nickname are one contributor
+Decision (user): unmapped Git identities stay separate by exact name + email; manually configured author mappings that share a nickname resolve to one contributor (the oldest contributor ID), replacing the earlier rule that equal nicknames never merge and only an explicit contributor choice merges. Contributors created during the save only to be merged are deleted. Existing duplicates merge the next time the insight's mappings are saved.
