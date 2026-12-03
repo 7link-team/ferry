@@ -92,6 +92,12 @@ pub struct Hello {
     pub supports_process_timezone: bool,
     #[serde(default)]
     pub supports_resource_policy: bool,
+    /// Agent events carry sub-agent parents, tool output and durations.
+    #[serde(default)]
+    pub supports_agent_tree: bool,
+    /// Understands `agent::Input::Steer` for running turns.
+    #[serde(default)]
+    pub supports_agent_steer: bool,
     /// The host's own IANA time zone as detected by the runner; empty if unknown.
     #[serde(default)]
     pub timezone: String,
@@ -458,6 +464,14 @@ mod tests {
     /// encoding the wire uses. A renamed field or a changed tag fails here
     /// rather than at 2am against a runner that is already deployed.
     #[test]
+    fn hello_without_tree_flags_defaults_false() {
+        let legacy = r#"{"version":1,"auth":{"type":"enroll","token":"t"},"hostname":"h",
+            "ip_address":"","os":"linux","arch":"x86_64","agent_version":"0.1.0"}"#;
+        let hello: super::Hello = serde_json::from_str(legacy).unwrap();
+        assert!(!hello.supports_agent_tree && !hello.supports_agent_steer);
+    }
+
+    #[test]
     fn frames_survive_a_round_trip() {
         let hello = Hello {
             version: VERSION,
@@ -478,6 +492,8 @@ mod tests {
             supports_timezone: true,
             supports_process_timezone: false,
             supports_resource_policy: true,
+            supports_agent_tree: false,
+            supports_agent_steer: false,
             timezone: "Asia/Shanghai".into(),
         };
         let text = serde_json::to_string(&hello).unwrap();

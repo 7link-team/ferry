@@ -591,6 +591,7 @@ impl Session<'_> {
                 item_id,
                 text,
                 replace,
+                ..
             } => match texts.iter_mut().find(|(id, _)| *id == item_id) {
                 Some((_, current)) if replace => *current = text,
                 Some((_, current)) => current.push_str(&text),

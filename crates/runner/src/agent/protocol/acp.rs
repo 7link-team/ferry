@@ -153,6 +153,9 @@ impl Protocol {
                                     _ => "running",
                                 }
                                 .into(),
+                                duration_ms: None,
+                                output: None,
+                                parent_item_id: None,
                             });
                         }
                         _ => {}

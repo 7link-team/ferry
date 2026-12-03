@@ -520,6 +520,7 @@ pub(super) async fn append(
             item_id,
             text,
             replace,
+            ..
         } => {
             let execution = groups::execution(&tx, &current, c.clone()).await?;
             messages::append_text(

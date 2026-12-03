@@ -521,6 +521,8 @@ mod tests {
                 supports_process_timezone: false,
                 supports_resource_policy: false,
                 timezone: String::new(),
+                supports_agent_steer: false,
+                supports_agent_tree: false,
             })
             .unwrap();
             let expected = crate::i18n::Message::new("runnerExtra.protocolMismatch")
@@ -613,6 +615,8 @@ mod tests {
             supports_process_timezone: false,
             supports_resource_policy: false,
             timezone: String::new(),
+            supports_agent_steer: false,
+            supports_agent_tree: false,
         })
         .unwrap();
         tokio::time::timeout(

@@ -199,6 +199,7 @@ impl Protocol {
             item_id: id.into(),
             text: text.into(),
             replace,
+            parent_item_id: None,
         }
     }
 
@@ -359,6 +360,9 @@ impl Protocol {
                             "finished"
                         }
                         .into(),
+                        duration_ms: None,
+                        output: None,
+                        parent_item_id: None,
                     });
                 }
             }
@@ -459,6 +463,9 @@ impl Protocol {
                             name: item["name"].as_str().unwrap_or("").into(),
                             input: item.get("input").filter(|value| !value.is_null()).cloned(),
                             state: "running".into(),
+                            duration_ms: None,
+                            output: None,
+                            parent_item_id: None,
                         });
                     }
                 }

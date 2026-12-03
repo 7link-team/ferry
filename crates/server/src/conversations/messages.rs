@@ -331,6 +331,7 @@ pub(crate) async fn backfill(conn: &impl ConnectionTrait) -> std::result::Result
                     item_id,
                     text,
                     replace,
+                    ..
                 }) = serde_json::from_str(&event.payload)
                 {
                     first.get_or_insert((event.id, event.created_at));

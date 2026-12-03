@@ -826,6 +826,8 @@ async fn fake_runner(s: &AppState, address: SocketAddr, host: i64, key: &str, fo
             supports_process_timezone: false,
             supports_resource_policy: false,
             timezone: String::new(),
+            supports_agent_steer: false,
+            supports_agent_tree: false,
         },
     )
     .await;

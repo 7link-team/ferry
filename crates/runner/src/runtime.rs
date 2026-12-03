@@ -241,6 +241,8 @@ async fn hold_sampled(
             supports_process_timezone: true,
             supports_resource_policy: true,
             timezone: crate::timezone::detected(),
+            supports_agent_steer: false,
+            supports_agent_tree: false,
         },
     )
     .await?;

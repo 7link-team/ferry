@@ -269,6 +269,7 @@ fn text(id: &str, text: &str, replace: bool) -> AgentStep {
         item_id: id.into(),
         text: text.into(),
         replace,
+        parent_item_id: None,
     })
 }
 fn finished() -> AgentStep {

@@ -328,22 +328,28 @@ async fn persisted_chat_is_independent_of_execution_logs_and_final_text_replaces
             item_id: "part-a".into(),
             text: "partial".into(),
             replace: false,
+            parent_item_id: None,
         },
         Event::Tool {
             item_id: "tool".into(),
             name: "LOG_ONLY_SECRET_MARKER".into(),
             state: "finished".into(),
             input: None,
+            duration_ms: None,
+            output: None,
+            parent_item_id: None,
         },
         Event::Text {
             item_id: "part-a".into(),
             text: "Final answer".into(),
             replace: true,
+            parent_item_id: None,
         },
         Event::Text {
             item_id: "part-b".into(),
             text: "Second paragraph".into(),
             replace: false,
+            parent_item_id: None,
         },
     ] {
         run::append(&s, &row, &owner, event).await.unwrap();
@@ -415,11 +421,13 @@ async fn legacy_private_chat_backfill_is_lossless_and_idempotent() {
             item_id: "answer".into(),
             text: "old streamed text".into(),
             replace: false,
+            parent_item_id: None,
         },
         Event::Text {
             item_id: "answer".into(),
             text: "历史回复 ✅".into(),
             replace: true,
+            parent_item_id: None,
         },
     ] {
         run::append(&s, &row, &owner, event).await.unwrap();
@@ -709,6 +717,7 @@ async fn groups_require_membership_only_mentioned_agents_reply_with_separate_nat
             item_id: "second-answer".into(),
             text: "Second Agent reply".into(),
             replace: true,
+            parent_item_id: None,
         },
     )
     .await
@@ -1318,7 +1327,8 @@ async fn expired_worker_cannot_write_and_recovery_never_replays_unknown_side_eff
             Event::Text {
                 item_id: "a".into(),
                 text: "stale".into(),
-                replace: false
+                replace: false,
+                parent_item_id: None,
             }
         )
         .await
@@ -1467,6 +1477,7 @@ async fn recovered_context_contains_only_completed_same_room_messages_and_is_bou
             item_id: "reply".into(),
             text: "COMPLETED_CONTEXT中文".repeat(2000),
             replace: false,
+            parent_item_id: None,
         },
     )
     .await

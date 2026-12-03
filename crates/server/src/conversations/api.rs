@@ -227,6 +227,7 @@ async fn checkpoint(
                     item_id: "api-final".into(),
                     text: text.into(),
                     replace: true,
+                    parent_item_id: None,
                 })
                 .map_err(|_| invalid())?,
                 created_at: db::now(),

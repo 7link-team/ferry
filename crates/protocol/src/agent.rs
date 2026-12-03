@@ -185,6 +185,22 @@ pub enum Input {
         request_id: String,
         allow: bool,
     },
+    /// A message for the running turn. Sent only to Runners advertising
+    /// `supports_agent_steer`: older Runners reject unknown inputs.
+    Steer {
+        text: String,
+    },
+}
+
+/// What a finished tool produced, already clipped by the Runner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolOutput {
+    pub text: String,
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,6 +242,9 @@ pub enum Event {
         item_id: String,
         text: String,
         replace: bool,
+        /// The sub-agent tool item this text belongs to; None on the main thread.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_item_id: Option<String>,
     },
     Tool {
         item_id: String,
@@ -234,6 +253,13 @@ pub enum Event {
         /// Native tool arguments, when supplied by the runtime.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input: Option<Value>,
+        /// The sub-agent tool item this step belongs to; None on the main thread.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_item_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<ToolOutput>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
     },
     Approval {
         request_id: String,
@@ -266,6 +292,43 @@ mod tests {
         with_input["input"] = json!({"path":"src/main.rs"});
         let parsed: Event = serde_json::from_value(with_input.clone()).unwrap();
         assert_eq!(serde_json::to_value(parsed).unwrap(), with_input);
+    }
+
+    #[test]
+    fn tool_and_text_extensions_are_optional_and_round_trip() {
+        let old = json!({"type":"tool","item_id":"t","name":"Read","state":"running"});
+        let parsed: Event = serde_json::from_value(old.clone()).unwrap();
+        assert!(matches!(
+            &parsed,
+            Event::Tool {
+                parent_item_id: None,
+                output: None,
+                duration_ms: None,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_value(parsed).unwrap(), old);
+        let full = json!({"type":"tool","item_id":"t","name":"Bash","state":"finished",
+            "parent_item_id":"p","output":{"text":"ok","truncated":false,"exit_code":0},
+            "duration_ms":12});
+        let parsed: Event = serde_json::from_value(full.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), full);
+        let text = json!({"type":"text","item_id":"m","text":"hi","replace":false});
+        let parsed: Event = serde_json::from_value(text.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), text);
+        let mut nested = text;
+        nested["parent_item_id"] = json!("p");
+        let parsed: Event = serde_json::from_value(nested.clone()).unwrap();
+        assert!(matches!(&parsed, Event::Text { parent_item_id: Some(p), .. } if p == "p"));
+        assert_eq!(serde_json::to_value(parsed).unwrap(), nested);
+    }
+
+    #[test]
+    fn steer_input_round_trips() {
+        let steer = json!({"type":"steer","text":"use pnpm"});
+        let parsed: Input = serde_json::from_value(steer.clone()).unwrap();
+        assert!(matches!(&parsed, Input::Steer { text } if text == "use pnpm"));
+        assert_eq!(serde_json::to_value(parsed).unwrap(), steer);
     }
 
     #[test]
