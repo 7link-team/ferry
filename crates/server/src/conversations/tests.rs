@@ -3226,10 +3226,18 @@ async fn relay_turn_parent_is_caller_turn_and_root_is_human_message() {
     assert_eq!(n["parent"], json!(format!("turn:{}", Id::from(running.id))));
     assert_eq!(n["root_message_id"], json!(Id::from(human)));
     // The whole tree under the human message, and nothing for unknown roots.
-    let tree = runs_of(&s, owner.clone(), id, Some(Id::from(human))).await.unwrap();
+    let tree = runs_of(&s, owner.clone(), id, Some(Id::from(human)))
+        .await
+        .unwrap();
     let ids = node_ids(&tree["items"]);
-    assert!(ids.contains(&format!("turn:{}", Id::from(running.id))), "{tree}");
-    assert!(ids.contains(&format!("turn:{}", Id::from(relayed.id))), "{tree}");
+    assert!(
+        ids.contains(&format!("turn:{}", Id::from(running.id))),
+        "{tree}"
+    );
+    assert!(
+        ids.contains(&format!("turn:{}", Id::from(relayed.id))),
+        "{tree}"
+    );
     assert!(runs_of(&s, owner, id, Some(Id::from(1))).await.is_err());
 }
 
@@ -3243,7 +3251,10 @@ async fn legacy_relay_without_caller_is_own_root() {
         .unwrap();
     let (relayed, link) = relayed_turns(&s, target).await.pop().unwrap();
     links::Entity::update_many()
-        .col_expr(links::Column::CallerTurnId, sea_orm::sea_query::Expr::value(0))
+        .col_expr(
+            links::Column::CallerTurnId,
+            sea_orm::sea_query::Expr::value(0),
+        )
         .filter(links::Column::Id.eq(link.id))
         .exec(&s.db)
         .await
@@ -3260,9 +3271,27 @@ async fn subagent_node_from_parent_item_id() {
     let turn = sent(&s, id, "sub").await;
     let (row, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
     for event in [
-        tool("read1", "Read", "finished", json!({"file_path":"a.rs"}), None),
-        tool("task1", "Agent", "running", json!({"subagent_type":"explorer","prompt":"look"}), None),
-        tool("b1", "Bash", "running", json!({"command":"ls -la"}), Some("task1")),
+        tool(
+            "read1",
+            "Read",
+            "finished",
+            json!({"file_path":"a.rs"}),
+            None,
+        ),
+        tool(
+            "task1",
+            "Agent",
+            "running",
+            json!({"subagent_type":"explorer","prompt":"look"}),
+            None,
+        ),
+        tool(
+            "b1",
+            "Bash",
+            "running",
+            json!({"command":"ls -la"}),
+            Some("task1"),
+        ),
     ] {
         run::append(&s, &row, &owner, event).await.unwrap();
     }
@@ -3285,13 +3314,28 @@ async fn a_stopped_turn_keeps_no_running_step_or_subagent() {
     let turn = sent(&s, id, "stopped").await;
     let (row, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
     for event in [
-        tool("task1", "Agent", "running", json!({"subagent_type":"explorer"}), None),
-        tool("b1", "Bash", "running", json!({"command":"npm test"}), Some("task1")),
+        tool(
+            "task1",
+            "Agent",
+            "running",
+            json!({"subagent_type":"explorer"}),
+            None,
+        ),
+        tool(
+            "b1",
+            "Bash",
+            "running",
+            json!({"command":"npm test"}),
+            Some("task1"),
+        ),
     ] {
         run::append(&s, &row, &owner, event).await.unwrap();
     }
     turns::Entity::update_many()
-        .col_expr(turns::Column::State, sea_orm::sea_query::Expr::value("cancelled"))
+        .col_expr(
+            turns::Column::State,
+            sea_orm::sea_query::Expr::value("cancelled"),
+        )
         .filter(turns::Column::Id.eq(i64::from(turn)))
         .exec(&s.db)
         .await
@@ -3307,8 +3351,14 @@ async fn a_stopped_turn_keeps_no_running_step_or_subagent() {
 
 #[test]
 fn live_trimming_drops_finished_nodes_before_active_ones() {
-    let n = |id: &str, state: &str| json!({"id": id, "state": state, "agent_name": "x".repeat(400)});
-    let nodes = vec![n("turn:1", "completed"), n("turn:2", "running"), n("turn:3", "completed"), n("turn:4", "running")];
+    let n =
+        |id: &str, state: &str| json!({"id": id, "state": state, "agent_name": "x".repeat(400)});
+    let nodes = vec![
+        n("turn:1", "completed"),
+        n("turn:2", "running"),
+        n("turn:3", "completed"),
+        n("turn:4", "running"),
+    ];
     let one = serde_json::to_vec(&nodes[0]).unwrap().len();
     let (kept, truncated) = runs::trim(nodes, one * 2 + 8);
     assert!(truncated);
@@ -3320,7 +3370,10 @@ async fn live_returns_only_active_nodes_and_ancestors() {
     let (_dir, s, id) = seeded().await;
     let first = sent(&s, id, "first").await;
     turns::Entity::update_many()
-        .col_expr(turns::Column::State, sea_orm::sea_query::Expr::value("completed"))
+        .col_expr(
+            turns::Column::State,
+            sea_orm::sea_query::Expr::value("completed"),
+        )
         .filter(turns::Column::Id.eq(i64::from(first)))
         .exec(&s.db)
         .await
@@ -3328,7 +3381,11 @@ async fn live_returns_only_active_nodes_and_ancestors() {
     let second = sent(&s, id, "second").await;
     run::claim(&s, second).await.unwrap().unwrap();
     let live = live_of(&s, admin(1), id).await.unwrap();
-    assert_eq!(node_ids(&live["nodes"]), vec![format!("turn:{second}")], "{live}");
+    assert_eq!(
+        node_ids(&live["nodes"]),
+        vec![format!("turn:{second}")],
+        "{live}"
+    );
     // The finished one is still in the full listing.
     let all = runs_of(&s, admin(1), id, None).await.unwrap();
     assert_eq!(all["items"].as_array().unwrap().len(), 2, "{all}");
@@ -3343,9 +3400,15 @@ async fn live_keeps_finished_caller_of_active_relay() {
         .await
         .unwrap()
         .unwrap();
-    let _ = links::Entity::find_by_id(running.id).one(&s.db).await.unwrap();
+    let _ = links::Entity::find_by_id(running.id)
+        .one(&s.db)
+        .await
+        .unwrap();
     turns::Entity::update_many()
-        .col_expr(turns::Column::State, sea_orm::sea_query::Expr::value("completed"))
+        .col_expr(
+            turns::Column::State,
+            sea_orm::sea_query::Expr::value("completed"),
+        )
         .filter(turns::Column::Id.eq(running.id))
         .exec(&s.db)
         .await
@@ -3353,8 +3416,14 @@ async fn live_keeps_finished_caller_of_active_relay() {
     let (relayed, _) = relayed_turns(&s, target).await.pop().unwrap();
     let live = live_of(&s, owner, id).await.unwrap();
     let ids = node_ids(&live["nodes"]);
-    assert!(ids.contains(&format!("turn:{}", Id::from(relayed.id))), "{live}");
-    assert!(ids.contains(&format!("turn:{}", Id::from(running.id))), "ancestor kept: {live}");
+    assert!(
+        ids.contains(&format!("turn:{}", Id::from(relayed.id))),
+        "{live}"
+    );
+    assert!(
+        ids.contains(&format!("turn:{}", Id::from(running.id))),
+        "ancestor kept: {live}"
+    );
 }
 
 #[tokio::test]
@@ -3367,7 +3436,10 @@ async fn live_keeps_finished_nodes_of_a_root_still_running() {
     let (relayed, _) = relayed_turns(&s, target).await.pop().unwrap();
     // The relayed Agent finishes while its caller, on the same root, still runs.
     turns::Entity::update_many()
-        .col_expr(turns::Column::State, sea_orm::sea_query::Expr::value("completed"))
+        .col_expr(
+            turns::Column::State,
+            sea_orm::sea_query::Expr::value("completed"),
+        )
         .filter(turns::Column::Id.eq(relayed.id))
         .exec(&s.db)
         .await
@@ -3380,7 +3452,8 @@ async fn live_keeps_finished_nodes_of_a_root_still_running() {
 #[tokio::test]
 async fn revision_ignores_turn_activity_but_follows_state_and_decisions() {
     let (_dir, s, id) = seeded().await;
-    let rev = |s: AppState| async move { live_of(&s, admin(1), id).await.unwrap()["revision"].clone() };
+    let rev =
+        |s: AppState| async move { live_of(&s, admin(1), id).await.unwrap()["revision"].clone() };
     let turn = i64::from(sent(&s, id, "quiet").await);
     let set = |column: turns::Column, value: sea_orm::Value| {
         let s = s.clone();
@@ -3397,7 +3470,11 @@ async fn revision_ignores_turn_activity_but_follows_state_and_decisions() {
     // Every streamed event bumps updated_at; that alone must not reload details.
     set(turns::Column::UpdatedAt, (db::now() + 10_000).into()).await;
     assert_eq!(start, rev(s.clone()).await, "activity only");
-    set(turns::Column::Decisions, r#"{"r1":{"tool":"Write","decision":null}}"#.into()).await;
+    set(
+        turns::Column::Decisions,
+        r#"{"r1":{"tool":"Write","decision":null}}"#.into(),
+    )
+    .await;
     let asked = rev(s.clone()).await;
     assert_ne!(start, asked, "approval requested");
     set(turns::Column::State, "completed".into()).await;
@@ -3408,23 +3485,33 @@ async fn revision_ignores_turn_activity_but_follows_state_and_decisions() {
 async fn revision_changes_on_new_message_edit_retract_and_turn_state() {
     use crate::entities::ai_chat_messages as chat;
     let (_dir, s, id) = seeded().await;
-    let rev = |s: AppState| async move { live_of(&s, admin(1), id).await.unwrap()["revision"].clone() };
+    let rev =
+        |s: AppState| async move { live_of(&s, admin(1), id).await.unwrap()["revision"].clone() };
     let start = rev(s.clone()).await;
     let turn = sent(&s, id, "rev").await;
     let after_send = rev(s.clone()).await;
     assert_ne!(start, after_send, "new message");
     turns::Entity::update_many()
-        .col_expr(turns::Column::State, sea_orm::sea_query::Expr::value("running"))
+        .col_expr(
+            turns::Column::State,
+            sea_orm::sea_query::Expr::value("running"),
+        )
         .filter(turns::Column::Id.eq(i64::from(turn)))
         .exec(&s.db)
         .await
         .unwrap();
     let after_turn = rev(s.clone()).await;
     assert_ne!(after_send, after_turn, "turn state");
-    for (n, column) in [chat::Column::EditedAt, chat::Column::RetractedAt].into_iter().enumerate() {
+    for (n, column) in [chat::Column::EditedAt, chat::Column::RetractedAt]
+        .into_iter()
+        .enumerate()
+    {
         let before = rev(s.clone()).await;
         chat::Entity::update_many()
-            .col_expr(column, sea_orm::sea_query::Expr::value(db::now() + 20_000 + n as i64 * 1_000))
+            .col_expr(
+                column,
+                sea_orm::sea_query::Expr::value(db::now() + 20_000 + n as i64 * 1_000),
+            )
             .filter(chat::Column::ConversationId.eq(i64::from(id)))
             .exec(&s.db)
             .await

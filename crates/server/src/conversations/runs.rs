@@ -102,9 +102,10 @@ fn current(steps: &Steps, owner: Option<&str>) -> Value {
         .rev()
         .map(|id| &steps.tools[id])
         .find(|t| t.parent.as_deref() == owner && t.state == "running")
-        .map_or(Value::Null, |t| {
-            json!({"tool":t.name,"summary":step_summary(&t.input)})
-        })
+        .map_or(
+            Value::Null,
+            |t| json!({"tool":t.name,"summary":step_summary(&t.input)}),
+        )
 }
 
 fn waiting(turn: &turns::Model) -> Value {
@@ -238,14 +239,20 @@ async fn nodes(
         let steps = steps_of(payloads.get(&f.turn.id).map_or(&[][..], Vec::as_slice));
         // A turn that ended leaves nothing running, whatever its last events said.
         let ended = !ACTIVE.contains(&f.turn.state.as_str());
-        let now = |owner: Option<&str>| if ended { Value::Null } else { current(&steps, owner) };
-        let ended_state = if f.turn.state == "completed" { "finished" } else { f.turn.state.as_str() };
+        let now = |owner: Option<&str>| {
+            if ended {
+                Value::Null
+            } else {
+                current(&steps, owner)
+            }
+        };
+        let ended_state = if f.turn.state == "completed" {
+            "finished"
+        } else {
+            f.turn.state.as_str()
+        };
         let id = format!("turn:{}", Id::from(f.turn.id));
-        let own = steps
-            .tools
-            .values()
-            .filter(|t| t.parent.is_none())
-            .count();
+        let own = steps.tools.values().filter(|t| t.parent.is_none()).count();
         out.push(json!({
             "id": id,
             "kind": "turn",
@@ -264,7 +271,12 @@ async fn nodes(
         let parents: Vec<&String> = steps
             .order
             .iter()
-            .filter(|tool| steps.tools.values().any(|t| t.parent.as_ref() == Some(*tool)))
+            .filter(|tool| {
+                steps
+                    .tools
+                    .values()
+                    .any(|t| t.parent.as_ref() == Some(*tool))
+            })
             .collect();
         for tool in parents {
             let call = &steps.tools[tool];
@@ -375,11 +387,15 @@ pub(super) async fn live(
 
 /// Keeps the nodes within `limit` bytes, still-active ones first, in their order.
 pub(super) fn trim(nodes: Vec<Value>, limit: usize) -> (Vec<Value>, bool) {
-    let sizes: Vec<usize> = nodes.iter().map(|n| serde_json::to_vec(n).map_or(0, |v| v.len() + 1)).collect();
+    let sizes: Vec<usize> = nodes
+        .iter()
+        .map(|n| serde_json::to_vec(n).map_or(0, |v| v.len() + 1))
+        .collect();
     if sizes.iter().sum::<usize>() + 2 <= limit {
         return (nodes, false);
     }
-    let busy = |n: &Value| ACTIVE.contains(&n["state"].as_str().unwrap_or("")) || !n["waiting"].is_null();
+    let busy =
+        |n: &Value| ACTIVE.contains(&n["state"].as_str().unwrap_or("")) || !n["waiting"].is_null();
     let mut order: Vec<usize> = (0..nodes.len()).collect();
     order.sort_by_key(|i| !busy(&nodes[*i]));
     let (mut used, mut keep) = (2, vec![false; nodes.len()]);
@@ -389,7 +405,11 @@ pub(super) fn trim(nodes: Vec<Value>, limit: usize) -> (Vec<Value>, bool) {
             keep[i] = true;
         }
     }
-    let kept = nodes.into_iter().zip(keep).filter_map(|(n, k)| k.then_some(n)).collect();
+    let kept = nodes
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(n, k)| k.then_some(n))
+        .collect();
     (kept, true)
 }
 

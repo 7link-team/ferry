@@ -73,7 +73,11 @@ async fn steer_rejected_when_runner_lacks_capability() {
     assert_eq!(error.0, StatusCode::CONFLICT);
     assert_eq!(error.2.unwrap().key, "conversations.steerUnsupported");
     assert_eq!(
-        steers_rows::Entity::find().filter(steers_rows::Column::TurnId.eq(i64::from(turn))).count(&s.db).await.unwrap(),
+        steers_rows::Entity::find()
+            .filter(steers_rows::Column::TurnId.eq(i64::from(turn)))
+            .count(&s.db)
+            .await
+            .unwrap(),
         0
     );
 }
@@ -87,8 +91,16 @@ async fn heartbeat_leaves_steers_for_the_dispatch_loop() {
     steer(&s, admin(1), id, turn, "early").await.unwrap();
     // Admission and lease renewal heartbeats must not consume a steer.
     let (_, inputs) = run::heartbeat(&s, &row, &owner).await.unwrap();
-    assert!(!inputs.iter().any(|i| matches!(i, Input::Steer { .. })), "{inputs:?}");
-    let stored = steers_rows::Entity::find().filter(steers_rows::Column::TurnId.eq(i64::from(turn))).one(&s.db).await.unwrap().unwrap();
+    assert!(
+        !inputs.iter().any(|i| matches!(i, Input::Steer { .. })),
+        "{inputs:?}"
+    );
+    let stored = steers_rows::Entity::find()
+        .filter(steers_rows::Column::TurnId.eq(i64::from(turn)))
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.state, "pending");
     assert!(steer_events(&s, id).await.is_empty());
 }
@@ -99,16 +111,29 @@ async fn steer_is_delivered_only_after_handover() {
     let (_dir, s, id) = seeded().await;
     let turn = sent(&s, id, "deliver").await;
     run::claim(&s, turn).await.unwrap().unwrap();
-    let created = steer(&s, admin(1), id, turn, "also check the tests").await.unwrap();
+    let created = steer(&s, admin(1), id, turn, "also check the tests")
+        .await
+        .unwrap();
     let taken = steers::take(&s, i64::from(turn)).await.unwrap();
     assert_eq!(taken.len(), 1);
     assert_eq!(taken[0].1, "also check the tests");
     let row = |s: AppState| async move {
-        steers_rows::Entity::find().filter(steers_rows::Column::TurnId.eq(i64::from(turn))).one(&s.db).await.unwrap().unwrap()
+        steers_rows::Entity::find()
+            .filter(steers_rows::Column::TurnId.eq(i64::from(turn)))
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap()
     };
     assert_eq!(row(s.clone()).await.state, "sending");
-    assert!(steer_events(&s, id).await.is_empty(), "not delivered before handover");
-    assert!(steers::take(&s, i64::from(turn)).await.unwrap().is_empty(), "taken once");
+    assert!(
+        steer_events(&s, id).await.is_empty(),
+        "not delivered before handover"
+    );
+    assert!(
+        steers::take(&s, i64::from(turn)).await.unwrap().is_empty(),
+        "taken once"
+    );
     steers::delivered(&s, taken[0].0).await.unwrap();
     assert_eq!(row(s.clone()).await.state, "delivered");
     let events = steer_events(&s, id).await;
@@ -125,20 +150,30 @@ async fn steer_not_handed_over_is_queued_after_turn_ends() {
         let (_dir, s, id) = seeded().await;
         let turn = sent(&s, id, "ending").await;
         run::claim(&s, turn).await.unwrap().unwrap();
-        steer(&s, admin(1), id, turn, "one more thing").await.unwrap();
+        steer(&s, admin(1), id, turn, "one more thing")
+            .await
+            .unwrap();
         assert_eq!(steers::take(&s, i64::from(turn)).await.unwrap().len(), 1);
         // The loop ends before sending it; a crash skips the release.
         if released {
             steers::release(&s, i64::from(turn)).await.unwrap();
         }
         turns::Entity::update_many()
-            .col_expr(turns::Column::State, sea_orm::sea_query::Expr::value("completed"))
+            .col_expr(
+                turns::Column::State,
+                sea_orm::sea_query::Expr::value("completed"),
+            )
             .filter(turns::Column::Id.eq(i64::from(turn)))
             .exec(&s.db)
             .await
             .unwrap();
         steers::settle(&s).await.unwrap();
-        let stored = steers_rows::Entity::find().filter(steers_rows::Column::TurnId.eq(i64::from(turn))).one(&s.db).await.unwrap().unwrap();
+        let stored = steers_rows::Entity::find()
+            .filter(steers_rows::Column::TurnId.eq(i64::from(turn)))
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(stored.state, "queued", "released={released}");
         let events = steer_events(&s, id).await;
         assert_eq!(events.len(), 1, "{events:?}");
@@ -152,15 +187,25 @@ async fn steer_pending_when_turn_ends_becomes_queued_message() {
     let (_dir, s, id) = seeded().await;
     let turn = sent(&s, id, "late").await;
     run::claim(&s, turn).await.unwrap().unwrap();
-    steer(&s, admin(1), id, turn, "one more thing").await.unwrap();
+    steer(&s, admin(1), id, turn, "one more thing")
+        .await
+        .unwrap();
     turns::Entity::update_many()
-        .col_expr(turns::Column::State, sea_orm::sea_query::Expr::value("completed"))
+        .col_expr(
+            turns::Column::State,
+            sea_orm::sea_query::Expr::value("completed"),
+        )
         .filter(turns::Column::Id.eq(i64::from(turn)))
         .exec(&s.db)
         .await
         .unwrap();
     steers::settle(&s).await.unwrap();
-    let stored = steers_rows::Entity::find().filter(steers_rows::Column::TurnId.eq(i64::from(turn))).one(&s.db).await.unwrap().unwrap();
+    let stored = steers_rows::Entity::find()
+        .filter(steers_rows::Column::TurnId.eq(i64::from(turn)))
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.state, "queued");
     let queued = turns::Entity::find()
         .filter(turns::Column::ConversationId.eq(i64::from(id)))
@@ -169,7 +214,11 @@ async fn steer_pending_when_turn_ends_becomes_queued_message() {
         .await
         .unwrap();
     assert_eq!(queued.len(), 1);
-    assert!(queued[0].prompt.contains("one more thing"), "{}", queued[0].prompt);
+    assert!(
+        queued[0].prompt.contains("one more thing"),
+        "{}",
+        queued[0].prompt
+    );
     let events = steer_events(&s, id).await;
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0]["state"], "queued");
@@ -185,9 +234,13 @@ async fn a_turn_takes_a_bounded_number_of_steers() {
     let turn = sent(&s, id, "chatty").await;
     run::claim(&s, turn).await.unwrap().unwrap();
     for n in 0..steers::STEER_LIMIT {
-        steer(&s, admin(1), id, turn, &format!("note {n}")).await.unwrap();
+        steer(&s, admin(1), id, turn, &format!("note {n}"))
+            .await
+            .unwrap();
     }
-    let error = steer(&s, admin(1), id, turn, "one too many").await.unwrap_err();
+    let error = steer(&s, admin(1), id, turn, "one too many")
+        .await
+        .unwrap_err();
     assert_eq!(error.0, StatusCode::CONFLICT);
     assert_eq!(error.2.unwrap().key, "conversations.steerLimit");
 }
@@ -198,18 +251,42 @@ async fn settle_queues_first_then_marks_so_a_crash_cannot_strand_a_steer() {
     let (_dir, s, id) = seeded().await;
     let turn = sent(&s, id, "crash").await;
     run::claim(&s, turn).await.unwrap().unwrap();
-    steer(&s, admin(1), id, turn, "after the crash").await.unwrap();
+    steer(&s, admin(1), id, turn, "after the crash")
+        .await
+        .unwrap();
     turns::Entity::update_many()
-        .col_expr(turns::Column::State, sea_orm::sea_query::Expr::value("completed"))
+        .col_expr(
+            turns::Column::State,
+            sea_orm::sea_query::Expr::value("completed"),
+        )
         .filter(turns::Column::Id.eq(i64::from(turn)))
         .exec(&s.db)
         .await
         .unwrap();
     // A settler that queued the message and died before marking the steer.
-    let row = steers_rows::Entity::find().filter(steers_rows::Column::TurnId.eq(i64::from(turn))).one(&s.db).await.unwrap().unwrap();
-    steers::enqueue(&s, &turns::Entity::find_by_id(i64::from(turn)).one(&s.db).await.unwrap().unwrap(), &row).await.unwrap();
+    let row = steers_rows::Entity::find()
+        .filter(steers_rows::Column::TurnId.eq(i64::from(turn)))
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    steers::enqueue(
+        &s,
+        &turns::Entity::find_by_id(i64::from(turn))
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap(),
+        &row,
+    )
+    .await
+    .unwrap();
     steers::settle(&s).await.unwrap();
-    let stored = steers_rows::Entity::find_by_id(row.id).one(&s.db).await.unwrap().unwrap();
+    let stored = steers_rows::Entity::find_by_id(row.id)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.state, "queued");
     let queued = turns::Entity::find()
         .filter(turns::Column::ConversationId.eq(i64::from(id)))
@@ -231,23 +308,36 @@ async fn steer_text_limits() {
         let error = steer(&s, admin(1), id, turn, text).await.unwrap_err();
         assert_eq!(error.0, StatusCode::BAD_REQUEST, "{}", text.len());
     }
-    steer(&s, admin(1), id, turn, &"x".repeat(63 * 1024)).await.unwrap();
+    steer(&s, admin(1), id, turn, &"x".repeat(63 * 1024))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
 async fn room_steer_after_turn_ends_goes_to_the_same_agent() {
     use crate::entities::ai_chat_turns as links;
     steerable_host();
-    let (_dir, s, id, owner, _member, running, _target) = super::tests::running_caller_and_target().await;
-    steer(&s, owner, id, running.id.into(), "and the docs").await.unwrap();
+    let (_dir, s, id, owner, _member, running, _target) =
+        super::tests::running_caller_and_target().await;
+    steer(&s, owner, id, running.id.into(), "and the docs")
+        .await
+        .unwrap();
     turns::Entity::update_many()
-        .col_expr(turns::Column::State, sea_orm::sea_query::Expr::value("completed"))
+        .col_expr(
+            turns::Column::State,
+            sea_orm::sea_query::Expr::value("completed"),
+        )
         .filter(turns::Column::Id.eq(running.id))
         .exec(&s.db)
         .await
         .unwrap();
     steers::settle(&s).await.unwrap();
-    let agent = links::Entity::find_by_id(running.id).one(&s.db).await.unwrap().unwrap().chat_agent_id;
+    let agent = links::Entity::find_by_id(running.id)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap()
+        .chat_agent_id;
     let queued = turns::Entity::find()
         .filter(turns::Column::ConversationId.eq(i64::from(id)))
         .filter(turns::Column::State.eq("queued"))
@@ -256,7 +346,11 @@ async fn room_steer_after_turn_ends_goes_to_the_same_agent() {
         .unwrap();
     let mut found = false;
     for turn in queued {
-        let link = links::Entity::find_by_id(turn.id).one(&s.db).await.unwrap().unwrap();
+        let link = links::Entity::find_by_id(turn.id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
         if turn.prompt.contains("and the docs") {
             assert_eq!(link.chat_agent_id, agent, "same room Agent");
             found = true;

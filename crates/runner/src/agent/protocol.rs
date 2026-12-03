@@ -120,7 +120,9 @@ impl Protocol {
         let mut step = self.dispatch(value)?;
         // Hand over steers held until the CLI was ready for them.
         while !self.held.is_empty() {
-            let Some(write) = self.steer_write(&self.held[0].clone()) else { break };
+            let Some(write) = self.steer_write(&self.held[0].clone()) else {
+                break;
+            };
             self.held.remove(0);
             step.writes.push(write);
         }
@@ -222,7 +224,12 @@ impl Protocol {
             "steer unsupported"
         );
         let mut step = Step::default();
-        match self.held.is_empty().then(|| self.steer_write(&text)).flatten() {
+        match self
+            .held
+            .is_empty()
+            .then(|| self.steer_write(&text))
+            .flatten()
+        {
             Some(write) => step.writes.push(write),
             None => self.held.push(text),
         }

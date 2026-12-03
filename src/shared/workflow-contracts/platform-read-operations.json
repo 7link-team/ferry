@@ -651,10 +651,35 @@
     ]
   },
   {
+    "path": "/conversations/{id}/events/{sequence}"
+  },
+  {
     "path": "/conversations/{id}/files/{file}",
     "query": [
       {
         "name": "download",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/conversations/{id}/live",
+    "query": [
+      {
+        "name": "after",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/conversations/{id}/runs",
+    "query": [
+      {
+        "name": "root",
+        "kind": "param"
+      },
+      {
+        "name": "before",
         "kind": "param"
       }
     ]

@@ -35,7 +35,10 @@ pub(super) async fn create(
         return Err(error(StatusCode::CONFLICT, "conversations.steerEnded"));
     }
     if !runs::steerable(&s, &c, &row).await {
-        return Err(error(StatusCode::CONFLICT, "conversations.steerUnsupported"));
+        return Err(error(
+            StatusCode::CONFLICT,
+            "conversations.steerUnsupported",
+        ));
     }
     let taken = steers::Entity::find()
         .filter(steers::Column::TurnId.eq(row.id))
@@ -108,8 +111,14 @@ pub(super) async fn take(s: &AppState, turn: i64) -> Result<Vec<(i64, String)>> 
     let mut out = Vec::with_capacity(pending.len());
     for steer in pending {
         let claimed = steers::Entity::update_many()
-            .col_expr(steers::Column::State, sea_orm::sea_query::Expr::value("sending"))
-            .col_expr(steers::Column::UpdatedAt, sea_orm::sea_query::Expr::value(db::now()))
+            .col_expr(
+                steers::Column::State,
+                sea_orm::sea_query::Expr::value("sending"),
+            )
+            .col_expr(
+                steers::Column::UpdatedAt,
+                sea_orm::sea_query::Expr::value(db::now()),
+            )
             .filter(steers::Column::Id.eq(steer.id))
             .filter(steers::Column::State.eq("pending"))
             .exec(&s.db)
@@ -127,7 +136,10 @@ pub(super) async fn delivered(s: &AppState, id: i64) -> Result<()> {
         return Ok(());
     };
     let tx = crate::variables::transaction(s, steer.workspace_id.into()).await?;
-    let Some(mut c) = conversations::Entity::find_by_id(steer.conversation_id).one(&tx).await? else {
+    let Some(mut c) = conversations::Entity::find_by_id(steer.conversation_id)
+        .one(&tx)
+        .await?
+    else {
         return Ok(());
     };
     record(&tx, &mut c, &steer, s.next_id()?, "delivered").await?;
@@ -142,7 +154,10 @@ pub(super) async fn delivered(s: &AppState, id: i64) -> Result<()> {
 /// Steers taken but never handed over go back to pending, for settle to queue.
 pub(super) async fn release(s: &AppState, turn: i64) -> Result<()> {
     steers::Entity::update_many()
-        .col_expr(steers::Column::State, sea_orm::sea_query::Expr::value("pending"))
+        .col_expr(
+            steers::Column::State,
+            sea_orm::sea_query::Expr::value("pending"),
+        )
         .filter(steers::Column::TurnId.eq(turn))
         .filter(steers::Column::State.eq("sending"))
         .exec(&s.db)
@@ -152,7 +167,11 @@ pub(super) async fn release(s: &AppState, turn: i64) -> Result<()> {
 
 /// Sends a steer as an ordinary message from the turn's owner to the same Agent.
 /// Its client id is the steer's, so repeating it never sends a second message.
-pub(super) async fn enqueue(s: &AppState, turn: &turns::Model, steer: &steers::Model) -> Result<()> {
+pub(super) async fn enqueue(
+    s: &AppState,
+    turn: &turns::Model,
+    steer: &steers::Model,
+) -> Result<()> {
     let scope = Scope::for_actor_in(&s.db, turn.workspace_id.into(), turn.owner_id.into()).await?;
     let conversation = Id::from(turn.conversation_id);
     let client = format!("steer-{}", Id::from(steer.id));
@@ -165,11 +184,23 @@ pub(super) async fn enqueue(s: &AppState, turn: &turns::Model, steer: &steers::M
             "prompt": steer.text, "client_id": client, "agents": [Id::from(link.chat_agent_id)],
         }))
         .map_err(|_| invalid())?;
-        groups::send_message(State(s.clone()), scope, Path((String::new(), conversation)), Json(body)).await?;
+        groups::send_message(
+            State(s.clone()),
+            scope,
+            Path((String::new(), conversation)),
+            Json(body),
+        )
+        .await?;
     } else {
         let body: Send = serde_json::from_value(json!({"prompt": steer.text, "client_id": client}))
             .map_err(|_| invalid())?;
-        send(State(s.clone()), scope, Path((String::new(), conversation)), Json(body)).await?;
+        send(
+            State(s.clone()),
+            scope,
+            Path((String::new(), conversation)),
+            Json(body),
+        )
+        .await?;
     }
     Ok(())
 }
@@ -200,8 +231,14 @@ pub(crate) async fn settle(s: &AppState) -> Result<()> {
             }
         };
         let claimed = steers::Entity::update_many()
-            .col_expr(steers::Column::State, sea_orm::sea_query::Expr::value(state))
-            .col_expr(steers::Column::UpdatedAt, sea_orm::sea_query::Expr::value(db::now()))
+            .col_expr(
+                steers::Column::State,
+                sea_orm::sea_query::Expr::value(state),
+            )
+            .col_expr(
+                steers::Column::UpdatedAt,
+                sea_orm::sea_query::Expr::value(db::now()),
+            )
             .filter(steers::Column::Id.eq(steer.id))
             .filter(steers::Column::State.eq(steer.state.clone()))
             .exec(&s.db)
@@ -210,7 +247,10 @@ pub(crate) async fn settle(s: &AppState) -> Result<()> {
             continue;
         }
         let tx = crate::variables::transaction(s, steer.workspace_id.into()).await?;
-        let Some(mut c) = conversations::Entity::find_by_id(steer.conversation_id).one(&tx).await? else {
+        let Some(mut c) = conversations::Entity::find_by_id(steer.conversation_id)
+            .one(&tx)
+            .await?
+        else {
             continue;
         };
         record(&tx, &mut c, &steer, s.next_id()?, state).await?;

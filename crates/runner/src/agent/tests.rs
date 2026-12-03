@@ -1184,7 +1184,10 @@ async fn live_native_steps_subagent_and_steer() {
         log.push(serde_json::to_string(&event).unwrap());
         match event {
             Event::Approval { request_id, .. } => input
-                .send(Input::Decision { request_id, allow: true })
+                .send(Input::Decision {
+                    request_id,
+                    allow: true,
+                })
                 .await
                 .unwrap(),
             Event::Tool {
@@ -1198,7 +1201,8 @@ async fn live_native_steps_subagent_and_steer() {
                 if parent_item_id.is_some() {
                     nested += 1;
                 }
-                let command = name.contains("Bash") || name.contains("command") || name.contains("shell");
+                let command =
+                    name.contains("Bash") || name.contains("command") || name.contains("shell");
                 if command && state == "running" && !steered && parent_item_id.is_none() {
                     steered = true;
                     input
@@ -1232,12 +1236,18 @@ async fn live_native_steps_subagent_and_steer() {
     }
     assert_eq!(task.await.unwrap().unwrap(), Outcome::Completed);
     assert!(steered, "a command step must be seen running");
-    assert!(finished_steps > 0, "finished steps carry output and duration");
+    assert!(
+        finished_steps > 0,
+        "finished steps carry output and duration"
+    );
     if runtime == Runtime::Claude {
         assert!(nested > 0, "sub-agent steps must name their parent item");
     }
     assert!(text.contains("orchid-5521"), "actual answer: {text}");
-    assert!(text.contains("KIWI-4417"), "steer must reach the turn: {text}");
+    assert!(
+        text.contains("KIWI-4417"),
+        "steer must reach the turn: {text}"
+    );
 }
 
 // Opt-in acceptance against a local mock upstream (data/maintenance/cli-e2e):
@@ -1627,7 +1637,11 @@ fn steer_before_the_cli_is_ready_is_held_and_written_once_ready() {
         .lines()
         .filter(|l| !l.is_empty())
     {
-        writes.extend(p.receive(serde_json::from_str(line).unwrap()).unwrap().writes);
+        writes.extend(
+            p.receive(serde_json::from_str(line).unwrap())
+                .unwrap()
+                .writes,
+        );
     }
     let sent: Vec<_> = writes
         .iter()

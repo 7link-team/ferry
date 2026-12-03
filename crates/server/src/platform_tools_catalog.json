@@ -1563,6 +1563,18 @@
     ]
   },
   {
+    "path": "/conversations/{id}/events/{sequence}",
+    "method": "GET",
+    "handler": "event_detail",
+    "source": "crates/server/src/conversations.rs",
+    "signature": "async fn event_detail(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id, sequence)): Path<(String, Id, i64)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "conversations.read"
+    ],
+    "documentation": "One event in full; the list carries only previews of tool output."
+  },
+  {
     "path": "/conversations/{id}/files",
     "method": "POST",
     "handler": "upload",
@@ -1617,6 +1629,24 @@
     ],
     "documentation": "Releases the current host so the next message runs on another one, in a\nRunner-managed directory there (a chosen directory's files stay behind).",
     "permission": "conversations.run"
+  },
+  {
+    "path": "/conversations/{id}/live",
+    "method": "GET",
+    "handler": "runs::live",
+    "source": "crates/server/src/conversations.rs",
+    "signature": "async fn live(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Query(query): Query<LiveQuery>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct LiveQuery {\n    #[serde(default)]\n    pub(super) after: i64,\n}"
+    ],
+    "permission_checks": [],
+    "documentation": "Active nodes and their ancestors, the newest events and a revision.",
+    "query": [
+      {
+        "name": "after",
+        "kind": "param"
+      }
+    ]
   },
   {
     "path": "/conversations/{id}/members",
@@ -1729,6 +1759,28 @@
     "permission": "conversations.run"
   },
   {
+    "path": "/conversations/{id}/runs",
+    "method": "GET",
+    "handler": "runs::runs",
+    "source": "crates/server/src/conversations.rs",
+    "signature": "async fn runs(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Query(query): Query<RunsQuery>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct RunsQuery {\n    #[serde(default)]\n    pub(super) root: Option<Id>,\n    /// Roots older than this root id (the previous page's `next`).\n    #[serde(default)]\n    pub(super) before: Option<Id>,\n}"
+    ],
+    "permission_checks": [],
+    "documentation": "All nodes under one root, or a page of roots (newest first) with their nodes.",
+    "query": [
+      {
+        "name": "root",
+        "kind": "param"
+      },
+      {
+        "name": "before",
+        "kind": "param"
+      }
+    ]
+  },
+  {
     "path": "/conversations/{id}/turns",
     "method": "POST",
     "handler": "send",
@@ -1823,6 +1875,21 @@
       "conversations.run"
     ],
     "documentation": "Human-only response to a saved Agent question: continue with arbitrary text\nand/or a suggested option, pause, or abandon. Agents cannot answer themselves.",
+    "permission": "conversations.run"
+  },
+  {
+    "path": "/conversations/{id}/turns/{turn}/steers",
+    "method": "POST",
+    "handler": "steers::create",
+    "source": "crates/server/src/conversations.rs",
+    "signature": "async fn create(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id, turn)): Path<(String, Id, Id)>,\n    Json(body): Json<Body>,\n) -> Result<(StatusCode, Json<Value>)>",
+    "definitions": [
+      "struct Body {\n    text: String,\n}"
+    ],
+    "permission_checks": [
+      "conversations.run"
+    ],
+    "documentation": "Accepts a message for a running turn, if its CLI and Runner can take one.",
     "permission": "conversations.run"
   },
   {
