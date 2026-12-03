@@ -1444,3 +1444,114 @@ fn claude_may_run_its_own_subagents_only_where_it_may_use_tools() {
         );
     }
 }
+
+fn claude_fixture() -> (protocol::Protocol, Vec<Event>) {
+    let mut p = protocol::Protocol::new(request(Runtime::Claude), "fixture".into());
+    p.receive(json!({"type":"control_response","response":{"request_id":"initialize","subtype":"success"}})).unwrap();
+    let mut events = Vec::new();
+    for line in include_str!("fixtures/claude-stream.jsonl")
+        .lines()
+        .filter(|l| !l.is_empty())
+    {
+        let step = p.receive(serde_json::from_str(line).unwrap()).unwrap();
+        events.extend(step.events);
+    }
+    (p, events)
+}
+
+fn last_tool(
+    events: &[Event],
+    id: &str,
+) -> (String, Option<ToolOutput>, Option<u64>, Option<String>) {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Tool {
+                item_id,
+                state,
+                output,
+                duration_ms,
+                parent_item_id,
+                ..
+            } if item_id == id => Some((
+                state.clone(),
+                output.clone(),
+                *duration_ms,
+                parent_item_id.clone(),
+            )),
+            _ => None,
+        })
+        .last()
+        .unwrap_or_else(|| panic!("no tool event {id}"))
+}
+
+#[test]
+fn claude_subagent_events_carry_parent_item_id() {
+    let (_, events) = claude_fixture();
+    let agent = "toolu_01D8uMugsWZKGD9WNLH6Vegm";
+    assert_eq!(
+        last_tool(&events, "toolu_01SibGqns7aJGqdrTdmLJikV")
+            .3
+            .as_deref(),
+        Some(agent)
+    );
+    assert_eq!(last_tool(&events, agent).3, None);
+    assert_eq!(last_tool(&events, "toolu_01YS3zDMPjPKzSWYhbThRLdP").3, None);
+}
+
+#[test]
+fn claude_tool_result_completes_tool_with_output() {
+    let (_, events) = claude_fixture();
+    let (state, output, duration, _) = last_tool(&events, "toolu_01YS3zDMPjPKzSWYhbThRLdP");
+    assert_eq!(state, "failed");
+    assert!(output.unwrap().text.contains("spike-output"));
+    assert!(duration.is_some());
+    let (state, output, _, _) = last_tool(&events, "toolu_01SibGqns7aJGqdrTdmLJikV");
+    assert_eq!(state, "finished");
+    assert!(output.unwrap().text.contains("gamma"));
+    // Text inside a sub-agent is attributed to it, never to the reply.
+    assert!(events.iter().all(|e| !matches!(e,
+        Event::Text { parent_item_id: None, text, .. } if text.contains("chars=17"))));
+}
+
+#[test]
+fn claude_steer_writes_user_message_to_stdin() {
+    let (mut p, _) = claude_fixture();
+    let step = p
+        .input(Input::Steer {
+            text: "stop and use pnpm".into(),
+        })
+        .unwrap();
+    assert_eq!(step.writes[0]["type"], "user");
+    assert_eq!(step.writes[0]["message"]["content"], "stop and use pnpm");
+}
+
+#[tokio::test]
+async fn an_undeliverable_steer_does_not_end_the_turn() {
+    let req = request(Runtime::Codex);
+    let (events, mut received) = mpsc::channel(8);
+    let (input, inputs) = mpsc::channel(2);
+    let (stop, cancel) = watch::channel(false);
+    let task = tokio::spawn(run_command(req, fixture("hang"), events, inputs, cancel));
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(10), received.recv())
+            .await
+            .unwrap(),
+        Some(Event::Session { .. })
+    ));
+    input
+        .send(Input::Steer {
+            text: "nobody is listening".into(),
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!task.is_finished(), "a failed steer must not end the turn");
+    stop.send(true).unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome, Outcome::Cancelled);
+}

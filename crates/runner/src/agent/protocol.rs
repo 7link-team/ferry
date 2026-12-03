@@ -1,13 +1,23 @@
 //! Native wire adaptation, independent of sockets and process ownership.
 //! Codex: https://developers.openai.com/codex/app-server/
 use anyhow::{Result, bail, ensure};
-use ferry_protocol::agent::{Event, Input, Outcome, Permission, Request, Runtime, Usage};
+use ferry_protocol::agent::{
+    Event, Input, Outcome, Permission, Request, Runtime, ToolOutput, Usage,
+};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 mod acp;
 mod pi;
 
 /// CLIs driven through the Agent Client Protocol.
+/// The sub-agent tool a Claude stream message belongs to.
+fn parent_tool(value: &Value) -> Option<String> {
+    value["parent_tool_use_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
 pub(super) fn is_acp(runtime: Runtime) -> bool {
     matches!(
         runtime,
@@ -42,6 +52,8 @@ pub(super) struct Protocol {
     ready: bool,
     pending: HashMap<String, Pending>,
     streamed: HashMap<String, String>,
+    /// Tools in flight: when each started and its name, for completion events.
+    started: HashMap<String, (std::time::Instant, String)>,
     usage: Option<Usage>,
     /// A new invocation gets a distinct token namespace, even if native ids repeat.
     scope: String,
@@ -62,6 +74,7 @@ impl Protocol {
             ready: false,
             pending: HashMap::new(),
             streamed: HashMap::new(),
+            started: HashMap::new(),
             usage: None,
             scope,
             next_request: 0,
@@ -103,8 +116,10 @@ impl Protocol {
     }
 
     pub fn input(&mut self, input: Input) -> Result<Step> {
-        let Input::Decision { request_id, allow } = input else {
-            bail!("cancel is handled by the process owner")
+        let (request_id, allow) = match input {
+            Input::Decision { request_id, allow } => (request_id, allow),
+            Input::Steer { text } => return self.steer(text),
+            _ => bail!("cancel is handled by the process owner"),
         };
         let pending = self
             .pending
@@ -177,6 +192,23 @@ impl Protocol {
         })
     }
 
+    /// A message for the running turn, written where the CLI reads its input.
+    fn steer(&mut self, text: String) -> Result<Step> {
+        ensure!(
+            self.ready && self.session.is_some(),
+            "no running turn to steer"
+        );
+        let write = match self.request.runtime {
+            Runtime::Claude => json!({"type":"user","message":{"role":"user","content":text},
+                "parent_tool_use_id":null,"session_id":self.session.clone().unwrap_or_default()}),
+            _ => bail!("steer unsupported"),
+        };
+        Ok(Step {
+            writes: vec![write],
+            ..Step::default()
+        })
+    }
+
     fn bind(&mut self, id: &str) -> Result<Event> {
         ensure!(
             !id.is_empty() && id.len() <= 256,
@@ -192,6 +224,14 @@ impl Protocol {
         Ok(Event::Session {
             native_session_id: id.into(),
         })
+    }
+
+    /// Duration and name of a tool that just completed, if it was seen starting.
+    fn finish(&mut self, id: &str) -> (Option<u64>, String) {
+        match self.started.remove(id) {
+            Some((at, name)) => (Some(at.elapsed().as_millis() as u64), name),
+            None => (None, String::new()),
+        }
     }
 
     fn text(&mut self, id: &str, text: &str, replace: bool) -> Event {
@@ -447,6 +487,7 @@ impl Protocol {
                     self.ready && self.session.is_some(),
                     "assistant output before initialization"
                 );
+                let parent = parent_tool(&value);
                 if let Some(content) = value["message"]["content"].as_array() {
                     let id = value["message"]["id"].as_str().unwrap_or("assistant");
                     let text = content
@@ -455,19 +496,72 @@ impl Protocol {
                         .filter_map(|v| v["text"].as_str())
                         .collect::<String>();
                     if !text.is_empty() {
-                        step.events.push(self.text(id, &text, true));
+                        let mut event = self.text(id, &text, true);
+                        if let Event::Text { parent_item_id, .. } = &mut event {
+                            *parent_item_id = parent.clone();
+                        }
+                        step.events.push(event);
                     }
                     for item in content.iter().filter(|v| v["type"] == "tool_use") {
+                        let item_id = item["id"].as_str().unwrap_or("").to_owned();
+                        let name = item["name"].as_str().unwrap_or("").to_owned();
+                        self.started
+                            .insert(item_id.clone(), (std::time::Instant::now(), name.clone()));
                         step.events.push(Event::Tool {
-                            item_id: item["id"].as_str().unwrap_or("").into(),
-                            name: item["name"].as_str().unwrap_or("").into(),
+                            item_id,
+                            name,
                             input: item.get("input").filter(|value| !value.is_null()).cloned(),
                             state: "running".into(),
                             duration_ms: None,
                             output: None,
-                            parent_item_id: None,
+                            parent_item_id: parent.clone(),
                         });
                     }
+                }
+            }
+            Some("user") => {
+                // Tool results come back as user messages; anything else here is
+                // the CLI echoing a prompt and is not news.
+                let parent = parent_tool(&value);
+                for block in value["message"]["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|v| v["type"] == "tool_result")
+                {
+                    let Some(id) = block["tool_use_id"].as_str().filter(|id| !id.is_empty()) else {
+                        continue;
+                    };
+                    let raw = match &block["content"] {
+                        Value::String(text) => text.clone(),
+                        Value::Array(parts) => parts
+                            .iter()
+                            .filter_map(|part| part["text"].as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                        _ => String::new(),
+                    };
+                    let (text, truncated) = super::output::clip_output(&raw);
+                    let (duration_ms, name) = self.finish(id);
+                    step.events.push(Event::Tool {
+                        item_id: id.into(),
+                        name,
+                        input: None,
+                        state: if block["is_error"] == true {
+                            "failed"
+                        } else {
+                            "finished"
+                        }
+                        .into(),
+                        parent_item_id: parent.clone(),
+                        output: Some(ToolOutput {
+                            text,
+                            truncated,
+                            exit_code: None,
+                            diff: None,
+                        }),
+                        duration_ms,
+                    });
                 }
             }
             Some("result") => {

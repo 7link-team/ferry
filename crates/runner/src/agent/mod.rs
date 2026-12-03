@@ -1,6 +1,7 @@
 //! Structured native CLI execution. The caller owns authorization, persistence,
 //! directory exclusion and host/user/native-session binding; no shell is used.
 pub(crate) mod file_tools;
+mod output;
 pub(crate) mod paths;
 pub(crate) mod platform;
 pub(super) mod probe;
@@ -536,6 +537,11 @@ async fn drive(
                     protocol::Step::default()
                 },
                 Some(Input::Cancel)|None=>return Ok(Outcome::Cancelled),
+                // A steer the CLI cannot take must not end the turn it was meant for.
+                Some(Input::Steer{text})=>match driver.input(Input::Steer{text}) {
+                    Ok(step)=>step,
+                    Err(error)=>{ tracing::warn!(%error, "插话未送达"); protocol::Step::default() }
+                },
                 Some(input)=>driver.input(input)?,
             },
         };
