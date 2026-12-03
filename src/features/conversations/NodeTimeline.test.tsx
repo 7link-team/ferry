@@ -1,0 +1,78 @@
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as apiModule from "../../shared/api/api";
+import { NodeTimeline } from "./NodeTimeline";
+import { conversationText } from "./resource-config";
+import type { LiveEvent } from "./run-tree";
+
+let root: Root;
+let host: HTMLDivElement;
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+});
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+let sequence = 0;
+const ev = (event: LiveEvent["event"]): LiveEvent => ({ sequence: ++sequence, turn_id: "1", event });
+const tool = (item_id: string, name: string, state: string, extra: Partial<LiveEvent["event"]> = {}) =>
+  ev({ type: "tool", item_id, name, state, input: { command: `${name} ${item_id}`, file_path: `${item_id}.rs` }, ...extra });
+const kinds = () => [...host.querySelectorAll("[data-timeline-entry]")].map(e => e.getAttribute("data-timeline-entry"));
+const render = (events: LiveEvent[], extra: Partial<Parameters<typeof NodeTimeline>[0]> = {}) =>
+  act(async () => root.render(<NodeTimeline nodeId="turn:1" events={events} endpoint="/w/1/conversations/2" {...extra} />));
+
+it("interleaves text and steps in event order", async () => {
+  await render([ev({ type: "text", item_id: "a", text: "Looking" }), tool("t1", "Bash", "finished"), ev({ type: "text", item_id: "b", text: "Done" })]);
+  expect(kinds()).toEqual(["text", "step", "text"]);
+  expect(host.textContent).toContain("Looking");
+  expect(host.textContent).toContain("Bash t1");
+});
+
+it("puts an approval card right after the step that asked", async () => {
+  await render([tool("w", "Write", "running"), ev({ type: "approval", request_id: "r1" }), ev({ type: "text", item_id: "a", text: "later" })],
+    { renderApproval: id => <div data-card={id} /> });
+  expect(kinds()).toEqual(["step", "approval", "text"]);
+  expect(host.querySelector("[data-timeline-entry=approval] [data-card=r1]")).not.toBeNull();
+});
+
+it("marks a failed step with its exit code", async () => {
+  await render([tool("t", "Bash", "running"), tool("t", "Bash", "failed", { output: { text: "boom", truncated: false, exit_code: 2 } })]);
+  const row = host.querySelector("[data-step]")!;
+  expect(row.getAttribute("data-state")).toBe("failed");
+  expect(row.textContent).toContain(conversationText("exitCode").replace("{{code}}", "2"));
+});
+
+it("scrolls a long single-line output inside its box instead of widening the page", async () => {
+  await render([tool("t", "Bash", "finished", { output: { text: "x".repeat(5000), truncated: false, exit_code: 0 } })]);
+  const pre = host.querySelector("[data-step-output]")!;
+  expect(pre.className).toContain("overflow-x-auto");
+  expect(host.querySelector("[data-step]")!.className).toContain("min-w-0");
+});
+
+it("fetches the whole output only when asked", async () => {
+  const full = vi.spyOn(apiModule, "api").mockResolvedValue({ event: { output: { text: "all of it", truncated: false } } } as never);
+  await render([tool("t", "Bash", "finished", { output: { text: "head", truncated: true, exit_code: 0 } })]);
+  expect(full).not.toHaveBeenCalled();
+  const more = [...host.querySelectorAll("button")].find(b => b.textContent === conversationText("outputAll"))!;
+  await act(async () => more.click());
+  expect(full).toHaveBeenCalledWith(expect.stringMatching(/\/events\/\d+$/));
+  expect(host.querySelector("[data-step-output]")!.textContent).toBe("all of it");
+});
+
+it("renders only the latest 200 steps until earlier ones are requested", async () => {
+  await render(Array.from({ length: 250 }, (_, i) => tool(`s${i}`, "Bash", "finished")));
+  expect(host.querySelectorAll("[data-step]")).toHaveLength(200);
+  expect(host.textContent).toContain("Bash s249");
+  expect(host.textContent).not.toContain("Bash s0 ");
+  const earlier = [...host.querySelectorAll("button")].find(b => b.textContent === conversationText("stepsEarlier"))!;
+  await act(async () => earlier.click());
+  expect(host.querySelectorAll("[data-step]")).toHaveLength(250);
+});
+
+it("folds consecutive reads into one line when asked to merge", async () => {
+  await render([tool("1", "Read", "finished"), tool("2", "Grep", "finished"), tool("3", "Glob", "finished"), tool("4", "Bash", "finished")], { merge: true });
+  expect(host.querySelectorAll("[data-step]")).toHaveLength(2);
+  expect(host.textContent).toContain(conversationText("readGroup").replace("{{count}}", "3"));
+});

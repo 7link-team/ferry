@@ -10,6 +10,8 @@ import { IdentityAvatar, type AvatarValue } from "../../shared/ui/identity-avata
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, errorText } from "../../shared/api/api";
 import { useLive } from "./use-live";
+import { NodeTimeline } from "./NodeTimeline";
+import type { LiveEvent } from "./run-tree";
 import { base } from "../../shared/api/resource";
 import { AlertDialog, Dialog } from "radix-ui";
 import { toast } from "sonner";
@@ -359,6 +361,16 @@ export function Conversation({
     }
     return index;
   }, [events]);
+  // Every event per turn, for the live step timeline of a running reply.
+  const turnLive = useMemo(() => {
+    const index = new Map<string, LiveEvent[]>();
+    for (const item of events) {
+      let list = index.get(item.turn_id);
+      if (!list) index.set(item.turn_id, (list = []));
+      list.push(item as LiveEvent);
+    }
+    return index;
+  }, [events]);
   // Count actionable requests, matching the conversation list API.
   const attention = useMemo(() => {
     const turns = new Set<string>();
@@ -410,7 +422,7 @@ export function Conversation({
       node?.removeEventListener("scroll", mark);
     };
   }, [lastMessage, endpoint, activity, thread, executing]);
-  const live = useLive(endpoint, {
+  const liveFeed = useLive(endpoint, {
     cursor,
     load: async (signal) => {
       const revision = decisionRevision.current;
@@ -430,7 +442,7 @@ export function Conversation({
       applied.current = "";
     },
   });
-  const connection = live.connection;
+  const connection = liveFeed.connection;
   useEffect(() => {
     applied.current = "";
   }, [endpoint]);
@@ -987,6 +999,8 @@ export function Conversation({
                   dayKey(previous.created_at, timezone, "device") !==
                     dayKey(date, timezone, "device"));
               const reply = m?.role === "assistant" ? m : undefined;
+              // While a reply runs and its events are here, show them as they happen.
+              const running = !!turn && m?.role !== "user" && active(turn.state) && !!turnLive.get(turn.id)?.length;
               const items =
                 (m?.role !== "user" && turn ? turnItems.get(turn.id) : undefined) ?? NO_ITEMS;
               return (
@@ -1120,7 +1134,7 @@ export function Conversation({
                       )}
                       <div className="space-y-3">
                         {turn?.purpose === "introduction" && <p data-model-introduction className="text-xs text-muted-foreground">{t("modelIntroduction")}</p>}
-                        {reply && !reply.retracted_at && (
+                        {reply && !reply.retracted_at && !running && (
                           <div
                             data-agent-text
                             className="min-w-0 text-sm leading-relaxed break-words"
@@ -1150,22 +1164,30 @@ export function Conversation({
                           const turnActivity = turnEvents.get(turn.id) ?? NO_EVENTS;
                           const hasDetails = !!turnActivity.length || !!items.size || !!turn.usage || Object.values(turn.decisions).some((decision) => decision.decision !== null || turn.state !== "running");
                           const counts = timelineSummary(turnActivity, turn.decisions, turn);
+                          const card = ([request, decision]: (typeof live)[number]) => (
+                            <PendingDecisionCard
+                              key={request}
+                              request={request}
+                              decision={decision}
+                              canDecide={runnable && owner}
+                              ownerName={ownerName}
+                              busy={busy}
+                              onDecide={(allow) => void act(`/turns/${turn.id}/decisions`, { request_id: request, allow }, () => updateDecision(turn.id, request, { decision: allow }))}
+                            />
+                          );
+                          const placed = running
+                            ? new Set((turnLive.get(turn.id) ?? []).flatMap(({ event }) => event.type === "approval" && event.request_id ? [event.request_id] : []))
+                            : new Set<string>();
                           return (
                             <>
+                              {running && (
+                                <NodeTimeline nodeId={`turn:${turn.id}`} events={turnLive.get(turn.id)!} endpoint={endpoint} streaming
+                                  renderApproval={(request) => { const found = live.find(([id]) => id === request); return found ? card(found) : null; }} />
+                              )}
                               {questions.map(([request,decision])=><QuestionCard key={request} request={request} decision={decision} canAnswer={owner&&permissions.has("conversations.run")} busy={busy} executing={active(turn.state)} onAnswer={async response=>{
                                 setBusy(true);try {await api(endpoint+`/turns/${turn.id}/question-answers`,{method:"POST",body:JSON.stringify({request_id:request,...response})});decisionRevision.current++;setData(await fetchConversation(endpoint));}finally{setBusy(false);}
                               }}/>) }
-                              {live.map(([request, decision]) => (
-                                <PendingDecisionCard
-                                  key={request}
-                                  request={request}
-                                  decision={decision}
-                                  canDecide={runnable && owner}
-                                  ownerName={ownerName}
-                                  busy={busy}
-                                  onDecide={(allow) => void act(`/turns/${turn.id}/decisions`, { request_id: request, allow }, () => updateDecision(turn.id, request, { decision: allow }))}
-                                />
-                              ))}
+                              {live.filter(([request]) => !placed.has(request)).map(card)}
                               {ended.map(([request, decision]) => (
                                 <EndedDecisionCard
                                   key={request}
