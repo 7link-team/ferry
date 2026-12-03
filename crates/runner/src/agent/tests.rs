@@ -1154,6 +1154,92 @@ async fn live_native_cancel_pending_tool() {
     assert!(!dir.path().join("cancelled-marker.txt").exists());
 }
 
+// Opt-in acceptance for the live execution tree: real steps carry output and
+// duration, Claude sub-agent steps point at their parent, and a steer sent
+// mid-turn reaches the running turn. Writes only inside a temporary directory.
+#[tokio::test]
+#[ignore = "requires installed, authenticated native CLI; real model usage"]
+async fn live_native_steps_subagent_and_steer() {
+    let runtime = match std::env::var("AGENT_TEST_RUNTIME").as_deref() {
+        Ok("claude") => Runtime::Claude,
+        _ => Runtime::Codex,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("notes.txt"), "orchid-5521").unwrap();
+    let mut req = request(runtime);
+    req.cwd = dir.path().to_string_lossy().into_owned();
+    req.timeout_seconds = 240;
+    req.prompt = if runtime == Runtime::Claude {
+        "First use the Task tool to start one general-purpose sub-agent that reads notes.txt and reports its content. Then use Bash to run exactly: sleep 15 && echo slept. Then write one short final answer that includes the content of notes.txt.".into()
+    } else {
+        "Run exactly this shell command in the current directory: powershell.exe -NoProfile -NonInteractive -Command \"Start-Sleep -Seconds 15; Get-Content notes.txt\". Then write one short final answer that includes its output.".into()
+    };
+    let (events, mut received) = mpsc::channel(64);
+    let (input, inputs) = mpsc::channel(4);
+    let (_stop, cancel) = watch::channel(false);
+    let task = tokio::spawn(run(req, events, inputs, cancel));
+    let (mut text, mut steered, mut finished_steps, mut nested) = (String::new(), false, 0, 0);
+    let mut log = Vec::new();
+    while let Some(event) = received.recv().await {
+        log.push(serde_json::to_string(&event).unwrap());
+        match event {
+            Event::Approval { request_id, .. } => input
+                .send(Input::Decision { request_id, allow: true })
+                .await
+                .unwrap(),
+            Event::Tool {
+                name,
+                state,
+                parent_item_id,
+                output,
+                duration_ms,
+                ..
+            } => {
+                if parent_item_id.is_some() {
+                    nested += 1;
+                }
+                let command = name.contains("Bash") || name.contains("command") || name.contains("shell");
+                if command && state == "running" && !steered && parent_item_id.is_none() {
+                    steered = true;
+                    input
+                        .send(Input::Steer {
+                            text: "Also end your final answer with the word KIWI-4417.".into(),
+                        })
+                        .await
+                        .unwrap();
+                }
+                if state != "running" && output.is_some() && duration_ms.is_some() {
+                    finished_steps += 1;
+                }
+            }
+            Event::Text {
+                text: value,
+                replace,
+                parent_item_id: None,
+                ..
+            } => {
+                if replace {
+                    text = value;
+                } else {
+                    text.push_str(&value);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Ok(path) = std::env::var("AGENT_TEST_EVENT_LOG") {
+        std::fs::write(path, log.join("\n")).unwrap();
+    }
+    assert_eq!(task.await.unwrap().unwrap(), Outcome::Completed);
+    assert!(steered, "a command step must be seen running");
+    assert!(finished_steps > 0, "finished steps carry output and duration");
+    if runtime == Runtime::Claude {
+        assert!(nested > 0, "sub-agent steps must name their parent item");
+    }
+    assert!(text.contains("orchid-5521"), "actual answer: {text}");
+    assert!(text.contains("KIWI-4417"), "steer must reach the turn: {text}");
+}
+
 // Opt-in acceptance against a local mock upstream (data/maintenance/cli-e2e):
 // FERRY_E2E_UPSTREAM=http://127.0.0.1:18431 FERRY_E2E_RUNTIMES=claude,codex,...
 // Proves each real CLI reaches the configured address, key and model through
