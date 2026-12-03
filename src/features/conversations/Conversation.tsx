@@ -1490,13 +1490,13 @@ export function Conversation({
           onSelect={selectRunNode}
           onClose={closeRun}
           onQueue={async (text, turnId) => {
-            if (data.kind === "group") {
-              await runMessage(text, turnId);
-              return;
-            }
-            // Private chats queue in the page and send once this reply ends.
+            if (data.kind === "group") return runMessage(text, turnId);
+            // Private chats queue in the page and send once this reply ends,
+            // never over something the user is already writing.
+            if (draft.trim() && draft !== text) return false;
             setDraft(text);
             setQueue({ after: turnId, state: "waiting" });
+            return true;
           }}
           onMessage={runMessage}
         />

@@ -220,6 +220,7 @@ async fn nodes(
     let mut payloads: HashMap<i64, Vec<Value>> = HashMap::new();
     if !ids.is_empty() {
         let mut stream = events::Entity::find()
+            .filter(events::Column::ConversationId.eq(c.id))
             .filter(events::Column::TurnId.is_in(ids))
             .order_by_asc(events::Column::Sequence)
             .stream(&s.db)
@@ -287,7 +288,8 @@ async fn nodes(
     Ok(out)
 }
 
-/// Changes whenever the conversation, a message or a turn changes.
+/// Changes whenever the conversation, a message, or a turn's state or pending
+/// decisions change. Streamed events alone do not: they arrive through /live.
 async fn revision(conn: &impl ConnectionTrait, c: &conversations::Model) -> Result<String> {
     let max = |values: Vec<Option<i64>>| values.into_iter().flatten().max().unwrap_or(0);
     let messages: Vec<(i64, Option<i64>, Option<i64>)> = chat::Entity::find()
@@ -301,14 +303,22 @@ async fn revision(conn: &impl ConnectionTrait, c: &conversations::Model) -> Resu
         .await?;
     let newest = max(messages.iter().map(|m| Some(m.0)).collect());
     let changed = max(messages.iter().flat_map(|m| [m.1, m.2]).collect());
-    let turned: Vec<i64> = turns::Entity::find()
+    let turned: Vec<(i64, String, String)> = turns::Entity::find()
         .select_only()
-        .column(turns::Column::UpdatedAt)
+        .column(turns::Column::Id)
+        .column(turns::Column::State)
+        .column(turns::Column::Decisions)
         .filter(turns::Column::ConversationId.eq(c.id))
+        .order_by_asc(turns::Column::Id)
         .into_tuple()
         .all(conn)
         .await?;
-    let turned = turned.into_iter().max().unwrap_or(0);
+    let turned = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        turned.hash(&mut hasher);
+        hasher.finish()
+    };
     Ok(format!("{}:{newest}:{changed}:{turned}", c.version))
 }
 
@@ -326,10 +336,16 @@ pub(super) async fn live(
     let facts = facts(&s.db, &c).await?;
     let by_id: HashMap<i64, &TurnFacts> = facts.iter().map(|f| (f.turn.id, f)).collect();
     let mut keep: BTreeMap<i64, &TurnFacts> = BTreeMap::new();
-    for f in facts
+    let active: Vec<&TurnFacts> = facts
         .iter()
         .filter(|f| ACTIVE.contains(&f.turn.state.as_str()) || !waiting(&f.turn).is_null())
-    {
+        .collect();
+    // A root still at work keeps its whole tree, finished siblings included.
+    let roots: HashSet<i64> = active.iter().map(|f| f.root).collect();
+    for f in facts.iter().filter(|f| roots.contains(&f.root)) {
+        keep.insert(f.turn.id, f);
+    }
+    for f in active {
         let mut next = Some(f);
         while let Some(node) = next {
             keep.insert(node.turn.id, node);

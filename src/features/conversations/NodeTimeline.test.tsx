@@ -23,6 +23,14 @@ const kinds = () => [...host.querySelectorAll("[data-timeline-entry]")].map(e =>
 const render = (events: LiveEvent[], extra: Partial<Parameters<typeof NodeTimeline>[0]> = {}) =>
   act(async () => root.render(<NodeTimeline nodeId="turn:1" events={events} endpoint="/w/1/conversations/2" {...extra} />));
 
+it("tells the user a steer that could not be sent or queued failed", async () => {
+  await render([ev({ type: "steer", steer_id: "s1", text: "use pnpm", state: "failed" })]);
+  const steer = host.querySelector("[data-steer]")!;
+  expect(steer.getAttribute("data-steer")).toBe("failed");
+  expect(steer.textContent).toContain(conversationText("steerFailed"));
+  expect(steer.textContent).not.toContain(conversationText("steerPending"));
+});
+
 it("interleaves text and steps in event order", async () => {
   await render([ev({ type: "text", item_id: "a", text: "Looking" }), tool("t1", "Bash", "finished"), ev({ type: "text", item_id: "b", text: "Done" })]);
   expect(kinds()).toEqual(["text", "step", "text"]);

@@ -60,6 +60,8 @@ pub(super) struct Protocol {
     /// Codex sub-agent threads, each mapped to the collab call that spawned it.
     codex_children: HashMap<String, String>,
     next_steer: u64,
+    /// Steers that arrived before the CLI could take one, in order.
+    held: Vec<String>,
     usage: Option<Usage>,
     /// A new invocation gets a distinct token namespace, even if native ids repeat.
     scope: String,
@@ -83,6 +85,7 @@ impl Protocol {
             started: HashMap::new(),
             codex_children: HashMap::new(),
             next_steer: STEER_IDS,
+            held: Vec::new(),
             usage: None,
             scope,
             next_request: 0,
@@ -114,6 +117,17 @@ impl Protocol {
     }
 
     pub fn receive(&mut self, value: Value) -> Result<Step> {
+        let mut step = self.dispatch(value)?;
+        // Hand over steers held until the CLI was ready for them.
+        while !self.held.is_empty() {
+            let Some(write) = self.steer_write(&self.held[0].clone()) else { break };
+            self.held.remove(0);
+            step.writes.push(write);
+        }
+        Ok(step)
+    }
+
+    fn dispatch(&mut self, value: Value) -> Result<Step> {
         match self.request.runtime {
             Runtime::Codex => self.codex(value),
             Runtime::Claude => self.claude(value),
@@ -201,29 +215,34 @@ impl Protocol {
     }
 
     /// A message for the running turn, written where the CLI reads its input.
+    /// One that arrives before the CLI can take it waits for that moment.
     fn steer(&mut self, text: String) -> Result<Step> {
         ensure!(
-            self.ready && self.session.is_some(),
-            "no running turn to steer"
+            matches!(self.request.runtime, Runtime::Claude | Runtime::Codex),
+            "steer unsupported"
         );
-        let write = match self.request.runtime {
+        let mut step = Step::default();
+        match self.held.is_empty().then(|| self.steer_write(&text)).flatten() {
+            Some(write) => step.writes.push(write),
+            None => self.held.push(text),
+        }
+        Ok(step)
+    }
+
+    fn steer_write(&mut self, text: &str) -> Option<Value> {
+        if !self.ready || self.session.is_none() {
+            return None;
+        }
+        Some(match self.request.runtime {
             Runtime::Claude => json!({"type":"user","message":{"role":"user","content":text},
                 "parent_tool_use_id":null,"session_id":self.session.clone().unwrap_or_default()}),
-            Runtime::Codex => {
-                let turn = self
-                    .turn
-                    .clone()
-                    .ok_or_else(|| anyhow::anyhow!("no running turn to steer"))?;
+            _ => {
+                let turn = self.turn.clone()?;
                 let id = self.next_steer;
                 self.next_steer += 1;
                 json!({"id":id,"method":"turn/steer","params":{"threadId":self.session,
                     "expectedTurnId":turn,"input":[{"type":"text","text":text}]}})
             }
-            _ => bail!("steer unsupported"),
-        };
-        Ok(Step {
-            writes: vec![write],
-            ..Step::default()
         })
     }
 

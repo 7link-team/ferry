@@ -79,28 +79,71 @@ async fn steer_rejected_when_runner_lacks_capability() {
 }
 
 #[tokio::test]
-async fn pending_steer_is_delivered_as_input_and_evented() {
+async fn heartbeat_leaves_steers_for_the_dispatch_loop() {
+    steerable_host();
+    let (_dir, s, id) = seeded().await;
+    let turn = sent(&s, id, "admission").await;
+    let (row, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
+    steer(&s, admin(1), id, turn, "early").await.unwrap();
+    // Admission and lease renewal heartbeats must not consume a steer.
+    let (_, inputs) = run::heartbeat(&s, &row, &owner).await.unwrap();
+    assert!(!inputs.iter().any(|i| matches!(i, Input::Steer { .. })), "{inputs:?}");
+    let stored = steers_rows::Entity::find().filter(steers_rows::Column::TurnId.eq(i64::from(turn))).one(&s.db).await.unwrap().unwrap();
+    assert_eq!(stored.state, "pending");
+    assert!(steer_events(&s, id).await.is_empty());
+}
+
+#[tokio::test]
+async fn steer_is_delivered_only_after_handover() {
     steerable_host();
     let (_dir, s, id) = seeded().await;
     let turn = sent(&s, id, "deliver").await;
-    let (row, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
+    run::claim(&s, turn).await.unwrap().unwrap();
     let created = steer(&s, admin(1), id, turn, "also check the tests").await.unwrap();
-    let (stop, inputs) = run::heartbeat(&s, &row, &owner).await.unwrap();
-    assert!(!stop);
-    assert!(
-        inputs.iter().any(|i| matches!(i, Input::Steer { text } if text == "also check the tests")),
-        "{inputs:?}"
-    );
-    let stored = steers_rows::Entity::find().filter(steers_rows::Column::TurnId.eq(i64::from(turn))).one(&s.db).await.unwrap().unwrap();
-    assert_eq!(stored.state, "delivered");
+    let taken = steers::take(&s, i64::from(turn)).await.unwrap();
+    assert_eq!(taken.len(), 1);
+    assert_eq!(taken[0].1, "also check the tests");
+    let row = |s: AppState| async move {
+        steers_rows::Entity::find().filter(steers_rows::Column::TurnId.eq(i64::from(turn))).one(&s.db).await.unwrap().unwrap()
+    };
+    assert_eq!(row(s.clone()).await.state, "sending");
+    assert!(steer_events(&s, id).await.is_empty(), "not delivered before handover");
+    assert!(steers::take(&s, i64::from(turn)).await.unwrap().is_empty(), "taken once");
+    steers::delivered(&s, taken[0].0).await.unwrap();
+    assert_eq!(row(s.clone()).await.state, "delivered");
     let events = steer_events(&s, id).await;
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0]["state"], "delivered");
     assert_eq!(events[0]["text"], "also check the tests");
     assert_eq!(events[0]["steer_id"], created["id"]);
-    // Sent once.
-    let (_, again) = run::heartbeat(&s, &row, &owner).await.unwrap();
-    assert!(!again.iter().any(|i| matches!(i, Input::Steer { .. })));
+}
+
+#[tokio::test]
+async fn steer_not_handed_over_is_queued_after_turn_ends() {
+    steerable_host();
+    for released in [true, false] {
+        let (_dir, s, id) = seeded().await;
+        let turn = sent(&s, id, "ending").await;
+        run::claim(&s, turn).await.unwrap().unwrap();
+        steer(&s, admin(1), id, turn, "one more thing").await.unwrap();
+        assert_eq!(steers::take(&s, i64::from(turn)).await.unwrap().len(), 1);
+        // The loop ends before sending it; a crash skips the release.
+        if released {
+            steers::release(&s, i64::from(turn)).await.unwrap();
+        }
+        turns::Entity::update_many()
+            .col_expr(turns::Column::State, sea_orm::sea_query::Expr::value("completed"))
+            .filter(turns::Column::Id.eq(i64::from(turn)))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        steers::settle(&s).await.unwrap();
+        let stored = steers_rows::Entity::find().filter(steers_rows::Column::TurnId.eq(i64::from(turn))).one(&s.db).await.unwrap().unwrap();
+        assert_eq!(stored.state, "queued", "released={released}");
+        let events = steer_events(&s, id).await;
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0]["state"], "queued");
+    }
 }
 
 #[tokio::test]

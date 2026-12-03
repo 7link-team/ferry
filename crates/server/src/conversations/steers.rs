@@ -1,9 +1,8 @@
-//! Messages for a running turn. They wait as `pending` until the turn's next
-//! heartbeat hands them to the Runner; if the turn ends first, they become an
-//! ordinary queued message instead of being lost.
+//! Messages for a running turn. They wait as `pending` until the turn's
+//! dispatch loop hands them to the Runner (`sending`, then `delivered`); if the
+//! turn ends first, they become an ordinary queued message instead of being lost.
 use super::*;
 use crate::entities::{ai_chat_turns as links, ai_turn_steers as steers};
-use ferry_protocol::agent::Input;
 
 /// The same ceiling as a message's text.
 const TEXT_LIMIT: usize = 63 * 1024;
@@ -88,31 +87,58 @@ async fn record(
     Ok(())
 }
 
-/// Pending steers of a running turn, marked delivered inside the heartbeat's
-/// transaction and returned as Runner input. The caller saves `c`.
-pub(super) async fn take(
-    s: &AppState,
-    tx: &impl ConnectionTrait,
-    turn: &turns::Model,
-    c: &mut conversations::Model,
-) -> Result<Vec<Input>> {
+/// Claims the pending steers of a running turn for the dispatch loop. They stay
+/// "sending" until handed to the Runner; none is reported delivered before that.
+pub(super) async fn take(s: &AppState, turn: i64) -> Result<Vec<(i64, String)>> {
     let pending = steers::Entity::find()
-        .filter(steers::Column::TurnId.eq(turn.id))
+        .filter(steers::Column::TurnId.eq(turn))
         .filter(steers::Column::State.eq("pending"))
         .order_by_asc(steers::Column::Id)
-        .all(tx)
+        .all(&s.db)
         .await?;
-    let mut inputs = Vec::with_capacity(pending.len());
-    for mut steer in pending {
-        record(tx, c, &steer, s.next_id()?, "delivered").await?;
-        inputs.push(Input::Steer {
-            text: steer.text.clone(),
-        });
-        steer.state = "delivered".into();
-        steer.updated_at = db::now();
-        steer.into_active_model().reset_all().update(tx).await?;
+    let mut out = Vec::with_capacity(pending.len());
+    for steer in pending {
+        let claimed = steers::Entity::update_many()
+            .col_expr(steers::Column::State, sea_orm::sea_query::Expr::value("sending"))
+            .col_expr(steers::Column::UpdatedAt, sea_orm::sea_query::Expr::value(db::now()))
+            .filter(steers::Column::Id.eq(steer.id))
+            .filter(steers::Column::State.eq("pending"))
+            .exec(&s.db)
+            .await?;
+        if claimed.rows_affected == 1 {
+            out.push((steer.id, steer.text));
+        }
     }
-    Ok(inputs)
+    Ok(out)
+}
+
+/// The steer reached the Runner: mark it delivered and tell the timeline.
+pub(super) async fn delivered(s: &AppState, id: i64) -> Result<()> {
+    let Some(mut steer) = steers::Entity::find_by_id(id).one(&s.db).await? else {
+        return Ok(());
+    };
+    let tx = crate::variables::transaction(s, steer.workspace_id.into()).await?;
+    let Some(mut c) = conversations::Entity::find_by_id(steer.conversation_id).one(&tx).await? else {
+        return Ok(());
+    };
+    record(&tx, &mut c, &steer, s.next_id()?, "delivered").await?;
+    c.into_active_model().reset_all().update(&tx).await?;
+    steer.state = "delivered".into();
+    steer.updated_at = db::now();
+    steer.into_active_model().reset_all().update(&tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Steers taken but never handed over go back to pending, for settle to queue.
+pub(super) async fn release(s: &AppState, turn: i64) -> Result<()> {
+    steers::Entity::update_many()
+        .col_expr(steers::Column::State, sea_orm::sea_query::Expr::value("pending"))
+        .filter(steers::Column::TurnId.eq(turn))
+        .filter(steers::Column::State.eq("sending"))
+        .exec(&s.db)
+        .await?;
+    Ok(())
 }
 
 /// Sends a steer as an ordinary message from the turn's owner to the same Agent.
@@ -142,7 +168,7 @@ async fn enqueue(s: &AppState, turn: &turns::Model, steer: &steers::Model) -> Re
 /// A steer that cannot be queued either is recorded as failed.
 pub(crate) async fn settle(s: &AppState) -> Result<()> {
     let pending = steers::Entity::find()
-        .filter(steers::Column::State.eq("pending"))
+        .filter(steers::Column::State.is_in(["pending", "sending"]))
         .order_by_asc(steers::Column::Id)
         .all(&s.db)
         .await?;
@@ -158,7 +184,7 @@ pub(crate) async fn settle(s: &AppState) -> Result<()> {
             .col_expr(steers::Column::State, sea_orm::sea_query::Expr::value("queued"))
             .col_expr(steers::Column::UpdatedAt, sea_orm::sea_query::Expr::value(db::now()))
             .filter(steers::Column::Id.eq(steer.id))
-            .filter(steers::Column::State.eq("pending"))
+            .filter(steers::Column::State.eq(steer.state.clone()))
             .exec(&s.db)
             .await?;
         if claimed.rows_affected != 1 {

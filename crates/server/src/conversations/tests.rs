@@ -3322,6 +3322,53 @@ async fn live_keeps_finished_caller_of_active_relay() {
 }
 
 #[tokio::test]
+async fn live_keeps_finished_nodes_of_a_root_still_running() {
+    let (_dir, s, id, owner, _member, running, target) = running_caller_and_target().await;
+    relay::intercept(&s, &running, &relay_call(id, vec![target], "check"))
+        .await
+        .unwrap()
+        .unwrap();
+    let (relayed, _) = relayed_turns(&s, target).await.pop().unwrap();
+    // The relayed Agent finishes while its caller, on the same root, still runs.
+    turns::Entity::update_many()
+        .col_expr(turns::Column::State, sea_orm::sea_query::Expr::value("completed"))
+        .filter(turns::Column::Id.eq(relayed.id))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let live = live_of(&s, owner, id).await.unwrap();
+    let finished = node(&live, &format!("turn:{}", Id::from(relayed.id)));
+    assert_eq!(finished["state"], "completed", "{live}");
+}
+
+#[tokio::test]
+async fn revision_ignores_turn_activity_but_follows_state_and_decisions() {
+    let (_dir, s, id) = seeded().await;
+    let rev = |s: AppState| async move { live_of(&s, admin(1), id).await.unwrap()["revision"].clone() };
+    let turn = i64::from(sent(&s, id, "quiet").await);
+    let set = |column: turns::Column, value: sea_orm::Value| {
+        let s = s.clone();
+        async move {
+            turns::Entity::update_many()
+                .col_expr(column, sea_orm::sea_query::Expr::value(value))
+                .filter(turns::Column::Id.eq(turn))
+                .exec(&s.db)
+                .await
+                .unwrap();
+        }
+    };
+    let start = rev(s.clone()).await;
+    // Every streamed event bumps updated_at; that alone must not reload details.
+    set(turns::Column::UpdatedAt, (db::now() + 10_000).into()).await;
+    assert_eq!(start, rev(s.clone()).await, "activity only");
+    set(turns::Column::Decisions, r#"{"r1":{"tool":"Write","decision":null}}"#.into()).await;
+    let asked = rev(s.clone()).await;
+    assert_ne!(start, asked, "approval requested");
+    set(turns::Column::State, "completed".into()).await;
+    assert_ne!(asked, rev(s.clone()).await, "turn state");
+}
+
+#[tokio::test]
 async fn revision_changes_on_new_message_edit_retract_and_turn_state() {
     use crate::entities::ai_chat_messages as chat;
     let (_dir, s, id) = seeded().await;
@@ -3331,7 +3378,7 @@ async fn revision_changes_on_new_message_edit_retract_and_turn_state() {
     let after_send = rev(s.clone()).await;
     assert_ne!(start, after_send, "new message");
     turns::Entity::update_many()
-        .col_expr(turns::Column::UpdatedAt, sea_orm::sea_query::Expr::value(db::now() + 10_000))
+        .col_expr(turns::Column::State, sea_orm::sea_query::Expr::value("running"))
         .filter(turns::Column::Id.eq(i64::from(turn)))
         .exec(&s.db)
         .await

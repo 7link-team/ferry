@@ -1419,6 +1419,8 @@
   "steerSent": ["Sent to the running Agent.", "已发送给运行中的 Agent。", "已傳送給執行中的 Agent。", "実行中の Agent に送信しました。", "실행 중인 Agent에 보냈습니다.", "Dihantar kepada Agent yang sedang berjalan."],
   "steerPending": ["Waiting to deliver", "等待送达", "等待送達", "配信待ち", "전달 대기", "Menunggu dihantar"],
   "steerDelivered": ["Delivered", "已送达", "已送達", "配信済み", "전달됨", "Dihantar"],
+  "steerFailed": ["Not delivered. Please send it again.", "未送达，请重新发送。", "未送達，請重新傳送。", "届きませんでした。もう一度送信してください。", "전달되지 않았습니다. 다시 보내 주세요.", "Tidak dihantar. Sila hantar semula."],
+  "queueNotTaken": ["Not queued. Your text is still here; send it again or finish the draft in the message box first.", "未能排队，内容仍保留；请重试，或先处理消息框里的草稿。", "未能排隊，內容仍保留；請重試，或先處理訊息框中的草稿。", "キューに入りませんでした。内容は残っています。再送するか、入力欄の下書きを先に処理してください。", "대기열에 넣지 못했습니다. 내용은 남아 있으니 다시 보내거나 입력창의 초안을 먼저 처리하세요.", "Tidak dibaris gilir. Teks anda masih di sini; hantar semula atau selesaikan draf dalam kotak mesej dahulu."],
   "steerQueuedState": ["Queued as a new message", "已转为新消息", "已轉為新訊息", "新しいメッセージとして待機", "새 메시지로 대기", "Dibaris gilir sebagai mesej baharu"],
   "subagentComposer": ["Sub-agents cannot be messaged directly; this goes to {{name}}.", "子代理不能直接对话，消息会发给 {{name}}。", "子代理不能直接對話，訊息會傳給 {{name}}。", "サブエージェントには直接送れません。{{name}} に送信されます。", "하위 에이전트에는 직접 보낼 수 없으며 {{name}}에게 전달됩니다.", "Sub-ejen tidak boleh dimesej terus; ini dihantar kepada {{name}}."],
   "stopRun": ["Stop", "停止", "停止", "停止", "중지", "Henti"],

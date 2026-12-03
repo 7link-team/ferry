@@ -43,8 +43,8 @@ export function NodeTimeline({ nodeId, events, endpoint, merge = false, streamin
             ) : entry.kind === "steer" ? (
               <p data-steer={entry.state} className="ml-auto w-fit max-w-[85%] rounded-lg border border-primary/30 bg-primary/10 px-2.5 py-1.5 text-xs whitespace-pre-wrap break-words">
                 {entry.text}
-                <span className="ml-2 text-[10px] text-muted-foreground">
-                  {t(entry.state === "queued" ? "steerQueuedState" : entry.state === "delivered" ? "steerDelivered" : "steerPending")}
+                <span className={`ml-2 text-[10px] ${entry.state === "failed" ? "text-destructive" : "text-muted-foreground"}`}>
+                  {t(entry.state === "queued" ? "steerQueuedState" : entry.state === "delivered" ? "steerDelivered" : entry.state === "failed" ? "steerFailed" : "steerPending")}
                 </span>
               </p>
             ) : (

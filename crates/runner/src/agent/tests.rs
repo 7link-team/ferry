@@ -1612,6 +1612,30 @@ fn claude_steer_writes_user_message_to_stdin() {
     assert_eq!(step.writes[0]["message"]["content"], "stop and use pnpm");
 }
 
+#[test]
+fn steer_before_the_cli_is_ready_is_held_and_written_once_ready() {
+    let mut p = protocol::Protocol::new(request(Runtime::Claude), "early".into());
+    let early = p
+        .input(Input::Steer {
+            text: "use pnpm".into(),
+        })
+        .expect("an early steer is held, not rejected");
+    assert!(early.writes.is_empty());
+    let mut writes = Vec::new();
+    p.receive(json!({"type":"control_response","response":{"request_id":"initialize","subtype":"success"}})).unwrap();
+    for line in include_str!("fixtures/claude-stream.jsonl")
+        .lines()
+        .filter(|l| !l.is_empty())
+    {
+        writes.extend(p.receive(serde_json::from_str(line).unwrap()).unwrap().writes);
+    }
+    let sent: Vec<_> = writes
+        .iter()
+        .filter(|w| w["type"] == "user" && w["message"]["content"] == "use pnpm")
+        .collect();
+    assert_eq!(sent.len(), 1, "{writes:?}");
+}
+
 fn codex_fixture() -> (protocol::Protocol, Vec<Event>) {
     let mut p = codex();
     let mut events = Vec::new();

@@ -27,8 +27,9 @@ export function RunThreadPanel({ endpoint, root, node, nodes, events, canAct, on
   canAct: (turnId: string) => boolean;
   onSelect: (nodeId: string) => void;
   onClose: () => void;
-  /** Send after the turn ends (rooms queue on the server, private chats in the page). */
-  onQueue: (text: string, turnId: string) => Promise<void> | void;
+  /** Send after the turn ends (rooms queue on the server, private chats in the page).
+   *  `false` means it was not taken; the panel keeps the text. */
+  onQueue: (text: string, turnId: string) => Promise<boolean | void> | boolean | void;
   /** A new message to the turn's Agent. */
   onMessage: (text: string, turnId: string) => Promise<boolean | void>;
 }) {
@@ -81,11 +82,11 @@ export function RunThreadPanel({ endpoint, root, node, nodes, events, canAct, on
           setNotice(t("steerSent"));
         } catch (cause) {
           if (!(cause instanceof ApiError && cause.status === 409)) throw cause;
-          await onQueue(value, turnId);
+          if ((await onQueue(value, turnId)) === false) return setError(t("queueNotTaken"));
           setNotice(t("steerQueued"));
         }
       } else if (mode === "queue") {
-        await onQueue(value, turnId);
+        if ((await onQueue(value, turnId)) === false) return setError(t("queueNotTaken"));
       } else if ((await onMessage(value, turnId)) === false) {
         return;
       }

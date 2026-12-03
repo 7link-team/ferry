@@ -92,6 +92,15 @@ it("offers queueing when the turn cannot be steered, and stop", async () => {
   expect(posts).toEqual(["/w/1/conversations/2/turns/1/cancellations"]);
 });
 
+it("keeps the text and says so when queueing does not take it", async () => {
+  api(() => ({ items: [], next: null, has_more: false }));
+  await mount({ nodes: [node("turn:1", { steer: false })], onQueue: vi.fn(async () => false) });
+  await type("do not lose me");
+  await act(async () => button(text("queueSend"))!.click());
+  expect(host.querySelector("textarea")!.value).toBe("do not lose me");
+  expect(host.querySelector("[role=alert]")?.textContent).toBe(text("queueNotTaken"));
+});
+
 it("hides steering and stop from people who do not own the turn", async () => {
   api(() => ({ items: [], next: null, has_more: false }));
   await mount({ canAct: () => false });

@@ -126,6 +126,29 @@ it("opens the run thread from the address and removes it on close", async () => 
   }
 });
 
+it("never overwrites the main draft when the panel queues in a private chat", async () => {
+  history.replaceState({}, "", "/?run=10&node=turn%3A10");
+  try {
+    serve(() => row("running"), () => ({ nodes: [runNode("turn:10")] }));
+    await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
+    const panel = document.querySelector("[data-run-thread]")!;
+    const main = [...document.querySelectorAll("textarea")].find(area => !panel.contains(area))!;
+    const typeInto = (area: HTMLTextAreaElement, value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, value);
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await typeInto(main, "my half-written thought");
+    await typeInto(panel.querySelector("textarea")!, "from the panel");
+    const queue = [...panel.querySelectorAll("button")].find(b => b.textContent?.trim() === conversationText("queueSend"))!;
+    await act(async () => queue.click());
+    expect(main.value).toBe("my half-written thought");
+    expect(panel.querySelector("textarea")!.value).toBe("from the panel");
+    expect(panel.querySelector("[role=alert]")?.textContent).toBe(conversationText("queueNotTaken"));
+  } finally {
+    history.replaceState({}, "", "/");
+  }
+});
+
 it("opens a node from the status bar and goes back on close", async () => {
   history.replaceState({}, "", "/");
   serve(() => row("running"), () => ({ nodes: [runNode("turn:10")] }));

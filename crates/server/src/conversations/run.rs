@@ -640,13 +640,6 @@ pub(super) async fn heartbeat(
             }
         }
     }
-    if !cancel {
-        let steers = super::steers::take(s, &tx, &current, &mut c).await?;
-        if !steers.is_empty() {
-            inputs.extend(steers);
-            c.into_active_model().reset_all().update(&tx).await?;
-        }
-    }
     current.decisions = decisions.to_string();
     current.expires_at = db::now() + LEASE;
     current.version += 1;
@@ -963,12 +956,16 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
     loop {
         tokio::select! {
             permit=inputs.reserve(),if !pending_inputs.is_empty() && !stopping => match permit {
-                Ok(permit) => { permit.send(pending_inputs.pop_front().unwrap()); },
+                Ok(permit) => {
+                    let (input, steer) = pending_inputs.pop_front().unwrap();
+                    permit.send(input);
+                    if let Some(id) = steer { super::steers::delivered(&s, id).await?; }
+                },
                 Err(_) => { cancel.send_replace(true); stopping=true; }
             },
             Some(result)=tool_tasks.join_next(),if !tool_tasks.is_empty()=> {
                 if let Ok((request_id,result))=result {
-                    if !result.is_null() { pending_inputs.push_back(Input::PlatformResult{request_id,result}); }
+                    if !result.is_null() { pending_inputs.push_back((Input::PlatformResult{request_id,result},None)); }
                 } else { cancel.send_replace(true);stopping=true; }
             },
             result=&mut running=>{
@@ -1030,7 +1027,10 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                                 continue;
                             }
                         }
-                        pending_inputs.push_back(input);
+                        pending_inputs.push_back((input,None));
+                    }
+                    for (id,text) in super::steers::take(&s,row.id).await? {
+                        pending_inputs.push_back((Input::Steer{text},Some(id)));
                     }}
                 }
                 Err(_)=>{
@@ -1041,6 +1041,8 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
             }
         }
     }
+    // Steers still waiting here never reached the CLI; settle queues them.
+    super::steers::release(&s, row.id).await?;
     // Do not cancel a task between receiving a call and storing its approval.
     // The CLI has ended, so results cannot be delivered to it, but the durable
     // receipt must survive for the owner to continue in another turn.
