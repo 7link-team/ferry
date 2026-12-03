@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Conversation } from "./Conversation";
 import * as apiModule from "../../shared/api/api";
+import { conversationText } from "./resource-config";
 
 const write = { tool: "Write", input: { file_path: "a.rs" }, decision: null, dispatching: false, sent: false };
 const turn = (state: string, decisions: Record<string, unknown> = {}) =>
@@ -106,4 +107,35 @@ it("follows new steps only while the reader is at the bottom", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("opens the run thread from the address and removes it on close", async () => {
+  history.replaceState({}, "", "/?run=10&node=turn%3A10");
+  try {
+    serve(() => row("running"), () => ({ nodes: [runNode("turn:10")] }));
+    await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
+    const panel = document.querySelector("[data-run-thread]");
+    expect(panel).not.toBeNull();
+    expect(panel!.querySelector("[data-node-timeline]")?.textContent).toContain("Checking.");
+    const close = [...panel!.querySelectorAll("button")].find(b => b.getAttribute("aria-label") === conversationText("closeRunThread"))!;
+    await act(async () => close.click());
+    expect(document.querySelector("[data-run-thread]")).toBeNull();
+    expect(new URLSearchParams(location.search).get("run")).toBeNull();
+  } finally {
+    history.replaceState({}, "", "/");
+  }
+});
+
+it("opens a node from the status bar and goes back on close", async () => {
+  history.replaceState({}, "", "/");
+  serve(() => row("running"), () => ({ nodes: [runNode("turn:10")] }));
+  await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
+  await act(async () => (host.querySelector('[data-run-chip="turn:10"]') as HTMLButtonElement).click());
+  const query = new URLSearchParams(location.search);
+  expect([query.get("run"), query.get("node")]).toEqual(["10", "turn:10"]);
+  const panel = document.querySelector("[data-run-thread]")!;
+  const close = [...panel.querySelectorAll("button")].find(b => b.getAttribute("aria-label") === conversationText("closeRunThread"))!;
+  await act(async () => close.click());
+  expect(document.querySelector("[data-run-thread]")).toBeNull();
+  await vi.waitFor(() => expect(location.search).toBe(""));
 });

@@ -14,6 +14,7 @@ import { NodeTimeline } from "./NodeTimeline";
 import { buildForest, type LiveEvent, type RunNode } from "./run-tree";
 import { RunTreeBlock } from "./RunTreeBlock";
 import { RunStatusBar } from "./RunStatusBar";
+import { RunThreadPanel } from "./RunThreadPanel";
 import { usePhone } from "../../shared/ui/use-phone";
 import { base } from "../../shared/api/resource";
 import { AlertDialog, Dialog } from "radix-ui";
@@ -135,6 +136,22 @@ interface ConversationData {
   members_version: string;
   threads?: RoomThread[];
 }
+const readRunView = () => {
+  const query = new URLSearchParams(location.search);
+  const root = query.get("run");
+  return root ? { root, node: query.get("node") ?? "" } : undefined;
+};
+const runUrl = (view: { root: string; node: string } | undefined) => {
+  const url = new URL(location.href);
+  if (view) {
+    url.searchParams.set("run", view.root);
+    url.searchParams.set("node", view.node);
+  } else {
+    url.searchParams.delete("run");
+    url.searchParams.delete("node");
+  }
+  return url;
+};
 const fetchConversation = (endpoint: string, init?: RequestInit) =>
   api<ConversationData>(endpoint, init).then(row => normalizeRoom(row));
 interface Event {
@@ -464,9 +481,32 @@ export function Conversation({
     const live = new Set(liveFeed.nodes.map((node) => node.root_message_id));
     return buildForest([...listed.filter((node) => !live.has(node.root_message_id)), ...liveFeed.nodes]);
   }, [listed, liveFeed.nodes]);
+  // The open run thread lives in the address (?run=<root>&node=<node>), so
+  // reload, share and the phone's back button all work.
+  const [runView, setRunView] = useState(readRunView);
+  useEffect(() => {
+    const sync = () => setRunView(readRunView());
+    window.addEventListener("popstate", sync);
+    return () => window.removeEventListener("popstate", sync);
+  }, []);
   const openRun = (nodeId: string) => {
     const node = [...listed, ...liveFeed.nodes].find((item) => item.id === nodeId);
-    if (node) document.querySelector(`[data-message-id="${CSS.escape(node.root_message_id)}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+    if (!node) return;
+    const view = { root: node.root_message_id, node: nodeId };
+    if (runView) history.replaceState(history.state, "", runUrl(view));
+    else history.pushState({ ...(history.state ?? {}), ferryRun: true }, "", runUrl(view));
+    setRunView(view);
+  };
+  const selectRunNode = (nodeId: string) => {
+    if (!runView) return;
+    const view = { root: runView.root, node: nodeId };
+    history.replaceState(history.state, "", runUrl(view));
+    setRunView(view);
+  };
+  const closeRun = () => {
+    if ((history.state as { ferryRun?: boolean } | null)?.ferryRun) history.back();
+    else history.replaceState(history.state, "", runUrl(undefined));
+    setRunView(undefined);
   };
   useEffect(() => {
     applied.current = "";
@@ -615,6 +655,11 @@ export function Conversation({
     } finally {
       setBusy(false);
     }
+  }
+  /** A follow-up for the Agent that ran a turn (rooms address that Agent). */
+  function runMessage(text: string, turnId: string) {
+    const turn = data?.turns.find((item) => item.id === turnId);
+    return send(undefined, { prompt: text, targets: data?.kind === "group" && turn?.agent_id ? [turn.agent_id] : [] });
   }
   async function removeConversation() {
     setDeleting(true);
@@ -1434,6 +1479,28 @@ export function Conversation({
         <HeldRelays endpoint={endpoint} onChanged={async () => setData(await fetchConversation(endpoint))} />
       )}
       <RunStatusBar nodes={liveFeed.nodes} compact={phone} onOpen={openRun} />
+      {runView && (
+        <RunThreadPanel
+          endpoint={endpoint}
+          root={runView.root}
+          node={runView.node}
+          nodes={[...listed, ...liveFeed.nodes]}
+          events={events as LiveEvent[]}
+          canAct={(turnId) => permissions.has("conversations.run") && data.turns.find((turn) => turn.id === turnId)?.owner_id === data.viewer_id}
+          onSelect={selectRunNode}
+          onClose={closeRun}
+          onQueue={async (text, turnId) => {
+            if (data.kind === "group") {
+              await runMessage(text, turnId);
+              return;
+            }
+            // Private chats queue in the page and send once this reply ends.
+            setDraft(text);
+            setQueue({ after: turnId, state: "waiting" });
+          }}
+          onMessage={runMessage}
+        />
+      )}
       <div className="shrink-0 px-3 pb-3 pt-2 sm:px-6 sm:pb-5">
         {error && (
           <InlineAlert className="mb-2" onDismiss={() => setError("")}>
