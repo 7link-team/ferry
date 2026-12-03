@@ -1526,6 +1526,96 @@ fn claude_steer_writes_user_message_to_stdin() {
     assert_eq!(step.writes[0]["message"]["content"], "stop and use pnpm");
 }
 
+fn codex_fixture() -> (protocol::Protocol, Vec<Event>) {
+    let mut p = codex();
+    let mut events = Vec::new();
+    for line in include_str!("fixtures/codex-items.jsonl")
+        .lines()
+        .filter(|l| !l.is_empty())
+    {
+        events.extend(
+            p.receive(serde_json::from_str(line).unwrap())
+                .unwrap()
+                .events,
+        );
+    }
+    (p, events)
+}
+
+#[test]
+fn codex_command_completion_carries_output_and_exit_code() {
+    let (_, events) = codex_fixture();
+    let (state, output, duration, parent) = last_tool(&events, "cmd-1");
+    let output = output.unwrap();
+    assert_eq!(state, "failed");
+    assert!(output.text.contains("1 failing"));
+    assert_eq!(output.exit_code, Some(1));
+    assert_eq!(duration, Some(2400));
+    assert_eq!(parent, None);
+}
+
+#[test]
+fn codex_file_change_carries_diff() {
+    let (_, events) = codex_fixture();
+    let (state, output, _, _) = last_tool(&events, "patch-1");
+    assert_eq!(state, "finished");
+    let diff = output.unwrap().diff.unwrap();
+    assert!(diff.contains("src/session.ts") && diff.contains("+const ttl = 3;"));
+}
+
+#[test]
+fn codex_child_thread_items_belong_to_their_collab_call() {
+    let (_, events) = codex_fixture();
+    let (state, output, _, parent) = last_tool(&events, "cmd-child");
+    assert_eq!(state, "finished");
+    assert_eq!(parent.as_deref(), Some("collab-1"));
+    assert!(output.unwrap().text.contains("3 notes.txt"));
+    assert_eq!(last_tool(&events, "collab-1").3, None);
+}
+
+#[test]
+fn codex_steer_uses_turn_steer_method() {
+    let (mut p, _) = codex_fixture();
+    let step = p
+        .input(Input::Steer {
+            text: "use pnpm".into(),
+        })
+        .unwrap();
+    let write = &step.writes[0];
+    assert_eq!(write["method"], "turn/steer");
+    assert_eq!(write["params"]["threadId"], "thread-a");
+    assert_eq!(write["params"]["expectedTurnId"], "turn-a");
+    assert_eq!(write["params"]["input"][0]["text"], "use pnpm");
+    // A rejected steer is answered, not fatal to the turn.
+    let id = write["id"].clone();
+    assert!(
+        p.receive(json!({"id":id,"error":{"message":"turn ended"}}))
+            .is_ok()
+    );
+}
+
+#[test]
+fn acp_tool_update_content_becomes_output() {
+    let mut p = acp_ready(Runtime::Gemini, Permission::OnRequest);
+    let step = p
+        .receive(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"native-acp","update":{
+            "sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed",
+            "content":[{"type":"content","content":{"type":"text","text":"done ok"}},
+                       {"type":"diff","path":"a.txt","oldText":"x","newText":"y"}]}}}))
+        .unwrap();
+    let Some(Event::Tool {
+        output: Some(output),
+        state,
+        ..
+    }) = step.events.last()
+    else {
+        panic!("{:?}", step.events)
+    };
+    assert_eq!(state, "finished");
+    assert!(output.text.contains("done ok"));
+    assert!(output.diff.as_deref().unwrap().contains("a.txt"));
+}
+
 #[tokio::test]
 async fn an_undeliverable_steer_does_not_end_the_turn() {
     let req = request(Runtime::Codex);
