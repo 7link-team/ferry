@@ -188,7 +188,7 @@ async fn facts(conn: &impl ConnectionTrait, c: &conversations::Model) -> Result<
 
 /// Whether a running turn can be steered: a CLI that supports it on a Runner
 /// that says so.
-async fn steerable(s: &AppState, c: &conversations::Model, turn: &turns::Model) -> bool {
+pub(super) async fn steerable(s: &AppState, c: &conversations::Model, turn: &turns::Model) -> bool {
     if turn.state != "running" {
         return false;
     }

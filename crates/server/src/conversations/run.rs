@@ -262,6 +262,10 @@ pub async fn scheduler(s: AppState, mut stop: watch::Receiver<bool>) {
                 if ticks % 10 == 0 && let Err(error) = super::threads::sweep(&s).await {
                     tracing::warn!(%error, "Cannot report room runs");
                 }
+                // Steers whose turn ended before taking them become messages.
+                if ticks % 10 == 5 && let Err(error) = super::steers::settle(&s).await {
+                    tracing::warn!(error = %error.1, "Cannot queue undelivered steers");
+                }
                 let policy = match crate::accounts::resource_policy::load(&s.db).await { Ok(policy) => policy, Err(error) => {tracing::warn!(%error,"Cannot read conversation resource policy");continue;} };
                 if policy.conversation_concurrent_runs.is_some_and(|limit| tasks.len() as u64 >= limit) {continue;}
                 let mut query=turns::Entity::find().filter(sea_orm::Condition::any()
@@ -273,7 +277,10 @@ pub async fn scheduler(s: AppState, mut stop: watch::Receiver<bool>) {
                 match rows {
                     Ok(rows)=>for row in rows {
                         let s=s.clone();let stop=stop.clone();
-                        tasks.spawn(async move {if let Err(e)=execute(s,row.id.into(),stop).await {tracing::warn!(error=%e.1,"Conversation execution interrupted");}});
+                        tasks.spawn(async move {
+                            if let Err(e)=execute(s.clone(),row.id.into(),stop).await {tracing::warn!(error=%e.1,"Conversation execution interrupted");}
+                            if let Err(e)=super::steers::settle(&s).await {tracing::warn!(error=%e.1,"Cannot queue undelivered steers");}
+                        });
                     },
                     Err(e)=>tracing::warn!(error=%e,"Cannot poll conversation turns"),
                 }
@@ -603,7 +610,7 @@ pub(super) async fn heartbeat(
     row: &turns::Model,
     owner: &str,
 ) -> Result<(bool, Vec<Input>)> {
-    let (tx, mut current, c) = leased(s, row, owner).await?;
+    let (tx, mut current, mut c) = leased(s, row, owner).await?;
     // Resolve the current account and grants in the same serialized transaction.
     let scope =
         Scope::for_actor_in(&tx, current.workspace_id.into(), current.owner_id.into()).await?;
@@ -631,6 +638,13 @@ pub(super) async fn heartbeat(
                     });
                 }
             }
+        }
+    }
+    if !cancel {
+        let steers = super::steers::take(s, &tx, &current, &mut c).await?;
+        if !steers.is_empty() {
+            inputs.extend(steers);
+            c.into_active_model().reset_all().update(&tx).await?;
         }
     }
     current.decisions = decisions.to_string();

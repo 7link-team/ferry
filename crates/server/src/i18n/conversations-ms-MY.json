@@ -8,6 +8,8 @@
   "conversations.loginRequired": "Log masuk ke CLI asal menggunakan akaun Runner terlebih dahulu.",
   "conversations.bindingChanged": "Akaun pelaksanaan, CLI atau direktori telah berubah. Cipta perbualan baharu.",
   "conversations.busy": "Tunggu giliran aktif selesai atau hentikannya dahulu.",
+  "conversations.steerUnsupported": "CLI atau Runner Agent ini tidak dapat menerima mesej semasa larian. Hantar selepas giliran ini tamat.",
+  "conversations.steerEnded": "Giliran ini tidak lagi berjalan. Hantar sebagai mesej baharu.",
   "conversations.archived": "Perbualan ini diarkibkan atau terganggu. Pulihkan arkib atau cipta perbualan baharu mengikut keadaan.",
   "conversations.staleDecision": "Permintaan kebenaran ini tidak lagi aktif atau sudah mempunyai keputusan.",
   "conversations.leaseLost": "Giliran ini telah tamat di tempat lain atau tamat masa, jadi hasil seterusnya tidak direkodkan. Muat semula untuk melihat keadaan terkini.",

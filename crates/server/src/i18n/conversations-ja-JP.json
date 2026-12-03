@@ -8,6 +8,8 @@
   "conversations.loginRequired": "Runner の実行アカウントで CLI にログインしてください。",
   "conversations.bindingChanged": "実行アカウント、CLI、またはディレクトリが変わりました。新しい会話を作成してください。",
   "conversations.busy": "現在の実行を停止するか、完了を待ってください。",
+  "conversations.steerUnsupported": "この Agent の CLI または Runner は実行中のメッセージに対応していません。このターンの終了後に送信してください。",
+  "conversations.steerEnded": "このターンはすでに実行中ではありません。新しいメッセージとして送信してください。",
   "conversations.archived": "会話はアーカイブ済み、または中断しています。状態を確認して再開するか、新しい会話を作成してください。",
   "conversations.staleDecision": "この許可リクエストは終了したか、すでに決定されています。",
   "conversations.leaseLost": "このターンは別の場所で終了したかタイムアウトしたため、以降の結果は記録されていません。更新して確認してください。",

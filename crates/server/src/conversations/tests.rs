@@ -2635,7 +2635,7 @@ async fn the_same_room_agent_still_runs_one_turn_at_a_time() {
 }
 
 /// The owner's Agent running a turn, plus the member's Agent row as a relay target.
-async fn running_caller_and_target() -> (
+pub(super) async fn running_caller_and_target() -> (
     tempfile::TempDir,
     AppState,
     Id,

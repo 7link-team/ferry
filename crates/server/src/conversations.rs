@@ -13,6 +13,9 @@ mod relay;
 mod room_agents;
 pub(crate) mod run;
 mod runs;
+mod steers;
+#[cfg(test)]
+mod steers_tests;
 #[cfg(test)]
 mod tests;
 mod threads;
@@ -84,6 +87,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/{workspace}/conversations/{id}/turns/{turn}/cancellations",
             post(cancel),
+        )
+        .route(
+            "/{workspace}/conversations/{id}/turns/{turn}/steers",
+            post(steers::create),
         )
         .route(
             "/{workspace}/conversations/{id}/turns/{turn}/decisions",
