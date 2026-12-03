@@ -1,3 +1,4 @@
+import { IDLE_POLL } from "./use-live";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -45,7 +46,8 @@ beforeEach(async () => {
   posts = [];
   mocked = vi.spyOn(apiModule, "api").mockImplementation(async (path, options) => {
     const url = String(path);
-    if (url.includes("/events?")) return { items: events, next: events.length, has_more: false } as never;
+    // Every poll reports a change, so details are re-read on each poll.
+    if (/\/(events|live)\?/.test(url)) return { items: events, next: events.length, has_more: false, revision: String(Math.random()) } as never;
     if (options?.method === "POST") {
       if (url.endsWith("/read")) return { ok: true } as never;
       posts.push({ path: url, body: JSON.parse(String(options.body)) });
@@ -73,7 +75,8 @@ const type = async (value: string) => {
 const submit = () => act(async () => {
   host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
 });
-const poll = () => act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+// One idle poll interval (nothing runs in these mocks).
+const poll = () => act(async () => { await vi.advanceTimersByTimeAsync(IDLE_POLL + 100); });
 const button = (text: string) => [...host.querySelectorAll("button")].find((b) => b.textContent === text);
 
 it("keeps the composer editable while a private reply runs and sends a queued message once it completes", async () => {

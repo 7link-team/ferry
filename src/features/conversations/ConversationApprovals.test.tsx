@@ -51,7 +51,7 @@ const permissions = new Set(["conversations.read", "conversations.run"]);
 const buttons = (text: string) => [...host.querySelectorAll("button")].filter((button) => button.textContent?.trim() === text);
 it("opens compact actions without losing global tools and transfers focus into message search", async () => {
   const row=conversation([],[]);
-  vi.spyOn(apiModule,"api").mockImplementation(async path => String(path).includes('/events?') ? {items:[],next:0,has_more:false} as never : structuredClone(row) as never);
+  vi.spyOn(apiModule,"api").mockImplementation(async path => /\/(events|live)\?/.test(String(path)) ? {items:[],next:0,has_more:false} as never : structuredClone(row) as never);
   await act(async()=>root.render(<Conversation workspace="1" id="2" permissions={permissions} appActions={<button>Workspace tools</button>}/>));
   await act(async()=>host.querySelector<HTMLButtonElement>('[data-conversation-more]')!.click());
   const panel=document.querySelector('[data-conversation-actions]')!;
@@ -86,7 +86,7 @@ it.each(['visibilitychange','focus','pageshow','online','session:renewed'])("rec
   let firstSignal: AbortSignal | null | undefined;
   let reads = 0;
   vi.spyOn(apiModule, "api").mockImplementation(async (path, options) => {
-    if (String(path).includes('/events?')) return {items:[],next:0,has_more:false} as never;
+    if (/\/(events|live)\?/.test(String(path))) return {items:[],next:0,has_more:false} as never;
     if (++reads === 1) { firstSignal = options?.signal; return new Promise<never>(resolve => {release=resolve;}); }
     return {...row,title:'Recovered conversation'} as never;
   });
@@ -105,7 +105,7 @@ it("retains messages during access renewal and recovers on the renewed event", a
   const row=conversation([], [chat('1','user',null)]);
   let expired=true;
   vi.spyOn(apiModule,'api').mockImplementation(async path=>{
-    if(String(path).includes('/events?')) return {items:[],next:0,has_more:false} as never;
+    if(/\/(events|live)\?/.test(String(path))) return {items:[],next:0,has_more:false} as never;
     if(expired) throw new apiModule.ApiError('Renewing session',401);
     return {...row,title:'Renewed conversation'} as never;
   });
@@ -124,7 +124,7 @@ it("counts six actionable requests rather than turns or historical platform erro
     turn("20", { decisions: { e: createWorkflow, f: createWorkflow } }),
     turn("30", { state: "failed" }),
   ], []);
-  vi.spyOn(apiModule, "api").mockImplementation(async path => (String(path).includes("/events?")
+  vi.spyOn(apiModule, "api").mockImplementation(async path => (/\/(events|live)\?/.test(String(path))
     ? { items: [{ sequence: 1, turn_id: "30", event: { type: "platform_result", result: { ok: false, status: 413 } } }], next: 1, has_more: false }
     : structuredClone(row)) as never);
   await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
@@ -141,7 +141,7 @@ it("dismisses an ended operation while another reply runs without sending a foll
   ], []);
   const posts: [string, unknown][] = [];
   vi.spyOn(apiModule, "api").mockImplementation(async (path, options) => {
-    if (String(path).includes("/events?")) return { items: [], next: 0, has_more: false } as never;
+    if (/\/(events|live)\?/.test(String(path))) return { items: [], next: 0, has_more: false } as never;
     if (options?.method === "POST") {
       posts.push([String(path), JSON.parse(String(options.body))]);
       row = conversation([turn("10", { state: "completed", decisions: { old: { ...createWorkflow, resolved: "dismissed" } } }), turn("20")], []);
@@ -168,7 +168,7 @@ it("dismisses an ended operation while another reply runs without sending a foll
 it("keeps a failed dismissal actionable and shows the error in its own card", async () => {
   const row = conversation([turn("10", { state: "completed", decisions: { old: createWorkflow } })], []);
   vi.spyOn(apiModule, "api").mockImplementation(async (path, options) => {
-    if (String(path).includes("/events?")) return { items: [], next: 0, has_more: false } as never;
+    if (/\/(events|live)\?/.test(String(path))) return { items: [], next: 0, has_more: false } as never;
     if (options?.method === "POST") throw Error("Offline");
     return structuredClone(row) as never;
   });
@@ -187,7 +187,7 @@ it.each([true, false])("publishes the pending count after allow=%s and ignores a
   let releaseRefresh: ((value: never) => void) | undefined;
   let reads = 0;
   vi.spyOn(apiModule, "api").mockImplementation(async (path, options) => {
-    if (String(path).includes("/events?")) return { items: [], next: 0, has_more: false } as never;
+    if (/\/(events|live)\?/.test(String(path))) return { items: [], next: 0, has_more: false, revision: String(Math.random()), nodes: [{ id: "turn:10", state: "running" }] } as never;
     if (options?.method === "POST") {
       (row.turns[0] as ReturnType<typeof turn>).decisions = { a: { ...createWorkflow, decision: allow }, b: createWorkflow };
       return { ok: true } as never;
@@ -226,7 +226,7 @@ it("keeps approval summaries and raw controls in the same header row", async () 
 it("shows a user question in the single pending filter without a duplicate banner", async () => {
   const question = { tool: "ferry_ask_user", input: { title: "Need input", question: "What next?" }, decision: null, dispatching: false, sent: false };
   const row = conversation([turn("10", { state: "succeeded", decisions: { "question-1": question } })], [chat("9", "user", "10")]);
-  vi.spyOn(apiModule, "api").mockImplementation(async (path) => String(path).includes("/events?")
+  vi.spyOn(apiModule, "api").mockImplementation(async (path) => /\/(events|live)\?/.test(String(path))
     ? { items: [], next: 0, has_more: false } as never : structuredClone(row) as never);
   await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
   const card = host.querySelector('[data-user-question="question-1"]')!;
@@ -275,7 +275,7 @@ it("shows a waiting approval inline with a readable summary even before any repl
   const row = conversation([turn("10", { decisions: { "req-1": createWorkflow } })], [chat("9", "user", "10")]);
   const decided: unknown[] = [];
   vi.spyOn(apiModule, "api").mockImplementation(async (path, options) => {
-    if (String(path).includes("/events?")) return { items: [], next: 0, has_more: false } as never;
+    if (/\/(events|live)\?/.test(String(path))) return { items: [], next: 0, has_more: false } as never;
     if (options?.method === "POST") decided.push([path, JSON.parse(String(options.body))]);
     return structuredClone(row) as never;
   });
@@ -303,7 +303,7 @@ it("shows a waiting approval inline with a readable summary even before any repl
 it("tells other members whose approval is awaited instead of offering buttons", async () => {
   const row = conversation([turn("10", { decisions: { "req-1": createWorkflow } })], [chat("9", "user", "10")], { kind: "group", viewer_id: "3" });
   vi.spyOn(apiModule, "api").mockImplementation(async (path) =>
-    (String(path).includes("/events?") ? { items: [], next: 0, has_more: false } : structuredClone(row)) as never);
+    (/\/(events|live)\?/.test(String(path)) ? { items: [], next: 0, has_more: false } : structuredClone(row)) as never);
   await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
   const card = host.querySelector('[data-pending-decision="req-1"]')!;
   expect(card.textContent).toContain(commonText("conversations:waitingFor", { name: "Ann" }));
@@ -322,7 +322,7 @@ it("filters to turns needing action and continues an approval left when the repl
   );
   const posts: [string, Record<string, unknown>][] = [];
   vi.spyOn(apiModule, "api").mockImplementation(async (path, options) => {
-    if (String(path).includes("/events?")) return { items: [], next: 0, has_more: false } as never;
+    if (/\/(events|live)\?/.test(String(path))) return { items: [], next: 0, has_more: false } as never;
     if (options?.method === "POST") {
       const body = JSON.parse(String(options.body));
       posts.push([String(path), body]);
@@ -419,7 +419,7 @@ it.each(["private", "group"])("counts pending requests and keeps historical fail
     turn("40", { state: "completed" }),
   ], [], { kind });
   vi.spyOn(apiModule, "api").mockImplementation(async (path) =>
-    (String(path).includes("/events?") ? { items: [{ sequence: 1, turn_id: "30", event: { type: "platform_result", request_id: "failed", call: { method: "PATCH", path: "/workflows/7" }, result: { ok: false, status: 409, error: "Version conflict" } } }], next: 1, has_more: false } : structuredClone(row)) as never);
+    (/\/(events|live)\?/.test(String(path)) ? { items: [{ sequence: 1, turn_id: "30", event: { type: "platform_result", request_id: "failed", call: { method: "PATCH", path: "/workflows/7" }, result: { ok: false, status: 409, error: "Version conflict" } } }], next: 1, has_more: false } : structuredClone(row)) as never);
   await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
   expect(host.querySelectorAll("[data-pending-decision]")).toHaveLength(2);
   expect(host.querySelectorAll("[data-ended-decision]")).toHaveLength(1);
@@ -439,7 +439,7 @@ it("keeps an ended approval unresolved when its follow-up fails", async () => {
   const row = conversation([turn("10", { state: "completed", decisions: { a: createWorkflow } })], []);
   const posts: string[] = [];
   vi.spyOn(apiModule, "api").mockImplementation(async (path, options) => {
-    if (String(path).includes("/events?")) return { items: [], next: 0, has_more: false } as never;
+    if (/\/(events|live)\?/.test(String(path))) return { items: [], next: 0, has_more: false } as never;
     if (options?.method === "POST") { posts.push(String(path)); throw Error("Offline"); }
     return structuredClone(row) as never;
   });

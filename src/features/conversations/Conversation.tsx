@@ -8,9 +8,8 @@ import { cliToolLabel } from "../../shared/forms/cli-tools";
 import { randomUUID } from "../../shared/uuid";
 import { IdentityAvatar, type AvatarValue } from "../../shared/ui/identity-avatar";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ApiError, api, errorText } from "../../shared/api/api";
-import { canResumeSession } from "../../shared/api/session";
-import { watchPageResume } from "../../shared/api/use-auto-refresh";
+import { api, errorText } from "../../shared/api/api";
+import { useLive } from "./use-live";
 import { base } from "../../shared/api/resource";
 import { AlertDialog, Dialog } from "radix-ui";
 import { toast } from "sonner";
@@ -309,7 +308,6 @@ export function Conversation({
   const [search, setSearch] = useState("");
   const [newBelow, setNewBelow] = useState(false);
   const [error, setError] = useState("");
-  const [connection, setConnection] = useState("");
   const [busy, setBusy] = useState(false);
   const pending = useRef<{ signature: string; client_id: string } | undefined>(
     undefined,
@@ -412,71 +410,29 @@ export function Conversation({
       node?.removeEventListener("scroll", mark);
     };
   }, [lastMessage, endpoint, activity, thread, executing]);
-  useEffect(() => {
-    let controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    async function refresh(controller: AbortController) {
-      if (document.hidden) return;
-      try {
-        const revision = decisionRevision.current;
-        const row = await fetchConversation(endpoint, {
-          signal: controller.signal,
-        });
-        if (controller.signal.aborted) return;
-        const snapshot = JSON.stringify(row);
-        if (revision === decisionRevision.current && snapshot !== applied.current) {
-          applied.current = snapshot;
-          setData(row);
-        }
-        let more = true;
-        while (more && !controller.signal.aborted) {
-          const result = await api<{
-            items: Event[];
-            next: number;
-            has_more: boolean;
-          }>(`${endpoint}/events?after=${cursor.current}`, {
-            signal: controller.signal,
-          });
-          if (controller.signal.aborted) return;
-          const previous = cursor.current;
-          cursor.current = result.next;
-          const fresh = result.items.filter((event) => event.sequence > previous);
-          if (fresh.length) setEvents((old) => [...old, ...fresh]);
-          more = result.has_more;
-        }
-        setConnection("");
-      } catch (cause) {
-        if (controller.signal.aborted) return;
-        if (
-          cause instanceof ApiError &&
-          [401, 403, 404].includes(cause.status) &&
-          !(cause.status === 401 && canResumeSession())
-        ) {
-          setData(undefined);
-          setEvents([]);
-          cursor.current = 0;
-          applied.current = "";
-        }
-        setConnection(errorText(cause));
-      } finally {
-        if (!controller.signal.aborted && !document.hidden)
-          timer = setTimeout(() => void refresh(controller), 1000);
+  const live = useLive(endpoint, {
+    cursor,
+    load: async (signal) => {
+      const revision = decisionRevision.current;
+      const row = await fetchConversation(endpoint, { signal });
+      if (signal.aborted) return;
+      const snapshot = JSON.stringify(row);
+      if (revision === decisionRevision.current && snapshot !== applied.current) {
+        applied.current = snapshot;
+        setData(row);
       }
-    }
+    },
+    onEvents: (fresh) => setEvents((old) => [...old, ...(fresh as Event[])]),
+    onLost: () => {
+      setData(undefined);
+      setEvents([]);
+      cursor.current = 0;
+      applied.current = "";
+    },
+  });
+  const connection = live.connection;
+  useEffect(() => {
     applied.current = "";
-    const resume = () => {
-      controller.abort();
-      clearTimeout(timer);
-      controller = new AbortController();
-      void refresh(controller);
-    };
-    const stop = watchPageResume(resume);
-    if (!document.hidden) void refresh(controller);
-    return () => {
-      stop();
-      controller.abort();
-      clearTimeout(timer);
-    };
   }, [endpoint]);
   const messageVersion = data?.messages
     .map((message) => `${message.id}:${message.prompt.length}`)
