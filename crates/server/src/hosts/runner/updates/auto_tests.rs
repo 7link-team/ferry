@@ -190,7 +190,7 @@ impl Fixture {
             ready: std::sync::atomic::AtomicBool::new(true),
             failed_version: Mutex::new(None),
             failed_reason: Mutex::new(None),
-            update_error: Mutex::new(None),
+            update_error: Mutex::new(None), supports_agent_steer: false, 
         });
         live().insert(id.to_string(), peer.clone());
         Self {
@@ -532,7 +532,7 @@ async fn automatic_drain_holds_new_work_until_healthy_target_reconnects() {
         ready: std::sync::atomic::AtomicBool::new(false),
         failed_version: Mutex::new(None),
         failed_reason: Mutex::new(None),
-        update_error: Mutex::new(None),
+        update_error: Mutex::new(None), supports_agent_steer: false, 
     });
     live().insert(f.id.to_string(), healthy.clone());
     assert!(

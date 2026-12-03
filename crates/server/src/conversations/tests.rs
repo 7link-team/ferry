@@ -3140,3 +3140,221 @@ async fn conversation_list_previews_the_latest_message_like_messaging_apps() {
     assert!(text.ends_with('…') && text.chars().count() <= 121, "{text}");
     assert!(!text.contains('\n'));
 }
+
+async fn live_of(s: &AppState, scope: Scope, id: Id) -> Result<Value> {
+    runs::live(
+        State(s.clone()),
+        scope,
+        Path(("1".into(), id)),
+        Query(runs::LiveQuery { after: 0 }),
+    )
+    .await
+    .map(|Json(v)| v)
+}
+
+async fn runs_of(s: &AppState, scope: Scope, id: Id, root: Option<Id>) -> Result<Value> {
+    runs::runs(
+        State(s.clone()),
+        scope,
+        Path(("1".into(), id)),
+        Query(runs::RunsQuery { root, before: None }),
+    )
+    .await
+    .map(|Json(v)| v)
+}
+
+fn node_ids(list: &Value) -> Vec<String> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn node<'a>(live: &'a Value, node_id: &str) -> &'a Value {
+    live["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == node_id)
+        .unwrap_or_else(|| panic!("no {node_id} in {live}"))
+}
+
+fn tool(item: &str, name: &str, state: &str, input: Value, parent: Option<&str>) -> Event {
+    Event::Tool {
+        item_id: item.into(),
+        name: name.into(),
+        state: state.into(),
+        input: Some(input),
+        parent_item_id: parent.map(str::to_owned),
+        output: None,
+        duration_ms: None,
+    }
+}
+
+#[tokio::test]
+async fn private_turn_root_is_user_message() {
+    let (_dir, s, id) = seeded().await;
+    let turn = sent(&s, id, "root").await;
+    run::claim(&s, turn).await.unwrap().unwrap();
+    let live = live_of(&s, admin(1), id).await.unwrap();
+    let n = node(&live, &format!("turn:{turn}"));
+    assert_eq!(n["root_message_id"], json!(turn));
+    assert_eq!(n["parent"], Value::Null);
+    assert_eq!(n["state"], "running");
+    assert_eq!(n["kind"], "turn");
+}
+
+#[tokio::test]
+async fn relay_turn_parent_is_caller_turn_and_root_is_human_message() {
+    use crate::entities::ai_chat_turns as links;
+    let (_dir, s, id, owner, _member, running, target) = running_caller_and_target().await;
+    relay::intercept(&s, &running, &relay_call(id, vec![target], "check"))
+        .await
+        .unwrap()
+        .unwrap();
+    let human = links::Entity::find_by_id(running.id)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap()
+        .message_id;
+    let (relayed, link) = relayed_turns(&s, target).await.pop().unwrap();
+    assert_ne!(link.message_id, human, "the relay has its own message");
+    let live = live_of(&s, owner.clone(), id).await.unwrap();
+    let n = node(&live, &format!("turn:{}", Id::from(relayed.id)));
+    assert_eq!(n["parent"], json!(format!("turn:{}", Id::from(running.id))));
+    assert_eq!(n["root_message_id"], json!(Id::from(human)));
+    // The whole tree under the human message, and nothing for unknown roots.
+    let tree = runs_of(&s, owner.clone(), id, Some(Id::from(human))).await.unwrap();
+    let ids = node_ids(&tree["items"]);
+    assert!(ids.contains(&format!("turn:{}", Id::from(running.id))), "{tree}");
+    assert!(ids.contains(&format!("turn:{}", Id::from(relayed.id))), "{tree}");
+    assert!(runs_of(&s, owner, id, Some(Id::from(1))).await.is_err());
+}
+
+#[tokio::test]
+async fn legacy_relay_without_caller_is_own_root() {
+    use crate::entities::ai_chat_turns as links;
+    let (_dir, s, id, owner, _member, running, target) = running_caller_and_target().await;
+    relay::intercept(&s, &running, &relay_call(id, vec![target], "check"))
+        .await
+        .unwrap()
+        .unwrap();
+    let (relayed, link) = relayed_turns(&s, target).await.pop().unwrap();
+    links::Entity::update_many()
+        .col_expr(links::Column::CallerTurnId, sea_orm::sea_query::Expr::value(0))
+        .filter(links::Column::Id.eq(link.id))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let live = live_of(&s, owner, id).await.unwrap();
+    let n = node(&live, &format!("turn:{}", Id::from(relayed.id)));
+    assert_eq!(n["parent"], Value::Null);
+    assert_eq!(n["root_message_id"], json!(Id::from(link.message_id)));
+}
+
+#[tokio::test]
+async fn subagent_node_from_parent_item_id() {
+    let (_dir, s, id) = seeded().await;
+    let turn = sent(&s, id, "sub").await;
+    let (row, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
+    for event in [
+        tool("read1", "Read", "finished", json!({"file_path":"a.rs"}), None),
+        tool("task1", "Agent", "running", json!({"subagent_type":"explorer","prompt":"look"}), None),
+        tool("b1", "Bash", "running", json!({"command":"ls -la"}), Some("task1")),
+    ] {
+        run::append(&s, &row, &owner, event).await.unwrap();
+    }
+    let live = live_of(&s, admin(1), id).await.unwrap();
+    let main = node(&live, &format!("turn:{turn}"));
+    assert_eq!(main["steps"], 2);
+    assert_eq!(main["current"]["tool"], "Agent");
+    let sub = node(&live, &format!("sub:{turn}:task1"));
+    assert_eq!(sub["parent"], json!(format!("turn:{turn}")));
+    assert_eq!(sub["agent_name"], "explorer");
+    assert_eq!(sub["state"], "running");
+    assert_eq!(sub["steps"], 1);
+    assert_eq!(sub["current"], json!({"tool":"Bash","summary":"ls -la"}));
+    assert_eq!(sub["root_message_id"], json!(turn));
+}
+
+#[tokio::test]
+async fn live_returns_only_active_nodes_and_ancestors() {
+    let (_dir, s, id) = seeded().await;
+    let first = sent(&s, id, "first").await;
+    turns::Entity::update_many()
+        .col_expr(turns::Column::State, sea_orm::sea_query::Expr::value("completed"))
+        .filter(turns::Column::Id.eq(i64::from(first)))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let second = sent(&s, id, "second").await;
+    run::claim(&s, second).await.unwrap().unwrap();
+    let live = live_of(&s, admin(1), id).await.unwrap();
+    assert_eq!(node_ids(&live["nodes"]), vec![format!("turn:{second}")], "{live}");
+    // The finished one is still in the full listing.
+    let all = runs_of(&s, admin(1), id, None).await.unwrap();
+    assert_eq!(all["items"].as_array().unwrap().len(), 2, "{all}");
+    assert_eq!(all["has_more"], false);
+}
+
+#[tokio::test]
+async fn live_keeps_finished_caller_of_active_relay() {
+    use crate::entities::ai_chat_turns as links;
+    let (_dir, s, id, owner, _member, running, target) = running_caller_and_target().await;
+    relay::intercept(&s, &running, &relay_call(id, vec![target], "check"))
+        .await
+        .unwrap()
+        .unwrap();
+    let _ = links::Entity::find_by_id(running.id).one(&s.db).await.unwrap();
+    turns::Entity::update_many()
+        .col_expr(turns::Column::State, sea_orm::sea_query::Expr::value("completed"))
+        .filter(turns::Column::Id.eq(running.id))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let (relayed, _) = relayed_turns(&s, target).await.pop().unwrap();
+    let live = live_of(&s, owner, id).await.unwrap();
+    let ids = node_ids(&live["nodes"]);
+    assert!(ids.contains(&format!("turn:{}", Id::from(relayed.id))), "{live}");
+    assert!(ids.contains(&format!("turn:{}", Id::from(running.id))), "ancestor kept: {live}");
+}
+
+#[tokio::test]
+async fn revision_changes_on_new_message_edit_retract_and_turn_state() {
+    use crate::entities::ai_chat_messages as chat;
+    let (_dir, s, id) = seeded().await;
+    let rev = |s: AppState| async move { live_of(&s, admin(1), id).await.unwrap()["revision"].clone() };
+    let start = rev(s.clone()).await;
+    let turn = sent(&s, id, "rev").await;
+    let after_send = rev(s.clone()).await;
+    assert_ne!(start, after_send, "new message");
+    turns::Entity::update_many()
+        .col_expr(turns::Column::UpdatedAt, sea_orm::sea_query::Expr::value(db::now() + 10_000))
+        .filter(turns::Column::Id.eq(i64::from(turn)))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let after_turn = rev(s.clone()).await;
+    assert_ne!(after_send, after_turn, "turn state");
+    for (n, column) in [chat::Column::EditedAt, chat::Column::RetractedAt].into_iter().enumerate() {
+        let before = rev(s.clone()).await;
+        chat::Entity::update_many()
+            .col_expr(column, sea_orm::sea_query::Expr::value(db::now() + 20_000 + n as i64 * 1_000))
+            .filter(chat::Column::ConversationId.eq(i64::from(id)))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        assert_ne!(before, rev(s.clone()).await, "{column:?}");
+    }
+}
+
+#[tokio::test]
+async fn live_is_scoped_to_conversation_visibility() {
+    let (_dir, s, id) = seeded().await;
+    let mut stranger = admin(1);
+    stranger.user.id = 9.into();
+    assert!(live_of(&s, stranger.clone(), id).await.is_err());
+    assert!(runs_of(&s, stranger, id, None).await.is_err());
+}

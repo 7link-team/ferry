@@ -96,6 +96,8 @@ struct Live {
     supports_timezone: bool,
     supports_process_timezone: bool,
     supports_resource_policy: bool,
+    /// Takes `agent::Input::Steer` for a running turn.
+    supports_agent_steer: bool,
     version: String,
     ready: std::sync::atomic::AtomicBool,
     failed_version: Mutex<Option<String>>,
@@ -135,6 +137,37 @@ pub(crate) fn timezone_setting(zone: &str) -> Option<String> {
 /// Applies a changed host time zone at once when its runner is connected to
 /// this process. A runner owned by another replica gets it from that replica's
 /// next heartbeat, which re-reads the setting (see `pump_control`).
+/// Hosts a test treats as steerable; real ones say so in their hello.
+#[cfg(test)]
+pub(crate) static TEST_STEER_HOSTS: LazyLock<Mutex<std::collections::HashSet<Id>>> =
+    LazyLock::new(Default::default);
+
+/// Whether the Runner connected for this host takes messages for a running
+/// turn. Unknown or disconnected hosts do not.
+pub(crate) async fn supports_agent_steer(s: &crate::state::AppState, host_id: Id) -> bool {
+    #[cfg(test)]
+    if TEST_STEER_HOSTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .contains(&host_id)
+    {
+        return true;
+    }
+    if let Some(registration) = live().get(&host_id.to_string()).cloned() {
+        return registration.supports_agent_steer;
+    }
+    match &s.cluster {
+        Some(cluster) => cluster
+            .owner(&host_id.to_string())
+            .await
+            .ok()
+            .flatten()
+            .and_then(|owner| owner.info)
+            .is_some_and(|info| info.supports_agent_steer),
+        None => false,
+    }
+}
+
 pub(crate) fn push_timezone(host_id: Id, zone: &str) {
     let Some(registration) = live().get(&host_id.to_string()).cloned() else {
         return;

@@ -181,7 +181,7 @@ mod tests {
                 ready: std::sync::atomic::AtomicBool::new(true),
                 failed_version: Mutex::new(None),
                 failed_reason: Mutex::new(None),
-                update_error: Mutex::new(None),
+                update_error: Mutex::new(None), supports_agent_steer: false, 
             }),
         );
         let scope = Scope {
@@ -334,7 +334,7 @@ mod tests {
             ready: std::sync::atomic::AtomicBool::new(false),
             failed_version: Mutex::new(None),
             failed_reason: Mutex::new(None),
-            update_error: Mutex::new(None),
+            update_error: Mutex::new(None), supports_agent_steer: false, 
         });
         live().insert(id.to_string(), peer.clone());
         assert!(
