@@ -185,6 +185,30 @@ pub mod ai_chat_messages {
     pub enum Relation {}
     impl ActiveModelBehavior for ActiveModel {}
 }
+pub mod ai_turn_steers {
+    use sea_orm::entity::prelude::*;
+    /// A message for a running turn: pending until the Runner takes it, then
+    /// delivered, or queued as an ordinary message if the turn ended first.
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "ai_turn_steers")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        pub conversation_id: i64,
+        pub turn_id: i64,
+        pub text: String,
+        pub state: String,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 pub mod ai_chat_turns {
     use sea_orm::entity::prelude::*;
     #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
@@ -200,6 +224,9 @@ pub mod ai_chat_turns {
         pub hop: i64,
         /// The room Agent that relayed this turn; 0 for a human.
         pub caller_chat_agent_id: i64,
+        /// The turn that relayed this one; 0 for a human or a relay recorded
+        /// before execution trees existed.
+        pub caller_turn_id: i64,
     }
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}

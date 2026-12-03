@@ -91,6 +91,7 @@ async fn enqueue(
                 chat_agent_id: a.id,
                 hop: 0,
                 caller_chat_agent_id: 0,
+                caller_turn_id: 0,
             }
             .into_active_model(),
         )

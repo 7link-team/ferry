@@ -27,6 +27,7 @@ mod holes;
 mod holes_sources;
 mod identity_avatars;
 pub(crate) mod introductions;
+pub(crate) mod live_execution;
 mod login_guard;
 mod marketplace_platform;
 mod model_hosts;
@@ -218,6 +219,7 @@ impl MigratorTrait for Migrator {
             Box::new(account_email_verification::Migration),
             Box::new(room_agent_sponsors::Migration),
             Box::new(room_threads::Migration),
+            Box::new(live_execution::Migration),
         ]
     }
 }

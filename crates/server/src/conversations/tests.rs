@@ -2610,6 +2610,7 @@ async fn agents_relay_to_each_other_without_approval_as_the_target_sponsor() {
     assert_eq!(turn.state, "queued");
     assert_eq!(turn.owner_id, 2, "runs as the target's sponsor");
     assert_eq!(link.hop, 1);
+    assert_eq!(link.caller_turn_id, running.id, "records the relaying turn");
     // No approval was requested for the relay itself.
     let caller = turns::Entity::find_by_id(running.id)
         .one(&s.db)
@@ -2704,6 +2705,8 @@ async fn relay_holds_past_the_hop_limit_or_when_off_until_a_human_continues() {
     for (turn, link) in relayed_turns(&s, target).await {
         assert_eq!(turn.state, "queued");
         assert_eq!(link.hop, 0);
+        // A new chain still hangs under the turn that relayed it.
+        assert_eq!(link.caller_turn_id, running.id);
     }
 }
 

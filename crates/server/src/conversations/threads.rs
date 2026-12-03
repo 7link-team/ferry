@@ -286,6 +286,7 @@ pub async fn sweep(s: &AppState) -> Result<usize> {
                     state: if held { "held" } else { "queued" },
                     hop,
                     caller: 0,
+                    caller_turn: 0,
                 },
             )
             .await?;

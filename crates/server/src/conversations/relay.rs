@@ -157,6 +157,7 @@ async fn relay(s: &AppState, turn: &turns::Model, body: RelayBody) -> Result<Val
                 state: if held { "held" } else { "queued" },
                 hop,
                 caller: caller.id,
+                caller_turn: turn.id,
             },
         )
         .await?;
