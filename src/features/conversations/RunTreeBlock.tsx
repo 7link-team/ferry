@@ -10,8 +10,11 @@ const fill = (key: string, values: Record<string, string | number>) =>
 
 /** "Waiting for approval", the running step, or the state. */
 export function nodeStatus(node: RunNode) {
-  if (node.waiting) return t(node.waiting === "question" ? "waitingQuestion" : "waitingApproval");
-  if (node.current) return node.current.summary ? `${node.current.tool} · ${node.current.summary}` : node.current.tool;
+  const question = node.waiting === "question";
+  if (node.waiting && node.approver) return fill(question ? "waitingQuestionBy" : "waitingApprovalBy", { name: node.approver });
+  if (node.waiting) return t(question ? "waitingQuestion" : "waitingApproval");
+  // A turn that ended shows how it ended, not the step it was on.
+  if (node.current && ACTIVE.includes(node.state)) return node.current.summary ? `${node.current.tool} · ${node.current.summary}` : node.current.tool;
   return t(node.state === "finished" ? "completed" : node.state);
 }
 

@@ -14,6 +14,23 @@ export interface RunNode {
   started_at: number;
   updated_at: number;
   steer: boolean;
+  /** Who must answer, shown to everyone else while the node waits. */
+  approver?: string;
+}
+
+/** Names the turn owner on waiting nodes, for viewers who are not that owner. */
+export function withApprovers(
+  nodes: RunNode[],
+  turns: readonly { id: string; owner_id: string }[],
+  members: readonly { id: string; name: string }[],
+  viewer: string,
+): RunNode[] {
+  return nodes.map(node => {
+    if (!node.waiting) return node;
+    const owner = turns.find(turn => turn.id === node.turn_id)?.owner_id;
+    const name = owner && owner !== viewer ? members.find(member => member.id === owner)?.name : undefined;
+    return name ? { ...node, approver: name } : node;
+  });
 }
 export type TreeNode = RunNode & { children: TreeNode[] };
 export interface ToolOutput { text: string; truncated: boolean; exit_code?: number; diff?: string }

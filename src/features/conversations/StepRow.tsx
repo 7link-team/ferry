@@ -17,6 +17,9 @@ export function StepRow({ entry, endpoint }: { entry: Step; endpoint: string }) 
   const failed = entry.state === "failed";
   const running = entry.state === "running" || !entry.state;
   const output = full ?? entry.output?.text ?? "";
+  // A file change may carry only a diff; it still has something to show.
+  const diff = full === undefined ? entry.output?.diff ?? "" : "";
+  const detail = !!output || !!diff;
   const exit = entry.output?.exit_code;
   const label = entry.name === "read-group" ? t("readGroup").replace("{{count}}", entry.summary) : entry.name;
   const summary = entry.name === "read-group" ? "" : entry.summary;
@@ -43,7 +46,7 @@ export function StepRow({ entry, endpoint }: { entry: Step; endpoint: string }) 
         {summary && <code className="min-w-0 max-w-full truncate font-mono text-muted-foreground" title={summary}>{summary}</code>}
         {exit !== undefined && exit !== 0 && <span className="shrink-0 text-destructive">{t("exitCode").replace("{{code}}", String(exit))}</span>}
         {entry.durationMs !== undefined && <span className="ml-auto shrink-0 tabular-nums text-muted-foreground">{formatDuration(entry.durationMs)}</span>}
-        {!!output && (
+        {detail && (
           <button type="button" aria-expanded={open} aria-label={open ? t("outputHide") : t("outputShow")}
             className={`inline-flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground ${entry.durationMs === undefined ? "ml-auto" : ""}`}
             onClick={() => setOpen(value => !value)}>
@@ -51,10 +54,10 @@ export function StepRow({ entry, endpoint }: { entry: Step; endpoint: string }) 
           </button>
         )}
       </div>
-      {open && !!output && (
+      {open && detail && (
         <div className="ml-5 mt-1 min-w-0">
-          <pre data-step-output className={`max-h-72 max-w-full overflow-x-auto overflow-y-auto rounded border bg-muted/50 p-2 font-mono text-[11px] leading-snug whitespace-pre ${failed ? "border-destructive/40" : ""}`}>{output}</pre>
-          {entry.output?.diff && !full && <pre className="mt-1 max-h-72 max-w-full overflow-auto rounded border bg-muted/50 p-2 font-mono text-[11px] whitespace-pre">{entry.output.diff}</pre>}
+          {!!output && <pre data-step-output className={`max-h-72 max-w-full overflow-x-auto overflow-y-auto rounded border bg-muted/50 p-2 font-mono text-[11px] leading-snug whitespace-pre ${failed ? "border-destructive/40" : ""}`}>{output}</pre>}
+          {!!diff && <pre className="mt-1 max-h-72 max-w-full overflow-auto rounded border bg-muted/50 p-2 font-mono text-[11px] whitespace-pre">{diff}</pre>}
           {entry.output?.truncated && full === undefined && entry.outputSequence !== undefined && (
             <button type="button" disabled={loading} className="mt-1 min-h-7 text-primary hover:underline disabled:opacity-60" onClick={() => void loadAll()}>
               {t("outputAll")}

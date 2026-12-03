@@ -23,18 +23,18 @@ const running: RunNode = {
 };
 const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 
-function mockLive(state: { nodes: RunNode[]; revision: string }) {
+function mockLive(state: { nodes: RunNode[]; revision: string; truncated?: boolean }) {
   return vi.spyOn(apiModule, "api").mockImplementation(async path =>
     String(path).includes("/live?")
-      ? ({ nodes: state.nodes, truncated: false, revision: state.revision, items: [], next: 0, has_more: false } as never)
+      ? ({ nodes: state.nodes, truncated: !!state.truncated, revision: state.revision, items: [], next: 0, has_more: false } as never)
       : ({ items: [], next: 0, has_more: false } as never));
 }
 const lives = (mock: ReturnType<typeof mockLive>) => mock.mock.calls.filter(([path]) => String(path).includes("/live?")).length;
 
 function Probe({ load }: { load: () => Promise<void> }) {
   const cursor = useRef(0);
-  const { nodes } = useLive("/api/w/conversations/2", { cursor, load, onEvents: () => {}, onLost: () => {} });
-  return <span data-nodes={nodes.length} />;
+  const { nodes, truncated } = useLive("/api/w/conversations/2", { cursor, load, onEvents: () => {}, onLost: () => {} });
+  return <span data-nodes={nodes.length} data-truncated={String(truncated)} />;
 }
 
 it("polls every 500ms while a node runs and every 3s when idle", async () => {
@@ -77,4 +77,15 @@ it("reloads details only when the revision changes", async () => {
   expect(load).toHaveBeenCalledTimes(2);
   await advance(1200);
   expect(load).toHaveBeenCalledTimes(2);
+});
+
+it("reports when the server left nodes out", async () => {
+  const state = { nodes: [running], revision: "1", truncated: true };
+  mockLive(state);
+  await act(async () => root.render(<Probe load={async () => {}} />));
+  await advance(0);
+  expect(host.querySelector("span")!.getAttribute("data-truncated")).toBe("true");
+  state.truncated = false;
+  await advance(500);
+  expect(host.querySelector("span")!.getAttribute("data-truncated")).toBe("false");
 });

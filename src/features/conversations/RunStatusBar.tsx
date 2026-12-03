@@ -5,7 +5,13 @@ import type { RunNode } from "./run-tree";
 import { NodeIcon, isActive, nodeStatus } from "./RunTreeBlock";
 
 /** Everything in progress, above the composer. Nodes waiting for someone come first. */
-export function RunStatusBar({ nodes, compact, onOpen }: { nodes: RunNode[]; compact: boolean; onOpen: (nodeId: string) => void }) {
+export function RunStatusBar({ nodes, truncated = false, compact, onOpen }: {
+  nodes: RunNode[];
+  /** The server left some nodes out; say so rather than hide them silently. */
+  truncated?: boolean;
+  compact: boolean;
+  onOpen: (nodeId: string) => void;
+}) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const active = nodes.filter(isActive).sort((a, b) => Number(!!b.waiting) - Number(!!a.waiting));
@@ -19,6 +25,7 @@ export function RunStatusBar({ nodes, compact, onOpen }: { nodes: RunNode[]; com
   }, [open]);
   if (!active.length) return null;
   const waiting = active.some(node => node.waiting);
+  const more = truncated && <span data-run-truncated className="shrink-0 self-center px-1 text-xs text-muted-foreground">{t("runTruncated")}</span>;
   const chip = (node: RunNode, large: boolean) => (
     <button key={node.id} type="button" data-run-chip={node.id} data-waiting={node.waiting ? "" : undefined}
       onClick={() => { setOpen(false); onOpen(node.id); }}
@@ -37,10 +44,12 @@ export function RunStatusBar({ nodes, compact, onOpen }: { nodes: RunNode[]; com
           {t("runActive").replace("{{count}}", String(active.length))}
           <ChevronUp aria-hidden className={`size-3.5 transition-transform ${open ? "" : "rotate-180"}`} />
         </button>
+        {!open && more}
         {open && (
           <div role="dialog" aria-label={t("runProgress")}
             className="absolute bottom-full left-2 right-2 z-30 mb-1 max-h-[50vh] space-y-1 overflow-y-auto rounded-xl border bg-popover p-2 shadow-lg">
             {active.map(node => chip(node, true))}
+            {more}
           </div>
         )}
       </div>
@@ -49,6 +58,7 @@ export function RunStatusBar({ nodes, compact, onOpen }: { nodes: RunNode[]; com
   return (
     <div data-run-status role="status" aria-label={t("runProgress")} className="flex min-w-0 gap-1.5 overflow-x-auto px-2 pb-1.5 sm:px-6">
       {active.map(node => chip(node, false))}
+      {more}
     </div>
   );
 }

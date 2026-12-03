@@ -6,6 +6,8 @@ use crate::entities::{ai_chat_turns as links, ai_turn_steers as steers};
 
 /// The same ceiling as a message's text.
 const TEXT_LIMIT: usize = 63 * 1024;
+/// Steers one turn accepts; past this, send a new message instead.
+pub(super) const STEER_LIMIT: u64 = 20;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,6 +36,13 @@ pub(super) async fn create(
     }
     if !runs::steerable(&s, &c, &row).await {
         return Err(error(StatusCode::CONFLICT, "conversations.steerUnsupported"));
+    }
+    let taken = steers::Entity::find()
+        .filter(steers::Column::TurnId.eq(row.id))
+        .count(&s.db)
+        .await?;
+    if taken >= STEER_LIMIT {
+        return Err(error(StatusCode::CONFLICT, "conversations.steerLimit"));
     }
     let steer_id = s.next_id()?;
     let now = db::now();
@@ -142,7 +151,8 @@ pub(super) async fn release(s: &AppState, turn: i64) -> Result<()> {
 }
 
 /// Sends a steer as an ordinary message from the turn's owner to the same Agent.
-async fn enqueue(s: &AppState, turn: &turns::Model, steer: &steers::Model) -> Result<()> {
+/// Its client id is the steer's, so repeating it never sends a second message.
+pub(super) async fn enqueue(s: &AppState, turn: &turns::Model, steer: &steers::Model) -> Result<()> {
     let scope = Scope::for_actor_in(&s.db, turn.workspace_id.into(), turn.owner_id.into()).await?;
     let conversation = Id::from(turn.conversation_id);
     let client = format!("steer-{}", Id::from(steer.id));
@@ -179,9 +189,18 @@ pub(crate) async fn settle(s: &AppState) -> Result<()> {
         if active(&turn.state) {
             continue;
         }
-        // Claim it, so two settlers never queue the same steer twice.
+        // Queue first: the message is idempotent by the steer's client id, so a
+        // crash before the mark below only repeats it. Then exactly one settler
+        // moves the steer on and records it.
+        let state = match enqueue(s, &turn, &steer).await {
+            Ok(()) => "queued",
+            Err(e) => {
+                tracing::warn!(error = %e.1, steer = steer.id, "Cannot queue a steer after its turn ended");
+                "failed"
+            }
+        };
         let claimed = steers::Entity::update_many()
-            .col_expr(steers::Column::State, sea_orm::sea_query::Expr::value("queued"))
+            .col_expr(steers::Column::State, sea_orm::sea_query::Expr::value(state))
             .col_expr(steers::Column::UpdatedAt, sea_orm::sea_query::Expr::value(db::now()))
             .filter(steers::Column::Id.eq(steer.id))
             .filter(steers::Column::State.eq(steer.state.clone()))
@@ -190,18 +209,6 @@ pub(crate) async fn settle(s: &AppState) -> Result<()> {
         if claimed.rows_affected != 1 {
             continue;
         }
-        let state = match enqueue(s, &turn, &steer).await {
-            Ok(()) => "queued",
-            Err(e) => {
-                tracing::warn!(error = %e.1, steer = steer.id, "Cannot queue a steer after its turn ended");
-                steers::Entity::update_many()
-                    .col_expr(steers::Column::State, sea_orm::sea_query::Expr::value("failed"))
-                    .filter(steers::Column::Id.eq(steer.id))
-                    .exec(&s.db)
-                    .await?;
-                "failed"
-            }
-        };
         let tx = crate::variables::transaction(s, steer.workspace_id.into()).await?;
         let Some(mut c) = conversations::Entity::find_by_id(steer.conversation_id).one(&tx).await? else {
             continue;

@@ -3280,6 +3280,42 @@ async fn subagent_node_from_parent_item_id() {
 }
 
 #[tokio::test]
+async fn a_stopped_turn_keeps_no_running_step_or_subagent() {
+    let (_dir, s, id) = seeded().await;
+    let turn = sent(&s, id, "stopped").await;
+    let (row, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
+    for event in [
+        tool("task1", "Agent", "running", json!({"subagent_type":"explorer"}), None),
+        tool("b1", "Bash", "running", json!({"command":"npm test"}), Some("task1")),
+    ] {
+        run::append(&s, &row, &owner, event).await.unwrap();
+    }
+    turns::Entity::update_many()
+        .col_expr(turns::Column::State, sea_orm::sea_query::Expr::value("cancelled"))
+        .filter(turns::Column::Id.eq(i64::from(turn)))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let runs = runs_of(&s, admin(1), id, Some(turn)).await.unwrap();
+    let list = json!({"nodes": runs["items"]});
+    let main = node(&list, &format!("turn:{turn}"));
+    assert_eq!(main["current"], Value::Null, "{runs}");
+    let sub = node(&list, &format!("sub:{turn}:task1"));
+    assert_eq!(sub["state"], "cancelled");
+    assert_eq!(sub["current"], Value::Null);
+}
+
+#[test]
+fn live_trimming_drops_finished_nodes_before_active_ones() {
+    let n = |id: &str, state: &str| json!({"id": id, "state": state, "agent_name": "x".repeat(400)});
+    let nodes = vec![n("turn:1", "completed"), n("turn:2", "running"), n("turn:3", "completed"), n("turn:4", "running")];
+    let one = serde_json::to_vec(&nodes[0]).unwrap().len();
+    let (kept, truncated) = runs::trim(nodes, one * 2 + 8);
+    assert!(truncated);
+    assert_eq!(node_ids(&json!(kept)), vec!["turn:2", "turn:4"]);
+}
+
+#[tokio::test]
 async fn live_returns_only_active_nodes_and_ancestors() {
     let (_dir, s, id) = seeded().await;
     let first = sent(&s, id, "first").await;

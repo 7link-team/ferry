@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { RunStatusBar } from "./RunStatusBar";
-import { RunTreeBlock } from "./RunTreeBlock";
+import { RunTreeBlock, nodeStatus } from "./RunTreeBlock";
 import { buildForest, type RunNode } from "./run-tree";
 import { conversationText } from "./resource-config";
 
@@ -82,4 +82,20 @@ it("folds into a count pill on phones that opens the list", async () => {
   expect(chips).toHaveLength(2);
   await act(async () => chips[1]!.click());
   expect(open).toHaveBeenCalledWith("turn:2");
+});
+
+it("shows how a stopped turn ended, not the step it was on", () => {
+  const stopped = node("turn:1", { state: "cancelled", current: { tool: "Bash", summary: "npm test" } });
+  expect(nodeStatus(stopped)).toBe(conversationText("cancelled"));
+});
+
+it("names who must approve for everyone else", () => {
+  expect(nodeStatus(node("turn:1", { waiting: "approval", approver: "Ann" }))).toBe(text("waitingApprovalBy", { name: "Ann" }));
+  expect(nodeStatus(node("turn:1", { waiting: "question", approver: "Ann" }))).toBe(text("waitingQuestionBy", { name: "Ann" }));
+  expect(nodeStatus(node("turn:1", { waiting: "approval" }))).toBe(conversationText("waitingApproval"));
+});
+
+it("says when some running work did not fit in the status bar", async () => {
+  await act(async () => root.render(<RunStatusBar nodes={[node("turn:1")]} truncated compact={false} onOpen={() => {}} />));
+  expect(host.querySelector("[data-run-truncated]")?.textContent).toBe(conversationText("runTruncated"));
 });

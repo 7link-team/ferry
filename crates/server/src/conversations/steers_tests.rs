@@ -179,6 +179,49 @@ async fn steer_pending_when_turn_ends_becomes_queued_message() {
 }
 
 #[tokio::test]
+async fn a_turn_takes_a_bounded_number_of_steers() {
+    steerable_host();
+    let (_dir, s, id) = seeded().await;
+    let turn = sent(&s, id, "chatty").await;
+    run::claim(&s, turn).await.unwrap().unwrap();
+    for n in 0..steers::STEER_LIMIT {
+        steer(&s, admin(1), id, turn, &format!("note {n}")).await.unwrap();
+    }
+    let error = steer(&s, admin(1), id, turn, "one too many").await.unwrap_err();
+    assert_eq!(error.0, StatusCode::CONFLICT);
+    assert_eq!(error.2.unwrap().key, "conversations.steerLimit");
+}
+
+#[tokio::test]
+async fn settle_queues_first_then_marks_so_a_crash_cannot_strand_a_steer() {
+    steerable_host();
+    let (_dir, s, id) = seeded().await;
+    let turn = sent(&s, id, "crash").await;
+    run::claim(&s, turn).await.unwrap().unwrap();
+    steer(&s, admin(1), id, turn, "after the crash").await.unwrap();
+    turns::Entity::update_many()
+        .col_expr(turns::Column::State, sea_orm::sea_query::Expr::value("completed"))
+        .filter(turns::Column::Id.eq(i64::from(turn)))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    // A settler that queued the message and died before marking the steer.
+    let row = steers_rows::Entity::find().filter(steers_rows::Column::TurnId.eq(i64::from(turn))).one(&s.db).await.unwrap().unwrap();
+    steers::enqueue(&s, &turns::Entity::find_by_id(i64::from(turn)).one(&s.db).await.unwrap().unwrap(), &row).await.unwrap();
+    steers::settle(&s).await.unwrap();
+    let stored = steers_rows::Entity::find_by_id(row.id).one(&s.db).await.unwrap().unwrap();
+    assert_eq!(stored.state, "queued");
+    let queued = turns::Entity::find()
+        .filter(turns::Column::ConversationId.eq(i64::from(id)))
+        .filter(turns::Column::State.eq("queued"))
+        .count(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(queued, 1, "the retry reuses the same message");
+    assert_eq!(steer_events(&s, id).await.len(), 1);
+}
+
+#[tokio::test]
 async fn steer_text_limits() {
     steerable_host();
     let (_dir, s, id) = seeded().await;

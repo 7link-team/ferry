@@ -20,6 +20,8 @@ export interface LiveOptions {
 }
 interface LiveResponse {
   nodes?: RunNode[];
+  /** Some nodes did not fit and were left out. */
+  truncated?: boolean;
   revision?: string;
   items?: LiveEvent[];
   next: number;
@@ -27,8 +29,9 @@ interface LiveResponse {
 }
 
 /** Active run nodes and new events from `/live`; details only when they change. */
-export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNode[]; connection: string } {
+export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNode[]; connection: string; truncated: boolean } {
   const [nodes, setNodes] = useState<RunNode[]>([]);
+  const [truncated, setTruncated] = useState(false);
   const [connection, setConnection] = useState("");
   const latest = useRef(options);
   latest.current = options;
@@ -58,6 +61,7 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
           shown = shape;
           setNodes(active);
         }
+        setTruncated(!!live.truncated);
         if (active.some(node => RUNNING.includes(node.state))) delay = FAST_POLL;
         if (live.revision !== revision) {
           await latest.current.load(signal);
@@ -101,5 +105,5 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
       clearTimeout(timer);
     };
   }, [endpoint]);
-  return { nodes, connection };
+  return { nodes, connection, truncated };
 }

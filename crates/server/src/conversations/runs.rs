@@ -236,6 +236,10 @@ async fn nodes(
     let mut out = Vec::new();
     for f in chosen {
         let steps = steps_of(payloads.get(&f.turn.id).map_or(&[][..], Vec::as_slice));
+        // A turn that ended leaves nothing running, whatever its last events said.
+        let ended = !ACTIVE.contains(&f.turn.state.as_str());
+        let now = |owner: Option<&str>| if ended { Value::Null } else { current(&steps, owner) };
+        let ended_state = if f.turn.state == "completed" { "finished" } else { f.turn.state.as_str() };
         let id = format!("turn:{}", Id::from(f.turn.id));
         let own = steps
             .tools
@@ -250,7 +254,7 @@ async fn nodes(
             "turn_id": Id::from(f.turn.id),
             "agent_name": f.agent_name,
             "state": f.turn.state,
-            "current": current(&steps, None),
+            "current": now(None),
             "waiting": waiting(&f.turn),
             "steps": own,
             "started_at": f.turn.created_at,
@@ -275,8 +279,12 @@ async fn nodes(
                 "root_message_id": Id::from(f.root),
                 "turn_id": Id::from(f.turn.id),
                 "agent_name": name,
-                "state": if call.state.is_empty() { "running" } else { call.state.as_str() },
-                "current": current(&steps, Some(tool)),
+                "state": match call.state.as_str() {
+                    "" | "running" if ended => ended_state,
+                    "" => "running",
+                    state => state,
+                },
+                "current": now(Some(tool)),
                 "waiting": Value::Null,
                 "steps": steps.tools.values().filter(|t| t.parent.as_ref() == Some(tool)).count(),
                 "started_at": f.turn.created_at,
@@ -353,12 +361,7 @@ pub(super) async fn live(
         }
     }
     let chosen: Vec<&TurnFacts> = keep.into_values().collect();
-    let mut nodes = nodes(&s, &c, &chosen).await?;
-    let mut truncated = false;
-    while serde_json::to_vec(&nodes).map_or(0, |v| v.len()) > LIVE_BYTES && !nodes.is_empty() {
-        nodes.pop();
-        truncated = true;
-    }
+    let (nodes, truncated) = trim(nodes(&s, &c, &chosen).await?, LIVE_BYTES);
     let page = history_page(&s.db, id, query.after).await?;
     Ok(Json(json!({
         "nodes": nodes,
@@ -368,6 +371,26 @@ pub(super) async fn live(
         "next": page["next"],
         "has_more": page["has_more"],
     })))
+}
+
+/// Keeps the nodes within `limit` bytes, still-active ones first, in their order.
+pub(super) fn trim(nodes: Vec<Value>, limit: usize) -> (Vec<Value>, bool) {
+    let sizes: Vec<usize> = nodes.iter().map(|n| serde_json::to_vec(n).map_or(0, |v| v.len() + 1)).collect();
+    if sizes.iter().sum::<usize>() + 2 <= limit {
+        return (nodes, false);
+    }
+    let busy = |n: &Value| ACTIVE.contains(&n["state"].as_str().unwrap_or("")) || !n["waiting"].is_null();
+    let mut order: Vec<usize> = (0..nodes.len()).collect();
+    order.sort_by_key(|i| !busy(&nodes[*i]));
+    let (mut used, mut keep) = (2, vec![false; nodes.len()]);
+    for i in order {
+        if used + sizes[i] <= limit {
+            used += sizes[i];
+            keep[i] = true;
+        }
+    }
+    let kept = nodes.into_iter().zip(keep).filter_map(|(n, k)| k.then_some(n)).collect();
+    (kept, true)
 }
 
 /// All nodes under one root, or a page of roots (newest first) with their nodes.

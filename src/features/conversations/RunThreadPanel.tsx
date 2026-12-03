@@ -8,6 +8,8 @@ import { buildForest, type LiveEvent, type RunNode, type TreeNode } from "./run-
 import { NodeIcon, isActive, nodeStatus } from "./RunTreeBlock";
 
 const RUNNING = ["queued", "running", "stopping", "held"];
+/** Unsent panel text per run, so closing (Esc, back key) never loses it. */
+const drafts = new Map<string, string>();
 const flatten = (nodes: TreeNode[], depth = 0): { node: TreeNode; depth: number }[] =>
   nodes.flatMap(node => [{ node, depth }, ...flatten(node.children, depth + 1)]);
 
@@ -34,7 +36,13 @@ export function RunThreadPanel({ endpoint, root, node, nodes, events, canAct, on
   onMessage: (text: string, turnId: string) => Promise<boolean | void>;
 }) {
   const [fetched, setFetched] = useState<RunNode[]>([]);
-  const [text, setText] = useState("");
+  const draftKey = `${endpoint}|${root}`;
+  const [text, setTextState] = useState(() => drafts.get(draftKey) ?? "");
+  const setText = (value: string) => {
+    if (value) drafts.set(draftKey, value);
+    else drafts.delete(draftKey);
+    setTextState(value);
+  };
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -64,7 +72,11 @@ export function RunThreadPanel({ endpoint, root, node, nodes, events, canAct, on
     if (following && body.current) body.current.scrollTop = body.current.scrollHeight;
   }, [count, node, following]);
   useEffect(() => {
-    const escape = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented) onClose(); };
+    const escape = (event: KeyboardEvent) => {
+      // Escape while typing leaves the text alone; close with the button.
+      const typing = event.target instanceof HTMLTextAreaElement && !!event.target.value;
+      if (event.key === "Escape" && !event.defaultPrevented && !typing) onClose();
+    };
     document.addEventListener("keydown", escape);
     return () => document.removeEventListener("keydown", escape);
   }, [onClose]);
@@ -83,7 +95,8 @@ export function RunThreadPanel({ endpoint, root, node, nodes, events, canAct, on
         } catch (cause) {
           if (!(cause instanceof ApiError && cause.status === 409)) throw cause;
           if ((await onQueue(value, turnId)) === false) return setError(t("queueNotTaken"));
-          setNotice(t("steerQueued"));
+          // The server says why it could not steer; say what happened instead.
+          setNotice(`${cause.message} ${t("steerQueuedState")}`);
         }
       } else if (mode === "queue") {
         if ((await onQueue(value, turnId)) === false) return setError(t("queueNotTaken"));

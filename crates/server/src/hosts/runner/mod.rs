@@ -134,9 +134,6 @@ pub(crate) fn timezone_setting(zone: &str) -> Option<String> {
     (!zone.is_empty()).then(|| zone.to_owned())
 }
 
-/// Applies a changed host time zone at once when its runner is connected to
-/// this process. A runner owned by another replica gets it from that replica's
-/// next heartbeat, which re-reads the setting (see `pump_control`).
 /// Hosts a test treats as steerable; real ones say so in their hello.
 #[cfg(test)]
 pub(crate) static TEST_STEER_HOSTS: LazyLock<Mutex<std::collections::HashSet<Id>>> =
@@ -168,6 +165,9 @@ pub(crate) async fn supports_agent_steer(s: &crate::state::AppState, host_id: Id
     }
 }
 
+/// Applies a changed host time zone at once when its runner is connected to
+/// this process. A runner owned by another replica gets it from that replica's
+/// next heartbeat, which re-reads the setting (see `pump_control`).
 pub(crate) fn push_timezone(host_id: Id, zone: &str) {
     let Some(registration) = live().get(&host_id.to_string()).cloned() else {
         return;

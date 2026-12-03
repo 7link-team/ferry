@@ -149,6 +149,23 @@ it("never overwrites the main draft when the panel queues in a private chat", as
   }
 });
 
+it("pages finished runs back to the oldest loaded message", async () => {
+  const done = (id: string, extra: Record<string, unknown> = {}) => runNode(id, { state: "completed", ...extra });
+  const calls: string[] = [];
+  vi.spyOn(apiModule, "api").mockImplementation(async path => {
+    const url = String(path);
+    calls.push(url);
+    if (/\/(events|live)\?/.test(url)) return { items: [], next: 0, has_more: false, revision: "1", nodes: [] } as never;
+    if (url.endsWith("/runs")) return { items: [done("turn:60", { root_message_id: "60" })], next: "60", has_more: true } as never;
+    if (url.endsWith("/runs?before=60"))
+      return { items: [done("turn:10"), done("sub:10:t", { kind: "subagent", parent: "turn:10", agent_name: "explorer" })], next: null, has_more: false } as never;
+    return structuredClone(row("completed")) as never;
+  });
+  await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
+  await vi.waitFor(() => expect(calls.some(url => url.endsWith("/runs?before=60"))).toBe(true));
+  await vi.waitFor(() => expect(host.querySelector("[data-run-done]")).not.toBeNull());
+});
+
 it("opens a node from the status bar and goes back on close", async () => {
   history.replaceState({}, "", "/");
   serve(() => row("running"), () => ({ nodes: [runNode("turn:10")] }));

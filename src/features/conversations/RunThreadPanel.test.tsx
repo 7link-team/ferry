@@ -63,7 +63,7 @@ it("steers a running turn and falls back to queueing on 409", async () => {
   api((path, init) => {
     if (init?.method === "POST") {
       posts.push(path);
-      if (refuse) throw new apiModule.ApiError("unsupported", 409);
+      if (refuse) throw new apiModule.ApiError("This turn is no longer running.", 409);
       return { id: "5", state: "pending" };
     }
     return { items: tree, next: null, has_more: false };
@@ -77,7 +77,10 @@ it("steers a running turn and falls back to queueing on 409", async () => {
   await type("and lint");
   await act(async () => button(text("steerSend"))!.click());
   expect(props.onQueue).toHaveBeenCalledWith("and lint", "1");
-  expect(host.textContent).toContain(text("steerQueued"));
+  // The server says why; the panel says what happened instead.
+  const notice = host.querySelector("[role=status]")!.textContent!;
+  expect(notice).toContain("This turn is no longer running.");
+  expect(notice).toContain(text("steerQueuedState"));
 });
 
 it("offers queueing when the turn cannot be steered, and stop", async () => {
@@ -153,4 +156,17 @@ it("closes from its close button", async () => {
   const props = await mount();
   await act(async () => button(text("closeRunThread"))!.click());
   expect(props.onClose).toHaveBeenCalled();
+});
+
+it("keeps an unsent draft: Escape while typing does not close, and reopening restores it", async () => {
+  api(() => ({ items: [], next: null, has_more: false }));
+  const props = await mount();
+  await type("half a thought");
+  const area = host.querySelector("textarea")!;
+  await act(async () => area.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(props.onClose).not.toHaveBeenCalled();
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await mount();
+  expect(host.querySelector("textarea")!.value).toBe("half a thought");
 });

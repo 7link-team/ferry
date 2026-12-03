@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildForest, mergeReads, nodeTimeline, stepSummary, type LiveEvent, type RunNode, type TimelineEntry } from "./run-tree";
+import { buildForest, mergeReads, nodeTimeline, stepSummary, withApprovers, type LiveEvent, type RunNode, type TimelineEntry } from "./run-tree";
 
 const node = (id: string, parent: string | null, root: string, extra: Partial<RunNode> = {}): RunNode => ({
   id,
@@ -115,5 +115,15 @@ describe("stepSummary", () => {
   });
   it("cuts to 80 characters", () => {
     expect(stepSummary("Bash", { command: "y".repeat(200) })).toHaveLength(80);
+  });
+});
+
+describe("withApprovers", () => {
+  it("names the turn owner on waiting nodes for other viewers only", () => {
+    const nodes = [node("turn:1", null, "m", { waiting: "approval" }), node("turn:2", null, "m")];
+    const turns = [{ id: "1", owner_id: "5" }, { id: "2", owner_id: "5" }];
+    const members = [{ id: "5", name: "Ann" }];
+    expect(withApprovers(nodes, turns, members, "2").map(n => n.approver)).toEqual(["Ann", undefined]);
+    expect(withApprovers(nodes, turns, members, "5").map(n => n.approver)).toEqual([undefined, undefined]);
   });
 });

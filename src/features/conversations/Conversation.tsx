@@ -11,7 +11,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "
 import { api, errorText } from "../../shared/api/api";
 import { useLive } from "./use-live";
 import { NodeTimeline } from "./NodeTimeline";
-import { buildForest, type LiveEvent, type RunNode } from "./run-tree";
+import { buildForest, withApprovers, type LiveEvent, type RunNode } from "./run-tree";
 import { RunTreeBlock } from "./RunTreeBlock";
 import { RunStatusBar } from "./RunStatusBar";
 import { RunThreadPanel } from "./RunThreadPanel";
@@ -136,6 +136,8 @@ interface ConversationData {
   members_version: string;
   threads?: RoomThread[];
 }
+/** Pages of finished runs fetched at most, back to the oldest loaded message. */
+const RUN_PAGES = 20;
 const readRunView = () => {
   const query = new URLSearchParams(location.search);
   const root = query.get("run");
@@ -470,17 +472,40 @@ export function Conversation({
     () => [...new Set(liveFeed.nodes.map((node) => node.root_message_id))].sort().join(","),
     [liveFeed.nodes],
   );
+  // Pages of finished runs reach back to the oldest message on the page.
+  const oldest = useMemo(() => {
+    const ids = (data?.messages ?? []).map((message) => BigInt(message.id));
+    return ids.length ? ids.reduce((a, b) => (b < a ? b : a)).toString() : "";
+  }, [data?.messages]);
   useEffect(() => {
     const controller = new AbortController();
-    api<{ items?: unknown }>(`${endpoint}/runs`, { signal: controller.signal })
-      .then((page) => { if (!controller.signal.aborted) setListed(Array.isArray(page?.items) ? (page.items as RunNode[]) : []); })
-      .catch(() => {});
+    void (async () => {
+      const all: RunNode[] = [];
+      let url = `${endpoint}/runs`;
+      for (let page = 0; page < RUN_PAGES; page++) {
+        const result = await api<{ items?: unknown; next?: string | null; has_more?: boolean }>(url, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        const items = Array.isArray(result?.items) ? (result.items as RunNode[]) : [];
+        all.push(...items);
+        const last = items.reduce<bigint | undefined>((low, node) => {
+          const id = BigInt(node.root_message_id);
+          return low === undefined || id < low ? id : low;
+        }, undefined);
+        if (!result?.has_more || !result.next || !oldest || last === undefined || last <= BigInt(oldest)) break;
+        url = `${endpoint}/runs?before=${encodeURIComponent(result.next)}`;
+      }
+      setListed(all);
+    })().catch(() => {});
     return () => controller.abort();
-  }, [endpoint, liveRoots]);
+  }, [endpoint, liveRoots, oldest]);
+  const liveNodes = useMemo(
+    () => (data ? withApprovers(liveFeed.nodes, data.turns, data.members ?? [], data.viewer_id) : liveFeed.nodes),
+    [liveFeed.nodes, data],
+  );
   const forest = useMemo(() => {
-    const live = new Set(liveFeed.nodes.map((node) => node.root_message_id));
-    return buildForest([...listed.filter((node) => !live.has(node.root_message_id)), ...liveFeed.nodes]);
-  }, [listed, liveFeed.nodes]);
+    const live = new Set(liveNodes.map((node) => node.root_message_id));
+    return buildForest([...listed.filter((node) => !live.has(node.root_message_id)), ...liveNodes]);
+  }, [listed, liveNodes]);
   // The open run thread lives in the address (?run=<root>&node=<node>), so
   // reload, share and the phone's back button all work.
   const [runView, setRunView] = useState(readRunView);
@@ -1478,13 +1503,13 @@ export function Conversation({
       {data.kind === "group" && data.turns.some(turn => turn.state === "held") && (
         <HeldRelays endpoint={endpoint} onChanged={async () => setData(await fetchConversation(endpoint))} />
       )}
-      <RunStatusBar nodes={liveFeed.nodes} compact={phone} onOpen={openRun} />
+      <RunStatusBar nodes={liveNodes} truncated={liveFeed.truncated} compact={phone} onOpen={openRun} />
       {runView && (
         <RunThreadPanel
           endpoint={endpoint}
           root={runView.root}
           node={runView.node}
-          nodes={[...listed, ...liveFeed.nodes]}
+          nodes={[...listed, ...liveNodes]}
           events={events as LiveEvent[]}
           canAct={(turnId) => permissions.has("conversations.run") && data.turns.find((turn) => turn.id === turnId)?.owner_id === data.viewer_id}
           onSelect={selectRunNode}

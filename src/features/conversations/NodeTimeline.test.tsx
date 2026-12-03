@@ -84,3 +84,9 @@ it("folds consecutive reads into one line when asked to merge", async () => {
   expect(host.querySelectorAll("[data-step]")).toHaveLength(2);
   expect(host.textContent).toContain(conversationText("readGroup").replace("{{count}}", "3"));
 });
+
+it("opens the diff of a step that has no text output", async () => {
+  await render([tool("p", "Edit", "finished", { output: { text: "", truncated: false, diff: "+const ttl = 3;" } })]);
+  expect(host.querySelector("[data-step] button[aria-expanded]")).not.toBeNull();
+  expect(host.textContent).toContain("+const ttl = 3;");
+});
