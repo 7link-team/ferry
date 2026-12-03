@@ -16,7 +16,7 @@
 | T14 | 已完成 | 时区不得阻断主机命令 + 发版 v0.12.0-alpha | 标签→e21b3d3（main CI 首次全绿）；Release 31 资产(prerelease)；latest.json/runner-update.json 均 0.12.0-alpha 且 5 平台签名；runner linux SHA256 与 SHA256SUMS 一致；Android 正式签名。v0.11.1-alpha 作废(ghcr 镜像已推,无 Release)。生产部署未执行；待用户在 ygcloud 部署后确认 |
 | T16 | 已完成 | CI 部署测试 mirror.gcr.io 配额 | 372e825 退避重试；e21b3d3 CI 部署测试一次通过 |
 | T17 | 待验证 | 标签页放置一天后切回全白 | 根因：会话请求 HTTP/2 中断时 api() 把截断响应当 {} 返回→读 messages.at 崩溃，无错误兜底→白屏；另旧页面在新版部署后取不到旧资源。修复：截断/非 JSON 成功响应按网络错误；RecoveryBoundary 显示重新加载；vite:preloadError 自动刷新一次(60s 防循环)。vitest 1016、build 通过；已推送 83a2954；用户暂不发版(下一版 v0.12.1-alpha 带上)；CI 46885291667：代码相关任务全过，3 项取消(macOS arm64 排不上队×2、e2e-runner 超 45 分钟)，发版前需重跑；待用户确认 |
-| T18 | 进行中（设计） | 终端类型会话：创建时可选，绑定主机+CLI(codex/claude/gemini…)，TUI 与 WebUI 两种视图可切换，关网页后会话在主机上继续、可随时恢复 | 已选方案A(Happy式交接控制权)；设计文档 docs/superpowers/specs/2026-12-03-terminal-conversation-design.md 待审阅与用户批准；未实现 |
+| T18 | 进行中（计划） | 终端类型会话：创建时可选，绑定主机+CLI(codex/claude/gemini…)，TUI 与 WebUI 两种视图可切换，关网页后会话在主机上继续、可随时恢复 | 设计已批准(2026-12-03，方案A+审批模式)：docs/superpowers/specs/2026-12-03-terminal-conversation-design.md；下一步写实现计划，首步 spike(续接/审批钩子)；未实现 |
 | T19 | 待验证 | 代码洞察：手动作者映射统一昵称相同时合并为一个贡献者（默认仍按姓名+邮箱区分，用户确认） | c289629 首版 CI 失败(本地过滤名写错未实际运行；旧测试断言同昵称不合并)；已修测试并按新规则更新旧测试，ADR 2026-12-03；cargo test -p ferry-server 1287 通过；待推送/CI；线上需发版后在洞察里重新保存一次映射 |
 | T15 | 待处理 | 手机行 ⋮ 菜单打开的删除确认框按 Esc 不关闭（桌面正常） | 子代理在 test-templates-ui 观察到；低优先 |
 | T7 | 待验证 | 工作流列表与流水线列表分组一致 | ee24aea 合并推送(d8058b7)；vitest/build/Rust ordering 通过；待 CI |
