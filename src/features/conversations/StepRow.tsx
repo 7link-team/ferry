@@ -35,12 +35,12 @@ export function StepRow({ entry, endpoint }: { entry: Step; endpoint: string }) 
   };
   return (
     <div data-step data-state={entry.state} className="min-w-0 text-xs">
-      <div className="flex min-h-7 min-w-0 items-center gap-1.5">
+      <div className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
         {running ? <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin text-primary" />
           : failed ? <X aria-hidden className="size-3.5 shrink-0 text-destructive" />
             : <Check aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
         <span className={`shrink-0 font-medium ${failed ? "text-destructive" : "text-foreground"}`}>{label}</span>
-        {summary && <code className="min-w-0 truncate font-mono text-muted-foreground" title={summary}>{summary}</code>}
+        {summary && <code className="min-w-0 max-w-full truncate font-mono text-muted-foreground" title={summary}>{summary}</code>}
         {exit !== undefined && exit !== 0 && <span className="shrink-0 text-destructive">{t("exitCode").replace("{{code}}", String(exit))}</span>}
         {entry.durationMs !== undefined && <span className="ml-auto shrink-0 tabular-nums text-muted-foreground">{formatDuration(entry.durationMs)}</span>}
         {!!output && (

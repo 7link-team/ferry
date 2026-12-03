@@ -1431,7 +1431,7 @@ export function Conversation({
                       </div>
                     )}
                     {m && (m.role === "user" || m.role === "relay") && forest.has(m.id) && (
-                      <div className={`min-w-0 basis-full ${own ? "flex justify-end" : "ps-12"}`}>
+                      <div className={`min-w-0 basis-full ${own ? "flex justify-end" : "sm:ps-12"}`}>
                         <RunTreeBlock roots={forest.get(m.id)!} group={data.kind === "group"} onOpen={openRun} />
                       </div>
                     )}

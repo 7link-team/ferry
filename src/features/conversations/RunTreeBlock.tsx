@@ -51,9 +51,9 @@ export function RunTreeBlock({ roots, group, onOpen }: { roots: TreeNode[]; grou
           className={`flex min-h-9 w-full min-w-0 items-center gap-1.5 rounded-md pe-2 text-left hover:bg-muted ${node.waiting ? "bg-amber-500/10" : ""}`}>
           <NodeIcon node={node} />
           {node.kind === "subagent" && <Bot aria-label={t("subagent")} className="size-3.5 shrink-0 text-muted-foreground" />}
-          <span className="max-w-[40%] shrink-0 truncate font-medium text-foreground">{node.agent_name || t("agent")}</span>
+          <span className="min-w-0 max-w-[40%] truncate font-medium text-foreground">{node.agent_name || t("agent")}</span>
           <span className="min-w-0 flex-1 truncate text-muted-foreground">{nodeStatus(node)}</span>
-          {node.steps > 0 && <span className="shrink-0 tabular-nums text-muted-foreground">{fill("runSteps", { count: node.steps })}</span>}
+          {node.steps > 0 && <span className="shrink-0 tabular-nums text-muted-foreground max-sm:hidden">{fill("runSteps", { count: node.steps })}</span>}
           <ChevronRight aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         </button>
       ))}
