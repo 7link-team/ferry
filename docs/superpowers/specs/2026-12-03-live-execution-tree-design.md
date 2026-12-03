@@ -207,7 +207,12 @@ ALTER TABLE ai_chat_turns DROP COLUMN caller_turn_id;
 
 ## 7. 留给实现者的事项 / Spike 结论区
 
-1. Spike（先做）：Claude、Codex 当前版本的子代理事件字段、tool_result/输出结构、插话方法；ACP 引擎是否有输出内容。结论记在此处。
+1. Spike 结论（2026-12-03，Claude Code 2.1.335、codex-cli 0.172.0）：
+   - **Claude**（实测，fixture `crates/runner/src/agent/fixtures/claude-stream.jsonl`）：子代理工具名为 `Agent`（旧版为 `Task`）；子代理内的 assistant/user 消息顶层带 `parent_tool_use_id` = 该 Agent 工具的 id。工具结果在 `user` 消息 content 的 `tool_result` 块：`tool_use_id`、`is_error`（true/false/缺省）、`content` 为字符串或 text 块数组。**插话可行**：运行中向 stdin 再写一条 `{"type":"user",...}`，被同一轮吸收（最终回复包含插话要求，只有一个 `result`）。
+   - **Codex**（按 `codex app-server generate-json-schema` 的 v2 schema；fixture `codex-items.jsonl` 依 schema 编写，未实跑）：`commandExecution` 有 `aggregatedOutput`、`exitCode`、`durationMs`、`status`；`fileChange.changes[]` 有 `path`、`kind`、`diff`。子代理 = `collabAgentToolCall` 项（`receiverThreadIds`），子线程的 item 通知带不同 `threadId`，据此映射 `parent_item_id`。**插话可行**：`turn/steer`，参数 `{threadId, expectedTurnId, input}`。
+   - **ACP 类**：本机未安装，按 ACP 规范实现：`tool_call_update.content[]` 中 `{type:"content",content:{type:"text",text}}` → 输出文本，`{type:"diff",path,oldText,newText}` → diff；`steer=false`。
+   - **Pi**：不改，`steer=false`。
+   - 工具完成状态沿用现有值 `finished`（而非 `completed`），失败为 `failed`。
 2. 各组件内部结构、刷新循环如何在 `Conversation.tsx` 中拆分。
 3. 工具参数摘要规则（命令取 command 前 80 字符；文件类取路径；其它取第一个字符串参数）。
 
