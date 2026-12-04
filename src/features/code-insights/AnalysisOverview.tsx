@@ -63,19 +63,23 @@ function PeriodCard({ workspace, connectionId, scope, period, day, conditions, r
   </section>;
 }
 
+/** Totals for the selected conditions, with the coverage line under them. */
+export function AnalysisTotals({ state }: { state: ReturnType<typeof useReport> }) {
+  const totals = state.data?.items[0];
+  return <div className="space-y-3">
+    {state.error && <InlineAlert>{state.error}</InlineAlert>}
+    <dl className="grid grid-cols-2 gap-3 lg:grid-cols-5">{["projects", ...metrics].map((key, index) => <div key={key} className="rounded-xl border bg-card px-4 py-4"><dt className="text-xs text-muted-foreground">{insightText(index ? metricLabels[index - 1]! : "参与仓库")}</dt><dd className={`mt-2 text-2xl font-semibold tabular-nums ${metricClass(key)}`}>{!state.data ? "—" : Number(totals?.[key] ?? 0).toLocaleString()}</dd></div>)}</dl>
+    {state.data?.coverage !== undefined && <AnalysisSummary data={state.data} kind="overview" />}
+  </div>;
+}
+
 export function AnalysisOverview({ workspace, connectionId, scope, day, conditions, refreshKey, onOpen }: {
   workspace: string; connectionId: string; scope: "connection" | "insight"; day: string; conditions: Record<string, string>; refreshKey: number;
   onOpen: (kind: string, dates: Record<string, string>) => void;
 }) {
   const metric = "effectives";
   const timezone = useWorkspaceTimezone();
-  const config = useMemo(() => analysisReport(workspace, connectionId, "overview", scope, timezone), [workspace, connectionId, scope, timezone]);
-  const state = useReport(workspace, config, conditions, refreshKey);
-  const totals = state.data?.items[0];
   return <div className="space-y-6">
-    {state.error && <InlineAlert>{state.error}</InlineAlert>}
-    <dl className="grid grid-cols-2 gap-3 lg:grid-cols-5">{["projects", ...metrics].map((key, index) => <div key={key} className="rounded-xl border bg-card px-4 py-4"><dt className="text-xs text-muted-foreground">{insightText(index ? metricLabels[index - 1]! : "参与仓库")}</dt><dd className={`mt-2 text-2xl font-semibold tabular-nums ${metricClass(key)}`}>{!state.data ? "—" : Number(totals?.[key] ?? 0).toLocaleString()}</dd></div>)}</dl>
-    {state.data?.coverage !== undefined && <AnalysisSummary data={state.data} kind="overview" />}
     <section aria-label={insightText("六个周期贡献排名")} className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3"><h3 className="font-semibold">{timezone ? commonText("resource-domain:workspace.periodRanking", { zone: timezone }) : insightText("周期贡献排名（UTC）")}</h3><span className="text-xs text-muted-foreground">{insightText("有效变更")} · Top 10</span></div>
       <div className="grid min-w-0 gap-4 xl:grid-cols-2">{overviewPeriods.map(period => <PeriodCard key={period} {...{ workspace, connectionId, scope, period, day, conditions, refreshKey, metric, onOpen }} />)}</div>

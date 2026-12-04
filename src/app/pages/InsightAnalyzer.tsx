@@ -12,6 +12,7 @@ import { AutoForm } from "../../shared/forms/auto-form";
 import { AutoTable } from "../../shared/tables/auto-table";
 import { FilterField } from "../resources/ResourceTable";
 import { metricClass } from "../../features/code-insights/AnalysisTooltip";
+import { AnalysisTotals } from "../../features/code-insights/AnalysisOverview";
 import { AnalysisSummary, analysisDatePresets, analysisDateRange, analysisFilters, analysisReport, type Row } from "../../features/code-insights/analysis-config";
 
 type Scope = "connection" | "insight";
@@ -182,7 +183,7 @@ function Trend({ workspace, connectionId, scope, conditions, refreshKey }: { wor
         {(["day", "week", "month"] as const).map(value => <Button key={value} type="button" size="xs" variant={period === value ? "secondary" : "ghost"} aria-pressed={period === value} onClick={() => setPeriod(value)}>{insightText(value === "day" ? "日" : value === "week" ? "周" : "月")}</Button>)}
       </div>
       {trend.error && <InlineAlert>{trend.error}</InlineAlert>}
-      {trend.data ? <AnalysisSummary data={trend.data} kind="period" /> : trend.loading && <LoadingSkeleton variant="inline" label={insightText("正在加载分析数据")} />}
+      {trend.data ? <AnalysisSummary data={{ ...trend.data, coverage: undefined }} kind="period" /> : trend.loading && <LoadingSkeleton variant="inline" label={insightText("正在加载分析数据")} />}
     </section>
     {heatmap.error && <InlineAlert>{heatmap.error}</InlineAlert>}
     {heatmap.data && <AnalysisSummary data={{ ...heatmap.data, coverage: undefined }} kind="heatmap" />}
@@ -192,9 +193,11 @@ function Trend({ workspace, connectionId, scope, conditions, refreshKey }: { wor
 /** Three columns: filters, statistics, commit log (gitinsight's analyzer). */
 export function InsightAnalyzer({ workspace, connectionId, scope, conditions, refreshKey, onChange }: { workspace: string; connectionId: string; scope: Scope; conditions: Conditions; refreshKey: number; onChange: (next: Conditions) => void }) {
   const ranking = useInsightReport(workspace, connectionId, scope, "ranking", { ...conditions, page: "1", page_size: "500" }, refreshKey);
+  const totals = useInsightReport(workspace, connectionId, scope, "overview", { ...conditions, page: "1", page_size: "10" }, refreshKey);
   return <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[15rem_minmax(0,1fr)] xl:grid-cols-[15rem_minmax(0,1fr)_20rem]">
     <Filters {...{ workspace, connectionId, scope, conditions, refreshKey, onChange }} />
     <div className="min-w-0 space-y-4">
+      <AnalysisTotals state={totals} />
       <Contributors state={ranking} conditions={conditions} />
       <Trend {...{ workspace, connectionId, scope, conditions, refreshKey }} />
     </div>

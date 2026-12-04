@@ -31,7 +31,7 @@ function collectorPhaseLabel(phase: unknown) {
 
 /** Status polling reads collection state only; it never schedules another scan. */
 export function CodeInsightStatus({ workspace, insightId, permissions, onConfigure, onPublished }: {
-  workspace: string; insightId: string; permissions: Set<string>; onConfigure: () => void; onPublished: () => void;
+  workspace: string; insightId: string; permissions: Set<string>; onConfigure?: () => void; onPublished: () => void;
 }) {
   const timezone = useWorkspaceTimezone();
   const [row, setRow] = useState<Row>();
@@ -99,7 +99,7 @@ export function CodeInsightStatus({ workspace, insightId, permissions, onConfigu
         <Button size="sm" variant="outline" aria-pressed={autoRefresh} onClick={() => setAutoRefresh(value => !value)}>{commonText("table.autoRefresh")} · {autoRefresh ? insightText("已启用") : insightText("已停用")}</Button>
         {autoRefresh && <span className="text-xs tabular-nums text-muted-foreground">{refreshing ? insightText("正在更新数据…") : insightText("{{seconds}} 秒后刷新", { seconds: remaining })}</span>}
         <Button size="sm" variant="ghost" disabled={refreshing} onClick={() => { setRevision(value => value + 1); onPublished(); }}><RefreshCw className={refreshing ? "animate-spin" : ""} />{commonText("common.refresh")}</Button>
-        {permissions.has("code-insights.sync") && <Button size="sm" variant="outline" disabled={busy} onClick={() => void retry()}><RefreshCw className={busy ? "animate-spin" : ""} />{insightText("重新核对 / 重试同步")}</Button>}<Button size="sm" variant="ghost" onClick={onConfigure}>{insightText("配置与同步")}</Button></div>
+        {permissions.has("code-insights.sync") && <Button size="sm" variant="outline" disabled={busy} onClick={() => void retry()}><RefreshCw className={busy ? "animate-spin" : ""} />{insightText("重新核对 / 重试同步")}</Button>}{onConfigure && <Button size="sm" variant="ghost" onClick={onConfigure}>{insightText("配置与同步")}</Button>}</div>
     </div>
     {error && <InlineAlert>{error}</InlineAlert>}
     {row?.last_error ? <InlineAlert>{String(row.last_error)}</InlineAlert> : null}

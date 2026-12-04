@@ -77,7 +77,6 @@ export function CodeInsightDetail({
         value="dashboard"
         className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto"
       >
-        <CodeInsightStatus workspace={workspace} insightId={insightId} permissions={permissions} onConfigure={() => setTab("settings")} onPublished={onPublished} />
         <RepositoryAnalysis
           refreshVersion={published}
           workspace={workspace}
@@ -86,6 +85,10 @@ export function CodeInsightDetail({
           permissions={permissions}
         />
       </TabsContent>
+      {/* One mounted instance keeps polling, so the dashboard refreshes when a sync publishes; it is shown only with the configuration. */}
+      <div hidden={tab !== "settings"} className="shrink-0">
+        <CodeInsightStatus workspace={workspace} insightId={insightId} permissions={permissions} onPublished={onPublished} />
+      </div>
       <TabsContent value="settings" className="min-h-0 flex-1 overflow-auto">
         <ResourceForm
           showHeading={false}

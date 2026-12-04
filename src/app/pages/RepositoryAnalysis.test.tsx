@@ -251,3 +251,18 @@ it("does not construct a heatmap calendar for sparse period summaries", async ()
   expect([...host.querySelectorAll("svg circle")].map(cell => cell.getAttribute("aria-label"))).toEqual(["A 1970-01", "A +100000-01"]);
   expect(host.querySelector("[data-calendar-gap]")).toBeNull();
 });
+
+it("shows totals in the analyzer for its date range, not on the ranking view", async () => {
+  await act(async () => root.render(<RepositoryAnalysis workspace="ws" connectionId="11" permissions={new Set(["repositories.read"])} />));
+  expect([...host.querySelectorAll("button")].some(button => button.textContent === "贡献排名")).toBe(true);
+  expect(host.textContent).not.toContain("参与仓库");
+  expect(requests.some(request => request.url.includes("/code-contributions/overview?"))).toBe(false);
+  history.replaceState(null, "", "?analysis_report=analyzer&since=2026-11-01&until=2026-11-30");
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await act(async () => root.render(<RepositoryAnalysis workspace="ws" connectionId="11" permissions={new Set(["repositories.read"])} />));
+  expect(host.textContent).toContain("参与仓库");
+  const totals = requests.filter(request => request.url.includes("/code-contributions/overview?")).at(-1)!;
+  expect(totals.url).toContain("since=2026-11-01");
+  expect(totals.url).toContain("until=2026-11-30");
+});

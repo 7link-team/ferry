@@ -117,11 +117,14 @@ try {
   await page.getByRole('tab', { name: '代码洞察', exact: true }).click();
   await page.getByRole('region',{name:'相关代码洞察'}).getByRole('link',{name:'查看',exact:true}).click();
   const insightPath = origin + '/zh-CN/workspaces/2/code-insights/31';
+  await page.getByRole('region', { name: '六个周期贡献排名', exact: true }).waitFor();
+  await page.getByRole('tab', { name: '配置与同步', exact: true }).click();
   const sourceDetails = page.getByText('各仓库覆盖与任务状态', { exact: true });
   await sourceDetails.waitFor();
   assert.equal(await sourceDetails.evaluate(element => element.parentElement.open), false, 'repository task details are collapsed initially');
   await sourceDetails.click();
   await page.getByText('Fixture: one branch awaits complete diff', { exact: false }).waitFor();
+  await page.getByRole('tab', { name: '分析看板', exact: true }).click();
   await page.getByRole('region', { name: '六个周期贡献排名', exact: true }).waitFor();
   assert.equal((await page.locator('body').innerText()).includes('Invalid Date'), false);
   assert.equal(await page.getByText('覆盖起点：1970', { exact: false }).count(), 0, 'unknown coverage must not show epoch');
@@ -175,7 +178,8 @@ try {
 
   await page.getByRole('tab',{name:'配置与同步',exact:true}).click();
   await page.getByRole('link',{name:'编辑',exact:true}).waitFor();
-  assert.equal(await page.getByText('各仓库覆盖与任务状态',{exact:true}).count(),0,'Settings detail excludes runtime task state');
+  assert.equal(await page.getByText('各仓库覆盖与任务状态',{exact:true}).count(),1,'Runtime task state appears once, in the sync status');
+  assert.equal(await page.getByRole('region',{name:'分析任务状态',exact:true}).getByText('各仓库覆盖与任务状态',{exact:true}).count(),1,'The settings form itself carries no runtime task state');
   assert.equal(await page.getByLabel('说明',{exact:true}).count(),0,'Settings detail excludes the removed description field');
   await page.getByRole('link',{name:'编辑',exact:true}).click();
   await page.getByLabel('Cron 表达式',{exact:true}).waitFor();
@@ -210,7 +214,7 @@ try {
   await page.getByLabel('统一昵称 1', { exact: true }).fill('小艾');
   await Promise.all([page.waitForResponse(response => response.request().method() === 'GET' && new URL(response.url()).pathname.endsWith('/code-insights/31')), page.getByRole('button', { name: '保存', exact: true }).click()]);
   assert.equal(config.aliases[0].nickname,'小艾');assert.equal(config.aliases[0].contributor_id,'100');
-  await page.goto(insightPath);
+  await page.goto(insightPath+'?tab=settings');
   await page.getByRole('button',{name:'重新核对 / 重试同步',exact:true}).click();
   await page.waitForFunction(()=>!document.querySelector('button[disabled][aria-label="重新核对 / 重试同步"]'));
   assert.equal(retries,1);
@@ -251,6 +255,10 @@ try {
   await page.waitForLoadState('networkidle');
   const columns = await page.evaluate(() => ['条件过滤', '贡献者统计', '提交日志'].map(label => Math.round(document.querySelector(`[aria-label="${label}"]`).getBoundingClientRect().left)));
   assert(columns[0] < columns[1] && columns[1] < columns[2], `1280px analyzer: filters, statistics, commit log from left to right: ${columns}`);
+  const totals = await page.getByText('参与仓库', { exact: true }).locator('xpath=ancestor::dl').innerText();
+  assert.match(totals, /参与仓库\s+1[\s\S]*提交数\s+6[\s\S]*有效变更\s+58/, 'analyzer shows the totals for its conditions');
+  const overviewTotals = requests.filter(request => request.path.endsWith('/reports/overview')).at(-1);
+  assert(overviewTotals, 'analyzer requests totals');
   const statistics = page.getByLabel('贡献者统计', { exact: true });
   assert.match(await statistics.locator('tbody tr').first().innerText(), /Alice\s+2\s+20\s+5\s+15\s+1/, 'contributor row shows commits, added, deleted, effective and projects');
   const log = page.getByLabel('提交日志', { exact: true });
@@ -331,7 +339,10 @@ try {
   checks.push('all six locales translate the analyzer, date presets and chart labels while preserving author identities');
 
   source.job.effective_state = 'queued';
+  const statusPath = insightPath + '?tab=settings';
   await page.goto(insightPath);
+  assert.equal(await page.getByRole('region', { name: '分析任务状态', exact: true }).count(), 0, 'Dashboard no longer carries the sync status');
+  await page.goto(statusPath);
   const taskStatus = page.getByRole('region', { name: '分析任务状态', exact: true });
   await taskStatus.getByRole('status').filter({hasText:'已排队'}).waitFor();
   assert.equal(await taskStatus.locator('.animate-spin').count(),0,'Queued work must not pretend to be running');
@@ -339,7 +350,7 @@ try {
   source.job=undefined;
   source.state='unavailable';
   source.last_error='Fixture: repository discovery awaits access restoration';
-  await page.goto(insightPath);
+  await page.goto(statusPath);
   await taskStatus.getByRole('status').filter({hasText:'分析尚未完成'}).waitFor();
   assert.equal(await taskStatus.locator('details').getAttribute('open'),null,'Repository diagnostics remain collapsed by default');
   await taskStatus.locator('summary').click();
@@ -353,7 +364,7 @@ try {
   source.pipeline_required = true;
   source.job.effective_state = 'blocked';
   source.job.updated_at = now;
-  await page.goto(insightPath);
+  await page.goto(statusPath);
   await taskStatus.locator('summary').click();
   await taskStatus.getByText('采集暂不可用', { exact: true }).waitFor();
   assert((await taskStatus.getByRole('status').innerText()).includes('分析尚未完成'));
@@ -365,14 +376,13 @@ try {
     await page.screenshot({path:resolve(output,`status-blocked-${width}.png`)});
   }
   await page.setViewportSize({width:1366,height:900});
-  await taskStatus.getByRole('button', { name: '配置与同步', exact: true }).click();
-  await page.getByRole('tab', { name: '配置与同步', exact: true }).waitFor();
-  assert.equal(await page.getByRole('tab', { name: '配置与同步', exact: true }).getAttribute('aria-selected'), 'true');
+  assert.equal(await page.getByRole('tab', { name: '配置与同步', exact: true }).getAttribute('aria-selected'), 'true', 'Sync status lives on the configuration tab');
+  assert.equal(await taskStatus.getByRole('button', { name: '配置与同步', exact: true }).count(), 0, 'No self-link to the tab it is on');
 
   source.pipeline_required = false;
   source.job.effective_state = 'retry_wait';
   source.job.retry_at = now + 60000;
-  await page.goto(insightPath);
+  await page.goto(statusPath);
   await taskStatus.locator('summary').click();
   await taskStatus.getByText('等待重试', { exact: true }).waitFor();
   await taskStatus.getByText('下次重试：', { exact: false }).waitFor();
@@ -381,7 +391,7 @@ try {
 
   source.job.effective_state = 'running';
   source.job.collector_phase = 'git_fetch';
-  await page.goto(insightPath);
+  await page.goto(statusPath);
   await taskStatus.locator('summary').click();
   await taskStatus.getByText('同步中', { exact: true }).waitFor();
   await taskStatus.getByText('获取仓库变更', { exact: true }).waitFor();
@@ -392,10 +402,12 @@ try {
   await taskStatus.getByRole('status').filter({ hasText: '同步完成' }).waitFor({ timeout: 22000 });
   assert.equal(await taskStatus.getByText('获取仓库变更',{exact:true}).count(),0,'Completed jobs hide stale collection phases');
   await page.waitForLoadState('networkidle');
-  assert(requests.filter(request => request.path.includes('/reports/')).length >= reportsBeforePublish + 13, 'Published collection refreshes overview totals and all six branch/author pairs');
   assert.equal((await taskStatus.innerText()).includes('1970'), false);
+  await page.getByRole('tab', { name: '分析看板', exact: true }).click();
+  await page.waitForLoadState('networkidle');
+  assert(requests.filter(request => request.path.includes('/reports/')).length >= reportsBeforePublish + 12, 'The dashboard reloads all six branch/author pairs');
   config.enabled = false;
-  await page.goto(insightPath);
+  await page.goto(statusPath);
   await taskStatus.getByRole('status').filter({ hasText: '分析已暂停' }).waitFor();
   config.enabled = true;
   checks.push('queued/backoff states do not spin; unavailable/legacy blocked diagnostics never require business pipelines; actual running Git phase hides after completion; retry time and paused state; fifteen-second polling refreshes reports after publication');
@@ -408,7 +420,7 @@ try {
   assert.equal(requests.filter(request=>request.path.endsWith('/pipelines')).length,pipelineReadsBefore);
   checks.push('limited role keeps saved memberships readable and never fetches pipeline options');
   allowRepositoryRead=false;
-  await page.goto(insightPath);
+  await page.goto(statusPath);
   await page.getByRole('region',{name:'分析任务状态',exact:true}).waitFor();
   assert.equal(await page.getByRole('link',{name:'仓库事件',exact:true}).count(),0,'Repository events is hidden without repositories.read');
   checks.push('repository events navigation is above insights, reads all workspace events, and honors repository read permission');
