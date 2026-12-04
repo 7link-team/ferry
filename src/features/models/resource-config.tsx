@@ -2,6 +2,7 @@ import { EffectiveTimezone } from "../../shared/timezone";
 import { useEffect, useRef, useState } from "react";
 import { Eye, Pencil } from "lucide-react";
 import { api, errorText } from "../../shared/api/api";
+import { listResource } from "../../shared/api/resource";
 import { AutoField, FieldControl } from "../../shared/forms/auto-form";
 import { TimezoneField } from "../../shared/forms/TimezoneField";
 import { commonText } from "../../shared/i18n/i18n";
@@ -25,6 +26,12 @@ import { CliCheck } from "./CliCheck";
 
 const key = (s: string) => `models:${s}`;
 const t = (s: string) => commonText(key(s));
+const tv = (s: string, values: Record<string, string>) => commonText(key(s), values);
+interface RunnerHost {
+  id: string;
+  name: string;
+  state: string;
+}
 const newConnection = (): Omit<Provider, "id"> => ({
   name: "",
   protocol: "openai",
@@ -93,9 +100,16 @@ function Catalog({
   readOnly: boolean;
   onPatch: (p: Partial<AnyRow>) => void;
 }) {
-  const native = draft.kind === "cli" && !draft.connection && (!draft.provider_id || draft.provider_id === "0");
+  // A CLI on its own sign-in (no custom API chosen) has no provider to ask:
+  // its catalog is read from the CLI on each host.
+  const native =
+    draft.kind === "cli" &&
+    !draft.cliSource &&
+    !draft.connection &&
+    (!draft.provider_id || draft.provider_id === "0");
   const [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
+    [error, setError] = useState(""),
+    [hostResults, setHostResults] = useState<string[]>([]);
   const latest = useRef(draft),
     alive = useRef(true);
   latest.current = draft;
@@ -105,8 +119,57 @@ function Catalog({
       alive.current = false;
     };
   }, []);
+  /** Reads the CLI's catalog on every online execution host (every online
+   * Runner when the model names none) and merges it, first host first. */
+  async function discoverNative() {
+    const runtime = draft.runtime;
+    const chosen: string[] = draft.hosts ?? [];
+    setBusy(true);
+    setError("");
+    setHostResults([]);
+    try {
+      const runners: RunnerHost[] = [];
+      for (let page = 1; ; page++) {
+        const r = await listResource<RunnerHost>(workspace, "hosts", { connection: "runner", page, page_size: 200 });
+        runners.push(...r.items);
+        if (page * r.page_size >= r.total || !r.items.length) break;
+      }
+      const candidates = chosen.length
+        ? chosen.flatMap((id) => runners.filter((h) => h.id === id))
+        : runners;
+      const online = candidates.filter((h) => h.state === "online");
+      const offline = chosen.length ? candidates.filter((h) => h.state !== "online") : [];
+      const results = await Promise.allSettled(
+        online.map((h) =>
+          api<{ models: string[] }>(`/workspaces/${workspace}/ai-models/model-discoveries`, {
+            method: "POST",
+            body: JSON.stringify({ runtime, host_id: h.id }),
+          }),
+        ),
+      );
+      if (!alive.current || latest.current.runtime !== runtime || latest.current.hosts !== draft.hosts) return;
+      if (!online.length) {
+        setError(t("nativeCatalogNoHost"));
+        return;
+      }
+      const found: string[] = [];
+      const lines = online.map((h, i) => {
+        const r = results[i]!;
+        if (r.status === "rejected") return tv("nativeCatalogHostFailed", { host: h.name, reason: errorText(r.reason) });
+        found.push(...r.value.models);
+        return tv("nativeCatalogHostCount", { host: h.name, count: String(r.value.models.length) });
+      });
+      lines.push(...offline.map((h) => tv("nativeCatalogHostOffline", { host: h.name })));
+      if (found.length) onPatch({ models: [...new Set([...(latest.current.models ?? []), ...found])] });
+      setHostResults(lines);
+    } catch (e) {
+      if (alive.current) setError(errorText(e));
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  }
   async function discover() {
-    if (native) return;
+    if (native) return discoverNative();
     const provider = draft.provider_id;
     const connection = draft.connection;
     const runtime = draft.runtime;
@@ -203,18 +266,27 @@ function Catalog({
           </div>
         )}
         {!readOnly && native && <p className="text-sm text-muted-foreground">{t("nativeCatalogAtExecution")}</p>}
-        {!readOnly && !native && (
+        {!readOnly && (
           <Button
             type="button"
             variant="outline"
             disabled={
               busy ||
-              (!draft.connection && (!draft.provider_id || draft.provider_id === "0"))
+              (native
+                ? !draft.runtime
+                : !draft.connection && (!draft.provider_id || draft.provider_id === "0"))
             }
             onClick={() => void discover()}
           >
             {busy ? t("discovering") : t("discover")}
           </Button>
+        )}
+        {hostResults.length > 0 && (
+          <ul className="space-y-1 text-sm text-muted-foreground">
+            {hostResults.map((line, i) => (
+              <li key={i} className="break-words">{line}</li>
+            ))}
+          </ul>
         )}
         {error && (
           <p role="alert" className="text-sm text-destructive">

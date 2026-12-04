@@ -1,6 +1,6 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ResourceForm } from "../../app/resources/ResourceForm";
 import { i18n, workflowText } from "../../shared/i18n/i18n";
 import { modelsForms } from "./resource-config";
@@ -343,4 +343,72 @@ it("lets an API model be saved without the connection check only on request, and
   await act(async () => root.render(<ResourceForm config={config()} workspace="ops" permissions={permissions} />));
   expect(host.textContent).toContain("检测执行主机");
   expect(skipField()).toBeUndefined();
+});
+
+describe("loading a login-only CLI's native model catalog", () => {
+  const runners = [
+    { id: "21", name: "build-a", state: "online" },
+    { id: "22", name: "build-b", state: "offline" },
+    { id: "23", name: "build-c", state: "online" },
+    { id: "24", name: "build-d", state: "online" },
+  ];
+  const catalogs: Record<string, unknown> = {
+    "21": { models: ["sonnet", "opus"], has_more: false },
+    "23": { models: ["opus", "haiku"], has_more: false },
+  };
+  beforeEach(() => {
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      const text = String(url);
+      if (text.includes("/nodes?")) return { ok: true, status: 200, json: async () => ({ items: runners, total: runners.length, page: 1, page_size: 200 }) } as Response;
+      if (text.endsWith("/model-discoveries")) {
+        requests.push({ url: text, method: init?.method, body: init?.body as string });
+        const hostId = JSON.parse(String(init?.body)).host_id as string;
+        const found = catalogs[hostId];
+        return (found
+          ? { ok: true, status: 200, json: async () => found }
+          : { ok: false, status: 400, json: async () => ({ error: "该主机未提供原生模型清单" }) }) as Response;
+      }
+      return original(url, init);
+    });
+  });
+  const load = () => act(async () => [...host.querySelectorAll("button")].find((b) => b.textContent === "加载模型列表")!.click());
+  const discoveries = () => requests.filter((r) => r.url.endsWith("/model-discoveries")).map((r) => JSON.parse(r.body!));
+
+  it("reads every online execution host and merges the catalogs without duplicates", async () => {
+    history.replaceState({}, "", "/zh-CN/workspaces/ops/ai-models/9/edit");
+    stored = cli({ runtime: "claude", models: ["sonnet"], hosts: ["23", "22", "21"] });
+    await act(async () => root.render(<ResourceForm config={config()} workspace="ops" permissions={permissions} />));
+    await load();
+    expect(discoveries()).toEqual([
+      { runtime: "claude", host_id: "23" },
+      { runtime: "claude", host_id: "21" },
+    ]);
+    const models = [...host.querySelectorAll<HTMLInputElement>('input[aria-label^="模型列表"]')].map((i) => i.value);
+    expect(models).toEqual(["sonnet", "opus", "haiku"]);
+    const text = host.textContent ?? "";
+    expect(text).toContain("build-c：2 个模型");
+    expect(text).toContain("build-a：2 个模型");
+    expect(text).toContain("build-b：离线，已跳过");
+  });
+
+  it("uses every online Runner when no execution host is set and names a host that failed", async () => {
+    history.replaceState({}, "", "/zh-CN/workspaces/ops/ai-models/9/edit");
+    stored = cli({ runtime: "claude", hosts: [] });
+    await act(async () => root.render(<ResourceForm config={config()} workspace="ops" permissions={permissions} />));
+    await load();
+    expect(discoveries().map((d) => d.host_id)).toEqual(["21", "23", "24"]);
+    const text = host.textContent ?? "";
+    expect(text).toContain("build-d：该主机未提供原生模型清单");
+    expect(text).not.toContain("build-b：");
+  });
+
+  it("says so when no execution host is online", async () => {
+    history.replaceState({}, "", "/zh-CN/workspaces/ops/ai-models/9/edit");
+    stored = cli({ runtime: "claude", hosts: ["22"] });
+    await act(async () => root.render(<ResourceForm config={config()} workspace="ops" permissions={permissions} />));
+    await load();
+    expect(discoveries()).toEqual([]);
+    expect(host.textContent).toContain("没有在线的执行主机");
+  });
 });
