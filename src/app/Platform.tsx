@@ -30,7 +30,7 @@ type Row = Record<string, unknown> & { id: string; name: string; email: string; 
 /** Whether the user created the workspace, joined it, or only reaches it as a platform administrator. */
 export const myRole = (relation: string | undefined, role: string | undefined) =>
   relation === "owner" ? commonText("resource-domain:platform.ownerSelf") : relation === "member" ? commonText("resource-domain:platform.joined", { role }) : commonText("resource-domain:platform.notMember");
-const labels: Record<string, string> = { workspaces: "resource-domain:platform.workspaces", users: "resource-domain:platform.users", monitor: "resource-domain:monitor.title", "marketplace-sources": "resource-domain:platform.marketplaceSources", settings: "resource-domain:platform.settings" };
+const labels: Record<string, string> = { workspaces: "resource-domain:platform.workspaces", users: "resource-domain:platform.users", "marketplace-sources": "resource-domain:platform.marketplaceSources", monitor: "resource-domain:monitor.title", settings: "resource-domain:platform.settings" };
 const permissions = new Set(["users.update", "workspaces.create", "workspaces.update", "settings.update", "marketplace-sources.create", "marketplace-sources.update", "marketplace-sources.delete", "marketplace-sources.sync"]);
 const edit = { label: "编辑", labelKey: "common-domain:common.edit", to: (r: Row) => ({ id: r.id, mode: "edit" as const }) };
 const workspaceEntry = (id: string) => ({ workspace: id, group: nav[0]!.key, item: nav[0]!.items[0]!.key, mode: "list" as const });

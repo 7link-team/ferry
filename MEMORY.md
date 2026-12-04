@@ -26,7 +26,8 @@
 | T27 | 待验证 | 文件存储“占用空间”显示“—” | 根因：PG SUM→NUMERIC、MySQL SUM→DECIMAL，监控读取器不解析；改 CAST AS BIGINT(MySQL 自动换 SIGNED)；test-backends.sh 加“存储合计为数字”断言(PG/MySQL 在 CI 验)；0461b0d |
 | T28 | 待验证 | Redis 键浏览器“什么都搜不到” | Ferry 本身不往 Redis 写键，空属正常；页面下方显示各库键数(INFO keyspace)并说明；vitest 覆盖；0461b0d |
 | T29 | 待验证 | 慢 SQL（locks/sessions/alert_rules/worker_ids/hosts/health_checks 单行 UPDATE 0.3–0.8s） | 用户 2026-12-04 定：A(去冗余写)+B(降频)都做。已实现：seen_at 每分钟最多写一次；告警 last_error 变化才写；主机归属续期 5s→10s(SSH 采集按需续期)；离线判定只动 online 主机；lock::acquire 他人持有时只读返回(仅 PG/MySQL，SQLite 读后写会 database is locked)；节点资源 10s→30s 采样(文案 6 语言)；健康检查 1s→2s 轮询。server 全量测试(1321 过，3 败已修并复测)、vitest、build、platform-tools 通过；生产效果待部署后对比 SQL 统计 |
-| T30 | 待处理（设计讨论） | C：分布式定时任务（类 xxl-job 按调度分片，不集中单节点） | 现状：告警/健康检查/cron_jobs/主机离线判定/部署调和/holes 探测/仓库轮询等都“每节点轮询+CAS 抢”；worker_ids 心跳可作节点注册表。待与用户确认设计后实现 |
+| T30 | 进行中（写实施计划） | 分布式定时任务 + 类 XXL-JOB 控制台（系统监控下） | 用户 2026-12-04 定：范围 B；实现方式 1(调度租约节点分派)；平台管理员对工作区任务：暂停/恢复/改调度只需平台管理员，执行一次按 run_as 当前权限；支持滚动升级(全部节点支持后才切换，回滚需整集群停机)。设计 docs/superpowers/specs/2026-12-04-distributed-scheduler-design.md，用户授权“你来评审，没问题就开始”，已评审修订并批准。下一步：实施计划→分阶段实现 |
+| T31 | 待验证 | “系统监控”一级菜单移到“平台设置”左侧 | Platform.tsx labels 顺序已改，typecheck 过；未提交，随下次提交；手机底栏顺序本就如此 |
 | T19 | 待验证 | 代码洞察：手动作者映射统一昵称相同时合并为一个贡献者（默认仍按姓名+邮箱区分，用户确认） | c289629 首版 CI 失败(本地过滤名写错未实际运行；旧测试断言同昵称不合并)；已修测试并按新规则更新旧测试，ADR 2026-12-03；cargo test -p ferry-server 1287 通过；9dc64dd 推送，CI 47037882740 全绿(26 成功)；线上需发版后在洞察里重新保存一次映射 |
 | T15 | 待处理 | 手机行 ⋮ 菜单打开的删除确认框按 Esc 不关闭（桌面正常） | 子代理在 test-templates-ui 观察到；低优先 |
 | T7 | 已完成 | 工作流列表与流水线列表分组一致 | d8058b7 随 v0.11.0-alpha 发布，CI 全绿 |
