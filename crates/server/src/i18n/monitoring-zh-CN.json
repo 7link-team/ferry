@@ -80,5 +80,15 @@
   "scheduler.slow": "任务耗时超过了执行间隔。",
   "scheduler.skipBusy": "已跳过：上一次执行尚未结束。",
   "scheduler.nodeLost": "执行该任务的节点已停止或重启。",
-  "scheduler.noHandler": "当前服务端版本无法执行该任务。"
+  "scheduler.noHandler": "当前服务端版本无法执行该任务。",
+  "scheduler.changed": "任务已被他人修改，请刷新后重试。",
+  "scheduler.residentNoRun": "常驻任务在每个节点上持续运行，不能执行一次。",
+  "scheduler.runAsDenied": "该任务的运行身份用户已无权在此工作区执行它。",
+  "scheduler.routingInvalid": "该任务不允许使用此路由策略。",
+  "scheduler.intervalTooShort": "间隔短于该任务允许的最小值。",
+  "scheduler.paramsInvalid": "该任务不接受其中某个参数。",
+  "scheduler.residentSchedule": "常驻任务没有可修改的调度。",
+  "scheduler.scheduleInvalid": "调度不是有效的间隔或 cron 表达式。",
+  "scheduler.configurationInvalid": "超时、重试次数或重试间隔超出范围。",
+  "scheduler.busy": "该任务已在排队或运行中。"
 }

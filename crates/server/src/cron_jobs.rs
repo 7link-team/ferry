@@ -74,7 +74,7 @@ fn next(body: &Body, after: i64) -> Result<i64> {
     next_schedule(&body.schedule, &body.timezone, after)
 }
 
-async fn next_in_workspace(
+pub(crate) async fn next_in_workspace(
     conn: &impl ConnectionTrait,
     workspace: Id,
     body: &Body,
@@ -176,7 +176,7 @@ pub(crate) fn next_schedule(schedule: &str, timezone: &str, after: i64) -> Resul
     ))
 }
 
-async fn validate(
+pub(crate) async fn validate(
     conn: &impl ConnectionTrait,
     scope: &Scope,
     b: &Body,
@@ -481,7 +481,7 @@ pub async fn update(
     tx.commit().await?;
     Ok(Json(json!({"id":id,"version":b.version+1})))
 }
-async fn busy(conn: &impl ConnectionTrait, workspace: Id, job: Id) -> Result<bool> {
+pub(crate) async fn busy(conn: &impl ConnectionTrait, workspace: Id, job: Id) -> Result<bool> {
     Ok(runs::Entity::find()
         .filter(runs::Column::WorkspaceId.eq(workspace))
         .filter(runs::Column::JobId.eq(job))
@@ -520,7 +520,7 @@ pub async fn delete(
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
-async fn insert_run(
+pub(crate) async fn insert_run(
     s: &AppState,
     conn: &impl ConnectionTrait,
     job: &jobs::Model,
@@ -1518,7 +1518,7 @@ pub async fn ensure_unreferenced(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[tokio::test]
@@ -2005,7 +2005,7 @@ mod tests {
         assert_eq!(runs::Entity::find().count(&s.db).await.unwrap(), 0);
     }
 
-    pub(super) fn body(schedule: &str, timezone: &str) -> Body {
+    pub(crate) fn body(schedule: &str, timezone: &str) -> Body {
         Body {
             name: "test".into(),
             description: String::new(),

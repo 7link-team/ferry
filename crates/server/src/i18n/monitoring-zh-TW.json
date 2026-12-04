@@ -80,5 +80,15 @@
   "scheduler.slow": "任務耗時超過了執行間隔。",
   "scheduler.skipBusy": "已略過：上一次執行尚未結束。",
   "scheduler.nodeLost": "執行該任務的節點已停止或重新啟動。",
-  "scheduler.noHandler": "目前伺服器版本無法執行該任務。"
+  "scheduler.noHandler": "目前伺服器版本無法執行該任務。",
+  "scheduler.changed": "任務已被他人修改，請重新整理後再試。",
+  "scheduler.residentNoRun": "常駐任務在每個節點上持續執行，無法執行一次。",
+  "scheduler.runAsDenied": "此任務的執行身分使用者已無權在此工作區執行它。",
+  "scheduler.routingInvalid": "此任務不允許使用此路由策略。",
+  "scheduler.intervalTooShort": "間隔短於此任務允許的最小值。",
+  "scheduler.paramsInvalid": "此任務不接受其中某個參數。",
+  "scheduler.residentSchedule": "常駐任務沒有可修改的排程。",
+  "scheduler.scheduleInvalid": "排程不是有效的間隔或 cron 運算式。",
+  "scheduler.configurationInvalid": "逾時、重試次數或重試間隔超出範圍。",
+  "scheduler.busy": "此任務已在排隊或執行中。"
 }

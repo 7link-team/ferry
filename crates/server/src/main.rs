@@ -51,7 +51,7 @@ use axum::{
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{any, delete, get, post},
+    routing::{any, delete, get, patch, post},
 };
 use clap::Parser;
 use fs2::FileExt;
@@ -384,6 +384,14 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/platform/marketplace-sources/{id}/synchronizations",post(marketplace::platform::sync))
         .route("/api/platform/server-nodes",get(accounts::platform::server_nodes))
         .route("/api/platform/monitor/activity",get(accounts::platform::list_activity))
+        .route("/api/platform/monitor/scheduler",get(scheduler::api::overview))
+        .route("/api/platform/monitor/scheduler/nodes",get(scheduler::api::list_nodes))
+        .route("/api/platform/monitor/scheduler/runs",get(scheduler::api::list_runs))
+        .route("/api/platform/monitor/scheduler/tasks",get(scheduler::api::list_tasks))
+        .route("/api/platform/monitor/scheduler/tasks/builtin/{key}",patch(scheduler::api::update_builtin))
+        .route("/api/platform/monitor/scheduler/tasks/builtin/{key}/runs",post(scheduler::api::run_builtin))
+        .route("/api/platform/monitor/scheduler/tasks/workspace/{id}",patch(scheduler::api::update_workspace))
+        .route("/api/platform/monitor/scheduler/tasks/workspace/{id}/runs",post(scheduler::api::run_workspace))
         .route("/api/platform/monitor/database",get(platform_monitor::database::overview))
         .route("/api/platform/monitor/database/sql/reset",post(platform_monitor::database::reset_sql))
         .route("/api/platform/monitor/database/table",get(platform_monitor::database::table))

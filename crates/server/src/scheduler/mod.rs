@@ -7,6 +7,7 @@ pub mod nodes;
 pub mod registry;
 pub mod routing;
 pub use handle::{Dispatch, Handle};
+pub mod api;
 pub mod executor;
 pub mod leader;
 pub mod orphans;
