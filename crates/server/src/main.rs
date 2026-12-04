@@ -34,6 +34,7 @@ mod platform_monitor;
 mod report_pdf;
 mod repositories;
 mod resources;
+mod scheduler;
 mod snowflake;
 mod state;
 mod templates;
