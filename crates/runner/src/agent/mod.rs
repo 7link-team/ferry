@@ -429,6 +429,20 @@ pub(super) async fn run_managed(
         request.model = launch.model.take();
     }
     let mut command = command_with(&request, &environment);
+    // Show what Claude thought. Only with its own login: a custom upstream may
+    // not accept the summary request.
+    if request.runtime == Runtime::Claude
+        && request.provider.is_none()
+        && claude_shows_thinking(
+            environment
+                .executable
+                .as_deref()
+                .unwrap_or(std::path::Path::new("claude")),
+        )
+        .await
+    {
+        command.args(["--thinking-display", "summarized"]);
+    }
     command.args(&launch.args);
     for (key, value) in &launch.env {
         command.env(key, value);
@@ -450,6 +464,41 @@ pub(super) async fn run_managed(
         }
     }
     run_command(request, command, events, inputs, cancel).await
+}
+
+/// Whether this Claude CLI accepts `--thinking-display` (newer versions only;
+/// older ones refuse unknown options). Checked once per executable without
+/// contacting the model: given no prompt, a supporting CLI stops at the
+/// missing input, an older one at the option.
+async fn claude_shows_thinking(executable: &std::path::Path) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static KNOWN: OnceLock<Mutex<HashMap<std::path::PathBuf, bool>>> = OnceLock::new();
+    let known = KNOWN.get_or_init(Default::default);
+    if let Some(found) = known.lock().unwrap().get(executable) {
+        return *found;
+    }
+    let mut check = native_command(executable);
+    check
+        .args(["--print", "--thinking-display", "summarized"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    check.creation_flags(0x0800_0000);
+    let supported = match tokio::time::timeout(Duration::from_secs(20), check.output()).await {
+        Ok(Ok(output)) => {
+            let said = [output.stdout, output.stderr].concat();
+            !String::from_utf8_lossy(&said).contains("unknown option")
+        }
+        _ => false,
+    };
+    known
+        .lock()
+        .unwrap()
+        .insert(executable.to_path_buf(), supported);
+    supported
 }
 
 struct DirectoryLock(std::fs::File);

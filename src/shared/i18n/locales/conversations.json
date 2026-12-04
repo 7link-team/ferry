@@ -1402,6 +1402,7 @@
   "readOnlyComposer": ["You can read this conversation but not send messages.", "你可以查看此会话，但没有发送消息的权限。", "你可以查看此對話，但沒有傳送訊息的權限。", "この会話は閲覧のみ可能で、メッセージは送信できません。", "이 대화는 볼 수만 있고 메시지는 보낼 수 없습니다.", "Anda boleh membaca perbualan ini tetapi tidak boleh menghantar mesej."],
   "stepsEarlier": ["Show earlier steps", "显示更早的步骤", "顯示更早的步驟", "以前のステップを表示", "이전 단계 보기", "Tunjukkan langkah terdahulu"],
   "readGroup": ["Read {{count}} files", "读取 {{count}} 个文件", "讀取 {{count}} 個檔案", "{{count}} 件のファイルを読み取り", "파일 {{count}}개 읽음", "Membaca {{count}} fail"],
+  "thinking": ["Thinking", "思考过程", "思考過程", "思考", "생각", "Pemikiran"],
   "exitCode": ["exit {{code}}", "退出码 {{code}}", "結束碼 {{code}}", "終了コード {{code}}", "종료 코드 {{code}}", "kod keluar {{code}}"],
   "outputShow": ["Show output", "查看输出", "查看輸出", "出力を表示", "출력 보기", "Tunjukkan output"],
   "outputHide": ["Hide output", "收起输出", "收起輸出", "出力を隠す", "출력 숨기기", "Sembunyikan output"],

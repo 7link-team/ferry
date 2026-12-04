@@ -135,6 +135,43 @@ try {
   assert.equal(files.length, 1, 'the conversation continued the same native session file');
   pass('the first Ferry message continues the imported native session on its host');
 
+  // An unpinned Agent that may use native tools: Claude runs a shell command
+  // after approval, and its thinking and the command appear as steps.
+  const created = await admin(root + '/ai-agents', { name: 'Builder', model_profile_id: dynamic.id, owner_id: me.user.id, permission: 'on_request', visibility: 'workspace', state: 'enabled' });
+  const builder = await admin(root + '/ai-agents/' + created.id);
+  assert.equal(builder.host_id, '0');
+  assert.equal(builder.permission, 'on_request');
+  const room = await admin(root + '/conversations', { agent_id: builder.id, cwd: project });
+  const roomPath = root + '/conversations/' + room.id;
+  // A new conversation first introduces its Agent.
+  await wait(async () => (await admin(roomPath)).turns.every(t => !['queued', 'running', 'stopping', 'waiting'].includes(t.state)), 1200);
+  const asked = await admin(roomPath + '/turns', { prompt: 'Think step by step about whether 2^31-1 is prime, then run exactly this shell command with the Bash tool: `echo FERRY_SHELL_OK > shell-proof.txt && cat shell-proof.txt` and reply with its output only.', attachments: [], client_id: crypto.randomUUID() });
+  const approved = new Set();
+  let finished;
+  await wait(async () => {
+    const row = (await admin(roomPath)).turns.find(t => t.id === asked.id);
+    for (const [id, item] of Object.entries(row?.decisions ?? {})) {
+      if (item.decision === null && !approved.has(id)) {
+        approved.add(id);
+        await admin(roomPath + '/turns/' + asked.id + '/decisions', { request_id: id, allow: true });
+      }
+    }
+    if (row && !['queued', 'running', 'stopping', 'waiting'].includes(row.state)) { finished = row; return true; }
+    return false;
+  }, 1200);
+  assert.equal(finished.state, 'completed', JSON.stringify(finished));
+  // Writing a file is not something Claude runs without asking.
+  report.approvals = approved.size;
+  assert(approved.size > 0, 'Claude asked before running the command');
+  assert.equal((await readFile(join(project, 'shell-proof.txt'), 'utf8')).trim(), 'FERRY_SHELL_OK');
+  const events = (await admin(roomPath + '/events?after=0')).items.map(item => item.event);
+  const bash = events.find(e => e.type === 'tool' && e.name === 'Bash' && e.state === 'finished');
+  assert(bash && /FERRY_SHELL_OK/.test(bash.output?.text ?? ''), JSON.stringify(events.filter(e => e.type === 'tool')));
+  pass('an unpinned Agent with native tool permission runs an approved shell command as a step with its output');
+  const thinking = events.find(e => e.type === 'tool' && e.name === 'thinking');
+  assert(thinking && (thinking.output?.text ?? '').trim(), JSON.stringify(events.filter(e => e.type === 'tool').map(e => e.name)));
+  pass('the thinking of Claude appears as a thinking step');
+
   // The fixed host goes away: the message waits, then runs once it is back.
   await stop(runner);
   await wait(async () => (await admin(root + '/nodes/' + host.id)).state === 'offline');

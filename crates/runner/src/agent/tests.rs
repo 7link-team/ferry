@@ -613,6 +613,100 @@ fn claude_tool_arguments_preserve_the_tool_input() {
     assert!(matches!(&step.events[0], Event::Tool { input: Some(actual), .. } if actual == &input));
 }
 
+/// The thinking step of an event list: (item id, text).
+fn thought(events: &[Event]) -> Vec<(String, String)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Tool {
+                item_id,
+                name,
+                state,
+                output: Some(output),
+                ..
+            } if name == "thinking" && state == "finished" => {
+                Some((item_id.clone(), output.text.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn claude_thinking_is_a_step_before_what_it_led_to_and_empty_thinking_is_not() {
+    let mut p = protocol::Protocol::new(request(Runtime::Claude), "thinking".into());
+    p.receive(json!({"type":"control_response","response":{"request_id":"initialize","subtype":"success"}})).unwrap();
+    p.receive(json!({"type":"system","subtype":"init","session_id":"claude-a"}))
+        .unwrap();
+    let step = p.receive(json!({"type":"assistant","session_id":"claude-a","message":{
+        "id":"message-a","content":[{"type":"thinking","thinking":"Check the tests first.","signature":"s"},
+        {"type":"text","text":"Running them."}]}})).unwrap();
+    assert_eq!(
+        thought(&step.events),
+        [(
+            "message-a:thinking:1".into(),
+            "Check the tests first.".into()
+        )]
+    );
+    assert!(matches!(&step.events[1], Event::Text { text, .. } if text == "Running them."));
+    // Another block of the same message is a separate step; a withheld one is nothing.
+    let step = p.receive(json!({"type":"assistant","session_id":"claude-a","message":{
+        "id":"message-a","content":[{"type":"thinking","thinking":"Now the build.","signature":"s"}]}})).unwrap();
+    assert_eq!(
+        thought(&step.events),
+        [("message-a:thinking:2".into(), "Now the build.".into())]
+    );
+    let step = p
+        .receive(
+            json!({"type":"assistant","session_id":"claude-a","message":{
+        "id":"message-b","content":[{"type":"thinking","thinking":"","signature":"s"}]}}),
+        )
+        .unwrap();
+    assert!(step.events.is_empty());
+}
+
+#[test]
+fn codex_reasoning_summary_is_a_thinking_step_when_it_completes() {
+    let mut p = codex();
+    let started = p
+        .receive(
+            json!({"method":"item/started","params":{"threadId":"thread-a","turnId":"turn-a",
+        "item":{"id":"rs-1","type":"reasoning","summary":[],"content":[]}}}),
+        )
+        .unwrap();
+    assert!(started.events.is_empty());
+    let done = p.receive(json!({"method":"item/completed","params":{"threadId":"thread-a","turnId":"turn-a",
+        "item":{"id":"rs-1","type":"reasoning","summary":["**Plan**","Read the config, then patch it."],"content":["raw"]}}})).unwrap();
+    assert_eq!(
+        thought(&done.events),
+        [(
+            "rs-1:thinking:1".into(),
+            "**Plan**
+
+Read the config, then patch it."
+                .into()
+        )]
+    );
+    // Without a summary the raw reasoning is shown; with neither, nothing.
+    let done = p
+        .receive(
+            json!({"method":"item/completed","params":{"threadId":"thread-a","turnId":"turn-a",
+        "item":{"id":"rs-2","type":"reasoning","summary":[],"content":["raw reasoning"]}}}),
+        )
+        .unwrap();
+    assert_eq!(
+        thought(&done.events),
+        [("rs-2:thinking:2".into(), "raw reasoning".into())]
+    );
+    let done = p
+        .receive(
+            json!({"method":"item/completed","params":{"threadId":"thread-a","turnId":"turn-a",
+        "item":{"id":"rs-3","type":"reasoning","summary":[],"content":[]}}}),
+        )
+        .unwrap();
+    assert!(done.events.is_empty());
+}
+
 #[test]
 fn acp_tool_arguments_use_raw_input_and_keep_missing_updates_empty() {
     let mut p = acp_ready(Runtime::Gemini, Permission::OnRequest);

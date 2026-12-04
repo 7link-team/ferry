@@ -232,12 +232,12 @@
     "Biarkan kosong untuk model CLI sedia ada. Tiada pertukaran automatik."
   ],
   "permissionHelp": [
-    "Claude read-only disables tools; it is not an OS sandbox. Native permission rules remain effective.",
-    "Claude 只读模式禁用工具，并非系统沙箱。原生许可规则仍生效。",
-    "Claude 唯讀模式停用工具，並非系統沙箱。原生許可規則仍生效。",
-    "Claude の読み取り専用はツールを無効にします。OS サンドボックスではありません。ネイティブの許可設定は有効です。",
-    "Claude 읽기 전용은 도구를 비활성화하며 OS 샌드박스가 아닙니다. 기존 권한 규칙이 적용됩니다.",
-    "Mod baca sahaja Claude menyahaktifkan alat, bukan sandbox OS. Peraturan asal kekal berkuat kuasa."
+    "Read-only: the CLI cannot run commands or change files, only use Ferry platform tools. Native permission requests: it can run commands (for example git or ffmpeg), edit files and, for Codex, use the network on the host that runs the conversation; steps the CLI does not trust wait for approval in the conversation. Choosing it requires host administration.",
+    "只读：CLI 不能执行命令或改文件，只能使用 Ferry 平台工具。按原生请求授权：可在执行会话的主机上运行命令（如 git、ffmpeg）、修改文件，Codex 还可联网；CLI 不信任的操作会先在会话中等待批准。选择此项需要主机管理权限。",
+    "唯讀：CLI 不能執行命令或修改檔案，只能使用 Ferry 平台工具。依原生請求授權：可在執行會話的主機上執行命令（如 git、ffmpeg）、修改檔案，Codex 還可連網；CLI 不信任的操作會先在會話中等待核准。選擇此項需要主機管理權限。",
+    "読み取り専用：CLI はコマンドの実行やファイルの変更ができず、Ferry のプラットフォームツールのみ使えます。ネイティブの許可リクエスト：会話を実行するホストでコマンド（git、ffmpeg など）の実行、ファイルの編集ができ、Codex はネットワークも使えます。CLI が信頼しない操作は会話で承認を待ちます。選択にはホスト管理権限が必要です。",
+    "읽기 전용: CLI는 명령 실행이나 파일 변경을 할 수 없고 Ferry 플랫폼 도구만 사용합니다. 기본 도구 권한 요청: 대화를 실행하는 호스트에서 명령(git, ffmpeg 등) 실행과 파일 편집이 가능하며 Codex는 네트워크도 사용할 수 있습니다. CLI가 신뢰하지 않는 작업은 대화에서 승인을 기다립니다. 선택하려면 호스트 관리 권한이 필요합니다.",
+    "Baca sahaja: CLI tidak boleh menjalankan arahan atau mengubah fail, hanya alat platform Ferry. Permintaan kebenaran asal: ia boleh menjalankan arahan (contohnya git atau ffmpeg), mengedit fail dan, untuk Codex, menggunakan rangkaian pada hos yang menjalankan perbualan; langkah yang tidak dipercayai CLI menunggu kelulusan dalam perbualan. Memilihnya memerlukan pentadbiran hos."
   ],
   "visibilityHelp": [
     "Use also requires the Agent use permission. Conversations will retain independent access controls.",

@@ -95,7 +95,8 @@ pub struct Body {
     cwd: String,
     #[serde(default)]
     system_prompt: String,
-    #[serde(default = "default_permission")]
+    /// Empty (omitted) keeps the stored permission; a new Agent is read-only.
+    #[serde(default)]
     permission: String,
     visibility: String,
     state: String,
@@ -172,13 +173,15 @@ impl Body {
                 .ok_or_else(|| bad("agents.roleNotFound"))?;
         }
         // The Agent form never sends the legacy pin: an omitted host keeps the
-        // stored host, directory and permission. Only `unpin` removes a pin.
+        // stored host and directory. Only `unpin` removes a pin.
         if self.host_id.is_none() {
             if let Some(old) = old {
                 self.host_id = Some(old.host_id.into());
                 self.cwd = old.cwd.clone();
-                self.permission = old.permission.clone();
             }
+        }
+        if self.permission.is_empty() {
+            self.permission = old.map_or_else(default_permission, |o| o.permission.clone());
         }
         let profile_id = Id::reference(&self.model_profile_id)?;
         self.model_profile_id = profile_id.to_string();
@@ -209,10 +212,13 @@ impl Body {
                 profile.runtime
             };
             // A CLI model may still be pinned to one Runner host and directory;
-            // otherwise each conversation chooses its host.
+            // otherwise each conversation chooses its host. Tool permission
+            // applies to every CLI Agent; an API model has no CLI tools.
             if profile.kind == "api" || i64::from(self.host()) == 0 {
                 self.host_id = Some(0.into());
                 self.cwd.clear();
+            }
+            if profile.kind == "api" {
                 self.permission = default_permission();
             }
         }
@@ -278,7 +284,9 @@ impl Body {
                 || o.owner_id != i64::from(self.owner_id)
         });
         let pinned = i64::from(self.host()) != 0;
-        if execution_changed && pinned {
+        // Native tools (shell, edits) on whichever host runs the conversation
+        // are host administration too, pinned or not.
+        if execution_changed && (pinned || self.permission == "on_request") {
             scope.require("hosts.update")?;
         }
         if pinned {
@@ -455,10 +463,13 @@ pub(crate) async fn resolve_model(
         if resolved.model.is_empty() {
             resolved.model = profile.default_model;
         }
-        // A CLI Agent pinned to a host keeps its host, directory and permission.
+        // A CLI Agent pinned to a host keeps its host and directory; every CLI
+        // Agent keeps its tool permission.
         if api || resolved.host_id == 0 {
             resolved.host_id = 0;
             resolved.cwd.clear();
+        }
+        if api {
             resolved.permission = default_permission();
         }
     }
@@ -619,6 +630,8 @@ async fn unpin(
     value["platform_role_id"] = json!(role);
     value["host_id"] = json!(Id::from(0));
     value["cwd"] = json!("");
+    // The permission belonged to the pinned directory: start read-only again.
+    value["permission"] = json!(default_permission());
     let body: Body = serde_json::from_value(value).map_err(crate::error::internal_fault)?;
     update(State(s), scope, Path((workspace, id)), Json(body)).await
 }

@@ -59,6 +59,8 @@ pub(super) struct Protocol {
     started: HashMap<String, (std::time::Instant, String)>,
     /// Codex sub-agent threads, each mapped to the collab call that spawned it.
     codex_children: HashMap<String, String>,
+    /// Thinking blocks seen so far: each becomes its own step.
+    thoughts: u64,
     next_steer: u64,
     /// Steers that arrived before the CLI could take one, in order.
     held: Vec<String>,
@@ -84,6 +86,7 @@ impl Protocol {
             streamed: HashMap::new(),
             started: HashMap::new(),
             codex_children: HashMap::new(),
+            thoughts: 0,
             next_steer: STEER_IDS,
             held: Vec::new(),
             usage: None,
@@ -287,6 +290,31 @@ impl Protocol {
         }
     }
 
+    /// What the model thought before acting, shown as a finished step named
+    /// `thinking` so older servers and pages still show it as a plain step.
+    fn thinking(&mut self, id: &str, text: &str, parent: Option<String>) -> Option<Event> {
+        let text = text.trim();
+        if text.is_empty() {
+            return None;
+        }
+        self.thoughts += 1;
+        let (text, truncated) = super::output::clip_output(text);
+        Some(Event::Tool {
+            item_id: format!("{id}:thinking:{}", self.thoughts),
+            name: "thinking".into(),
+            input: None,
+            state: "finished".into(),
+            duration_ms: None,
+            output: Some(ToolOutput {
+                text,
+                truncated,
+                exit_code: None,
+                diff: None,
+            }),
+            parent_item_id: parent,
+        })
+    }
+
     /// One Codex item notification, on the main thread or a sub-agent's.
     fn codex_item(&mut self, method: &str, params: &Value) -> Result<Step> {
         let mut step = Step::default();
@@ -305,6 +333,31 @@ impl Protocol {
             let text = item["text"].as_str().unwrap_or("");
             if self.streamed.remove(id).as_deref() != Some(text) {
                 step.events.push(self.text(id, text, true));
+            }
+            return Ok(step);
+        }
+        if kind == "reasoning" {
+            if method == "item/completed" {
+                // Codex shows a summary of its reasoning; raw content only
+                // when the model provides no summary.
+                let parts = |key: &str| {
+                    item[key]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|part| part.as_str().or_else(|| part["text"].as_str()))
+                        .collect::<Vec<_>>()
+                        .join(
+                            "
+
+",
+                        )
+                };
+                let mut text = parts("summary");
+                if text.trim().is_empty() {
+                    text = parts("content");
+                }
+                step.events.extend(self.thinking(id, &text, None));
             }
             return Ok(step);
         }
@@ -631,6 +684,12 @@ impl Protocol {
                 let parent = parent_tool(&value);
                 if let Some(content) = value["message"]["content"].as_array() {
                     let id = value["message"]["id"].as_str().unwrap_or("assistant");
+                    // Thinking comes before what it led to.
+                    for block in content.iter().filter(|v| v["type"] == "thinking") {
+                        let thought = block["thinking"].as_str().unwrap_or("");
+                        step.events
+                            .extend(self.thinking(id, thought, parent.clone()));
+                    }
                     let text = content
                         .iter()
                         .filter(|v| v["type"] == "text")

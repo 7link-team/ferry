@@ -69,6 +69,7 @@ const editable = (row: Agent) => ({
   model_profile_id: row.model_profile_id,
   model: row.model,
   system_prompt: row.system_prompt,
+  permission: row.permission,
   visibility: row.visibility,
   state: row.state,
   version: row.version,
@@ -76,6 +77,7 @@ const editable = (row: Agent) => ({
 interface Profile {
   id: string;
   name: string;
+  kind?: string;
   models: string[];
   default_model: string;
   state: string;
@@ -219,6 +221,27 @@ function AgentModel({
           </Select>
         )}
       </AutoField>
+      {/* Native tools exist only in a CLI; an API model is always read-only. */}
+      {(selected ? selected.kind === "cli" : !!draft.runtime && draft.runtime !== "api") && (
+        <AutoField label={text("permission")} help={text("permissionHelp")} className="sm:col-span-2">
+          {readOnly ? (
+            <p className="text-sm">{text(draft.permission === "on_request" ? "on_request" : "read_only")}</p>
+          ) : (
+            <Select
+              value={draft.permission === "on_request" ? "on_request" : "read_only"}
+              onValueChange={(value) => onPatch({ permission: value })}
+            >
+              <SelectTrigger className="w-full" aria-label={text("permission")}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="read_only">{text("read_only")}</SelectItem>
+                <SelectItem value="on_request">{text("on_request")}</SelectItem>
+              </SelectContent>
+            </Select>
+          )}
+        </AutoField>
+      )}
     </div>
   );
 }
@@ -383,6 +406,7 @@ export function agentsForms({
         model: "",
         owner_id: "",
         system_prompt: "",
+        permission: "read_only",
         visibility: "owner",
         state: "enabled",
       },

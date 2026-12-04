@@ -475,6 +475,96 @@ async fn model_profile_agents_need_no_host_and_resolve_only_the_selected_catalog
 }
 
 #[tokio::test]
+async fn an_unpinned_cli_agent_may_use_native_tools_with_host_administration() {
+    use crate::entities::ai_model_profiles as profiles;
+    let (_dir, s) = setup().await;
+    for (id, kind, runtime) in [(911, "cli", "claude"), (912, "api", "")] {
+        profiles::Entity::insert(
+            profiles::Model {
+                id,
+                workspace_id: 1,
+                name: format!("Profile {id}"),
+                kind: kind.into(),
+                runtime: runtime.into(),
+                provider_id: 0,
+                models: json!(["model-a"]).to_string(),
+                default_model: "model-a".into(),
+                max_output_tokens: None,
+                tool_version: String::new(),
+                state: "enabled".into(),
+                cli_options: None,
+                hosts: "[]".into(),
+                timezone: String::new(),
+                host_mode: "dynamic".into(),
+                cwd: String::new(),
+                revision_id: 0,
+                version: 1,
+                created_at: 0,
+                updated_at: 0,
+            }
+            .into_active_model(),
+        )
+        .exec(&s.db)
+        .await
+        .unwrap();
+    }
+    let request = json!({"name":"Builder","owner_id":"1","model_profile_id":"911","permission":"on_request","visibility":"workspace","state":"enabled"});
+    // Shell and edits on whichever host runs it are host administration.
+    let mut manager = admin(1);
+    manager.permissions.remove("hosts.update");
+    let refused = create(
+        State(s.clone()),
+        manager.clone(),
+        Json(parse(request.clone())),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.0, StatusCode::FORBIDDEN);
+    let (_, Json(created)) = create(State(s.clone()), admin(1), Json(parse(request.clone())))
+        .await
+        .unwrap();
+    let id: Id = serde_json::from_value(created["id"].clone()).unwrap();
+    let row = find(&s.db, &admin(1), id).await.unwrap();
+    assert_eq!(row.host_id, 0);
+    assert_eq!(row.permission, "on_request");
+    // Each conversation receives it, wherever it runs.
+    assert_eq!(
+        resolve_model(&s.db, &row).await.unwrap().permission,
+        "on_request"
+    );
+    // A save that omits it, as other clients may, keeps it; other edits need
+    // no host administration.
+    let mut renamed = request.clone();
+    renamed["name"] = json!("Builder 2");
+    renamed.as_object_mut().unwrap().remove("permission");
+    renamed["version"] = json!(row.version);
+    update(
+        State(s.clone()),
+        manager,
+        Path(("1".into(), id)),
+        Json(parse(renamed)),
+    )
+    .await
+    .unwrap();
+    let row = find(&s.db, &admin(1), id).await.unwrap();
+    assert_eq!(
+        (row.name.as_str(), row.permission.as_str()),
+        ("Builder 2", "on_request")
+    );
+    // An API model has no CLI tools: it is always read-only.
+    let mut api = request;
+    api["model_profile_id"] = json!("912");
+    let (_, Json(created)) = create(State(s.clone()), admin(1), Json(parse(api)))
+        .await
+        .unwrap();
+    let id: Id = serde_json::from_value(created["id"].clone()).unwrap();
+    assert_eq!(
+        find(&s.db, &admin(1), id).await.unwrap().permission,
+        "read_only"
+    );
+}
+
+#[tokio::test]
 async fn configuration_revision_is_immutable_and_stale_updates_are_refused() {
     let (_dir, s) = setup().await;
     let (_, Json(created)) = create(State(s.clone()), admin(1), Json(parse(body())))

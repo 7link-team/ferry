@@ -90,3 +90,22 @@ it("opens the diff of a step that has no text output", async () => {
   expect(host.querySelector("[data-step] button[aria-expanded]")).not.toBeNull();
   expect(host.textContent).toContain("+const ttl = 3;");
 });
+
+it("shows what the model thought as a folded thinking step with its first line", async () => {
+  const text = "**Plan the change**\n\nRead the config, then patch it.";
+  await render([
+    ev({ type: "tool", item_id: "m:thinking:1", name: "thinking", state: "finished", output: { text, truncated: false } }),
+    tool("t1", "Bash", "finished"),
+  ]);
+  expect(kinds()).toEqual(["step", "step"]);
+  const step = host.querySelector("[data-step]")!;
+  expect(step.textContent).toContain(conversationText("thinking"));
+  expect(step.textContent).toContain("Plan the change");
+  expect(step.textContent).not.toContain("**");
+  // Folded until asked, then shown as prose.
+  expect(step.querySelector("[data-step-output]")).toBeNull();
+  await act(async () => step.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
+  const output = step.querySelector("[data-step-output]")!;
+  expect(output.tagName).toBe("P");
+  expect(output.textContent).toContain("Read the config, then patch it.");
+});
