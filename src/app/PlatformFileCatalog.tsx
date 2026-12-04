@@ -40,4 +40,4 @@ const config:ListConfig<FileRow>={
     {key:"actions",label:"Actions",labelKey:"common-domain:table.actions",render:row=><FileActions row={row}/>},
   ],
 };
-export function PlatformFileCatalog(){return <div className="space-y-4"><p className="text-sm text-muted-foreground">{text("catalogHelp")}</p><ResourceTable config={config} workspace="_platform" permissions={new Set()}/></div>;}
+export function PlatformFileCatalog(){return <div className="flex min-h-0 flex-1 flex-col gap-4"><p className="text-sm text-muted-foreground">{text("catalogHelp")}</p><ResourceTable config={config} workspace="_platform" permissions={new Set()}/></div>;}

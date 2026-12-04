@@ -858,7 +858,7 @@ export function WorkflowEditor({
                   </p>
                 ) : null}
                 <WorkflowExecutionView workspace={workspace} execution={execution} graph={executionGraph} attempts={attempts} nodeTypes={nodeTypes} permissions={permissions} />
-                <details className="mt-4"><summary className="cursor-pointer text-sm">{t("execution.records")}</summary>{renderTable?.(resultConfig, refresh)}</details>
+                <details className="mt-4"><summary className="cursor-pointer text-sm">{t("execution.records")}</summary><div data-execution-records className="mt-3 flex h-[min(36rem,70dvh)] min-h-80 min-w-0 flex-col">{renderTable?.(resultConfig, refresh)}</div></details>
               </section>
             );
   return (

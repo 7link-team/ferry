@@ -26,6 +26,14 @@ const bytes = (value: unknown) => {
   while (number >= 1024 && unit < 4) { number /= 1024; unit++; }
   return `${number.toLocaleString(undefined, { maximumFractionDigits: 1 })} ${["B", "KiB", "MiB", "GiB", "TiB"][unit]}`;
 };
+/** Keys in each Redis database (INFO keyspace), so an empty scan is explained. */
+export const redisKeyspace = (data: { info?: Record<string, unknown>; connection?: { database?: string } }) => {
+  const list = Object.entries(data.info ?? {})
+    .filter(([name]) => /^db\d+$/.test(name))
+    .map(([name, value]) => `${name} ${/keys=(\d+)/.exec(String(value))?.[1] ?? 0}`)
+    .join(", ");
+  return commonText("resource-domain:monitor.redisKeyspace", { list: list || t("redisKeyspaceNone"), db: data.connection?.database || "0", interpolation: { escapeValue: false } });
+};
 const text = (value: unknown): string => value == null ? "—" : typeof value === "object" ? JSON.stringify(value) : String(value);
 const databaseTables: ListConfig<Row> = {
   resource:"database-tables", endpoint:"/platform/monitor/database/tables", queryPrefix:"db_tables",
@@ -98,9 +106,11 @@ export function PlatformMonitor({ section }: { section: string }) {
   }, [table, active]);
   const daily = (data?.daily ?? []).map((row: Row) => ({ ...row, label: new Date(Number(row.event_day) * 86400000).toISOString().slice(5, 10) }));
   const scrollRef = useScrollSync(!!data);
-  return <div ref={scrollRef} className="min-h-0 min-w-0 flex-1 overflow-auto">
+  // A full-height column: a tab that holds a list fills what is left of the
+  // screen and scrolls inside; anything taller scrolls the page.
+  return <div ref={scrollRef} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
     {resetSql&&<DeleteConfirmDialog action={t("resetCurrentSql")} target={t("sql")} description={t("resetSqlHelp")} onClose={()=>setResetSql(false)} onConfirm={async()=>{sequence.current++;await api('/platform/monitor/database/sql/reset',{method:'POST',body:JSON.stringify({instance_id:data?.instance_id})});await load();}}/>}
-    <div className="space-y-5 pb-4">
+    <div className="flex min-w-0 flex-1 flex-col gap-5 pb-4">
       <div className="flex flex-wrap items-center gap-3">
         <h3 className="mr-auto font-semibold">{t(active)}</h3>
         {["files", "usage"].includes(active) && <select className="h-9 rounded-md border bg-background px-3 text-sm" aria-label={t("period")} value={period} onChange={event => setPeriod(event.target.value)}>{["day", "week", "month", "quarter", "year"].map(key => <option key={key} value={key}>{t(key)}</option>)}</select>}
@@ -110,7 +120,7 @@ export function PlatformMonitor({ section }: { section: string }) {
       </div>
       {error && <InlineAlert action={<RetryButton disabled={pending} onClick={() => void load()} />}>{error}</InlineAlert>}
       {!data && pending && <LoadingSkeleton variant="page" />}
-      {data && active === "database" && <Tabs value={tab} onValueChange={setTab} className="min-w-0">
+      {data && active === "database" && <Tabs value={tab} onValueChange={setTab} className="min-w-0 flex-1">
         <TabsList aria-label={t(active)} className="max-w-full flex-wrap group-data-[orientation=horizontal]/tabs:h-auto"><TabsTrigger value="overview">{t("overview")}</TabsTrigger><TabsTrigger value="pools">{t("nodePools")}</TabsTrigger><TabsTrigger value="sql">{t("sql")}</TabsTrigger><TabsTrigger value="tables">{t("tables")}</TabsTrigger><TabsTrigger value="inspect">{t("inspect")}</TabsTrigger></TabsList>
         <TabsContent value="overview" className="space-y-5 pt-3">
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4"><Metric label={t("backend")} value={data.backend} /><Metric label={t("connections")} value={`${data.pool?.active ?? 0} / ${data.pool?.max ?? 0}`} /><Metric label={t("idle")} value={data.pool?.idle ?? 0} /><Metric label={t("bytes")} value={bytes(data.sqlite_bytes ?? data.instance?.bytes ?? (data.tables ?? []).reduce((sum: number, row: Row) => sum + Number(row.bytes ?? 0), 0))} /></div>
@@ -126,7 +136,7 @@ export function PlatformMonitor({ section }: { section: string }) {
         <p className="text-sm text-muted-foreground">{t("sqlSkipped")}: {data.sql_skipped??0}</p>
         <p className="text-sm text-muted-foreground">{t("waitsHelp")}</p>
         {data.waits?.status==="available"?<Data title={t("waitsTitle")} rows={data.waits.items??[]} columns={["state","wait_type","wait_event","sessions","blocked","oldest_transaction_seconds"]}/>:<p role="status" className="text-sm text-muted-foreground">{t(data.waits?.status==="unsupported"?"waitsUnsupported":"waitsUnavailable")}</p>}
-        </TabsContent><TabsContent value="tables" className="flex h-[65dvh] min-h-96 flex-col gap-3 pt-3">
+        </TabsContent><TabsContent value="tables" className="flex min-h-96 flex-col gap-3 pt-3">
         <p className="shrink-0 text-sm text-muted-foreground">{t("tableStatsHelp")}</p>
         <ResourceTable config={databaseTables} workspace="_platform" permissions={new Set()}/>
         </TabsContent><TabsContent value="inspect" className="space-y-5 pt-3">
@@ -134,7 +144,7 @@ export function PlatformMonitor({ section }: { section: string }) {
         {tableRows && <Data title={`${table} · ${t("readonly")}`} rows={tableRows.items} columns={tableRows.columns} />}
         </TabsContent>
       </Tabs>}
-      {data && active === "redis" && <Tabs value={tab} onValueChange={setTab} className="min-w-0">
+      {data && active === "redis" && <Tabs value={tab} onValueChange={setTab} className="min-w-0 flex-1">
           <TabsList aria-label={t(active)} className="max-w-full flex-wrap group-data-[orientation=horizontal]/tabs:h-auto"><TabsTrigger value="overview">{t("overview")}</TabsTrigger><TabsTrigger value="keys">{t("keys")}</TabsTrigger><TabsTrigger value="info">Redis INFO</TabsTrigger></TabsList>
           <TabsContent value="overview" className="space-y-5 pt-3">
           {!data.configured ? <p role="status">{t("redisDisabled")}</p> : <>
@@ -150,13 +160,14 @@ export function PlatformMonitor({ section }: { section: string }) {
             {!data.connected ? <p role="status">{t(data.configured ? "redisUnavailable" : "redisDisabled")}</p> : <>
             <AutoForm onSubmit={event=>{event.preventDefault();if(pattern===appliedPattern&&cursor==="0")void load();else {setAppliedPattern(pattern);setCursor("0");}}} className="flex flex-wrap items-center gap-2"><label className="text-sm" htmlFor="redis-pattern">{t("keyPattern")}</label><Input id="redis-pattern" className="w-56" value={pattern} maxLength={200} onChange={event => setPattern(event.target.value)} /><Button type="submit" variant="outline" size="sm" disabled={pending}>{commonText("common.search")}</Button><Button type="button" variant="outline" size="sm" disabled={pending || pattern!==appliedPattern || !data.cursor || String(data.cursor)==="0"} onClick={() => setCursor(String(data.cursor))}>{t("nextScan")}</Button><span role="status" className="text-sm text-muted-foreground">{t(pending?"scanPending":String(data.cursor)==="0"?"scanComplete":"scanMore")}</span></AutoForm>
             <Data title={t("keys")} rows={data.keys ?? []} columns={["key", "type", "ttl"]} />
+            <p data-redis-keyspace className="text-sm text-muted-foreground">{redisKeyspace(data)}</p>
             <p className="text-sm text-muted-foreground">{t("redisHelp")}</p>
             </>}
           </TabsContent><TabsContent value="info" className="pt-3">
             {!data.connected ? <p role="status">{t(data.configured ? "redisUnavailable" : "redisDisabled")}</p> : <Data title="Redis INFO" rows={Object.entries(data.info ?? {}).map(([name, value]) => ({ name, value }))} columns={["name", "value"]} />}
           </TabsContent>
       </Tabs>}
-      {data && active === "nats" && <Tabs value={tab} onValueChange={setTab} className="min-w-0">
+      {data && active === "nats" && <Tabs value={tab} onValueChange={setTab} className="min-w-0 flex-1">
         <TabsList aria-label="NATS" className="max-w-full flex-wrap group-data-[orientation=horizontal]/tabs:h-auto"><TabsTrigger value="overview">{t("overview")}</TabsTrigger><TabsTrigger value="client">{t("natsClient")}</TabsTrigger><TabsTrigger value="jetstream">JetStream</TabsTrigger></TabsList>
         <p role="status" className="text-sm text-muted-foreground">{t(data.connected?"natsConnected":data.configured?"natsUnavailable":"natsDisabled")}</p>
         <p className="text-sm text-muted-foreground">{t("natsScope")}{data.sampled_at?` · ${new Date(data.sampled_at).toLocaleString()}`:""}</p>
@@ -167,19 +178,19 @@ export function PlatformMonitor({ section }: { section: string }) {
         <TabsContent value="client" className="space-y-5 pt-3">{data.configured && <><p className="break-all text-sm">{t("instance_id")}: {data.instance_id}</p><div className="grid grid-cols-2 gap-3 lg:grid-cols-3">{["in_messages","out_messages","in_bytes","out_bytes","reconnects"].map(key=><Metric key={key} label={t(`nats_${key}`)} value={key.endsWith("bytes")?bytes(data.client?.[key]):data.client?.[key]??"—"}/>)}</div></>}</TabsContent>
         <TabsContent value="jetstream" className="space-y-5 pt-3">{data.connected && (data.jetstream?.available?<div className="grid grid-cols-2 gap-3 lg:grid-cols-4">{["memory","storage","streams","consumers"].map(key=><Metric key={key} label={t(`nats_${key}`)} value={["memory","storage"].includes(key)?bytes(data.jetstream[key]):data.jetstream[key]}/>)}</div>:<p role="status" className="text-sm text-muted-foreground">{t("natsJetstreamUnavailable")}</p>)}</TabsContent>
       </Tabs>}
-      {data && active === "files" && <Tabs value={tab} onValueChange={setTab} className="min-w-0">
+      {data && active === "files" && <Tabs value={tab} onValueChange={setTab} className="min-w-0 flex-1">
         <TabsList aria-label={t(active)} className="max-w-full flex-wrap group-data-[orientation=horizontal]/tabs:h-auto"><TabsTrigger value="overview">{t("overview")}</TabsTrigger><TabsTrigger value="catalog">{t("fileCatalog")}</TabsTrigger><TabsTrigger value="top">{t("topFiles")}</TabsTrigger><TabsTrigger value="access">{t("fileAccess")}</TabsTrigger></TabsList>
         <TabsContent value="overview" className="space-y-5 pt-3">
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4"><Metric label={t("assets")} value={data.assets?.count ?? 0} /><Metric label={t("bytes")} value={bytes(data.assets?.bytes)} /><Metric label={t("artifacts")} value={data.artifacts?.count ?? 0} /><Metric label={t("artifactBytes")} value={bytes(data.artifacts?.bytes)} /></div>
         <Data title={t("fileTypes")} rows={data.types ?? []} columns={["mime", "count", "bytes"]} />
         <p className="text-sm text-muted-foreground">{t("filesHelp")}</p>
-        </TabsContent><TabsContent value="catalog" className="pt-3"><PlatformFileCatalog/></TabsContent><TabsContent value="top" className="pt-3">
+        </TabsContent><TabsContent value="catalog" className="flex min-h-96 flex-col pt-3"><PlatformFileCatalog/></TabsContent><TabsContent value="top" className="pt-3">
         <Data title={t("topFiles")} rows={data.top ?? []} columns={["file_path", "requests", "bytes", "last_at"]} />
         </TabsContent><TabsContent value="access" className="pt-3">
         <Data title={t("fileAccess")} rows={data.recent ?? []} columns={["at", "user_id", "file_path", "status", "response_bytes", "elapsed_ms"]} />
         </TabsContent>
       </Tabs>}
-      {data && active === "usage" && <Tabs value={tab} onValueChange={setTab} className="min-w-0">
+      {data && active === "usage" && <Tabs value={tab} onValueChange={setTab} className="min-w-0 flex-1">
         <TabsList aria-label={t(active)} className="max-w-full flex-wrap group-data-[orientation=horizontal]/tabs:h-auto"><TabsTrigger value="overview">{t("overview")}</TabsTrigger><TabsTrigger value="daily">{t("daily")}</TabsTrigger><TabsTrigger value="routes">{t("topRoutes")}</TabsTrigger></TabsList>
         <TabsContent value="overview" className="space-y-5 pt-3">
         <p className="text-sm text-muted-foreground">{t("usageHelp")}</p>

@@ -91,6 +91,9 @@ run_suite() { # run_suite <name> <port> <database-url-or-empty>
   workspace_id=$(echo "$workspace_body" | python3 -I -c "import json,sys;print(json.load(sys.stdin)['id'])")
   ck "duplicate slug"   "已被占用"      "$(c -X POST -d '{"name":"X","slug":"ops"}' "$B/workspaces")"
   ck "identity"         '"拥有者"'      "$(c "$B/me")"
+  # Sums are NUMERIC on PostgreSQL and DECIMAL on MySQL; the monitor reader
+  # must still see numbers, or storage shows as unknown.
+  ck "monitor storage sums are numbers" '^int int int$' "$(c "$B/platform/monitor/files" | python3 -I -c 'import json,sys;v=json.load(sys.stdin);print(" ".join(type(x).__name__ for x in (v["assets"]["bytes"],v["artifacts"]["bytes"],v["assets"]["count"])))')"
 
   # The session cookie must be a random secret, not the row's primary key. A
   # snowflake encodes its creation time and a small counter, so a cookie that

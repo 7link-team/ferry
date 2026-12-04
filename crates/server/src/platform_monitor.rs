@@ -336,6 +336,9 @@ pub async fn query(
 ) -> Result<Vec<Value>> {
     let mut sql = sql.to_owned();
     if db.get_database_backend() == DbBackend::MySql {
+        // Sums come back as DECIMAL (and NUMERIC on PostgreSQL), which this
+        // reader cannot decode; queries cast them, in MySQL's own spelling.
+        sql = sql.replace(" AS BIGINT)", " AS SIGNED)");
         for i in (1..=values.len()).rev() {
             sql = sql.replace(&format!("${i}"), "?");
         }
@@ -395,8 +398,8 @@ pub async fn usage(
 ) -> Result<Json<Value>> {
     let period = raw.get("period").map(String::as_str).unwrap_or("month");
     let start = since(period)?;
-    let summary=query(&s.db,"SELECT COUNT(*) AS requests, COUNT(DISTINCT CASE WHEN user_id > 0 THEN user_id ELSE NULL END) AS active_users, SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) AS errors, SUM(CASE WHEN kind = 'page' THEN 1 ELSE 0 END) AS page_views, SUM(elapsed_ms) AS elapsed_ms, MAX(elapsed_ms) AS max_ms FROM platform_observations WHERE at >= $1",vec![start.into()]).await?;
-    let daily=query(&s.db,"SELECT event_day, COUNT(*) AS requests, COUNT(DISTINCT CASE WHEN user_id > 0 THEN user_id ELSE NULL END) AS active_users, SUM(CASE WHEN kind = 'page' THEN 1 ELSE 0 END) AS page_views, SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) AS errors FROM platform_observations WHERE at >= $1 GROUP BY event_day ORDER BY event_day",vec![start.into()]).await?;
+    let summary=query(&s.db,"SELECT COUNT(*) AS requests, COUNT(DISTINCT CASE WHEN user_id > 0 THEN user_id ELSE NULL END) AS active_users, CAST(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) AS BIGINT) AS errors, CAST(SUM(CASE WHEN kind = 'page' THEN 1 ELSE 0 END) AS BIGINT) AS page_views, CAST(SUM(elapsed_ms) AS BIGINT) AS elapsed_ms, MAX(elapsed_ms) AS max_ms FROM platform_observations WHERE at >= $1",vec![start.into()]).await?;
+    let daily=query(&s.db,"SELECT event_day, COUNT(*) AS requests, COUNT(DISTINCT CASE WHEN user_id > 0 THEN user_id ELSE NULL END) AS active_users, CAST(SUM(CASE WHEN kind = 'page' THEN 1 ELSE 0 END) AS BIGINT) AS page_views, CAST(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) AS BIGINT) AS errors FROM platform_observations WHERE at >= $1 GROUP BY event_day ORDER BY event_day",vec![start.into()]).await?;
     let mut active = serde_json::Map::new();
     for period in ["day", "week", "month", "quarter", "year"] {
         let result=query(&s.db,"SELECT COUNT(DISTINCT user_id) AS users FROM platform_observations WHERE user_id > 0 AND at >= $1",vec![since(period)?.into()]).await?;
@@ -409,9 +412,9 @@ pub async fn usage(
                 .unwrap_or(json!(0)),
         );
     }
-    let users=query(&s.db,"SELECT COUNT(*) AS total, SUM(CASE WHEN created_at >= $1 THEN 1 ELSE 0 END) AS registered FROM users",vec![start.into()]).await?;
+    let users=query(&s.db,"SELECT COUNT(*) AS total, CAST(SUM(CASE WHEN created_at >= $1 THEN 1 ELSE 0 END) AS BIGINT) AS registered FROM users",vec![start.into()]).await?;
     let online=query(&s.db,"SELECT COUNT(DISTINCT user_id) AS users FROM sessions WHERE seen_at >= $1 AND expires_at >= $2",vec![(db::now()-300_000).into(),db::now().into()]).await?;
-    let routes=query(&s.db,"SELECT route, kind, COUNT(*) AS requests, SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) AS errors, MAX(elapsed_ms) AS max_ms FROM platform_observations WHERE at >= $1 GROUP BY route, kind ORDER BY requests DESC LIMIT 100",vec![start.into()]).await?;
+    let routes=query(&s.db,"SELECT route, kind, COUNT(*) AS requests, CAST(SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) AS BIGINT) AS errors, MAX(elapsed_ms) AS max_ms FROM platform_observations WHERE at >= $1 GROUP BY route, kind ORDER BY requests DESC LIMIT 100",vec![start.into()]).await?;
     let coverage = query(
         &s.db,
         "SELECT MIN(at) AS oldest_at FROM platform_observations",
@@ -436,18 +439,18 @@ pub async fn files(
     let start = since(raw.get("period").map(String::as_str).unwrap_or("month"))?;
     let assets = query(
         &s.db,
-        "SELECT COUNT(*) AS count, COALESCE(SUM(size),0) AS bytes FROM assets",
+        "SELECT COUNT(*) AS count, CAST(COALESCE(SUM(size),0) AS BIGINT) AS bytes FROM assets",
         vec![],
     )
     .await?;
     let artifacts = query(
         &s.db,
-        "SELECT COUNT(*) AS count, COALESCE(SUM(size),0) AS bytes FROM pipeline_artifacts",
+        "SELECT COUNT(*) AS count, CAST(COALESCE(SUM(size),0) AS BIGINT) AS bytes FROM pipeline_artifacts",
         vec![],
     )
     .await?;
-    let types=query(&s.db,"SELECT mime, COUNT(*) AS count, COALESCE(SUM(size),0) AS bytes FROM assets GROUP BY mime ORDER BY bytes DESC LIMIT 100",vec![]).await?;
-    let top=query(&s.db,"SELECT file_path, COUNT(*) AS requests, SUM(response_bytes) AS bytes, MAX(at) AS last_at FROM platform_observations WHERE kind = 'file' AND at >= $1 AND status >= 200 AND status < 400 GROUP BY file_path ORDER BY requests DESC LIMIT 100",vec![start.into()]).await?;
+    let types=query(&s.db,"SELECT mime, COUNT(*) AS count, CAST(COALESCE(SUM(size),0) AS BIGINT) AS bytes FROM assets GROUP BY mime ORDER BY bytes DESC LIMIT 100",vec![]).await?;
+    let top=query(&s.db,"SELECT file_path, COUNT(*) AS requests, CAST(SUM(response_bytes) AS BIGINT) AS bytes, MAX(at) AS last_at FROM platform_observations WHERE kind = 'file' AND at >= $1 AND status >= 200 AND status < 400 GROUP BY file_path ORDER BY requests DESC LIMIT 100",vec![start.into()]).await?;
     let recent=query(&s.db,"SELECT at, user_id, instance_id, file_path, status, response_bytes, elapsed_ms FROM platform_observations WHERE kind = 'file' AND at >= $1 ORDER BY at DESC LIMIT 100",vec![start.into()]).await?;
     Ok(Json(
         json!({"assets":assets.first(),"artifacts":artifacts.first(),"types":types,"top":top,"recent":recent,"since":start}),
