@@ -182,6 +182,7 @@ mod tests {
             bind: "127.0.0.1:0".parse().unwrap(),
             vault: crate::vault::Vault::open(dir.path(), false).unwrap(),
             host_monitor: Default::default(),
+            scheduler: Default::default(),
             monitor: Default::default(),
             cluster: None,
         });
@@ -1806,7 +1807,7 @@ async fn poll(
     result
 }
 /// Remove repository events older than each workspace's configured retention.
-async fn prune(s: &AppState) -> Result<()> {
+pub(crate) async fn prune(s: &AppState) -> Result<()> {
     use crate::entities::settings;
     use sea_orm::QuerySelect;
     const KEY: &str = "repository_event_retention_days";
@@ -1861,7 +1862,7 @@ pub async fn scheduler(
         if *drain.borrow() {
             break;
         }
-        if db::now() - pruned_at > 600_000 {
+        if db::now() - pruned_at > 600_000 && !s.scheduler.active() {
             pruned_at = db::now();
             if let Err(error) = prune(&s).await {
                 tracing::warn!(error=%error.1,"仓库事件保留期清理未完成");
@@ -1873,6 +1874,11 @@ pub async fn scheduler(
             .await
         {
             Ok(rows) => {
+                let started = std::time::Instant::now();
+                let mut ok = true;
+                let rows = s
+                    .scheduler
+                    .retain_owned("repositories.poll", rows, |row| row.id);
                 let mut work = stream::iter(rows)
                     .map(|row| {
                         let s = s.clone();
@@ -1882,9 +1888,15 @@ pub async fn scheduler(
                     .buffer_unordered(4);
                 while let Some(result) = work.next().await {
                     if let Err(error) = result {
+                        ok = false;
                         tracing::warn!(error=%error.1,"仓库轮询未完成");
                     }
                 }
+                s.scheduler.record(
+                    "repositories.poll",
+                    ok,
+                    started.elapsed().as_millis() as i64,
+                );
             }
             Err(error) => tracing::error!(%error,"读取仓库轮询计划失败"),
         }

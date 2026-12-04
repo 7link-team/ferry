@@ -74,7 +74,7 @@ fn next(body: &Body, after: i64) -> Result<i64> {
     next_schedule(&body.schedule, &body.timezone, after)
 }
 
-async fn next_in_workspace(
+pub(crate) async fn next_in_workspace(
     conn: &impl ConnectionTrait,
     workspace: Id,
     body: &Body,
@@ -176,7 +176,7 @@ pub(crate) fn next_schedule(schedule: &str, timezone: &str, after: i64) -> Resul
     ))
 }
 
-async fn validate(
+pub(crate) async fn validate(
     conn: &impl ConnectionTrait,
     scope: &Scope,
     b: &Body,
@@ -481,7 +481,7 @@ pub async fn update(
     tx.commit().await?;
     Ok(Json(json!({"id":id,"version":b.version+1})))
 }
-async fn busy(conn: &impl ConnectionTrait, workspace: Id, job: Id) -> Result<bool> {
+pub(crate) async fn busy(conn: &impl ConnectionTrait, workspace: Id, job: Id) -> Result<bool> {
     Ok(runs::Entity::find()
         .filter(runs::Column::WorkspaceId.eq(workspace))
         .filter(runs::Column::JobId.eq(job))
@@ -520,7 +520,7 @@ pub async fn delete(
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
-async fn insert_run(
+pub(crate) async fn insert_run(
     s: &AppState,
     conn: &impl ConnectionTrait,
     job: &jobs::Model,
@@ -533,6 +533,8 @@ async fn insert_run(
     let id = s.next_id()?;
     let now = db::now();
     runs::Entity::insert(runs::ActiveModel {
+        node: sea_orm::ActiveValue::Set(0),
+        node_boot: sea_orm::ActiveValue::Set(String::new()),
         id: Set(id.into()),
         workspace_id: Set(job.workspace_id),
         job_id: Set(job.id),
@@ -711,7 +713,20 @@ pub async fn acknowledge(
     Ok(Json(json!({"ok":true})))
 }
 
-async fn due(s: &AppState, recovery: bool) -> Result<()> {
+/// `cron.dispatch` on the scheduling node. The first dispatch of a term treats
+/// missed fires as downtime only when no node scheduled for over 5 minutes; a
+/// hand-over (or the first activation after the old loops) fires them once.
+pub(crate) async fn dispatch(s: &AppState, handle: &crate::scheduler::Handle) -> Result<()> {
+    let recovery = handle.take_handover().is_some_and(|gap| gap > DOWNTIME_MS);
+    due(s, recovery, Some(handle)).await
+}
+const DOWNTIME_MS: i64 = 300_000;
+
+async fn due(
+    s: &AppState,
+    recovery: bool,
+    record: Option<&crate::scheduler::Handle>,
+) -> Result<()> {
     let now = db::now();
     loop {
         let candidates = jobs::Entity::find()
@@ -723,6 +738,9 @@ async fn due(s: &AppState, recovery: bool) -> Result<()> {
             .await?;
         let count = candidates.len();
         for job in candidates {
+            // On the scheduler path a fire missed by over 5 minutes is downtime
+            // too, even when the hand-over gap is unknown (first lease row).
+            let recovery = recovery || (record.is_some() && job.next_run_at < now - DOWNTIME_MS);
             let b: Body = serde_json::from_str(&job.config).map_err(|_| {
                 ApiError::localized(
                     axum::http::StatusCode::BAD_REQUEST,
@@ -776,6 +794,37 @@ async fn due(s: &AppState, recovery: bool) -> Result<()> {
                 job.next_run_at,
             )
             .await?;
+            if let Some(handle) = record {
+                use crate::entities::scheduler_runs;
+                scheduler_runs::Entity::insert(scheduler_runs::ActiveModel {
+                    id: Set(handle.next_id()?),
+                    task_kind: Set("workspace".into()),
+                    task_key: Set(String::new()),
+                    job_id: Set(job.id),
+                    workspace_id: Set(job.workspace_id),
+                    trigger: Set(if recovery { "misfire" } else { "schedule" }.into()),
+                    node: Set(0),
+                    node_boot: Set(String::new()),
+                    shard_index: Set(0),
+                    shard_total: Set(0),
+                    state: Set(if recovery || overlap {
+                        "skipped"
+                    } else {
+                        "queued"
+                    }
+                    .into()),
+                    scheduled_at: Set(job.next_run_at),
+                    dispatched_at: Set(now),
+                    started_at: Set(0),
+                    finished_at: Set(0),
+                    attempt: Set(0),
+                    message: Set(String::new()),
+                    ref_id: Set(run_id.into()),
+                    triggered_by: Set(job.run_as),
+                })
+                .exec_without_returning(&tx)
+                .await?;
+            }
             crate::hosts::activity_record(
                 s,
                 &tx,
@@ -1168,54 +1217,85 @@ async fn execute(
     finish(&s, run.id, "failed", &output).await
 }
 
+/// A run whose executor is gone: follow its downstream if one exists, never
+/// trigger the downstream again.
+async fn recover_run(s: &AppState, row: runs::Model) -> Result<()> {
+    let child = if row.downstream_id == 0 {
+        None
+    } else if row.downstream_kind == "pipeline-runs" {
+        pipeline_runs::Entity::find_by_id(row.downstream_id)
+            .one(&s.db)
+            .await?
+            .map(|r| r.state)
+    } else if row.downstream_kind == "workflow-executions" {
+        workflow_executions::Entity::find_by_id(row.downstream_id)
+            .filter(workflow_executions::Column::WorkspaceId.eq(row.workspace_id))
+            .one(&s.db)
+            .await?
+            .map(|r| r.state)
+    } else {
+        deployment_revisions::Entity::find_by_id(row.downstream_id)
+            .one(&s.db)
+            .await?
+            .map(|r| r.state)
+    };
+    let state = match child.as_deref() {
+        Some("queued") => "queued",
+        Some("succeeded") => "succeeded",
+        _ => "needs-review",
+    };
+    finish(
+        &s,
+        row.id,
+        state,
+        &StoredText::from_message(Message::new(if state == "needs-review" {
+            "cron.recoveryUncertain"
+        } else {
+            "cron.recoveryTracking"
+        })),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Running runs whose owner (node and boot) is no longer live.
+pub(crate) async fn recover_orphans(
+    s: &AppState,
+    live: &[crate::scheduler::nodes::Executor],
+) -> Result<()> {
+    for row in runs::Entity::find()
+        .filter(runs::Column::State.eq("running"))
+        .all(&s.db)
+        .await?
+    {
+        if !crate::scheduler::nodes::is_live(live, row.node, &row.node_boot) {
+            recover_run(s, row).await?;
+        }
+    }
+    Ok(())
+}
+
 pub async fn scheduler(
     s: AppState,
     mut stop: watch::Receiver<bool>,
     mut drain: watch::Receiver<bool>,
 ) {
+    // Start-up recovery assumes this process ran everything that is running;
+    // with the scheduler active, `recovery.orphans` handles dead owners only.
+    // Undecided (no gate check in 30 s): skip it, `recovery.orphans` covers it.
+    let decided = s.scheduler.decided().await;
     let recovery = async {
+        if !decided || s.scheduler.active() {
+            return Ok(());
+        }
         for row in runs::Entity::find()
             .filter(runs::Column::State.eq("running"))
             .all(&s.db)
             .await?
         {
-            let child = if row.downstream_id == 0 {
-                None
-            } else if row.downstream_kind == "pipeline-runs" {
-                pipeline_runs::Entity::find_by_id(row.downstream_id)
-                    .one(&s.db)
-                    .await?
-                    .map(|r| r.state)
-            } else if row.downstream_kind == "workflow-executions" {
-                workflow_executions::Entity::find_by_id(row.downstream_id)
-                    .filter(workflow_executions::Column::WorkspaceId.eq(row.workspace_id))
-                    .one(&s.db)
-                    .await?
-                    .map(|r| r.state)
-            } else {
-                deployment_revisions::Entity::find_by_id(row.downstream_id)
-                    .one(&s.db)
-                    .await?
-                    .map(|r| r.state)
-            };
-            let state = match child.as_deref() {
-                Some("queued") => "queued",
-                Some("succeeded") => "succeeded",
-                _ => "needs-review",
-            };
-            finish(
-                &s,
-                row.id,
-                state,
-                &StoredText::from_message(Message::new(if state == "needs-review" {
-                    "cron.recoveryUncertain"
-                } else {
-                    "cron.recoveryTracking"
-                })),
-            )
-            .await?;
+            recover_run(&s, row).await?;
         }
-        due(&s, true).await
+        due(&s, true, None).await
     }
     .await;
     if let Err(error) = recovery {
@@ -1233,14 +1313,16 @@ pub async fn scheduler(
                 tracing::error!(%error,"定时任务执行器异常");
             }
         }
-        if std::time::Instant::now() >= next_cleanup {
+        if std::time::Instant::now() >= next_cleanup && !s.scheduler.active() {
             if let Err(error) = prune(&s).await {
                 tracing::error!(%error,"定时任务历史清理失败");
             }
             next_cleanup = std::time::Instant::now() + Duration::from_secs(60);
         }
-        if let Err(error) = due(&s, false).await {
-            tracing::error!(%error,"定时任务领取失败");
+        if !s.scheduler.active() {
+            if let Err(error) = due(&s, false, None).await {
+                tracing::error!(%error,"定时任务领取失败");
+            }
         }
         let policy = match crate::accounts::resource_policy::load(&s.db).await {
             Ok(policy) => policy,
@@ -1266,6 +1348,8 @@ pub async fn scheduler(
                         let claimed = runs::Entity::update_many()
                             .col_expr(runs::Column::State, Expr::value("running"))
                             .col_expr(runs::Column::StartedAt, Expr::value(db::now()))
+                            .col_expr(runs::Column::Node, Expr::value(s.scheduler.worker_id()))
+                            .col_expr(runs::Column::NodeBoot, Expr::value(s.scheduler.boot()))
                             .filter(runs::Column::Id.eq(row.id))
                             .filter(runs::Column::State.eq("queued"))
                             .exec(&s.db)
@@ -1306,7 +1390,7 @@ pub async fn scheduler(
     }
 }
 
-async fn prune(s: &AppState) -> Result<()> {
+pub(crate) async fn prune(s: &AppState) -> Result<()> {
     use crate::entities::settings;
     for row in settings::Entity::find()
         .filter(settings::Column::Key.eq("history_retention_days"))
@@ -1438,7 +1522,7 @@ pub async fn ensure_unreferenced(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[tokio::test]
@@ -1562,7 +1646,7 @@ mod tests {
             .exec(&s.db)
             .await
             .unwrap();
-        due(&s, false).await.unwrap();
+        due(&s, false, None).await.unwrap();
         let queued = runs::Entity::find()
             .filter(runs::Column::JobId.eq(job_id))
             .one(&s.db)
@@ -1689,6 +1773,7 @@ mod tests {
             bind: "127.0.0.1:0".parse().unwrap(),
             vault: crate::vault::Vault::open(dir.path(), false).unwrap(),
             host_monitor: Default::default(),
+            scheduler: Default::default(),
             monitor: Default::default(),
             cluster: None,
         });
@@ -1924,7 +2009,7 @@ mod tests {
         assert_eq!(runs::Entity::find().count(&s.db).await.unwrap(), 0);
     }
 
-    fn body(schedule: &str, timezone: &str) -> Body {
+    pub(crate) fn body(schedule: &str, timezone: &str) -> Body {
         Body {
             name: "test".into(),
             description: String::new(),
@@ -1972,5 +2057,217 @@ mod tests {
         assert!(next(&body("0 30 1 * * *", "America/New_York"), after).unwrap() > after);
         assert!(next(&body("* * * * *", "Invalid/Timezone"), db::now()).is_err());
         assert!(next(&body("bad", "UTC"), db::now()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod scheduler_tests {
+    use super::*;
+    use crate::entities::scheduler_runs;
+    use sea_orm::{IntoActiveModel, PaginatorTrait};
+
+    async fn job(s: &AppState, next_run_at: i64) -> jobs::Model {
+        let config = super::tests::body("* * * * *", "UTC");
+        let row = jobs::Model {
+            id: 2,
+            workspace_id: 1,
+            name: "job".into(),
+            description: String::new(),
+            scope: "host".into(),
+            config: serde_json::to_string(&config).unwrap(),
+            target_kind: "host".into(),
+            target_ref: 3,
+            enabled: 1,
+            run_as: 1,
+            run_as_name: "owner".into(),
+            next_run_at,
+            version: 1,
+            created_at: 0,
+            updated_at: 0,
+        };
+        jobs::Entity::insert(row.clone().into_active_model())
+            .exec(&s.db)
+            .await
+            .unwrap();
+        row
+    }
+
+    fn leader(gap: Option<i64>) -> crate::scheduler::Handle {
+        let handle = crate::scheduler::Handle::new(1, "now".into());
+        handle.set_active(true);
+        handle.set_handover(gap);
+        handle
+    }
+
+    #[tokio::test]
+    async fn handover_fires_missed_jobs_once() {
+        let (_dir, s) = crate::agents::tests::setup().await;
+        job(&s, db::now() - 180_000).await;
+        dispatch(&s, &leader(Some(60_000))).await.unwrap();
+        let rows = runs::Entity::find().all(&s.db).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].state, "queued");
+        let records = scheduler_runs::Entity::find().all(&s.db).await.unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            (records[0].task_kind.as_str(), records[0].trigger.as_str()),
+            ("workspace", "schedule")
+        );
+        assert_eq!(
+            (
+                records[0].job_id,
+                records[0].workspace_id,
+                records[0].ref_id
+            ),
+            (2, 1, rows[0].id)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fire_missed_by_over_five_minutes_is_skipped_without_a_known_gap() {
+        // First start on this version: no previous lease row tells how long
+        // the cluster was down, so the fire's own age decides.
+        let (_dir, s) = crate::agents::tests::setup().await;
+        job(&s, db::now() - 86_400_000).await;
+        dispatch(&s, &leader(None)).await.unwrap();
+        let rows = runs::Entity::find().all(&s.db).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].state, "skipped");
+        assert!(
+            rows[0].output.contains("cron.skipDowntime"),
+            "{}",
+            rows[0].output
+        );
+    }
+
+    #[tokio::test]
+    async fn long_outage_skips_missed_jobs() {
+        let (_dir, s) = crate::agents::tests::setup().await;
+        job(&s, db::now() - 180_000).await;
+        let handle = leader(Some(600_000));
+        dispatch(&s, &handle).await.unwrap();
+        let rows = runs::Entity::find().all(&s.db).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].state, "skipped");
+        assert!(
+            rows[0].output.contains("cron.skipDowntime"),
+            "{}",
+            rows[0].output
+        );
+        let record = scheduler_runs::Entity::find()
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.trigger, "misfire");
+        // Only the first dispatch of the term decides; later ones fire normally.
+        jobs::Entity::update_many()
+            .col_expr(jobs::Column::NextRunAt, Expr::value(db::now() - 1_000))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        dispatch(&s, &handle).await.unwrap();
+        assert_eq!(
+            runs::Entity::find()
+                .filter(runs::Column::State.eq("queued"))
+                .count(&s.db)
+                .await
+                .unwrap(),
+            1
+        );
+    }
+
+    async fn running(s: &AppState, id: i64, boot: &str, downstream: Option<i64>) {
+        let job = job(s, 0).await;
+        let run = insert_run(s, &s.db, &job, 1.into(), "scheduled", "queued", None, 0)
+            .await
+            .unwrap();
+        jobs::Entity::delete_by_id(job.id)
+            .exec(&s.db)
+            .await
+            .unwrap();
+        runs::Entity::update_many()
+            .col_expr(runs::Column::Id, Expr::value(id))
+            .col_expr(runs::Column::State, Expr::value("running"))
+            .col_expr(runs::Column::Node, Expr::value(1))
+            .col_expr(runs::Column::NodeBoot, Expr::value(boot))
+            .col_expr(
+                runs::Column::DownstreamId,
+                Expr::value(downstream.unwrap_or(0)),
+            )
+            .col_expr(
+                runs::Column::DownstreamKind,
+                Expr::value(if downstream.is_some() {
+                    "deployment-revisions"
+                } else {
+                    ""
+                }),
+            )
+            .filter(runs::Column::Id.eq(i64::from(run)))
+            .exec(&s.db)
+            .await
+            .unwrap();
+    }
+
+    async fn live(s: &AppState) -> Vec<crate::scheduler::nodes::Executor> {
+        crate::scheduler::nodes::tests::node(
+            &s.db,
+            1,
+            db::now(),
+            Some(json!({"boot":"now","scheduler_protocol":1})),
+        )
+        .await;
+        crate::scheduler::nodes::live(&s.db, db::now())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn restart_with_same_worker_id_orphans_only_old_boot() {
+        let (_dir, s) = crate::agents::tests::setup().await;
+        running(&s, 101, "before", None).await;
+        running(&s, 102, "now", None).await;
+        recover_orphans(&s, &live(&s).await).await.unwrap();
+        let state = |id: i64| {
+            let s = s.clone();
+            async move {
+                runs::Entity::find_by_id(id)
+                    .one(&s.db)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .state
+            }
+        };
+        assert_eq!(state(101).await, "needs-review");
+        assert_eq!(state(102).await, "running");
+    }
+
+    #[tokio::test]
+    async fn orphan_with_downstream_is_not_retriggered() {
+        use crate::entities::deployment_revisions as revisions;
+        let (_dir, s) = crate::agents::tests::setup().await;
+        let mut revision = crate::deployments::variable_snapshot_tests::revision();
+        revision.id = 77;
+        revisions::Entity::insert(revision.into_active_model())
+            .exec(&s.db)
+            .await
+            .unwrap();
+        running(&s, 103, "before", Some(77)).await;
+        recover_orphans(&s, &live(&s).await).await.unwrap();
+        let row = runs::Entity::find_by_id(103)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.state, "succeeded");
+        assert_eq!(revisions::Entity::find().count(&s.db).await.unwrap(), 1);
+        assert_eq!(
+            crate::entities::pipeline_runs::Entity::find()
+                .count(&s.db)
+                .await
+                .unwrap(),
+            0
+        );
     }
 }

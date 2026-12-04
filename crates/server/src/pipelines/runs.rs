@@ -1253,7 +1253,8 @@ pub async fn scheduler(
             break;
         }
         while running.try_join_next().is_some() {}
-        if std::time::Instant::now() >= next_cleanup {
+        // Once the scheduler is active, `retention.prune` does this on one node.
+        if std::time::Instant::now() >= next_cleanup && !s.scheduler.active() {
             if let Err(error) = crate::maintenance::prune_history(&s, false).await {
                 tracing::error!(%error,"历史清理失败");
             }
@@ -1703,6 +1704,7 @@ mod tests {
         .unwrap();
         let s = std::sync::Arc::new(crate::state::State {
             host_monitor: Default::default(),
+            scheduler: Default::default(),
             monitor: Default::default(),
             cluster: None,
             ids: std::sync::Arc::new(

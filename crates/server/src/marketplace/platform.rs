@@ -498,41 +498,46 @@ pub(crate) async fn release_expired(s: &AppState) -> Result<()> {
     Ok(())
 }
 
-/// Background worker: synchronizes enabled platform sources whose interval elapsed.
+/// Background worker: synchronizes enabled platform sources whose interval
+/// elapsed. Once the scheduler is active, it runs `sync_due` instead.
 pub async fn scheduler(s: AppState, mut drain: tokio::sync::watch::Receiver<bool>) {
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! { _ = drain.changed() => break, _ = tick.tick() => {} }
-        if let Err(error) = release_expired(&s).await {
-            tracing::warn!(%error, "释放过期的平台模板来源同步失败");
+        if s.scheduler.active() {
+            continue;
         }
-        let now = db::now();
-        let due = match sources::Entity::find()
-            .filter(sources::Column::WorkspaceId.eq(PLATFORM))
-            .filter(sources::Column::Enabled.eq(1))
-            .filter(sources::Column::NextSyncAt.lte(now))
-            .filter(sea_orm::ExprTrait::lte(
-                Expr::col(sources::Column::SyncLeaseUntil),
-                db::now_expr(s.db.get_database_backend()),
-            ))
-            .all(&s.db)
-            .await
-        {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::warn!(%error, "读取平台模板来源失败");
-                continue;
-            }
-        };
-        for row in due {
-            match synchronize_platform(&s, row.id, 0).await {
-                Ok(total) => tracing::info!(source = row.id, total, "平台模板来源已同步"),
-                Err(error) if error.0 == StatusCode::CONFLICT => {}
-                Err(error) => tracing::warn!(source = row.id, %error, "平台模板来源同步失败"),
-            }
+        if let Err(error) = sync_due(&s).await {
+            tracing::warn!(%error, "读取平台模板来源失败");
         }
     }
+}
+
+/// Synchronize every platform source that is due and not being synchronized.
+pub(crate) async fn sync_due(s: &AppState) -> Result<()> {
+    if let Err(error) = release_expired(s).await {
+        tracing::warn!(%error, "释放过期的平台模板来源同步失败");
+    }
+    let now = db::now();
+    let due = sources::Entity::find()
+        .filter(sources::Column::WorkspaceId.eq(PLATFORM))
+        .filter(sources::Column::Enabled.eq(1))
+        .filter(sources::Column::NextSyncAt.lte(now))
+        .filter(sea_orm::ExprTrait::lte(
+            Expr::col(sources::Column::SyncLeaseUntil),
+            db::now_expr(s.db.get_database_backend()),
+        ))
+        .all(&s.db)
+        .await?;
+    for row in due {
+        match synchronize_platform(s, row.id, 0).await {
+            Ok(total) => tracing::info!(source = row.id, total, "平台模板来源已同步"),
+            Err(error) if error.0 == StatusCode::CONFLICT => {}
+            Err(error) => tracing::warn!(source = row.id, %error, "平台模板来源同步失败"),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

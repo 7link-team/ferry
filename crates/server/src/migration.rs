@@ -42,6 +42,7 @@ mod resource_policy;
 pub(crate) mod room_agent_sponsors;
 pub(crate) mod room_threads;
 mod runner_timezones;
+mod scheduler;
 mod session_policy;
 mod workflow_node_logs;
 mod workspace_avatar;
@@ -223,6 +224,7 @@ impl MigratorTrait for Migrator {
             Box::new(room_agent_sponsors::Migration),
             Box::new(room_threads::Migration),
             Box::new(live_execution::Migration),
+            Box::new(scheduler::Migration),
         ]
     }
 }

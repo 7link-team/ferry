@@ -764,17 +764,26 @@ pub async fn monitor(s: AppState, mut drain: tokio::sync::watch::Receiver<bool>)
         tokio::select! {
             _ = drain.changed() => { ingress::tick(&s, true).await; break; },
             _ = tick.tick() => {
-                if let Err(error) = probe_round(&s, &owner).await {
-                    tracing::warn!(%error, "预览穿透探测失败");
-                }
-                if let Err(error) = owned::sweep(&s).await {
-                    tracing::warn!(%error, "预览穿透来源回收失败");
+                // Once the scheduler is active, `holes.probe` does this on one node.
+                if !s.scheduler.active() {
+                    if let Err(error) = probe_round(&s, &owner).await {
+                        tracing::warn!(%error, "预览穿透探测失败");
+                    }
+                    if let Err(error) = owned::sweep(&s).await {
+                        tracing::warn!(%error, "预览穿透来源回收失败");
+                    }
                 }
                 proxy::forget_stale();
                 ingress::tick(&s, false).await;
             }
         }
     }
+}
+
+/// The `holes.probe` task: one probe round, then reclaim orphaned sources.
+pub(crate) async fn probe_task(s: &AppState) -> Result<()> {
+    probe_round(s, &format!("holes-probe:{}", s.instance_id)).await?;
+    owned::sweep(s).await
 }
 
 async fn probe_round(s: &AppState, owner: &str) -> Result<()> {

@@ -75,5 +75,21 @@
   "monitoring.empty": "Tiada pemeriksaan kesihatan dikonfigurasi.",
   "monitoring.streak": "Kejayaan / kegagalan berturut-turut",
   "monitoring.createPolicy": "Cipta dasar amaran",
-  "monitoring.configure": "Konfigurasi pemeriksaan kesihatan"
+  "monitoring.configure": "Konfigurasi pemeriksaan kesihatan",
+  "scheduler.timeout": "Tugas tidak selesai dalam had masanya.",
+  "scheduler.slow": "Tugas mengambil masa lebih lama daripada selangnya.",
+  "scheduler.skipBusy": "Dilangkau: larian sebelumnya belum selesai.",
+  "scheduler.nodeLost": "Nod yang menjalankan tugas ini telah berhenti atau dimulakan semula.",
+  "scheduler.noHandler": "Versi pelayan ini tidak dapat menjalankan tugas ini.",
+  "scheduler.changed": "Tugas telah diubah oleh orang lain. Muat semula dan cuba lagi.",
+  "scheduler.residentNoRun": "Tugas pemastautin berjalan berterusan pada setiap nod dan tidak boleh dijalankan sekali.",
+  "scheduler.runAsDenied": "Pengguna jalankan-sebagai tugas ini tidak lagi mempunyai kebenaran untuk menjalankannya dalam ruang kerja ini.",
+  "scheduler.routingInvalid": "Penghalaan ini tidak dibenarkan untuk tugas ini.",
+  "scheduler.intervalTooShort": "Selang lebih pendek daripada yang dibenarkan untuk tugas ini.",
+  "scheduler.paramsInvalid": "Tugas ini tidak menerima salah satu parameter ini.",
+  "scheduler.residentSchedule": "Tugas pemastautin tiada jadual untuk diubah.",
+  "scheduler.scheduleInvalid": "Jadual bukan selang atau ungkapan cron yang sah.",
+  "scheduler.configurationInvalid": "Had masa, bilangan cubaan semula atau selang cubaan semula di luar julat.",
+  "scheduler.busy": "Tugas ini sudah beratur atau sedang berjalan.",
+  "scheduler.inactive": "Penjadual belum aktif (sesetengah nod belum dinaik taraf), jadi tugas tidak boleh dijalankan dari sini."
 }

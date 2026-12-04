@@ -75,5 +75,21 @@
   "monitoring.empty": "ヘルスチェックが設定されていません。",
   "monitoring.streak": "連続成功 / 失敗回数",
   "monitoring.createPolicy": "アラートポリシーを作成",
-  "monitoring.configure": "ヘルスチェックを設定"
+  "monitoring.configure": "ヘルスチェックを設定",
+  "scheduler.timeout": "タスクがタイムアウト時間内に完了しませんでした。",
+  "scheduler.slow": "タスクの所要時間が実行間隔を超えました。",
+  "scheduler.skipBusy": "スキップ：前回の実行がまだ終わっていません。",
+  "scheduler.nodeLost": "このタスクを実行していたノードが停止または再起動しました。",
+  "scheduler.noHandler": "このサーバーのバージョンではこのタスクを実行できません。",
+  "scheduler.changed": "タスクは他のユーザーによって変更されました。再読み込みしてからやり直してください。",
+  "scheduler.residentNoRun": "常駐タスクは各ノードで常に動作しているため、1 回だけ実行することはできません。",
+  "scheduler.runAsDenied": "このタスクの実行ユーザーには、このワークスペースで実行する権限がなくなりました。",
+  "scheduler.routingInvalid": "このタスクではこのルーティングは使用できません。",
+  "scheduler.intervalTooShort": "間隔がこのタスクで許可されている最小値より短いです。",
+  "scheduler.paramsInvalid": "このタスクは指定されたパラメーターの一部を受け付けません。",
+  "scheduler.residentSchedule": "常駐タスクには変更できるスケジュールがありません。",
+  "scheduler.scheduleInvalid": "スケジュールが有効な間隔または cron 式ではありません。",
+  "scheduler.configurationInvalid": "タイムアウト、再試行回数、または再試行間隔が範囲外です。",
+  "scheduler.busy": "このタスクはすでに待機中または実行中です。",
+  "scheduler.inactive": "スケジューラーはまだ有効ではありません（未アップグレードのノードがあります）。ここからは実行できません。"
 }

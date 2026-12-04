@@ -34,6 +34,7 @@ mod platform_monitor;
 mod report_pdf;
 mod repositories;
 mod resources;
+mod scheduler;
 mod snowflake;
 mod state;
 mod templates;
@@ -50,7 +51,7 @@ use axum::{
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{any, delete, get, post},
+    routing::{any, delete, get, patch, post},
 };
 use clap::Parser;
 use fs2::FileExt;
@@ -186,6 +187,11 @@ async fn main() -> anyhow::Result<()> {
     let s: state::AppState = Arc::new(state::State {
         monitor,
         host_monitor: Default::default(),
+        scheduler: scheduler::Handle::for_worker(
+            worker.id(),
+            worker.boot().into(),
+            worker.generator.clone(),
+        ),
         cluster,
         db,
         data_dir: cfg.data_dir.clone(),
@@ -279,6 +285,7 @@ async fn main() -> anyhow::Result<()> {
         s.clone(),
         drain_rx.clone(),
     ));
+    let scheduler_task = tokio::spawn(scheduler::run(s.clone(), drain_rx.clone()));
     let health_monitor_task = tokio::spawn(monitoring::scheduler(s.clone(), drain_rx.clone()));
     let host_monitor_task = tokio::spawn(hosts::monitor::collect(s.clone(), drain_rx.clone()));
     let hole_monitor_task = tokio::spawn(holes::monitor(s.clone(), drain_rx.clone()));
@@ -377,6 +384,14 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/platform/marketplace-sources/{id}/synchronizations",post(marketplace::platform::sync))
         .route("/api/platform/server-nodes",get(accounts::platform::server_nodes))
         .route("/api/platform/monitor/activity",get(accounts::platform::list_activity))
+        .route("/api/platform/monitor/scheduler",get(scheduler::api::overview))
+        .route("/api/platform/monitor/scheduler/nodes",get(scheduler::api::list_nodes))
+        .route("/api/platform/monitor/scheduler/runs",get(scheduler::api::list_runs))
+        .route("/api/platform/monitor/scheduler/tasks",get(scheduler::api::list_tasks))
+        .route("/api/platform/monitor/scheduler/tasks/builtin/{key}",patch(scheduler::api::update_builtin))
+        .route("/api/platform/monitor/scheduler/tasks/builtin/{key}/runs",post(scheduler::api::run_builtin))
+        .route("/api/platform/monitor/scheduler/tasks/workspace/{id}",patch(scheduler::api::update_workspace))
+        .route("/api/platform/monitor/scheduler/tasks/workspace/{id}/runs",post(scheduler::api::run_workspace))
         .route("/api/platform/monitor/database",get(platform_monitor::database::overview))
         .route("/api/platform/monitor/database/sql/reset",post(platform_monitor::database::reset_sql))
         .route("/api/platform/monitor/database/table",get(platform_monitor::database::table))
@@ -468,6 +483,7 @@ async fn main() -> anyhow::Result<()> {
     alerts_task.await?;
     host_monitor_task.await?;
     health_monitor_task.await?;
+    scheduler_task.await?;
     hole_monitor_task.await?;
     runner_auto_update_task.await?;
     repository_monitor_task.await?;

@@ -31,7 +31,7 @@ use subtle::ConstantTimeEq;
 
 mod detail;
 mod git;
-mod polling;
+pub(crate) mod polling;
 pub use polling::scheduler;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

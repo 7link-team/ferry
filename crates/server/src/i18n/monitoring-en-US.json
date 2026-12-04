@@ -75,5 +75,21 @@
   "monitoring.empty": "No health checks configured.",
   "monitoring.streak": "Success / failure streak",
   "monitoring.createPolicy": "Create alert policy",
-  "monitoring.configure": "Configure health checks"
+  "monitoring.configure": "Configure health checks",
+  "scheduler.timeout": "The task did not finish within its timeout.",
+  "scheduler.slow": "The task took longer than its interval.",
+  "scheduler.skipBusy": "Skipped: the previous run has not finished.",
+  "scheduler.nodeLost": "The node running this task stopped or restarted.",
+  "scheduler.noHandler": "This server version cannot run this task.",
+  "scheduler.changed": "The task was changed by someone else. Reload and try again.",
+  "scheduler.residentNoRun": "A resident task runs continuously on every node and cannot be run once.",
+  "scheduler.runAsDenied": "The task's run-as user no longer has permission to run it in this workspace.",
+  "scheduler.routingInvalid": "This routing is not allowed for the task.",
+  "scheduler.intervalTooShort": "The interval is shorter than this task allows.",
+  "scheduler.paramsInvalid": "The task does not accept one of these parameters.",
+  "scheduler.residentSchedule": "A resident task has no schedule to change.",
+  "scheduler.scheduleInvalid": "The schedule is not a valid interval or cron expression.",
+  "scheduler.configurationInvalid": "The timeout, retry count or retry delay is out of range.",
+  "scheduler.busy": "The task is already queued or running.",
+  "scheduler.inactive": "The scheduler is not active yet (not every node is upgraded), so the task cannot be run from here."
 }

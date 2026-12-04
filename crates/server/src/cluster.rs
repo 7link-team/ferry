@@ -587,6 +587,11 @@ impl Cluster {
         }
     }
 
+    /// Subject on which the scheduling node hands tasks to `worker`.
+    pub fn scheduler_subject(&self, worker: i64) -> String {
+        format!("{}.scheduler.{worker}", self.prefix)
+    }
+
     pub async fn claim(&self, host: &str, owner: &Owner) -> Result<u64> {
         self.owners
             .create(host, serde_json::to_vec(owner).map_err(failed)?.into())
@@ -1682,6 +1687,7 @@ mod tests {
                 bind: "127.0.0.1:0".parse().unwrap(),
                 vault: crate::vault::Vault::open(dir.path(), false).unwrap(),
                 host_monitor: Default::default(),
+                scheduler: Default::default(),
                 monitor: Default::default(),
                 cluster: Some(cluster),
             })
@@ -1916,6 +1922,7 @@ mod tests {
                 bind: "127.0.0.1:0".parse().unwrap(),
                 vault: crate::vault::Vault::open(dir.path(), false).unwrap(),
                 host_monitor: Default::default(),
+                scheduler: Default::default(),
                 monitor: Default::default(),
                 cluster: Some(cluster),
             })

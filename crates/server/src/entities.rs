@@ -1291,6 +1291,9 @@ pub mod deployment_revisions {
         pub created_at: i64,
         pub updated_at: i64,
         pub version: i64,
+        /// Worker id and process boot running this revision (0/"" = none).
+        pub node: i64,
+        pub node_boot: String,
     }
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}
@@ -1491,6 +1494,9 @@ pub mod cron_runs {
         pub version: i64,
         pub created_at: i64,
         pub updated_at: i64,
+        /// Worker id and process boot running this run (0/"" = none).
+        pub node: i64,
+        pub node_boot: String,
     }
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}
@@ -1546,6 +1552,9 @@ pub mod alert_events {
         pub version: i64,
         pub created_at: i64,
         pub updated_at: i64,
+        /// Worker id and process boot delivering this event (0/"" = none).
+        pub delivery_node: i64,
+        pub delivery_boot: String,
     }
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}
@@ -2551,6 +2560,66 @@ pub mod ai_chat_api_sessions {
         pub created_by: i64,
         pub updated_at: i64,
         pub updated_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod scheduler_tasks {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "scheduler_tasks")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub key: String,
+        pub enabled: i64,
+        pub schedule_kind: String,
+        pub schedule: String,
+        pub timezone: String,
+        pub routing: String,
+        pub timeout_ms: i64,
+        pub max_retries: i64,
+        pub retry_delay_ms: i64,
+        pub log_success: i64,
+        pub params: String,
+        pub next_trigger_at: i64,
+        pub assignment: String,
+        pub removed: i64,
+        pub version: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod scheduler_runs {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "scheduler_runs")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub task_kind: String,
+        pub task_key: String,
+        pub job_id: i64,
+        pub workspace_id: i64,
+        pub trigger: String,
+        pub node: i64,
+        pub node_boot: String,
+        pub shard_index: i64,
+        pub shard_total: i64,
+        pub state: String,
+        pub scheduled_at: i64,
+        pub dispatched_at: i64,
+        pub started_at: i64,
+        pub finished_at: i64,
+        pub attempt: i64,
+        pub message: String,
+        pub ref_id: i64,
+        pub triggered_by: i64,
     }
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}

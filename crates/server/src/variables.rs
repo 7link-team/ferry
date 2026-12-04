@@ -747,6 +747,7 @@ mod tests {
         }
         let state = Arc::new(crate::state::State {
             host_monitor: Default::default(),
+            scheduler: Default::default(),
             monitor: Default::default(),
             cluster: None,
             ids: Arc::new(crate::snowflake::Generator::new(1, Instant::now()).unwrap()),

@@ -479,6 +479,39 @@ async fn recover(
     Ok(())
 }
 
+/// Failure episodes survive between scheduler-driven rounds on this node.
+static EPISODES: std::sync::LazyLock<tokio::sync::Mutex<Episodes>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// One reconcile round for the `deployments.reconcile` task. The old lease
+/// stays, so a round can never overlap one still running on another node.
+pub(crate) async fn reconcile_once(s: &AppState) -> Result<()> {
+    if !crate::lock::acquire(&s.db, LEASE_NAME, &s.instance_id, db::now(), LEASE_MS).await? {
+        return Ok(());
+    }
+    let mut episodes = EPISODES.lock().await;
+    let action = async {
+        for job in tick(s, &LiveProbe, db::now(), &mut episodes).await? {
+            dispatch(s, job).await?;
+        }
+        Ok::<_, ApiError>(())
+    };
+    tokio::pin!(action);
+    let mut renewal = tokio::time::interval(Duration::from_secs(20));
+    renewal.tick().await;
+    loop {
+        tokio::select! { biased;
+            _ = renewal.tick() => {
+                if !matches!(renew(&s.db, &s.instance_id, db::now()).await, Ok(true)) {
+                    tracing::warn!("failover lease lost");
+                    return Ok(());
+                }
+            }
+            result = &mut action => return result,
+        }
+    }
+}
+
 pub async fn run(s: AppState, mut drain: tokio::sync::watch::Receiver<bool>) {
     let mut timer = tokio::time::interval(TICK);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -488,6 +521,8 @@ pub async fn run(s: AppState, mut drain: tokio::sync::watch::Receiver<bool>) {
             changed = drain.changed() => { if changed.is_err() || *drain.borrow() { break; } }
             _ = timer.tick() => {
                 if *drain.borrow() { break; }
+                // Once the scheduler is active, `deployments.reconcile` runs this.
+                if s.scheduler.active() { continue; }
                 match crate::lock::acquire(&s.db, LEASE_NAME, &s.instance_id, db::now(), LEASE_MS).await {
                     Ok(true) => {}, Ok(false) => continue,
                     Err(error) => { tracing::warn!(%error, "failover lease acquisition failed"); continue; }

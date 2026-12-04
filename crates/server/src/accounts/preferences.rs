@@ -55,10 +55,15 @@ impl Preferences {
         }) && self.theme.as_ref().is_none_or(|t| {
             [
                 "modern",
+                "fluent",
+                "material",
+                "solarized",
+                "neoBrutalism",
+                // Retired palettes stay accepted for clients from older releases; the web
+                // client migrates business/eyeCare to fluent/solarized and others to modern.
                 "business",
                 "eyeCare",
                 "pinkKawaii",
-                "neoBrutalism",
                 "custom",
             ]
             .contains(&t.palette.as_str())

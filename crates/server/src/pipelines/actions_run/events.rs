@@ -623,6 +623,7 @@ mod tests {
             .unwrap();
         let s = std::sync::Arc::new(crate::state::State {
             host_monitor: Default::default(),
+            scheduler: Default::default(),
             monitor: Default::default(),
             cluster: None,
             ids: std::sync::Arc::new(

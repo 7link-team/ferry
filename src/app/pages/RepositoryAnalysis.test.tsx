@@ -88,6 +88,16 @@ it("shows a dated coverage start as text in the coverage summary", async () => {
   expect(status).toContain("2 个仓库来源");
 });
 
+it("shows a dated coverage start as text in the coverage summary", async () => {
+  const start = Date.UTC(2025, 2, 4, 12);
+  const data = { items: [], total: 0, page: 1, page_size: 20, coverage: { complete: true, start, sources: [{}, {}] }, series: [] };
+  await act(async () => root.render(<AnalysisSummary data={data} kind="overview" />));
+  const status = host.querySelector('[role="status"]')!.textContent!;
+  expect(status).not.toContain("[object Object]");
+  expect(status).toContain("2025");
+  expect(status).toContain("2 个仓库来源");
+});
+
 it("renders all filtered heatmap dates independently of a paginated table page", async () => {
   const data = { items: [{ id: "page-row" }], total: 3, page: 2, page_size: 1, coverage: { complete: false, start: 0, sources: [] }, series: [{ period: "2026-01-01", commits: 2 }, { period: "2026-01-03", commits: 5 }] };
   await act(async () => root.render(<AnalysisSummary data={data} kind="heatmap" />));
