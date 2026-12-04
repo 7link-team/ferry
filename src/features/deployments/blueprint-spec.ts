@@ -4,7 +4,7 @@
  * wizard never submits keys the server rejects; business rules stay server-side.
  */
 import { Document, parse, parseDocument, stringify } from "yaml";
-import { commonText, i18n } from "../../shared/i18n/i18n";
+import { commonText, i18n, type TextValues } from "../../shared/i18n/i18n";
 import { yamlError } from "../../shared/yaml-error";
 
 export const SPEC_API_VERSION = "ferry/deploy-v1";
@@ -26,12 +26,12 @@ export interface DeploySpec {
 }
 export type SpecChange = { path: (string | number)[]; value: unknown };
 
-const text = (key: string, values?: Record<string, unknown>) => commonText(`resource-domain:wizard.${key}`, values);
+const text = (key: string, values?: TextValues) => commonText(`resource-domain:wizard.${key}`, values);
 type Row = Record<string, unknown>;
 const isRow = (value: unknown): value is Row => !!value && typeof value === "object" && !Array.isArray(value);
 
 class SpecError extends Error {}
-const fail = (key: string, values?: Record<string, unknown>): never => { throw new SpecError(text(key, values)); };
+const fail = (key: string, values?: TextValues): never => { throw new SpecError(text(key, values)); };
 
 function only(row: Row, allowed: string[], at: string) {
   const extra = Object.keys(row).find(key => !allowed.includes(key));

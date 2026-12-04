@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { api, errorText } from "../../shared/api/api";
 import { base, deleteResource, named } from "../../shared/api/resource";
 import { AutoField } from "../../shared/forms/auto-form";
-import { commonText } from "../../shared/i18n/i18n";
+import { commonText, type TextValues } from "../../shared/i18n/i18n";
 import {
   ago,
   cronDate,
@@ -87,7 +87,7 @@ export function targetLabel(row: Pick<Hole, "target_host" | "target_port" | "tar
   const address = host ? `${host}:${row.target_port}` : String(row.target_port);
   return row.target_scheme === "https" ? `https://${host || "127.0.0.1"}:${row.target_port}` : address;
 }
-const text = (value: string, values?: Record<string, unknown>) =>
+const text = (value: string, values?: TextValues) =>
   commonText(key(value), values);
 
 export const HOLE_STATES: Option[] = ["active", "expired", "revoked"].map(

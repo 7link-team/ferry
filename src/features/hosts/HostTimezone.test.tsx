@@ -19,7 +19,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
 });
-const text = (key: string, values?: Record<string, unknown>) => commonText(`resource-domain:timezone.${key}`, values);
+const text = (key: string, values?: import("../../shared/i18n/i18n").TextValues) => commonText(`resource-domain:timezone.${key}`, values);
 const type = (input: HTMLInputElement, value: string) => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
   input.dispatchEvent(new Event("input", { bubbles: true }));

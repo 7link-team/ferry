@@ -9,8 +9,8 @@ import type { Deployment } from "./deployment";
 
 vi.mock("../../shared/editor/CodeEditor", () => ({ CodeEditor: ({ value, label, onChange }: { value: string; label: string; onChange: (value: string) => void }) => <textarea aria-label={label} value={value} onChange={event => onChange(event.target.value)} /> }));
 
-const t = (key: string, values?: Record<string, unknown>) => commonText(`resource-domain:topology.${key}`, values);
-const w = (key: string, values?: Record<string, unknown>) => commonText(`resource-domain:wizard.${key}`, values);
+const t = (key: string, values?: import("../../shared/i18n/i18n").TextValues) => commonText(`resource-domain:topology.${key}`, values);
+const w = (key: string, values?: import("../../shared/i18n/i18n").TextValues) => commonText(`resource-domain:wizard.${key}`, values);
 const blueprint = (driver: string) => ({
   apiVersion: "ferry/blueprint-v1", kind: "Blueprint", metadata: { name: "nats-cluster" },
   roles: [
