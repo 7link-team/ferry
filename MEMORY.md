@@ -3,7 +3,7 @@
 ## 当前事项清单（2026-12-01 核对）
 | 编号 | 状态 | 事项 | 下一步/证据 |
 |---|---|---|---|
-| T1 | 待验证 | 后台恢复后会话空白（af3df2d） | CI：888ffe1(含af3df2d) Build/Mobile/Container 全绿；待真机确认（用户负责） |
+| T1 | 已完成（用户 2026-12-04 确认） | 后台恢复后会话空白（af3df2d） | CI：888ffe1(含af3df2d) Build/Mobile/Container 全绿；待真机确认（用户负责） |
 | T2 | 已完成 | H5紧凑聊天布局（a261089） | 888ffe1 全量CI通过 |
 | T3 | 已完成 | 6441f15 Build失败 | e2e-build-ui“endpoints get distinct hues”断言；后续a261089同一job通过，判为偶发，暂不改代码；再现则排查 |
 | T4 | 已完成 | 发布v0.11.0-alpha | 标签→52d76bc；Release 31 资产(prerelease)；latest.json/runner-update.json 均为0.11.0-alpha且5平台签名；抽查 runner linux 与 iOS IPA 的 SHA256 与 SHA256SUMS 一致；ghcr ferry-server:v0.11.0-alpha digest eeff0ab1。Android 首次 timeout 经用户重跑通过。生产部署未执行 |
@@ -11,11 +11,11 @@
 | T6 | 已完成 | 多开发者多Agent 一期 | 363de3c Build/Mobile 全绿；部署验收Swarm失败为CI网络池冲突 |
 | T10 | 已完成 | 多Agent协作 二期 | 随 v0.11.0-alpha 发布(52d76bc CI 全绿) |
 | T11 | 已完成(Android) | Android 固定签名+release 构建；iOS 待 Apple 账号 | 密钥在 GitHub 环境 ferry（android 任务 environment: ferry，9d86ed1）；CI run 45557796674 读到密钥(无未配置警告)且打包按固定证书指纹校验通过；下个标签起正式签名 |
-| T12 | 待验证 | 手机端会话照 WhatsApp/Telegram：先列表→点开全屏聊天页(左上返回，无底部导航)；自己消息靠右无头像，他人靠左带头像，Agent回复保持整宽卡片 | 本地：已随 v0.12.0-alpha 发布(CI 全绿)；待用户真机确认 |
+| T12 | 已完成（用户 2026-12-04 确认） | 手机端会话照 WhatsApp/Telegram：先列表→点开全屏聊天页(左上返回，无底部导航)；自己消息靠右无头像，他人靠左带头像，Agent回复保持整宽卡片 | 本地：已随 v0.12.0-alpha 发布(CI 全绿)；待用户真机确认 |
 | T13 | 进行中 | 手机 App 原生感改造（顺序：1 bug+外壳 → 2 常用页 → 3 表格页改列表 → 4 写入CI） | 1 完成(2cc6193)；2 完成(074fa0e/89beaf7/0e865a8)；3 完成(0d1b117：所有资源列表手机端改列表+搜索框+筛选按需+加载更多+行菜单，分组侧栏改横向标签)；vitest 1013 通过，模拟器真实服务端截图验证(.tmp/e2e)。遗留小项：工作流页顶部“分区下拉+标题+标签页”重复、新建按钮独占一行。下一步 4：CI 端到端(Android 模拟器装 release 包+真实服务端；手机尺寸浏览器 DOM 断言)，iOS 模拟器同理 |
 | T14 | 已完成 | 时区不得阻断主机命令 + 发版 v0.12.0-alpha | 标签→e21b3d3（main CI 首次全绿）；Release 31 资产(prerelease)；latest.json/runner-update.json 均 0.12.0-alpha 且 5 平台签名；runner linux SHA256 与 SHA256SUMS 一致；Android 正式签名。v0.11.1-alpha 作废(ghcr 镜像已推,无 Release)。生产部署未执行；待用户在 ygcloud 部署后确认 |
 | T16 | 已完成 | CI 部署测试 mirror.gcr.io 配额 | 372e825 退避重试；e21b3d3 CI 部署测试一次通过 |
-| T17 | 待验证 | 标签页放置一天后切回全白 | 根因：会话请求 HTTP/2 中断时 api() 把截断响应当 {} 返回→读 messages.at 崩溃，无错误兜底→白屏；另旧页面在新版部署后取不到旧资源。修复：截断/非 JSON 成功响应按网络错误；RecoveryBoundary 显示重新加载；vite:preloadError 自动刷新一次(60s 防循环)。vitest 1016、build 通过；已推送 83a2954；用户暂不发版(下一版 v0.12.1-alpha 带上)；CI 46885291667：代码相关任务全过，3 项取消(macOS arm64 排不上队×2、e2e-runner 超 45 分钟)，9dc64dd 的 CI 已全绿(含此修复)；待用户确认 |
+| T17 | 已完成（用户 2026-12-04 确认） | 标签页放置一天后切回全白 | 根因：会话请求 HTTP/2 中断时 api() 把截断响应当 {} 返回→读 messages.at 崩溃，无错误兜底→白屏；另旧页面在新版部署后取不到旧资源。修复：截断/非 JSON 成功响应按网络错误；RecoveryBoundary 显示重新加载；vite:preloadError 自动刷新一次(60s 防循环)。vitest 1016、build 通过；已推送 83a2954；用户暂不发版(下一版 v0.12.1-alpha 带上)；CI 46885291667：代码相关任务全过，3 项取消(macOS arm64 排不上队×2、e2e-runner 超 45 分钟)，9dc64dd 的 CI 已全绿(含此修复)；待用户确认 |
 | T18 | 已取消 | 完整“终端类型会话”(常驻TUI+双视图交接) | 2026-12-03 用户判断与现有单Agent会话重复；“会话内在终端打开”也因多Agent/动态主机难处理而否决；设计稿保留 docs/superpowers/specs/2026-12-03-terminal-conversation-design.md 供参考 |
 | T21 | 待处理（待用户决定：固定主机离线时排队还是直接提示） | 导入主机上已有的 CLI 原生会话为 Ferry 会话(手机接着聊)；模型增加“固定主机/动态主机”模式 | 用户认可方向；现状：模型 hosts 为偏好列表(空=任意Runner)，换主机会清空 native_session_id(placement.rs)；待定义两种模式行为 |
 | T22 | 待验证 | 会话执行过程实时滚动输出：挂在根消息下；并行 Agent/中继/CLI 子代理成树；底部进行中状态条可点击切换查看并介入(类 thread)；App 适配 | 已本地合并 main(de304c1，合并后 cargo/vitest 全绿)；终审 10 个 minor 已修(停止后不显示运行中/仅 diff 步骤可展开/live 裁剪优先保留进行中并提示/插话 409 提示原因/非 owner 见“等待 X 审批”/settle 先排队后标记/每轮插话上限 20/面板草稿 Esc 与返回不丢/注释归位/旧消息执行摘要分页)；证据 %LOCALAPPDATA%/ferry-verification/live-execution-tree/(含重建账本)；未覆盖：真实全栈联调、Codex 子线程路由、真机 App 返回键与 iOS 滚动；群成员可见工具输出：用户 2026-12-03 确认暂不处理；已发布 v0.13.0-alpha(标签→b9f9a72，Release 31 资产 prerelease；latest.json/runner-update.json 均 0.13.0-alpha 且 5 平台签名；runner linux SHA256 与 SHA256SUMS 一致；Android 正式签名；ghcr 镜像已推)。生产部署未执行，待用户部署后验收 |
