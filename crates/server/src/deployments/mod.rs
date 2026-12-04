@@ -1869,7 +1869,10 @@ async fn dispatch(s: &AppState, stop: &mut tokio::sync::watch::Receiver<bool>) -
     let n = revisions::Entity::update_many()
         .col_expr(revisions::Column::State, Expr::value("running"))
         .col_expr(revisions::Column::StartedAt, Expr::value(db::now()))
-        .col_expr(revisions::Column::Node, Expr::value(s.scheduler.worker_id()))
+        .col_expr(
+            revisions::Column::Node,
+            Expr::value(s.scheduler.worker_id()),
+        )
         .col_expr(revisions::Column::NodeBoot, Expr::value(s.scheduler.boot()))
         .filter(revisions::Column::Id.eq(rev.id))
         .filter(revisions::Column::State.eq("queued"))
@@ -2720,17 +2723,40 @@ mod orphan_tests {
     #[tokio::test]
     async fn orphaned_revision_needs_review_but_queued_stays() {
         let (_dir, s) = crate::agents::tests::setup().await;
-        crate::scheduler::nodes::tests::node(&s.db, 1, db::now(), Some(json!({"boot":"now","scheduler_protocol":1}))).await;
-        let live = crate::scheduler::nodes::live(&s.db, db::now()).await.unwrap();
-        for (id, state, boot) in [(11, "running", "before"), (12, "running", "now"), (13, "queued", "")] {
+        crate::scheduler::nodes::tests::node(
+            &s.db,
+            1,
+            db::now(),
+            Some(json!({"boot":"now","scheduler_protocol":1})),
+        )
+        .await;
+        let live = crate::scheduler::nodes::live(&s.db, db::now())
+            .await
+            .unwrap();
+        for (id, state, boot) in [
+            (11, "running", "before"),
+            (12, "running", "now"),
+            (13, "queued", ""),
+        ] {
             let mut row = super::variable_snapshot_tests::revision();
-            (row.id, row.number, row.state, row.node, row.node_boot) = (id, id, state.into(), 1, boot.into());
-            revisions::Entity::insert(row.into_active_model()).exec(&s.db).await.unwrap();
+            (row.id, row.number, row.state, row.node, row.node_boot) =
+                (id, id, state.into(), 1, boot.into());
+            revisions::Entity::insert(row.into_active_model())
+                .exec(&s.db)
+                .await
+                .unwrap();
         }
         recover_orphans(&s, &live).await.unwrap();
         let state = |id: i64| {
             let s = s.clone();
-            async move { revisions::Entity::find_by_id(id).one(&s.db).await.unwrap().unwrap().state }
+            async move {
+                revisions::Entity::find_by_id(id)
+                    .one(&s.db)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .state
+            }
         };
         assert_eq!(state(11).await, "needs-review");
         assert_eq!(state(12).await, "running");

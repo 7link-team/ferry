@@ -699,8 +699,14 @@ async fn evaluate(s: &AppState, r: rules::Model) -> Result<()> {
                 .col_expr(events::Column::State, Expr::value("recovered"))
                 .col_expr(events::Column::RecoveredAt, Expr::value(now))
                 .col_expr(events::Column::RecoveryDelivery, Expr::value(delivery))
-                .col_expr(events::Column::DeliveryNode, Expr::value(s.scheduler.worker_id()))
-                .col_expr(events::Column::DeliveryBoot, Expr::value(s.scheduler.boot()))
+                .col_expr(
+                    events::Column::DeliveryNode,
+                    Expr::value(s.scheduler.worker_id()),
+                )
+                .col_expr(
+                    events::Column::DeliveryBoot,
+                    Expr::value(s.scheduler.boot()),
+                )
                 .col_expr(events::Column::UpdatedAt, Expr::value(now))
                 .col_expr(
                     events::Column::Version,
@@ -1133,8 +1139,16 @@ mod orphan_tests {
     #[tokio::test]
     async fn interrupted_delivery_only_for_dead_owner() {
         let (_dir, s) = crate::agents::tests::setup().await;
-        crate::scheduler::nodes::tests::node(&s.db, 1, db::now(), Some(json!({"boot":"now","scheduler_protocol":1}))).await;
-        let live = crate::scheduler::nodes::live(&s.db, db::now()).await.unwrap();
+        crate::scheduler::nodes::tests::node(
+            &s.db,
+            1,
+            db::now(),
+            Some(json!({"boot":"now","scheduler_protocol":1})),
+        )
+        .await;
+        let live = crate::scheduler::nodes::live(&s.db, db::now())
+            .await
+            .unwrap();
         let delivering = i18n::store_message(&Message::new("alerts.delivering"));
         for (id, boot) in [(21, "before"), (22, "now")] {
             events::Model {
@@ -1164,7 +1178,14 @@ mod orphan_tests {
         recover_orphans(&s, &live).await.unwrap();
         let delivery = |id: i64| {
             let s = s.clone();
-            async move { events::Entity::find_by_id(id).one(&s.db).await.unwrap().unwrap().trigger_delivery }
+            async move {
+                events::Entity::find_by_id(id)
+                    .one(&s.db)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .trigger_delivery
+            }
         };
         assert!(delivery(21).await.contains("alerts.deliveryInterrupted"));
         assert_eq!(delivery(22).await, delivering);

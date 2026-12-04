@@ -143,15 +143,17 @@ pub async fn execute_with(s: &AppState, handle: &Handle, dispatch: Dispatch, han
     }
     if dispatch.run_id > 0 {
         let drop_success = state == "succeeded" && interval < KEPT_FROM_MS && !keep_success;
-        let _ = if drop_success {
-            runs::Entity::delete_by_id(dispatch.run_id)
+        // A manual run is kept: someone asked for it and looks for its result.
+        let dropped = drop_success
+            && runs::Entity::delete_many()
+                .filter(runs::Column::Id.eq(dispatch.run_id))
+                .filter(runs::Column::Trigger.ne("manual"))
                 .exec(&s.db)
                 .await
-                .map(|_| ())
-                .map_err(Into::into)
-        } else {
-            finish(s, dispatch.run_id, state, &message).await
-        };
+                .is_ok_and(|done| done.rows_affected > 0);
+        if !dropped {
+            let _ = finish(s, dispatch.run_id, state, &message).await;
+        }
     } else if state != "succeeded" || !message.is_empty() {
         let _ = leader::insert(
             &s.db,
@@ -242,6 +244,41 @@ mod tests {
                 .is_none()
         );
         assert!(handle.counters()["marketplace.sync"]["ok"].as_u64() >= Some(1));
+    }
+
+    #[tokio::test]
+    async fn a_manual_run_keeps_its_success() {
+        let (_dir, s) = crate::agents::tests::setup().await;
+        let handle = Handle::new(7, "x".into());
+        leader::seed(&s.db).await.unwrap();
+        let id = leader::insert(
+            &s.db,
+            &handle,
+            "retention.prune",
+            handle.worker_id(),
+            handle.boot(),
+            None,
+            "queued",
+            "",
+            "manual",
+            crate::db::now(),
+        )
+        .await
+        .unwrap();
+        let dispatch = Dispatch {
+            key: "retention.prune".into(),
+            run_id: id,
+            shard: None,
+            params: serde_json::json!({}),
+        };
+        execute_with(&s, &handle, dispatch, counting).await;
+        // Someone asked for this run: its result stays visible.
+        let run = runs::Entity::find_by_id(id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(run.state, "succeeded");
     }
 
     #[tokio::test]
