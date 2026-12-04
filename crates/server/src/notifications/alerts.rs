@@ -672,6 +672,8 @@ async fn evaluate(s: &AppState, r: rules::Model) -> Result<()> {
         (true, None) => {
             let id = s.next_id()?;
             events::Entity::insert(events::ActiveModel {
+                delivery_node: sea_orm::ActiveValue::Set(0),
+                delivery_boot: sea_orm::ActiveValue::Set(String::new()),
                 id: Set(id.into()),
                 workspace_id: Set(r.workspace_id),
                 rule_id: Set(r.id),
@@ -943,6 +945,8 @@ mod locale_tests {
         ] {
             events::Entity::insert(
                 events::Model {
+                    delivery_node: 0,
+                    delivery_boot: String::new(),
                     id,
                     workspace_id: 7,
                     rule_id: 8,

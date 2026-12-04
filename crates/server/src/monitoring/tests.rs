@@ -645,6 +645,8 @@ async fn blueprint_fixture(base: i64) -> (tempfile::TempDir, AppState) {
         .unwrap();
         revisions::Entity::insert(
             revisions::Model {
+                node: 0,
+                node_boot: String::new(),
                 id: revision,
                 workspace_id: 1,
                 deployment_id: id,

@@ -1665,6 +1665,8 @@ async fn trigger(
         .ok_or_else(ApiError::missing)?;
     revisions::Entity::insert(
         revisions::Model {
+            node: 0,
+            node_boot: String::new(),
             id: id.into(),
             workspace_id: scope.workspace_id.into(),
             deployment_id: r.id,
@@ -2312,6 +2314,8 @@ mod variable_snapshot_tests {
     }
     fn revision() -> revisions::Model {
         revisions::Model {
+            node: 0,
+            node_boot: String::new(),
             id: 10,
             workspace_id: 20,
             deployment_id: 30,

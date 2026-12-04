@@ -533,6 +533,8 @@ async fn insert_run(
     let id = s.next_id()?;
     let now = db::now();
     runs::Entity::insert(runs::ActiveModel {
+        node: sea_orm::ActiveValue::Set(0),
+        node_boot: sea_orm::ActiveValue::Set(String::new()),
         id: Set(id.into()),
         workspace_id: Set(job.workspace_id),
         job_id: Set(job.id),
