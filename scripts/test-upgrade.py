@@ -279,6 +279,9 @@ with tempfile.TemporaryDirectory(prefix='server-upgrade-') as directory:
                     expected |= AI_MANAGER_PERMISSIONS
                 elif role['name'] in ['开发','运维']:
                     expected |= AI_USER_PERMISSIONS
+                if role['name'] == '开发':
+                    # Developers work on hosts through the terminal.
+                    expected |= {'hosts.read', 'hosts.terminal'}
                 elif role['name'] == '只读':
                     expected |= AI_VIEWER_PERMISSIONS
                 expected |= {'notifications.'+verb for verb in (['read','create','update','delete','send'] if role['name'] in ['拥有者','管理员'] else ['read'] if role['name']=='只读' else [])}
