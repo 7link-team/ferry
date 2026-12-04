@@ -672,8 +672,8 @@ async fn evaluate(s: &AppState, r: rules::Model) -> Result<()> {
         (true, None) => {
             let id = s.next_id()?;
             events::Entity::insert(events::ActiveModel {
-                delivery_node: sea_orm::ActiveValue::Set(0),
-                delivery_boot: sea_orm::ActiveValue::Set(String::new()),
+                delivery_node: sea_orm::ActiveValue::Set(s.scheduler.worker_id()),
+                delivery_boot: sea_orm::ActiveValue::Set(s.scheduler.boot().into()),
                 id: Set(id.into()),
                 workspace_id: Set(r.workspace_id),
                 rule_id: Set(r.id),
@@ -699,6 +699,8 @@ async fn evaluate(s: &AppState, r: rules::Model) -> Result<()> {
                 .col_expr(events::Column::State, Expr::value("recovered"))
                 .col_expr(events::Column::RecoveredAt, Expr::value(now))
                 .col_expr(events::Column::RecoveryDelivery, Expr::value(delivery))
+                .col_expr(events::Column::DeliveryNode, Expr::value(s.scheduler.worker_id()))
+                .col_expr(events::Column::DeliveryBoot, Expr::value(s.scheduler.boot()))
                 .col_expr(events::Column::UpdatedAt, Expr::value(now))
                 .col_expr(
                     events::Column::Version,
@@ -803,10 +805,53 @@ async fn recover_deliveries(conn: &impl ConnectionTrait) -> Result<()> {
     Ok(())
 }
 
+/// Deliveries cut off because their node is gone.
+pub(crate) async fn recover_orphans(
+    s: &AppState,
+    live: &[crate::scheduler::nodes::Executor],
+) -> Result<()> {
+    let delivering = [
+        "投递中".to_owned(),
+        i18n::store_message(&Message::new("alerts.delivering")),
+    ];
+    let interrupted = i18n::store_message(&Message::new("alerts.deliveryInterrupted"));
+    for row in events::Entity::find()
+        .filter(
+            sea_orm::Condition::any()
+                .add(events::Column::TriggerDelivery.is_in(delivering.clone()))
+                .add(events::Column::RecoveryDelivery.is_in(delivering.clone())),
+        )
+        .all(&s.db)
+        .await?
+    {
+        if crate::scheduler::nodes::is_live(live, row.delivery_node, &row.delivery_boot) {
+            continue;
+        }
+        for (column, value) in [
+            (events::Column::TriggerDelivery, &row.trigger_delivery),
+            (events::Column::RecoveryDelivery, &row.recovery_delivery),
+        ] {
+            if delivering.contains(value) {
+                events::Entity::update_many()
+                    .col_expr(column, Expr::value(interrupted.clone()))
+                    .filter(events::Column::Id.eq(row.id))
+                    .filter(column.eq(value.clone()))
+                    .exec(&s.db)
+                    .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub async fn scheduler(s: AppState, mut drain: watch::Receiver<bool>) {
-    if let Err(error) = recover_deliveries(&s.db).await {
-        tracing::error!(%error,"告警投递恢复失败");
-        return;
+    // With the scheduler active, `recovery.orphans` handles dead owners only.
+    s.scheduler.decided().await;
+    if !s.scheduler.active() {
+        if let Err(error) = recover_deliveries(&s.db).await {
+            tracing::error!(%error,"告警投递恢复失败");
+            return;
+        }
     }
     let mut cleanup = std::time::Instant::now();
     loop {
@@ -1077,5 +1122,51 @@ mod shard_tests {
         seen.sort_unstable();
         assert_eq!(seen, (1..=6).collect::<Vec<_>>());
         assert_eq!(owned_rules(&Default::default(), rows).len(), 6);
+    }
+}
+
+#[cfg(test)]
+mod orphan_tests {
+    use super::*;
+    use sea_orm::{ActiveModelTrait, IntoActiveModel};
+
+    #[tokio::test]
+    async fn interrupted_delivery_only_for_dead_owner() {
+        let (_dir, s) = crate::agents::tests::setup().await;
+        crate::scheduler::nodes::tests::node(&s.db, 1, db::now(), Some(json!({"boot":"now","scheduler_protocol":1}))).await;
+        let live = crate::scheduler::nodes::live(&s.db, db::now()).await.unwrap();
+        let delivering = i18n::store_message(&Message::new("alerts.delivering"));
+        for (id, boot) in [(21, "before"), (22, "now")] {
+            events::Model {
+                id,
+                workspace_id: 1,
+                rule_id: 1,
+                rule_name: "rule".into(),
+                target_kind: "deployment".into(),
+                target_ref: 1,
+                state: "firing".into(),
+                message: String::new(),
+                triggered_at: 0,
+                recovered_at: 0,
+                trigger_delivery: delivering.clone(),
+                recovery_delivery: String::new(),
+                delivery_node: 1,
+                delivery_boot: boot.into(),
+                version: 1,
+                created_at: 0,
+                updated_at: 0,
+            }
+            .into_active_model()
+            .insert(&s.db)
+            .await
+            .unwrap();
+        }
+        recover_orphans(&s, &live).await.unwrap();
+        let delivery = |id: i64| {
+            let s = s.clone();
+            async move { events::Entity::find_by_id(id).one(&s.db).await.unwrap().unwrap().trigger_delivery }
+        };
+        assert!(delivery(21).await.contains("alerts.deliveryInterrupted"));
+        assert_eq!(delivery(22).await, delivering);
     }
 }

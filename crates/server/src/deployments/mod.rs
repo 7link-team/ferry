@@ -1784,13 +1784,42 @@ async fn finish(s: &AppState, rev: &revisions::Model, state: &str, output: &str)
     tx.commit().await?;
     Ok(())
 }
+/// Running revisions whose owner is gone need review; queued ones wait for any
+/// node to claim them. An uncertain remote mutation is never replayed.
+pub(crate) async fn recover_orphans(
+    s: &AppState,
+    live: &[crate::scheduler::nodes::Executor],
+) -> Result<()> {
+    for row in revisions::Entity::find()
+        .filter(revisions::Column::State.eq("running"))
+        .all(&s.db)
+        .await?
+    {
+        if !crate::scheduler::nodes::is_live(live, row.node, &row.node_boot) {
+            finish(
+                s,
+                &row,
+                "needs-review",
+                &StoredText::from_message(Message::new("deployment.output.recovered")).stored(),
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 pub async fn scheduler(
     s: AppState,
     mut stop: tokio::sync::watch::Receiver<bool>,
     mut drain: tokio::sync::watch::Receiver<bool>,
 ) {
     // Same single-service-instance execution scope as pipelines. Never replay an uncertain remote mutation.
+    // With the scheduler active, `recovery.orphans` handles dead owners only.
+    s.scheduler.decided().await;
     let recover = async {
+        if s.scheduler.active() {
+            return Ok(());
+        }
         let rows = revisions::Entity::find()
             .filter(revisions::Column::State.is_in(["running", "queued"]))
             .all(&s.db)
@@ -1840,6 +1869,8 @@ async fn dispatch(s: &AppState, stop: &mut tokio::sync::watch::Receiver<bool>) -
     let n = revisions::Entity::update_many()
         .col_expr(revisions::Column::State, Expr::value("running"))
         .col_expr(revisions::Column::StartedAt, Expr::value(db::now()))
+        .col_expr(revisions::Column::Node, Expr::value(s.scheduler.worker_id()))
+        .col_expr(revisions::Column::NodeBoot, Expr::value(s.scheduler.boot()))
         .filter(revisions::Column::Id.eq(rev.id))
         .filter(revisions::Column::State.eq("queued"))
         .exec(&s.db)
@@ -2130,7 +2161,7 @@ pub(crate) fn execution_output(
 }
 
 #[cfg(test)]
-mod variable_snapshot_tests {
+pub(crate) mod variable_snapshot_tests {
     use super::*;
     #[tokio::test]
     async fn deployment_outputs_and_validation_use_each_http_readers_language() {
@@ -2312,7 +2343,7 @@ mod variable_snapshot_tests {
             }
         }
     }
-    fn revision() -> revisions::Model {
+    pub(crate) fn revision() -> revisions::Model {
         revisions::Model {
             node: 0,
             node_boot: String::new(),
@@ -2678,5 +2709,31 @@ mod blueprint_binding_tests {
             out.values().next().unwrap(),
             "name=nats-1\npassword=s3cret\n"
         );
+    }
+}
+
+#[cfg(test)]
+mod orphan_tests {
+    use super::*;
+    use sea_orm::IntoActiveModel;
+
+    #[tokio::test]
+    async fn orphaned_revision_needs_review_but_queued_stays() {
+        let (_dir, s) = crate::agents::tests::setup().await;
+        crate::scheduler::nodes::tests::node(&s.db, 1, db::now(), Some(json!({"boot":"now","scheduler_protocol":1}))).await;
+        let live = crate::scheduler::nodes::live(&s.db, db::now()).await.unwrap();
+        for (id, state, boot) in [(11, "running", "before"), (12, "running", "now"), (13, "queued", "")] {
+            let mut row = super::variable_snapshot_tests::revision();
+            (row.id, row.number, row.state, row.node, row.node_boot) = (id, id, state.into(), 1, boot.into());
+            revisions::Entity::insert(row.into_active_model()).exec(&s.db).await.unwrap();
+        }
+        recover_orphans(&s, &live).await.unwrap();
+        let state = |id: i64| {
+            let s = s.clone();
+            async move { revisions::Entity::find_by_id(id).one(&s.db).await.unwrap().unwrap().state }
+        };
+        assert_eq!(state(11).await, "needs-review");
+        assert_eq!(state(12).await, "running");
+        assert_eq!(state(13).await, "queued");
     }
 }

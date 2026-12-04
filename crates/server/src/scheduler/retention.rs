@@ -13,11 +13,23 @@ static ROUND: AtomicU64 = AtomicU64::new(0);
 pub async fn prune(s: &AppState) -> Result<()> {
     let polling = ROUND.fetch_add(1, Ordering::Relaxed) % POLLING_EVERY == 0;
     let mut steps: Vec<(&'static str, BoxFuture<'_, Result<()>>)> = vec![
-        ("pipeline history", Box::pin(crate::maintenance::prune_history(s, false))),
-        ("pipeline artifacts", Box::pin(crate::pipelines::artifacts::prune_expired(s))),
-        ("deployment history", Box::pin(crate::maintenance::prune_history(s, true))),
+        (
+            "pipeline history",
+            Box::pin(crate::maintenance::prune_history(s, false)),
+        ),
+        (
+            "pipeline artifacts",
+            Box::pin(crate::pipelines::artifacts::prune_expired(s)),
+        ),
+        (
+            "deployment history",
+            Box::pin(crate::maintenance::prune_history(s, true)),
+        ),
         ("cron runs", Box::pin(crate::cron_jobs::prune(s))),
-        ("alert events", Box::pin(crate::notifications::alerts::prune(s))),
+        (
+            "alert events",
+            Box::pin(crate::notifications::alerts::prune(s)),
+        ),
         (
             "health observations",
             Box::pin(async move {

@@ -9,6 +9,7 @@ pub mod routing;
 pub use handle::{Dispatch, Handle};
 pub mod executor;
 pub mod leader;
+pub mod orphans;
 pub mod retention;
 
 use crate::state::AppState;
@@ -133,7 +134,15 @@ pub async fn run(s: AppState, mut drain: watch::Receiver<bool>) {
         forward.abort();
     }
     if lease.is_some() {
-        let _ = crate::lock::release(&s.db, leader::LEASE, &leader::owner(&handle)).await;
+        // Expire rather than delete: the next leader measures the hand-over gap
+        // from this row, so a planned hand-over is not mistaken for downtime.
+        use crate::entities::locks;
+        let _ = locks::Entity::update_many()
+            .col_expr(locks::Column::ExpiresAt, Expr::value(crate::db::now()))
+            .filter(locks::Column::Name.eq(leader::LEASE))
+            .filter(locks::Column::Owner.eq(leader::owner(&handle)))
+            .exec(&s.db)
+            .await;
     }
     let _ = tokio::time::timeout(Duration::from_secs(30), async {
         while work.join_next().await.is_some() {}
@@ -191,11 +200,12 @@ mod tests {
             let (stop, drain) = watch::channel(false);
             let task = tokio::spawn(crate::deployments::reconciler::run(s.clone(), drain));
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            let held = locks::Entity::find_by_id(crate::deployments::reconciler::LEASE_NAME.to_owned())
-                .one(&s.db)
-                .await
-                .unwrap()
-                .is_some();
+            let held =
+                locks::Entity::find_by_id(crate::deployments::reconciler::LEASE_NAME.to_owned())
+                    .one(&s.db)
+                    .await
+                    .unwrap()
+                    .is_some();
             stop.send(true).unwrap();
             task.await.unwrap();
             assert_eq!(held, !active, "active = {active}");

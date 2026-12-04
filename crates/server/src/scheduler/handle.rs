@@ -31,6 +31,8 @@ struct Inner {
     worker_id: i64,
     boot: String,
     active: AtomicBool,
+    /// Set once this node has checked the gate at least once.
+    decided: tokio::sync::watch::Sender<bool>,
     assignments: Mutex<HashMap<String, (i64, Vec<i64>)>>,
     counters: Mutex<HashMap<&'static str, Counter>>,
     sender: mpsc::UnboundedSender<Dispatch>,
@@ -47,7 +49,10 @@ pub struct Handle(Arc<Inner>);
 
 impl Default for Handle {
     fn default() -> Self {
-        Self::new(0, String::new())
+        let handle = Self::new(0, String::new());
+        // No scheduler task runs for it: the old code paths decide at once.
+        handle.0.decided.send_replace(true);
+        handle
     }
 }
 
@@ -66,6 +71,7 @@ impl Handle {
             worker_id,
             boot,
             active: AtomicBool::new(false),
+            decided: tokio::sync::watch::Sender::new(false),
             assignments: Mutex::default(),
             counters: Mutex::default(),
             sender,
@@ -95,6 +101,18 @@ impl Handle {
     }
     pub fn set_active(&self, on: bool) {
         self.0.active.store(on, Ordering::Release);
+        self.0.decided.send_replace(true);
+    }
+    /// Waits for the first gate check, so start-up recovery knows whether the
+    /// old single-process rules still apply. Gives up after 30 s, treating the
+    /// scheduler as off (the old behaviour).
+    pub async fn decided(&self) {
+        let mut decided = self.0.decided.subscribe();
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            decided.wait_for(|value| *value),
+        )
+        .await;
     }
     pub fn set_assignment(&self, key: &str, epoch: i64, nodes: Vec<i64>) {
         lock(&self.0.assignments).insert(key.to_owned(), (epoch, nodes));

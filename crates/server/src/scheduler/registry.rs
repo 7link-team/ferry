@@ -98,6 +98,7 @@ static TASKS: [TaskDef; 12] = [
     TaskDef {
         routing: Routing::Leader,
         routings: &[Routing::Leader],
+        handler: handler!(|s| crate::cron_jobs::dispatch(&s, &s.scheduler).await),
         ..periodic("cron.dispatch", 1_000, 1_000)
     },
     with(
@@ -120,7 +121,10 @@ static TASKS: [TaskDef; 12] = [
             Ok(())
         }),
     ),
-    periodic("recovery.orphans", 30_000, 10_000),
+    with(
+        periodic("recovery.orphans", 30_000, 10_000),
+        handler!(|s| super::orphans::recover(&s).await),
+    ),
     resident("alerts.evaluate"),
     resident("health.checks"),
     resident("repositories.poll"),
@@ -141,8 +145,7 @@ mod tests {
     #[test]
     fn every_periodic_task_has_a_handler() {
         for task in tasks() {
-            let later = ["cron.dispatch", "recovery.orphans"].contains(&task.key);
-            if task.kind == Kind::Periodic && !later {
+            if task.kind == Kind::Periodic {
                 assert!(task.handler.is_some(), "{}", task.key);
             }
         }
