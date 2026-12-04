@@ -19,6 +19,21 @@ pub async fn acquire(
     let expires = now
         .checked_add(ttl)
         .ok_or_else(|| DbErr::Custom("lock expiry overflow".into()))?;
+    // Nodes polling a shared key mostly find it held by someone else. Answer
+    // that from a plain read, without an UPDATE or locking read that would
+    // queue behind the holder. A stale snapshot can only report "busy" too
+    // early, the same answer contention gives; any other state goes on below.
+    // Not on SQLite: a transaction that reads first cannot later wait for the
+    // single writer lock ("database is locked"), and it has no row locks to
+    // avoid anyway.
+    if db.get_database_backend() != sea_orm::DatabaseBackend::Sqlite
+        && Entity::find_by_id(name)
+            .one(db)
+            .await?
+            .is_some_and(|row| row.owner != owner && row.expires_at >= now)
+    {
+        return Ok(false);
+    }
     // Insert before updating: an UPDATE of a missing key takes a MySQL RR gap
     // lock, so concurrent inserts of different lock names can deadlock.
     Entity::insert(
@@ -188,6 +203,32 @@ pub(crate) mod tests {
         let db = Database::connect(url).await.unwrap();
         crate::migration::Migrator::up(&db, None).await.unwrap();
         (dir, db)
+    }
+    #[tokio::test]
+    async fn a_lock_held_elsewhere_is_refused_without_a_write_and_taken_once_expired() {
+        let (_dir, db) = database().await;
+        let now = crate::db::now();
+        assert!(acquire(&db, "shared", "a", now, 30_000).await.unwrap());
+        assert!(!acquire(&db, "shared", "b", now + 1, 30_000).await.unwrap());
+        let row = Entity::find_by_id("shared")
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((row.owner.as_str(), row.expires_at), ("a", now + 30_000));
+        // The holder renews; another owner takes it after expiry.
+        assert!(acquire(&db, "shared", "a", now + 10, 30_000).await.unwrap());
+        assert!(
+            acquire(&db, "shared", "b", now + 40_011, 30_000)
+                .await
+                .unwrap()
+        );
+        let row = Entity::find_by_id("shared")
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((row.owner.as_str(), row.expires_at), ("b", now + 70_011));
     }
     #[tokio::test]
     async fn content_clock_acquisition_is_live_after_a_database_writer_wait() {

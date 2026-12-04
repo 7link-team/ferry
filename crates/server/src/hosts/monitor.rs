@@ -272,6 +272,7 @@ pub async fn collect(s: AppState, mut drain: tokio::sync::watch::Receiver<bool>)
                                 let _ = hosts::Entity::update_many()
                                     .col_expr(hosts::Column::State, Expr::value("offline"))
                                     .filter(hosts::Column::Id.eq(id))
+                                    .filter(hosts::Column::State.eq("online"))
                                     .filter(active.not())
                                     .exec(&s.db)
                                     .await;

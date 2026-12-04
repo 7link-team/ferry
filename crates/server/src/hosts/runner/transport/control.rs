@@ -380,7 +380,7 @@ async fn pump_control(
     // The host time zone last sent to this runner; None until the first send.
     let mut timezone_sent: Option<Option<String>> = None;
     let mut policy_sent: Option<wire::resources::ResourcePolicy> = None;
-    let mut renew = tokio::time::interval(Duration::from_secs(5));
+    let mut renew = tokio::time::interval(crate::cluster::RENEW_EVERY);
     let mut revoked = if let Some(cluster) = &s.cluster {
         match cluster.subscribe_revoke(host_id).await {
             Ok(value) => Some(value),

@@ -636,11 +636,14 @@ async fn evaluate(s: &AppState, r: rules::Model) -> Result<()> {
     } else {
         String::new()
     };
-    rules::Entity::update_many()
-        .col_expr(rules::Column::LastError, Expr::value(error))
-        .filter(rules::Column::Id.eq(r.id))
-        .exec(&s.db)
-        .await?;
+    // Most evaluations leave the error unchanged; skip the write then.
+    if r.last_error != error {
+        rules::Entity::update_many()
+            .col_expr(rules::Column::LastError, Expr::value(error))
+            .filter(rules::Column::Id.eq(r.id))
+            .exec(&s.db)
+            .await?;
+    }
     let Ok(Some((firing, message))) = observed else {
         return Ok(());
     };

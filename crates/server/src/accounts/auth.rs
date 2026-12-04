@@ -115,6 +115,8 @@ mod login_ip_tests {
 #[cfg(test)]
 pub(crate) const SESSION_MS: i64 = 14 * 24 * 60 * 60 * 1000;
 const REFRESH_COOKIE: &str = "session_refresh";
+/// How often a session's last-seen time is written at most.
+const SEEN_EVERY_MS: i64 = 60_000;
 
 #[derive(Clone)]
 pub struct User {
@@ -151,11 +153,12 @@ impl FromRequestParts<AppState> for Account {
             active: i64,
             is_superadmin: i64,
             expires_at: i64,
+            seen_at: i64,
         }
         let row = sessions::Entity::find()
             .select_only()
             .column_as(sessions::Column::Id, "session_id")
-            .columns([sessions::Column::ExpiresAt])
+            .columns([sessions::Column::ExpiresAt, sessions::Column::SeenAt])
             .columns([
                 users::Column::Id,
                 users::Column::Email,
@@ -197,11 +200,17 @@ impl FromRequestParts<AppState> for Account {
         {
             user.0.store(row.id, std::sync::atomic::Ordering::Relaxed);
         }
-        sessions::Entity::update_many()
-            .col_expr(sessions::Column::SeenAt, Expr::value(db::now()))
-            .filter(sessions::Column::Id.eq(i64::from(session_id)))
-            .exec(&s.db)
-            .await?;
+        // Last-seen only feeds "online in the last 5 minutes"; one write a
+        // minute is enough, and parallel requests no longer queue on the row.
+        let now = db::now();
+        if now - row.seen_at >= SEEN_EVERY_MS {
+            sessions::Entity::update_many()
+                .col_expr(sessions::Column::SeenAt, Expr::value(now))
+                .filter(sessions::Column::Id.eq(i64::from(session_id)))
+                .filter(sessions::Column::SeenAt.lte(now - SEEN_EVERY_MS))
+                .exec(&s.db)
+                .await?;
+        }
         Ok(Self {
             user: User {
                 id: Id::from(row.id),

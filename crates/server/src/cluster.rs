@@ -29,6 +29,8 @@ use tokio::sync::{mpsc, oneshot};
 use tracing::Instrument;
 
 const TTL: Duration = Duration::from_secs(30);
+/// Host ownership is renewed this often: three chances within one TTL.
+pub const RENEW_EVERY: Duration = Duration::from_secs(10);
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_FRAME: usize = 256 * 1024;
 use ferry_protocol::resources::allows;
@@ -74,6 +76,8 @@ pub struct Cluster {
     prefix: String,
     pub node: String,
     db: sea_orm::DatabaseConnection,
+    /// When this node last renewed each collected host's ownership.
+    renewed: Arc<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -514,6 +518,7 @@ impl Cluster {
             prefix: prefix.into(),
             node: uuid::Uuid::new_v4().simple().to_string(),
             db,
+            renewed: Default::default(),
         });
         cluster
             .coordination
@@ -557,7 +562,20 @@ impl Cluster {
             if owner.node != self.node {
                 return Ok(None);
             }
-            self.renew_owner(s, &id, &owner, entry.revision).await?;
+            // Collection ticks faster than ownership needs renewing.
+            let due = self
+                .renewed
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .get(&id)
+                .is_none_or(|at| at.elapsed() >= RENEW_EVERY);
+            if due {
+                self.renew_owner(s, &id, &owner, entry.revision).await?;
+                self.renewed
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .insert(id, std::time::Instant::now());
+            }
             return Ok(Some(owner));
         }
         match self

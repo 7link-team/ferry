@@ -16,6 +16,9 @@ use std::{
 
 use crate::entities::worker_ids::{ActiveModel, Column, Entity, Model};
 
+/// Node resources are reported after every this many heartbeats (10 s each).
+const REPORT_EVERY_BEATS: u64 = 3;
+
 pub struct Worker {
     pub generator: Arc<Generator>,
     id: i64,
@@ -175,12 +178,15 @@ impl Worker {
     pub async fn run(&self, db: &DatabaseConnection, mut stop: tokio::sync::watch::Receiver<bool>) {
         let mut interval = tokio::time::interval(Duration::from_secs(10));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut beats: u64 = 0;
         loop {
             tokio::select! {
                 biased;
                 _ = stop.changed() => break,
                 _ = interval.tick() => match self.heartbeat(db).await {
-                    Ok(()) => { self.report_tick.send_replace(()); }
+                    // Resources are sampled every third heartbeat (30 s); the
+                    // heartbeat itself stays at 10 s for the ID lease.
+                    Ok(()) => { beats += 1; if beats % REPORT_EVERY_BEATS == 0 { self.report_tick.send_replace(()); } }
                     Err(error) => tracing::error!(%error, "worker heartbeat failed"),
                 }
             }

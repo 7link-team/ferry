@@ -588,3 +588,46 @@ async fn authenticated_requests_do_not_slide_the_existing_session_deadline() {
         "reads and background polling must not renew a session"
     );
 }
+
+#[tokio::test]
+async fn last_seen_is_written_at_most_once_a_minute() {
+    let (_dir, s) = crate::agents::tests::setup().await;
+    let token = crate::hosts::runner::secret();
+    let id = s.next_id().unwrap();
+    let recent = db::now() - 1_000;
+    sessions::Entity::insert(sessions::ActiveModel {
+        id: Set(id.into()),
+        token_hash: Set(crate::hosts::runner::fingerprint(&token)),
+        user_id: Set(1),
+        workspace_id: Set(0),
+        created_at: Set(recent),
+        seen_at: Set(recent),
+        expires_at: Set(db::now() + 100_000),
+    })
+    .exec(&s.db)
+    .await
+    .unwrap();
+    let seen = || async {
+        let (mut parts, _) = axum::http::Request::builder()
+            .header(header::COOKIE, format!("{COOKIE}={token}"))
+            .body(())
+            .unwrap()
+            .into_parts();
+        Account::from_request_parts(&mut parts, &s).await.unwrap();
+        sessions::Entity::find_by_id(id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .seen_at
+    };
+    assert_eq!(seen().await, recent, "seen a second ago: no write");
+    let stale = db::now() - SEEN_EVERY_MS - 1;
+    sessions::Entity::update_many()
+        .col_expr(sessions::Column::SeenAt, Expr::value(stale))
+        .filter(sessions::Column::Id.eq(i64::from(id)))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    assert!(seen().await > stale, "seen over a minute ago: written");
+}

@@ -798,7 +798,7 @@ pub async fn scheduler(s: AppState, mut drain: tokio::sync::watch::Receiver<bool
             }
             Err(error) => tracing::warn!(%error,"health checks query failed"),
         }
-        tokio::select! {_=drain.changed()=>{break;},_=tokio::time::sleep(Duration::from_secs(1))=>{}}
+        tokio::select! {_=drain.changed()=>{break;},_=tokio::time::sleep(Duration::from_secs(2))=>{}}
     }
 }
 
