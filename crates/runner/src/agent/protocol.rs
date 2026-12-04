@@ -443,7 +443,10 @@ impl Protocol {
                     {
                         json!({"type":"readOnly"})
                     } else {
-                        json!({"type":"workspaceWrite","writableRoots":[self.request.cwd],"networkAccess":false})
+                        // Write-capable Agents may reach the network (git, package
+                        // registries); a read-only Agent writing its files never does.
+                        let network = self.request.permission != Permission::ReadOnly;
+                        json!({"type":"workspaceWrite","writableRoots":[self.request.cwd],"networkAccess":network})
                     };
                     Ok(Step {
                         writes: vec![json!({"id":2,"method":"turn/start","params":{

@@ -1410,6 +1410,21 @@ fn working_directory_writes_are_confined_and_refused_where_they_cannot_be() {
     assert_eq!(policy["type"], "workspaceWrite");
     assert_eq!(policy["writableRoots"], json!([files(Runtime::Codex).cwd]));
     assert_eq!(policy["networkAccess"], false);
+    // A write-capable Agent may reach the network, e.g. to fetch a repository.
+    let mut p = protocol::Protocol::new(
+        Request {
+            permission: Permission::OnRequest,
+            ..files(Runtime::Codex)
+        },
+        "invocation-write".into(),
+    );
+    p.receive(json!({"id":0,"result":{}})).unwrap();
+    let turn = p
+        .receive(json!({"id":1,"result":{"thread":{"id":"thread-write"}}}))
+        .unwrap();
+    let policy = &turn.writes[0]["params"]["sandboxPolicy"];
+    assert_eq!(policy["type"], "workspaceWrite");
+    assert_eq!(policy["networkAccess"], true);
     // A plain read-only turn stays read-only.
     let mut p = protocol::Protocol::new(
         Request {

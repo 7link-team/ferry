@@ -836,6 +836,9 @@ fn builtin_permissions(role: &str) -> Vec<String> {
             })
             .chain([
                 "pipelines.run".into(),
+                // Developers work on hosts through the terminal (clone, build).
+                "hosts.read".into(),
+                "hosts.terminal".into(),
                 "ai-agents.use".into(),
                 "conversations.read".into(),
                 "conversations.create".into(),
@@ -905,6 +908,8 @@ pub async fn prepare_permissions(s: &AppState) -> Result<()> {
                     || p.starts_with("pipeline-environments.")
                     || p.starts_with("workflows.")
                     || p.starts_with("workflow-groups.")
+                    || (*key == "developer"
+                        && matches!(p.as_str(), "hosts.read" | "hosts.terminal"))
                     || matches!(
                         p.as_str(),
                         "credentials.use"
@@ -1378,6 +1383,10 @@ mod tests {
                 .iter()
                 .any(|prefix| permission.starts_with(prefix))
             });
+            // Developers had no host access before the terminal was added.
+            if *key == "developer" {
+                permissions.retain(|p| p != "hosts.read" && p != "hosts.terminal");
+            }
             permissions.push("legacy.existing.read".into());
             let role = workspace_roles::ActiveModel {
                 id: Set(100 + index as i64),
@@ -1425,9 +1434,15 @@ mod tests {
                     .filter(|p| p.starts_with("notifications.")),
             );
             match *key {
-                "owner" | "admin" | "developer" => expected.extend(
+                "owner" | "admin" => expected.extend(
                     ["read", "create", "update", "delete", "sync"]
                         .map(|action| format!("code-insights.{action}")),
+                ),
+                "developer" => expected.extend(
+                    ["read", "create", "update", "delete", "sync"]
+                        .map(|action| format!("code-insights.{action}"))
+                        .into_iter()
+                        .chain(["hosts.read".into(), "hosts.terminal".into()]),
                 ),
                 "viewer" => expected.push("code-insights.read".into()),
                 "operator" => {}
