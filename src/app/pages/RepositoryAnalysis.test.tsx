@@ -60,7 +60,7 @@ it("exposes every report with workspace and connection scoping and all filters",
   expect(analysisReport("ws", "11", "period").filters!.find(filter => filter.key === "period")!.options).toHaveLength(3);
 });
 
-it("renders source coverage errors and switches the real shared report table", async () => {
+it("renders source coverage errors and opens the analyzer with its three columns", async () => {
   await act(async () => root.render(<RepositoryAnalysis workspace="ws" connectionId="11" permissions={new Set(["repositories.read", "repositories.update"])} />));
   expect(requests.some(request => request.url.includes("/code-connection-analyses/11"))).toBe(true);
   expect(host.textContent).toContain("差异采集未完成");
@@ -70,9 +70,22 @@ it("renders source coverage errors and switches the real shared report table", a
   expect(requests.some(request => request.url.includes("/pipelines"))).toBe(false);
   expect(host.querySelector('[aria-label="六个周期贡献排名"]')).not.toBeNull();
   expect(requests.filter(request => request.url.includes("/code-contributions/ranking?")).length).toBeGreaterThanOrEqual(6);
-  await act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === "提交明细")!.click());
+  await act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === "分析器")!.click());
+  expect(new URLSearchParams(location.search).get("analysis_report")).toBe("analyzer");
+  for (const label of ["条件过滤", "贡献者统计", "提交日志"]) expect(host.querySelector(`[aria-label="${label}"]`), label).not.toBeNull();
   expect(requests.some(request => request.url.includes("/code-contributions/commits?") && request.url.includes("connection_id=11"))).toBe(true);
-  expect(host.textContent).toContain("语言变更");
+  expect(requests.some(request => request.url.includes("/code-contributions/period?") && request.url.includes("period=day"))).toBe(true);
+  await act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === "贡献者")!.click());
+  expect(requests.some(request => request.url.includes("/code-contributions/contributors?"))).toBe(true);
+});
+it("shows a dated coverage start as text in the coverage summary", async () => {
+  const start = Date.UTC(2025, 2, 4, 12);
+  const data = { items: [], total: 0, page: 1, page_size: 20, coverage: { complete: true, start, sources: [{}, {}] }, series: [] };
+  await act(async () => root.render(<AnalysisSummary data={data} kind="overview" />));
+  const status = host.querySelector('[role="status"]')!.textContent!;
+  expect(status).not.toContain("[object Object]");
+  expect(status).toContain("2025");
+  expect(status).toContain("2 个仓库来源");
 });
 
 it("shows a dated coverage start as text in the coverage summary", async () => {
@@ -132,7 +145,7 @@ it("uses stable author identities so authors sharing a display name remain separ
   expect(host.querySelector('[aria-label="趋势作者图例"]')!.textContent).toContain("Alice（second@example.invalid）");
 });
 
-it("uses six compact period charts with fixed UTC periods and one shared filter form", async () => {
+it("uses six compact period charts with fixed UTC periods and an unfiltered home view", async () => {
   expect(overviewPeriods).toHaveLength(6);
   for (const period of overviewPeriods) {
     const config = overviewRanking("ws", "11", period, new Date("2026-03-01T00:00:00Z"));
@@ -147,38 +160,41 @@ it("uses six compact period charts with fixed UTC periods and one shared filter 
   expect(rankingRequests).toHaveLength(6);
   for (const params of rankingRequests) {
     expect(params.get("page")).toBe("1");
-    expect(params.get("authors")).toBe("Alice");
-    expect(params.get("repos")).toBe("team/repo");
+    expect(params.get("authors")).toBeNull();
+    expect(params.get("repos")).toBeNull();
     expect(params.get("since")).not.toBe("2000-01-01");
   }
   expect(requests.filter(request => request.url.includes("/code-contributions/repositories?")).length).toBe(6);
-  expect(host.querySelectorAll('form[aria-label="统一分析筛选"]')).toHaveLength(1);
+  expect(host.querySelector('[aria-label="条件过滤"]')).toBeNull();
   expect(host.querySelectorAll("table")).toHaveLength(0);
-  expect([...host.querySelectorAll("button")].filter(button => button.textContent === "搜索")).toHaveLength(1);
 });
 
-it("commits heatmap shortcuts to both shared filters and the URL without losing other conditions", async () => {
-  history.replaceState({}, "", "/workspaces/ws/code-connections/11?tab=analysis&analysis_report=heatmap&authors=Alice&since=2026-01-01");
+it("applies analyzer filters to the URL and every analyzer request at once", async () => {
+  history.replaceState({}, "", "/workspaces/ws/code-connections/11?tab=analysis&analysis_report=heatmap&since=2026-01-01");
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    requests.push({ url, method: "GET" });
+    const items = url.includes("/ranking?") ? [{ id: "a", authorKey: "41", nickname: "Alice", commits: 3, effectives: 9 }]
+      : url.includes("/repositories?") ? [{ id: "7", repository: "team/repo", contributors: 2 }] : [];
+    return { ok: true, status: 200, json: async () => ({ items, total: items.length, page: 1, page_size: 20 }) };
+  }));
   await act(async () => root.render(<RepositoryAnalysis workspace="ws" connectionId="11" permissions={new Set(["repositories.read"])} />));
-  const click = async (label: string) => {
-    const buttons = [...host.querySelectorAll<HTMLButtonElement>("button")];
-    expect(buttons.map(button => button.textContent).join(" | ")).toContain(label);
-    await act(async () => buttons.find(button => button.textContent === label)!.click());
-  };
-  await click("合并 merge");
-  let params = new URL(requests.at(-1)!.url, location.origin).searchParams;
-  expect(params.get("isMerge")).toBe("1"); expect(params.get("authors")).toBe("Alice");
-  await click("功能 feat");
-  params = new URL(requests.at(-1)!.url, location.origin).searchParams;
-  expect(params.get("messageType")).toBe("feat"); expect(params.get("isMerge")).toBe("0");
-  await click("全部提交");
-  params = new URL(requests.at(-1)!.url, location.origin).searchParams;
-  expect(params.get("messageType")).toBeNull(); expect(params.get("isMerge")).toBe("0,1");
-  await click("全部");
+  expect(host.querySelector('[aria-label="条件过滤"]')).not.toBeNull();
+  expect(host.querySelector('[aria-label="贡献者统计"]')!.textContent).toContain("Alice");
+  expect(host.textContent).toContain("2 位贡献者");
+  const box = (group: string, label: string) => [...host.querySelectorAll(`[aria-label="${group}"] label`)].find(item => item.textContent!.startsWith(label))!.querySelector("input")!;
+  requests = [];
+  await act(async () => box("贡献者", "Alice").click());
+  await act(async () => box("项目", "team/repo").click());
+  expect(new URLSearchParams(location.search).get("authors")).toBe("41");
+  expect(new URLSearchParams(location.search).get("repos")).toBe("7");
+  const commits = new URL(requests.filter(request => request.url.includes("/commits?")).at(-1)!.url, location.origin).searchParams;
+  expect(commits.get("authors")).toBe("41"); expect(commits.get("repos")).toBe("7"); expect(commits.get("since")).toBe("2026-01-01");
+  await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[aria-label="条件过滤"] button')].find(button => button.textContent === "全部")!.click());
   expect(new URLSearchParams(location.search).get("since")).toBeNull();
-  expect(new URLSearchParams(location.search).get("authors")).toBe("Alice");
+  expect(new URLSearchParams(location.search).get("authors")).toBe("41");
+  await act(async () => box("贡献者", "全部").click());
+  expect(new URLSearchParams(location.search).get("authors")).toBeNull();
 });
-
 it("keeps pipeline configuration readable without pipeline permissions and loads options only when allowed", async () => {
   const limited = analysisConfig("ws", "11", new Set(["repositories.read", "repositories.update"]));
   const field = limited.sections[0]!.fields.find(field => field.key === "pipeline_id")!;

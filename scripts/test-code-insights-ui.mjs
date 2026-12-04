@@ -394,7 +394,6 @@ try {
   await page.getByText('4 仓库', { exact: false }).waitFor();
   await page.getByRole('button', { name: /定时刷新/ }).waitFor();
   await page.locator('summary').filter({ hasText: '各仓库覆盖与任务状态' }).click();
-  await page.getByRole('button', { name: '高级筛选', exact: true }).click();
   const markReading = () => page.evaluate(() => {
     const panel = document.querySelector('[role="tabpanel"][data-state="active"]');
     panel.scrollTop = 650;
@@ -408,7 +407,6 @@ try {
   reportGate = new Promise(resolve => { releaseReports = resolve; });
   const beforeReports = reportReads;
   await page.evaluate(() => [...document.querySelectorAll('button')].find(button => button.textContent.trim() === '刷新').click());
-  await page.waitForFunction(() => !document.querySelector('button[aria-expanded="true"]')?.disabled);
   await page.waitForTimeout(250);
   assert(reportReads > beforeReports, 'Refresh requests report data');
   assert(await page.evaluate(() => document.querySelector('ol') === window.readingChart), 'Existing chart remains mounted during refresh');
@@ -420,7 +418,6 @@ try {
   await page.getByText('200', { exact: true }).first().waitFor();
   assert(await page.evaluate(() => Math.abs(window.readingPanel.scrollTop - window.readingOffset) <= 1), 'Data update retains reading position');
   assert(await page.locator('details').first().evaluate(element => element.open), 'Diagnostics expansion survives refresh');
-  assert.equal(await page.getByRole('button', { name: '高级筛选', exact: true }).getAttribute('aria-expanded'), 'true');
   reportVersion = 3;
   insight.repository_count = 12;
   insight.sources[0].synced_at += 15000;
@@ -437,8 +434,12 @@ try {
   await page.screenshot({ path: `${output}/refresh-controls-mobile.png` });
   await page.setViewportSize({ width: 1366, height: 900 });
   await page.screenshot({ path: `${output}/refresh-controls-desktop.png` });
-  await page.getByLabel('报告维度').getByRole('button', { name: '贡献排名', exact: true }).click();
+  await page.getByLabel('报告维度').getByRole('button', { name: '分析器', exact: true }).click();
   await page.getByText('Author 0', { exact: true }).first().waitFor();
+  for (const region of ['条件过滤', '贡献者统计', '提交日志']) await page.getByLabel(region, { exact: true }).waitFor();
+  const columns = await page.evaluate(() => ['条件过滤', '贡献者统计', '提交日志'].map(label => Math.round(document.querySelector(`[aria-label="${label}"]`).getBoundingClientRect().left)));
+  assert(columns[0] < columns[1] && columns[1] < columns[2], `Analyzer columns run filters, statistics, commit log from left to right: ${columns}`);
+  await page.screenshot({ path: `${output}/analyzer-desktop.png`, fullPage: true });
   await page.evaluate(() => { window.readingTable = document.querySelector('table'); });
   await page.getByRole('button', { name: '刷新', exact: true }).last().click();
   assert(await page.evaluate(() => document.querySelector('table') === window.readingTable), 'Report refresh keeps the table mounted');

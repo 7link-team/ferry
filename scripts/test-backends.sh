@@ -36,7 +36,7 @@ run_suite() { # run_suite <name> <port> <database-url-or-empty>
   local name=$1 port=$2 url=$3
   local dir="${TMPDIR:-/tmp}/ferry-test-$name.$$" jar="${TMPDIR:-/tmp}/ferry-jar-$name.$$"
   local log="${TMPDIR:-/tmp}/ferry-test-$name.$$.log"
-  rm -rf "$dir" "$jar"
+  rm -rf "$dir" "$jar" "$jar.admin"
 
   if [ -n "$url" ]; then
     FERRY_DATA_DIR="$dir" FERRY_BIND="127.0.0.1:$port" FERRY_DATABASE_URL="$url" "$BINARY" >"$log" 2>&1 &
@@ -93,7 +93,10 @@ run_suite() { # run_suite <name> <port> <database-url-or-empty>
   ck "identity"         '"拥有者"'      "$(c "$B/me")"
   # Sums are NUMERIC on PostgreSQL and DECIMAL on MySQL; the monitor reader
   # must still see numbers, or storage shows as unknown.
-  ck "monitor storage sums are numbers" '^int int int$' "$(c "$B/platform/monitor/files" | python3 -I -c 'import json,sys;v=json.load(sys.stdin);print(" ".join(type(x).__name__ for x in (v["assets"]["bytes"],v["artifacts"]["bytes"],v["assets"]["count"])))')"
+  # Platform monitor pages need the fixture platform admin, not the tenant user.
+  local admin_jar="$jar.admin"
+  curl -s -H "Content-Type: application/json" -H "X-Ferry-Request: 1" -c "$admin_jar" -o /dev/null     -d '{"email":"platform-fixture@example.invalid","password":"temporary-platform-password"}' "$B/sessions"
+  ck "monitor storage sums are numbers" '^int int int$' "$(curl -s -H "X-Ferry-Request: 1" -b "$admin_jar" "$B/platform/monitor/files" | python3 -I -c 'import json,sys;v=json.load(sys.stdin);print(" ".join(type(x).__name__ for x in (v["assets"]["bytes"],v["artifacts"]["bytes"],v["assets"]["count"])))')"
 
   # The session cookie must be a random secret, not the row's primary key. A
   # snowflake encodes its creation time and a small counter, so a cookie that
@@ -372,7 +375,7 @@ v=json.load(sys.stdin);v.update(name="group-build",repository_id="",target_kind=
   fi
 
   printf '  %-10s %2d passed, %d failed\n' "$name:" "$pass" "$fail"
-  rm -rf "$dir" "$jar" "$log"
+  rm -rf "$dir" "$jar" "$jar.admin" "$log"
   total_fail=$((total_fail + fail))
 }
 

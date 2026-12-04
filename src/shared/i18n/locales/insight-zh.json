@@ -20,5 +20,8 @@
   "removeRepository": "移除仓库 {{repository}}",
   "pipelineFor": "分析流水线 {{repository}}",
   "viewCommit": "在源平台查看提交 {{sha}}",
-  "periodRanking": "{{period}}贡献排名"
+  "periodRanking": "{{period}}贡献排名",
+  "contributorCount": "{{count}} 位贡献者",
+  "timeRange": "时间范围：{{since}} ~ {{until}}",
+  "timeRangeAll": "时间范围：全部"
 }

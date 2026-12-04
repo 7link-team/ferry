@@ -37,9 +37,9 @@ let version = 1, retries = 0;
 const now = Date.now(), iso = offset => new Date(now - offset * 86400000).toISOString().slice(0, 10);
 const source = { repository: 'team/repository', state: 'partial', synced_at: now, coverage_start: null, last_error: 'Fixture: one branch awaits complete diff', job: { state: 'queued', generation: 2, completed_generation: 1 } };
 const series = [
-  { id: 'd1:A', period: iso(3), date: iso(3), nickname: 'Alice', name: 'Alice', email: 'alice@example.invalid', projects: 1, commits: 2, additions: 20, deletions: 5, effectives: 15 },
-  { id: 'd1:B', period: iso(3), date: iso(3), nickname: 'Bob', name: 'Bob', email: 'bob@example.invalid', projects: 1, commits: 1, additions: 12, deletions: 2, effectives: 10 },
-  { id: 'd2:A', period: iso(1), date: iso(1), nickname: 'Alice', name: 'Alice', email: 'alice@example.invalid', projects: 1, commits: 3, additions: 40, deletions: 7, effectives: 33 },
+  { id: 'd1:A', authorKey: '100', period: iso(3), date: iso(3), nickname: 'Alice', name: 'Alice', email: 'alice@example.invalid', projects: 1, commits: 2, additions: 20, deletions: 5, effectives: 15 },
+  { id: 'd1:B', authorKey: '101', period: iso(3), date: iso(3), nickname: 'Bob', name: 'Bob', email: 'bob@example.invalid', projects: 1, commits: 1, additions: 12, deletions: 2, effectives: 10 },
+  { id: 'd2:A', authorKey: '100', period: iso(1), date: iso(1), nickname: 'Alice', name: 'Alice', email: 'alice@example.invalid', projects: 1, commits: 3, additions: 40, deletions: 7, effectives: 33 },
 ];
 const coverage = { complete: false, start: null, sources: [source], timezone: 'UTC' };
 const heatmapSeries = [...new Set(series.map(row => row.date))].map(date => {
@@ -90,7 +90,7 @@ try {
       let items = series;
       if (kind === 'overview') items = [{ id: 'total', projects: 1, commits: 6, additions: 72, deletions: 14, effectives: 58 }];
       if (kind === 'contributors' || kind === 'ranking') items = [series[0], series[1]];
-      if (kind === 'repositories') items = [{ id: 'repository', repository: 'team/repository', nicknames: ['Alice', 'Bob'], commits: 6, additions: 72, deletions: 14, effectives: 58 }];
+      if (kind === 'repositories') items = [{ id: '7', repository: 'team/repository', contributors: 2, commits: 6, additions: 72, deletions: 14, effectives: 58 }];
       if (kind === 'branches') items = [{ id: 'branch', repository: 'team/repository', branchName: 'main', present: true, nicknames: ['Alice', 'Bob'], commits: 6, additions: 72, deletions: 14, effectives: 58 }];
       if (kind === 'commits') items = [{ id: 'commit', repository: 'team/repository', branches: ['main', 'release'], commitHash: 'a'.repeat(40), commitUrl: 'https://example.invalid/team/repository/commit/' + 'a'.repeat(40), message: 'feat: browser fixture', messageType: 'feat', isMerge: false, nickname: 'Alice', authorName: 'Alice', authorEmail: 'alice@example.invalid', date: now, committerDate: now, additions: 20, deletions: 5, effectives: 15, languageStats: { TypeScript: { additions: 20, deletions: 5 } } }];
       return json(envelope(items, url.searchParams, { coverage, ...(['heatmap', 'period'].includes(kind) ? { series: kind === 'heatmap' ? heatmapSeries : series } : {}) }));
@@ -126,54 +126,52 @@ try {
   assert.equal((await page.locator('body').innerText()).includes('Invalid Date'), false);
   assert.equal(await page.getByText('覆盖起点：1970', { exact: false }).count(), 0, 'unknown coverage must not show epoch');
   const report = page.getByRole('region', { name: '贡献分析报告', exact: true });
-  const sharedForm = report.getByRole('form', { name: '统一分析筛选', exact: true });
-  assert.equal(await report.locator('form').count(), 1, 'Overview has exactly one shared filter form');
-  assert.equal(await report.getByRole('button', { name: '搜索', exact: true }).count(), 1);
-  assert.equal(await report.locator('table').count(), 0, 'Overview presents charts rather than stacked CRUD tables');
+  assert.equal(await report.locator('form').count(), 0, 'Home has no filter form');
+  assert.equal(await report.locator('table').count(), 0, 'Home presents charts rather than stacked CRUD tables');
   assert.equal(await page.getByRole('region', { name: '六个周期贡献排名', exact: true }).locator(':scope > div > section').count(), 6);
   await page.waitForLoadState('networkidle');
   await page.evaluate(()=>document.fonts.ready);
   for(const width of [1366,390]) {
     await page.setViewportSize({width,height:900});
     await page.evaluate(()=>document.querySelectorAll('*').forEach(element=>{if(element.scrollTop)element.scrollTop=0;}));
-    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),`Overview fits ${width}px`);
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),`Home fits ${width}px`);
     await page.screenshot({path:resolve(output,`overview-top-${width}.png`)});
     await page.getByRole('region',{name:'六个周期贡献排名',exact:true}).locator(':scope > div > section').first().evaluate(element=>element.scrollIntoView({block:'start'}));
     await page.screenshot({path:resolve(output,`overview-cards-${width}.png`)});
   }
   await page.setViewportSize({width:1280,height:800});
-  checks.push('standalone insight through related connection list, six compact period cards, one shared filter, partial source progress and null coverage');
+  checks.push('standalone insight through related connection list, six compact period cards on an unfiltered home, partial source progress and null coverage');
 
-  await sharedForm.getByLabel('仓库（逗号分隔）', { exact: true }).fill('team/repository');
-  await sharedForm.getByLabel('作者昵称（逗号分隔）', { exact: true }).fill('Alice');
-  await sharedForm.getByLabel('起始日期（UTC）', { exact: true }).fill(iso(30));
-  await sharedForm.getByLabel('截止日期（UTC）', { exact: true }).fill(iso(0));
-  await sharedForm.getByRole('button', { name: '高级筛选', exact: true }).click();
-  await sharedForm.getByLabel('分支（逗号分隔）', { exact: true }).fill('main');
-  await sharedForm.getByLabel('提交类型（逗号分隔）', { exact: true }).fill('feat');
-  await sharedForm.getByLabel('有效变更下限', { exact: true }).fill('1');
-  await sharedForm.getByLabel('有效变更上限', { exact: true }).fill('500');
-  await sharedForm.getByLabel('完整提交 SHA', { exact: true }).fill('a'.repeat(40));
-  await chooseOption(page, '分支历史', '当前可达提交');
-  await chooseOption(page, '合并提交', '包含合并');
-  const filteredStart = requests.length;
-  await sharedForm.getByRole('button', { name: '搜索', exact: true }).click();
-  await page.waitForLoadState('networkidle');
-  const filtered = requests.slice(filteredStart).filter(request => request.path.includes('/reports/'));
-  assert.equal(filtered.length, 13, 'One overview search loads totals and six branch/author pairs');
-  for (const request of filtered) {
-    const params = new URLSearchParams(request.query);
-    for (const [key, expected] of Object.entries({ repos: 'team/repository', authors: 'Alice', branches: 'main', messageType: 'feat', geEffective: '1', leEffective: '500', isMerge: '0,1', history: 'current', commitHash: 'a'.repeat(40) })) assert.equal(params.get(key), expected, `${request.path}: shared ${key}`);
-    if(request.path.endsWith('/overview')) { assert.equal(params.get('since'),iso(30)); assert.equal(params.get('until'),iso(0)); }
-  }
   const firstCard = page.getByRole('region', { name: '六个周期贡献排名', exact: true }).locator(':scope > div > section').first();
   await firstCard.getByRole('button', { name: '贡献排名', exact: true }).click();
-  await page.waitForURL(url => url.searchParams.get('analysis_report') === 'ranking');
-  assert.equal(new URL(page.url()).searchParams.get('authors'), 'Alice', 'Period drilldown retains shared non-date conditions');
-  assert(new URL(page.url()).searchParams.has('since'), 'Period drilldown supplies its date interval');
-  await sharedForm.getByRole('button', { name: '清空', exact: true }).click();
-  await report.getByRole('button', { name: '总览', exact: true }).click();
-  checks.push('all thirteen overview requests share repository/author/branch/advanced filters; period drilldown preserves conditions');
+  await page.waitForURL(url => url.searchParams.get('analysis_report') === 'analyzer');
+  assert(new URL(page.url()).searchParams.has('since'), 'Period drilldown opens the analyzer for its date interval');
+  const filters = page.getByLabel('条件过滤', { exact: true });
+  const box = (group, label) => filters.getByRole('group', { name: group, exact: true }).getByRole('checkbox', { name: new RegExp(`^${label}`) });
+  await box('贡献者', 'Alice').check();
+  await box('项目', 'team/repository').check();
+  await filters.getByRole('button', { name: '更多条件', exact: true }).click();
+  await filters.getByLabel('分支（逗号分隔）', { exact: true }).fill('main');
+  await filters.getByLabel('提交类型（逗号分隔）', { exact: true }).fill('feat');
+  await filters.getByLabel('完整提交 SHA', { exact: true }).fill('a'.repeat(40));
+  await chooseOption(page, '分支历史', '当前可达提交');
+  await chooseOption(page, '合并提交', '包含合并');
+  await filters.getByRole('button', { name: '搜索', exact: true }).click();
+  await filters.getByLabel('有效≥', { exact: true }).fill('1');
+  await filters.getByLabel('有效≤', { exact: true }).fill('500');
+  const filteredStart = requests.length;
+  await filters.getByLabel('有效≤', { exact: true }).press('Enter');
+  await page.waitForLoadState('networkidle');
+  // The contributor and project candidate lists deliberately ignore the selection.
+  const filtered = requests.slice(filteredStart).filter(request => request.path.includes('/reports/') && new URLSearchParams(request.query).has('authors'));
+  for (const kind of ['ranking', 'commits', 'period', 'heatmap']) {
+    const request = filtered.filter(item => item.path.endsWith(`/reports/${kind}`)).at(-1);
+    assert(request, `analyzer reloads ${kind}`);
+    const params = new URLSearchParams(request.query);
+    for (const [key, expected] of Object.entries({ repos: '7', authors: '100', branches: 'main', messageType: 'feat', geEffective: '1', leEffective: '500', isMerge: '0,1', history: 'current', commitHash: 'a'.repeat(40) })) assert.equal(params.get(key), expected, `${kind}: analyzer ${key}`);
+  }
+  checks.push('analyzer: period drilldown, contributor/project checkboxes, effective bounds and more conditions apply to contributors, trend, heatmap and commit log');
+  await page.goto(insightPath);
 
   await page.getByRole('tab',{name:'配置与同步',exact:true}).click();
   await page.getByRole('link',{name:'编辑',exact:true}).waitFor();
@@ -248,84 +246,61 @@ try {
   checks.push('creates independent insight through shared form, same repository selected twice with different mappings');
   await page.goto(insightPath);
 
-  const dimensions = [['contributors', '贡献者'], ['ranking', '贡献排名'], ['repositories', '仓库'], ['branches', '分支'], ['commits', '提交明细'], ['heatmap', '每日热力数据'], ['period', '周期统计'], ['overview', '总览']];
-  await report.getByRole('form', { name: '统一分析筛选', exact: true }).waitFor();
-  await sharedForm.getByLabel('作者昵称（逗号分隔）', { exact: true }).fill('Alice');
-  await sharedForm.getByRole('button', { name: '搜索', exact: true }).click();
+  await report.getByLabel('报告维度', { exact: true }).getByRole('button', { name: '分析器', exact: true }).click();
+  await page.waitForURL(url => url.searchParams.get('analysis_report') === 'analyzer');
   await page.waitForLoadState('networkidle');
-  for (const [kind, label] of dimensions) {
-    if (kind === 'branches') await sharedForm.getByRole('button', { name: '高级筛选', exact: true }).click();
-    const [response] = await Promise.all([
-      page.waitForResponse(response => new URL(response.url()).pathname.endsWith(`/reports/${kind}`) && response.ok()),
-      page.getByRole('button', { name: label, exact: true }).click(),
-    ]);
-    await page.waitForURL(url => url.searchParams.get('analysis_report') === (kind === 'overview' ? null : kind));
-    await page.waitForLoadState('networkidle');
-    assert.equal(new URL(response.url()).searchParams.get('authors'),'Alice',`${kind}: dimension switches retain the shared author condition`);
-    assert.equal(await report.locator('form').count(), 1, `${kind}: exactly one shared filter form`);
-    if(kind === 'overview') { assert.equal(await report.locator('table').count(),0); continue; }
-    await report.locator('tbody tr').first().waitFor();
-    const visibleRow = report.locator('tbody tr').first();
-    await visibleRow.scrollIntoViewIfNeeded();
-    assert(await visibleRow.evaluate(element => { let node = element.parentElement; const row = element.getBoundingClientRect(); while (node) { const style = getComputedStyle(node); if (['auto', 'scroll', 'hidden'].includes(style.overflowY)) { const bounds = node.getBoundingClientRect(); if (Math.min(bounds.bottom, row.bottom) - Math.max(bounds.top, row.top) < 10) return false; } node = node.parentElement; } return true; }), `${kind}: rows must remain visible below filters and charts`);
-    if (kind === 'commits') {
-      const link = page.getByRole('link', { name: '在源平台查看提交 ' + 'a'.repeat(40), exact: true });
-      assert.equal(await link.getAttribute('href'), 'https://example.invalid/team/repository/commit/' + 'a'.repeat(40));
-      const identityCell = visibleRow.getByRole('cell').filter({ has: link });
-      assert.match(await identityCell.innerText(), /team\/repository\s+main\s+release\s+a{40}/, 'repository, branches and SHA share the identity column');
-      assert.match(await visibleRow.getByRole('cell').filter({ hasText: 'alice@example.invalid' }).innerText(), /Alice\s+Alice\s+alice@example\.invalid/, 'nickname, name and email share the author column');
-    }
-    if (kind === 'heatmap') {
-      assert((await report.locator('svg rect').count()) > 0);
-      assert((await report.locator('svg text').count()) >= 8, 'calendar axes show weekdays and months');
-      await report.locator(`svg rect[aria-label="${iso(3)}"]`).hover();
-      const tooltip = page.getByRole('tooltip'); await tooltip.waitFor();
-      assert.match(await tooltip.innerText(), /Alice[\s\S]*Bob/);
-      assert.match(await tooltip.innerText(), /新增行\s*32/);
-      await page.mouse.move(0, 0);
-    }
-    if (kind === 'period') {
-      assert.equal(await report.locator('[data-author]').count(), 2);
-      assert((await report.locator('svg text').count()) >= 5, 'trend has visible date and value scales');
-      await report.locator(`svg circle[aria-label="Alice ${iso(3)}"]`).hover();
-      const tooltip = page.getByRole('tooltip'); await tooltip.waitFor();
-      assert.match(await tooltip.innerText(), /Alice/);
-      assert.match(await tooltip.innerText(), /新增行\s*20/);
-      await page.mouse.move(0, 0);
-      await report.locator('svg[role="img"]').scrollIntoViewIfNeeded(); await page.screenshot({ path: resolve(output, 'desktop-trend.png') });
-    }
+  const columns = await page.evaluate(() => ['条件过滤', '贡献者统计', '提交日志'].map(label => Math.round(document.querySelector(`[aria-label="${label}"]`).getBoundingClientRect().left)));
+  assert(columns[0] < columns[1] && columns[1] < columns[2], `1280px analyzer: filters, statistics, commit log from left to right: ${columns}`);
+  const statistics = page.getByLabel('贡献者统计', { exact: true });
+  assert.match(await statistics.locator('tbody tr').first().innerText(), /Alice\s+2\s+20\s+5\s+15\s+1/, 'contributor row shows commits, added, deleted, effective and projects');
+  const log = page.getByLabel('提交日志', { exact: true });
+  const link = log.getByRole('link', { name: '在源平台查看提交 ' + 'a'.repeat(40), exact: true });
+  assert.equal(await link.getAttribute('href'), 'https://example.invalid/team/repository/commit/' + 'a'.repeat(40));
+  assert.match(await log.locator('[data-commit]').first().innerText(), /feat: browser fixture[\s\S]*team\/repository[\s\S]*\+20[\s\S]*-5[\s\S]*Alice/, 'commit entry shows message, repository, line counts and author');
+  const trend = page.getByLabel('提交统计', { exact: true });
+  assert.equal(await trend.locator('[data-author]').count(), 2);
+  assert((await trend.locator('svg text').count()) >= 5, 'trend has visible date and value scales');
+  await trend.locator(`svg circle[aria-label="Alice ${iso(3)}"]`).hover();
+  let tooltip = page.getByRole('tooltip'); await tooltip.waitFor();
+  assert.match(await tooltip.innerText(), /Alice/);
+  assert.match(await tooltip.innerText(), /新增行\s*20/);
+  await page.mouse.move(0, 0);
+  await trend.locator('svg[role="img"]').scrollIntoViewIfNeeded(); await page.screenshot({ path: resolve(output, 'desktop-trend.png') });
+  assert((await report.locator('svg rect').count()) > 0);
+  await report.locator(`svg rect[aria-label="${iso(3)}"]`).hover();
+  tooltip = page.getByRole('tooltip'); await tooltip.waitFor();
+  assert.match(await tooltip.innerText(), /Alice[\s\S]*Bob/);
+  assert.match(await tooltip.innerText(), /新增行\s*32/);
+  await page.mouse.move(0, 0);
+  for (const value of ['week', 'month']) {
+    const response = page.waitForResponse(item => { const url = new URL(item.url()); return url.pathname.endsWith('/reports/period') && url.searchParams.get('period') === value; });
+    await trend.getByRole('button', { name: value === 'week' ? '周' : '月', exact: true }).click(); await response;
   }
-  checks.push('all eight shared-filter report views, repository aggregation, source commit link, branch membership, heatmap and per-author trend');
+  checks.push('analyzer three columns: contributor totals, source commit link in the commit log, per-author trend with day/week/month, heatmap tooltip');
 
-  await page.getByRole('button', { name: '每日热力数据', exact: true }).click();
-  const shortcuts = page.getByRole('group', { name: '热力图提交类型', exact: true });
-  for (const [label, merge, messageType] of [['全部提交', '0,1', null], ['修复 fix', '0', 'fix'], ['功能 feat', '0', 'feat'], ['合并 merge', '1', null]]) {
-    const response = page.waitForResponse(value => { const url = new URL(value.url()); return url.pathname.endsWith('/heatmap') && url.searchParams.get('isMerge') === merge && url.searchParams.get('messageType') === messageType; });
-    await shortcuts.getByRole('button', { name: label, exact: true }).click(); await response;
-  }
-  for (const label of ['今天', '昨天', '本周', '上周', '上上周', '本月', '上月', '上上月', '全部', '默认（已采集范围）']) {
+  for (const label of ['今天', '昨天', '本周', '上周', '上上周', '本月', '上月', '上上月', '全部']) {
     await page.getByRole('group', { name: '日期快捷条件（UTC）', exact: true }).getByRole('button', { name: label, exact: true }).click();
-    await page.waitForFunction(expected => { const params = new URLSearchParams(location.search); return expected ? params.has('since') && params.has('until') : !params.has('since') && !params.has('until'); }, !['全部', '默认（已采集范围）'].includes(label));
+    await page.waitForFunction(expected => { const params = new URLSearchParams(location.search); return expected ? params.has('since') && params.has('until') : !params.has('since') && !params.has('until'); }, label !== '全部');
   }
-  checks.push('all date presets commit URL filters; heatmap all/fix/feat/merge request semantics');
-
-  // URL updates precede the async report reload; wait for the final report
-  // before scrolling a chart that the pending reload can replace.
+  checks.push('all date presets commit URL filters');
+  await report.getByLabel('报告维度', { exact: true }).getByRole('button', { name: '贡献者', exact: true }).click();
+  await page.waitForURL(url => url.searchParams.get('analysis_report') === 'contributors');
+  await report.locator('tbody').getByText('alice@example.invalid', { exact: true }).first().waitFor();
+  await report.locator('tbody').getByText('bob@example.invalid', { exact: true }).first().waitFor();
+  checks.push('contributors view lists every contributor');
   await page.waitForLoadState('networkidle');
-  await report.locator('svg[role="img"]').waitFor();
 
   for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
     await page.setViewportSize(viewport);
-    await report.locator('svg[role="img"]').evaluate(node => node.scrollIntoView({ block: 'center' }));
+    await page.goto(insightPath+'?analysis_report=analyzer');
+    await page.getByLabel('提交日志', { exact: true }).locator('[data-commit]').first().waitFor();
     const width = await page.evaluate(() => ({ document: document.documentElement.scrollWidth, viewport: innerWidth }));
     assert(width.document <= width.viewport + 1, `page overflow at ${viewport.width}: ${JSON.stringify(width)}`);
-    await page.screenshot({ path: resolve(output, `${viewport.width}-heatmap.png`) });
+    await page.screenshot({ path: resolve(output, `${viewport.width}-analyzer.png`) });
     await page.goto(insightPath+'/edit');
     await page.getByLabel('洞察名称',{exact:true}).waitFor();
     const formWidth=await page.locator('form').evaluate(node=>node.getBoundingClientRect().width);
     assert(formWidth<=viewport.width+1,'shared edit form fits viewport');
-    await page.goto(insightPath+'?analysis_report=heatmap');
-    await report.locator('svg[role="img"]').waitFor();
   }
   checks.push('1280x800 and 390x844 viewport, document overflow, shared edit form bounds and screenshots');
 
@@ -341,18 +316,19 @@ try {
     await page.waitForURL(url=>url.pathname.startsWith(`/${locale}/`));
   }
   await page.setViewportSize({ width: 1366, height: 900 });
-  await page.goto(`${origin}/zh-CN/workspaces/2/code-insights/31?analysis_report=period`);
+  await page.goto(`${origin}/zh-CN/workspaces/2/code-insights/31?analysis_report=analyzer`);
   for (const locale of ['en-US', 'zh-CN', 'zh-TW', 'ja-JP', 'ko-KR', 'ms-MY']) {
     await switchLocale(locale);
     const localizedReport = page.getByRole('region', { name: insightLabel('贡献分析报告', locale), exact: true });
-    await localizedReport.getByRole('button', { name: insightLabel('周期统计', locale), exact: true }).waitFor();
-    await localizedReport.locator('svg[role="img"]').waitFor();
-    assert.equal(await localizedReport.locator('[data-author="Alice"]').count(), 1);
-    assert.equal(await localizedReport.getByRole('group', { name: insightLabel('日期快捷条件（UTC）', locale), exact: true }).count(), 1);
-    assert.equal(await localizedReport.getByRole('group', { name: insightLabel('日期快捷条件（UTC）', locale), exact: true }).getByRole('button', { name: insightLabel('全部', locale), exact: true }).count(), 1);
+    await localizedReport.getByRole('button', { name: insightLabel('分析器', locale), exact: true }).waitFor();
+    await localizedReport.locator('svg[role="img"]').first().waitFor();
+    assert.equal(await localizedReport.getByLabel(insightLabel('提交统计', locale), { exact: true }).locator('[data-author="Alice"]').count(), 1);
+    const presets = localizedReport.getByRole('group', { name: insightLabel('日期快捷条件（UTC）', locale), exact: true });
+    assert.equal(await presets.count(), 1);
+    assert.equal(await presets.getByRole('button', { name: insightLabel('全部', locale), exact: true }).count(), 1);
   }
   await switchLocale('zh-CN');
-  checks.push('all six locales translate live report dimensions, date presets and chart labels while preserving author identities');
+  checks.push('all six locales translate the analyzer, date presets and chart labels while preserving author identities');
 
   source.job.effective_state = 'queued';
   await page.goto(insightPath);
@@ -438,7 +414,7 @@ try {
   checks.push('repository events navigation is above insights, reads all workspace events, and honors repository read permission');
 
   assert.deepEqual(unexpected, []); assert.deepEqual(errors, []); assert.deepEqual(consoleErrors, []);
-  await writeFile(resolve(output, 'result.json'), JSON.stringify({ scope: 'Real Chromium application, fixture APIs only; no private provider or backend persistence claim', checks, pageErrors: errors, consoleErrors, screenshots: ['overview-top-1366.png','overview-cards-1366.png','overview-top-390.png','overview-cards-390.png','status-blocked-1366.png','status-blocked-390.png','desktop-trend.png', '1280-heatmap.png', '390-heatmap.png'] }, null, 2));
+  await writeFile(resolve(output, 'result.json'), JSON.stringify({ scope: 'Real Chromium application, fixture APIs only; no private provider or backend persistence claim', checks, pageErrors: errors, consoleErrors, screenshots: ['overview-top-1366.png','overview-cards-1366.png','overview-top-390.png','overview-cards-390.png','status-blocked-1366.png','status-blocked-390.png','desktop-trend.png', '1280-analyzer.png', '390-analyzer.png'] }, null, 2));
   for (const check of checks) console.log('PASS:', check);
   console.log('PASS: zero runtime page errors, zero browser console errors. Fixture API browser scope only. Artifacts:', output);
 } catch (error) {
