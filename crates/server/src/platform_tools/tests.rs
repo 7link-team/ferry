@@ -667,6 +667,9 @@ async fn registered_read_operations_never_regain_invokers_full_role() {
         if path.ends_with("/branches") {
             path.push_str("?url=https%3A%2F%2Fexample.invalid%2Fsource.git");
         }
+        if path.ends_with("/native-sessions") {
+            path.push_str("?agent_id=1");
+        }
         let response = dispatch(
             &s,
             scope.clone(),
