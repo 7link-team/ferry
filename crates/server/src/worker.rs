@@ -24,6 +24,9 @@ pub struct Worker {
     id: i64,
     instance: String,
     started_at: i64,
+    /// New on every start: tells this process apart from a restart that got
+    /// the same worker id back.
+    boot: String,
     report_tick: tokio::sync::watch::Sender<()>,
 }
 impl Worker {
@@ -108,8 +111,15 @@ impl Worker {
             id,
             instance: instance.into(),
             started_at: now,
+            boot: uuid::Uuid::new_v4().simple().to_string(),
             report_tick,
         })
+    }
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+    pub fn boot(&self) -> &str {
+        &self.boot
     }
     pub async fn describe(&self, s: &crate::state::AppState) -> anyhow::Result<()> {
         let hostname = std::env::var("COMPUTERNAME")
@@ -134,7 +144,7 @@ impl Worker {
             .iter()
             .map(|(template, stat)| serde_json::json!({"template":template,"metrics":stat}))
             .collect::<Vec<_>>();
-        let info = serde_json::json!({"hostname":hostname,"addresses":addresses,"bind":s.bind.to_string(),"version":env!("CARGO_PKG_VERSION"),"os":std::env::consts::OS,"arch":std::env::consts::ARCH,"started_at":self.started_at,"cluster":s.cluster.is_some(),"resources":resources,"database_pool":crate::platform_monitor::database::pool(&s.db),"sql":sql});
+        let info = serde_json::json!({"hostname":hostname,"addresses":addresses,"bind":s.bind.to_string(),"version":env!("CARGO_PKG_VERSION"),"os":std::env::consts::OS,"arch":std::env::consts::ARCH,"started_at":self.started_at,"cluster":s.cluster.is_some(),"resources":resources,"database_pool":crate::platform_monitor::database::pool(&s.db),"sql":sql,"boot":self.boot,"scheduler_protocol":crate::scheduler::nodes::PROTOCOL,"scheduler":s.scheduler.counters()});
         Entity::update_many()
             .col_expr(Column::Info, Expr::value(Some(info.to_string())))
             .filter(Column::WorkerId.eq(self.id))
@@ -196,6 +206,21 @@ impl Worker {
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn describe_reports_boot_and_scheduler_protocol() {
+        let (_dir, s) = crate::agents::tests::setup().await;
+        let worker = Worker::allocate(&s.db, "describe-test").await.unwrap();
+        assert_eq!(worker.boot().len(), 32);
+        worker.describe(&s).await.unwrap();
+        let nodes = crate::scheduler::nodes::live(&s.db, crate::db::now())
+            .await
+            .unwrap();
+        let me = nodes.iter().find(|n| n.worker_id == worker.id()).unwrap();
+        assert_eq!(me.boot, worker.boot());
+        assert_eq!(me.protocol, crate::scheduler::nodes::PROTOCOL);
+        assert!(me.info["scheduler"].is_object());
+    }
     use super::*;
     use crate::lock::tests::database;
     #[tokio::test]

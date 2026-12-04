@@ -187,6 +187,7 @@ async fn main() -> anyhow::Result<()> {
     let s: state::AppState = Arc::new(state::State {
         monitor,
         host_monitor: Default::default(),
+        scheduler: scheduler::Handle::new(worker.id(), worker.boot().into()),
         cluster,
         db,
         data_dir: cfg.data_dir.clone(),

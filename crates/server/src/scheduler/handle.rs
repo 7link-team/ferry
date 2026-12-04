@@ -1,0 +1,175 @@
+//! This node's view of the scheduler, shared through `AppState`.
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+use tokio::sync::mpsc;
+
+/// One task handed to this node.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Dispatch {
+    pub key: String,
+    /// The `scheduler_runs` row, or 0 for an unrecorded (sub-minute) trigger.
+    pub run_id: i64,
+    pub shard: Option<(u32, u32)>,
+    pub params: serde_json::Value,
+}
+
+#[derive(Default)]
+struct Counter {
+    ok: u64,
+    failed: u64,
+    last_ok_at: i64,
+    last_failed_at: i64,
+    last_ms: i64,
+}
+
+struct Inner {
+    worker_id: i64,
+    boot: String,
+    active: AtomicBool,
+    assignments: Mutex<HashMap<String, (i64, Vec<i64>)>>,
+    counters: Mutex<HashMap<&'static str, Counter>>,
+    sender: mpsc::UnboundedSender<Dispatch>,
+    receiver: Mutex<Option<mpsc::UnboundedReceiver<Dispatch>>>,
+}
+
+/// The default handle (worker 0, never active) keeps every old code path:
+/// tests and processes without a scheduler behave exactly as before.
+#[derive(Clone)]
+pub struct Handle(Arc<Inner>);
+
+impl Default for Handle {
+    fn default() -> Self {
+        Self::new(0, String::new())
+    }
+}
+
+impl Handle {
+    pub fn new(worker_id: i64, boot: String) -> Self {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        Self(Arc::new(Inner {
+            worker_id,
+            boot,
+            active: AtomicBool::new(false),
+            assignments: Mutex::default(),
+            counters: Mutex::default(),
+            sender,
+            receiver: Mutex::new(Some(receiver)),
+        }))
+    }
+    pub fn worker_id(&self) -> i64 {
+        self.0.worker_id
+    }
+    pub fn boot(&self) -> &str {
+        &self.0.boot
+    }
+    pub fn active(&self) -> bool {
+        self.0.active.load(Ordering::Acquire)
+    }
+    pub fn set_active(&self, on: bool) {
+        self.0.active.store(on, Ordering::Release);
+    }
+    pub fn set_assignment(&self, key: &str, epoch: i64, nodes: Vec<i64>) {
+        lock(&self.0.assignments).insert(key.to_owned(), (epoch, nodes));
+    }
+    /// Whether this node handles item `id` of resident task `key`. While the
+    /// scheduler is off every node handles everything, as before.
+    pub fn owns(&self, key: &str, id: i64) -> bool {
+        if !self.active() {
+            return true;
+        }
+        self.shard(key)
+            .is_some_and(|shard| super::routing::owns(id, shard))
+    }
+    pub fn shard(&self, key: &str) -> Option<(u32, u32)> {
+        let assignments = lock(&self.0.assignments);
+        let (_, nodes) = assignments.get(key)?;
+        super::routing::shard_of(nodes, self.0.worker_id)
+    }
+    pub fn assignment(&self, key: &str) -> Option<(i64, Vec<i64>)> {
+        lock(&self.0.assignments).get(key).cloned()
+    }
+    pub fn record(&self, key: &'static str, ok: bool, elapsed_ms: i64) {
+        let now = crate::db::now();
+        let mut counters = lock(&self.0.counters);
+        let counter = counters.entry(key).or_default();
+        if ok {
+            counter.ok += 1;
+            counter.last_ok_at = now;
+        } else {
+            counter.failed += 1;
+            counter.last_failed_at = now;
+        }
+        counter.last_ms = elapsed_ms;
+    }
+    pub fn counters(&self) -> serde_json::Value {
+        let counters = lock(&self.0.counters);
+        serde_json::Value::Object(
+            counters
+                .iter()
+                .map(|(key, c)| {
+                    (
+                        (*key).to_owned(),
+                        serde_json::json!({"ok":c.ok,"failed":c.failed,"last_ok_at":c.last_ok_at,"last_failed_at":c.last_failed_at,"last_ms":c.last_ms}),
+                    )
+                })
+                .collect(),
+        )
+    }
+    pub fn sender(&self) -> mpsc::UnboundedSender<Dispatch> {
+        self.0.sender.clone()
+    }
+    /// The executor takes the receiving end once.
+    pub fn take_receiver(&self) -> Option<mpsc::UnboundedReceiver<Dispatch>> {
+        lock(&self.0.receiver).take()
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handle_defaults_to_old_behaviour() {
+        let handle = Handle::default();
+        assert!(!handle.active());
+        assert!(handle.owns("health.checks", 7));
+        assert_eq!(handle.shard("health.checks"), None);
+    }
+
+    #[test]
+    fn owns_follows_assignment() {
+        let handle = Handle::new(5, "boot".into());
+        handle.set_active(true);
+        assert!(!handle.owns("health.checks", 1), "no assignment yet");
+        handle.set_assignment("health.checks", 1, vec![3, 5]);
+        assert_eq!(handle.shard("health.checks"), Some((1, 2)));
+        assert!(handle.owns("health.checks", 1));
+        assert!(!handle.owns("health.checks", 2));
+        handle.set_assignment("health.checks", 2, vec![]);
+        assert!(!handle.owns("health.checks", 1), "paused");
+        handle.set_active(false);
+        assert!(handle.owns("health.checks", 2), "scheduler off: everything");
+    }
+
+    #[test]
+    fn counters_accumulate() {
+        let handle = Handle::new(5, "boot".into());
+        handle.record("alerts.evaluate", true, 12);
+        handle.record("alerts.evaluate", false, 30);
+        let value = handle.counters();
+        assert_eq!(value["alerts.evaluate"]["ok"], 1);
+        assert_eq!(value["alerts.evaluate"]["failed"], 1);
+        assert_eq!(value["alerts.evaluate"]["last_ms"], 30);
+        assert!(handle.take_receiver().is_some());
+        assert!(handle.take_receiver().is_none());
+    }
+}

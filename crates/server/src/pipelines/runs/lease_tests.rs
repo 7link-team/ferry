@@ -41,6 +41,7 @@ pub(crate) fn run(id: i64) -> runs::Model {
 fn state(db: DatabaseConnection, dir: &std::path::Path, node: u16) -> AppState {
     std::sync::Arc::new(crate::state::State {
         host_monitor: Default::default(),
+        scheduler: Default::default(),
         monitor: Default::default(),
         cluster: None,
         ids: std::sync::Arc::new(

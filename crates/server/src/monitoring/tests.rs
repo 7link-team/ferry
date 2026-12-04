@@ -137,6 +137,7 @@ async fn fixture(address: String) -> (tempfile::TempDir, AppState, checks::Model
         vault: crate::vault::Vault::open(directory.path(), true).unwrap(),
         cluster: None,
         host_monitor: Default::default(),
+        scheduler: Default::default(),
         monitor: Default::default(),
     });
     let mut check = row();

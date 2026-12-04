@@ -15,6 +15,7 @@ pub struct State {
     pub cluster: Option<Arc<crate::cluster::Cluster>>,
     pub host_monitor: crate::hosts::monitor::Store,
     pub monitor: crate::platform_monitor::Store,
+    pub scheduler: crate::scheduler::Handle,
 }
 pub type AppState = Arc<State>;
 
