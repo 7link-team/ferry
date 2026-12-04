@@ -1,3 +1,4 @@
+import { ExternalLink, Pause, Pencil, Play, RotateCcw, ScrollText } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { api, errorText } from "../shared/api/api";
 import { commonText as t, type TextValues } from "../shared/i18n/i18n";
@@ -88,7 +89,7 @@ function scheduleFields(row: SchedulerTask): FormField<Record<string, unknown>>[
 
 function LastCell({ last }: { last: Last }) {
   if (!last) return <>—</>;
-  return <div>{stateText(last.state)}{last.node ? ` · ${text("nodeShort", { node: last.node })}` : ""}<p className="text-xs text-muted-foreground"><WorkspaceDate value={last.at} /></p></div>;
+  return <div>{stateText(last.state)} · {text("nodeShort", { node: last.node })}<p className="text-xs text-muted-foreground"><WorkspaceDate value={last.at} /></p></div>;
 }
 
 export const taskList: ListConfig<SchedulerTask> = {
@@ -113,16 +114,16 @@ export const taskList: ListConfig<SchedulerTask> = {
     { key: "next_at", label: "Next", labelKey: "resource-domain:monitor.scheduler.next", render: row => row.enabled && row.next_at > 0 ? <WorkspaceDate value={row.next_at} /> : "—" },
   ],
   actions: [
-    { label: "Run once", labelKey: "resource-domain:monitor.scheduler.runOnce", showLabel: true, when: row => row.task_kind !== "resident", action: runOnce },
-    { label: "Pause", labelKey: "resource-domain:monitor.scheduler.pause", when: row => row.enabled, action: row => setEnabled(row, false) },
-    { label: "Resume", labelKey: "resource-domain:monitor.scheduler.resume", when: row => !row.enabled, action: row => setEnabled(row, true) },
-    { label: "Edit schedule", labelKey: "resource-domain:monitor.scheduler.edit", parameters: scheduleFields,
+    { label: "Run once", labelKey: "resource-domain:monitor.scheduler.runOnce", showLabel: true, icon: <Play />, when: row => row.task_kind !== "resident", action: runOnce },
+    { label: "Pause", labelKey: "resource-domain:monitor.scheduler.pause", icon: <Pause />, when: row => row.enabled, action: row => setEnabled(row, false) },
+    { label: "Resume", labelKey: "resource-domain:monitor.scheduler.resume", icon: <RotateCcw />, when: row => !row.enabled, action: row => setEnabled(row, true) },
+    { label: "Edit schedule", labelKey: "resource-domain:monitor.scheduler.edit", icon: <Pencil />, parameters: scheduleFields,
       initialValues: row => ({ enabled: row.enabled, schedule_kind: row.schedule_kind, schedule: row.schedule, timezone: row.timezone, routing: row.routing, timeout_ms: row.timeout_ms, max_retries: row.max_retries, retry_delay_ms: row.retry_delay_ms, log_success: row.log_success }),
       action: (row, values) => saveSchedule(row, values ?? {}) },
-    { label: "View runs", labelKey: "resource-domain:monitor.scheduler.viewRuns",
+    { label: "View runs", labelKey: "resource-domain:monitor.scheduler.viewRuns", icon: <ScrollText />,
       to: () => ({ workspace: "_platform", item: "monitor", id: "scheduler", mode: "view" }),
       query: row => row.kind === "builtin" ? { tab: "runs", "scheduler_runs.task_key": row.key! } : { tab: "runs", "scheduler_runs.job_id": row.id! } },
-    { label: "Open in workspace", labelKey: "resource-domain:monitor.scheduler.openWorkspace", newTab: true, when: row => row.kind === "workspace",
+    { label: "Open in workspace", labelKey: "resource-domain:monitor.scheduler.openWorkspace", icon: <ExternalLink />, newTab: true, when: row => row.kind === "workspace",
       to: row => ({ workspace: row.workspace_id, ...(row.scope ? { group: row.scope } : {}), item: "cron-jobs", id: row.id!, mode: "edit" }) },
   ],
 };
@@ -150,19 +151,19 @@ const runList: ListConfig<Run> = {
     { key: "task_key", label: "Task", labelKey: "resource-domain:monitor.scheduler.task.label", type: "text" },
     { key: "job_id", label: "Workspace task", labelKey: "resource-domain:monitor.scheduler.jobId", type: "text" },
     { key: "node", label: "Node", labelKey: "resource-domain:monitor.scheduler.node", type: "number" },
-    { key: "state", label: "State", labelKey: "resource-domain:monitor.scheduler.status", type: "select", options: ["queued", "running", "succeeded", "failed", "skipped", "lost"].map(value => ({ value, label: value, labelKey: `resource-domain:monitor.scheduler.state.${value}` })) },
+    { key: "state", label: "State", labelKey: "resource-domain:monitor.scheduler.status", type: "select", options: ["queued", "running", "succeeded", "failed", "timeout", "skipped", "lost", "released"].map(value => ({ value, label: value, labelKey: `resource-domain:monitor.scheduler.state.${value}` })) },
   ],
   columns: [
     { key: "scheduled_at", label: "Time", labelKey: "resource-domain:monitor.scheduler.time", render: run => <WorkspaceDate value={run.scheduled_at} /> },
     { key: "task_key", label: "Task", labelKey: "resource-domain:monitor.scheduler.task.label", render: run => run.task_kind === "builtin" ? taskName(run.task_key) : <div>{run.workspace_name || run.workspace_id}<p className="text-xs text-muted-foreground">{text("jobShort", { id: run.job_id })}</p></div> },
     { key: "trigger", label: "Trigger", labelKey: "resource-domain:monitor.scheduler.trigger", render: run => text(`triggerKind.${run.trigger}`) },
-    { key: "node", label: "Node", labelKey: "resource-domain:monitor.scheduler.node", render: run => run.node ? `${run.node}${run.shard ? ` · ${run.shard.index + 1}/${run.shard.total}` : ""}` : "—" },
+    { key: "node", label: "Node", labelKey: "resource-domain:monitor.scheduler.node", render: run => `${run.node}${run.shard ? ` · ${run.shard.index + 1}/${run.shard.total}` : ""}` },
     { key: "state", label: "State", labelKey: "resource-domain:monitor.scheduler.status", render: run => stateText(run.state) },
     { key: "elapsed_ms", label: "Duration", labelKey: "resource-domain:monitor.scheduler.elapsed", render: run => run.elapsed_ms == null ? "—" : `${(run.elapsed_ms / 1000).toFixed(1)} s` },
     { key: "message", label: "Message", labelKey: "resource-domain:monitor.scheduler.message", render: run => <span className="whitespace-normal break-words">{run.message || "—"}</span> },
   ],
   actions: [
-    { label: "Run details", labelKey: "resource-domain:monitor.scheduler.runDetails", newTab: true, when: run => run.task_kind === "workspace" && run.ref_id !== "0",
+    { label: "Run details", labelKey: "resource-domain:monitor.scheduler.runDetails", icon: <ExternalLink />, newTab: true, when: run => run.task_kind === "workspace" && run.ref_id !== "0",
       to: run => ({ workspace: run.workspace_id, item: "cron-runs", id: run.ref_id, mode: "view" }) },
   ],
 };

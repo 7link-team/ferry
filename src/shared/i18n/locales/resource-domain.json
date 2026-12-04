@@ -1392,7 +1392,10 @@
     "monitor.scheduler.task.recovery.orphans": "Recovery of lost work",
     "monitor.scheduler.task.alerts.evaluate": "Alert evaluation",
     "monitor.scheduler.task.health.checks": "Health checks",
-    "monitor.scheduler.task.repositories.poll": "Repository polling"
+    "monitor.scheduler.task.repositories.poll": "Repository polling",
+    "monitor.scheduler.triggerKind.assign": "Shard assignment",
+    "monitor.scheduler.state.released": "Released",
+    "monitor.scheduler.state.timeout": "Timed out"
   },
   "zh-CN": {
     "runner.scopeFallback": "节点未上报服务安装方式。下方默认生成系统服务安装命令，不代表现有代理以系统服务运行；需要安装到当前用户时可切换。",
@@ -2787,7 +2790,10 @@
     "monitor.scheduler.task.recovery.orphans": "失联任务恢复",
     "monitor.scheduler.task.alerts.evaluate": "告警评估",
     "monitor.scheduler.task.health.checks": "健康检查",
-    "monitor.scheduler.task.repositories.poll": "仓库轮询"
+    "monitor.scheduler.task.repositories.poll": "仓库轮询",
+    "monitor.scheduler.triggerKind.assign": "分片分配",
+    "monitor.scheduler.state.released": "已收回",
+    "monitor.scheduler.state.timeout": "超时"
   },
   "zh-TW": {
     "runner.scopeFallback": "節點未回報服務安裝方式。下方預設產生系統服務安裝命令，不代表現有代理以系統服務運行；需要安裝到目前使用者時可切換。",
@@ -4182,7 +4188,10 @@
     "monitor.scheduler.task.recovery.orphans": "失聯任務恢復",
     "monitor.scheduler.task.alerts.evaluate": "告警評估",
     "monitor.scheduler.task.health.checks": "健康檢查",
-    "monitor.scheduler.task.repositories.poll": "儲存庫輪詢"
+    "monitor.scheduler.task.repositories.poll": "儲存庫輪詢",
+    "monitor.scheduler.triggerKind.assign": "分片分配",
+    "monitor.scheduler.state.released": "已收回",
+    "monitor.scheduler.state.timeout": "逾時"
   },
   "ja-JP": {
     "runner.scopeFallback": "ノードからサービスのインストール範囲が報告されていません。コマンドの既定値はシステムサービスですが、現在のエージェントの実行方式を示すものではありません。必要に応じて現在のユーザーに切り替えてください。",
@@ -5577,7 +5586,10 @@
     "monitor.scheduler.task.recovery.orphans": "失われた作業の復旧",
     "monitor.scheduler.task.alerts.evaluate": "アラートの評価",
     "monitor.scheduler.task.health.checks": "ヘルスチェック",
-    "monitor.scheduler.task.repositories.poll": "リポジトリのポーリング"
+    "monitor.scheduler.task.repositories.poll": "リポジトリのポーリング",
+    "monitor.scheduler.triggerKind.assign": "シャード割り当て",
+    "monitor.scheduler.state.released": "解放済み",
+    "monitor.scheduler.state.timeout": "タイムアウト"
   },
   "ko-KR": {
     "runner.scopeFallback": "노드가 서비스 설치 범위를 보고하지 않았습니다. 명령의 기본값은 시스템 서비스이며 현재 에이전트의 실행 방식을 뜻하지 않습니다. 필요하면 현재 사용자로 전환하세요.",
@@ -6972,7 +6984,10 @@
     "monitor.scheduler.task.recovery.orphans": "유실된 작업 복구",
     "monitor.scheduler.task.alerts.evaluate": "알림 평가",
     "monitor.scheduler.task.health.checks": "상태 점검",
-    "monitor.scheduler.task.repositories.poll": "저장소 폴링"
+    "monitor.scheduler.task.repositories.poll": "저장소 폴링",
+    "monitor.scheduler.triggerKind.assign": "샤드 할당",
+    "monitor.scheduler.state.released": "해제됨",
+    "monitor.scheduler.state.timeout": "시간 초과"
   },
   "ms-MY": {
     "runner.scopeFallback": "Nod belum melaporkan skop pemasangan perkhidmatan. Arahan lalai ialah perkhidmatan sistem; ini tidak menerangkan ejen yang sedang berjalan. Pilih Pengguna semasa jika diperlukan.",
@@ -8367,6 +8382,9 @@
     "monitor.scheduler.task.recovery.orphans": "Pemulihan kerja hilang",
     "monitor.scheduler.task.alerts.evaluate": "Penilaian amaran",
     "monitor.scheduler.task.health.checks": "Semakan kesihatan",
-    "monitor.scheduler.task.repositories.poll": "Tinjauan repositori"
+    "monitor.scheduler.task.repositories.poll": "Tinjauan repositori",
+    "monitor.scheduler.triggerKind.assign": "Agihan serpihan",
+    "monitor.scheduler.state.released": "Dilepaskan",
+    "monitor.scheduler.state.timeout": "Tamat masa"
   }
 }
