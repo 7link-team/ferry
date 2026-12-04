@@ -45,6 +45,15 @@ with tempfile.TemporaryDirectory(prefix='typed-maintenance-upgrade-') as directo
         return result
 
     with open(data/'server.log', 'wb') as log:
+        def stop(process):
+            process.terminate()
+            try:
+                process.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                log.flush()
+                print((data/'server.log').read_text(encoding='utf8', errors='replace')[-6000:], flush=True)
+                raise AssertionError('FAIL: server did not stop within 20 s of SIGTERM')
+
         def launch(binary):
             process = subprocess.Popen([binary], env=env, stdout=log, stderr=log,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
@@ -80,8 +89,7 @@ with tempfile.TemporaryDirectory(prefix='typed-maintenance-upgrade-') as directo
             legacy_items = [{'value':'one','label':'One'},{'value':'two','label':'Two'}]
             legacy = request(root+'/dictionaries', {'key':'legacy','name':'Legacy',
                 'description':'Preserve this content','items':json.dumps(legacy_items)}, expected=201)['id']
-            process.terminate()
-            process.wait(timeout=20)
+            stop(process)
             process = launch(new)
             for attempt in range(2):
                 prefs = request(root+'/preferences')
@@ -107,8 +115,7 @@ with tempfile.TemporaryDirectory(prefix='typed-maintenance-upgrade-') as directo
                 assert json.loads(setting['schema_json'])=={'min':1,'max':200,'decimals':0}
                 assert request(root+'/settings?q='+urllib.parse.quote(setting['name']))['total']==1
                 if attempt == 0:
-                    process.terminate()
-                    process.wait(timeout=20)
+                    stop(process)
                     process = launch(new)
             typed = request(root+'/settings', {'key':'new_json','name':'New JSON','category':'upgrade',
                 'value_type':'json','value_json':'{"after":"upgrade"}','schema_json':'{}'}, expected=201)['id']

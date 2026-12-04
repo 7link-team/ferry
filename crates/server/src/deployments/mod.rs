@@ -1819,7 +1819,9 @@ pub async fn scheduler(
     // Same single-service-instance execution scope as pipelines. Never replay an uncertain remote mutation.
     // With the scheduler active, `recovery.orphans` handles dead owners only.
     // Undecided (no gate check in 30 s): skip it, `recovery.orphans` covers it.
-    let decided = s.scheduler.decided().await;
+    let Some(decided) = s.scheduler.decided_or_drained(&mut drain).await else {
+        return;
+    };
     let recover = async {
         if !decided || s.scheduler.active() {
             return Ok(());

@@ -1286,7 +1286,9 @@ pub async fn scheduler(
     // Start-up recovery assumes this process ran everything that is running;
     // with the scheduler active, `recovery.orphans` handles dead owners only.
     // Undecided (no gate check in 30 s): skip it, `recovery.orphans` covers it.
-    let decided = s.scheduler.decided().await;
+    let Some(decided) = s.scheduler.decided_or_drained(&mut drain).await else {
+        return;
+    };
     let recovery = async {
         if !decided || s.scheduler.active() {
             return Ok(());

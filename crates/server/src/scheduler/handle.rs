@@ -110,6 +110,17 @@ impl Handle {
         self.decided_within(std::time::Duration::from_secs(30))
             .await
     }
+    /// `decided()`, or `None` once the server starts shutting down: a server
+    /// stopped right after start must not wait for the gate.
+    pub async fn decided_or_drained(
+        &self,
+        drain: &mut tokio::sync::watch::Receiver<bool>,
+    ) -> Option<bool> {
+        tokio::select! {
+            decided = self.decided() => Some(decided),
+            _ = drain.wait_for(|draining| *draining) => None,
+        }
+    }
     pub async fn decided_within(&self, limit: std::time::Duration) -> bool {
         let mut decided = self.0.decided.subscribe();
         matches!(

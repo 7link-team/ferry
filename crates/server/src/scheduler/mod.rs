@@ -75,6 +75,8 @@ pub async fn run(s: AppState, mut drain: watch::Receiver<bool>) {
     let mut live = Vec::new();
     let mut timers = leader::Timers::new();
     let mut work = tokio::task::JoinSet::new();
+    // Task key per running execution, to say what a shutdown is waiting for.
+    let mut running = std::collections::HashMap::new();
     loop {
         tokio::select! {
             _ = drain.changed() => break,
@@ -140,10 +142,17 @@ pub async fn run(s: AppState, mut drain: watch::Receiver<bool>) {
             Some(dispatch) = receiver.recv() => {
                 if handle.active() {
                     let (s, handle) = (s.clone(), handle.clone());
-                    work.spawn(async move { executor::execute(&s, &handle, dispatch).await });
+                    let key = dispatch.key.clone();
+                    let task = work.spawn(async move { executor::execute(&s, &handle, dispatch).await });
+                    running.insert(task.id(), key);
                 }
             },
-            Some(_) = work.join_next(), if !work.is_empty() => {},
+            Some(done) = work.join_next_with_id(), if !work.is_empty() => {
+                running.remove(&match done {
+                    Ok((id, ())) => id,
+                    Err(error) => error.id(),
+                });
+            },
         }
     }
     if let Some(forward) = forward {
@@ -159,6 +168,11 @@ pub async fn run(s: AppState, mut drain: watch::Receiver<bool>) {
             .filter(locks::Column::Owner.eq(leader::owner(&handle)))
             .exec(&s.db)
             .await;
+    }
+    if !running.is_empty() {
+        let mut keys: Vec<_> = running.values().cloned().collect();
+        keys.sort();
+        tracing::info!(tasks = ?keys, "shutdown waits up to 30 s for running scheduled tasks");
     }
     let _ = tokio::time::timeout(Duration::from_secs(30), async {
         while work.join_next().await.is_some() {}
@@ -283,5 +297,20 @@ mod tests {
         assert!(!handle.decided_within(Duration::from_millis(20)).await);
         handle.set_active(false);
         assert!(handle.decided_within(Duration::from_millis(20)).await);
+    }
+    #[tokio::test]
+    async fn shutting_down_ends_the_wait_for_a_decision() {
+        let handle = Handle::new(1, "a".into());
+        let (drain, mut drained) = tokio::sync::watch::channel(false);
+        drain.send(true).unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(handle.decided_or_drained(&mut drained).await, None);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "no 30 s wait on shutdown"
+        );
+        handle.set_active(true);
+        let (_drain, mut open) = tokio::sync::watch::channel(false);
+        assert_eq!(handle.decided_or_drained(&mut open).await, Some(true));
     }
 }
