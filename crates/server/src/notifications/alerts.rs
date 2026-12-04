@@ -825,20 +825,33 @@ pub async fn scheduler(s: AppState, mut drain: watch::Receiver<bool>) {
             .await
         {
             Ok(rows) => {
-                for row in rows {
+                let started = std::time::Instant::now();
+                let mut ok = true;
+                for row in owned_rules(&s.scheduler, rows) {
                     if *drain.borrow() {
                         break;
                     }
                     if let Err(error) = evaluate(&s, row).await {
+                        ok = false;
                         tracing::error!(%error,"告警检查失败");
                     }
                 }
+                s.scheduler
+                    .record("alerts.evaluate", ok, started.elapsed().as_millis() as i64);
             }
             Err(error) => tracing::error!(%error,"告警规则读取失败"),
         }
         tokio::select! {_=drain.changed()=>{},_=tokio::time::sleep(Duration::from_secs(2))=>{}}
     }
 }
+/// The rules this node evaluates: its shard once the scheduler is active.
+pub(crate) fn owned_rules(
+    handle: &crate::scheduler::Handle,
+    rows: Vec<rules::Model>,
+) -> Vec<rules::Model> {
+    handle.retain_owned("alerts.evaluate", rows, |row| row.id)
+}
+
 pub async fn ensure_unreferenced(
     conn: &impl ConnectionTrait,
     workspace: Id,
@@ -1024,5 +1037,45 @@ mod locale_tests {
             assert_eq!(view["name"], name);
             assert_eq!(view["description"], name);
         }
+    }
+}
+
+#[cfg(test)]
+mod shard_tests {
+    use super::*;
+
+    fn rule(id: i64) -> rules::Model {
+        rules::Model {
+            id,
+            workspace_id: 1,
+            name: format!("rule-{id}"),
+            description: String::new(),
+            target_kind: "deployment".into(),
+            target_ref: 1,
+            metric: "health".into(),
+            threshold: 1,
+            enabled: 1,
+            run_as: 1,
+            webhook: String::new(),
+            notification_channel_id: 0,
+            last_error: String::new(),
+            version: 1,
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    #[test]
+    fn each_rule_is_evaluated_by_one_shard() {
+        let (one, two) = crate::scheduler::handle::tests::pair("alerts.evaluate");
+        let rows: Vec<_> = (1..=6).map(rule).collect();
+        let mut seen: Vec<i64> = owned_rules(&one, rows.clone())
+            .into_iter()
+            .chain(owned_rules(&two, rows.clone()))
+            .map(|row| row.id)
+            .collect();
+        seen.sort_unstable();
+        assert_eq!(seen, (1..=6).collect::<Vec<_>>());
+        assert_eq!(owned_rules(&Default::default(), rows).len(), 6);
     }
 }

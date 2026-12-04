@@ -765,6 +765,22 @@ pub(crate) async fn prune_observations(s: &AppState) {
     }
 }
 
+/// Due checks of this node's shard. Claiming stays a compare-and-set on
+/// `due_at`, so two nodes overlapping during a hand-over still probe once.
+pub(crate) async fn due_checks(
+    s: &AppState,
+    handle: &crate::scheduler::Handle,
+) -> std::result::Result<Vec<checks::Model>, sea_orm::DbErr> {
+    let rows = checks::Entity::find()
+        .filter(checks::Column::Enabled.eq(1))
+        .filter(checks::Column::DueAt.lte(db::now()))
+        .order_by_asc(checks::Column::DueAt)
+        .limit(64)
+        .all(&s.db)
+        .await?;
+    Ok(handle.retain_owned("health.checks", rows, |row| row.id))
+}
+
 pub async fn scheduler(s: AppState, mut drain: tokio::sync::watch::Receiver<bool>) {
     let Ok(client) = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -781,14 +797,8 @@ pub async fn scheduler(s: AppState, mut drain: tokio::sync::watch::Receiver<bool
             prune_observations(&s).await;
             last_prune = std::time::Instant::now();
         }
-        match checks::Entity::find()
-            .filter(checks::Column::Enabled.eq(1))
-            .filter(checks::Column::DueAt.lte(db::now()))
-            .order_by_asc(checks::Column::DueAt)
-            .limit(64)
-            .all(&s.db)
-            .await
-        {
+        let started = std::time::Instant::now();
+        match due_checks(&s, &s.scheduler).await {
             Ok(rows) => {
                 let work = futures::stream::iter(rows).for_each_concurrent(8, |row| {
                     let s = &s;
@@ -800,8 +810,14 @@ pub async fn scheduler(s: AppState, mut drain: tokio::sync::watch::Receiver<bool
                     }
                 });
                 tokio::select! {_=work=>{},_=drain.changed()=>{break;}}
+                s.scheduler
+                    .record("health.checks", true, started.elapsed().as_millis() as i64);
             }
-            Err(error) => tracing::warn!(%error,"health checks query failed"),
+            Err(error) => {
+                s.scheduler
+                    .record("health.checks", false, started.elapsed().as_millis() as i64);
+                tracing::warn!(%error,"health checks query failed")
+            }
         }
         tokio::select! {_=drain.changed()=>{break;},_=tokio::time::sleep(Duration::from_secs(2))=>{}}
     }

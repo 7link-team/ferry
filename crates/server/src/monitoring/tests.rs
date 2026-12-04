@@ -915,3 +915,70 @@ async fn runtime_probe_reads_blueprint_target_manifest() {
         .collect();
     assert_eq!(names, ["nats-1"]);
 }
+
+async fn more_checks(state: &AppState, check: &checks::Model, count: i64) {
+    use sea_orm::IntoActiveModel;
+    for id in 2..=count {
+        let mut row = check.clone();
+        row.id = id;
+        row.name = format!("check-{id}");
+        checks::Entity::insert(row.into_active_model())
+            .exec(&state.db)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn health_checks_are_split_between_shards() {
+    let (_directory, state, check) = fixture("tcp://127.0.0.1:1".into()).await;
+    more_checks(&state, &check, 8).await;
+    let (one, two) = crate::scheduler::handle::tests::pair("health.checks");
+    let ids = |rows: Vec<checks::Model>| rows.into_iter().map(|row| row.id).collect::<Vec<_>>();
+    let first = ids(due_checks(&state, &one).await.unwrap());
+    let second = ids(due_checks(&state, &two).await.unwrap());
+    assert!(
+        !first.is_empty() && !second.is_empty(),
+        "{first:?} {second:?}"
+    );
+    let mut all = [first, second].concat();
+    all.sort_unstable();
+    assert_eq!(all, (1..=8).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn inactive_handle_processes_everything() {
+    let (_directory, state, check) = fixture("tcp://127.0.0.1:1".into()).await;
+    more_checks(&state, &check, 5).await;
+    let rows = due_checks(&state, &Default::default()).await.unwrap();
+    assert_eq!(rows.len(), 5);
+}
+
+#[tokio::test]
+async fn overlapping_shards_still_claim_once() {
+    use sea_orm::PaginatorTrait;
+    let (_directory, state, _check) = fixture("tcp://127.0.0.1:1".into()).await;
+    // A hand-over moment: both nodes believe they own the same check.
+    let (one, two) = (
+        crate::scheduler::Handle::new(1, "a".into()),
+        crate::scheduler::Handle::new(2, "b".into()),
+    );
+    for handle in [&one, &two] {
+        handle.set_active(true);
+        handle.set_assignment("health.checks", 1, vec![handle.worker_id()]);
+    }
+    let client = reqwest::Client::new();
+    let rows = futures::future::join(due_checks(&state, &one), due_checks(&state, &two)).await;
+    let (first, second) = (rows.0.unwrap(), rows.1.unwrap());
+    assert_eq!((first.len(), second.len()), (1, 1));
+    let results = futures::future::join(
+        collect_one(&state, &client, first[0].clone()),
+        collect_one(&state, &client, second[0].clone()),
+    )
+    .await;
+    assert!(results.0.is_ok() && results.1.is_ok());
+    assert_eq!(
+        observations::Entity::find().count(&state.db).await.unwrap(),
+        1
+    );
+}

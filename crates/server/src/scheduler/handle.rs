@@ -108,6 +108,13 @@ impl Handle {
         self.shard(key)
             .is_some_and(|shard| super::routing::owns(id, shard))
     }
+    /// Keeps the items of resident task `key` that belong to this node.
+    pub fn retain_owned<T>(&self, key: &str, mut items: Vec<T>, id: impl Fn(&T) -> i64) -> Vec<T> {
+        if self.active() {
+            items.retain(|item| self.owns(key, id(item)));
+        }
+        items
+    }
     pub fn shard(&self, key: &str) -> Option<(u32, u32)> {
         let assignments = lock(&self.0.assignments);
         let (_, nodes) = assignments.get(key)?;
@@ -173,8 +180,34 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Two active nodes sharing an assignment, as the leader would set it.
+    pub(crate) fn pair(key: &str) -> (Handle, Handle) {
+        let (one, two) = (Handle::new(1, "a".into()), Handle::new(2, "b".into()));
+        for handle in [&one, &two] {
+            handle.set_active(true);
+            handle.set_assignment(key, 1, vec![1, 2]);
+        }
+        (one, two)
+    }
+
+    #[test]
+    fn retain_owned_splits_items_between_nodes() {
+        let (one, two) = pair("repositories.poll");
+        let items: Vec<i64> = (1..=10).collect();
+        let first = one.retain_owned("repositories.poll", items.clone(), |id| *id);
+        let second = two.retain_owned("repositories.poll", items.clone(), |id| *id);
+        assert!(!first.is_empty() && !second.is_empty());
+        let mut all = [first, second].concat();
+        all.sort_unstable();
+        assert_eq!(all, items);
+        assert_eq!(
+            Handle::default().retain_owned("repositories.poll", items.clone(), |id| *id),
+            items
+        );
+    }
 
     #[test]
     fn handle_defaults_to_old_behaviour() {
