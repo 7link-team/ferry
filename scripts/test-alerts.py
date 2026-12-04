@@ -183,7 +183,8 @@ with tempfile.TemporaryDirectory(prefix='alert-test-') as directory:
             setting=next(r for r in request(owner,root+'/settings')['items'] if r['key']=='history_retention_days')
             request(owner,root+'/settings/'+setting['id'],{'version':setting['version'],'value':1},'PATCH')
             proc.stdin.close();proc.wait(timeout=30);proc=launch()
-            eventually(lambda:request(owner,root+'/alert-events')['total']==1)
+            # Cleanup is a scheduled task (every minute), not a start-up step.
+            eventually(lambda:request(owner,root+'/alert-events')['total']==1,120)
             check(request(owner,root+'/alert-events/'+str(retained))['state']=='firing','configured retention removes expired recovered events and protects active event')
         drain_host=request(owner,root+'/nodes',{'name':'Drain monitor target','connection':'runner'},expected=201)['id']
         drain_rule=create(dict(body,name='Drain delivery',target_ref=drain_host,webhook=f'http://127.0.0.1:{receiver.server_port}/slow'))

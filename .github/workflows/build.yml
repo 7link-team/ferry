@@ -263,9 +263,9 @@ jobs:
         run: |
           mysql -h 127.0.0.1 -u root -e 'CREATE DATABASE alert_test;'
           createdb -h 127.0.0.1 -U postgres alert_test
-          python3 -I scripts/test-alerts.py
-          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/alert_test python3 -I scripts/test-alerts.py
-          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/alert_test python3 -I scripts/test-alerts.py
+          python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-alerts.py
+          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/alert_test python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-alerts.py
+          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/alert_test python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-alerts.py
       - name: External marketplace and repository authorization on all three databases
         env:
           MYSQL_PWD: integration-only-password

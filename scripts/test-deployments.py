@@ -1450,7 +1450,7 @@ RUN sed -i 's|http://archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu
                 server.kill();server.wait()
                 command(['docker','exec',name,'rm','/tmp/deployment-pause'])
                 server=launch_server()
-                check('restart marks uncertain deployment',eventually(lambda:app(id)['state']=='needs-review',30))
+                check('restart marks uncertain deployment',eventually(lambda:app(id)['state']=='needs-review',30));row=app(id)
                 # Reconnection is required for a fresh, valid preview token.
                 def reconnected():
                     try: return api(f'/workspaces/{workspace_ops}/nodes/'+runner_id+'/connection-tests',{})['ok']
