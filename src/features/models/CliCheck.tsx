@@ -2,11 +2,11 @@ import { useState } from "react";
 import { CheckCircle2, XCircle } from "lucide-react";
 import { api, errorText } from "../../shared/api/api";
 import { AutoField } from "../../shared/forms/auto-form";
-import { commonText } from "../../shared/i18n/i18n";
+import { commonText, type TextValues } from "../../shared/i18n/i18n";
 import { Button } from "../../shared/ui/button";
 import { InlineAlert } from "../../shared/ui/inline-alert";
 
-const t = (s: string, values?: Record<string, unknown>) => commonText(`models:${s}`, values);
+const t = (s: string, values?: TextValues) => commonText(`models:${s}`, values);
 
 interface HostCheck {
   host_id: string;

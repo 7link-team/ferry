@@ -1,10 +1,10 @@
 import { EffectiveTimezone } from "../../shared/timezone";
-import { commonText } from "../../shared/i18n/i18n";
+import { commonText, type TextValues } from "../../shared/i18n/i18n";
 import { TimezoneField } from "../../shared/forms/TimezoneField";
 /** The host fields this control reads (kept local to avoid an import cycle). */
 type Host = { id?: string; agent_version?: string; os?: string; timezone?: string; detected_timezone?: string; timezone_supported?: boolean; connection?: string };
 
-const t = (key: string, values?: Record<string, unknown>) =>
+const t = (key: string, values?: TextValues) =>
   commonText(`resource-domain:timezone.${key}`, values);
 
 /** The Runner time zone: automatic (host's own) by default, applied without restart. */

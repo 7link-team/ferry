@@ -1,4 +1,4 @@
-import { commonText as t } from "../shared/i18n/i18n";
+import { commonText as t, type TextValues } from "../shared/i18n/i18n";
 import type { ListConfig } from "../shared/resources/types";
 import { ResourceTable } from "./resources/ResourceTable";
 import { AutoTable } from "../shared/tables/auto-table";
@@ -8,7 +8,7 @@ import { Button } from "../shared/ui/button";
 type Partition = {name:string;mount:string;filesystem:string;kind?:string;total:number;available:number;used:number;usage_percent:number|null;data_disk:boolean};
 type ServerNode = {worker_id:number;instance_id:string;heartbeat_at:number;online:boolean;current:boolean;info:{hostname?:string;addresses?:string[];bind?:string;version?:string;os?:string;arch?:string;resources?:{cpu_cores?:number;cpu_logical_processors?:number;cpu_physical_cores?:number|null;cpu_packages?:number|null;cpu_model?:string;cpu_percent?:number;memory_total?:number;memory_available?:number;disk_total?:number|null;disk_available?:number|null;disk_count?:number;disks?:Partition[];sampled_at?:number}}};
 const capacity=(n?:number|null)=>n==null?"—":`${(n/1024/1024/1024).toLocaleString(undefined,{maximumFractionDigits:1})} GiB`;
-const nodeText=(key:string,values?:Record<string,unknown>)=>t(`resource-domain:platform.server.${key}`,values);
+const nodeText=(key:string,values?:TextValues)=>t(`resource-domain:platform.server.${key}`,values);
 function Partitions({node}:{node:ServerNode}) {
   const disks=node.info.resources?.disks;
   if (!disks) return null;

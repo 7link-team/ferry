@@ -1,4 +1,4 @@
-import { dayKey, useWorkspaceTimezone, WorkspaceDate } from "../../shared/timezone";
+import { dayKey, formatDate, useWorkspaceTimezone, WorkspaceDate } from "../../shared/timezone";
 import { Tooltip } from "radix-ui";
 import { AnalysisTooltip, metricClass } from "./AnalysisTooltip";
 import { Pencil } from "lucide-react";
@@ -39,6 +39,14 @@ export const timestamp = (value: unknown) =>
 
 export const coverage = (value: unknown) =>
   value === 0 ? insightText("完整历史") : timestamp(value);
+
+/** The same as `coverage`, as text for interpolation into a message. */
+const coverageText = (value: unknown, timezone: string | null) =>
+  value === 0
+    ? insightText("完整历史")
+    : typeof value === "number" && value > 0
+      ? formatDate(value, timezone, "datetime", currentLocale())
+      : "—";
 
 export const lines = (value: unknown) =>
   Array.isArray(value) ? value.join("\n") : String(value ?? "");
@@ -260,7 +268,7 @@ export function AnalysisSummary({
                 ? "所选仓库同步完成"
                 : "覆盖尚未完成，报告仅包含已采集事实",
             ),
-            start: coverage(reportCoverage.start),
+            start: coverageText(reportCoverage.start, timezone),
             count: reportCoverage.sources?.length ?? 0,
           })}
         </p>
@@ -594,7 +602,7 @@ export function analysisConfig(
             span: 2,
             record: {
               title: (row) => String(row.repository ?? ""),
-              meta: (row) => <>{analysisState(row.state)} ? {coverage(row.coverage_start)} ? {timestamp(row.synced_at)}</>,
+              meta: (row) => <>{analysisState(row.state)} · {coverage(row.coverage_start)} · {timestamp(row.synced_at)}</>,
               body: (row) => {
                 const job = row.job as Row | undefined;
                 const state = String(job?.effective_state ?? job?.state ?? "");

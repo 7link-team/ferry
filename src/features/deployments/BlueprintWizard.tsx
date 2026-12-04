@@ -6,7 +6,7 @@ import { api, errorText } from "../../shared/api/api";
 import { base, named } from "../../shared/api/resource";
 import { AutoField, FieldControl } from "../../shared/forms/auto-form";
 import { FormActions } from "../../shared/forms/auto-form/form-actions";
-import { commonText, useCommonTranslation } from "../../shared/i18n/i18n";
+import { commonText, useCommonTranslation, type TextValues } from "../../shared/i18n/i18n";
 import { namedOptions } from "../../shared/resources/config";
 import type { Option } from "../../shared/resources/types";
 import type { Navigation } from "../../shared/routing/types";
@@ -28,7 +28,7 @@ import { ApplicationFiles, applicationHasFiles } from "../templates/ApplicationC
 import { RetryButton, InlineAlert } from "../../shared/ui/inline-alert";
 
 const SpecEditor = lazy(() => import("../../shared/editor/CodeEditor").then(module => ({ default: module.CodeEditor })));
-const w = (key: string, values?: Record<string, unknown>) => commonText(`resource-domain:wizard.${key}`, values);
+const w = (key: string, values?: TextValues) => commonText(`resource-domain:wizard.${key}`, values);
 const STEPS = ["stepTemplate", "stepValues", "stepRoles", "stepPlacement", "stepConfirm"] as const;
 const DRIVER_KEYS: Record<string, string> = { native: "driverNative", docker: "driverDocker", compose: "driverCompose", stack: "driverStack" };
 export const driverLabel = (driver: string) => DRIVER_KEYS[driver] ? w(DRIVER_KEYS[driver]) : driver;

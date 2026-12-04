@@ -1,7 +1,7 @@
 import { useId, useMemo, useState } from "react";
 import { api } from "../../shared/api/api";
 import { named } from "../../shared/api/resource";
-import { commonText, useCommonTranslation } from "../../shared/i18n/i18n";
+import { commonText, useCommonTranslation, type TextValues } from "../../shared/i18n/i18n";
 import { Badge } from "../../shared/ui/badge";
 import { Button } from "../../shared/ui/button";
 import { DeleteConfirmDialog } from "../../shared/ui/DeleteConfirmDialog";
@@ -10,9 +10,9 @@ import { driverLabel } from "./BlueprintWizard";
 import { useHostNames, useInstanceHealth, type InstanceHealth } from "./blueprint-hooks";
 import { deploymentActive, instanceResource, type BlueprintBinding, type Deployment } from "./deployment";
 
-const t = (key: string, values?: Record<string, unknown>) => commonText(`resource-domain:topology.${key}`, values);
-const w = (key: string, values?: Record<string, unknown>) => commonText(`resource-domain:wizard.${key}`, values);
-const f = (key: string, values?: Record<string, unknown>) => commonText(`resource-domain:failover.${key}`, values);
+const t = (key: string, values?: TextValues) => commonText(`resource-domain:topology.${key}`, values);
+const w = (key: string, values?: TextValues) => commonText(`resource-domain:wizard.${key}`, values);
+const f = (key: string, values?: TextValues) => commonText(`resource-domain:failover.${key}`, values);
 
 export type InstanceState = "up" | "down" | "unknown" | "loading";
 export interface TopologyRow { instance: string; hostId: string; hostName?: string; state: InstanceState; replicas?: number; healthy?: number; expected?: number }

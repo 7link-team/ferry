@@ -32,7 +32,7 @@ export const redisKeyspace = (data: { info?: Record<string, unknown>; connection
     .filter(([name]) => /^db\d+$/.test(name))
     .map(([name, value]) => `${name} ${/keys=(\d+)/.exec(String(value))?.[1] ?? 0}`)
     .join(", ");
-  return commonText("resource-domain:monitor.redisKeyspace", { list: list || t("redisKeyspaceNone"), db: data.connection?.database || "0", interpolation: { escapeValue: false } });
+  return commonText("resource-domain:monitor.redisKeyspace", { list: list || t("redisKeyspaceNone"), db: data.connection?.database || "0" });
 };
 const text = (value: unknown): string => value == null ? "—" : typeof value === "object" ? JSON.stringify(value) : String(value);
 const databaseTables: ListConfig<Row> = {

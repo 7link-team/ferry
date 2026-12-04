@@ -61,24 +61,27 @@ syncLanguage();
 
 export { i18n };
 
-export function executionText(key: string, values?: Record<string, unknown>): string {
+/** Values interpolated into a message. Text only: a React element would render as "[object Object]". */
+export type TextValues = Record<string, string | number | boolean | null | undefined>;
+
+export function executionText(key: string, values?: TextValues): string {
   return i18n.t(key, { ns: "execution-domain", keySeparator: false, ...values });
 }
 
-export function hostRepositoryText(key: string, values?: Record<string, unknown>): string {
+export function hostRepositoryText(key: string, values?: TextValues): string {
   return i18n.t(key, { ns: "host-repository-domain", keySeparator: false, ...values });
 }
 
-export function insightText(key: string, values?: Record<string, unknown>): string {
+export function insightText(key: string, values?: TextValues): string {
   return i18n.t(key, { ns: "insight-domain", keySeparator: false, defaultValue: key, ...values });
 }
 
-export function typedText(key: keyof typeof typedMessages, values?: Record<string, unknown>): string {
+export function typedText(key: keyof typeof typedMessages, values?: TextValues): string {
   return i18n.t(key, { ns: "typed-domain", keySeparator: false, ...values });
 }
 
 /** Common UI text. Configuration keys are resolved only at render time. */
-export function commonText(key: string, values?: Record<string, unknown>): string {
+export function commonText(key: string, values?: TextValues): string {
   return i18n.t(key, { ns: "common-domain", nsSeparator: ":", keySeparator: false, ...values });
 }
 export function useCommonTranslation() {

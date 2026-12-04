@@ -1,13 +1,13 @@
 import { useState, type ReactNode } from "react";
 import { AlertTriangle, ShieldQuestion, X } from "lucide-react";
 import { Dialog } from "radix-ui";
-import { commonText } from "../../shared/i18n/i18n";
+import { commonText, type TextValues } from "../../shared/i18n/i18n";
 import { Button } from "../../shared/ui/button";
 import { LONG_TEXT_LIMIT, LongText } from "./LazyDetails";
 import { AutoField, AutoForm, FieldControl } from "../../shared/forms/auto-form";
 import { api, errorText } from "../../shared/api/api";
 
-const tv = (key: string, values?: Record<string, unknown>) => commonText(`conversations:${key}`, values);
+const tv = (key: string, values?: TextValues) => commonText(`conversations:${key}`, values);
 
 export interface Decision {
   tool: string;

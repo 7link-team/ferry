@@ -4,7 +4,7 @@ import { lazy,Suspense,useEffect,useRef,useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api,errorText,localizedFetch } from "../../shared/api/api";
 import { AutoField } from "../../shared/forms/auto-form";
-import { commonText,i18n,typedText } from "../../shared/i18n/i18n";
+import { commonText,i18n,typedText, type TextValues } from "../../shared/i18n/i18n";
 import { currentLocale, localeNames, supportedLocales } from "../../shared/i18n/locale";
 import { useTheme } from "../../shared/theme/theme";
 import { Button } from "../../shared/ui/button";
@@ -49,9 +49,9 @@ export function typedValueError(type: string, raw: string, schema: Record<string
   try { value = JSON.parse(raw); } catch { return typedText("invalidJson"); }
   if (type === "num") {
     if (typeof value !== "number" || !Number.isFinite(value)) return typedText("invalidNumber");
-    if (schema.min !== undefined && value < Number(schema.min)) return typedText("minimum", { value: schema.min });
-    if (schema.max !== undefined && value > Number(schema.max)) return typedText("maximum", { value: schema.max });
-    if (schema.decimals !== undefined && Math.abs(value * 10 ** Number(schema.decimals) - Math.round(value * 10 ** Number(schema.decimals))) > 1e-7) return typedText("decimalLimit", { value: schema.decimals });
+    if (schema.min !== undefined && value < Number(schema.min)) return typedText("minimum", { value: Number(schema.min) });
+    if (schema.max !== undefined && value > Number(schema.max)) return typedText("maximum", { value: Number(schema.max) });
+    if (schema.decimals !== undefined && Math.abs(value * 10 ** Number(schema.decimals) - Math.round(value * 10 ** Number(schema.decimals))) > 1e-7) return typedText("decimalLimit", { value: Number(schema.decimals) });
   } else if (isOptions(type)) {
     if (!Array.isArray(value)) return typedText("optionsArray");
     const keys = new Set<string>();
@@ -65,11 +65,11 @@ export function typedValueError(type: string, raw: string, schema: Record<string
     }
   } else if (isMedia(type)) {
     if (!Array.isArray(value)) return typedText("filesArray");
-    if (Number(schema.maxFiles) > 0 && value.length > Number(schema.maxFiles)) return typedText("fileLimit", { value: schema.maxFiles });
-    if (Number(schema.maxSizeMb) > 0 && value.some(file => Number(file?.size) > Number(schema.maxSizeMb) * 1024 * 1024)) return typedText("fileSize", { value: schema.maxSizeMb });
+    if (Number(schema.maxFiles) > 0 && value.length > Number(schema.maxFiles)) return typedText("fileLimit", { value: Number(schema.maxFiles) });
+    if (Number(schema.maxSizeMb) > 0 && value.some(file => Number(file?.size) > Number(schema.maxSizeMb) * 1024 * 1024)) return typedText("fileSize", { value: Number(schema.maxSizeMb) });
   } else if (type !== "json") {
     if (typeof value !== "string") return typedText("textRequired");
-    if (Number(schema.maxLength) > 0 && [...value].length > Number(schema.maxLength)) return typedText("characterLimit", { value: schema.maxLength });
+    if (Number(schema.maxLength) > 0 && [...value].length > Number(schema.maxLength)) return typedText("characterLimit", { value: Number(schema.maxLength) });
   }
   if (schema.min !== undefined && schema.max !== undefined && Number(schema.min) > Number(schema.max)) return typedText("invalidBounds");
   if (schema.minSelect !== undefined && Number(schema.maxSelect) > 0 && Number(schema.minSelect) > Number(schema.maxSelect)) return typedText("invalidSelectionBounds");
@@ -181,7 +181,7 @@ function MediaEditor({ workspace, resource, type, schema, value, readOnly, onCha
   useTranslation("typed-domain");
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | { key: Parameters<typeof typedText>[0]; values?: Record<string, unknown> }>("");
+  const [error, setError] = useState<string | { key: Parameters<typeof typedText>[0]; values?: TextValues }>("");
   const files = Array.isArray(value) ? value as UploadedFile[] : [];
   const maxFiles = schema.maxFiles === undefined ? 1 : Number(schema.maxFiles) === 0 ? Infinity : Number(schema.maxFiles);
   const accept = String(schema.accept ?? (type === "image" ? "image/*" : type === "video" ? "video/*" : ""));
@@ -189,7 +189,7 @@ function MediaEditor({ workspace, resource, type, schema, value, readOnly, onCha
   const upload = async (selected: File[]) => {
     setError("");
     if (selected.length + files.length > maxFiles) { setError({ key: "fileLimit", values: { value: maxFiles } }); return; }
-    if (Number(schema.maxSizeMb) > 0 && selected.some(file => file.size > Number(schema.maxSizeMb) * 1024 * 1024)) { setError({ key: "fileSize", values: { value: schema.maxSizeMb } }); return; }
+    if (Number(schema.maxSizeMb) > 0 && selected.some(file => file.size > Number(schema.maxSizeMb) * 1024 * 1024)) { setError({ key: "fileSize", values: { value: Number(schema.maxSizeMb) } }); return; }
     if (type === "image" && selected.some(file => !file.type.startsWith("image/")) || type === "video" && selected.some(file => !file.type.startsWith("video/"))) { setError({ key: type === "image" ? "chooseImage" : "chooseVideo" }); return; }
     setBusy(true);
     const next = [...files];

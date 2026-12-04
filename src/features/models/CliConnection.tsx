@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../../shared/api/api";
 import { AutoField, FieldControl } from "../../shared/forms/auto-form";
-import { commonText } from "../../shared/i18n/i18n";
+import { commonText, type TextValues } from "../../shared/i18n/i18n";
 import { CLI_TOOL_LABELS } from "../../shared/forms/cli-tools";
 import type { AnyRow } from "../../shared/resources/config";
 import { Button } from "../../shared/ui/button";
@@ -15,7 +15,7 @@ import {
   type ProviderPreset,
 } from "./ProviderPresets";
 
-const t = (s: string, values?: Record<string, unknown>) =>
+const t = (s: string, values?: TextValues) =>
   commonText(`models:${s}`, values);
 
 export type CliFormat =

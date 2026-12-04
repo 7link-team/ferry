@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { commonText, useCommonTranslation } from "../../shared/i18n/i18n";
+import { commonText, useCommonTranslation, type TextValues } from "../../shared/i18n/i18n";
 import type { Navigation } from "../../shared/routing/types";
 import { Button } from "../../shared/ui/button";
 import { BlueprintWizard } from "./BlueprintWizard";
@@ -7,7 +7,7 @@ import { readSpec } from "./blueprint-spec";
 import type { Deployment } from "./deployment";
 import { InlineAlert } from "../../shared/ui/inline-alert";
 
-const w = (key: string, values?: Record<string, unknown>) => commonText(`resource-domain:wizard.${key}`, values);
+const w = (key: string, values?: TextValues) => commonText(`resource-domain:wizard.${key}`, values);
 
 /** Entry to edit a spec-managed deployment's `deploy_spec` in the blueprint wizard. */
 export function BlueprintSpecEdit({ workspace, deployment, permissions, navigation, disabled = false, onSaved }: {
