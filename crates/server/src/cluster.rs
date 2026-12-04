@@ -587,6 +587,11 @@ impl Cluster {
         }
     }
 
+    /// Subject on which the scheduling node hands tasks to `worker`.
+    pub fn scheduler_subject(&self, worker: i64) -> String {
+        format!("{}.scheduler.{worker}", self.prefix)
+    }
+
     pub async fn claim(&self, host: &str, owner: &Owner) -> Result<u64> {
         self.owners
             .create(host, serde_json::to_vec(owner).map_err(failed)?.into())

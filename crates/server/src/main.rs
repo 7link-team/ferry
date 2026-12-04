@@ -187,7 +187,11 @@ async fn main() -> anyhow::Result<()> {
     let s: state::AppState = Arc::new(state::State {
         monitor,
         host_monitor: Default::default(),
-        scheduler: scheduler::Handle::new(worker.id(), worker.boot().into()),
+        scheduler: scheduler::Handle::for_worker(
+            worker.id(),
+            worker.boot().into(),
+            worker.generator.clone(),
+        ),
         cluster,
         db,
         data_dir: cfg.data_dir.clone(),
@@ -281,6 +285,7 @@ async fn main() -> anyhow::Result<()> {
         s.clone(),
         drain_rx.clone(),
     ));
+    let scheduler_task = tokio::spawn(scheduler::run(s.clone(), drain_rx.clone()));
     let health_monitor_task = tokio::spawn(monitoring::scheduler(s.clone(), drain_rx.clone()));
     let host_monitor_task = tokio::spawn(hosts::monitor::collect(s.clone(), drain_rx.clone()));
     let hole_monitor_task = tokio::spawn(holes::monitor(s.clone(), drain_rx.clone()));
@@ -470,6 +475,7 @@ async fn main() -> anyhow::Result<()> {
     alerts_task.await?;
     host_monitor_task.await?;
     health_monitor_task.await?;
+    scheduler_task.await?;
     hole_monitor_task.await?;
     runner_auto_update_task.await?;
     repository_monitor_task.await?;

@@ -75,5 +75,10 @@
   "monitoring.empty": "No health checks configured.",
   "monitoring.streak": "Success / failure streak",
   "monitoring.createPolicy": "Create alert policy",
-  "monitoring.configure": "Configure health checks"
+  "monitoring.configure": "Configure health checks",
+  "scheduler.timeout": "The task did not finish within its timeout.",
+  "scheduler.slow": "The task took longer than its interval.",
+  "scheduler.skipBusy": "Skipped: the previous run has not finished.",
+  "scheduler.nodeLost": "The node running this task stopped or restarted.",
+  "scheduler.noHandler": "This server version cannot run this task."
 }

@@ -75,5 +75,10 @@
   "monitoring.empty": "Tiada pemeriksaan kesihatan dikonfigurasi.",
   "monitoring.streak": "Kejayaan / kegagalan berturut-turut",
   "monitoring.createPolicy": "Cipta dasar amaran",
-  "monitoring.configure": "Konfigurasi pemeriksaan kesihatan"
+  "monitoring.configure": "Konfigurasi pemeriksaan kesihatan",
+  "scheduler.timeout": "Tugas tidak selesai dalam had masanya.",
+  "scheduler.slow": "Tugas mengambil masa lebih lama daripada selangnya.",
+  "scheduler.skipBusy": "Dilangkau: larian sebelumnya belum selesai.",
+  "scheduler.nodeLost": "Nod yang menjalankan tugas ini telah berhenti atau dimulakan semula.",
+  "scheduler.noHandler": "Versi pelayan ini tidak dapat menjalankan tugas ini."
 }

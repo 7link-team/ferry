@@ -75,5 +75,10 @@
   "monitoring.empty": "ヘルスチェックが設定されていません。",
   "monitoring.streak": "連続成功 / 失敗回数",
   "monitoring.createPolicy": "アラートポリシーを作成",
-  "monitoring.configure": "ヘルスチェックを設定"
+  "monitoring.configure": "ヘルスチェックを設定",
+  "scheduler.timeout": "タスクがタイムアウト時間内に完了しませんでした。",
+  "scheduler.slow": "タスクの所要時間が実行間隔を超えました。",
+  "scheduler.skipBusy": "スキップ：前回の実行がまだ終わっていません。",
+  "scheduler.nodeLost": "このタスクを実行していたノードが停止または再起動しました。",
+  "scheduler.noHandler": "このサーバーのバージョンではこのタスクを実行できません。"
 }

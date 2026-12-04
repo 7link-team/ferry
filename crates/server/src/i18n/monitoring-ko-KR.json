@@ -75,5 +75,10 @@
   "monitoring.empty": "설정된 상태 검사가 없습니다.",
   "monitoring.streak": "연속 성공 / 실패 횟수",
   "monitoring.createPolicy": "알림 정책 만들기",
-  "monitoring.configure": "상태 검사 설정"
+  "monitoring.configure": "상태 검사 설정",
+  "scheduler.timeout": "작업이 제한 시간 안에 끝나지 않았습니다.",
+  "scheduler.slow": "작업 시간이 실행 간격보다 길었습니다.",
+  "scheduler.skipBusy": "건너뜀: 이전 실행이 아직 끝나지 않았습니다.",
+  "scheduler.nodeLost": "이 작업을 실행하던 노드가 중지되었거나 다시 시작되었습니다.",
+  "scheduler.noHandler": "현재 서버 버전에서는 이 작업을 실행할 수 없습니다."
 }

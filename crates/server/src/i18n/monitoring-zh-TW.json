@@ -75,5 +75,10 @@
   "monitoring.empty": "尚未配置健康检查。",
   "monitoring.streak": "连续成功 / 失败",
   "monitoring.createPolicy": "新建告警策略",
-  "monitoring.configure": "配置健康检查"
+  "monitoring.configure": "配置健康检查",
+  "scheduler.timeout": "任務未在逾時時間內完成。",
+  "scheduler.slow": "任務耗時超過了執行間隔。",
+  "scheduler.skipBusy": "已略過：上一次執行尚未結束。",
+  "scheduler.nodeLost": "執行該任務的節點已停止或重新啟動。",
+  "scheduler.noHandler": "目前伺服器版本無法執行該任務。"
 }

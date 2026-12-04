@@ -35,6 +35,9 @@ struct Inner {
     counters: Mutex<HashMap<&'static str, Counter>>,
     sender: mpsc::UnboundedSender<Dispatch>,
     receiver: Mutex<Option<mpsc::UnboundedReceiver<Dispatch>>>,
+    handover: Mutex<Option<i64>>,
+    busy: Mutex<std::collections::HashSet<&'static str>>,
+    ids: Arc<crate::snowflake::Generator>,
 }
 
 /// The default handle (worker 0, never active) keeps every old code path:
@@ -49,7 +52,15 @@ impl Default for Handle {
 }
 
 impl Handle {
+    /// A handle with its own ID generator (tests, and the default handle).
     pub fn new(worker_id: i64, boot: String) -> Self {
+        let ids =
+            crate::snowflake::Generator::new((worker_id & 1023) as u16, std::time::Instant::now())
+                .expect("worker id within range");
+        Self::for_worker(worker_id, boot, Arc::new(ids))
+    }
+    /// The process's handle: run records use the worker's own ID lease.
+    pub fn for_worker(worker_id: i64, boot: String, ids: Arc<crate::snowflake::Generator>) -> Self {
         let (sender, receiver) = mpsc::unbounded_channel();
         Self(Arc::new(Inner {
             worker_id,
@@ -59,7 +70,19 @@ impl Handle {
             counters: Mutex::default(),
             sender,
             receiver: Mutex::new(Some(receiver)),
+            handover: Mutex::default(),
+            busy: Mutex::default(),
+            ids,
         }))
+    }
+    pub fn next_id(&self) -> crate::error::Result<i64> {
+        self.0.ids.next_id().map(i64::from).map_err(|error| {
+            tracing::error!(%error, "scheduler ID generation failed");
+            crate::error::ApiError::localized(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                crate::i18n::Message::new("state.idUnavailable"),
+            )
+        })
     }
     pub fn worker_id(&self) -> i64 {
         self.0.worker_id
@@ -122,6 +145,22 @@ impl Handle {
     }
     pub fn sender(&self) -> mpsc::UnboundedSender<Dispatch> {
         self.0.sender.clone()
+    }
+    /// Mark an unrecorded task running here; false if it already is.
+    pub fn begin(&self, key: &'static str) -> bool {
+        lock(&self.0.busy).insert(key)
+    }
+    pub fn end(&self, key: &'static str) {
+        lock(&self.0.busy).remove(key);
+    }
+    /// Set when this node takes the scheduling lease over from another one:
+    /// milliseconds since the previous node last renewed it.
+    pub fn set_handover(&self, gap_ms: Option<i64>) {
+        *lock(&self.0.handover) = gap_ms;
+    }
+    /// Read once by the first workspace dispatch after a takeover.
+    pub fn take_handover(&self) -> Option<i64> {
+        lock(&self.0.handover).take()
     }
     /// The executor takes the receiving end once.
     pub fn take_receiver(&self) -> Option<mpsc::UnboundedReceiver<Dispatch>> {
