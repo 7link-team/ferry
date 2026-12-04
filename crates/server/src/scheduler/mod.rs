@@ -9,6 +9,7 @@ pub mod routing;
 pub use handle::{Dispatch, Handle};
 pub mod executor;
 pub mod leader;
+pub mod retention;
 
 use crate::state::AppState;
 use tokio::sync::watch;
@@ -179,6 +180,27 @@ async fn load_assignments(s: &AppState, handle: &Handle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn old_loops_skip_scheduled_work_when_active() {
+        use crate::entities::locks;
+        use sea_orm::EntityTrait;
+        for active in [true, false] {
+            let (_dir, s) = crate::agents::tests::setup().await;
+            s.scheduler.set_active(active);
+            let (stop, drain) = watch::channel(false);
+            let task = tokio::spawn(crate::deployments::reconciler::run(s.clone(), drain));
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let held = locks::Entity::find_by_id(crate::deployments::reconciler::LEASE_NAME.to_owned())
+                .one(&s.db)
+                .await
+                .unwrap()
+                .is_some();
+            stop.send(true).unwrap();
+            task.await.unwrap();
+            assert_eq!(held, !active, "active = {active}");
+        }
+    }
 
     #[tokio::test]
     async fn single_node_takes_the_lease_and_its_shards() {

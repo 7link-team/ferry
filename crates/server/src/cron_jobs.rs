@@ -1235,7 +1235,7 @@ pub async fn scheduler(
                 tracing::error!(%error,"定时任务执行器异常");
             }
         }
-        if std::time::Instant::now() >= next_cleanup {
+        if std::time::Instant::now() >= next_cleanup && !s.scheduler.active() {
             if let Err(error) = prune(&s).await {
                 tracing::error!(%error,"定时任务历史清理失败");
             }
@@ -1308,7 +1308,7 @@ pub async fn scheduler(
     }
 }
 
-async fn prune(s: &AppState) -> Result<()> {
+pub(crate) async fn prune(s: &AppState) -> Result<()> {
     use crate::entities::settings;
     for row in settings::Entity::find()
         .filter(settings::Column::Key.eq("history_retention_days"))

@@ -246,6 +246,24 @@ pub(super) async fn approved_platform_call(
     Ok(Some(serde_json::from_str(&plain).map_err(|_| invalid())?))
 }
 
+/// Room run reports and undelivered steers every call; turns waiting for
+/// their fixed host every sixth call (a Runner coming online also retries
+/// them at once). `round` counts calls.
+pub(crate) async fn housekeeping(s: &AppState, round: u64) {
+    if let Err(error) = super::threads::sweep(s).await {
+        tracing::warn!(%error, "Cannot report room runs");
+    }
+    if round % 6 == 3
+        && let Err(error) = resume_waiting(&s.db).await
+    {
+        tracing::warn!(error = %error.1, "Cannot retry turns waiting for a host");
+    }
+    // Steers whose turn ended before taking them become messages.
+    if let Err(error) = super::steers::settle(s).await {
+        tracing::warn!(error = %error.1, "Cannot queue undelivered steers");
+    }
+}
+
 pub async fn scheduler(s: AppState, mut stop: watch::Receiver<bool>) {
     let mut tasks = JoinSet::new();
     let mut tick = tokio::time::interval(Duration::from_millis(500));
@@ -257,19 +275,10 @@ pub async fn scheduler(s: AppState, mut stop: watch::Receiver<bool>) {
             Some(result)=tasks.join_next(),if !tasks.is_empty()=>if let Err(e)=result{tracing::error!(error=%e,"Conversation worker stopped");},
             _=tick.tick()=>{
                 if *stop.borrow(){break;}
-                // Every 5 s: report finished runs started from rooms.
                 ticks += 1;
-                if ticks % 10 == 0 && let Err(error) = super::threads::sweep(&s).await {
-                    tracing::warn!(%error, "Cannot report room runs");
-                }
-                // Every 30 s: retry turns waiting for their fixed host (a
-                // Runner coming online also retries them at once).
-                if ticks % 60 == 30 && let Err(error) = resume_waiting(&s.db).await {
-                    tracing::warn!(error = %error.1, "Cannot retry turns waiting for a host");
-                }
-                // Steers whose turn ended before taking them become messages.
-                if ticks % 10 == 5 && let Err(error) = super::steers::settle(&s).await {
-                    tracing::warn!(error = %error.1, "Cannot queue undelivered steers");
+                // Every 5 s, unless the scheduler runs it on one node.
+                if ticks % 10 == 0 && !s.scheduler.active() {
+                    housekeeping(&s, ticks / 10).await;
                 }
                 let policy = match crate::accounts::resource_policy::load(&s.db).await { Ok(policy) => policy, Err(error) => {tracing::warn!(%error,"Cannot read conversation resource policy");continue;} };
                 if policy.conversation_concurrent_runs.is_some_and(|limit| tasks.len() as u64 >= limit) {continue;}

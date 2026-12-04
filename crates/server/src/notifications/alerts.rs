@@ -736,7 +736,7 @@ async fn evaluate(s: &AppState, r: rules::Model) -> Result<()> {
     }
     Ok(())
 }
-async fn prune(s: &AppState) -> Result<()> {
+pub(crate) async fn prune(s: &AppState) -> Result<()> {
     use crate::entities::settings;
     for setting in settings::Entity::find()
         .filter(settings::Column::Key.eq("history_retention_days"))
@@ -810,7 +810,7 @@ pub async fn scheduler(s: AppState, mut drain: watch::Receiver<bool>) {
     }
     let mut cleanup = std::time::Instant::now();
     loop {
-        if std::time::Instant::now() >= cleanup {
+        if std::time::Instant::now() >= cleanup && !s.scheduler.active() {
             if let Err(error) = prune(&s).await {
                 tracing::error!(%error,"告警历史清理失败");
             }

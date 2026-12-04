@@ -1816,7 +1816,7 @@ pub async fn scheduler(
         if *stop.borrow() || *drain.borrow() {
             break;
         }
-        if std::time::Instant::now() >= next_cleanup {
+        if std::time::Instant::now() >= next_cleanup && !s.scheduler.active() {
             if let Err(error) = crate::maintenance::prune_history(&s, true).await {
                 tracing::error!(%error,"历史清理失败");
             }

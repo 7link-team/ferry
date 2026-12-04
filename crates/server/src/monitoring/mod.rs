@@ -743,6 +743,28 @@ async fn collect_one(s: &AppState, client: &reqwest::Client, row: checks::Model)
     tx.commit().await?;
     Ok(())
 }
+/// Delete health observations older than each check's retention.
+pub(crate) async fn prune_observations(s: &AppState) {
+    if let Ok(rows) = checks::Entity::find().all(&s.db).await {
+        for row in rows {
+            if let Ok(settings) = serde_json::from_str::<Settings>(&row.settings) {
+                if let Err(error) = observations::Entity::delete_many()
+                    .filter(observations::Column::WorkspaceId.eq(row.workspace_id))
+                    .filter(observations::Column::CheckId.eq(row.id))
+                    .filter(
+                        observations::Column::ObservedAt
+                            .lt(db::now() - i64::from(settings.retention_days) * 86400000),
+                    )
+                    .exec(&s.db)
+                    .await
+                {
+                    tracing::warn!(%error,"health history pruning failed");
+                }
+            }
+        }
+    }
+}
+
 pub async fn scheduler(s: AppState, mut drain: tokio::sync::watch::Receiver<bool>) {
     let Ok(client) = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -755,25 +777,8 @@ pub async fn scheduler(s: AppState, mut drain: tokio::sync::watch::Receiver<bool
         if *drain.borrow() {
             break;
         }
-        if last_prune.elapsed() >= Duration::from_secs(60) {
-            if let Ok(rows) = checks::Entity::find().all(&s.db).await {
-                for row in rows {
-                    if let Ok(settings) = serde_json::from_str::<Settings>(&row.settings) {
-                        if let Err(error) = observations::Entity::delete_many()
-                            .filter(observations::Column::WorkspaceId.eq(row.workspace_id))
-                            .filter(observations::Column::CheckId.eq(row.id))
-                            .filter(
-                                observations::Column::ObservedAt
-                                    .lt(db::now() - i64::from(settings.retention_days) * 86400000),
-                            )
-                            .exec(&s.db)
-                            .await
-                        {
-                            tracing::warn!(%error,"health history pruning failed");
-                        }
-                    }
-                }
-            }
+        if last_prune.elapsed() >= Duration::from_secs(60) && !s.scheduler.active() {
+            prune_observations(&s).await;
             last_prune = std::time::Instant::now();
         }
         match checks::Entity::find()

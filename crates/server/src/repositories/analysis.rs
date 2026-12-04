@@ -893,6 +893,31 @@ async fn discover(s: &AppState, row: &configs::Model) -> Result<()> {
     Ok(())
 }
 
+/// List remote repositories of every analysis config whose reconcile is due.
+pub(crate) async fn discover_due(s: &AppState) -> Result<()> {
+    for row in configs::Entity::find()
+        .filter(configs::Column::NextReconcileAt.lte(db::now()))
+        .all(&s.db)
+        .await?
+    {
+        if !decode(&row)?.enabled {
+            continue;
+        }
+        if let Err(error) = discover(s, &row).await {
+            configs::Entity::update_many()
+                .col_expr(configs::Column::LastError, Expr::value(error.stored()))
+                .col_expr(
+                    configs::Column::NextReconcileAt,
+                    Expr::value(db::now() + 60_000),
+                )
+                .filter(configs::Column::Id.eq(row.id))
+                .exec(&s.db)
+                .await?;
+        }
+    }
+    Ok(())
+}
+
 pub async fn scheduler(
     s: AppState,
     concurrency: std::num::NonZeroUsize,
@@ -904,26 +929,10 @@ pub async fn scheduler(
             break;
         }
         let round = async {
-            insights::schedule_due(&s).await?;
-            for row in configs::Entity::find()
-                .filter(configs::Column::NextReconcileAt.lte(db::now()))
-                .all(&s.db)
-                .await?
-            {
-                if !decode(&row)?.enabled {
-                    continue;
-                }
-                if let Err(error) = discover(&s, &row).await {
-                    configs::Entity::update_many()
-                        .col_expr(configs::Column::LastError, Expr::value(error.stored()))
-                        .col_expr(
-                            configs::Column::NextReconcileAt,
-                            Expr::value(db::now() + 60_000),
-                        )
-                        .filter(configs::Column::Id.eq(row.id))
-                        .exec(&s.db)
-                        .await?;
-                }
+            // The scheduler runs these on one node once it is active.
+            if !s.scheduler.active() {
+                insights::schedule_due(&s).await?;
+                discover_due(&s).await?;
             }
             while let Some(result) = workers.try_join_next() {
                 if let Err(error) = result {

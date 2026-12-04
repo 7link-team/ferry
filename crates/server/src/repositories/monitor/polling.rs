@@ -1807,7 +1807,7 @@ async fn poll(
     result
 }
 /// Remove repository events older than each workspace's configured retention.
-async fn prune(s: &AppState) -> Result<()> {
+pub(crate) async fn prune(s: &AppState) -> Result<()> {
     use crate::entities::settings;
     use sea_orm::QuerySelect;
     const KEY: &str = "repository_event_retention_days";
@@ -1862,7 +1862,7 @@ pub async fn scheduler(
         if *drain.borrow() {
             break;
         }
-        if db::now() - pruned_at > 600_000 {
+        if db::now() - pruned_at > 600_000 && !s.scheduler.active() {
             pruned_at = db::now();
             if let Err(error) = prune(&s).await {
                 tracing::warn!(error=%error.1,"仓库事件保留期清理未完成");

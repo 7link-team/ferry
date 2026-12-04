@@ -69,19 +69,57 @@ const fn resident(key: &'static str) -> TaskDef {
     }
 }
 
+macro_rules! handler {
+    (|$s:ident| $body:expr) => {
+        Some(|$s: AppState, _ctx: Ctx| Box::pin(async move { $body }))
+    };
+}
+
+/// Conversation housekeeping resumes waiting turns every 6th round, as before.
+static HOUSEKEEPING_ROUND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+const fn with(task: TaskDef, handler: Option<Handler>) -> TaskDef {
+    TaskDef { handler, ..task }
+}
+
 static TASKS: [TaskDef; 12] = [
-    periodic("deployments.reconcile", 15_000, 5_000),
-    periodic("holes.probe", 15_000, 5_000),
-    periodic("retention.prune", 60_000, 60_000),
+    with(
+        periodic("deployments.reconcile", 15_000, 5_000),
+        handler!(|s| crate::deployments::reconciler::reconcile_once(&s).await),
+    ),
+    with(
+        periodic("holes.probe", 15_000, 5_000),
+        handler!(|s| crate::holes::probe_task(&s).await),
+    ),
+    with(
+        periodic("retention.prune", 60_000, 60_000),
+        handler!(|s| super::retention::prune(&s).await),
+    ),
     TaskDef {
         routing: Routing::Leader,
         routings: &[Routing::Leader],
         ..periodic("cron.dispatch", 1_000, 1_000)
     },
-    periodic("insights.schedule", 2_000, 1_000),
-    periodic("repositories.discover", 2_000, 1_000),
-    periodic("marketplace.sync", 60_000, 30_000),
-    periodic("conversations.housekeeping", 5_000, 1_000),
+    with(
+        periodic("insights.schedule", 2_000, 1_000),
+        handler!(|s| crate::repositories::analysis::insights::schedule_due(&s).await),
+    ),
+    with(
+        periodic("repositories.discover", 2_000, 1_000),
+        handler!(|s| crate::repositories::analysis::discover_due(&s).await),
+    ),
+    with(
+        periodic("marketplace.sync", 60_000, 30_000),
+        handler!(|s| crate::marketplace::platform::sync_due(&s).await),
+    ),
+    with(
+        periodic("conversations.housekeeping", 5_000, 1_000),
+        handler!(|s| {
+            let round = HOUSEKEEPING_ROUND.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            crate::conversations::run::housekeeping(&s, round).await;
+            Ok(())
+        }),
+    ),
     periodic("recovery.orphans", 30_000, 10_000),
     resident("alerts.evaluate"),
     resident("health.checks"),
@@ -99,6 +137,16 @@ pub fn find(key: &str) -> Option<&'static TaskDef> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_periodic_task_has_a_handler() {
+        for task in tasks() {
+            let later = ["cron.dispatch", "recovery.orphans"].contains(&task.key);
+            if task.kind == Kind::Periodic && !later {
+                assert!(task.handler.is_some(), "{}", task.key);
+            }
+        }
+    }
 
     #[test]
     fn keys_are_unique_and_defaults_allowed() {
