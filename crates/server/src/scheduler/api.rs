@@ -179,8 +179,16 @@ pub async fn list_nodes(State(s): State<AppState>, admin: Admin) -> Result<Json<
     let leader = lease(&s.db, now).await?.map(|lease| lease.0);
     let live = nodes::live(&s.db, now).await?;
     let rows = current_tasks(&s.db).await?;
+    let items: Vec<Value> = live
+        .iter()
+        .map(|node| node_json(node, &rows, leader))
+        .collect();
+    let total = items.len();
     Ok(Json(json!({
-        "items": live.iter().map(|node| node_json(node, &rows, leader)).collect::<Vec<_>>(),
+        "items": items,
+        "total": total,
+        "page": 1,
+        "page_size": total.max(1),
     })))
 }
 
@@ -354,6 +362,7 @@ pub async fn list_tasks(
                     "workspace_id": Id::from(row.workspace_id),
                     "workspace_name": space.map(|w| w.name.as_str()).unwrap_or_default(),
                     "workspace_slug": space.map(|w| w.slug.as_str()).unwrap_or_default(),
+                    "scope": row.scope,
                     "schedule_kind": "cron",
                     "schedule": body.as_ref().map(|b| b.schedule.as_str()).unwrap_or_default(),
                     "timezone": body.as_ref().map(|b| b.timezone.as_str()).unwrap_or_default(),
