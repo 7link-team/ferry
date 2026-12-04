@@ -255,14 +255,15 @@ with tempfile.TemporaryDirectory(prefix='platform-test-') as directory:
             retention=next(r for r in request(owner,root+'/settings')['items'] if r['key']=='history_retention_days')
             request(owner,root+'/settings/'+retention['id'],{'version':1,'value':1},'PATCH')
             proc.terminate();proc.wait(timeout=20);proc=launch()
-            for _ in range(100):
+            # Cleanup is a scheduled task (every minute), not a start-up step.
+            for _ in range(1200):
                 status,_=request(owner,root+'/pipeline-runs/'+rid,expected=None)
                 if status==404:break
                 time.sleep(.1)
             check(status==404,'explicit retention removes expired completed history')
             with closing(sqlite3.connect(data/'ferry.sqlite')) as conn, conn:
                 check(conn.execute('SELECT count(*) FROM pipeline_run_steps WHERE run_id=?',(rid,)).fetchone()[0]==0 and conn.execute('SELECT count(*) FROM pipeline_run_logs WHERE run_id=?',(rid,)).fetchone()[0]==0,'retention deletes child logs and steps')
-            for _ in range(100):
+            for _ in range(1200):
                 status,_=request(owner,root+'/deployment-revisions/101',expected=None)
                 if status==404: break
                 time.sleep(.1)

@@ -34,6 +34,10 @@ pub async fn run(s: AppState, mut drain: watch::Receiver<bool>) {
     if let Err(error) = leader::seed(&s.db).await {
         tracing::warn!(error = %error.1, "scheduler task settings could not be prepared");
     }
+    if let Err(error) = orphans::recover_previous_boot(&s, handle.worker_id(), handle.boot()).await
+    {
+        tracing::warn!(error = %error.1, "work left by this node's previous start could not be recovered");
+    }
     let Some(mut receiver) = handle.take_receiver() else {
         return;
     };

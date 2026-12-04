@@ -9,8 +9,27 @@ pub async fn recover(s: &AppState) -> Result<()> {
     if live.is_empty() {
         return Ok(());
     }
-    let cron = crate::cron_jobs::recover_orphans(s, &live).await;
-    let revisions = crate::deployments::recover_orphans(s, &live).await;
-    let deliveries = crate::notifications::alerts::recover_orphans(s, &live).await;
+    sweep(s, &live, None).await
+}
+
+/// On start: work this node's worker ID recorded under an earlier boot was
+/// run by a process that has exited. Only this process holds the worker ID,
+/// so it is recovered at once instead of after the leader's next pass.
+pub async fn recover_previous_boot(s: &AppState, worker_id: i64, boot: &str) -> Result<()> {
+    let me = super::nodes::Executor {
+        worker_id,
+        boot: boot.to_owned(),
+        protocol: super::nodes::PROTOCOL,
+        version: String::new(),
+        heartbeat_at: 0,
+        info: serde_json::Value::Null,
+    };
+    sweep(s, &[me], Some(worker_id)).await
+}
+
+async fn sweep(s: &AppState, live: &[super::nodes::Executor], only: Option<i64>) -> Result<()> {
+    let cron = crate::cron_jobs::recover_orphans(s, live, only).await;
+    let revisions = crate::deployments::recover_orphans(s, live, only).await;
+    let deliveries = crate::notifications::alerts::recover_orphans(s, live, only).await;
     cron.and(revisions).and(deliveries)
 }

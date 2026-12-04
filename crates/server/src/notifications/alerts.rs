@@ -815,6 +815,7 @@ async fn recover_deliveries(conn: &impl ConnectionTrait) -> Result<()> {
 pub(crate) async fn recover_orphans(
     s: &AppState,
     live: &[crate::scheduler::nodes::Executor],
+    only: Option<i64>,
 ) -> Result<()> {
     let delivering = [
         "投递中".to_owned(),
@@ -830,7 +831,9 @@ pub(crate) async fn recover_orphans(
         .all(&s.db)
         .await?
     {
-        if crate::scheduler::nodes::is_live(live, row.delivery_node, &row.delivery_boot) {
+        if !crate::scheduler::nodes::owned_by(only, row.delivery_node, &row.delivery_boot)
+            || crate::scheduler::nodes::is_live(live, row.delivery_node, &row.delivery_boot)
+        {
             continue;
         }
         for (column, value) in [
@@ -1175,7 +1178,7 @@ mod orphan_tests {
             .await
             .unwrap();
         }
-        recover_orphans(&s, &live).await.unwrap();
+        recover_orphans(&s, &live, None).await.unwrap();
         let delivery = |id: i64| {
             let s = s.clone();
             async move {

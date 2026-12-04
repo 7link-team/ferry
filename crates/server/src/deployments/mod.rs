@@ -1789,13 +1789,16 @@ async fn finish(s: &AppState, rev: &revisions::Model, state: &str, output: &str)
 pub(crate) async fn recover_orphans(
     s: &AppState,
     live: &[crate::scheduler::nodes::Executor],
+    only: Option<i64>,
 ) -> Result<()> {
     for row in revisions::Entity::find()
         .filter(revisions::Column::State.eq("running"))
         .all(&s.db)
         .await?
     {
-        if !crate::scheduler::nodes::is_live(live, row.node, &row.node_boot) {
+        if crate::scheduler::nodes::owned_by(only, row.node, &row.node_boot)
+            && !crate::scheduler::nodes::is_live(live, row.node, &row.node_boot)
+        {
             finish(
                 s,
                 &row,
@@ -2747,7 +2750,7 @@ mod orphan_tests {
                 .await
                 .unwrap();
         }
-        recover_orphans(&s, &live).await.unwrap();
+        recover_orphans(&s, &live, None).await.unwrap();
         let state = |id: i64| {
             let s = s.clone();
             async move {
@@ -2762,5 +2765,42 @@ mod orphan_tests {
         assert_eq!(state(11).await, "needs-review");
         assert_eq!(state(12).await, "running");
         assert_eq!(state(13).await, "queued");
+    }
+    #[tokio::test]
+    async fn a_restart_recovers_only_its_own_earlier_work_at_once() {
+        let (_dir, s) = crate::agents::tests::setup().await;
+        // No heartbeat rows at all: the start-up pass must not need them.
+        for (id, node, boot) in [
+            (21, 1, "before"), // this node, earlier boot: recovered
+            (22, 1, "now"),    // this boot
+            (23, 1, ""),       // written before the scheduler: owner unknown
+            (24, 2, "before"), // another node: the leader decides
+        ] {
+            let mut row = super::variable_snapshot_tests::revision();
+            (row.id, row.number, row.state, row.node, row.node_boot) =
+                (id, id, "running".into(), node, boot.into());
+            revisions::Entity::insert(row.into_active_model())
+                .exec(&s.db)
+                .await
+                .unwrap();
+        }
+        crate::scheduler::orphans::recover_previous_boot(&s, 1, "now")
+            .await
+            .unwrap();
+        let state = |id: i64| {
+            let s = s.clone();
+            async move {
+                revisions::Entity::find_by_id(id)
+                    .one(&s.db)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .state
+            }
+        };
+        assert_eq!(state(21).await, "needs-review");
+        assert_eq!(state(22).await, "running");
+        assert_eq!(state(23).await, "running");
+        assert_eq!(state(24).await, "running");
     }
 }

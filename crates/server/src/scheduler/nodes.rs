@@ -50,6 +50,12 @@ pub fn gate(live: &[Executor]) -> bool {
     !live.is_empty() && live.iter().all(|node| node.protocol >= PROTOCOL)
 }
 
+/// With `only`, work counts only if that node recorded it with a boot (rows
+/// written before the scheduler carry none and may belong to any node).
+pub fn owned_by(only: Option<i64>, node: i64, boot: &str) -> bool {
+    only.is_none_or(|me| node == me && !boot.is_empty())
+}
+
 pub fn is_live(live: &[Executor], node: i64, boot: &str) -> bool {
     live.iter()
         .any(|executor| executor.worker_id == node && executor.boot == boot)

@@ -1262,13 +1262,16 @@ async fn recover_run(s: &AppState, row: runs::Model) -> Result<()> {
 pub(crate) async fn recover_orphans(
     s: &AppState,
     live: &[crate::scheduler::nodes::Executor],
+    only: Option<i64>,
 ) -> Result<()> {
     for row in runs::Entity::find()
         .filter(runs::Column::State.eq("running"))
         .all(&s.db)
         .await?
     {
-        if !crate::scheduler::nodes::is_live(live, row.node, &row.node_boot) {
+        if crate::scheduler::nodes::owned_by(only, row.node, &row.node_boot)
+            && !crate::scheduler::nodes::is_live(live, row.node, &row.node_boot)
+        {
             recover_run(s, row).await?;
         }
     }
@@ -2227,7 +2230,7 @@ mod scheduler_tests {
         let (_dir, s) = crate::agents::tests::setup().await;
         running(&s, 101, "before", None).await;
         running(&s, 102, "now", None).await;
-        recover_orphans(&s, &live(&s).await).await.unwrap();
+        recover_orphans(&s, &live(&s).await, None).await.unwrap();
         let state = |id: i64| {
             let s = s.clone();
             async move {
@@ -2254,7 +2257,7 @@ mod scheduler_tests {
             .await
             .unwrap();
         running(&s, 103, "before", Some(77)).await;
-        recover_orphans(&s, &live(&s).await).await.unwrap();
+        recover_orphans(&s, &live(&s).await, None).await.unwrap();
         let row = runs::Entity::find_by_id(103)
             .one(&s.db)
             .await
