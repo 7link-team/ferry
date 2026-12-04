@@ -360,6 +360,38 @@ v=json.load(sys.stdin);v.update(name="group-build",repository_id="",target_kind=
   ck "bigint deleted detail" '404$' "$(c -w '%{http_code}' "$B/workspaces/$workspace_id/nodes/$bigint_id")"
   ck "nonnumeric host path" '404$' "$(c -w '%{http_code}' "$B/workspaces/$workspace_id/nodes/not-a-number")"
 
+  # Scheduler: a single node takes the scheduling lease, runs a built-in task
+  # on request and dispatches a workspace task from its schedule.
+  a() { curl -s -H "Content-Type: application/json" -H "X-Ferry-Request: 1" -H "Accept-Language: zh-CN" -b "$admin_jar" "$@"; }
+  local scheduler_state="" me
+  for _ in $(seq 1 40); do
+    scheduler_state=$(a "$B/platform/monitor/scheduler" | python3 -I -c 'import json,sys;v=json.load(sys.stdin);l=v.get("leader") or {};print(v["active"], [n["worker_id"] for n in v["nodes"]] == [l.get("node")])' 2>/dev/null)
+    [ "$scheduler_state" = "True True" ] && break
+    sleep 1
+  done
+  ck "scheduler active on this node" '^True True$' "$scheduler_state"
+  a -X POST -d '{}' "$B/platform/monitor/scheduler/tasks/builtin/retention.prune/runs" >/dev/null
+  local prune=""
+  for _ in $(seq 1 30); do
+    prune=$(a "$B/platform/monitor/scheduler/runs?task_key=retention.prune&trigger=manual&state=succeeded" | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["total"])' 2>/dev/null)
+    [ "${prune:-0}" -ge 1 ] 2>/dev/null && break
+    sleep 1
+  done
+  ck "manual retention.prune succeeded" '^[1-9]' "$prune"
+  local job_body job
+  job_body=$(c -X POST -d "{\"name\":\"every-minute\",\"description\":\"\",\"scope\":\"host\",\"schedule\":\"* * * * *\",\"timezone\":\"UTC\",\"enabled\":true,\"action\":\"command\",\"target_kind\":\"host\",\"target_ref\":\"$host\",\"environment_id\":\"\",\"entry_node_id\":\"\",\"inputs\":{},\"command\":\"true\",\"timeout_seconds\":60,\"max_retries\":0,\"retry_delay_seconds\":30,\"version\":0}" "$B/workspaces/$workspace_id/cron-jobs")
+  job=$(echo "$job_body" | python3 -I -c 'import json,sys;print(json.load(sys.stdin).get("id",""))' 2>/dev/null)
+  ck "create minute cron job" '^[0-9]' "$job"
+  local dispatched=""
+  for _ in $(seq 1 70); do
+    dispatched=$(python3 -I -c 'import json,sys;r=json.loads(sys.argv[1]);s=json.loads(sys.argv[2]);print(r["total"]>=1 and s["total"]>=1)' \
+      "$(c "$B/workspaces/$workspace_id/cron-runs?job_id=$job")" \
+      "$(a "$B/platform/monitor/scheduler/runs?task_kind=workspace&job_id=$job")" 2>/dev/null)
+    [ "$dispatched" = "True" ] && break
+    sleep 1
+  done
+  ck "minute cron job dispatched with a scheduler record" '^True$' "$dispatched"
+
   kill $pid 2>/dev/null; wait $pid 2>/dev/null
 
   # A panic is a failure even when the HTTP response looked fine: the i32/i64
