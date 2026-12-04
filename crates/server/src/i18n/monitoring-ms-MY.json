@@ -90,5 +90,6 @@
   "scheduler.residentSchedule": "Tugas pemastautin tiada jadual untuk diubah.",
   "scheduler.scheduleInvalid": "Jadual bukan selang atau ungkapan cron yang sah.",
   "scheduler.configurationInvalid": "Had masa, bilangan cubaan semula atau selang cubaan semula di luar julat.",
-  "scheduler.busy": "Tugas ini sudah beratur atau sedang berjalan."
+  "scheduler.busy": "Tugas ini sudah beratur atau sedang berjalan.",
+  "scheduler.inactive": "Penjadual belum aktif (sesetengah nod belum dinaik taraf), jadi tugas tidak boleh dijalankan dari sini."
 }

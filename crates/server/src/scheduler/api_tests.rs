@@ -271,9 +271,26 @@ async fn run_once_runs_as_run_as() {
     let runs = cron_runs::Entity::find().all(&s.db).await.unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(done["id"], runs[0].id.to_string());
+    // The run executes as run_as: execution builds its scope from triggered_by.
     assert_eq!(
         (runs[0].triggered_by, runs[0].trigger_kind.as_str()),
-        (9, "manual")
+        (1, "manual")
+    );
+    // The administrator who asked is recorded in the scheduler log.
+    let record = crate::entities::scheduler_runs::Entity::find()
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            record.task_kind.as_str(),
+            record.trigger.as_str(),
+            record.triggered_by,
+            record.ref_id,
+            record.job_id
+        ),
+        ("workspace", "manual", 9, runs[0].id, 52)
     );
     let row = jobs::Entity::find_by_id(52)
         .one(&s.db)
@@ -294,6 +311,7 @@ async fn run_once_runs_as_run_as() {
 #[tokio::test]
 async fn resident_tasks_cannot_run_once() {
     let (_dir, s) = setup().await;
+    s.scheduler.set_active(true);
     let error = run_builtin(
         State(s.clone()),
         admin(9),
@@ -352,4 +370,58 @@ async fn tasks_page_spans_builtin_then_workspace() {
     );
     assert_eq!(items[2]["workspace_name"], "Workspace 1");
     assert_eq!(items[2]["routing"], "claim");
+}
+
+#[tokio::test]
+async fn manual_builtin_run_is_refused_while_the_scheduler_is_off() {
+    let (_dir, s) = setup().await;
+    let error = run_builtin(
+        State(s.clone()),
+        admin(9),
+        Path("retention.prune".into()),
+        Json(RunBody::default()),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(status(error), StatusCode::CONFLICT);
+    assert_eq!(
+        crate::entities::scheduler_runs::Entity::find()
+            .count(&s.db)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn workspace_runs_in_the_log_show_their_cron_run_state() {
+    let (_dir, s) = setup().await;
+    job(&s, 53).await;
+    let (_, Json(done)) = run_workspace(State(s.clone()), admin(9), Path(53.into()))
+        .await
+        .unwrap();
+    let run: i64 = done["id"].as_str().unwrap().parse().unwrap();
+    cron_runs::Entity::update_many()
+        .col_expr(
+            cron_runs::Column::State,
+            sea_orm::sea_query::Expr::value("failed"),
+        )
+        .col_expr(
+            cron_runs::Column::Output,
+            sea_orm::sea_query::Expr::value("exit 1"),
+        )
+        .filter(cron_runs::Column::Id.eq(run))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let Json(page) = list_runs(
+        State(s.clone()),
+        admin(9),
+        query(&[("task_kind", "workspace")]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(page["items"][0]["state"], "failed");
+    let Json(view) = overview(State(s), admin(9)).await.unwrap();
+    assert_eq!(view["runs_24h"]["failed"], 1);
 }

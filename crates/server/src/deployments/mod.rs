@@ -1815,9 +1815,10 @@ pub async fn scheduler(
 ) {
     // Same single-service-instance execution scope as pipelines. Never replay an uncertain remote mutation.
     // With the scheduler active, `recovery.orphans` handles dead owners only.
-    s.scheduler.decided().await;
+    // Undecided (no gate check in 30 s): skip it, `recovery.orphans` covers it.
+    let decided = s.scheduler.decided().await;
     let recover = async {
-        if s.scheduler.active() {
+        if !decided || s.scheduler.active() {
             return Ok(());
         }
         let rows = revisions::Entity::find()

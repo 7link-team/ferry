@@ -18,6 +18,13 @@ use tokio::sync::watch;
 
 /// Scheduler loop of this node: membership and gate every 10 s, scheduling
 /// every second while holding the lease, and executing what it is given.
+/// Whether this node runs the new scheduler; `None` when the nodes could not
+/// be read.
+pub(crate) fn gate_on(live: &crate::error::Result<Vec<nodes::Executor>>, me: i64) -> Option<bool> {
+    let live = live.as_ref().ok()?;
+    Some(nodes::gate(live) && live.iter().any(|node| node.worker_id == me))
+}
+
 pub async fn run(s: AppState, mut drain: watch::Receiver<bool>) {
     use crate::entities::scheduler_runs as runs;
     use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, sea_query::Expr};
@@ -68,9 +75,13 @@ pub async fn run(s: AppState, mut drain: watch::Receiver<bool>) {
         tokio::select! {
             _ = drain.changed() => break,
             _ = refresh.tick() => {
-                live = nodes::live(&s.db, crate::db::now()).await.unwrap_or_default();
-                let on = nodes::gate(&live)
-                    && live.iter().any(|node| node.worker_id == handle.worker_id());
+                let read = nodes::live(&s.db, crate::db::now()).await;
+                // A failed read keeps the previous state and decides nothing.
+                let Some(on) = gate_on(&read, handle.worker_id()) else {
+                    tracing::warn!("scheduler could not read live nodes");
+                    continue;
+                };
+                live = read.unwrap_or_default();
                 handle.set_active(on);
                 lease = if on {
                     match leader::acquire(&s.db, &handle).await {
@@ -250,5 +261,23 @@ mod tests {
                 .unwrap()
                 .is_none_or(|row| row.expires_at <= crate::db::now())
         );
+    }
+
+    use std::time::Duration;
+
+    #[test]
+    fn a_failed_node_read_decides_nothing() {
+        // One database error must not switch the scheduler off: that would
+        // restart the old loops and, at boot, the old start-up recovery.
+        assert_eq!(gate_on(&Err(crate::error::ApiError::missing()), 1), None);
+        assert_eq!(gate_on(&Ok(Vec::new()), 1), Some(false));
+    }
+
+    #[tokio::test]
+    async fn an_undecided_start_reports_it() {
+        let handle = Handle::new(1, "a".into());
+        assert!(!handle.decided_within(Duration::from_millis(20)).await);
+        handle.set_active(false);
+        assert!(handle.decided_within(Duration::from_millis(20)).await);
     }
 }

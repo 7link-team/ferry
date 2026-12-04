@@ -90,5 +90,6 @@
   "scheduler.residentSchedule": "A resident task has no schedule to change.",
   "scheduler.scheduleInvalid": "The schedule is not a valid interval or cron expression.",
   "scheduler.configurationInvalid": "The timeout, retry count or retry delay is out of range.",
-  "scheduler.busy": "The task is already queued or running."
+  "scheduler.busy": "The task is already queued or running.",
+  "scheduler.inactive": "The scheduler is not active yet (not every node is upgraded), so the task cannot be run from here."
 }

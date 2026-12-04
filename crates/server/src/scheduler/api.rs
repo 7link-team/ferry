@@ -120,6 +120,24 @@ async fn current_tasks(conn: &impl ConnectionTrait) -> Result<Vec<tasks::Model>>
         .await?)
 }
 
+/// The cron runs behind workspace scheduler records, by id.
+async fn cron_states(
+    conn: &impl ConnectionTrait,
+    ids: &[i64],
+) -> Result<HashMap<i64, cron_runs::Model>> {
+    let mut found = HashMap::new();
+    for chunk in ids.chunks(500) {
+        for run in cron_runs::Entity::find()
+            .filter(cron_runs::Column::Id.is_in(chunk.to_vec()))
+            .all(conn)
+            .await?
+        {
+            found.insert(run.id, run);
+        }
+    }
+    Ok(found)
+}
+
 pub async fn overview(State(s): State<AppState>, admin: Admin) -> Result<Json<Value>> {
     check_admin(&s.db, &admin).await?;
     let now = db::now();
@@ -133,14 +151,32 @@ pub async fn overview(State(s): State<AppState>, admin: Admin) -> Result<Json<Va
         .count(&s.db)
         .await?;
     let since = now - DAY_MS;
-    let recent: Vec<(i64, String)> = runs::Entity::find()
+    let rows_24h: Vec<(i64, String, String, i64)> = runs::Entity::find()
         .select_only()
         .column(runs::Column::ScheduledAt)
         .column(runs::Column::State)
+        .column(runs::Column::TaskKind)
+        .column(runs::Column::RefId)
         .filter(runs::Column::ScheduledAt.gte(since))
         .into_tuple()
         .all(&s.db)
         .await?;
+    let refs: Vec<i64> = rows_24h
+        .iter()
+        .filter(|row| row.2 == "workspace" && row.3 != 0)
+        .map(|row| row.3)
+        .collect();
+    let states = cron_states(&s.db, &refs).await?;
+    let recent: Vec<(i64, String)> = rows_24h
+        .into_iter()
+        .map(|(at, state, kind, reference)| {
+            let state = match states.get(&reference) {
+                Some(run) if kind == "workspace" => run.state.clone(),
+                _ => state,
+            };
+            (at, state)
+        })
+        .collect();
     let start = since - since.rem_euclid(HOUR_MS);
     let mut hourly: Vec<(i64, u64, u64)> =
         (0..25).map(|hour| (start + hour * HOUR_MS, 0, 0)).collect();
@@ -598,8 +634,16 @@ pub async fn run_builtin(
     if busy {
         return Err(conflict("scheduler.busy"));
     }
+    // While the old loops run, nothing would take the run.
+    if !s.scheduler.active() {
+        return Err(conflict("scheduler.inactive"));
+    }
     let now = db::now();
-    let live = nodes::live(&s.db, now).await?;
+    let live: Vec<Executor> = nodes::live(&s.db, now)
+        .await?
+        .into_iter()
+        .filter(|node| node.protocol >= nodes::PROTOCOL)
+        .collect();
     let me = s.scheduler.worker_id();
     let routing = Routing::parse(&row.routing).unwrap_or(def.routing);
     let targets = if routing == Routing::Leader {
@@ -815,16 +859,42 @@ pub async fn run_workspace(
     if current.version != row.version || crate::cron_jobs::busy(&tx, workspace, id).await? {
         return Err(conflict("cron.changedOrBusy"));
     }
+    // Execution builds its scope from `cron_runs.triggered_by`, so that is
+    // run_as; the administrator is recorded in the scheduler log instead.
+    let now = db::now();
     let run = crate::cron_jobs::insert_run(
         &s,
         &tx,
         &row,
-        admin.0.user.id,
+        Id::from(row.run_as),
         "manual",
         "queued",
         None,
-        db::now(),
+        now,
     )
+    .await?;
+    runs::Entity::insert(runs::ActiveModel {
+        id: sea_orm::Set(s.scheduler.next_id()?),
+        task_kind: sea_orm::Set("workspace".into()),
+        task_key: sea_orm::Set(String::new()),
+        job_id: sea_orm::Set(row.id),
+        workspace_id: sea_orm::Set(row.workspace_id),
+        trigger: sea_orm::Set("manual".into()),
+        node: sea_orm::Set(0),
+        node_boot: sea_orm::Set(String::new()),
+        shard_index: sea_orm::Set(0),
+        shard_total: sea_orm::Set(0),
+        state: sea_orm::Set("queued".into()),
+        scheduled_at: sea_orm::Set(now),
+        dispatched_at: sea_orm::Set(now),
+        started_at: sea_orm::Set(0),
+        finished_at: sea_orm::Set(0),
+        attempt: sea_orm::Set(0),
+        message: sea_orm::Set(String::new()),
+        ref_id: sea_orm::Set(i64::from(run)),
+        triggered_by: sea_orm::Set(i64::from(admin.0.user.id)),
+    })
+    .exec_without_returning(&tx)
     .await?;
     crate::hosts::activity_record(
         &s,
@@ -894,9 +964,31 @@ pub async fn list_runs(
         .into_iter()
         .map(|row| (row.id, row.name))
         .collect();
+    let refs: Vec<i64> = rows
+        .iter()
+        .filter(|row| row.task_kind == "workspace" && row.ref_id != 0)
+        .map(|row| row.ref_id)
+        .collect();
+    let cron = cron_states(&s.db, &refs).await?;
     let items: Vec<Value> = rows
         .into_iter()
-        .map(|row| {
+        .map(|mut row| {
+            // A workspace record shows how its cron run went.
+            if let Some(run) = cron
+                .get(&row.ref_id)
+                .filter(|_| row.task_kind == "workspace")
+            {
+                row.state = run.state.clone();
+                row.node = run.node;
+                row.started_at = run.started_at;
+                row.finished_at = run.finished_at;
+                row.message = crate::i18n::display_text_stored(&run.output)
+                    .chars()
+                    .take(300)
+                    .collect();
+            } else {
+                row.message = crate::i18n::display_stored(&row.message);
+            }
             json!({
                 "id": Id::from(row.id),
                 "task_kind": row.task_kind,
@@ -915,7 +1007,7 @@ pub async fn list_runs(
                 "elapsed_ms": (row.started_at > 0 && row.finished_at >= row.started_at)
                     .then(|| row.finished_at - row.started_at),
                 "attempt": row.attempt,
-                "message": crate::i18n::display_stored(&row.message),
+                "message": row.message,
                 "ref_id": Id::from(row.ref_id),
                 "triggered_by": Id::from(row.triggered_by),
             })

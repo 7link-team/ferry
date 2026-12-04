@@ -90,5 +90,6 @@
   "scheduler.residentSchedule": "상주 작업에는 변경할 일정이 없습니다.",
   "scheduler.scheduleInvalid": "일정이 유효한 간격 또는 cron 식이 아닙니다.",
   "scheduler.configurationInvalid": "시간 제한, 재시도 횟수 또는 재시도 간격이 범위를 벗어났습니다.",
-  "scheduler.busy": "이 작업은 이미 대기 중이거나 실행 중입니다."
+  "scheduler.busy": "이 작업은 이미 대기 중이거나 실행 중입니다.",
+  "scheduler.inactive": "스케줄러가 아직 활성화되지 않았습니다(업그레이드되지 않은 노드가 있음). 여기서 작업을 실행할 수 없습니다."
 }

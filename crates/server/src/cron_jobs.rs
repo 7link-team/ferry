@@ -738,6 +738,9 @@ async fn due(
             .await?;
         let count = candidates.len();
         for job in candidates {
+            // On the scheduler path a fire missed by over 5 minutes is downtime
+            // too, even when the hand-over gap is unknown (first lease row).
+            let recovery = recovery || (record.is_some() && job.next_run_at < now - DOWNTIME_MS);
             let b: Body = serde_json::from_str(&job.config).map_err(|_| {
                 ApiError::localized(
                     axum::http::StatusCode::BAD_REQUEST,
@@ -1279,9 +1282,10 @@ pub async fn scheduler(
 ) {
     // Start-up recovery assumes this process ran everything that is running;
     // with the scheduler active, `recovery.orphans` handles dead owners only.
-    s.scheduler.decided().await;
+    // Undecided (no gate check in 30 s): skip it, `recovery.orphans` covers it.
+    let decided = s.scheduler.decided().await;
     let recovery = async {
-        if s.scheduler.active() {
+        if !decided || s.scheduler.active() {
             return Ok(());
         }
         for row in runs::Entity::find()
@@ -2116,6 +2120,23 @@ mod scheduler_tests {
                 records[0].ref_id
             ),
             (2, 1, rows[0].id)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fire_missed_by_over_five_minutes_is_skipped_without_a_known_gap() {
+        // First start on this version: no previous lease row tells how long
+        // the cluster was down, so the fire's own age decides.
+        let (_dir, s) = crate::agents::tests::setup().await;
+        job(&s, db::now() - 86_400_000).await;
+        dispatch(&s, &leader(None)).await.unwrap();
+        let rows = runs::Entity::find().all(&s.db).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].state, "skipped");
+        assert!(
+            rows[0].output.contains("cron.skipDowntime"),
+            "{}",
+            rows[0].output
         );
     }
 

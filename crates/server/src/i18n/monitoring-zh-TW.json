@@ -90,5 +90,6 @@
   "scheduler.residentSchedule": "常駐任務沒有可修改的排程。",
   "scheduler.scheduleInvalid": "排程不是有效的間隔或 cron 運算式。",
   "scheduler.configurationInvalid": "逾時、重試次數或重試間隔超出範圍。",
-  "scheduler.busy": "此任務已在排隊或執行中。"
+  "scheduler.busy": "此任務已在排隊或執行中。",
+  "scheduler.inactive": "排程器尚未啟用（仍有節點未升級），暫不能在此執行此任務。"
 }

@@ -90,5 +90,6 @@
   "scheduler.residentSchedule": "常駐タスクには変更できるスケジュールがありません。",
   "scheduler.scheduleInvalid": "スケジュールが有効な間隔または cron 式ではありません。",
   "scheduler.configurationInvalid": "タイムアウト、再試行回数、または再試行間隔が範囲外です。",
-  "scheduler.busy": "このタスクはすでに待機中または実行中です。"
+  "scheduler.busy": "このタスクはすでに待機中または実行中です。",
+  "scheduler.inactive": "スケジューラーはまだ有効ではありません（未アップグレードのノードがあります）。ここからは実行できません。"
 }

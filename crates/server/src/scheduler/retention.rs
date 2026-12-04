@@ -26,6 +26,7 @@ pub async fn prune(s: &AppState) -> Result<()> {
             Box::pin(crate::maintenance::prune_history(s, true)),
         ),
         ("cron runs", Box::pin(crate::cron_jobs::prune(s))),
+        ("scheduler runs", Box::pin(prune_scheduler_runs(s))),
         (
             "alert events",
             Box::pin(crate::notifications::alerts::prune(s)),
@@ -45,6 +46,25 @@ pub async fn prune(s: &AppState) -> Result<()> {
         ));
     }
     run_steps(steps).await
+}
+
+/// Scheduler run records live as long as platform monitor history.
+pub(crate) async fn prune_scheduler_runs(s: &AppState) -> Result<()> {
+    use crate::entities::{platform_state, scheduler_runs as runs};
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    let stored = platform_state::Entity::find_by_id(1)
+        .one(&s.db)
+        .await?
+        .and_then(|row| row.monitor_config);
+    let days = crate::platform_monitor::retention::Limits::read(stored.as_deref())
+        .unwrap_or_default()
+        .days as i64;
+    runs::Entity::delete_many()
+        .filter(runs::Column::ScheduledAt.lt(crate::db::now() - days * 86_400_000))
+        .filter(runs::Column::State.is_not_in(["queued", "running"]))
+        .exec(&s.db)
+        .await?;
+    Ok(())
 }
 
 /// Runs each step in order, logs each failure and reports them together.
@@ -73,6 +93,34 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[tokio::test]
+    async fn scheduler_runs_past_the_monitor_retention_are_pruned() {
+        use crate::entities::scheduler_runs as runs;
+        use sea_orm::{EntityTrait, PaginatorTrait};
+        let (_dir, s) = crate::agents::tests::setup().await;
+        let handle = crate::scheduler::Handle::new(3, "b".into());
+        let now = crate::db::now();
+        for at in [now - 40 * 86_400_000, now - 86_400_000] {
+            crate::scheduler::leader::insert(
+                &s.db,
+                &handle,
+                "retention.prune",
+                3,
+                "b",
+                None,
+                "failed",
+                "",
+                "schedule",
+                at,
+            )
+            .await
+            .unwrap();
+        }
+        prune_scheduler_runs(&s).await.unwrap();
+        // Default monitor retention is 30 days.
+        assert_eq!(runs::Entity::find().count(&s.db).await.unwrap(), 1);
+    }
 
     #[tokio::test]
     async fn retention_task_runs_every_step_even_if_one_fails() {

@@ -104,15 +104,18 @@ impl Handle {
         self.0.decided.send_replace(true);
     }
     /// Waits for the first gate check, so start-up recovery knows whether the
-    /// old single-process rules still apply. Gives up after 30 s, treating the
-    /// scheduler as off (the old behaviour).
-    pub async fn decided(&self) {
+    /// old single-process rules still apply. False if no check succeeded in
+    /// 30 s: then nothing is known, and destructive old recovery must not run.
+    pub async fn decided(&self) -> bool {
+        self.decided_within(std::time::Duration::from_secs(30))
+            .await
+    }
+    pub async fn decided_within(&self, limit: std::time::Duration) -> bool {
         let mut decided = self.0.decided.subscribe();
-        let _ = tokio::time::timeout(
-            std::time::Duration::from_secs(30),
-            decided.wait_for(|value| *value),
+        matches!(
+            tokio::time::timeout(limit, decided.wait_for(|value| *value)).await,
+            Ok(Ok(_))
         )
-        .await;
     }
     pub fn set_assignment(&self, key: &str, epoch: i64, nodes: Vec<i64>) {
         lock(&self.0.assignments).insert(key.to_owned(), (epoch, nodes));

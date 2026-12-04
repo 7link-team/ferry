@@ -852,8 +852,8 @@ pub(crate) async fn recover_orphans(
 
 pub async fn scheduler(s: AppState, mut drain: watch::Receiver<bool>) {
     // With the scheduler active, `recovery.orphans` handles dead owners only.
-    s.scheduler.decided().await;
-    if !s.scheduler.active() {
+    let decided = s.scheduler.decided().await;
+    if decided && !s.scheduler.active() {
         if let Err(error) = recover_deliveries(&s.db).await {
             tracing::error!(%error,"告警投递恢复失败");
             return;

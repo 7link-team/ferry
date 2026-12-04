@@ -90,5 +90,6 @@
   "scheduler.residentSchedule": "常驻任务没有可修改的调度。",
   "scheduler.scheduleInvalid": "调度不是有效的间隔或 cron 表达式。",
   "scheduler.configurationInvalid": "超时、重试次数或重试间隔超出范围。",
-  "scheduler.busy": "该任务已在排队或运行中。"
+  "scheduler.busy": "该任务已在排队或运行中。",
+  "scheduler.inactive": "调度器尚未启用（仍有节点未升级），暂不能在此执行该任务。"
 }
