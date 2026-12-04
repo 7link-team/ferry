@@ -27,8 +27,8 @@ let diagramQueue: Promise<void> = Promise.resolve();
 
 function MermaidDiagram({ source }: { source: string }) {
   const { t } = useTranslation("conversations");
-  const { palette, resolved, customLight, customDark } = useTheme();
-  const themeKey = JSON.stringify([palette, resolved, customLight, customDark]);
+  const { palette, resolved, custom, customLight, customDark } = useTheme();
+  const themeKey = JSON.stringify([palette, resolved, custom, customLight, customDark]);
   const id = "conversation-diagram-" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const renderVersion = useRef(0);
   const figure = useRef<HTMLElement>(null);

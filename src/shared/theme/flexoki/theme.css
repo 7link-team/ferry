@@ -1,0 +1,99 @@
+@import "./flexoki.css";
+
+/* Flexoki by Steph Ango, MIT (./LICENSE). flexoki.css is the unmodified official palette from
+ * github.com/kepano/flexoki @ 8d723ba (css/flexoki.css). Roles follow the official table at
+ * stephango.com/flexoki: bg/bg-2 backgrounds, ui/ui-2/ui-3 borders (normal/hover/active),
+ * tx/tx-2/tx-3 text (normal/muted/faint); light themes use accent 600, dark themes 400;
+ * cyan marks links and active states, red errors, orange warnings, green success.
+ * Flexoki defines no shape or type, so those keep the shadcn/ui defaults. */
+:root[data-theme="flexoki"] {
+  --flexoki-bg: var(--flexoki-paper);
+  --flexoki-bg-2: var(--flexoki-50);
+  --flexoki-ui: var(--flexoki-100);
+  --flexoki-ui-2: var(--flexoki-150);
+  --flexoki-ui-3: var(--flexoki-200);
+  --flexoki-tx-3: var(--flexoki-300);
+  --flexoki-tx-2: var(--flexoki-600);
+  --flexoki-tx: var(--flexoki-black);
+  --flexoki-on-accent: var(--flexoki-paper);
+  --flexoki-re: var(--flexoki-red-600);
+  --flexoki-or: var(--flexoki-orange-600);
+  --flexoki-gr: var(--flexoki-green-600);
+  --flexoki-cy: var(--flexoki-cyan-600);
+  --flexoki-bl: var(--flexoki-blue-600);
+  --flexoki-pu: var(--flexoki-purple-600);
+
+  --background: var(--flexoki-bg);
+  --foreground: var(--flexoki-tx);
+  --card: var(--flexoki-bg);
+  --card-foreground: var(--flexoki-tx);
+  --popover: var(--flexoki-bg);
+  --popover-foreground: var(--flexoki-tx);
+  --primary: var(--flexoki-cy);
+  --primary-foreground: var(--flexoki-on-accent);
+  --secondary: var(--flexoki-bg-2);
+  --secondary-foreground: var(--flexoki-tx);
+  --muted: var(--flexoki-bg-2);
+  --muted-foreground: var(--flexoki-tx-2);
+  --accent: var(--flexoki-bg-2);
+  --accent-foreground: var(--flexoki-tx);
+  --destructive: var(--flexoki-re);
+  --destructive-foreground: var(--flexoki-on-accent);
+  --success: var(--flexoki-gr);
+  --success-foreground: var(--flexoki-on-accent);
+  --warning: var(--flexoki-or);
+  --warning-foreground: var(--flexoki-on-accent);
+  --border: var(--flexoki-ui);
+  --input: var(--flexoki-ui-2);
+  --ring: var(--flexoki-cy);
+  --sidebar: var(--flexoki-bg-2);
+  --sidebar-foreground: var(--flexoki-tx);
+  --sidebar-primary: var(--flexoki-cy);
+  --sidebar-primary-foreground: var(--flexoki-on-accent);
+  --sidebar-accent: var(--flexoki-ui);
+  --sidebar-accent-foreground: var(--flexoki-tx);
+  --sidebar-border: var(--flexoki-ui);
+  --sidebar-ring: var(--flexoki-cy);
+  --chart-1: var(--flexoki-cy);
+  --chart-2: var(--flexoki-bl);
+  --chart-3: var(--flexoki-gr);
+  --chart-4: var(--flexoki-or);
+  --chart-5: var(--flexoki-pu);
+
+  --font-body: var(--font-sans);
+  --font-heading: var(--font-sans);
+  --radius: 0.625rem;
+  --button-radius: var(--radius-md);
+  --border-width: 1px;
+  --shadow-sm: 0 1px 2px 0 rgb(16 15 15 / 0.05);
+  --shadow-md: 0 4px 12px -2px rgb(16 15 15 / 0.1);
+  --shadow-lg: 0 12px 28px -6px rgb(16 15 15 / 0.16);
+  --sticky-shadow-color: rgb(16 15 15 / 0.12);
+}
+:root[data-theme="flexoki"].dark {
+  --flexoki-bg: var(--flexoki-black);
+  --flexoki-bg-2: var(--flexoki-950);
+  --flexoki-ui: var(--flexoki-900);
+  --flexoki-ui-2: var(--flexoki-850);
+  --flexoki-ui-3: var(--flexoki-800);
+  --flexoki-tx-3: var(--flexoki-700);
+  --flexoki-tx-2: var(--flexoki-500);
+  --flexoki-tx: var(--flexoki-200);
+  --flexoki-on-accent: var(--flexoki-black);
+  --flexoki-re: var(--flexoki-red-400);
+  --flexoki-or: var(--flexoki-orange-400);
+  --flexoki-gr: var(--flexoki-green-400);
+  --flexoki-cy: var(--flexoki-cyan-400);
+  --flexoki-bl: var(--flexoki-blue-400);
+  --flexoki-pu: var(--flexoki-purple-400);
+  --popover: var(--flexoki-bg-2);
+  --sticky-shadow-color: rgb(0 0 0 / 0.45);
+}
+
+/* Official border states: ui at rest, ui-2 on hover, ui-3 when active/focused. */
+@media (hover:hover) {
+  [data-theme="flexoki"] :is(input:not(:where([type="color"],[type="checkbox"],[type="radio"],[type="range"])),textarea,select,[data-slot="select-trigger"]):not(.border-0):not(:disabled):hover { border-color: var(--flexoki-ui-3); }
+  [data-theme="flexoki"] [data-slot="button"]:is([data-variant="outline"],[data-variant="secondary"]):not(:disabled):hover { border-color: var(--flexoki-ui-3); background: var(--flexoki-bg-2); }
+}
+[data-theme="flexoki"] :is(input:not(:where([type="color"],[type="checkbox"],[type="radio"],[type="range"])),textarea,select,[data-slot="select-trigger"]):not(.border-0):focus-visible { border-color: var(--flexoki-cy); }
+[data-theme="flexoki"] ::selection { background: color-mix(in oklab, var(--flexoki-cy) 25%, transparent); }

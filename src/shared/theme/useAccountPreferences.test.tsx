@@ -11,7 +11,7 @@ vi.mock("sonner", () => ({ toast: { error: errorToast } }));
 let root: Root;
 let host: HTMLDivElement;
 function Probe({ id }: { id: string | undefined }) { useAccountPreferences(id); return null; }
-const theme = { palette: "business", mode: "dark", customLight: {}, customDark: {} };
+const theme = { palette: "fluent", mode: "dark", customLight: {}, customDark: {} };
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 async function mount(id?: string) { await act(async () => { root.render(<Probe id={id} />); await tick(); }); }
 beforeEach(() => {
@@ -27,7 +27,7 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
 it("restores cloud theme and language without writing them back or losing page state", async () => {
   await mount("1");
-  expect(document.documentElement.dataset.theme).toBe("business");
+  expect(document.documentElement.dataset.theme).toBe("fluent");
   expect(document.documentElement.classList.contains("dark")).toBe(true);
   expect(location.pathname + location.search + location.hash).toBe("/ms-MY/account?tab=profile#name");
   expect(history.state).toEqual({ draft: 1 });
@@ -51,7 +51,7 @@ it("ignores stale reads on account switch and preserves edits made during loadin
   await mount("1");
   await mount("2");
   await act(async () => { resolve({ theme: { ...theme, palette: "pinkKawaii" }, locale: "ja-JP" }); await tick(); });
-  expect(document.documentElement.dataset.theme).toBe("business");
+  expect(document.documentElement.dataset.theme).toBe("fluent");
   expect(location.pathname).toBe("/ms-MY/account");
   api.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
   await mount("3");
