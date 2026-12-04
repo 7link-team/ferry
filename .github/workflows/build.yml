@@ -294,9 +294,9 @@ jobs:
           cp "$RUNNER_TEMP/current-server" target/debug/ferry-server
           mysql -h 127.0.0.1 -u root -e 'CREATE DATABASE typed_upgrade_test;'
           createdb -h 127.0.0.1 -U postgres typed_upgrade_test
-          python3 -I scripts/test-typed-maintenance-upgrade.py "$RUNNER_TEMP/typed-old-server" "$RUNNER_TEMP/current-server"
-          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/typed_upgrade_test python3 -I scripts/test-typed-maintenance-upgrade.py "$RUNNER_TEMP/typed-old-server" "$RUNNER_TEMP/current-server"
-          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/typed_upgrade_test python3 -I scripts/test-typed-maintenance-upgrade.py "$RUNNER_TEMP/typed-old-server" "$RUNNER_TEMP/current-server"
+          python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-typed-maintenance-upgrade.py "$RUNNER_TEMP/typed-old-server" "$RUNNER_TEMP/current-server"
+          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/typed_upgrade_test python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-typed-maintenance-upgrade.py "$RUNNER_TEMP/typed-old-server" "$RUNNER_TEMP/current-server"
+          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/typed_upgrade_test python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-typed-maintenance-upgrade.py "$RUNNER_TEMP/typed-old-server" "$RUNNER_TEMP/current-server"
       - name: Upgrade existing data from the previous prerelease on all three databases
         env:
           MYSQL_PWD: integration-only-password

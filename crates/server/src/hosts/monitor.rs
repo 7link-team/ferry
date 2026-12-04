@@ -21,6 +21,13 @@ use std::{
 };
 
 pub const COLLECTION_SECONDS: u64 = 5;
+/// An SSH host's `seen_at` is written with the summary, after a sample of at
+/// most `SAMPLE_TIMEOUT_SECONDS`.
+pub const SUMMARY_SECONDS: u64 = 30;
+const SAMPLE_TIMEOUT_SECONDS: u64 = 15;
+/// Oldest `seen_at` a reachable SSH host can show between two summaries.
+pub const SEEN_REFRESH_SECONDS: u32 =
+    (SUMMARY_SECONDS + COLLECTION_SECONDS + SAMPLE_TIMEOUT_SECONDS) as u32;
 const RETENTION_MS: i64 = 3_600_000;
 const MAX_SAMPLES: usize = 721;
 
@@ -228,7 +235,7 @@ fn display_snapshot(mut value: Value) -> Value {
 pub async fn collect(s: AppState, mut drain: tokio::sync::watch::Receiver<bool>) {
     let mut tick = tokio::time::interval(Duration::from_secs(COLLECTION_SECONDS));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut last_summary = tokio::time::Instant::now() - Duration::from_secs(30);
+    let mut last_summary = tokio::time::Instant::now() - Duration::from_secs(SUMMARY_SECONDS);
     loop {
         tokio::select! { _ = drain.changed() => break, _ = tick.tick() => {} }
         let rows = match hosts::Entity::find().all(&s.db).await {
@@ -242,7 +249,7 @@ pub async fn collect(s: AppState, mut drain: tokio::sync::watch::Receiver<bool>)
             &rows.iter().map(|row| (row.workspace_id, row.id)).collect(),
             db::now(),
         );
-        let summary = last_summary.elapsed() >= Duration::from_secs(30);
+        let summary = last_summary.elapsed() >= Duration::from_secs(SUMMARY_SECONDS);
         if summary {
             last_summary = tokio::time::Instant::now();
         }
@@ -287,19 +294,20 @@ pub async fn collect(s: AppState, mut drain: tokio::sync::watch::Receiver<bool>)
                 } else {
                     None
                 };
-                let result = tokio::time::timeout(Duration::from_secs(15), async {
-                    crate::hosts::remote::open(&s, &workspace, &id)
-                        .await?
-                        .monitor()
-                        .await
-                })
-                .await
-                .unwrap_or_else(|_| {
-                    Err(ApiError::localized(
-                        StatusCode::GATEWAY_TIMEOUT,
-                        crate::i18n::Message::new("host.monitorTimeout"),
-                    ))
-                });
+                let result =
+                    tokio::time::timeout(Duration::from_secs(SAMPLE_TIMEOUT_SECONDS), async {
+                        crate::hosts::remote::open(&s, &workspace, &id)
+                            .await?
+                            .monitor()
+                            .await
+                    })
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(ApiError::localized(
+                            StatusCode::GATEWAY_TIMEOUT,
+                            crate::i18n::Message::new("host.monitorTimeout"),
+                        ))
+                    });
                 if let (Some(cluster), Some(owner)) = (&s.cluster, &owner) {
                     if !cluster
                         .owner(&id.to_string())

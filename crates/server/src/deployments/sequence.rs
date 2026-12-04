@@ -131,7 +131,7 @@ async fn peers(
         };
         let instance = format!("{}-{i}", role.name);
         if host.state == "online"
-            && !failover::is_stale(&facts, db::now(), after)
+            && failover::peer_is_fresh(&facts, db::now(), after)
             && instance_state(s, &checked.app, member.host_id, &instance).await? != "down"
         {
             healthy.push((member.host_id, instance));

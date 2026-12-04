@@ -105,6 +105,17 @@ pub fn is_stale(facts: &HostFacts, now_ms: i64, after_secs: u32) -> bool {
     silent_for(facts, now_ms) > window_ms(after_secs)
 }
 
+/// A surviving member counts toward quorum unless it has been silent past the
+/// window plus the longest gap between two `seen_at` writes: with the shortest
+/// window (30 s) a healthy SSH host can otherwise look silent between summaries.
+pub fn peer_is_fresh(facts: &HostFacts, now_ms: i64, after_secs: u32) -> bool {
+    !is_stale(
+        facts,
+        now_ms,
+        after_secs + crate::hosts::monitor::SEEN_REFRESH_SECONDS,
+    )
+}
+
 fn silent_for(facts: &HostFacts, now_ms: i64) -> i64 {
     now_ms.saturating_sub(facts.seen_at)
 }
@@ -185,6 +196,16 @@ mod tests {
     const AFTER: u32 = 90;
     const NOW: i64 = 10_000_000;
     const WINDOW: i64 = AFTER as i64 * 1000;
+
+    #[test]
+    fn a_peer_between_two_summaries_still_counts_for_quorum() {
+        // Shortest window: a reachable SSH host last written 40 s ago is
+        // between summaries, not gone.
+        assert!(peer_is_fresh(&ssh(40_000), NOW, 30));
+        let limit = (30 + crate::hosts::monitor::SEEN_REFRESH_SECONDS) as i64 * 1000;
+        assert!(peer_is_fresh(&ssh(limit), NOW, 30));
+        assert!(!peer_is_fresh(&ssh(limit + 1), NOW, 30));
+    }
 
     fn ssh(stale_ms: i64) -> HostFacts {
         HostFacts {
