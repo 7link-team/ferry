@@ -130,7 +130,7 @@ it("configures a CLI's own custom API with per-tool options instead of reusing a
   const toggle = host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="使用自定义 API 连接"]')!;
   await act(async () => toggle.click());
   // Existing API models come first; a separate connection is one click away.
-  expect(host.querySelector('[role="tab"][aria-selected="true"]')!.textContent).toBe("使用已有 API 模型");
+  expect(host.querySelector('[role="tablist"][aria-label="连接来源"] [role="tab"][aria-selected="true"]')!.textContent).toBe("使用已有 API 模型");
   const own = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) => b.textContent === "单独填写连接")!;
   // Radix tabs switch on pointer down / keyboard, not a synthetic click.
   await act(async () => {
@@ -198,7 +198,7 @@ it("keeps a saved CLI linked to its API model when edited", async () => {
     connection: { name: "OpenAI Chat", protocol: "openai", base_url: "https://api.openai.com/v1", credential_id: "3", qps: 1, concurrency: 1, version: 1 },
   });
   await act(async () => root.render(<ResourceForm config={config()} workspace="ops" permissions={permissions} />));
-  expect(host.querySelector('[role="tab"][aria-selected="true"]')!.textContent).toBe("使用已有 API 模型");
+  expect(host.querySelector('[role="tablist"][aria-label="连接来源"] [role="tab"][aria-selected="true"]')!.textContent).toBe("使用已有 API 模型");
   expect(host.querySelector('input[aria-label="接口地址"]')).toBeNull();
   await submit();
   const body = JSON.parse(requests.find((r) => r.method === "PATCH" || r.method === "PUT")!.body!);
@@ -411,4 +411,47 @@ describe("loading a login-only CLI's native model catalog", () => {
     expect(discoveries()).toEqual([]);
     expect(host.textContent).toContain("没有在线的执行主机");
   });
+});
+
+it("switches a CLI model between dynamic and fixed hosts, a fixed host taking one host and an optional directory", async () => {
+  const runners = [
+    { id: "21", name: "build-a", state: "online" },
+    { id: "22", name: "build-b", state: "offline" },
+  ];
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    if (String(url).includes("/nodes?"))
+      return { ok: true, status: 200, json: async () => ({ items: runners, total: runners.length, page: 1, page_size: 200 }) } as Response;
+    return original(url, init);
+  });
+  history.replaceState({}, "", "/zh-CN/workspaces/ops/ai-models/9/edit");
+  stored = cli({ runtime: "codex", hosts: ["22", "21"], host_mode: "dynamic", cwd: "" });
+  await act(async () => root.render(<ResourceForm config={config()} workspace="ops" permissions={permissions} />));
+  const tab = (label: string) => act(async () => {
+    const button = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) => b.textContent === label)!;
+    button.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+  });
+  expect(host.querySelector('[role="tab"][aria-selected="true"]')!.textContent).toBe("动态主机");
+  await tab("固定主机");
+  // Fixed keeps the first preferred host only.
+  const pick = () => host.querySelector<HTMLSelectElement>('select[aria-label="执行主机"]')!;
+  expect(pick().value).toBe("22");
+  expect(pick().textContent).toContain("build-b (离线)");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(pick(), "21");
+    pick().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const directory = () => host.querySelector<HTMLInputElement>('input[aria-label="工作目录（可选）"]');
+  await act(async () => type(directory()!, "D:\\old"));
+  // Dynamic has no directory: switching there clears it; the host stays a preference.
+  await tab("动态主机");
+  expect(directory()).toBeNull();
+  expect(host.querySelector('ol[aria-label="执行主机"]')!.textContent).toContain("build-a");
+  await tab("固定主机");
+  expect(directory()!.value).toBe("");
+  expect(pick().value).toBe("21");
+  await act(async () => type(directory()!, "D:\\Projects\\app"));
+  await submit();
+  const saved = JSON.parse(requests.find((r) => r.method === "PATCH" || r.method === "PUT")!.body!);
+  expect(saved).toMatchObject({ host_mode: "fixed", hosts: ["21"], cwd: "D:\\Projects\\app" });
 });

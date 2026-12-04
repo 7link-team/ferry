@@ -130,6 +130,22 @@ async fn dispatch_with_policy(
             let status = crate::agent::probe::probe_with(runtime, &directory, &environment).await?;
             crate::transport::send(socket, &wire::Session::AgentProbeResult { status }).await
         }
+        wire::Session::NativeSessions { runtime, limit } => {
+            let sessions = crate::agent::native_sessions::list(state_dir, runtime, limit).await?;
+            crate::transport::send(socket, &wire::Session::NativeSessionsResult { sessions }).await
+        }
+        wire::Session::NativeTranscript {
+            runtime,
+            session_id,
+        } => {
+            let transcript =
+                crate::agent::native_sessions::transcript(state_dir, runtime, &session_id).await?;
+            crate::transport::send(
+                socket,
+                &wire::Session::NativeTranscriptResult { transcript },
+            )
+            .await
+        }
         other => anyhow::bail!("服务下发了不是请求的帧：{other:?}"),
     }
 }

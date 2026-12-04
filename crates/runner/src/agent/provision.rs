@@ -578,6 +578,11 @@ pub(crate) async fn environment(
     .await
 }
 
+/// Whether the CLIs run with Runner-private homes instead of the user's own.
+pub(crate) fn isolates_config(state: &Path) -> Result<bool> {
+    Ok(policy(state)?.isolate_config)
+}
+
 pub(crate) async fn environment_with_policy(
     state: &Path,
     runtime: Runtime,

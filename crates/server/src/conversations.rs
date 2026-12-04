@@ -4,6 +4,7 @@ mod appearance;
 mod approval;
 mod files;
 mod groups;
+mod imports;
 mod interactions;
 mod introductions;
 pub(crate) mod messages;
@@ -49,6 +50,7 @@ use std::collections::HashMap;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/{workspace}/conversations", get(list).post(create))
+        .route("/{workspace}/native-sessions", get(imports::list))
         .route(
             "/{workspace}/conversations/{id}",
             get(detail).patch(update).delete(remove),
@@ -551,6 +553,9 @@ pub struct Create {
     member_ids: Vec<Id>,
     #[serde(default)]
     agent_ids: Vec<Id>,
+    /// Continue this CLI session from the Agent's fixed host (private only).
+    #[serde(default)]
+    native_session_id: Option<String>,
 }
 fn private_kind() -> String {
     "private".into()
@@ -584,17 +589,42 @@ async fn create(
         return Err(bad("conversations.agentRequired"));
     }
     let agent = available(&s.db, &scope, agent_id).await?;
-    let title = if body.title.trim().is_empty() {
-        agent.name.clone()
-    } else {
+    let session = body
+        .native_session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    if session.is_some() && body.kind != "private" {
+        return Err(bad("conversations.importPrivateOnly"));
+    }
+    let mut config = prepare_execution(&s, &scope, &agent, &body).await?;
+    let imported = match session {
+        Some(id) => Some(imports::prepare(&s, &scope, &agent, &mut config, id).await?),
+        None => None,
+    };
+    let title = if !body.title.trim().is_empty() {
         body.title.trim().to_owned()
+    } else if let Some(imported) = imported
+        .as_ref()
+        .filter(|i| !i.transcript.session.title.trim().is_empty())
+    {
+        imported
+            .transcript
+            .session
+            .title
+            .trim()
+            .chars()
+            .take(128)
+            .collect()
+    } else {
+        agent.name.clone()
     };
     if title.len() > 256 || title.contains('\0') {
         return Err(bad("conversations.titleInvalid"));
     }
     let id = s.next_id()?;
-    // Creating only creates: the host is chosen at each Agent's first message.
-    let mut config = prepare_execution(&s, &scope, &agent, &body).await?;
+    // Creating only creates: the host is chosen at each Agent's first message
+    // (an imported session is already bound to the host it lives on).
     config.approval_mode = crate::accounts::conversation_policy::Configuration::load(&s.db)
         .await?
         .default_approval_mode;
@@ -614,8 +644,16 @@ async fn create(
             title: title.clone(),
             state: "active".into(),
             config: serde_json::to_string(&config).unwrap(),
-            binding: placement::UNBOUND.into(),
-            native_session_id: String::new(),
+            binding: match &imported {
+                Some(imported) => {
+                    serde_json::to_string(&imported.binding).map_err(|_| invalid())?
+                }
+                None => placement::UNBOUND.into(),
+            },
+            native_session_id: imported
+                .as_ref()
+                .map(|i| i.transcript.session.id.clone())
+                .unwrap_or_default(),
             next_sequence: 0,
             version: 1,
             created_at: now,
@@ -626,7 +664,17 @@ async fn create(
     .exec(&tx)
     .await?;
     groups::insert(&s, &tx, &scope, id, &body, extra).await?;
-    introductions::created(&s, &tx, &scope, id).await?;
+    match &imported {
+        // The session already has its history; no introduction is generated.
+        Some(imported) => {
+            let c = conversations::Entity::find_by_id(i64::from(id))
+                .one(&tx)
+                .await?
+                .ok_or_else(ApiError::missing)?;
+            imports::history(&s, &tx, &scope, &c, imported, &agent.name).await?;
+        }
+        None => introductions::created(&s, &tx, &scope, id).await?,
+    }
     crate::hosts::activity_in(
         &s,
         &tx,
@@ -671,6 +719,15 @@ async fn prepare_execution(
             .await?
             .ok_or_else(ApiError::missing)?;
         config.requested_host = host;
+    }
+    // A fixed-host model's directory, unless the Agent or the request chose one.
+    if config.cwd.is_empty()
+        && let Some(fixed) = crate::models::fixed_host(&s.db, scope.workspace_id, agent).await?
+        && !fixed.cwd.is_empty()
+    {
+        crate::hosts::channel::check_path(&fixed.cwd)?;
+        config.cwd = fixed.cwd;
+        config.pinned_directory = Some(true);
     }
     Ok(config)
 }
@@ -769,7 +826,7 @@ async fn update(
 async fn has_active(conn: &impl ConnectionTrait, id: Id) -> Result<bool> {
     Ok(turns::Entity::find()
         .filter(turns::Column::ConversationId.eq(id))
-        .filter(turns::Column::State.is_in(["queued", "running", "stopping"]))
+        .filter(turns::Column::State.is_in(["queued", "running", "stopping", "waiting"]))
         .count(conn)
         .await?
         > 0)
@@ -1080,8 +1137,11 @@ async fn cancel(
     if row.owner_id != i64::from(scope.user.id) {
         return Err(ApiError::missing());
     }
-    if active(&row.state) {
-        row.state = if row.state == "queued" {
+    if active(&row.state) || row.state == "waiting" {
+        if row.state == "waiting" {
+            row.error.clear();
+        }
+        row.state = if matches!(row.state.as_str(), "queued" | "waiting") {
             "cancelled"
         } else {
             "stopping"

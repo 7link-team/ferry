@@ -891,3 +891,79 @@ async fn confirmed_workspace_zone_controls_cli_and_frozen_legacy_does_not_follow
     );
     assert_eq!(cli_timezone(&s, 2.into(), 0, &runner).await.unwrap(), None);
 }
+
+#[tokio::test]
+async fn a_fixed_host_model_has_exactly_one_host_and_an_optional_absolute_directory() {
+    let (_dir, s) = setup().await;
+    manager(&s).await;
+    for id in [601, 602] {
+        crate::entities::hosts::Entity::insert(
+            crate::hosts::fake::host_row(1, id, &format!("h{id}"), "online").into_active_model(),
+        )
+        .exec(&s.db)
+        .await
+        .unwrap();
+    }
+    let fixed = |hosts: &[i64], cwd: &str| {
+        let mut b = body();
+        b.host_mode = "fixed".into();
+        b.hosts = hosts.iter().map(|id| Id::from(*id)).collect();
+        b.cwd = cwd.into();
+        b
+    };
+    let key = |error: ApiError| error.2.map(|m| m.key).unwrap_or_default();
+    for (b, expected) in [
+        (fixed(&[], ""), "models.fixedHostRequired"),
+        (fixed(&[601, 602], ""), "models.fixedHostRequired"),
+        (fixed(&[601], "relative/dir"), "models.cwdInvalid"),
+        (fixed(&[601], "C:"), "models.cwdInvalid"),
+        (
+            fixed(&[601], &format!("/{}", "a".repeat(1024))),
+            "models.cwdInvalid",
+        ),
+    ] {
+        let mut b = b;
+        assert_eq!(
+            key(b.validate(&s.db, &admin(1)).await.unwrap_err()),
+            expected
+        );
+    }
+    let mut dynamic = body();
+    dynamic.cwd = "/srv/app".into();
+    assert_eq!(
+        key(dynamic.validate(&s.db, &admin(1)).await.unwrap_err()),
+        "models.cwdFixedOnly"
+    );
+    let mut unknown = body();
+    unknown.host_mode = "sticky".into();
+    assert_eq!(
+        key(unknown.validate(&s.db, &admin(1)).await.unwrap_err()),
+        "models.hostModeInvalid"
+    );
+    let mut api = body();
+    api.kind = "api".into();
+    api.runtime.clear();
+    api.default_model = "m".into();
+    api.host_mode = "fixed".into();
+    assert_eq!(
+        key(api.validate(&s.db, &admin(1)).await.unwrap_err()),
+        "models.hostsCliOnly"
+    );
+    for cwd in ["/srv/app", "D:\\work\\repo", "\\\\server\\share", ""] {
+        let mut b = fixed(&[601], cwd);
+        b.validate(&s.db, &admin(1)).await.unwrap();
+    }
+    let saved = save(&s, &admin(1), None, fixed(&[602], " /srv/app "))
+        .await
+        .unwrap();
+    assert_eq!(
+        (&saved["host_mode"], &saved["cwd"], &saved["hosts"]),
+        (&json!("fixed"), &json!("/srv/app"), &json!(["602"]))
+    );
+    // Profiles saved before host modes existed are dynamic.
+    let legacy: Body = serde_json::from_value(
+        json!({"name":"Old","kind":"cli","runtime":"codex","state":"enabled"}),
+    )
+    .unwrap();
+    assert_eq!(legacy.host_mode, "dynamic");
+}

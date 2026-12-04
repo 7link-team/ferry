@@ -6,7 +6,7 @@ use super::*;
 use crate::entities::{ai_chat_agents as agents, ai_chat_messages as chat, ai_chat_turns as links};
 use std::collections::{BTreeMap, HashSet};
 
-const ACTIVE: [&str; 4] = ["queued", "running", "stopping", "held"];
+const ACTIVE: [&str; 5] = ["queued", "running", "stopping", "held", "waiting"];
 /// Roots per page of the full listing.
 const ROOT_PAGE: usize = 50;
 /// The live answer stays small; nodes past this are dropped and flagged.

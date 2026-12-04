@@ -63,6 +63,39 @@ impl Runtime {
     }
 }
 
+/// A CLI's own session found on a Runner host, newest first in a listing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeSession {
+    /// The id the CLI resumes it by (Claude session id, Codex thread id).
+    pub id: String,
+    /// The CLI's own title, else the first user message, shortened.
+    pub title: String,
+    /// The directory the session worked in.
+    pub cwd: String,
+    /// Last change, Unix milliseconds.
+    pub updated_at: i64,
+}
+
+/// One message of a native session, as plain text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeMessage {
+    /// "user" | "assistant"
+    pub role: String,
+    pub text: String,
+    /// Unix milliseconds; 0 when the record has no time.
+    pub at: i64,
+}
+
+/// A native session's conversation, newest messages kept when it is long.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeTranscript {
+    pub session: NativeSession,
+    pub messages: Vec<NativeMessage>,
+    /// Older messages were left out.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Probe {
     /// This Runner can transport per-turn platform tool calls and results.

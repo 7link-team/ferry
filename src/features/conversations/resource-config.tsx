@@ -9,6 +9,7 @@ import {
 } from "../../shared/resources/config";
 import type { FormConfig, ListConfig, Option } from "../../shared/resources/types";
 import { listResource } from "../../shared/api/resource";
+import { NativeSessionPicker } from "./NativeSessionPicker";
 export const conversationText = (key: string) =>
   commonText(`conversations:${key}`);
 const key = (value: string) => `conversations:${value}`;
@@ -121,6 +122,25 @@ export function conversationForms({
               when: (r) => r.kind !== "group",
               options: conversationAgentOptions(workspace, { for_use: "true" }),
               display: (r) => r.agent_name,
+              resetOnChange: ["native_session_id"],
+            },
+            {
+              key: "native_session_id",
+              label: "Import a CLI session",
+              labelKey: key("importSession"),
+              type: "custom",
+              width: "full",
+              span: 2,
+              // Only a new private conversation continues a host's CLI session.
+              when: (r) => !r.id && r.kind !== "group" && !!r.agent_id,
+              render: ({ workspace, draft, onPatch }) => (
+                <NativeSessionPicker
+                  workspace={workspace}
+                  agentId={String(draft.agent_id)}
+                  value={String(draft.native_session_id ?? "")}
+                  onChange={(native_session_id) => onPatch({ native_session_id })}
+                />
+              ),
             },
             {
               key: "member_ids",

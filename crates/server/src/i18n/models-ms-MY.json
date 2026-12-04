@@ -49,5 +49,9 @@
   "models.checkTimeout": "{host} tidak menjawab dalam masa 10 saat.",
   "models.checkHostTimeout": "Hos tidak menjawab semakan dalam masa 20 saat; ia mungkin di luar talian atau sibuk.",
   "models.maxOutputInvalid": "Had token output mestilah integer daripada 1 hingga 9,007,199,254,740,991.",
-  "models.maxOutputApiOnly": "Had token output hanya tersedia untuk model API."
+  "models.maxOutputApiOnly": "Had token output hanya tersedia untuk model API.",
+  "models.hostModeInvalid": "Mod hos mesti dinamik atau tetap.",
+  "models.fixedHostRequired": "Model hos tetap memerlukan tepat satu hos pelaksanaan.",
+  "models.cwdFixedOnly": "Direktori kerja hanya boleh ditetapkan dalam mod hos tetap.",
+  "models.cwdInvalid": "Direktori kerja mesti laluan mutlak, maksimum 1024 aksara."
 }

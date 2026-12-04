@@ -62,5 +62,11 @@
   "conversations.sponsorUnavailable": "Ahli yang menambah Agent ini tidak lagi boleh menjalankannya di sini, jadi ia dijeda.",
   "conversations.threadCreated": "Dipautkan ke bilik ini; larian dipaparkan di sini.",
   "conversations.threadRunStarted": "Larian {run} bermula.",
-  "conversations.threadRunFinished": "Larian {run} selesai: {state}."
+  "conversations.threadRunFinished": "Larian {run} selesai: {state}.",
+  "conversations.waitingHost": "Menunggu hos {host} dalam talian. Mesej ini berjalan secara automatik apabila ia kembali; hentikan untuk membatalkan.",
+  "conversations.importNeedsFixedHost": "Hanya Agent yang model Claude Code atau Codexnya berjalan pada hos tetap boleh mengimport sesi CLI.",
+  "conversations.importNeedsOwnLogin": "Model ini menggunakan API tersuai, jadi CLI berjalan dengan konfigurasi berasingan dan tidak dapat meneruskan sesi daripada log masuknya sendiri. Matikan API tersuai untuk mengimport.",
+  "conversations.importPrivateOnly": "Sesi CLI hanya boleh diimport ke perbualan peribadi.",
+  "conversations.imported": "{count} mesej diimport daripada sesi CLI pada {host} untuk rujukan; mesej baharu meneruskan sesi itu pada {host}.",
+  "conversations.importedTruncated": "{count} mesej terkini diimport daripada sesi CLI pada {host} (yang lebih lama kekal dalam CLI) untuk rujukan; mesej baharu meneruskan sesi itu pada {host}."
 }

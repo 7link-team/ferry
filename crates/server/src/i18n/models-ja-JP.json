@@ -49,5 +49,9 @@
   "models.checkTimeout": "{host} が 10 秒以内に応答しませんでした。",
   "models.checkHostTimeout": "ホストが 20 秒以内にチェックに応答しませんでした。オフラインか処理中の可能性があります。",
   "models.maxOutputInvalid": "出力トークン数の上限には、1 から 9,007,199,254,740,991 までの整数を指定してください。",
-  "models.maxOutputApiOnly": "出力トークン数の上限は API モデルでのみ設定できます。"
+  "models.maxOutputApiOnly": "出力トークン数の上限は API モデルでのみ設定できます。",
+  "models.hostModeInvalid": "ホストモードは動的または固定のいずれかです。",
+  "models.fixedHostRequired": "固定ホストモードでは実行ホストを 1 台だけ選択してください。",
+  "models.cwdFixedOnly": "作業ディレクトリは固定ホストモードでのみ設定できます。",
+  "models.cwdInvalid": "作業ディレクトリは 1024 文字以内の絶対パスにしてください。"
 }

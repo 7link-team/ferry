@@ -262,6 +262,11 @@ pub async fn scheduler(s: AppState, mut stop: watch::Receiver<bool>) {
                 if ticks % 10 == 0 && let Err(error) = super::threads::sweep(&s).await {
                     tracing::warn!(%error, "Cannot report room runs");
                 }
+                // Every 30 s: retry turns waiting for their fixed host (a
+                // Runner coming online also retries them at once).
+                if ticks % 60 == 30 && let Err(error) = resume_waiting(&s.db).await {
+                    tracing::warn!(error = %error.1, "Cannot retry turns waiting for a host");
+                }
                 // Steers whose turn ended before taking them become messages.
                 if ticks % 10 == 5 && let Err(error) = super::steers::settle(&s).await {
                     tracing::warn!(error = %error.1, "Cannot queue undelivered steers");
@@ -388,7 +393,7 @@ pub(super) async fn claim(
                 .add(turns::Column::State.is_in(["running", "stopping"]))
                 .add(
                     sea_orm::Condition::all()
-                        .add(turns::Column::State.eq("queued"))
+                        .add(turns::Column::State.is_in(["queued", "waiting"]))
                         .add(turns::Column::Id.lt(row.id)),
                 ),
         )
@@ -757,6 +762,48 @@ pub(super) async fn finish(
     tx.commit().await?;
     Ok(())
 }
+/// The turn's fixed host is away: it waits, not failed and not started, until
+/// `resume_waiting` queues it again. Stopped meanwhile, it is cancelled.
+async fn wait_for_host(
+    s: &AppState,
+    row: &turns::Model,
+    owner: &str,
+    message: &Message,
+) -> Result<()> {
+    let (tx, mut current, _) = leased(s, row, owner).await?;
+    if current.state != "running" {
+        drop(tx);
+        return finish(s, row, owner, Some(Outcome::Cancelled), "", false).await;
+    }
+    current.state = "waiting".into();
+    current.error = crate::i18n::store_message(message);
+    current.expires_at = 0;
+    current.lease_owner = String::new();
+    current.version += 1;
+    current.updated_at = db::now();
+    current.into_active_model().reset_all().update(&tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Queues every turn waiting for a host again; one whose host is still away
+/// returns to waiting at its next placement.
+pub(crate) async fn resume_waiting(conn: &impl ConnectionTrait) -> Result<u64> {
+    use sea_orm::sea_query::{Expr, ExprTrait};
+    Ok(turns::Entity::update_many()
+        .col_expr(turns::Column::State, Expr::value("queued"))
+        .col_expr(turns::Column::Error, Expr::value(""))
+        .col_expr(
+            turns::Column::Version,
+            Expr::col(turns::Column::Version).add(1_i64),
+        )
+        .col_expr(turns::Column::UpdatedAt, Expr::value(db::now()))
+        .filter(turns::Column::State.eq("waiting"))
+        .exec(conn)
+        .await?
+        .rows_affected)
+}
+
 fn account_event(
     policy: &ferry_protocol::resources::ResourcePolicy,
     event: &Event,
@@ -908,7 +955,10 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
     let (channel, files, request) = match prepared {
         Ok(Ok(value)) => value,
         Ok(Err(e)) => {
-            finish(&s, &row, &owner, None, &e.stored(), false).await?;
+            match e.2.as_ref().filter(|m| m.key == placement::WAITING_HOST) {
+                Some(message) => wait_for_host(&s, &row, &owner, message).await?,
+                None => finish(&s, &row, &owner, None, &e.stored(), false).await?,
+            }
             return Ok(());
         }
         Err(_) => {
@@ -1146,7 +1196,7 @@ pub(super) async fn cancel_queued_for(
             sea_orm::sea_query::Expr::value(db::now()),
         )
         .filter(turns::Column::Id.is_in(ids))
-        .filter(turns::Column::State.is_in(["queued", "held"]))
+        .filter(turns::Column::State.is_in(["queued", "held", "waiting"]))
         .exec(conn)
         .await?;
     Ok(())

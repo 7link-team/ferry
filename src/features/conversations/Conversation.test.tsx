@@ -371,3 +371,34 @@ it('starts a fresh explicit introduction retry after a confirmed attempt also fa
     expect(tokens[1]).not.toBe(tokens[0]);
   } finally { await act(async () => root.unmount()); host.remove(); mocked.mockRestore(); vi.unstubAllGlobals(); }
 });
+
+it("shows a turn waiting for its fixed host as such, not as a failure, and stops it", async () => {
+  Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT:true});
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const waiting = {...turn("10"),state:"waiting",prompt:"deploy",owner_id:"2",error:"Waiting for host alpha to come online. This message runs automatically once it is back; stop it to cancel.",error_key:"conversations.waitingHost"};
+  const row = {
+    id:"2",title:"Fixed",kind:"private",state:"active",viewer_id:"2",owner_id:"2",
+    can_manage:true,members:[],agents:[],messages:[message("10","user")],turns:[waiting],version:2,revision_id:"1",members_version:"1",
+    config:{name:"Agent",runtime:"codex",model:"",cwd:"/srv/repo"},binding:{execution_user:"user",canonical_directory:"/srv/repo"},
+    host:{id:"31",name:"alpha"},
+  };
+  const posts: string[] = [];
+  const mocked = vi.spyOn(apiModule,"api").mockImplementation(async (path, options) => {
+    if (/\/(events|live)\?|\/runs$/.test(String(path))) return {items:[],next:0,has_more:false} as never;
+    if (options?.method === "POST") { posts.push(String(path)); return {ok:true} as never; }
+    return structuredClone(row) as never;
+  });
+  const host=document.createElement("div");document.body.append(host);const root=createRoot(host);
+  try {
+    await act(async()=>root.render(<Conversation workspace="1" id="2" permissions={new Set(["conversations.read","conversations.run"])} />));
+    const status = [...host.querySelectorAll('[role="status"]')].map(node => node.textContent ?? "");
+    expect(status.some(text => text.includes("Waiting for host alpha to come online"))).toBe(true);
+    expect(host.querySelector("[data-turn-failure]")).toBeNull();
+    const stop = [...host.querySelectorAll("button")].find(b => b.getAttribute("aria-label") === conversationText("cancel"));
+    expect(stop).toBeDefined();
+    await act(async()=>stop!.click());
+    expect(posts).toContain("/workspaces/1/conversations/2/turns/10/cancellations");
+  } finally {
+    await act(async()=>root.unmount());host.remove();mocked.mockRestore();vi.unstubAllGlobals();
+  }
+});

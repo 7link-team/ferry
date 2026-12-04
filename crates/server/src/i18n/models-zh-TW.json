@@ -49,5 +49,9 @@
   "models.checkTimeout": "{host} 在 10 秒內沒有回應。",
   "models.checkHostTimeout": "該主機 20 秒內未回應檢測，可能離線或忙碌。",
   "models.maxOutputInvalid": "輸出 Token 上限必須是 1 至 9,007,199,254,740,991 之間的整數。",
-  "models.maxOutputApiOnly": "輸出 Token 上限僅適用於 API 模型。"
+  "models.maxOutputApiOnly": "輸出 Token 上限僅適用於 API 模型。",
+  "models.hostModeInvalid": "主機模式只能是動態主機或固定主機。",
+  "models.fixedHostRequired": "固定主機模式需要且只能選擇一台執行主機。",
+  "models.cwdFixedOnly": "只有固定主機模式可以設定工作目錄。",
+  "models.cwdInvalid": "工作目錄必須是絕對路徑，最多 1024 個字元。"
 }

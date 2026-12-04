@@ -183,6 +183,7 @@ mod tests {
                 failed_reason: Mutex::new(None),
                 update_error: Mutex::new(None),
                 supports_agent_steer: false,
+                supports_native_sessions: false,
             }),
         );
         let scope = Scope {
@@ -337,6 +338,7 @@ mod tests {
             failed_reason: Mutex::new(None),
             update_error: Mutex::new(None),
             supports_agent_steer: false,
+            supports_native_sessions: false,
         });
         live().insert(id.to_string(), peer.clone());
         assert!(

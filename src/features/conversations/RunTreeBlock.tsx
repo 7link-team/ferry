@@ -2,7 +2,7 @@ import { AlertCircle, Bot, Check, ChevronRight, Loader2, X } from "lucide-react"
 import { conversationText as t } from "./resource-config";
 import type { RunNode, TreeNode } from "./run-tree";
 
-const ACTIVE = ["queued", "running", "stopping", "held"];
+const ACTIVE = ["queued", "running", "stopping", "held", "waiting"];
 /** Still working, or waiting for someone. */
 export const isActive = (node: RunNode) => ACTIVE.includes(node.state) || !!node.waiting;
 const fill = (key: string, values: Record<string, string | number>) =>

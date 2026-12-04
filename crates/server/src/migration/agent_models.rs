@@ -123,6 +123,8 @@ impl MigrationTrait for Migration {
                         cli_options: None,
                         hosts: "[]".into(),
                         timezone: String::new(),
+                        host_mode: "dynamic".into(),
+                        cwd: String::new(),
                         revision_id: agent.id,
                         version: 1,
                         created_at: agent.created_at,

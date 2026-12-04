@@ -87,9 +87,28 @@ struct Body {
     /// CLI-only: Runner hosts to use, first preferred; empty = any ready Runner.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     hosts: Vec<Id>,
+    /// CLI-only: "dynamic" (hosts are preferences) or "fixed" (only `hosts[0]`).
+    #[serde(default = "dynamic_hosts")]
+    host_mode: String,
+    /// Fixed host only: the working directory; empty = Runner-managed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    cwd: String,
     /// Input only: save an API connection whose model list could not be loaded.
     #[serde(default, skip_serializing)]
     skip_check: bool,
+}
+fn dynamic_hosts() -> String {
+    "dynamic".into()
+}
+/// Whether a fixed host's working directory is an absolute path on any OS.
+fn absolute_directory(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    path.starts_with('/')
+        || path.starts_with("\\\\")
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'/' | b'\\'))
 }
 /// Connections an Agent's CLI can run on (tests also use in-memory hosts).
 pub(crate) fn runner_connections() -> &'static [&'static str] {
@@ -217,6 +236,29 @@ impl Body {
                 Message::new("models.hostsCliOnly"),
             ));
         }
+        if self.host_mode.is_empty() {
+            self.host_mode = dynamic_hosts();
+        }
+        if !["dynamic", "fixed"].contains(&self.host_mode.as_str()) {
+            return Err(bad("models.hostModeInvalid"));
+        }
+        if self.kind == "api" && self.host_mode != "dynamic" {
+            return Err(bad("models.hostsCliOnly"));
+        }
+        if self.host_mode == "fixed" && self.hosts.len() != 1 {
+            return Err(bad("models.fixedHostRequired"));
+        }
+        self.cwd = self.cwd.trim().into();
+        if self.host_mode != "fixed" && !self.cwd.is_empty() {
+            return Err(bad("models.cwdFixedOnly"));
+        }
+        if !self.cwd.is_empty()
+            && (self.cwd.len() > 1024
+                || self.cwd.chars().any(char::is_control)
+                || !absolute_directory(&self.cwd))
+        {
+            return Err(bad("models.cwdInvalid"));
+        }
         if self.name.is_empty() {
             return Err(bad("models.nameRequired"));
         }
@@ -319,7 +361,7 @@ impl Body {
     }
 }
 fn view(p: &profiles::Model) -> Value {
-    json!({"cli_options":p.cli_options.as_deref().and_then(|v|serde_json::from_str::<Value>(v).ok()).unwrap_or(Value::Null),"id":Id::from(p.id),"name":p.name,"kind":p.kind,"runtime":p.runtime,"provider_id":Id::from(p.provider_id),"models":serde_json::from_str::<Value>(&p.models).unwrap_or(json!([])),"default_model":p.default_model,"max_output_tokens":p.max_output_tokens,"tool_version":p.tool_version,"timezone":p.timezone,"hosts":host_ids(p).into_iter().map(Id::from).collect::<Vec<_>>(),"state":p.state,"revision_id":Id::from(p.revision_id),"version":p.version,"created_at":p.created_at,"updated_at":p.updated_at})
+    json!({"cli_options":p.cli_options.as_deref().and_then(|v|serde_json::from_str::<Value>(v).ok()).unwrap_or(Value::Null),"id":Id::from(p.id),"name":p.name,"kind":p.kind,"runtime":p.runtime,"provider_id":Id::from(p.provider_id),"models":serde_json::from_str::<Value>(&p.models).unwrap_or(json!([])),"default_model":p.default_model,"max_output_tokens":p.max_output_tokens,"tool_version":p.tool_version,"timezone":p.timezone,"hosts":host_ids(p).into_iter().map(Id::from).collect::<Vec<_>>(),"host_mode":p.host_mode,"cwd":p.cwd,"state":p.state,"revision_id":Id::from(p.revision_id),"version":p.version,"created_at":p.created_at,"updated_at":p.updated_at})
 }
 async fn find(conn: &impl ConnectionTrait, scope: &Scope, id: Id) -> Result<profiles::Model> {
     scope.require("ai-models.read")?;
@@ -480,6 +522,8 @@ async fn save(s: &AppState, scope: &Scope, id: Option<Id>, mut body: Body) -> Re
         cli_options: (!body.cli_options.is_null()).then(|| body.cli_options.to_string()),
         timezone: body.timezone,
         hosts: serde_json::to_string(&body.hosts).map_err(crate::error::internal_fault)?,
+        host_mode: body.host_mode.clone(),
+        cwd: body.cwd.clone(),
         revision_id: revision.id,
         version: old
             .as_ref()
@@ -685,6 +729,34 @@ pub(crate) async fn cli_hosts(
         .filter(|profile| profile.kind == "cli")
         .map(|profile| host_ids(&profile))
         .unwrap_or_default())
+}
+
+/// A fixed-host CLI model's host and working directory ("" = Runner-managed).
+pub(crate) struct FixedHost {
+    pub host: i64,
+    pub cwd: String,
+    /// The CLI uses a custom API (an isolated configuration), not its own login.
+    pub custom_api: bool,
+}
+
+/// The fixed host of an Agent's current CLI model, if the model has one.
+pub(crate) async fn fixed_host(
+    conn: &impl ConnectionTrait,
+    workspace: Id,
+    agent: &crate::entities::ai_agents::Model,
+) -> Result<Option<FixedHost>> {
+    Ok(profiles::Entity::find_by_id(agent.model_profile_id)
+        .filter(profiles::Column::WorkspaceId.eq(workspace))
+        .one(conn)
+        .await?
+        .filter(|profile| profile.kind == "cli" && profile.host_mode == "fixed")
+        .and_then(|profile| {
+            host_ids(&profile).first().map(|host| FixedHost {
+                host: *host,
+                cwd: profile.cwd.clone(),
+                custom_api: profile.provider_id != 0,
+            })
+        }))
 }
 
 /// A confirmed workspace zone controls CLI executions; unconfirmed workspaces

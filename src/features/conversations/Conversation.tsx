@@ -167,8 +167,9 @@ export interface ConversationSnapshot {
   events: Event[];
   cursor: number;
 }
+// "waiting": for a fixed host to come back; it can be stopped like a queued turn.
 const active = (value: string) =>
-  ["queued", "running", "stopping"].includes(value);
+  ["queued", "running", "stopping", "waiting"].includes(value);
 type ExecutionItem = { name?: string | undefined; state?: string | undefined; result?: unknown };
 const NO_ITEMS: ReadonlyMap<string, ExecutionItem> = new Map();
 const NO_EVENTS: readonly ActivityEvent[] = [];
@@ -1234,7 +1235,7 @@ export function Conversation({
                             data-agent-text
                             className="min-w-0 text-sm leading-relaxed break-words"
                           >
-                            <ConversationMessage streaming={!!turn && active(turn.state)} endpoint={endpoint}>
+                            <ConversationMessage streaming={!!turn && active(turn.state) && turn.state !== "waiting"} endpoint={endpoint}>
                               {reply.prompt}
                             </ConversationMessage>
                           </div>
@@ -1331,10 +1332,10 @@ export function Conversation({
                                 className="flex items-center gap-2 text-xs text-muted-foreground"
                               >
                                 <span className="size-1.5 animate-pulse rounded-full bg-current" />
-                                {t(turn.state)}
+                                {turn.state === "waiting" && turn.error ? turn.error : t(turn.state)}
                               </p>
                             )}
-                            {(["failed", "interrupted", "timed_out", "cancelled"].includes(turn.state) || turn.error) && (
+                            {(["failed", "interrupted", "timed_out", "cancelled"].includes(turn.state) || (turn.error && turn.state !== "waiting")) && (
                               <div data-turn-failure={turn.id} className="space-y-1.5">
                                 <p role="status" className="break-words text-sm text-destructive">
                                   {turn.error || t(turn.state)}

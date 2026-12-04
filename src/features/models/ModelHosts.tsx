@@ -5,6 +5,8 @@ import { listResource } from "../../shared/api/resource";
 import { AutoField } from "../../shared/forms/auto-form";
 import { commonText } from "../../shared/i18n/i18n";
 import { Button } from "../../shared/ui/button";
+import { Input } from "../../shared/ui/input";
+import { Tabs, TabsList, TabsTrigger } from "../../shared/ui/tabs";
 
 const t = (key: string, values?: Record<string, string>) => commonText(`models:${key}`, values);
 
@@ -14,20 +16,32 @@ interface RunnerHost {
   state: string;
 }
 
+export type HostMode = "dynamic" | "fixed";
+export interface HostPatch {
+  hosts?: string[];
+  host_mode?: HostMode;
+  cwd?: string;
+}
+
 /**
- * The Runner hosts a CLI model runs on, first preferred. Empty means any
- * online Runner that has the CLI ready; the order is the failover order.
+ * Where a CLI model runs. Dynamic: the Runner hosts it prefers, in failover
+ * order (empty = any online Runner with the CLI ready). Fixed: exactly one
+ * host, optionally a working directory, never replaced.
  */
 export function ModelHosts({
   workspace,
   value,
+  mode,
+  cwd,
   readOnly,
   onChange,
 }: {
   workspace: string;
   value: string[];
+  mode: HostMode;
+  cwd: string;
   readOnly: boolean;
-  onChange: (hosts: string[]) => void;
+  onChange: (patch: HostPatch) => void;
 }) {
   const [hosts, setHosts] = useState<RunnerHost[]>([]);
   const [error, setError] = useState("");
@@ -48,16 +62,94 @@ export function ModelHosts({
     })();
     return () => controller.abort();
   }, [workspace]);
+  const setHostList = (next: string[]) => onChange({ hosts: next });
   const name = (id: string) => hosts.find((host) => host.id === id)?.name ?? id;
   const offline = (id: string) => hosts.find((host) => host.id === id)?.state === "offline";
   const move = (index: number, by: number) => {
     const next = [...value];
     const [item] = next.splice(index, 1);
     next.splice(index + by, 0, item!);
-    onChange(next);
+    setHostList(next);
   };
   const available = hosts.filter((host) => !value.includes(host.id));
+  const modes = (
+    <AutoField label={t("hostMode")}>
+      {readOnly ? (
+        <p className="text-sm">{t(mode === "fixed" ? "hostModeFixed" : "hostModeDynamic")}</p>
+      ) : (
+        <Tabs
+          value={mode}
+          onValueChange={(next) => {
+            if (next === mode) return;
+            // Fixed keeps only the first preferred host; dynamic has no directory.
+            onChange(next === "fixed" ? { host_mode: "fixed", hosts: value.slice(0, 1) } : { host_mode: "dynamic", cwd: "" });
+          }}
+          className="min-w-0 gap-0"
+        >
+          <TabsList aria-label={t("hostMode")} className="h-auto w-full justify-start overflow-x-auto sm:w-fit">
+            {(["dynamic", "fixed"] as const).map((item) => (
+              <TabsTrigger key={item} value={item} className="min-h-11 flex-none px-3">
+                {t(item === "fixed" ? "hostModeFixed" : "hostModeDynamic")}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </Tabs>
+      )}
+    </AutoField>
+  );
+  if (mode === "fixed") {
+    const chosen = value[0] ?? "";
+    return (
+      <div className="space-y-4">
+        {modes}
+        <AutoField label={t("fixedHost")} help={t("fixedHostHelp")} required={!readOnly}>
+          <div className="space-y-2">
+            {readOnly ? (
+              <p className="break-words text-sm">
+                {chosen ? name(chosen) : "\u2014"}
+                {chosen && offline(chosen) ? ` (${t("executionHostsOffline")})` : ""}
+              </p>
+            ) : (
+              <select
+                aria-label={t("fixedHost")}
+                className="h-11 w-full rounded-md border bg-background px-2 text-sm"
+                value={chosen}
+                required
+                onChange={(event) => setHostList(event.target.value ? [event.target.value] : [])}
+              >
+                <option value="">{t("fixedHostChoose")}</option>
+                {/* A stored host the list no longer returns stays visible. */}
+                {chosen && !hosts.some((host) => host.id === chosen) && <option value={chosen}>{chosen}</option>}
+                {hosts.map((host) => (
+                  <option key={host.id} value={host.id}>
+                    {host.name}{host.state === "offline" ? ` (${t("executionHostsOffline")})` : ""}
+                  </option>
+                ))}
+              </select>
+            )}
+            {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+          </div>
+        </AutoField>
+        <AutoField label={t("fixedCwd")} help={t("fixedCwdHelp")}>
+          {readOnly ? (
+            <p className="break-all text-sm">{cwd || t("fixedCwdManaged")}</p>
+          ) : (
+            <Input
+              aria-label={t("fixedCwd")}
+              className="min-h-11 min-w-0 font-mono"
+              maxLength={1024}
+              placeholder={t("fixedCwdPlaceholder")}
+              value={cwd}
+              onChange={(event) => onChange({ cwd: event.target.value })}
+            />
+          )}
+        </AutoField>
+      </div>
+    );
+  }
   return (
+    <div className="space-y-4">
+    {modes}
     <AutoField label={t("executionHosts")} help={t("executionHostsHelp")}>
       <div className="space-y-2">
         {value.length === 0 ? (
@@ -73,7 +165,7 @@ export function ModelHosts({
                   <span className="flex shrink-0 gap-1">
                     <Button type="button" variant="ghost" size="icon" className="size-7" disabled={index === 0} aria-label={t("executionHostsUp", { host: name(id) })} onClick={() => move(index, -1)}><ArrowUp className="size-4" /></Button>
                     <Button type="button" variant="ghost" size="icon" className="size-7" disabled={index === value.length - 1} aria-label={t("executionHostsDown", { host: name(id) })} onClick={() => move(index, 1)}><ArrowDown className="size-4" /></Button>
-                    <Button type="button" variant="ghost" size="icon" className="size-7" aria-label={t("executionHostsRemove", { host: name(id) })} onClick={() => onChange(value.filter((host) => host !== id))}><X className="size-4" /></Button>
+                    <Button type="button" variant="ghost" size="icon" className="size-7" aria-label={t("executionHostsRemove", { host: name(id) })} onClick={() => setHostList(value.filter((host) => host !== id))}><X className="size-4" /></Button>
                   </span>
                 )}
               </li>
@@ -85,7 +177,7 @@ export function ModelHosts({
             aria-label={t("executionHostsAdd")}
             className="h-9 w-full rounded-md border bg-background px-2 text-sm"
             value=""
-            onChange={(event) => event.target.value && onChange([...value, event.target.value])}
+            onChange={(event) => event.target.value && setHostList([...value, event.target.value])}
           >
             <option value="">{t("executionHostsAdd")}</option>
             {available.map((host) => (
@@ -98,5 +190,6 @@ export function ModelHosts({
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </div>
     </AutoField>
+    </div>
   );
 }

@@ -26,6 +26,18 @@ pub(crate) async fn candidates(
     agent: &ai_agents::Model,
     exclude: &[i64],
 ) -> Result<Vec<hosts::Model>> {
+    // A fixed-host model runs only on its host, whatever else is named.
+    if let Some(fixed) = crate::models::fixed_host(conn, workspace, agent).await? {
+        if exclude.contains(&fixed.host) {
+            return Ok(vec![]);
+        }
+        return Ok(runners(workspace)
+            .filter(hosts::Column::Id.eq(fixed.host))
+            .one(conn)
+            .await?
+            .into_iter()
+            .collect());
+    }
     let preferred = crate::models::cli_hosts(conn, workspace, agent).await?;
     let mut named = vec![];
     named.extend(requested.filter(|id| *id > 0));
@@ -80,6 +92,15 @@ pub(crate) fn reason_from(error: &ApiError) -> Message {
     }
 }
 
+/// The host is offline or its Runner cannot be reached (as opposed to the
+/// CLI on it not being ready).
+pub(crate) fn offline(reason: &Message) -> bool {
+    matches!(
+        reason.key.as_str(),
+        "models.reasonOffline" | "models.reasonUnreachable"
+    )
+}
+
 /// Every host tried and why it could not run the CLI.
 #[derive(Default)]
 pub(crate) struct Reasons(Vec<Message>);
@@ -98,14 +119,20 @@ impl Reasons {
     pub(crate) fn len(&self) -> usize {
         self.0.len()
     }
+    /// Every host tried was offline or could not be reached.
+    pub(crate) fn all_offline(&self) -> bool {
+        !self.0.is_empty()
+            && self.0.iter().all(|entry| {
+                entry
+                    .children
+                    .get("reason")
+                    .is_some_and(|reason| offline(reason))
+            })
+    }
     /// After the bound host failed: it is named first with its own reason, then
     /// every other candidate. A bound host that is merely offline is said so.
     pub(crate) fn into_failover_error(self, host: String, reason: Message) -> ApiError {
-        let offline = matches!(
-            reason.key.as_str(),
-            "models.reasonOffline" | "models.reasonUnreachable"
-        );
-        if !offline {
+        if !offline(&reason) {
             let mut all = Reasons::default();
             all.push_named(host, reason);
             all.0.extend(self.0);

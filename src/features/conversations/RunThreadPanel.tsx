@@ -7,7 +7,7 @@ import { conversationText as t } from "./resource-config";
 import { buildForest, type LiveEvent, type RunNode, type TreeNode } from "./run-tree";
 import { NodeIcon, isActive, nodeStatus } from "./RunTreeBlock";
 
-const RUNNING = ["queued", "running", "stopping", "held"];
+const RUNNING = ["queued", "running", "stopping", "held", "waiting"];
 /** Unsent panel text per run, so closing (Esc, back key) never loses it. */
 const drafts = new Map<string, string>();
 const flatten = (nodes: TreeNode[], depth = 0): { node: TreeNode; depth: number }[] =>

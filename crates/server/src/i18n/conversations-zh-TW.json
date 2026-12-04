@@ -62,5 +62,11 @@
   "conversations.sponsorUnavailable": "加入該 Agent 的成員已無法在此對話中執行它，Agent 已暫停。",
   "conversations.threadCreated": "已關聯到本對話，執行結果會顯示在這裡。",
   "conversations.threadRunStarted": "執行 {run} 已開始。",
-  "conversations.threadRunFinished": "執行 {run} 已結束：{state}。"
+  "conversations.threadRunFinished": "執行 {run} 已結束：{state}。",
+  "conversations.waitingHost": "等待主機 {host} 上線。主機上線後自動執行；點停止可取消。",
+  "conversations.importNeedsFixedHost": "只有使用固定主機模式的 Claude Code 或 Codex 模型的 Agent 才能匯入 CLI 會話。",
+  "conversations.importNeedsOwnLogin": "該模型使用自訂 API，CLI 在獨立設定中執行，無法接續以 CLI 自身登入建立的會話。關閉自訂 API 後才能匯入。",
+  "conversations.importPrivateOnly": "CLI 會話只能匯入為單聊。",
+  "conversations.imported": "已從主機 {host} 上的 CLI 會話匯入 {count} 則歷史訊息，僅供檢視；之後的訊息在 {host} 上接續該會話執行。",
+  "conversations.importedTruncated": "已從主機 {host} 上的 CLI 會話匯入最近 {count} 則歷史訊息（更早的仍保留在 CLI 中），僅供檢視；之後的訊息在 {host} 上接續該會話執行。"
 }

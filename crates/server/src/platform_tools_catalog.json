@@ -330,7 +330,7 @@
     "source": "crates/server/src/models.rs",
     "signature": "async fn create(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(body): Json<Body>,\n) -> Result<(StatusCode, Json<Value>)>",
     "definitions": [
-      "struct Body {\n    name: String,\n    kind: String,\n    #[serde(default)]\n    runtime: String,\n    #[serde(default)]\n    provider_id: String,\n    #[serde(default)]\n    models: Vec<String>,\n    #[serde(default)]\n    default_model: String,\n    /// Optional API provider output parameter; absent leaves upstream defaults.\n    #[serde(default)]\n    max_output_tokens: Option<i64>,\n    #[serde(default)]\n    tool_version: String,\n    state: String,\n    #[serde(default)]\n    version: i64,\n    #[serde(default, skip_serializing_if = \"Option::is_none\")]\n    connection: Option<crate::workflows::ai::Body>,\n    /// CLI-only: upstream format and per-tool options. Null for native CLI configuration.\n    #[serde(default)]\n    cli_options: Value,\n    /// CLI-only IANA zone its executions run in; empty follows the runner.\n    #[serde(default, skip_serializing_if = \"String::is_empty\")]\n    timezone: String,\n    /// CLI-only: Runner hosts to use, first preferred; empty = any ready Runner.\n    #[serde(default, skip_serializing_if = \"Vec::is_empty\")]\n    hosts: Vec<Id>,\n    /// Input only: save an API connection whose model list could not be loaded.\n    #[serde(default, skip_serializing)]\n    skip_check: bool,\n}"
+      "struct Body {\n    name: String,\n    kind: String,\n    #[serde(default)]\n    runtime: String,\n    #[serde(default)]\n    provider_id: String,\n    #[serde(default)]\n    models: Vec<String>,\n    #[serde(default)]\n    default_model: String,\n    /// Optional API provider output parameter; absent leaves upstream defaults.\n    #[serde(default)]\n    max_output_tokens: Option<i64>,\n    #[serde(default)]\n    tool_version: String,\n    state: String,\n    #[serde(default)]\n    version: i64,\n    #[serde(default, skip_serializing_if = \"Option::is_none\")]\n    connection: Option<crate::workflows::ai::Body>,\n    /// CLI-only: upstream format and per-tool options. Null for native CLI configuration.\n    #[serde(default)]\n    cli_options: Value,\n    /// CLI-only IANA zone its executions run in; empty follows the runner.\n    #[serde(default, skip_serializing_if = \"String::is_empty\")]\n    timezone: String,\n    /// CLI-only: Runner hosts to use, first preferred; empty = any ready Runner.\n    #[serde(default, skip_serializing_if = \"Vec::is_empty\")]\n    hosts: Vec<Id>,\n    /// CLI-only: \"dynamic\" (hosts are preferences) or \"fixed\" (only `hosts[0]`).\n    #[serde(default = \"dynamic_hosts\")]\n    host_mode: String,\n    /// Fixed host only: the working directory; empty = Runner-managed.\n    #[serde(default, skip_serializing_if = \"String::is_empty\")]\n    cwd: String,\n    /// Input only: save an API connection whose model list could not be loaded.\n    #[serde(default, skip_serializing)]\n    skip_check: bool,\n}"
     ],
     "permission_checks": [
       "ai-models.create",
@@ -363,7 +363,7 @@
     "signature": "async fn discover(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(body): Json<Discovery>,\n) -> Result<Json<Value>>",
     "definitions": [
       "struct Discovery {\n    #[serde(default)]\n    provider_id: Id,\n    #[serde(default)]\n    runtime: String,\n    #[serde(default)]\n    host_id: Id,\n    #[serde(default)]\n    connection: Option<crate::workflows::ai::Body>,\n}",
-      "struct Body {\n    name: String,\n    kind: String,\n    #[serde(default)]\n    runtime: String,\n    #[serde(default)]\n    provider_id: String,\n    #[serde(default)]\n    models: Vec<String>,\n    #[serde(default)]\n    default_model: String,\n    /// Optional API provider output parameter; absent leaves upstream defaults.\n    #[serde(default)]\n    max_output_tokens: Option<i64>,\n    #[serde(default)]\n    tool_version: String,\n    state: String,\n    #[serde(default)]\n    version: i64,\n    #[serde(default, skip_serializing_if = \"Option::is_none\")]\n    connection: Option<crate::workflows::ai::Body>,\n    /// CLI-only: upstream format and per-tool options. Null for native CLI configuration.\n    #[serde(default)]\n    cli_options: Value,\n    /// CLI-only IANA zone its executions run in; empty follows the runner.\n    #[serde(default, skip_serializing_if = \"String::is_empty\")]\n    timezone: String,\n    /// CLI-only: Runner hosts to use, first preferred; empty = any ready Runner.\n    #[serde(default, skip_serializing_if = \"Vec::is_empty\")]\n    hosts: Vec<Id>,\n    /// Input only: save an API connection whose model list could not be loaded.\n    #[serde(default, skip_serializing)]\n    skip_check: bool,\n}"
+      "struct Body {\n    name: String,\n    kind: String,\n    #[serde(default)]\n    runtime: String,\n    #[serde(default)]\n    provider_id: String,\n    #[serde(default)]\n    models: Vec<String>,\n    #[serde(default)]\n    default_model: String,\n    /// Optional API provider output parameter; absent leaves upstream defaults.\n    #[serde(default)]\n    max_output_tokens: Option<i64>,\n    #[serde(default)]\n    tool_version: String,\n    state: String,\n    #[serde(default)]\n    version: i64,\n    #[serde(default, skip_serializing_if = \"Option::is_none\")]\n    connection: Option<crate::workflows::ai::Body>,\n    /// CLI-only: upstream format and per-tool options. Null for native CLI configuration.\n    #[serde(default)]\n    cli_options: Value,\n    /// CLI-only IANA zone its executions run in; empty follows the runner.\n    #[serde(default, skip_serializing_if = \"String::is_empty\")]\n    timezone: String,\n    /// CLI-only: Runner hosts to use, first preferred; empty = any ready Runner.\n    #[serde(default, skip_serializing_if = \"Vec::is_empty\")]\n    hosts: Vec<Id>,\n    /// CLI-only: \"dynamic\" (hosts are preferences) or \"fixed\" (only `hosts[0]`).\n    #[serde(default = \"dynamic_hosts\")]\n    host_mode: String,\n    /// Fixed host only: the working directory; empty = Runner-managed.\n    #[serde(default, skip_serializing_if = \"String::is_empty\")]\n    cwd: String,\n    /// Input only: save an API connection whose model list could not be loaded.\n    #[serde(default, skip_serializing)]\n    skip_check: bool,\n}"
     ],
     "permission_checks": [
       "ai-agents.probe",
@@ -393,7 +393,7 @@
     "source": "crates/server/src/models.rs",
     "signature": "async fn update(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<Body>,\n) -> Result<Json<Value>>",
     "definitions": [
-      "struct Body {\n    name: String,\n    kind: String,\n    #[serde(default)]\n    runtime: String,\n    #[serde(default)]\n    provider_id: String,\n    #[serde(default)]\n    models: Vec<String>,\n    #[serde(default)]\n    default_model: String,\n    /// Optional API provider output parameter; absent leaves upstream defaults.\n    #[serde(default)]\n    max_output_tokens: Option<i64>,\n    #[serde(default)]\n    tool_version: String,\n    state: String,\n    #[serde(default)]\n    version: i64,\n    #[serde(default, skip_serializing_if = \"Option::is_none\")]\n    connection: Option<crate::workflows::ai::Body>,\n    /// CLI-only: upstream format and per-tool options. Null for native CLI configuration.\n    #[serde(default)]\n    cli_options: Value,\n    /// CLI-only IANA zone its executions run in; empty follows the runner.\n    #[serde(default, skip_serializing_if = \"String::is_empty\")]\n    timezone: String,\n    /// CLI-only: Runner hosts to use, first preferred; empty = any ready Runner.\n    #[serde(default, skip_serializing_if = \"Vec::is_empty\")]\n    hosts: Vec<Id>,\n    /// Input only: save an API connection whose model list could not be loaded.\n    #[serde(default, skip_serializing)]\n    skip_check: bool,\n}"
+      "struct Body {\n    name: String,\n    kind: String,\n    #[serde(default)]\n    runtime: String,\n    #[serde(default)]\n    provider_id: String,\n    #[serde(default)]\n    models: Vec<String>,\n    #[serde(default)]\n    default_model: String,\n    /// Optional API provider output parameter; absent leaves upstream defaults.\n    #[serde(default)]\n    max_output_tokens: Option<i64>,\n    #[serde(default)]\n    tool_version: String,\n    state: String,\n    #[serde(default)]\n    version: i64,\n    #[serde(default, skip_serializing_if = \"Option::is_none\")]\n    connection: Option<crate::workflows::ai::Body>,\n    /// CLI-only: upstream format and per-tool options. Null for native CLI configuration.\n    #[serde(default)]\n    cli_options: Value,\n    /// CLI-only IANA zone its executions run in; empty follows the runner.\n    #[serde(default, skip_serializing_if = \"String::is_empty\")]\n    timezone: String,\n    /// CLI-only: Runner hosts to use, first preferred; empty = any ready Runner.\n    #[serde(default, skip_serializing_if = \"Vec::is_empty\")]\n    hosts: Vec<Id>,\n    /// CLI-only: \"dynamic\" (hosts are preferences) or \"fixed\" (only `hosts[0]`).\n    #[serde(default = \"dynamic_hosts\")]\n    host_mode: String,\n    /// Fixed host only: the working directory; empty = Runner-managed.\n    #[serde(default, skip_serializing_if = \"String::is_empty\")]\n    cwd: String,\n    /// Input only: save an API connection whose model list could not be loaded.\n    #[serde(default, skip_serializing)]\n    skip_check: bool,\n}"
     ],
     "permission_checks": [
       "ai-models.create",
@@ -1424,7 +1424,7 @@
     "source": "crates/server/src/conversations.rs",
     "signature": "async fn create(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(body): Json<Create>,\n) -> Result<(StatusCode, Json<Value>)>",
     "definitions": [
-      "struct Create {\n    #[serde(default)]\n    host_id: Option<Id>,\n    #[serde(default)]\n    agent_id: String,\n    #[serde(default)]\n    title: String,\n    #[serde(default)]\n    cwd: Option<String>,\n    #[serde(default)]\n    permission: Option<ferry_protocol::agent::Permission>,\n    #[serde(default = \"private_kind\")]\n    kind: String,\n    #[serde(default)]\n    member_ids: Vec<Id>,\n    #[serde(default)]\n    agent_ids: Vec<Id>,\n}"
+      "struct Create {\n    #[serde(default)]\n    host_id: Option<Id>,\n    #[serde(default)]\n    agent_id: String,\n    #[serde(default)]\n    title: String,\n    #[serde(default)]\n    cwd: Option<String>,\n    #[serde(default)]\n    permission: Option<ferry_protocol::agent::Permission>,\n    #[serde(default = \"private_kind\")]\n    kind: String,\n    #[serde(default)]\n    member_ids: Vec<Id>,\n    #[serde(default)]\n    agent_ids: Vec<Id>,\n    /// Continue this CLI session from the Agent's fixed host (private only).\n    #[serde(default)]\n    native_session_id: Option<String>,\n}"
     ],
     "permission_checks": [
       "conversations.create",
@@ -3356,6 +3356,28 @@
     ],
     "permission_checks": [
       "members.update"
+    ]
+  },
+  {
+    "path": "/native-sessions",
+    "method": "GET",
+    "handler": "imports::list",
+    "source": "crates/server/src/conversations.rs",
+    "signature": "async fn list(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(query): Query<ListQuery>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct ListQuery {\n    agent_id: Id,\n}"
+    ],
+    "permission_checks": [
+      "conversations.create",
+      "hosts.update"
+    ],
+    "documentation": "The Agent's fixed host's CLI sessions, newest first; those this user\nalready continues here name their conversation.",
+    "permission": "conversations.create",
+    "query": [
+      {
+        "name": "agent_id",
+        "kind": "param"
+      }
     ]
   },
   {

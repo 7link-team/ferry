@@ -102,6 +102,12 @@ pub(crate) async fn cluster_open(
             crate::i18n::Message::new("agents.probeUnsupported"),
         ));
     }
+    if kind == wire::SessionKind::NativeSessions && !registration.supports_native_sessions {
+        return Err(ApiError::localized(
+            StatusCode::CONFLICT,
+            crate::i18n::Message::new("runner.agentUpgrade"),
+        ));
+    }
     if kind == wire::SessionKind::Forward && !registration.supports_forward {
         return Err(forward_unsupported());
     }
@@ -396,6 +402,43 @@ impl HostChannel for RunnerChannel {
             .await?;
         match answer {
             wire::Session::AgentProbeResult { status } => Ok(status),
+            _ => Err(garbled()),
+        }
+    }
+    async fn native_sessions(
+        &self,
+        runtime: wire::agent::Runtime,
+        limit: u32,
+    ) -> Result<Vec<wire::agent::NativeSession>> {
+        let (answer, _socket) = self
+            .ask(
+                wire::SessionKind::NativeSessions,
+                wire::Session::NativeSessions { runtime, limit },
+                Duration::from_secs(35),
+            )
+            .await?;
+        match answer {
+            wire::Session::NativeSessionsResult { sessions } => Ok(sessions),
+            _ => Err(garbled()),
+        }
+    }
+    async fn native_transcript(
+        &self,
+        runtime: wire::agent::Runtime,
+        session_id: &str,
+    ) -> Result<wire::agent::NativeTranscript> {
+        let (answer, _socket) = self
+            .ask(
+                wire::SessionKind::NativeSessions,
+                wire::Session::NativeTranscript {
+                    runtime,
+                    session_id: session_id.into(),
+                },
+                Duration::from_secs(35),
+            )
+            .await?;
+        match answer {
+            wire::Session::NativeTranscriptResult { transcript } => Ok(transcript),
             _ => Err(garbled()),
         }
     }
@@ -774,6 +817,7 @@ mod tests {
                 failed_reason: Mutex::new(None),
                 update_error: Mutex::new(None),
                 supports_agent_steer: false,
+                supports_native_sessions: false,
             }),
         );
         let channel = RunnerChannel {
@@ -836,6 +880,7 @@ mod tests {
                 failed_reason: Mutex::new(None),
                 update_error: Mutex::new(None),
                 supports_agent_steer: false,
+                supports_native_sessions: false,
             }),
         );
         let channel = RunnerChannel {

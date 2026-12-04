@@ -49,5 +49,9 @@
   "models.checkTimeout": "{host} 在 10 秒内没有响应。",
   "models.checkHostTimeout": "该主机 20 秒内未回应检测，可能离线或繁忙。",
   "models.maxOutputInvalid": "输出 Token 上限必须是 1 至 9,007,199,254,740,991 之间的整数。",
-  "models.maxOutputApiOnly": "输出 Token 上限仅适用于 API 模型。"
+  "models.maxOutputApiOnly": "输出 Token 上限仅适用于 API 模型。",
+  "models.hostModeInvalid": "主机模式只能是动态主机或固定主机。",
+  "models.fixedHostRequired": "固定主机模式需要且只能选择一台执行主机。",
+  "models.cwdFixedOnly": "只有固定主机模式可以设置工作目录。",
+  "models.cwdInvalid": "工作目录必须是绝对路径，最多 1024 个字符。"
 }

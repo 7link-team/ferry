@@ -1428,5 +1428,14 @@
   "stopRun": ["Stop", "停止", "停止", "停止", "중지", "Henti"],
   "backToLatest": ["Back to latest", "回到最新", "回到最新", "最新へ", "최신으로", "Kembali ke terkini"],
   "closeRunThread": ["Close execution view", "关闭执行过程", "關閉執行過程", "実行の様子を閉じる", "실행 과정 닫기", "Tutup paparan pelaksanaan"],
-  "subagent": ["Sub-agent", "子代理", "子代理", "サブエージェント", "하위 에이전트", "Sub-ejen"]
+  "subagent": ["Sub-agent", "子代理", "子代理", "サブエージェント", "하위 에이전트", "Sub-ejen"],
+  "importSession": ["Import a CLI session (optional)", "导入 CLI 会话（可选）", "匯入 CLI 會話（選填）", "CLI セッションをインポート（任意）", "CLI 세션 가져오기(선택)", "Import sesi CLI (pilihan)"],
+  "importSessionHelp": ["Continue a Claude Code or Codex session that already exists on {{host}}. Its messages are copied here for reading; the session itself is not changed.", "接着 {{host}} 上已有的 Claude Code / Codex 会话继续聊。原会话消息会复制过来供查看，主机上的会话本身不会被修改。", "接續 {{host}} 上既有的 Claude Code / Codex 會話繼續聊。原會話訊息會複製過來供檢視，主機上的會話本身不會被修改。", "{{host}} にある既存の Claude Code / Codex セッションを続けます。メッセージは閲覧用にコピーされ、セッション自体は変更されません。", "{{host}}에 이미 있는 Claude Code / Codex 세션을 이어서 대화합니다. 메시지는 보기용으로 복사되며 세션 자체는 변경되지 않습니다.", "Teruskan sesi Claude Code atau Codex yang sedia ada pada {{host}}. Mesejnya disalin ke sini untuk dibaca; sesi itu sendiri tidak diubah."],
+  "importSessionNone": ["Start a new session", "新建会话（不导入）", "新建會話（不匯入）", "新しいセッションを開始", "새 세션 시작", "Mulakan sesi baharu"],
+  "importSessionLoad": ["Show CLI sessions on the host", "查看主机上的 CLI 会话", "查看主機上的 CLI 會話", "ホストの CLI セッションを表示", "호스트의 CLI 세션 보기", "Tunjukkan sesi CLI pada hos"],
+  "importSessionLoading": ["Reading sessions…", "正在读取会话…", "正在讀取會話…", "セッションを読み込み中…", "세션 읽는 중…", "Membaca sesi…"],
+  "importSessionEmpty": ["No Claude Code or Codex sessions on this host.", "这台主机上没有 Claude Code / Codex 会话。", "這台主機上沒有 Claude Code / Codex 會話。", "このホストに Claude Code / Codex セッションはありません。", "이 호스트에 Claude Code / Codex 세션이 없습니다.", "Tiada sesi Claude Code atau Codex pada hos ini."],
+  "importSessionUntitled": ["Untitled session", "未命名会话", "未命名會話", "無題のセッション", "제목 없는 세션", "Sesi tanpa tajuk"],
+  "importSessionContinued": ["Already continued in a conversation", "已在会话中继续", "已在會話中繼續", "会話で続行中", "이미 대화에서 이어가는 중", "Sudah diteruskan dalam perbualan"],
+  "importSessionRefresh": ["Refresh", "刷新", "重新整理", "更新", "새로고침", "Muat semula"]
 }

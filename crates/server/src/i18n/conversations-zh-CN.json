@@ -62,5 +62,11 @@
   "conversations.sponsorUnavailable": "添加该 Agent 的成员已无法在此会话中运行它，Agent 已暂停。",
   "conversations.threadCreated": "已关联到本会话，运行结果会显示在这里。",
   "conversations.threadRunStarted": "运行 {run} 已开始。",
-  "conversations.threadRunFinished": "运行 {run} 已结束：{state}。"
+  "conversations.threadRunFinished": "运行 {run} 已结束：{state}。",
+  "conversations.waitingHost": "等待主机 {host} 上线。主机上线后自动执行；点停止可取消。",
+  "conversations.importNeedsFixedHost": "只有使用固定主机模式的 Claude Code 或 Codex 模型的 Agent 才能导入 CLI 会话。",
+  "conversations.importNeedsOwnLogin": "该模型使用自定义 API，CLI 运行在独立配置中，无法接续用 CLI 自身登录创建的会话。关闭自定义 API 后才能导入。",
+  "conversations.importPrivateOnly": "CLI 会话只能导入为单聊。",
+  "conversations.imported": "已从主机 {host} 上的 CLI 会话导入 {count} 条历史消息，仅供查看；之后的消息在 {host} 上接着该会话运行。",
+  "conversations.importedTruncated": "已从主机 {host} 上的 CLI 会话导入最近 {count} 条历史消息（更早的仍保留在 CLI 中），仅供查看；之后的消息在 {host} 上接着该会话运行。"
 }

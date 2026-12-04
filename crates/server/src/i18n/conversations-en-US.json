@@ -62,5 +62,11 @@
   "conversations.sponsorUnavailable": "The member who added this Agent can no longer run it here, so it was paused.",
   "conversations.threadCreated": "Linked to this room; its runs appear here.",
   "conversations.threadRunStarted": "Run {run} started.",
-  "conversations.threadRunFinished": "Run {run} finished: {state}."
+  "conversations.threadRunFinished": "Run {run} finished: {state}.",
+  "conversations.waitingHost": "Waiting for host {host} to come online. This message runs automatically once it is back; stop it to cancel.",
+  "conversations.importNeedsFixedHost": "Only an Agent whose Claude Code or Codex model runs on a fixed host can import CLI sessions.",
+  "conversations.importNeedsOwnLogin": "This model uses a custom API, so the CLI runs with a separate configuration and cannot continue sessions made with its own login. Turn off the custom API to import.",
+  "conversations.importPrivateOnly": "CLI sessions can only be imported into a private conversation.",
+  "conversations.imported": "Imported {count} messages from the CLI session on {host}. They are shown for reference; new messages continue that session on {host}.",
+  "conversations.importedTruncated": "Imported the latest {count} messages from the CLI session on {host}; older ones stay in the CLI. They are shown for reference; new messages continue that session on {host}."
 }

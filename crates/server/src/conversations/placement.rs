@@ -81,21 +81,29 @@ pub(super) async fn place(
 ) -> Result<Placement> {
     let mut stored_binding = c.binding.clone();
     let mut stored_config = c.config.clone();
+    let fixed = crate::models::fixed_host(&s.db, scope.workspace_id, agent).await?;
     // A concurrent worker may bind first; then its binding is used.
     for _ in 0..2 {
         let config: Configuration = serde_json::from_str(&stored_config).map_err(|_| invalid())?;
         let pinned = config.directory_pinned(c.id, agent.id);
+        // The model now names another fixed host: move there.
+        let elsewhere = fixed
+            .as_ref()
+            .is_some_and(|fixed| i64::from(config.host_id) != fixed.host);
         // A host released by `rebind` is not chosen again.
         let mut moved_from =
             (i64::from(config.previous_host) != 0).then(|| i64::from(config.previous_host));
         let mut exclude: Vec<i64> = moved_from.into_iter().collect();
+        if elsewhere && i64::from(config.host_id) != 0 {
+            moved_from = Some(config.host_id.into());
+        }
         // The bound host still works but its binding changed: try it first,
         // and only it when the directory was chosen.
         let mut prefer = None;
         let mut only_preferred = false;
         // The bound host's own reason leads the error if no other host works.
         let mut bound_failure = None;
-        if let Some(binding) = parse_binding(&stored_binding)? {
+        if let Some(binding) = parse_binding(&stored_binding)?.filter(|_| !elsewhere) {
             match current(s, scope, &config, &binding, login_usable).await {
                 Ok((host, channel, files)) => {
                     return Ok(Placement {
@@ -112,6 +120,10 @@ pub(super) async fn place(
                         .host
                         .as_ref()
                         .map_or(i64::from(config.host_id), |h| h.id);
+                    // A fixed host that is away is waited for, never replaced.
+                    if fixed.is_some() && agent_hosts::offline(&unusable.reason) {
+                        return Err(waiting(s, host_id, unusable.host.as_ref()).await?);
+                    }
                     if pinned && !unusable.same_host_ok {
                         let name = unusable
                             .host
@@ -167,6 +179,9 @@ pub(super) async fn place(
         {
             Ok(found) => found,
             Err(Unplaced::Reasons(reasons)) => {
+                if let Some(fixed) = fixed.as_ref().filter(|_| reasons.all_offline()) {
+                    return Err(waiting(s, fixed.host, None).await?);
+                }
                 return Err(match bound_failure {
                     Some((name, reason)) => reasons.into_failover_error(name, reason),
                     None => reasons.into_error(),
@@ -206,6 +221,24 @@ pub(super) async fn place(
         }
     }
     Err(conflict())
+}
+
+/// The key of the error that puts a turn in "waiting" for its fixed host.
+pub(super) const WAITING_HOST: &str = "conversations.waitingHost";
+
+/// The turn waits for the model's fixed host to come back online.
+async fn waiting(s: &AppState, host: i64, known: Option<&hosts::Model>) -> Result<ApiError> {
+    let name = match known {
+        Some(host) => host.name.clone(),
+        None => hosts::Entity::find_by_id(host)
+            .one(&s.db)
+            .await?
+            .map_or_else(|| host.to_string(), |h| h.name),
+    };
+    Ok(ApiError::localized(
+        StatusCode::CONFLICT,
+        Message::new(WAITING_HOST).with("host", name),
+    ))
 }
 
 /// Checks the bound host still runs this CLI exactly as bound.

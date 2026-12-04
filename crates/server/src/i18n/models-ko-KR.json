@@ -49,5 +49,9 @@
   "models.checkTimeout": "{host}이(가) 10초 안에 응답하지 않았습니다.",
   "models.checkHostTimeout": "호스트가 20초 안에 확인에 응답하지 않았습니다. 오프라인이거나 사용 중일 수 있습니다.",
   "models.maxOutputInvalid": "출력 토큰 한도는 1부터 9,007,199,254,740,991 사이의 정수여야 합니다.",
-  "models.maxOutputApiOnly": "출력 토큰 한도는 API 모델에서만 설정할 수 있습니다."
+  "models.maxOutputApiOnly": "출력 토큰 한도는 API 모델에서만 설정할 수 있습니다.",
+  "models.hostModeInvalid": "호스트 모드는 동적 또는 고정이어야 합니다.",
+  "models.fixedHostRequired": "고정 호스트 모드는 실행 호스트를 정확히 1대 선택해야 합니다.",
+  "models.cwdFixedOnly": "작업 디렉터리는 고정 호스트 모드에서만 설정할 수 있습니다.",
+  "models.cwdInvalid": "작업 디렉터리는 1024자 이하의 절대 경로여야 합니다."
 }

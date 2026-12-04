@@ -73,6 +73,7 @@ async fn connect_runner(
         supports_resource_policy: false,
         timezone: "Asia/Tokyo".into(),
         supports_agent_steer: false,
+        supports_native_sessions: false,
         supports_agent_tree: false,
     };
     socket

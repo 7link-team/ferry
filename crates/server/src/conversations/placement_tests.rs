@@ -834,3 +834,322 @@ async fn resource_policy_checks_final_queued_events_before_persisting_them() {
         );
     }
 }
+
+// ---- Fixed-host models and imported CLI sessions
+
+/// Makes the test Claude model run only on `host`, in `cwd` if given.
+async fn fix_model(s: &AppState, host: i64, cwd: &str) {
+    use crate::entities::ai_model_profiles as profiles;
+    profiles::Entity::update_many()
+        .col_expr(
+            profiles::Column::HostMode,
+            sea_orm::sea_query::Expr::value("fixed"),
+        )
+        .col_expr(
+            profiles::Column::Hosts,
+            sea_orm::sea_query::Expr::value(serde_json::to_string(&[Id::from(host)]).unwrap()),
+        )
+        .col_expr(profiles::Column::Cwd, sea_orm::sea_query::Expr::value(cwd))
+        .filter(profiles::Column::Id.eq(crate::agents::tests::test_cli_model(1, "claude")))
+        .exec(&s.db)
+        .await
+        .unwrap();
+}
+
+async fn reload(s: &AppState, turn: i64) -> turns::Model {
+    turns::Entity::find_by_id(turn)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+fn script(fake: &FakeHost, steps: Vec<AgentStep>) {
+    fake.agent_scripts.lock().unwrap().push_back(steps);
+}
+
+#[tokio::test]
+async fn a_fixed_host_model_runs_only_there_and_waits_while_it_is_away() {
+    let (_dir, s, _) = seeded().await;
+    let agent = floating_agent(&s).await;
+    let (_, alpha_fake) = runner(&s, "alpha").await;
+    let (beta, beta_fake) = runner(&s, "beta").await;
+    fix_model(&s, beta, "").await;
+    let id = conversation(&s, &agent, json!({})).await;
+    script(&beta_fake, reply("s1", "first"));
+    assert_eq!(turn(&s, id, "one").await.state, "completed");
+    assert_eq!(i64::from(stored(&s, id).await.0.host_id), beta);
+    // Away: the message waits instead of failing over to alpha.
+    beta_fake.unreachable.store(true, Ordering::SeqCst);
+    let waiting = turn(&s, id, "two").await;
+    assert_eq!(waiting.state, "waiting");
+    assert!(
+        render_stored(Locale::EnUs, &waiting.error).contains("Waiting for host beta"),
+        "{}",
+        waiting.error
+    );
+    assert!(requests(&alpha_fake).is_empty());
+    // The conversation is busy meanwhile.
+    assert!(super::super::has_active(&s.db, id).await.unwrap());
+    // Back online: it is queued again and continues the native session there.
+    beta_fake.unreachable.store(false, Ordering::SeqCst);
+    assert_eq!(super::super::run::resume_waiting(&s.db).await.unwrap(), 1);
+    let queued = reload(&s, waiting.id).await;
+    assert_eq!(
+        (queued.state.as_str(), queued.error.as_str()),
+        ("queued", "")
+    );
+    script(&beta_fake, reply("s1", "second"));
+    let (_stop, stop) = tokio::sync::watch::channel(false);
+    super::super::run::execute(s.clone(), waiting.id.into(), stop)
+        .await
+        .unwrap();
+    assert_eq!(reload(&s, waiting.id).await.state, "completed");
+    let sent = requests(&beta_fake);
+    assert_eq!(
+        sent.last().unwrap().native_session_id.as_deref(),
+        Some("s1")
+    );
+    assert!(requests(&alpha_fake).is_empty());
+    assert!(notices(&s, id).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_turn_waiting_for_its_host_can_be_cancelled() {
+    let (_dir, s, _) = seeded().await;
+    let agent = floating_agent(&s).await;
+    let (beta, beta_fake) = runner(&s, "beta").await;
+    fix_model(&s, beta, "").await;
+    beta_fake.unreachable.store(true, Ordering::SeqCst);
+    let id = conversation(&s, &agent, json!({})).await;
+    let waiting = turn(&s, id, "one").await;
+    assert_eq!(waiting.state, "waiting");
+    super::super::cancel(
+        State(s.clone()),
+        admin(1),
+        Path(("1".into(), id, waiting.id.into())),
+    )
+    .await
+    .unwrap();
+    let cancelled = reload(&s, waiting.id).await;
+    assert_eq!(
+        (cancelled.state.as_str(), cancelled.error.as_str()),
+        ("cancelled", "")
+    );
+    assert_eq!(super::super::run::resume_waiting(&s.db).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn moving_the_fixed_host_moves_its_conversations_with_their_history() {
+    let (_dir, s, _) = seeded().await;
+    let agent = floating_agent(&s).await;
+    let (alpha, alpha_fake) = runner(&s, "alpha").await;
+    let (beta, beta_fake) = runner(&s, "beta").await;
+    fix_model(&s, alpha, "").await;
+    let id = conversation(&s, &agent, json!({})).await;
+    script(&alpha_fake, reply("s1", "on alpha"));
+    assert_eq!(turn(&s, id, "one").await.state, "completed");
+    fix_model(&s, beta, "").await;
+    script(&beta_fake, reply("s2", "on beta"));
+    assert_eq!(turn(&s, id, "two").await.state, "completed");
+    assert_eq!(i64::from(stored(&s, id).await.0.host_id), beta);
+    let moved = requests(&beta_fake);
+    assert_eq!(moved[0].native_session_id, None);
+    assert!(moved[0].prompt.contains("on alpha"), "{}", moved[0].prompt);
+    let notices = notices(&s, id).await;
+    assert!(
+        notices.len() == 1 && notices[0].contains("alpha") && notices[0].contains("beta"),
+        "{notices:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_fixed_hosts_directory_is_where_new_conversations_work() {
+    let (_dir, s, _) = seeded().await;
+    let agent = floating_agent(&s).await;
+    let (alpha, alpha_fake) = runner(&s, "alpha").await;
+    fix_model(&s, alpha, "/work/repo").await;
+    let id = conversation(&s, &agent, json!({})).await;
+    let (config, _) = stored(&s, id).await;
+    assert_eq!(config.cwd, "/work/repo");
+    assert!(config.directory_pinned(id.into(), agent.id));
+    script(&alpha_fake, reply("s1", "done"));
+    assert_eq!(turn(&s, id, "one").await.state, "completed");
+    assert_eq!(requests(&alpha_fake)[0].cwd, "/work/repo");
+}
+
+fn native(
+    id: &str,
+    cwd: &str,
+    messages: &[(&str, &str)],
+    truncated: bool,
+) -> ferry_protocol::agent::NativeTranscript {
+    use ferry_protocol::agent::{NativeMessage, NativeSession, NativeTranscript};
+    NativeTranscript {
+        session: NativeSession {
+            id: id.into(),
+            title: format!("Session {id}"),
+            cwd: cwd.into(),
+            updated_at: 1_700_000_000_000,
+        },
+        messages: messages
+            .iter()
+            .enumerate()
+            .map(|(i, (role, text))| NativeMessage {
+                role: (*role).into(),
+                text: (*text).into(),
+                at: 1_700_000_000_000 + i as i64,
+            })
+            .collect(),
+        truncated,
+    }
+}
+
+async fn listed(s: &AppState, agent: &ai_agents::Model) -> Result<Value> {
+    super::super::imports::list(
+        State(s.clone()),
+        admin(1),
+        Query(serde_json::from_value(json!({"agent_id": Id::from(agent.id)})).unwrap()),
+    )
+    .await
+    .map(|Json(value)| value)
+}
+
+#[tokio::test]
+async fn a_cli_session_on_the_fixed_host_is_imported_and_continued_there() {
+    let (_dir, s, _) = seeded().await;
+    let agent = floating_agent(&s).await;
+    let (alpha, alpha_fake) = runner(&s, "alpha").await;
+    fix_model(&s, alpha, "").await;
+    alpha_fake.native.lock().unwrap().extend([
+        native(
+            "ses-new",
+            "/home/me/app",
+            &[("user", "fix the login"), ("assistant", "Fixed it.")],
+            false,
+        ),
+        native("ses-old", "/home/me/old", &[("user", "hi")], true),
+    ]);
+    let list = listed(&s, &agent).await.unwrap();
+    let items = list["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["id"], "ses-new");
+    assert_eq!(items[0]["cwd"], "/home/me/app");
+    assert!(items[0]["conversation_id"].is_null());
+    assert_eq!(list["host"]["name"], "alpha");
+
+    let id = conversation(&s, &agent, json!({"native_session_id": "ses-new"})).await;
+    let c = conversations::Entity::find_by_id(id)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(c.title, "Session ses-new");
+    assert_eq!(c.native_session_id, "ses-new");
+    assert_ne!(c.binding, UNBOUND);
+    let (config, _) = stored(&s, id).await;
+    assert_eq!(
+        (i64::from(config.host_id), config.cwd.as_str()),
+        (alpha, "/home/me/app")
+    );
+    // History is read-only: no turn, no introduction.
+    assert_eq!(
+        turns::Entity::find()
+            .filter(turns::Column::ConversationId.eq(id))
+            .count(&s.db)
+            .await
+            .unwrap(),
+        0
+    );
+    let Json(detail) = super::super::detail(State(s.clone()), admin(1), Path(("1".into(), id)))
+        .await
+        .unwrap();
+    let shown: Vec<(String, String)> = detail["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            (
+                m["role"].as_str().unwrap().to_owned(),
+                m["prompt"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(shown[0], ("user".into(), "fix the login".into()));
+    assert_eq!(shown[1], ("assistant".into(), "Fixed it.".into()));
+    assert_eq!(shown[2].0, "notice");
+    assert!(notices(&s, id).await[0].contains("Imported 2 messages from the CLI session on alpha"));
+
+    // The next message resumes that session in its directory, without replaying history.
+    script(&alpha_fake, reply("ses-new", "continued"));
+    assert_eq!(turn(&s, id, "next").await.state, "completed");
+    let request = requests(&alpha_fake).pop().unwrap();
+    assert_eq!(request.native_session_id.as_deref(), Some("ses-new"));
+    assert_eq!(request.cwd, "/home/me/app");
+    assert!(
+        !request.prompt.contains("fix the login"),
+        "{}",
+        request.prompt
+    );
+
+    // Listing again names the conversation continuing it.
+    let list = listed(&s, &agent).await.unwrap();
+    assert_eq!(list["items"][0]["conversation_id"], json!(id));
+
+    // A long session says only its latest messages came along.
+    let older = conversation(
+        &s,
+        &agent,
+        json!({"native_session_id": "ses-old", "title": "Mine"}),
+    )
+    .await;
+    let older_row = conversations::Entity::find_by_id(older)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(older_row.title, "Mine");
+    assert!(notices(&s, older).await[0].contains("latest 1 messages"));
+}
+
+#[tokio::test]
+async fn importing_needs_a_fixed_host_model_and_an_existing_session() {
+    let (_dir, s, _) = seeded().await;
+    let agent = floating_agent(&s).await;
+    let (alpha, _) = runner(&s, "alpha").await;
+    let refused = listed(&s, &agent).await.unwrap_err();
+    assert_eq!(refused.2.unwrap().key, "conversations.importNeedsFixedHost");
+    fix_model(&s, alpha, "").await;
+    let body = json!({"agent_id": Id::from(agent.id), "native_session_id": "missing"});
+    let missing = super::super::create(
+        State(s.clone()),
+        admin(1),
+        Json(serde_json::from_value(body).unwrap()),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing.2.unwrap().key, "agents.nativeSessionMissing");
+    let room = json!({"agent_id": Id::from(agent.id), "kind": "group", "native_session_id": "x"});
+    let group = super::super::create(
+        State(s.clone()),
+        admin(1),
+        Json(serde_json::from_value(room).unwrap()),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(group.2.unwrap().key, "conversations.importPrivateOnly");
+}
+
+#[tokio::test]
+async fn a_host_requested_at_creation_does_not_override_the_fixed_host() {
+    let (_dir, s, _) = seeded().await;
+    let agent = floating_agent(&s).await;
+    let (alpha, alpha_fake) = runner(&s, "alpha").await;
+    let (beta, beta_fake) = runner(&s, "beta").await;
+    fix_model(&s, beta, "").await;
+    let id = conversation(&s, &agent, json!({"host_id": Id::from(alpha)})).await;
+    script(&beta_fake, reply("s1", "done"));
+    assert_eq!(turn(&s, id, "one").await.state, "completed");
+    assert_eq!(i64::from(stored(&s, id).await.0.host_id), beta);
+    assert!(requests(&alpha_fake).is_empty());
+}

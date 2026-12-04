@@ -47,6 +47,8 @@ pub(crate) struct FakeHost {
     pub browsable: AtomicBool,
     /// Paths `list_dir` reports as symbolic links.
     pub symlinks: Mutex<std::collections::BTreeSet<String>>,
+    /// The CLIs' own sessions on this host, served newest first as given.
+    pub native: Mutex<Vec<ferry_protocol::agent::NativeTranscript>>,
 }
 
 /// One step of a scripted fake Agent execution.
@@ -305,6 +307,40 @@ impl HostChannel for Channel {
         _: Option<&ferry_protocol::agent::Binding>,
     ) -> Result<ferry_protocol::agent::Probe> {
         Ok(self.probe(runtime, cwd))
+    }
+    async fn native_sessions(
+        &self,
+        _: ferry_protocol::agent::Runtime,
+        limit: u32,
+    ) -> Result<Vec<ferry_protocol::agent::NativeSession>> {
+        Ok(self
+            .0
+            .native
+            .lock()
+            .unwrap()
+            .iter()
+            .take(limit as usize)
+            .map(|t| t.session.clone())
+            .collect())
+    }
+    async fn native_transcript(
+        &self,
+        _: ferry_protocol::agent::Runtime,
+        session_id: &str,
+    ) -> Result<ferry_protocol::agent::NativeTranscript> {
+        self.0
+            .native
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|t| t.session.id == session_id)
+            .cloned()
+            .ok_or_else(|| {
+                ApiError::localized(
+                    axum::http::StatusCode::NOT_FOUND,
+                    crate::i18n::Message::new("agents.nativeSessionMissing"),
+                )
+            })
     }
     async fn agent_workspace(
         &self,

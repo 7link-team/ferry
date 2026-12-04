@@ -75,6 +75,10 @@ pub mod ai_model_profiles {
         pub hosts: String,
         /// IANA zone a CLI model's executions run in; empty follows the runner.
         pub timezone: String,
+        /// "dynamic": `hosts` are preferences; "fixed": runs only on `hosts[0]`.
+        pub host_mode: String,
+        /// Fixed host only: the working directory; empty = Runner-managed.
+        pub cwd: String,
         pub revision_id: i64,
         pub version: i64,
         pub created_at: i64,

@@ -1317,6 +1317,16 @@
     "permission": "members.read"
   },
   {
+    "path": "/native-sessions",
+    "permission": "conversations.create",
+    "query": [
+      {
+        "name": "agent_id",
+        "kind": "param"
+      }
+    ]
+  },
+  {
     "path": "/node-groups",
     "permission": "host-groups.read",
     "query": [

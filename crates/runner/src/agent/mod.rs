@@ -1,6 +1,7 @@
 //! Structured native CLI execution. The caller owns authorization, persistence,
 //! directory exclusion and host/user/native-session binding; no shell is used.
 pub(crate) mod file_tools;
+pub(crate) mod native_sessions;
 mod output;
 pub(crate) mod paths;
 pub(crate) mod platform;

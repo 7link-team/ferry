@@ -446,6 +446,8 @@ export function modelsForms({
         cli_options: null,
         timezone: "",
         hosts: [],
+        host_mode: "dynamic",
+        cwd: "",
       },
       sections: [
         {
@@ -495,6 +497,8 @@ export function modelsForms({
                         max_output_tokens: null,
                         timezone: "",
                         hosts: [],
+                        host_mode: "dynamic",
+                        cwd: "",
                       })
                     }
                   />
@@ -551,8 +555,10 @@ export function modelsForms({
                 <ModelHosts
                   workspace={workspace}
                   value={draft.hosts ?? []}
+                  mode={draft.host_mode === "fixed" ? "fixed" : "dynamic"}
+                  cwd={draft.cwd ?? ""}
                   readOnly={readOnly}
-                  onChange={(hosts) => onPatch({ hosts })}
+                  onChange={onPatch}
                 />
               ),
             },

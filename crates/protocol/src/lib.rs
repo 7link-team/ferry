@@ -98,6 +98,9 @@ pub struct Hello {
     /// Understands `agent::Input::Steer` for running turns.
     #[serde(default)]
     pub supports_agent_steer: bool,
+    /// Lists and reads the CLIs' own sessions on the host (`SessionKind::NativeSessions`).
+    #[serde(default)]
+    pub supports_native_sessions: bool,
     /// The host's own IANA time zone as detected by the runner; empty if unknown.
     #[serde(default)]
     pub timezone: String,
@@ -238,6 +241,8 @@ pub enum SessionKind {
     AgentProbe,
     /// Raw bytes between the server and a loopback port on the runner host.
     Forward,
+    /// Read-only listing and reading of the CLIs' own sessions.
+    NativeSessions,
 }
 
 /// One directory entry. Mirrors the server's `channel::DirEntry`, which cannot
@@ -299,6 +304,22 @@ pub enum Session {
     },
     AgentProbeResult {
         status: agent::Probe,
+    },
+    /// Answered by `NativeSessionsResult`, newest first, at most `limit`.
+    NativeSessions {
+        runtime: agent::Runtime,
+        limit: u32,
+    },
+    NativeSessionsResult {
+        sessions: Vec<agent::NativeSession>,
+    },
+    /// Answered by `NativeTranscriptResult`.
+    NativeTranscript {
+        runtime: agent::Runtime,
+        session_id: String,
+    },
+    NativeTranscriptResult {
+        transcript: agent::NativeTranscript,
     },
     AgentInput {
         input: agent::Input,
@@ -494,6 +515,7 @@ mod tests {
             supports_resource_policy: true,
             supports_agent_tree: false,
             supports_agent_steer: false,
+            supports_native_sessions: false,
             timezone: "Asia/Shanghai".into(),
         };
         let text = serde_json::to_string(&hello).unwrap();

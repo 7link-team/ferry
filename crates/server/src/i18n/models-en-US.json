@@ -49,5 +49,9 @@
   "models.checkTimeout": "{host} did not answer within 10 seconds.",
   "models.checkHostTimeout": "The host did not answer the check within 20 seconds; it may be offline or busy.",
   "models.maxOutputInvalid": "Output token limit must be an integer from 1 to 9,007,199,254,740,991.",
-  "models.maxOutputApiOnly": "Output token limit is available only for API models."
+  "models.maxOutputApiOnly": "Output token limit is available only for API models.",
+  "models.hostModeInvalid": "Host mode must be dynamic or fixed.",
+  "models.fixedHostRequired": "A fixed-host model needs exactly one execution host.",
+  "models.cwdFixedOnly": "A working directory can only be set in fixed-host mode.",
+  "models.cwdInvalid": "The working directory must be an absolute path of at most 1024 characters."
 }

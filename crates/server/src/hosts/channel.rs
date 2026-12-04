@@ -117,6 +117,28 @@ pub trait HostChannel: Send + Sync {
             crate::i18n::Message::new("agents.probeUnsupported"),
         ))
     }
+    /// The CLI's own sessions on the host, newest first.
+    async fn native_sessions(
+        &self,
+        _runtime: ferry_protocol::agent::Runtime,
+        _limit: u32,
+    ) -> Result<Vec<ferry_protocol::agent::NativeSession>> {
+        Err(ApiError::localized(
+            axum::http::StatusCode::CONFLICT,
+            crate::i18n::Message::new("runner.agentUpgrade"),
+        ))
+    }
+    /// One of the CLI's own sessions on the host, read only.
+    async fn native_transcript(
+        &self,
+        _runtime: ferry_protocol::agent::Runtime,
+        _session_id: &str,
+    ) -> Result<ferry_protocol::agent::NativeTranscript> {
+        Err(ApiError::localized(
+            axum::http::StatusCode::CONFLICT,
+            crate::i18n::Message::new("runner.agentUpgrade"),
+        ))
+    }
     /// A byte pipe to a port on the host or its private network, for preview holes.
     async fn forward(&self, _address: &str, _port: u16) -> Result<crate::cluster::Socket> {
         Err(ApiError::localized(

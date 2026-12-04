@@ -225,6 +225,7 @@ async fn control(s: AppState, mut socket: Socket) {
         supports_process_timezone: hello.supports_process_timezone,
         supports_resource_policy: hello.supports_resource_policy,
         supports_agent_steer: hello.supports_agent_steer,
+        supports_native_sessions: hello.supports_native_sessions,
         version: hello.agent_version.clone(),
         ready: std::sync::atomic::AtomicBool::new(!hello.managed_updates),
         failed_version: Mutex::new(None),
@@ -283,6 +284,10 @@ async fn control(s: AppState, mut socket: Socket) {
             .await;
     }
     tracing::info!(%host_id, hostname = %hello.hostname, "runner 控制连接已建立");
+    // Turns waiting for a host retry now rather than at the next sweep.
+    if let Err(error) = crate::conversations::run::resume_waiting(&s.db).await {
+        tracing::warn!(error = %error.1, "Cannot retry turns waiting for a host");
+    }
 
     pump_control(
         &s,

@@ -60,6 +60,14 @@ fn remote_failed(error: impl std::fmt::Display) -> ApiError {
             crate::i18n::Message::new("agents.upstreamAuthenticationFailed"),
         );
     }
+    if matches!(
+        error.as_str(),
+        "agents.nativeSessionsIsolated"
+            | "agents.nativeSessionsUnsupported"
+            | "agents.nativeSessionMissing"
+    ) {
+        return ApiError::localized(StatusCode::CONFLICT, crate::i18n::Message::new(error));
+    }
     if error == "agents.runtimeSetupFailed" {
         return ApiError::localized(
             StatusCode::CONFLICT,
@@ -522,6 +530,7 @@ mod tests {
                 supports_resource_policy: false,
                 timezone: String::new(),
                 supports_agent_steer: false,
+                supports_native_sessions: false,
                 supports_agent_tree: false,
             })
             .unwrap();
@@ -616,6 +625,7 @@ mod tests {
             supports_resource_policy: false,
             timezone: String::new(),
             supports_agent_steer: false,
+            supports_native_sessions: false,
             supports_agent_tree: false,
         })
         .unwrap();
