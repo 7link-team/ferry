@@ -6,15 +6,8 @@ import "../i18n/i18n";
 import { Button } from "../ui/button";
 import { DropdownMenu,DropdownMenuContent,DropdownMenuItem,DropdownMenuTrigger } from "../ui/dropdown-menu";
 import { CustomThemePanel } from "./CustomThemePanel";
-import { PALETTES,useTheme } from "./theme";
+import { PALETTE_PREVIEWS,PALETTES,useTheme } from "./theme";
 
-// Same palette previews as the reference theme picker.
-const previews = {
-  modern: ["#fafafa", "#171717"], business: ["#fafaf9", "#6366f1"],
-  eyeCare: ["#f5f0e6", "#5a7c5a"],
-  // Official Raft layer.frame and attention.400 from raft/tokens.json.
-  neoBrutalism: ["oklch(0.8829 0.1623 91.9)", "oklch(0.7999 0.1308 354.26)"], custom: ["#fafafa", "#6366f1"],
-} as const;
 const modeIcons = { system: Monitor, light: Sun, dark: Moon } as const;
 
 export function ThemeSwitcher({ showLabel = false }: { showLabel?: boolean }) {
@@ -22,6 +15,7 @@ export function ThemeSwitcher({ showLabel = false }: { showLabel?: boolean }) {
   const label = (key: string) => t(key, { keySeparator: false });
   const theme = useTheme();
   const [editing, setEditing] = useState(false);
+  const previews = { ...PALETTE_PREVIEWS, custom: [PALETTE_PREVIEWS[theme.custom.base][0], theme.custom.seed ?? PALETTE_PREVIEWS[theme.custom.base][1]] as const };
   return <>
     <DropdownMenu>
       <DropdownMenuTrigger asChild><Button type="button" variant="ghost" size="sm" aria-label={label("label")} className={`h-11 gap-1.5 rounded-md px-2 has-[>svg]:px-2 text-foreground transition-colors hover:bg-accent hover:text-accent-foreground ${showLabel ? "max-w-full" : "max-sm:size-11 max-sm:p-0 max-sm:has-[>svg]:px-0"}`}><Palette aria-hidden="true" className="size-4 shrink-0" /><span className={`${showLabel ? "inline" : "hidden sm:inline"} max-w-[90px] truncate text-sm font-medium`}>{label(theme.palette)}</span></Button></DropdownMenuTrigger>

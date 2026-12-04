@@ -37,6 +37,36 @@ pub struct Theme {
     custom_light: BTreeMap<String, String>,
     #[serde(default)]
     custom_dark: BTreeMap<String, String>,
+    /// Custom theme recipe: official base theme plus seed colour and corner/font presets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    custom: Option<CustomRecipe>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomRecipe {
+    base: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    radius: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    font: Option<String>,
+}
+impl CustomRecipe {
+    fn valid(&self) -> bool {
+        ["modern", "fluent", "material", "flexoki", "neoBrutalism"].contains(&self.base.as_str())
+            && self.seed.as_ref().is_none_or(|v| {
+                v.len() == 7 && v.starts_with('#') && v[1..].chars().all(|c| c.is_ascii_hexdigit())
+            })
+            && self
+                .radius
+                .as_ref()
+                .is_none_or(|v| ["sharp", "round", "pill"].contains(&v.as_str()))
+            && self
+                .font
+                .as_ref()
+                .is_none_or(|v| ["system", "serif", "mono"].contains(&v.as_str()))
+    }
 }
 #[derive(Default, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -57,10 +87,10 @@ impl Preferences {
                 "modern",
                 "fluent",
                 "material",
-                "solarized",
+                "flexoki",
                 "neoBrutalism",
                 // Retired palettes stay accepted for clients from older releases; the web
-                // client migrates business/eyeCare to fluent/solarized and others to modern.
+                // client migrates business/eyeCare to fluent/flexoki and others to modern.
                 "business",
                 "eyeCare",
                 "pinkKawaii",
@@ -68,6 +98,7 @@ impl Preferences {
             ]
             .contains(&t.palette.as_str())
                 && ["light", "dark", "system"].contains(&t.mode.as_str())
+                && t.custom.as_ref().is_none_or(CustomRecipe::valid)
                 && [&t.custom_light, &t.custom_dark].iter().all(|vars| {
                     vars.len() <= 40
                         && vars
@@ -110,7 +141,7 @@ mod tests {
                 .theme
                 .is_none()
         );
-        let input = serde_json::json!({"theme":{"palette":"custom","mode":"dark","customLight":{},"customDark":{"--primary":"#123456"}},"locale":"ms-MY"});
+        let input = serde_json::json!({"theme":{"palette":"custom","mode":"dark","customLight":{},"customDark":{"--primary":"#123456"},"custom":{"base":"fluent","seed":"#2563eb","radius":"pill"}},"locale":"ms-MY"});
         update(
             State(s.clone()),
             account(1),
@@ -139,7 +170,18 @@ mod tests {
                 .avatar
                 .is_none()
         );
-        assert_eq!(stored.theme.unwrap().custom_dark["--primary"], "#123456");
+        let theme = stored.theme.unwrap();
+        assert_eq!(theme.custom_dark["--primary"], "#123456");
+        let recipe = theme.custom.unwrap();
+        assert_eq!(
+            (
+                recipe.base.as_str(),
+                recipe.seed.as_deref(),
+                recipe.radius.as_deref(),
+                recipe.font.as_deref()
+            ),
+            ("fluent", Some("#2563eb"), Some("pill"), None)
+        );
         assert!(
             read(State(s.clone()), account(2))
                 .await
@@ -159,10 +201,15 @@ mod tests {
     #[test]
     fn rejects_unknown_fields_and_invalid_preferences() {
         assert!(serde_json::from_value::<Preferences>(serde_json::json!({"user_id":2})).is_err());
+        assert!(serde_json::from_value::<Preferences>(serde_json::json!({"theme":{"palette":"custom","mode":"dark","custom":{"base":"modern","extra":1}}})).is_err());
         for input in [
             serde_json::json!({"locale":"invalid"}),
             serde_json::json!({"theme":{"palette":"unknown","mode":"dark"}}),
             serde_json::json!({"theme":{"palette":"modern","mode":"invalid"}}),
+            serde_json::json!({"theme":{"palette":"custom","mode":"dark","custom":{"base":"custom"}}}),
+            serde_json::json!({"theme":{"palette":"custom","mode":"dark","custom":{"base":"modern","seed":"red"}}}),
+            serde_json::json!({"theme":{"palette":"custom","mode":"dark","custom":{"base":"modern","radius":"huge"}}}),
+            serde_json::json!({"theme":{"palette":"custom","mode":"dark","custom":{"base":"modern","font":"comic"}}}),
         ] {
             assert!(
                 serde_json::from_value::<Preferences>(input)

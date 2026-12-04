@@ -1,14 +1,15 @@
+import { Download,RotateCcw,Shuffle,Upload } from 'lucide-react';
 import { useEffect,useRef,useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import '../i18n/i18n';
 
 import { Button } from '../ui/button';
+import { Checkbox } from '../ui/checkbox';
 import { Input } from '../ui/input';
-import { useTheme } from './theme';
-import { sanitizeCustomThemeVariables } from './theme-validation';
-
-import { Download,RotateCcw,Shuffle,Upload } from 'lucide-react';
+import { Switch } from '../ui/switch';
 import { Tabs,TabsContent,TabsList,TabsTrigger } from '../ui/tabs';
+import { CUSTOM_BASES,CUSTOM_FONTS,CUSTOM_RADII,DEFAULT_RECIPE,randomSeed,type CustomRecipe,SEED_SWATCHES } from './custom-theme';
+import { PALETTE_PREVIEWS,useTheme } from './theme';
 
 const colorKeys = [
   { key: '--background', labelKey: 'background' },
@@ -34,50 +35,15 @@ const colorKeys = [
   { key: '--ring', labelKey: 'ring' },
 ];
 
-const fontOptions = [
-  { value: 'var(--font-sans), system-ui, sans-serif', labelKey: 'sans' },
-  { value: 'Georgia, "Times New Roman", serif', labelKey: 'serif' },
-  { value: '"Courier New", monospace', labelKey: 'mono' },
-  { value: 'system-ui, sans-serif', labelKey: 'system' },
-];
-
 const shadowPresets = [
   { value: 'none', labelKey: 'none' },
-  {
-    value: 'soft',
-    labelKey: 'soft',
-    sm: '0 1px 2px 0 rgb(0 0 0 / 0.05)',
-    md: '0 4px 6px -1px rgb(0 0 0 / 0.08), 0 2px 4px -2px rgb(0 0 0 / 0.04)',
-    lg: '0 10px 15px -3px rgb(0 0 0 / 0.08), 0 4px 6px -4px rgb(0 0 0 / 0.04)',
-  },
-  {
-    value: 'medium',
-    labelKey: 'medium',
-    sm: '0 1px 2px 0 rgb(0 0 0 / 0.08)',
-    md: '0 8px 16px -4px rgb(0 0 0 / 0.12), 0 4px 8px -4px rgb(0 0 0 / 0.06)',
-    lg: '0 20px 25px -5px rgb(0 0 0 / 0.12), 0 8px 10px -6px rgb(0 0 0 / 0.06)',
-  },
-  {
-    value: 'hard',
-    labelKey: 'hard',
-    sm: '3px 3px 0 0 rgb(0 0 0 / 1)',
-    md: '5px 5px 0 0 rgb(0 0 0 / 1)',
-    lg: '8px 8px 0 0 rgb(0 0 0 / 1)',
-  },
-  {
-    value: 'glow',
-    labelKey: 'glow',
-    sm: '0 1px 2px 0 rgb(99 102 241 / 0.2)',
-    md: '0 4px 18px rgb(99 102 241 / 0.35)',
-    lg: '0 10px 25px -5px rgb(99 102 241 / 0.4)',
-  },
+  { value: 'soft', labelKey: 'soft', sm: '0 1px 2px 0 rgb(0 0 0 / 0.05)', md: '0 4px 6px -1px rgb(0 0 0 / 0.08), 0 2px 4px -2px rgb(0 0 0 / 0.04)', lg: '0 10px 15px -3px rgb(0 0 0 / 0.08), 0 4px 6px -4px rgb(0 0 0 / 0.04)' },
+  { value: 'medium', labelKey: 'medium', sm: '0 1px 2px 0 rgb(0 0 0 / 0.08)', md: '0 8px 16px -4px rgb(0 0 0 / 0.12), 0 4px 8px -4px rgb(0 0 0 / 0.06)', lg: '0 20px 25px -5px rgb(0 0 0 / 0.12), 0 8px 10px -6px rgb(0 0 0 / 0.06)' },
+  { value: 'hard', labelKey: 'hard', sm: '3px 3px 0 0 rgb(0 0 0 / 1)', md: '5px 5px 0 0 rgb(0 0 0 / 1)', lg: '8px 8px 0 0 rgb(0 0 0 / 1)' },
+  { value: 'glow', labelKey: 'glow', sm: '0 1px 2px 0 rgb(99 102 241 / 0.2)', md: '0 4px 18px rgb(99 102 241 / 0.35)', lg: '0 10px 25px -5px rgb(99 102 241 / 0.4)' },
 ];
 
-/**
- * Convert any CSS color (oklch / hex / rgb / named) to #rrggbb using the browser's own
- * color resolution, so the native color input can both PREVIEW the current value and
- * round-trip a picked one. Returns '' when it can't resolve (SSR or invalid value).
- */
+/** #rrggbb for the native colour input, resolved by the browser from any CSS colour. */
 function cssColorToHex(value: string | undefined): string {
   const v = value?.trim();
   if (!v) return '';
@@ -87,360 +53,206 @@ function cssColorToHex(value: string | undefined): string {
   probe.style.color = v;
   document.body.appendChild(probe);
   const rgb = getComputedStyle(probe).color;
-  document.body.removeChild(probe);
+  probe.remove();
   const m = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)/.exec(rgb);
   if (!m) return '';
   const toHex = (n: string) => Math.round(Number(n)).toString(16).padStart(2, '0');
   return `#${toHex(m[1]!)}${toHex(m[2]!)}${toHex(m[3]!)}`;
 }
 
-/** HSL (h:0-360, s/l:0-100) → #rrggbb. */
-function hslToHex(h: number, s: number, l: number): string {
-  s /= 100;
-  l /= 100;
-  const k = (n: number) => (n + h / 30) % 12;
-  const a = s * Math.min(l, 1 - l);
-  const f = (n: number) => {
-    const c = l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1));
-    return Math.round(255 * c)
-      .toString(16)
-      .padStart(2, '0');
-  };
-  return `#${f(0)}${f(8)}${f(4)}`;
-}
-
-/**
- * Generate a COORDINATED (not noisy) light+dark palette: one random base hue drives the
- * neutrals (slightly hue-tinted), an analogous/near-complementary accent, and fixed
- * semantic hues (red/green/amber). Lightness/saturation are constrained for readable
- * contrast, so every roll looks intentional.
- */
-function generateHarmoniousPalette(): {
-  light: Record<string, string>;
-  dark: Record<string, string>;
-} {
-  const base = Math.floor(Math.random() * 360);
-  const accent = (base + 150 + Math.floor(Math.random() * 60)) % 360;
-  // White text reads on a mid-light primary unless the hue is intrinsically bright (yellow/cyan).
-  const brightHue = base > 40 && base < 200;
-  const light: Record<string, string> = {
-    '--background': hslToHex(base, 22, 98),
-    '--foreground': hslToHex(base, 25, 12),
-    '--card': hslToHex(base, 18, 100),
-    '--card-foreground': hslToHex(base, 25, 12),
-    '--popover': hslToHex(base, 18, 100),
-    '--popover-foreground': hslToHex(base, 25, 12),
-    '--primary': hslToHex(base, 68, brightHue ? 42 : 52),
-    '--primary-foreground': hslToHex(base, 30, 98),
-    '--secondary': hslToHex(base, 25, 94),
-    '--secondary-foreground': hslToHex(base, 25, 18),
-    '--muted': hslToHex(base, 22, 95),
-    '--muted-foreground': hslToHex(base, 12, 42),
-    '--accent': hslToHex(accent, 55, 92),
-    '--accent-foreground': hslToHex(accent, 40, 20),
-    '--destructive': hslToHex(2, 75, 52),
-    '--destructive-foreground': '#ffffff',
-    '--border': hslToHex(base, 20, 88),
-    '--input': hslToHex(base, 20, 88),
-    '--ring': hslToHex(base, 68, 52),
-    '--success': hslToHex(145, 55, 40),
-    '--warning': hslToHex(40, 80, 46),
-  };
-  const dark: Record<string, string> = {
-    '--background': hslToHex(base, 28, 8),
-    '--foreground': hslToHex(base, 15, 96),
-    '--card': hslToHex(base, 25, 11),
-    '--card-foreground': hslToHex(base, 15, 96),
-    '--popover': hslToHex(base, 25, 11),
-    '--popover-foreground': hslToHex(base, 15, 96),
-    '--primary': hslToHex(base, 70, 62),
-    '--primary-foreground': hslToHex(base, 30, 10),
-    '--secondary': hslToHex(base, 20, 18),
-    '--secondary-foreground': hslToHex(base, 15, 92),
-    '--muted': hslToHex(base, 18, 16),
-    '--muted-foreground': hslToHex(base, 12, 64),
-    '--accent': hslToHex(accent, 35, 22),
-    '--accent-foreground': hslToHex(accent, 30, 90),
-    '--destructive': hslToHex(2, 70, 60),
-    '--destructive-foreground': hslToHex(0, 0, 10),
-    '--border': hslToHex(base, 18, 20),
-    '--input': hslToHex(base, 18, 22),
-    '--ring': hslToHex(base, 70, 62),
-    '--success': hslToHex(145, 55, 55),
-    '--warning': hslToHex(45, 85, 60),
-  };
-  return { light, dark };
+/** Labelled row of mutually exclusive choices; selected uses the theme's primary button. */
+function Choice<T extends string>({ label, options, value, onChange }: { label: string; options: { value: T | undefined; label: string; swatch?: readonly [string, string] }[]; value: T | undefined; onChange: (value: T | undefined) => void }) {
+  return (
+    <section className="space-y-2">
+      <h3 className="text-sm font-medium">{label}</h3>
+      <div role="group" aria-label={label} className="flex flex-wrap gap-2">
+        {options.map(option => (
+          <Button key={option.value ?? 'base'} type="button" size="sm" variant={option.value === value ? 'default' : 'outline'} aria-pressed={option.value === value} onClick={() => onChange(option.value)} className="gap-2">
+            {option.swatch && <span aria-hidden="true" className="flex size-4 items-center justify-center rounded-[4px] border border-black/10" style={{ background: option.swatch[0] }}><span className="block size-2 rounded-[2px]" style={{ background: option.swatch[1] }} /></span>}
+            {option.label}
+          </Button>
+        ))}
+      </div>
+    </section>
+  );
 }
 
 export function CustomThemePanel() {
   const { t: translate } = useTranslation('theme');
   const t = (key: string) => translate(key, { keySeparator: false });
-  const { customLight, customDark, setCustomVariable, resetCustomVariables } = useTheme();
-  const [mode, setMode] = useState<'light' | 'dark'>('light');
+  const theme = useTheme();
+  const { custom, customLight, customDark, setCustom, replaceCustom, setCustomVariable } = theme;
+  const [mode, setMode] = useState<'light' | 'dark'>(theme.resolved);
   const [importText, setImportText] = useState('');
   const [showImport, setShowImport] = useState(false);
   const importInput = useRef<HTMLTextAreaElement>(null);
   const [feedback, setFeedback] = useState('');
   const [colorDrafts, setColorDrafts] = useState<Record<string, string>>({});
+  const [seedDraft, setSeedDraft] = useState<string>();
 
-  useEffect(() => { if (showImport) importInput.current?.focus(); }, [showImport]);
+  useEffect(() => { if (showImport) importInput.current?.scrollIntoView({ block: 'nearest' }); if (showImport) importInput.current?.focus(); }, [showImport]);
 
-  const custom = mode === 'light' ? customLight : customDark;
-
-  const handleColorChange = (themeMode: 'light' | 'dark', key: string, value: string) => {
-    // The native picker yields #rrggbb; store it directly so it round-trips to the swatch.
-    setCustomVariable(themeMode, key, value);
-    setColorDrafts((prev) => ({ ...prev, [`${themeMode}:${key}`]: value }));
-  };
-
-  /** Hex shown by the native color swatch: the override if set, else the computed live value. */
-  const getSwatchHex = (themeMode: 'light' | 'dark', key: string) => {
-    const override = themeMode === 'light' ? customLight[key] : customDark[key];
-    const fromOverride = cssColorToHex(override);
-    if (fromOverride) return fromOverride;
-    if (typeof document !== 'undefined') {
-      const computed = getComputedStyle(document.documentElement).getPropertyValue(key);
-      const fromComputed = cssColorToHex(computed);
-      if (fromComputed) return fromComputed;
-    }
+  const overrides = mode === 'light' ? customLight : customDark;
+  const draftKey = (themeMode: string, key: string) => `${themeMode}:${key}`;
+  /** Swatch shows the override, else the live value while that mode is displayed. */
+  const swatchHex = (themeMode: 'light' | 'dark', key: string) => {
+    const override = cssColorToHex((themeMode === 'light' ? customLight : customDark)[key]);
+    if (override) return override;
+    if (typeof document !== 'undefined' && themeMode === theme.resolved) return cssColorToHex(getComputedStyle(document.documentElement).getPropertyValue(key)) || '#000000';
     return '#000000';
   };
-
-  const handleColorTextChange = (themeMode: 'light' | 'dark', key: string, value: string) => {
-    const draftKey = `${themeMode}:${key}`;
-    setColorDrafts((prev) => ({ ...prev, [draftKey]: value }));
+  const setColor = (themeMode: 'light' | 'dark', key: string, value: string) => {
+    setColorDrafts(prev => ({ ...prev, [draftKey(themeMode, key)]: value }));
     setCustomVariable(themeMode, key, value);
   };
-
-  const handleColorTextBlur = (themeMode: 'light' | 'dark', key: string) => {
-    const draftKey = `${themeMode}:${key}`;
-    setColorDrafts((prev) => {
-      if (prev[draftKey] === undefined) return prev;
-      const next = { ...prev };
-      delete next[draftKey];
-      return next;
-    });
-  };
-
-  const getColorTextValue = (themeMode: 'light' | 'dark', key: string) => {
-    const draft = colorDrafts[`${themeMode}:${key}`];
-    return draft ?? (themeMode === 'light' ? customLight[key] : customDark[key]) ?? '';
-  };
-
-  const handleRandomize = () => {
-    const { light, dark } = generateHarmoniousPalette();
-    Object.entries(light).forEach(([k, v]) => setCustomVariable('light', k, v));
-    Object.entries(dark).forEach(([k, v]) => setCustomVariable('dark', k, v));
-    setColorDrafts({});
-  };
-
-  const handleFontChange = (value: string) => {
-    setCustomVariable(mode, '--font-body', value);
-    setCustomVariable(mode, '--font-heading', value);
-  };
-
-  const handleRadiusChange = (value: string) => {
-    setCustomVariable(mode, '--radius', `${value}rem`);
-  };
-
-  const handleBorderWidthChange = (value: string) => {
-    setCustomVariable(mode, '--border-width', `${value}px`);
-  };
+  const clearDraft = (themeMode: string, key: string) => setColorDrafts(prev => { const next = { ...prev }; delete next[draftKey(themeMode, key)]; return next; });
 
   const applyShadowPreset = (presetValue: string) => {
-    const preset = shadowPresets.find((p) => p.value === presetValue);
-    if (!preset || preset.value === 'none') {
-      setCustomVariable(mode, '--shadow-sm', 'none');
-      setCustomVariable(mode, '--shadow-md', 'none');
-      setCustomVariable(mode, '--shadow-lg', 'none');
-      return;
-    }
-    setCustomVariable(mode, '--shadow-sm', preset.sm ?? 'none');
-    setCustomVariable(mode, '--shadow-md', preset.md ?? 'none');
-    setCustomVariable(mode, '--shadow-lg', preset.lg ?? 'none');
+    const preset = shadowPresets.find(p => p.value === presetValue);
+    for (const size of ['sm', 'md', 'lg'] as const) setCustomVariable(mode, `--shadow-${size}`, preset && preset.value !== 'none' ? preset[size] ?? 'none' : 'none');
   };
 
-  const exportJson = () => {
-    return JSON.stringify({ light: customLight, dark: customDark }, null, 2);
-  };
-
+  const handleRandomize = () => { replaceCustom({ custom: { ...custom, seed: randomSeed() }, customLight: {}, customDark: {} }); setColorDrafts({}); setSeedDraft(undefined); };
+  const handleReset = () => { replaceCustom({ custom: DEFAULT_RECIPE, customLight: {}, customDark: {} }); setColorDrafts({}); setSeedDraft(undefined); setFeedback(t('resetDone')); };
   const handleExport = () => {
     try {
-      const url = URL.createObjectURL(new Blob([exportJson()], { type: 'application/json;charset=utf-8' }));
+      const url = URL.createObjectURL(new Blob([JSON.stringify({ custom, light: customLight, dark: customDark }, null, 2)], { type: 'application/json;charset=utf-8' }));
       const link = document.createElement('a'); link.href = url; link.download = 'theme.json';
       document.body.append(link); link.click(); link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 30_000);
       setFeedback(t('exported'));
     } catch { setFeedback(t('exportFailed')); }
   };
-
   const handleImport = () => {
     try {
-      const parsed = JSON.parse(importText) as { light?: Record<string, string>; dark?: Record<string, string> };
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || (!parsed.light && !parsed.dark)) throw new Error('invalid');
-      if (parsed.light) {
-        Object.entries(sanitizeCustomThemeVariables(parsed.light)).forEach(([key, value]) =>
-          setCustomVariable('light', key, value)
-        );
-      }
-      if (parsed.dark) {
-        Object.entries(sanitizeCustomThemeVariables(parsed.dark)).forEach(([key, value]) =>
-          setCustomVariable('dark', key, value)
-        );
-      }
-      setImportText('');
-      setShowImport(false);
-      setColorDrafts({});
+      const parsed = JSON.parse(importText) as { custom?: CustomRecipe; light?: Record<string, string>; dark?: Record<string, string> };
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || (!parsed.custom && !parsed.light && !parsed.dark)) throw new Error('invalid');
+      // Files exported before recipes existed carry only overrides; they keep the current recipe.
+      replaceCustom({ custom: parsed.custom ?? custom, customLight: parsed.light ?? {}, customDark: parsed.dark ?? {} });
+      setImportText(''); setShowImport(false); setColorDrafts({}); setSeedDraft(undefined);
       setFeedback(t('imported'));
-    } catch {
-      setFeedback(t('importFailed'));
-    }
+    } catch { setFeedback(t('importFailed')); }
   };
 
+  const seedLabel = t('customPanel.colors.primary');
+  const followBase = t('customPanel.followBase');
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <Tabs value={mode} onValueChange={(v) => setMode(v as 'light' | 'dark')} className="min-h-0 flex-1 gap-0 overflow-hidden">
-        <div data-slot="custom-theme-tabs" className="shrink-0 border-b px-5 py-3">
-        <TabsList className="grid w-full grid-cols-2">
-          <TabsTrigger value="light">{t('mode.light')}</TabsTrigger>
-          <TabsTrigger value="dark">{t('mode.dark')}</TabsTrigger>
-        </TabsList>
-        </div>
-        <div data-slot="custom-theme-scroll" className="min-h-0 flex-1 space-y-6 overflow-y-auto overscroll-contain p-5">
-        {(['light', 'dark'] as const).map((m) => (
-          <TabsContent key={m} value={m} className="space-y-4">
-            <div className="grid gap-4 sm:grid-cols-2">
-              {colorKeys.map(({ key, labelKey }) => {
-                const label = t(`customPanel.colors.${labelKey}`);
-                const textValue = getColorTextValue(m, key);
+      <div data-slot="custom-theme-scroll" className="min-h-0 flex-1 space-y-6 overflow-y-auto overscroll-contain p-5">
+        <Choice label={t('customPanel.base')} value={custom.base} onChange={base => base && setCustom({ base })}
+          options={CUSTOM_BASES.map(base => ({ value: base, label: t(base), swatch: PALETTE_PREVIEWS[base] }))} />
 
-                return (
-                <div key={key} className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="text-sm">{label}</label>
-                  <div className="flex items-center gap-2">
-                    <Input
-                      type="text"
-                      aria-label={label}
-                      value={textValue}
-                      onChange={(e) => handleColorTextChange(m, key, e.target.value)}
-                      onBlur={() => handleColorTextBlur(m, key)}
-                      className="h-8 w-32 text-xs"
-                      placeholder={t('customPanel.auto')}
-                    />
-                    <input
-                      type="color"
-                      value={getSwatchHex(m, key)}
-                      onChange={(e) => handleColorChange(m, key, e.target.value)}
-                      className="h-8 w-8 cursor-pointer rounded border-0 p-0"
-                      aria-label={label}
-                    />
-                  </div>
+        <section className="space-y-2">
+          <h3 className="text-sm font-medium">{seedLabel}</h3>
+          <div role="group" aria-label={seedLabel} className="flex flex-wrap items-center gap-2">
+            <Button type="button" size="sm" variant={custom.seed ? 'outline' : 'default'} aria-pressed={!custom.seed} onClick={() => { setCustom({ seed: undefined }); setSeedDraft(undefined); }}>{followBase}</Button>
+            {SEED_SWATCHES.map(color => (
+              <button key={color} type="button" aria-label={color} aria-pressed={custom.seed === color} onClick={() => { setCustom({ seed: color }); setSeedDraft(undefined); }}
+                className="size-8 shrink-0 rounded-full border-2 border-transparent outline-none ring-offset-2 ring-offset-background transition-shadow focus-visible:ring-2 focus-visible:ring-ring aria-pressed:ring-2 aria-pressed:ring-foreground max-sm:size-10" style={{ background: color }} />
+            ))}
+          </div>
+          <div className="flex items-center gap-2">
+            <Input type="text" aria-label={seedLabel} value={seedDraft ?? custom.seed ?? ''} placeholder={followBase} className="h-9 w-32 text-sm"
+              onChange={e => { const value = e.target.value.trim(); setSeedDraft(value); if (/^#[0-9a-f]{6}$/i.test(value)) setCustom({ seed: value }); else if (!value) setCustom({ seed: undefined }); }}
+              onBlur={() => setSeedDraft(undefined)} />
+            <input type="color" aria-label={t('customPanel.pickColor')} value={custom.seed ?? '#6366f1'} onChange={e => { setCustom({ seed: e.target.value }); setSeedDraft(undefined); }} className="size-9 cursor-pointer rounded-md border-0 bg-transparent p-0" />
+          </div>
+        </section>
+
+        <Choice label={t('customPanel.radius')} value={custom.radius} onChange={radius => setCustom({ radius })}
+          options={[{ value: undefined, label: followBase }, ...CUSTOM_RADII.map(radius => ({ value: radius, label: t(`customPanel.radii.${radius}`) }))]} />
+        <Choice label={t('customPanel.fontFamily')} value={custom.font} onChange={font => setCustom({ font })}
+          options={[{ value: undefined, label: followBase }, ...CUSTOM_FONTS.map(font => ({ value: font, label: t(`customPanel.fonts.${font}`) }))]} />
+
+        <section className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-medium">{t('customPanel.preview')}</h3>
+            <div role="group" aria-label={t('appearance')} className="flex gap-1">
+              {(['light', 'dark'] as const).map(value => <Button key={value} type="button" size="sm" variant={theme.resolved === value ? 'secondary' : 'ghost'} aria-pressed={theme.resolved === value} onClick={() => theme.set({ mode: value })}>{t(`mode.${value}`)}</Button>)}
+            </div>
+          </div>
+          <div data-slot="custom-theme-preview" className="grid gap-3 rounded-[var(--radius)] border bg-background p-3 text-foreground sm:grid-cols-[9rem_minmax(0,1fr)]">
+            <div className="flex gap-1 rounded-[var(--radius)] bg-sidebar p-2 text-sm text-sidebar-foreground sm:flex-col">
+              <span className="rounded-[var(--button-radius)] bg-sidebar-primary px-3 py-1.5 font-medium text-sidebar-primary-foreground">{t('customPanel.sample.nav')}</span>
+              <span className="px-3 py-1.5">{t('customPanel.sample.navOther')}</span>
+            </div>
+            <div className="min-w-0 space-y-3">
+              <Tabs defaultValue="a"><TabsList><TabsTrigger value="a">{t('customPanel.sample.tab1')}</TabsTrigger><TabsTrigger value="b">{t('customPanel.sample.tab2')}</TabsTrigger></TabsList></Tabs>
+              <div data-slot="card" className="space-y-3 rounded-xl border bg-card p-4 text-card-foreground shadow-sm">
+                <div>
+                  <p className="text-sm font-semibold">{t('customPanel.sample.title')}</p>
+                  <p className="text-sm text-muted-foreground">{t('customPanel.sample.body')}</p>
                 </div>
-              )})}
-            </div>
-
-            <div className="space-y-3 rounded-md border p-4">
-              <h4 className="text-sm font-semibold">{t('customPanel.typography')}</h4>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="text-sm">{t('customPanel.fontFamily')}</label>
-                <select
-                  aria-label={t("customPanel.fontFamily")}
-                  value={custom['--font-body'] ?? fontOptions[0]!.value}
-                  onChange={(e) => handleFontChange(e.target.value)}
-                  className="h-8 max-w-full rounded-md border bg-background px-2 text-sm"
-                >
-                  {fontOptions.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {t(`customPanel.fonts.${opt.labelKey}`)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="text-sm">
-                  {t('customPanel.radius')} ({parseFloat(custom['--radius'] ?? '0.875')}rem)
-                </label>
-                <input
-                  type="range"
-                  aria-label={t("customPanel.radius")}
-                  min="0"
-                  max="2"
-                  step="0.125"
-                  value={parseFloat(custom['--radius'] ?? '0.875')}
-                  onChange={(e) => handleRadiusChange(e.target.value)}
-                  className="w-32"
-                />
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="text-sm">
-                  {t('customPanel.borderWidth')} ({parseInt(custom['--border-width'] ?? '1', 10)}px)
-                </label>
-                <input
-                  type="range"
-                  aria-label={t("customPanel.borderWidth")}
-                  min="0"
-                  max="4"
-                  step="1"
-                  value={parseInt(custom['--border-width'] ?? '1', 10)}
-                  onChange={(e) => handleBorderWidthChange(e.target.value)}
-                  className="w-32"
-                />
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="text-sm">{t('customPanel.shadowPreset')}</label>
-                <select
-                  aria-label={t("customPanel.shadowPreset")}
-                  onChange={(e) => applyShadowPreset(e.target.value)}
-                  className="h-8 max-w-full rounded-md border bg-background px-2 text-sm"
-                  defaultValue=""
-                >
-                  <option value="" disabled>{t('customPanel.choosePreset')}</option>
-                  {shadowPresets.map((p) => (
-                    <option key={p.value} value={p.value}>
-                      {t(`customPanel.shadows.${p.labelKey}`)}
-                    </option>
-                  ))}
-                </select>
+                <Input aria-label={t('customPanel.sample.input')} placeholder={t('customPanel.sample.input')} />
+                <div className="flex flex-wrap items-center gap-4 text-sm">
+                  <label className="flex items-center gap-2"><Switch defaultChecked aria-label={t('customPanel.sample.switch')} />{t('customPanel.sample.switch')}</label>
+                  <label className="flex items-center gap-2"><Checkbox defaultChecked />{t('customPanel.sample.checkbox')}</label>
+                </div>
+                <div className="flex flex-wrap justify-end gap-2">
+                  <Button type="button" variant="outline" size="sm">{t('customPanel.sample.cancel')}</Button>
+                  <Button type="button" size="sm">{t('customPanel.sample.save')}</Button>
+                </div>
               </div>
             </div>
-          </TabsContent>
-        ))}
+          </div>
+        </section>
 
-      {showImport && <textarea ref={importInput} aria-label={t("customPanel.importPlaceholder")}
-        value={importText}
-        onChange={(e) => setImportText(e.target.value)}
-        placeholder={t('customPanel.importPlaceholder')}
-        className="min-h-[120px] w-full rounded-md border bg-transparent p-2 text-sm"
-      />}
+        <details className="group rounded-[var(--radius)] border">
+          <summary className="cursor-pointer list-none px-4 py-3 text-sm font-medium marker:hidden">{t('customPanel.advanced')}</summary>
+          <div className="space-y-4 border-t p-4">
+            <p className="text-sm text-muted-foreground">{t('customPanel.advancedHint')}</p>
+            <Tabs value={mode} onValueChange={v => setMode(v as 'light' | 'dark')} className="gap-4">
+              <TabsList data-slot="custom-theme-tabs" className="grid w-full grid-cols-2">
+                <TabsTrigger value="light">{t('mode.light')}</TabsTrigger>
+                <TabsTrigger value="dark">{t('mode.dark')}</TabsTrigger>
+              </TabsList>
+              {(['light', 'dark'] as const).map(m => (
+                <TabsContent key={m} value={m} className="space-y-4">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {colorKeys.map(({ key, labelKey }) => {
+                      const label = t(`customPanel.colors.${labelKey}`);
+                      return (
+                        <div key={key} className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-sm">{label}</span>
+                          <div className="flex items-center gap-2">
+                            <Input type="text" aria-label={`${label} (${t(`mode.${m}`)})`} value={colorDrafts[draftKey(m, key)] ?? (m === 'light' ? customLight : customDark)[key] ?? ''}
+                              onChange={e => setColor(m, key, e.target.value)} onBlur={() => clearDraft(m, key)} className="h-8 w-28 text-xs" placeholder={t('customPanel.auto')} />
+                            <input type="color" aria-label={`${label} (${t(`mode.${m}`)}) ${t('customPanel.pickColor')}`} value={swatchHex(m, key)} onChange={e => setColor(m, key, e.target.value)} className="size-8 cursor-pointer rounded border-0 p-0" />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-sm" htmlFor={`border-width-${m}`}>{t('customPanel.borderWidth')} ({parseInt(overrides['--border-width'] ?? '1', 10)}px)</label>
+                    <input id={`border-width-${m}`} type="range" min="0" max="4" step="1" value={parseInt(overrides['--border-width'] ?? '1', 10)} onChange={e => setCustomVariable(mode, '--border-width', `${e.target.value}px`)} className="w-32" />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-sm" htmlFor={`shadow-${m}`}>{t('customPanel.shadowPreset')}</label>
+                    <select id={`shadow-${m}`} onChange={e => applyShadowPreset(e.target.value)} defaultValue="" className="h-8 max-w-full rounded-md border bg-background px-2 text-sm">
+                      <option value="" disabled>{t('customPanel.choosePreset')}</option>
+                      {shadowPresets.map(p => <option key={p.value} value={p.value}>{t(`customPanel.shadows.${p.labelKey}`)}</option>)}
+                    </select>
+                  </div>
+                </TabsContent>
+              ))}
+            </Tabs>
+          </div>
+        </details>
+
+        {showImport && <textarea ref={importInput} aria-label={t('customPanel.importPlaceholder')} value={importText} onChange={e => setImportText(e.target.value)}
+          placeholder={t('customPanel.importPlaceholder')} className="min-h-[120px] w-full rounded-md border bg-transparent p-2 text-sm" />}
       </div>
-      </Tabs>
 
-      <footer data-slot="custom-theme-footer" className="shrink-0 space-y-2 border-t bg-background p-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <Button variant="outline" size="sm" onClick={handleRandomize}>
-          <Shuffle className="mr-1 size-3.5" />
-          {t('customPanel.randomize')}
-        </Button>
-        <Button variant="outline" size="sm" onClick={() => { resetCustomVariables(); setColorDrafts({}); setFeedback(t('resetDone')); }}>
-          <RotateCcw className="mr-1 size-3.5" />
-          {t('customPanel.reset')}
-        </Button>
-        <Button variant="outline" size="sm" onClick={handleExport}>
-          <Download className="mr-1 size-3.5" />
-          {t('customPanel.export')}
-        </Button>
-        <Button variant="outline" size="sm" onClick={() => setShowImport((v) => !v)}>
-          <Upload className="mr-1 size-3.5" />
-          {t('customPanel.import')}
-        </Button>
-        {showImport && <Button size="sm" onClick={handleImport}>{t('customPanel.applyImport')}</Button>}
-      </div>
-
-      {feedback && <p role="status" className="text-sm text-muted-foreground">{feedback}</p>}
-
+      <footer data-slot="custom-theme-footer" className="shrink-0 space-y-2 border-t bg-inherit p-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" onClick={handleRandomize}><Shuffle className="mr-1 size-3.5" />{t('customPanel.randomize')}</Button>
+          <Button variant="outline" size="sm" onClick={handleReset}><RotateCcw className="mr-1 size-3.5" />{t('customPanel.reset')}</Button>
+          <Button variant="outline" size="sm" onClick={handleExport}><Download className="mr-1 size-3.5" />{t('customPanel.export')}</Button>
+          <Button variant="outline" size="sm" onClick={() => setShowImport(v => !v)}><Upload className="mr-1 size-3.5" />{t('customPanel.import')}</Button>
+          {showImport && <Button size="sm" onClick={handleImport}>{t('customPanel.applyImport')}</Button>}
+        </div>
+        {feedback && <p role="status" className="text-sm text-muted-foreground">{feedback}</p>}
       </footer>
     </div>
   );

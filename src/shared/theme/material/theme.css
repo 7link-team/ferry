@@ -1,0 +1,103 @@
+@import "./tokens.generated.css";
+
+/* Material 3 as presented on m3.material.io (measured 2026-12-04), on the official baseline scheme
+ * from tokens.generated.css: a surface-container navigation rail with full-radius
+ * secondary-container indicators, flat surface-container-low cards with 24px corners, a pill tab
+ * bar, full-radius buttons, extra-large (28px) dialogs and large regular-weight headlines.
+ * Controls follow the M3 component specs (outlined text field, switch 52x32, checkbox 18px).
+ * Roboto is used when installed (Android and most Linux); elsewhere the bundled Inter stands in.
+ * Google Sans, used by the site itself, is not licensed for redistribution. */
+:root[data-theme="material"] {
+  --font-sans: var(--md-font), "Inter Variable", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  --font-body: var(--font-sans);
+  --font-heading: var(--font-sans);
+  --radius: var(--md-corner-medium);
+  --button-radius: var(--md-corner-full);
+  --border-width: 1px;
+  --sidebar: var(--md-sys-color-surface-container);
+  --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.3), 0 1px 3px 1px rgb(0 0 0 / 0.15);
+  --shadow-md: 0 1px 2px 0 rgb(0 0 0 / 0.3), 0 2px 6px 2px rgb(0 0 0 / 0.15);
+  --shadow-lg: 0 1px 3px 0 rgb(0 0 0 / 0.3), 0 4px 8px 3px rgb(0 0 0 / 0.15);
+}
+:root[data-theme="material"].dark { --sidebar: var(--md-sys-color-surface-container); }
+[data-theme="material"]:is(:lang(zh-TW),:lang(zh-HK),:lang(zh-Hant)) { --font-sans: var(--md-font), "Inter Variable", "PingFang TC", "Microsoft JhengHei", "Noto Sans TC", system-ui, sans-serif; }
+[data-theme="material"]:lang(ja) { --font-sans: var(--md-font), "Inter Variable", "Hiragino Sans", "Yu Gothic UI", Meiryo, "Noto Sans JP", system-ui, sans-serif; }
+[data-theme="material"]:lang(ko) { --font-sans: var(--md-font), "Inter Variable", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", system-ui, sans-serif; }
+
+/* Shell: no dividers; the rail is separated by its surface-container tone alone. */
+[data-theme="material"] [data-app-header] { background: var(--md-sys-color-surface); border-color: transparent; }
+[data-theme="material"] :is(nav.bg-sidebar,[data-group-sidebar]) { border-color: transparent; }
+
+/* Buttons: full radius, label-large (14/20, 500, 0.1px); filled / tonal / outlined / text. */
+[data-theme="material"] [data-slot="button"] { border-radius: var(--button-radius); font-weight: 500; letter-spacing: 0.1px; box-shadow: none; background-image: none; }
+[data-theme="material"] [data-slot="button"][data-variant="secondary"] { background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); border-color: transparent; }
+[data-theme="material"] [data-slot="button"][data-variant="outline"] { background: transparent; border: 1px solid var(--md-sys-color-outline-variant); color: var(--md-sys-color-primary); }
+[data-theme="material"] [data-slot="button"][data-variant="ghost"] { background: transparent; color: var(--md-sys-color-primary); }
+[data-theme="material"] [data-slot="button"]:disabled { background: color-mix(in srgb, var(--md-sys-color-on-surface) 10%, transparent); color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent); border-color: transparent; opacity: 1; }
+[data-theme="material"] [data-slot="button"]:is([data-variant="ghost"],[data-variant="link"]):disabled { background: transparent; }
+/* State layers: content colour at 8% on hover, 10% when pressed. */
+@media (hover:hover) {
+  [data-theme="material"] [data-slot="button"]:not(:disabled):hover { background-image: linear-gradient(color-mix(in srgb, currentColor 8%, transparent), color-mix(in srgb, currentColor 8%, transparent)); }
+}
+[data-theme="material"] [data-slot="button"]:not(:disabled):active { background-image: linear-gradient(color-mix(in srgb, currentColor 10%, transparent), color-mix(in srgb, currentColor 10%, transparent)); }
+@media (pointer: fine) {
+  [data-theme="material"] main [data-slot="button"]:is([data-size="default"],[data-size="sm"]) { height: 40px; padding-inline: 24px; }
+  [data-theme="material"] main [data-slot="button"]:is([data-size="icon"],[data-size="icon-sm"]) { width: 40px; height: 40px; }
+  [data-theme="material"] main :is(input[data-slot="input"],[data-slot="select-trigger"],select) { height: 48px; }
+}
+
+/* Outlined text field: extra-small corners, outline at rest, 2px primary when focused. */
+[data-theme="material"] :is(input:not(:where([type="color"],[type="checkbox"],[type="radio"],[type="range"],[type="file"])),textarea,select,[data-slot="select-trigger"]):not(.border-0) { background-color: transparent; border: 1px solid var(--md-sys-color-outline); border-radius: var(--md-corner-extra-small); box-shadow: none; }
+[data-theme="material"] :is(input,textarea)::placeholder { color: var(--md-sys-color-on-surface-variant); }
+@media (hover:hover) {
+  [data-theme="material"] :is(input:not(:where([type="color"],[type="checkbox"],[type="radio"],[type="range"],[type="file"])),textarea,select,[data-slot="select-trigger"]):not(.border-0):not(:disabled):not(:focus):hover { border-color: var(--md-sys-color-on-surface); }
+}
+[data-theme="material"] :is(input:not(:where([type="color"],[type="checkbox"],[type="radio"],[type="range"],[type="file"])),textarea,select,[data-slot="select-trigger"]):not(.border-0):is(:focus,[data-state="open"]) { border-color: var(--md-sys-color-primary); box-shadow: inset 0 0 0 1px var(--md-sys-color-primary); outline: none; }
+[data-theme="material"] :is(input,textarea,select,[data-slot="select-trigger"])[aria-invalid="true"] { border-color: var(--md-sys-color-error); }
+[data-theme="material"] :is(input,textarea,select).rounded-none { border-radius: 0; }
+
+/* Tab bar as on the site: a full-radius surface-container-low track; the selected tab is a
+ * secondary-container pill with title-small (500) text. */
+[data-theme="material"] [data-slot="tabs-list"],
+[data-theme="material"] [role="tablist"]:has(> [data-slot="button"][role="tab"]) { display: flex; gap: 4px; height: auto; padding: 4px; border: 0; border-radius: var(--md-corner-full); background: var(--md-sys-color-surface-container-low); }
+[data-theme="material"] :is([data-slot="tabs-trigger"],[role="tablist"] > [data-slot="button"][role="tab"]) { flex: 1 1 0; height: auto; min-height: 40px; border: 0; border-radius: var(--md-corner-full); background: transparent; box-shadow: none; color: var(--md-sys-color-on-surface-variant); font-weight: 500; }
+[data-theme="material"] :is([data-slot="tabs-trigger"][data-state="active"],[role="tablist"] > [data-slot="button"][role="tab"][aria-selected="true"]) { background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); box-shadow: none; }
+[data-theme="material"] [data-slot="tabs-trigger"]::after { display: none; }
+
+/* Switch: 52x32 track with a 2px outline when off; 16px outline thumb off, 24px on-primary on.
+ * Tailwind v4 moves the thumb with the translate property; set it there, never on transform. */
+[data-theme="material"] [data-slot="switch"] { width: auto; min-width: 52px; }
+[data-theme="material"] [data-slot="switch"] > span { box-sizing: border-box; width: 52px; height: 32px; padding: 0; border: 2px solid var(--md-sys-color-outline); background: var(--md-sys-color-surface-container-highest); }
+[data-theme="material"] [data-slot="switch"] [data-slot="switch-thumb"] { width: 16px; height: 16px; translate: 6px 0; transform: none; background: var(--md-sys-color-outline); box-shadow: none; transition: translate 0.2s, width 0.2s, height 0.2s; }
+[data-theme="material"] [data-slot="switch"][data-state="checked"] > span { border-color: var(--md-sys-color-primary); background: var(--md-sys-color-primary); }
+[data-theme="material"] [data-slot="switch"][data-state="checked"] [data-slot="switch-thumb"] { width: 24px; height: 24px; translate: 22px 0; background: var(--md-sys-color-on-primary); }
+/* Switches stand on their own: drop Ferry's input-like box around boolean fields. */
+[data-theme="material"] .auto-field > [data-slot="switch"] { width: auto; border: 0; background: transparent; padding-inline: 0; box-shadow: none; }
+
+/* Checkbox: 18px, 2px corners, 2px on-surface-variant outline; checked fills primary. */
+[data-theme="material"] [data-slot="checkbox"] { width: 18px; height: 18px; border-width: 2px; border-radius: 2px; border-color: var(--md-sys-color-on-surface-variant); background: transparent; box-shadow: none; }
+[data-theme="material"] [data-slot="checkbox"]:is([data-state="checked"],[data-state="indeterminate"]) { background: var(--md-sys-color-primary); border-color: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary); }
+
+/* Cards as on the site: flat surface-container-low, 24px corners, no stroke or shadow. */
+[data-theme="material"] :is(.card-shadow,.detail-section,[data-slot="card"],main .rounded-xl.border.bg-card) { background: var(--md-sys-color-surface-container-low); border-color: transparent; border-radius: var(--md-card-radius, 24px); box-shadow: none; }
+[data-theme="material"] main .rounded-xl.border.bg-card h2 { font-size: 16px; line-height: 24px; font-weight: 500; letter-spacing: 0.15px; }
+
+/* Table: title-small headers, outline-variant dividers. */
+[data-theme="material"] main table thead th { font-weight: 500; color: var(--md-sys-color-on-surface-variant); }
+[data-theme="material"] main table :is(th,td) { border-bottom-color: var(--md-sys-color-outline-variant); }
+
+/* Menus: surface-container, extra-small corners, level 2; dialogs: extra-large corners, level 3. */
+[data-theme="material"] :is([data-slot="dropdown-menu-content"],[data-slot="select-content"],[data-slot="popover-content"]) { background: var(--md-sys-color-surface-container); border-color: transparent; border-radius: var(--md-corner-extra-small); box-shadow: var(--shadow-md); padding-block: 8px; }
+[data-theme="material"] :is([data-slot="dropdown-menu-item"],[data-slot="dropdown-menu-checkbox-item"],[data-slot="dropdown-menu-radio-item"],[data-slot="select-item"]) { min-height: 48px; border-radius: 0; }
+[data-theme="material"] :is([role="dialog"],[role="alertdialog"]) { background: var(--md-sys-color-surface-container-high); border-color: transparent; border-radius: var(--md-corner-extra-large); box-shadow: var(--shadow-lg); }
+
+/* Navigation: full-radius secondary-container indicators (label-large 500) in rail, top bar and
+ * group lists. */
+[data-theme="material"] :is(nav.bg-sidebar a,[data-app-header] nav a,[data-group-sidebar] button,[data-group-sidebar] .group) { border-radius: var(--md-corner-full); }
+[data-theme="material"] :is(nav.bg-sidebar a,[data-app-header] nav a,[data-group-sidebar] > button,[data-group-sidebar] .group > button):not([aria-current="page"]) { color: var(--md-sys-color-on-surface-variant); }
+[data-theme="material"] :is(nav.bg-sidebar a[aria-current="page"],[data-app-header] nav a[aria-current="page"],[data-group-sidebar] > button[aria-current="page"],[data-group-sidebar] .group:has(> button[aria-current="page"])) { background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); font-weight: 500; }
+[data-theme="material"] [data-group-sidebar] .group:has(> button[aria-current="page"]) > button { color: inherit; }
+
+/* Page titles: headline-medium (28/36, regular) on wide screens, headline-small on phones. */
+[data-theme="material"] main h1 { font-weight: 400; font-size: 24px; line-height: 32px; }
+@media (min-width: 768px) { [data-theme="material"] main h1 { font-size: 28px; line-height: 36px; } }

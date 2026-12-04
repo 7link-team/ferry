@@ -59,7 +59,7 @@ export function HostTerminal({ workspace, hostId, directory }: { workspace: stri
   const [status, setStatus] = useState<Status>("connecting");
   const [error, setError] = useState("");
   const [connection, setConnection] = useState(0);
-  const { resolved, palette: appPalette, customLight, customDark } = useTheme();
+  const { resolved, palette: appPalette, custom, customLight, customDark } = useTheme();
   const { palette } = useTerminalPalette();
 
   useEffect(() => {
@@ -168,7 +168,7 @@ export function HostTerminal({ workspace, hostId, directory }: { workspace: stri
     if (terminal.current && mount.current) {
       terminal.current.options.theme = terminalPalettes[palette] ?? paletteFrom(mount.current);
     }
-  }, [resolved, appPalette, customLight, customDark, palette]);
+  }, [resolved, appPalette, custom, customLight, customDark, palette]);
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col gap-2 overflow-hidden">

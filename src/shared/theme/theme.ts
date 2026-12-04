@@ -1,28 +1,43 @@
 import { useCallback,useEffect,useState } from "react";
+import { type CustomRecipe,DEFAULT_RECIPE,RECIPE_VARIABLE_KEYS,recipeVariables,sanitizeRecipe } from "./custom-theme";
 import { CUSTOM_VARIABLE_KEYS,sanitizeCustomThemeVariables,type ThemeVariables } from "./theme-validation";
 
 export const PALETTES = [
   { value: "modern", label: "现代简约" },
-  { value: "business", label: "商务渐变" },
-  { value: "eyeCare", label: "护眼模式" },
+  { value: "fluent", label: "Fluent 2" },
+  { value: "material", label: "Material 3" },
+  { value: "flexoki", label: "Flexoki" },
   { value: "neoBrutalism", label: "新粗野主义" },
   { value: "custom", label: "自定义" },
 ] as const;
 export type Palette = (typeof PALETTES)[number]["value"];
+/** Theme-menu swatches: surface and signature colour of each palette. */
+export const PALETTE_PREVIEWS = {
+  modern: ["#fafafa", "#171717"],
+  // Official surface and primary tokens (see each theme's tokens.json).
+  fluent: ["#fad6dc", "#242424"], material: ["#fef7ff", "#6750a4"], flexoki: ["#fffcf0", "#24837b"],
+  // Official Raft layer.frame and attention.400 from raft/tokens.json.
+  neoBrutalism: ["oklch(0.8829 0.1623 91.9)", "oklch(0.7999 0.1308 354.26)"],
+} as const satisfies Record<Exclude<Palette, "custom">, readonly [string, string]>;
 export type Mode = "light" | "dark" | "system";
-export type ThemeState = { palette: Palette; mode: Mode; customLight: ThemeVariables; customDark: ThemeVariables };
+/** custom: the recipe (base theme + seed + presets); customLight/customDark: per-variable overrides applied last. */
+export type ThemeState = { palette: Palette; mode: Mode; custom: CustomRecipe; customLight: ThemeVariables; customDark: ThemeVariables };
 export const THEME_PREFERENCE_EVENT = "ui:theme-preference";
 const KEY = "ferry.theme";
-const DEFAULT: ThemeState = { palette: "modern", mode: "system", customLight: {}, customDark: {} };
+const DEFAULT: ThemeState = { palette: "modern", mode: "system", custom: DEFAULT_RECIPE, customLight: {}, customDark: {} };
 let current: ThemeState | undefined;
+/** Retired palettes map to their official-spec successors; anything else unknown falls back to modern. */
+const RETIRED: Record<string, Palette> = { business: "fluent", eyeCare: "flexoki" };
+const palette = (value: unknown): Palette => typeof value !== "string" ? DEFAULT.palette : PALETTES.some(p => p.value === value) ? value as Palette : RETIRED[value] ?? DEFAULT.palette;
 
 function read(): ThemeState {
   if (current) return current;
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? "null") as Partial<ThemeState> | null;
     return {
-      palette: PALETTES.some(p => p.value === saved?.palette) ? saved!.palette! : DEFAULT.palette,
+      palette: palette(saved?.palette),
       mode: ["light", "dark", "system"].includes(saved?.mode ?? "") ? saved!.mode! : DEFAULT.mode,
+      custom: sanitizeRecipe(saved?.custom),
       customLight: sanitizeCustomThemeVariables(saved?.customLight),
       customDark: sanitizeCustomThemeVariables(saved?.customDark),
     };
@@ -50,11 +65,14 @@ export function applyTheme(palette: Palette, mode: Mode) {
   const dark = mode === "dark" || (mode === "system" && prefersDark());
   root.classList.toggle("dark", dark);
   root.removeAttribute("data-palette");
-  root.setAttribute("data-theme", palette);
+  const state = read();
+  // A custom theme renders as its base theme (components and shape), recoloured by the recipe.
+  root.setAttribute("data-theme", palette === "custom" ? state.custom.base : palette);
+  root.toggleAttribute("data-custom-theme", palette === "custom");
   root.style.colorScheme = dark ? "dark" : "light";
-  CUSTOM_VARIABLE_KEYS.forEach(key => root.style.removeProperty(key));
+  [...RECIPE_VARIABLE_KEYS, ...CUSTOM_VARIABLE_KEYS].forEach(key => root.style.removeProperty(key));
   if (palette === "custom") {
-    Object.entries(dark ? read().customDark : read().customLight).forEach(([key, value]) => root.style.setProperty(key, value));
+    Object.entries({ ...recipeVariables(state.custom, dark), ...(dark ? state.customDark : state.customLight) }).forEach(([key, value]) => root.style.setProperty(key, value));
   }
 }
 export function initTheme() {
@@ -73,8 +91,9 @@ function update(next: Partial<ThemeState>, persist = true) {
 /** Cloud data passes through the same allowlists as browser preferences. */
 export function restoreTheme(value?: Partial<ThemeState> | null) {
   update({
-    palette: PALETTES.some(p => p.value === value?.palette) ? value!.palette! : DEFAULT.palette,
+    palette: palette(value?.palette),
     mode: ["light", "dark", "system"].includes(value?.mode ?? "") ? value!.mode! : DEFAULT.mode,
+    custom: sanitizeRecipe(value?.custom),
     customLight: sanitizeCustomThemeVariables(value?.customLight),
     customDark: sanitizeCustomThemeVariables(value?.customDark),
   }, false);
@@ -103,7 +122,15 @@ export function useTheme() {
     }
     update({ [name]: variables });
   }, []);
+  /** An undefined field returns that setting to the base theme's own value. */
+  const setCustom = useCallback((patch: { [K in keyof CustomRecipe]?: CustomRecipe[K] | undefined }) => {
+    const next: Record<string, unknown> = { ...read().custom, ...patch };
+    for (const key of Object.keys(patch)) if (patch[key as keyof CustomRecipe] === undefined) delete next[key];
+    update({ custom: sanitizeRecipe(next) });
+  }, []);
+  /** Replace the whole custom theme at once (import, random, reset) with one save. */
+  const replaceCustom = useCallback((value: Pick<ThemeState, "custom" | "customLight" | "customDark">) => update({ custom: sanitizeRecipe(value.custom), customLight: sanitizeCustomThemeVariables(value.customLight), customDark: sanitizeCustomThemeVariables(value.customDark) }), []);
   const resetCustomVariables = useCallback((mode?: "light" | "dark") => update(mode ? { [mode === "dark" ? "customDark" : "customLight"]: {} } : { customLight: {}, customDark: {} }), []);
   const resolved: "light" | "dark" = state.mode === "system" ? (prefersDark() ? "dark" : "light") : state.mode;
-  return { ...state, resolved, set, setCustomVariable, resetCustomVariables };
+  return { ...state, resolved, set, setCustom, replaceCustom, setCustomVariable, resetCustomVariables };
 }

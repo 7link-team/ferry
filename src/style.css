@@ -2,6 +2,9 @@
 @import "./shared/theme/fonts.css";
 @import "./shared/theme/themes.css";
 @import "./shared/theme/raft/theme.css";
+@import "./shared/theme/fluent/theme.css";
+@import "./shared/theme/material/theme.css";
+@import "./shared/theme/flexoki/theme.css";
 
 @custom-variant dark (&:is(.dark *));
 
