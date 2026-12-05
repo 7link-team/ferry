@@ -20,7 +20,8 @@ const html = '<h2>Deployment report</h2>'
   + '<table><tbody><tr><th>Step</th><th>Status</th></tr><tr><td>Build</td><td><span style="color: rgb(45, 194, 107);">ok</span></td></tr><tr><td>Deploy</td><td>{{ deploy.status }}</td></tr></tbody></table>'
   + '<hr><p>Contact <a href="https://example.invalid/support" target="_blank">support</a>.</p>';
 const tableMenu = '表格操作：行、列、删除';
-const palettes = ['modern', 'business', 'eyeCare', 'neoBrutalism', 'custom'];
+// A custom theme without a recipe renders as its default base, modern.
+const palettes = ['modern', 'fluent', 'material', 'flexoki', 'neoBrutalism', 'custom'];
 const modes = ['light', 'dark'];
 
 const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
@@ -59,7 +60,7 @@ try {
     await page.evaluate(wanted => sessionStorage.setItem('wanted-theme', JSON.stringify(wanted)), theme);
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.locator('[data-slate-editor] table').waitFor();
-    await page.waitForFunction(([p, m]) => document.documentElement.getAttribute('data-theme') === p && document.documentElement.classList.contains('dark') === (m === 'dark'), [palette, mode]);
+    await page.waitForFunction(([p, m]) => document.documentElement.getAttribute('data-theme') === (p === 'custom' ? 'modern' : p) && document.documentElement.classList.contains('dark') === (m === 'dark'), [palette, mode]);
   };
 
   /** Toolbar controls whose text/icon colour equals what is behind them. */

@@ -38,7 +38,7 @@ try {
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('[data-empty-state="filtered"]'));
   assert.equal(await empty.innerText(), businessEmptyMessage);
-  for (const theme of ['modern', 'business', 'eyeCare', 'pinkKawaii', 'neoBrutalism', 'custom']) {
+  for (const theme of ['modern', 'fluent', 'material', 'flexoki', 'neoBrutalism']) {
     await page.evaluate(theme => document.documentElement.dataset.theme = theme, theme);
     assert.notEqual(await empty.locator('svg').evaluate(el => getComputedStyle(el).color), 'rgba(0, 0, 0, 0)');
   }

@@ -45,7 +45,7 @@ try {
   assert.ok(pill.radius >= pill.height / 2, 'single capsule outline');
   assert.ok(pill.buttons[0].width > pill.buttons[1].width, 'natural unequal segment widths');
   assert.ok(pill.buttons.every(button => button.border === 0 && button.radius === 0), 'no separate button outlines or rounded inner corners');
-  for (const theme of ['modern', 'business', 'eyeCare', 'pinkKawaii', 'neoBrutalism', 'custom']) {
+  for (const theme of ['modern', 'fluent', 'material', 'flexoki', 'neoBrutalism']) {
     for (const dark of [false, true]) {
       await page.evaluate(({ theme, dark }) => {
         document.documentElement.dataset.theme = theme;

@@ -57,13 +57,13 @@ try {
     check(await header.evaluate(el => el.scrollWidth <= el.clientWidth + 1), label + ' header width');
     check(await page.locator('h1,h2,h3').evaluateAll(nodes => nodes.every(el => ['rgba(0, 0, 0, 0)', 'transparent'].includes(getComputedStyle(el).backgroundColor))), label + ' headings have no forced color bars');
   };
-  for (const palette of ['modern', 'business', 'eyeCare', 'neoBrutalism', 'custom']) {
+  for (const palette of ['modern', 'fluent', 'material', 'flexoki', 'neoBrutalism', 'custom']) {
     for (const mode of ['light', 'dark']) {
       await api('/me/preferences', { theme: { palette, mode, customLight: {}, customDark: {} }, locale: 'zh-CN' }, 'PATCH');
       for (const [name, path] of Object.entries(paths)) {
         await page.goto(ui + '/zh-CN' + path);
         await page.locator('[data-app-header]').waitFor();
-        await page.waitForFunction(({ palette, mode }) => document.documentElement.dataset.theme === palette && document.documentElement.classList.contains('dark') === (mode === 'dark'), { palette, mode });
+        await page.waitForFunction(({ palette, mode }) => document.documentElement.dataset.theme === (palette === 'custom' ? 'modern' : palette) && document.documentElement.classList.contains('dark') === (mode === 'dark'), { palette, mode });
         if (name === 'account') await page.locator('[data-avatar-editor]').waitFor();
         for (const width of [1440, 900, 320]) {
           await page.setViewportSize({ width, height: 900 });

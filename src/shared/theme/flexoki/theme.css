@@ -68,7 +68,6 @@
   --shadow-sm: 0 1px 2px 0 rgb(16 15 15 / 0.05);
   --shadow-md: 0 4px 12px -2px rgb(16 15 15 / 0.1);
   --shadow-lg: 0 12px 28px -6px rgb(16 15 15 / 0.16);
-  --sticky-shadow-color: rgb(16 15 15 / 0.12);
 }
 :root[data-theme="flexoki"].dark {
   --flexoki-bg: var(--flexoki-black);
@@ -87,7 +86,6 @@
   --flexoki-bl: var(--flexoki-blue-400);
   --flexoki-pu: var(--flexoki-purple-400);
   --popover: var(--flexoki-bg-2);
-  --sticky-shadow-color: rgb(0 0 0 / 0.45);
 }
 
 /* Official border states: ui at rest, ui-2 on hover, ui-3 when active/focused. */
