@@ -5,6 +5,7 @@ import { AutoField } from "../../shared/forms/auto-form";
 import { SelectRefresh } from "../../shared/forms/SelectRefresh";
 import { insightText } from "../../shared/i18n/i18n";
 import type { Navigation } from "../../shared/routing/types";
+import { AutoTable } from "../../shared/tables/auto-table";
 import { Button } from "../../shared/ui/button";
 import { Input } from "../../shared/ui/input";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuTrigger } from "../../shared/ui/dropdown-menu";
@@ -238,6 +239,11 @@ export function CodeInsightAliases({
     onValidityChange(false);
     return () => onValidityChange(false);
   }, [onValidityChange]);
+  const columns = [
+    ["name", "提交姓名"],
+    ["email", "提交邮箱"],
+    ["nickname", "统一昵称"],
+  ] as const;
   const update = (index: number, key: string, text: string) =>
     onChange(
       aliases.map((alias, position) =>
@@ -264,36 +270,40 @@ export function CodeInsightAliases({
           {insightText("尚无作者映射，统计将使用原始提交身份。")}
         </p>
       )}
-      <div className="space-y-3">
+      {readOnly && aliases.length > 0 && (
+        <AutoTable
+          state={{
+            rows: aliases.map((alias, index) => ({ ...alias, id: String(index) })),
+            total: aliases.length,
+            query: { page: 1, pageSize: aliases.length },
+          }}
+          columns={columns.map(([field, label]) => ({
+            field,
+            name: insightText(label),
+            render: value => <span className="[overflow-wrap:anywhere]">{String(value || "—")}</span>,
+          }))}
+          pagination={false}
+          minWidth={0}
+        />
+      )}
+      {!readOnly && <div className="space-y-3">
         {aliases.map((alias, index) => (
           <div
             key={index}
-            className="grid min-w-0 items-start gap-4 rounded-lg border p-4 sm:grid-cols-2 lg:grid-cols-[auto_1fr_1fr_1fr_auto]"
+            className="grid min-w-0 items-start gap-4 rounded-lg border p-4 sm:grid-cols-2 lg:grid-cols-[auto_repeat(3,minmax(0,1fr))_auto]"
           >
             {!readOnly && <Button type="button" variant="ghost" size="icon" className="lg:mt-6" aria-label={insightText("insertAliasAfter", { index: index + 1 })} onClick={() => onChange([...aliases.slice(0, index + 1), { name: "", email: "", nickname: "" }, ...aliases.slice(index + 1)])}><Plus aria-hidden="true" className="size-4" /></Button>}
-            {(
-              [
-                ["name", "提交姓名"],
-                ["email", "提交邮箱"],
-                ["nickname", "统一昵称"],
-              ] as const
-            ).map(([key, label]) => (
+            {columns.map(([key, label]) => (
               <AutoField
                 key={key}
                 label={insightText(label)}
                 className="block min-w-0 space-y-2"
               >
-                {readOnly ? (
-                  <p className="break-all text-sm">
-                    {String(alias[key] || "—")}
-                  </p>
-                ) : (
-                  <Input
-                    aria-label={insightText(label) + " " + (index + 1)}
-                    value={String(alias[key] ?? "")}
-                    onChange={(event) => update(index, key, event.target.value)}
-                  />
-                )}
+                <Input
+                  aria-label={insightText(label) + " " + (index + 1)}
+                  value={String(alias[key] ?? "")}
+                  onChange={(event) => update(index, key, event.target.value)}
+                />
               </AutoField>
             ))}
             {!readOnly && (
@@ -312,7 +322,7 @@ export function CodeInsightAliases({
             )}
           </div>
         ))}
-      </div>
+      </div>}
     </section>
   );
 }

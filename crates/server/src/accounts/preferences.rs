@@ -90,7 +90,7 @@ impl Preferences {
                 "flexoki",
                 "neoBrutalism",
                 // Retired palettes stay accepted for clients from older releases; the web
-                // client migrates business/eyeCare to fluent/flexoki and others to modern.
+                // Current clients fall back to modern for retired palettes.
                 "business",
                 "eyeCare",
                 "pinkKawaii",

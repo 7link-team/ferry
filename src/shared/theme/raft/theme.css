@@ -68,7 +68,7 @@
 [data-theme="neoBrutalism"] :is([data-app-header] nav a,nav.bg-sidebar a) { border: 1.5px solid transparent; border-radius: 8px; }
 
 /* Buttons stay flat and still; only popups cast a soft floating shadow. */
-[data-theme="neoBrutalism"] [data-slot="button"] { border: 1.5px solid var(--raft-line-strong); border-radius: 8px; font-family: var(--font-sans); font-weight: 700; text-transform: none; letter-spacing: normal; box-shadow: none; transform: none; background-image: none; transition: background-color 100ms,color 100ms; }
+[data-theme="neoBrutalism"] [data-slot="button"] { border: 1.5px solid var(--raft-line-strong); border-radius: var(--button-radius); font-family: var(--font-sans); font-weight: 700; text-transform: none; letter-spacing: normal; box-shadow: none; transform: none; background-image: none; transition: background-color 100ms,color 100ms; }
 [data-theme="neoBrutalism"] [data-slot="button"][data-variant="default"] { background: var(--raft-attention-400); color: var(--raft-sticker-ink); border-color: var(--raft-sticker-ink); box-shadow: 0 0 0 1.5px var(--raft-sticker-edge); }
 [data-theme="neoBrutalism"] [data-slot="button"]:is([data-variant="outline"],[data-variant="secondary"]) { background: var(--raft-layer-card); color: var(--raft-foreground); }
 [data-theme="neoBrutalism"] [data-slot="button"]:is([data-variant="ghost"],[data-variant="link"]) { background: transparent; color: var(--raft-foreground); border-color: transparent; }

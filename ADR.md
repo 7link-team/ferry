@@ -1434,3 +1434,29 @@ Decision (user): unmapped Git identities stay separate by exact name + email; ma
 
 ## 2026-12-04 - Distributed scheduler: leased dispatch, resident shards, tiered run records
 Decision: spec docs/superpowers/specs/2026-12-04-distributed-scheduler-design.md (user-reviewed), plan docs/superpowers/plans/2026-12-04-distributed-scheduler.md. One scheduling node holds lock `scheduler-leader` (TTL 30 s, owner `{worker_id}:{boot}` = lease epoch); its writes are fenced on that owner. It triggers built-in periodic tasks from `scheduler_tasks` and routes each run (failover/first/round robin/consistent hash/leader) to a node, in process or over NATS. Resident tasks (alerts.evaluate, health.checks, repositories.poll) run on every node over a shard of item IDs from `scheduler_tasks.assignment`; existing CAS/locks stay as guards. Run records are tiered: runs of tasks under 5 minutes are not kept on success unless log_success is on or the run was manual; failures always are. The new scheduler starts only when every live node reports `scheduler_protocol >= 1` (rolling upgrade); old loops stop on nodes where it is active, and `deployment-reconciler`/`holes-probe` keep their locks permanently. Start-up recovery became `recovery.orphans`: only rows whose owner node/boot is no longer live are recovered. Hand-over gap = now - (previous expires_at - TTL); over 5 minutes counts as downtime and skips missed workspace jobs. Platform console actions on workspace tasks never change run_as; "run once" re-checks run_as's current permissions. Rolling back requires stopping the whole cluster.
+
+## 2026-12-06 - Worker grants and API session identity
+
+Worker relay requests with a stable task ID create one durable grant per delivered turn. The grant references the existing relay link for the task and recipient. Cancellation records the revoking user and time in the same transaction as the turn state change. Conversation deletion removes the associated grants.
+
+Report-only API sessions use the delegated turn in their identity and authenticated encryption binding. Ordinary sessions keep the existing binding and use a zero delegation turn. The migration adds the extended unique index before replacing the old index. Existing history is preserved. Upgrade all nodes before enabling delegated sessions because older binaries filter session history without the delegation turn. Automatic rollback refuses to discard delegation and revocation records.
+
+## 2026-12-06 - Conversation collaboration authorization
+
+Action cards name the proposing turn and its owner. Group creation uses the
+clicker's current permissions. The new group and the card's result commit
+together. Stable request IDs and target Agent revisions protect retry and review.
+
+Reminders store a UTC instant parsed from an explicit-offset timestamp.
+Conversation housekeeping assigns each due transition once. The recipient can
+snooze, cancel or complete a reminder from the personal pending list.
+
+External Agent credentials authorize only the dedicated event ingress. Each
+post rechecks the credential and room grant under the workspace transaction.
+Tokens are shown at issuance and stored as digests. Revocation retains messages.
+
+Shared channels grant chat access to selected active members of a second
+workspace on the same instance. Invitation acceptance and room writes
+serialize on the source workspace. Shared routes authorize against the target
+workspace and expose messages, conversation attachments and read positions.
+Revocation retains history under the source room's lifecycle.

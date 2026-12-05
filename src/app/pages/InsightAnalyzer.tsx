@@ -145,10 +145,10 @@ function CommitLog({ workspace, connectionId, scope, conditions, refreshKey }: {
   useEffect(() => setSize(50), [conditions]);
   const state = useInsightReport(workspace, connectionId, scope, "commits", { ...conditions, page: "1", page_size: String(size) }, refreshKey);
   const rows = state.data?.items ?? [];
-  return <section aria-label={insightText("提交日志")} className="flex min-h-0 flex-col overflow-hidden rounded-xl border bg-card xl:sticky xl:top-0 xl:max-h-[calc(100dvh-10rem)]">
-    <h3 className="flex items-center gap-2 border-b px-4 py-3 font-semibold"><GitCommitHorizontal aria-hidden className="size-4" />{insightText("提交日志")}<span className="ml-auto text-xs font-normal text-muted-foreground tabular-nums">{state.data ? number(state.data.total) : ""}</span></h3>
+  return <section aria-label={insightText("提交日志")} className={`flex min-h-0 flex-col overflow-hidden rounded-xl border bg-card ${scope === "insight" ? "min-[75rem]:h-full" : "xl:max-h-[calc(100dvh-10rem)]"}`}>
+    <h3 className="flex shrink-0 items-center gap-2 border-b px-4 py-3 font-semibold"><GitCommitHorizontal aria-hidden className="size-4" />{insightText("提交日志")}<span className="ml-auto text-xs font-normal text-muted-foreground tabular-nums">{state.data ? number(state.data.total) : ""}</span></h3>
     {state.error && <InlineAlert className="m-3">{state.error}</InlineAlert>}
-    <ol className="min-h-0 flex-1 divide-y overflow-y-auto">
+    <ol className="min-h-0 flex-1 divide-y overflow-y-auto overscroll-y-contain">
       {state.loading && !state.data && <li className="p-4"><LoadingSkeleton variant="inline" label={insightText("正在加载分析数据")} /></li>}
       {state.data && !rows.length && <li className="p-6 text-center text-sm text-muted-foreground">{insightText("暂无已采集数据")}</li>}
       {rows.map(row => {
@@ -169,7 +169,7 @@ function CommitLog({ workspace, connectionId, scope, conditions, refreshKey }: {
         </li>;
       })}
     </ol>
-    {state.data && rows.length < state.data.total && <div className="border-t p-2"><Button type="button" size="sm" variant="ghost" className="w-full" disabled={state.loading} onClick={() => setSize(value => Math.min(500, value + 50))}>{insightText("加载更多")}</Button></div>}
+    {state.data && rows.length < state.data.total && <div className="shrink-0 border-t p-2"><Button type="button" size="sm" variant="ghost" className="w-full" disabled={state.loading} onClick={() => setSize(value => Math.min(500, value + 50))}>{insightText("加载更多")}</Button></div>}
   </section>;
 }
 
@@ -194,13 +194,16 @@ function Trend({ workspace, connectionId, scope, conditions, refreshKey }: { wor
 export function InsightAnalyzer({ workspace, connectionId, scope, conditions, refreshKey, onChange }: { workspace: string; connectionId: string; scope: Scope; conditions: Conditions; refreshKey: number; onChange: (next: Conditions) => void }) {
   const ranking = useInsightReport(workspace, connectionId, scope, "ranking", { ...conditions, page: "1", page_size: "500" }, refreshKey);
   const totals = useInsightReport(workspace, connectionId, scope, "overview", { ...conditions, page: "1", page_size: "10" }, refreshKey);
-  return <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[15rem_minmax(0,1fr)] xl:grid-cols-[15rem_minmax(0,1fr)_20rem]">
-    <Filters {...{ workspace, connectionId, scope, conditions, refreshKey, onChange }} />
-    <div className="min-w-0 space-y-4">
+  const desktopPane = scope === "insight" ? "min-[75rem]:min-h-0 min-[75rem]:overflow-y-auto min-[75rem]:overscroll-y-contain" : "";
+  return <div className={`grid min-w-0 gap-4 lg:grid-cols-[15rem_minmax(0,1fr)] ${scope === "insight"
+    ? "min-[75rem]:min-h-0 min-[75rem]:flex-1 min-[75rem]:grid-cols-[15rem_minmax(0,1fr)_20rem] min-[75rem]:grid-rows-[minmax(0,1fr)]"
+    : "items-start xl:grid-cols-[15rem_minmax(0,1fr)_20rem]"}`}>
+    <div className={`min-w-0 ${desktopPane}`}><Filters {...{ workspace, connectionId, scope, conditions, refreshKey, onChange }} /></div>
+    <div className={`min-w-0 space-y-4 ${desktopPane}`}>
       <AnalysisTotals state={totals} />
       <Contributors state={ranking} conditions={conditions} />
       <Trend {...{ workspace, connectionId, scope, conditions, refreshKey }} />
     </div>
-    <div className="min-w-0 lg:col-span-2 xl:col-span-1"><CommitLog {...{ workspace, connectionId, scope, conditions, refreshKey }} /></div>
+    <div className={`min-h-0 min-w-0 lg:col-span-2 ${scope === "insight" ? "min-[75rem]:col-span-1" : "xl:col-span-1"}`}><CommitLog {...{ workspace, connectionId, scope, conditions, refreshKey }} /></div>
   </div>;
 }

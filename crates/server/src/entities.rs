@@ -236,6 +236,77 @@ pub mod ai_chat_turns {
     pub enum Relation {}
     impl ActiveModelBehavior for ActiveModel {}
 }
+pub mod ai_worker_delegations {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "ai_worker_delegations")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub turn_id: i64,
+        pub conversation_id: i64,
+        pub mode: String,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub revoked_at: i64,
+        pub revoked_by: i64,
+        pub replacement_turn_id: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+pub mod ai_chat_actions {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "ai_chat_actions")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub conversation_id: i64,
+        pub turn_id: i64,
+        pub request_id: String,
+        pub state: String,
+        pub payload: String,
+        pub targets: String,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub decided_at: i64,
+        pub decided_by: i64,
+        pub result_conversation_id: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+pub mod ai_chat_reminders {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "ai_chat_reminders")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        pub conversation_id: i64,
+        pub turn_id: i64,
+        pub request_id: String,
+        pub title: String,
+        pub state: String,
+        pub requested_due_at: i64,
+        pub requested_due_by: i64,
+        pub due_at: i64,
+        pub due_by: i64,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub triggered_at: i64,
+        pub triggered_by: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+        pub version: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
 pub mod ai_chat_threads {
     use sea_orm::entity::prelude::*;
     /// A pipeline or workflow created (linked) or run from a room.
@@ -251,6 +322,64 @@ pub mod ai_chat_threads {
         pub linked: i16,
         pub created_by: i64,
         pub created_at: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+pub mod ai_external_agents {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "ai_external_agents")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        pub name: String,
+        pub token_hash: String,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod ai_external_agent_rooms {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "ai_external_agent_rooms")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub conversation_id: i64,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub agent_id: i64,
+        pub created_at: i64,
+        pub created_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+pub mod ai_shared_channels {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "ai_shared_channels")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub conversation_id: i64,
+        pub source_workspace_id: i64,
+        pub target_workspace_id: i64,
+        pub state: String,
+        pub member_ids: String,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+        pub version: i64,
     }
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}
@@ -2550,6 +2679,7 @@ pub mod ai_chat_api_sessions {
         pub workspace_id: i64,
         pub conversation_id: i64,
         pub agent_id: i64,
+        pub delegation_turn_id: i64,
         pub model_profile_id: i64,
         pub provider_id: i64,
         pub model: String,

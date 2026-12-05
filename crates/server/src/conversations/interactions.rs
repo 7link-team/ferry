@@ -120,7 +120,7 @@ pub(super) async fn decorate(
                 v["unread"] = json!(
                     m.id > read
                         && m.retracted_at.is_none()
-                        && (m.role == "assistant" || m.owner_id != i64::from(scope.user.id))
+                        && !(m.role == "user" && m.owner_id == i64::from(scope.user.id))
                 );
             }
         }
@@ -129,8 +129,8 @@ pub(super) async fn decorate(
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Read {
-    message_id: Id,
+pub(super) struct Read {
+    pub message_id: Id,
 }
 async fn mark_read(
     State(s): State<AppState>,
@@ -139,18 +139,30 @@ async fn mark_read(
     Json(body): Json<Read>,
 ) -> Result<Json<Value>> {
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
-    find(&tx, &scope, id).await?;
-    message(&tx, id, body.message_id).await?;
+    let room = find(&tx, &scope, id).await?;
+    record_read(&tx, &scope, &room, body.message_id).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true})))
+}
+
+pub(super) async fn record_read(
+    tx: &sea_orm::DatabaseTransaction,
+    scope: &Scope,
+    room: &conversations::Model,
+    message_id: Id,
+) -> Result<()> {
+    let id = Id::from(room.id);
+    message(tx, id, message_id).await?;
     let old = reads::Entity::find_by_id((i64::from(id), i64::from(scope.user.id)))
-        .one(&tx)
+        .one(tx)
         .await?;
-    let latest = old.map_or(i64::from(body.message_id), |r| {
-        r.message_id.max(body.message_id.into())
+    let latest = old.map_or(i64::from(message_id), |r| {
+        r.message_id.max(message_id.into())
     });
     reads::Entity::insert(
         reads::Model {
             conversation_id: id.into(),
-            workspace_id: scope.workspace_id.into(),
+            workspace_id: room.workspace_id,
             user_id: scope.user.id.into(),
             message_id: latest,
         }
@@ -161,10 +173,9 @@ async fn mark_read(
             .update_column(reads::Column::MessageId)
             .to_owned(),
     )
-    .exec(&tx)
+    .exec(tx)
     .await?;
-    tx.commit().await?;
-    Ok(Json(json!({"ok":true})))
+    Ok(())
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

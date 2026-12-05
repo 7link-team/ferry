@@ -104,6 +104,30 @@ it("keeps the text and says so when queueing does not take it", async () => {
   expect(host.querySelector("[role=alert]")?.textContent).toBe(text("queueNotTaken"));
 });
 
+it("reassigns a recalled delegation through the selected room Agent", async () => {
+  const calls = api((_path, init) => init?.method === "POST" ? { turn_id: "3" } : { items: [] });
+  const props = await mount({
+    node: "turn:2",
+    nodes: [node("turn:1"), node("turn:2", {
+      parent: "turn:1", state: "cancelled",
+      delegation: { mode: "post_only", created_by: "member", revoked_at: 1, revoked_by: "member" },
+    })],
+    canAct: id => id === "1",
+    reassignAgents: [{ id: "42", name: "Worker" }],
+  });
+  expect(button(text("workerReassign"))?.disabled).toBe(true);
+  const select = host.querySelector("select")!;
+  await act(async () => {
+    select.value = "42";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await act(async () => button(text("workerReassign"))!.click());
+  expect(calls).toHaveBeenCalledWith("/w/1/conversations/2/turns/2/reassignments", {
+    method: "POST", body: JSON.stringify({ room_agent_id: "42" }),
+  });
+  expect(props.onSelect).toHaveBeenCalledWith("turn:3");
+});
+
 it("hides steering and stop from people who do not own the turn", async () => {
   api(() => ({ items: [], next: null, has_more: false }));
   await mount({ canAct: () => false });

@@ -40,7 +40,7 @@ it.each(["private", "group"])("shows server execution for an API Agent in a %s c
   }
 });
 
-it("keeps reply context and draft after failure, then clears them only after a successful send", async () => {
+it("shows the outgoing reply during send and retries failures with the same request ID", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   const messages = [message("11", "user"), message("12", "assistant")];
@@ -51,12 +51,14 @@ it("keeps reply context and draft after failure, then clears them only after a s
     binding: { execution_user: "user", canonical_directory: "/tmp/test" },
   };
   let fail = true;
+  let rejectSend!: (reason: Error) => void;
   const sent: Record<string, unknown>[] = [];
   const mocked = vi.spyOn(apiModule, "api").mockImplementation(async (path, options) => {
     if (/\/(events|live)\?|\/runs$/.test(String(path))) return { items: [], next: 0, has_more: false } as never;
     if (String(path).endsWith("/messages") && options?.method === "POST") {
       sent.push(JSON.parse(String(options.body)));
-      if (fail) throw Error("Send failed");
+      if (fail) await new Promise<void>((_, reject) => { rejectSend = reject; });
+      messages.push(message("13", "user", "11"));
       return { id: "13" } as never;
     }
     return structuredClone(row) as never;
@@ -72,14 +74,20 @@ it("keeps reply context and draft after failure, then clears them only after a s
     const form = host.querySelector("[data-conversation-composer]")!.closest("form")!;
     await act(async () => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
     expect(sent[0]?.reply_to).toBe("11");
-    expect(host.querySelector("[data-conversation-reply]")).not.toBeNull();
-    expect(host.querySelector<HTMLTextAreaElement>("#conversation-message")?.value).toBe("Reply draft");
+    expect(host.textContent).toContain(conversationText("messageSending"));
+    expect(host.textContent).toContain("Reply draft");
+    expect(host.querySelector("[data-conversation-reply]")).toBeNull();
+    expect(host.querySelector<HTMLTextAreaElement>("#conversation-message")?.value).toBe("");
+    await act(async () => rejectSend(Error("Network disconnected")));
+    expect(host.textContent).toContain(conversationText("messageSendFailed"));
     fail = false;
-    await act(async () => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    const resend = [...host.querySelectorAll("button")].find(button => button.textContent === conversationText("resendMessage"))!;
+    await act(async () => resend.click());
     expect(sent[1]?.reply_to).toBe("11");
     expect(sent[1]?.client_id).toBe(sent[0]?.client_id);
     expect(host.querySelector("[data-conversation-reply]")).toBeNull();
     expect(host.querySelector<HTMLTextAreaElement>("#conversation-message")?.value).toBe("");
+    expect(host.textContent).not.toContain(conversationText("messageSendFailed"));
   } finally {
     await act(async () => root.unmount()); host.remove(); mocked.mockRestore(); vi.unstubAllGlobals();
   }

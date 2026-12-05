@@ -654,6 +654,9 @@
     "path": "/conversations/{id}/events/{sequence}"
   },
   {
+    "path": "/conversations/{id}/external-agents"
+  },
+  {
     "path": "/conversations/{id}/files/{file}",
     "query": [
       {
@@ -683,6 +686,9 @@
         "kind": "param"
       }
     ]
+  },
+  {
+    "path": "/conversations/{id}/shared-channels"
   },
   {
     "path": "/credentials",
@@ -1066,6 +1072,9 @@
   {
     "path": "/dictionaries/{id}",
     "permission": "dictionaries.read"
+  },
+  {
+    "path": "/external-agents"
   },
   {
     "path": "/health-checks",
@@ -1983,6 +1992,15 @@
   {
     "path": "/settings/{id}",
     "permission": "settings.read"
+  },
+  {
+    "path": "/shared-channels"
+  },
+  {
+    "path": "/shared-channels/{share}"
+  },
+  {
+    "path": "/shared-channels/{share}/files/{file}"
   },
   {
     "path": "/tags",

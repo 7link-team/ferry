@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { preview } from 'vite';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
@@ -23,7 +24,7 @@ async function chooseOption(page, label, option) {
   await page.getByRole('option', { name: option, exact: true }).click();
 }
 
-const output = resolve('data/maintenance/contribution-ui');
+const output = resolve(process.env.LOCALAPPDATA || tmpdir(), 'ferry-verification', 'contribution-ui');
 await mkdir(output, { recursive: true });
 const server = process.env.CONTRIBUTION_UI_URL ? null : await preview({ preview: { host: '127.0.0.1', port: 0 } });
 const origin = process.env.CONTRIBUTION_UI_URL || `http://127.0.0.1:${server.httpServer.address().port}`;
@@ -124,7 +125,7 @@ try {
   assert.equal(await sourceDetails.evaluate(element => element.parentElement.open), false, 'repository task details are collapsed initially');
   await sourceDetails.click();
   await page.getByText('Fixture: one branch awaits complete diff', { exact: false }).waitFor();
-  await page.getByRole('tab', { name: '分析看板', exact: true }).click();
+  await page.getByRole('tab', { name: '贡献排名', exact: true }).click();
   await page.getByRole('region', { name: '六个周期贡献排名', exact: true }).waitFor();
   assert.equal((await page.locator('body').innerText()).includes('Invalid Date'), false);
   assert.equal(await page.getByText('覆盖起点：1970', { exact: false }).count(), 0, 'unknown coverage must not show epoch');
@@ -250,11 +251,25 @@ try {
   checks.push('creates independent insight through shared form, same repository selected twice with different mappings');
   await page.goto(insightPath);
 
-  await report.getByLabel('报告维度', { exact: true }).getByRole('button', { name: '分析器', exact: true }).click();
+  await page.getByRole('tab', { name: '分析器', exact: true }).click();
   await page.waitForURL(url => url.searchParams.get('analysis_report') === 'analyzer');
   await page.waitForLoadState('networkidle');
   const columns = await page.evaluate(() => ['条件过滤', '贡献者统计', '提交日志'].map(label => Math.round(document.querySelector(`[aria-label="${label}"]`).getBoundingClientRect().left)));
   assert(columns[0] < columns[1] && columns[1] < columns[2], `1280px analyzer: filters, statistics, commit log from left to right: ${columns}`);
+  const panes = await page.evaluate(() => {
+    const filters = document.querySelector('[aria-label="条件过滤"]').parentElement;
+    const stats = document.querySelector('[aria-label="贡献者统计"]').parentElement;
+    const log = document.querySelector('[aria-label="提交日志"]');
+    return {
+      scrollModes: [filters, stats, log.querySelector('ol')].map(pane => getComputedStyle(pane).overflowY),
+      heights: [filters, stats, log].map(pane => Math.round(pane.getBoundingClientRect().height)),
+      bottom: log.getBoundingClientRect().bottom,
+      viewportHeight: window.innerHeight,
+    };
+  });
+  assert.deepEqual(panes.scrollModes, ['auto', 'auto', 'auto']);
+  assert.equal(new Set(panes.heights).size, 1, 'All three panes share the available height');
+  assert(panes.bottom <= panes.viewportHeight, 'The commit log fits in the viewport');
   const totals = await page.getByText('参与仓库', { exact: true }).locator('xpath=ancestor::dl').innerText();
   assert.match(totals, /参与仓库\s+1[\s\S]*提交数\s+6[\s\S]*有效变更\s+58/, 'analyzer shows the totals for its conditions');
   const overviewTotals = requests.filter(request => request.path.endsWith('/reports/overview')).at(-1);
@@ -291,14 +306,14 @@ try {
     await page.waitForFunction(expected => { const params = new URLSearchParams(location.search); return expected ? params.has('since') && params.has('until') : !params.has('since') && !params.has('until'); }, label !== '全部');
   }
   checks.push('all date presets commit URL filters');
-  await report.getByLabel('报告维度', { exact: true }).getByRole('button', { name: '贡献者', exact: true }).click();
+  await page.getByRole('tab', { name: '贡献者', exact: true }).click();
   await page.waitForURL(url => url.searchParams.get('analysis_report') === 'contributors');
   await report.locator('tbody').getByText('alice@example.invalid', { exact: true }).first().waitFor();
   await report.locator('tbody').getByText('bob@example.invalid', { exact: true }).first().waitFor();
   checks.push('contributors view lists every contributor');
   await page.waitForLoadState('networkidle');
 
-  for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 900, height: 900 }, { width: 390, height: 844 }]) {
     await page.setViewportSize(viewport);
     await page.goto(insightPath+'?analysis_report=analyzer');
     await page.getByLabel('提交日志', { exact: true }).locator('[data-commit]').first().waitFor();
@@ -328,7 +343,7 @@ try {
   for (const locale of ['en-US', 'zh-CN', 'zh-TW', 'ja-JP', 'ko-KR', 'ms-MY']) {
     await switchLocale(locale);
     const localizedReport = page.getByRole('region', { name: insightLabel('贡献分析报告', locale), exact: true });
-    await localizedReport.getByRole('button', { name: insightLabel('分析器', locale), exact: true }).waitFor();
+    await page.getByRole('tab', { name: insightLabel('分析器', locale), exact: true }).waitFor();
     await localizedReport.locator('svg[role="img"]').first().waitFor();
     assert.equal(await localizedReport.getByLabel(insightLabel('提交统计', locale), { exact: true }).locator('[data-author="Alice"]').count(), 1);
     const presets = localizedReport.getByRole('group', { name: insightLabel('日期快捷条件（UTC）', locale), exact: true });
@@ -403,7 +418,7 @@ try {
   assert.equal(await taskStatus.getByText('获取仓库变更',{exact:true}).count(),0,'Completed jobs hide stale collection phases');
   await page.waitForLoadState('networkidle');
   assert.equal((await taskStatus.innerText()).includes('1970'), false);
-  await page.getByRole('tab', { name: '分析看板', exact: true }).click();
+  await page.getByRole('tab', { name: '贡献排名', exact: true }).click();
   await page.waitForLoadState('networkidle');
   assert(requests.filter(request => request.path.includes('/reports/')).length >= reportsBeforePublish + 12, 'The dashboard reloads all six branch/author pairs');
   config.enabled = false;

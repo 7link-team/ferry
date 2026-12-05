@@ -90,7 +90,12 @@ export function CustomThemePanel() {
   const [colorDrafts, setColorDrafts] = useState<Record<string, string>>({});
   const [seedDraft, setSeedDraft] = useState<string>();
 
-  useEffect(() => { if (showImport) importInput.current?.scrollIntoView({ block: 'nearest' }); if (showImport) importInput.current?.focus(); }, [showImport]);
+  useEffect(() => {
+    if (!showImport) return;
+    const input = importInput.current;
+    input?.focus({ preventScroll: true });
+    input?.scrollIntoView({ block: "nearest", behavior: "instant" });
+  }, [showImport]);
 
   const overrides = mode === 'light' ? customLight : customDark;
   const draftKey = (themeMode: string, key: string) => `${themeMode}:${key}`;

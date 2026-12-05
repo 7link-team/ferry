@@ -25,26 +25,28 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
 it("migrates saved legacy palettes to modern while preserving the display mode", () => {
-  for (const palette of ["erp", "shadcn", "unknown", "pinkKawaii"]) {
+  for (const palette of ["erp", "shadcn", "unknown", "pinkKawaii", "business", "eyeCare", "fluent", "material", "flexoki"]) {
     localStorage.setItem("ferry.theme", JSON.stringify({ palette, mode: "dark" }));
     initTheme();
     expect(document.documentElement.dataset.theme).toBe("modern");
     expect(document.documentElement.classList.contains("dark")).toBe(true);
     expect(document.documentElement.hasAttribute("data-palette")).toBe(false);
   }
-  expect(PALETTES.map(p => p.value)).toEqual(["modern", "fluent", "material", "flexoki", "neoBrutalism", "custom"]);
+  expect(PALETTES.map(p => p.value)).toEqual(["modern", "neoBrutalism", "custom"]);
 });
-it("moves retired palettes to their official-spec successors locally and from the account", () => {
-  for (const [legacy, successor] of [["business", "fluent"], ["eyeCare", "flexoki"]] as const) {
-    localStorage.setItem("ferry.theme", JSON.stringify({ palette: legacy, mode: "dark" }));
-    initTheme();
-    expect(document.documentElement.dataset.theme).toBe(successor);
-    expect(document.documentElement.classList.contains("dark")).toBe(true);
-  }
+it("restores custom recipes using retired bases with their settings intact", () => {
   act(() => root.render(<Probe />));
-  act(() => restoreTheme({ palette: "eyeCare" as never, mode: "light" }));
-  expect(theme.palette).toBe("flexoki");
-  expect(document.documentElement.dataset.theme).toBe("flexoki");
+  for (const base of ["fluent", "material", "flexoki"]) {
+    act(() => restoreTheme({
+      palette: "custom", mode: "dark",
+      custom: { base: base as never, seed: "#2563eb", radius: "pill", font: "serif" },
+      customDark: { "--primary": "#123456" },
+    }));
+    expect(document.documentElement.dataset.theme).toBe("modern");
+    expect(document.documentElement.style.getPropertyValue("--primary")).toBe("#123456");
+    expect(theme.custom).toEqual({ base: "modern", seed: "#2563eb", radius: "pill", font: "serif" });
+    expect(theme.resolved).toBe("dark");
+  }
 });
 
 it("provides complete theme catalogs and reactively translates without changing the selected palette", () => {
@@ -70,7 +72,7 @@ it("persists separate light and dark customization, clears overrides on leaving 
   expect(document.documentElement.style.getPropertyValue("--primary")).toBe("#123456");
   act(() => theme.set({ mode: "dark" }));
   expect(document.documentElement.style.getPropertyValue("--primary")).toBe("#abcdef");
-  act(() => theme.set({ palette: "fluent" }));
+  act(() => theme.set({ palette: "neoBrutalism" }));
   expect(document.documentElement.style.getPropertyValue("--primary")).toBe("");
   act(() => theme.set({ palette: "custom" }));
   initTheme();
@@ -81,24 +83,24 @@ it("persists separate light and dark customization, clears overrides on leaving 
 it("renders a custom theme as its base theme, recoloured by the seed, with overrides applied last", () => {
   act(() => root.render(<Probe />));
   const style = document.documentElement.style;
-  act(() => { theme.set({ palette: "custom", mode: "light" }); theme.setCustom({ base: "material", seed: "#2563eb", radius: "pill", font: "serif" }); });
-  expect(document.documentElement.dataset.theme).toBe("material");
+  act(() => { theme.set({ palette: "custom", mode: "light" }); theme.setCustom({ base: "modern", seed: "#2563eb", radius: "pill", font: "serif" }); });
+  expect(document.documentElement.dataset.theme).toBe("modern");
   expect(document.documentElement.hasAttribute("data-custom-theme")).toBe(true);
-  expect(style.getPropertyValue("--md-sys-color-primary")).toBe("#2563eb");
+  expect(style.getPropertyValue("--ring")).toBe("#2563eb");
   expect(style.getPropertyValue("--button-radius")).toBe("9999px");
   expect(style.getPropertyValue("--font-body")).toContain("serif");
   act(() => theme.setCustomVariable("light", "--primary", "#123456"));
   expect(style.getPropertyValue("--primary")).toBe("#123456");
-  act(() => theme.setCustom({ base: "fluent", radius: undefined }));
-  expect(document.documentElement.dataset.theme).toBe("fluent");
-  expect(style.getPropertyValue("--md-sys-color-primary")).toBe("");
-  expect(style.getPropertyValue("--site-primary")).toBe("#2563eb");
+  act(() => theme.setCustom({ base: "neoBrutalism", radius: undefined }));
+  expect(document.documentElement.dataset.theme).toBe("neoBrutalism");
+  expect(style.getPropertyValue("--ring")).toBe("");
+  expect(style.getPropertyValue("--raft-attention-400")).toMatch(/^#[0-9a-f]{6}$/);
   expect(style.getPropertyValue("--button-radius")).toBe("");
   act(() => theme.set({ palette: "modern" }));
   expect(document.documentElement.hasAttribute("data-custom-theme")).toBe(false);
-  expect(style.getPropertyValue("--site-primary")).toBe("");
+  expect(style.getPropertyValue("--raft-attention-400")).toBe("");
   expect(style.getPropertyValue("--font-body")).toBe("");
-  expect(theme.custom).toEqual({ base: "fluent", seed: "#2563eb", font: "serif" });
+  expect(theme.custom).toEqual({ base: "neoBrutalism", seed: "#2563eb", font: "serif" });
 });
 it("generates readable roles from any seed in both modes and sanitises recipes", () => {
   for (const seed of ["#ffff00", "#00ffff", "#6366f1", "#111111", "#ff0000", "#ffffff"]) for (const dark of [false, true]) {
@@ -129,9 +131,9 @@ it("keeps theme changes usable when local storage refuses writes", () => {
   act(() => root.render(<Probe />));
   const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("denied"); });
   try {
-    act(() => theme.set({ palette: "material", mode: "dark" }));
-    expect(theme.palette).toBe("material"); expect(theme.resolved).toBe("dark");
+    act(() => theme.set({ palette: "neoBrutalism", mode: "dark" }));
+    expect(theme.palette).toBe("neoBrutalism"); expect(theme.resolved).toBe("dark");
     act(() => theme.set({ mode: "light" }));
-    expect(theme.palette).toBe("material"); expect(theme.resolved).toBe("light");
+    expect(theme.palette).toBe("neoBrutalism"); expect(theme.resolved).toBe("light");
   } finally { spy.mockRestore(); }
 });

@@ -14,6 +14,13 @@ export interface RunNode {
   started_at: number;
   updated_at: number;
   steer: boolean;
+  delegation?: {
+    mode: "read_write" | "post_only";
+    created_by: string;
+    revoked_at: number;
+    revoked_by: string;
+    replacement_turn_id?: string | null;
+  } | null;
   /** Who must answer, shown to everyone else while the node waits. */
   approver?: string;
 }

@@ -143,20 +143,55 @@ async fn platform_call_with_slots(
         if request_id.is_empty() || request_id.len() > 128 || !["ferry_discover", "ferry_request", "ferry_ask_user"].contains(&name.as_str()) { return Err(invalid()); }
         let (tx, current, c) = leased(&s, &row, &owner).await?;
         if current.state != "running" { return Err(conflict()); }
+        let grant = super::relay::delegation(&tx, current.id).await?;
+        if grant.as_ref().is_some_and(|grant| grant.revoked_at != 0) {
+            return Err(ApiError::forbidden());
+        }
+        let post_only = grant.is_some_and(|grant| grant.mode == "post_only");
         if super::questions::pending(&current) { return Err(error(StatusCode::CONFLICT,"conversations.questionPending")); }
         let execution = groups::execution(&tx, &current, c).await?;
         tx.rollback().await?;
         let scope = actor(&s, &current, &execution).await?;
         let agent = available(&s.db, &scope, execution.agent_id.into()).await?;
+        if post_only {
+            if name != "ferry_request" {
+                return Err(ApiError::forbidden());
+            }
+            let call: crate::platform_tools::Call =
+                serde_json::from_value(arguments.clone()).map_err(|_| invalid())?;
+            call.validate()?;
+            return super::relay::intercept(&s, &current, &call).await?
+                .map(Some).ok_or_else(ApiError::forbidden);
+        }
         if name == "ferry_ask_user" {
             return Ok(Some(super::questions::record(&s,&row,&owner,&request_id,arguments).await?));
         }
         let scope = crate::platform_tools::authorized_scope(&s, scope, &agent).await?;
         if name == "ferry_discover" {
-            return Ok(Some(crate::platform_tools::catalogue(&scope, arguments["search"].as_str().unwrap_or(""), arguments["offset"].as_u64().unwrap_or(0).min(10000) as usize)));
+            let mut catalogue = crate::platform_tools::catalogue(&scope, arguments["search"].as_str().unwrap_or(""), arguments["offset"].as_u64().unwrap_or(0).min(10000) as usize);
+            catalogue["conversation_actions"] = json!([{
+                "path":format!("/conversations/{}/action-cards", Id::from(current.conversation_id)),
+                "method":"POST",
+                "body":{"title":"Group title", "agent_ids":["workspace Agent ID"], "member_ids":["workspace user ID"]},
+                "description":"Propose a group chat for the turn owner to review and create. Supply one to eight workspace Agents. Title and member_ids are optional."
+            }, {
+                "path":format!("/conversations/{}/reminders", Id::from(current.conversation_id)),
+                "method":"POST",
+                "body":{"title":"Reminder title","due_at":"RFC3339 date and time with UTC offset"},
+                "description":"Schedule a one-time reminder for the turn owner. Use the workspace business time zone to resolve a local time."
+            }]);
+            return Ok(Some(catalogue));
         }
         let call: crate::platform_tools::Call = serde_json::from_value(arguments.clone()).map_err(|_| invalid())?;
         call.validate()?;
+        if call.method == "POST" && call.path.ends_with("/action-cards") {
+            let card = super::actions::propose(&s, &current, &owner, &request_id, &call.path, call.body).await?;
+            return Ok(Some(json!({"status":200,"ok":true,"data":card})));
+        }
+        if call.method == "POST" && call.path.ends_with("/reminders") {
+            let reminder = super::reminders::propose(&s, &current, &owner, &request_id, &call.path, call.body).await?;
+            return Ok(Some(json!({"status":200,"ok":true,"data":reminder})));
+        }
         // Relays to other room Agents are conversation actions, not workspace writes.
         if let Some(result) = super::relay::intercept(&s, &current, &call).await? {
             return Ok(Some(result));
@@ -250,6 +285,9 @@ pub(super) async fn approved_platform_call(
 /// their fixed host every sixth call (a Runner coming online also retries
 /// them at once). `round` counts calls.
 pub(crate) async fn housekeeping(s: &AppState, round: u64) {
+    if let Err(error) = super::reminders::sweep(s).await {
+        tracing::warn!(%error, "Cannot deliver conversation reminders");
+    }
     if let Err(error) = super::threads::sweep(s).await {
         tracing::warn!(%error, "Cannot report room runs");
     }
@@ -624,7 +662,7 @@ pub(super) async fn heartbeat(
     row: &turns::Model,
     owner: &str,
 ) -> Result<(bool, Vec<Input>)> {
-    let (tx, mut current, mut c) = leased(s, row, owner).await?;
+    let (tx, mut current, c) = leased(s, row, owner).await?;
     // Resolve the current account and grants in the same serialized transaction.
     let scope =
         Scope::for_actor_in(&tx, current.workspace_id.into(), current.owner_id.into()).await?;
@@ -840,6 +878,9 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
         return super::api::execute(s, row, c, owner, stop).await;
     }
     let prepare = async {
+        let post_only = super::relay::delegation(&s.db, row.id)
+            .await?
+            .is_some_and(|grant| grant.mode == "post_only");
         let scope = actor(&s, &row, &c).await?;
         let agent = available(&s.db, &scope, c.agent_id.into()).await?;
         let stored: Configuration = serde_json::from_str(&c.config).map_err(|_| invalid())?;
@@ -863,11 +904,11 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
         // conversation may then write only inside that directory.
         let confinable = crate::workflows::agent_files::runtime_supported(config.runtime.cli()?);
         let pinned = config.directory_pinned(c.id, c.agent_id);
-        let files = capability.write_workdir && confinable && !pinned;
+        let files = capability.write_workdir && confinable && !pinned && !post_only;
         let confined = files && config.permission == Permission::ReadOnly;
         // A new host or binding cannot resume the old native session; the
         // conversation's history in Ferry is sent instead.
-        let native_session_id = if fresh {
+        let native_session_id = if fresh || post_only {
             String::new()
         } else {
             row.native_session_id.clone()
@@ -926,7 +967,9 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                 &capability.tools,
             )
         } else {
-            crate::workflows::agent_files::conversation_unavailable(if !confinable {
+            crate::workflows::agent_files::conversation_unavailable(if post_only {
+                "this Worker delegation only permits reporting back to the assigning Agent"
+            } else if !confinable {
                 "this Agent's CLI cannot be confined to a working directory; only Codex and Claude Code agents can deliver files"
             } else if pinned {
                 "this conversation works in a directory chosen for it, where files are not collected; start a conversation without a chosen directory"
@@ -949,7 +992,11 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                 prompt,
                 model: (!config.model.is_empty()).then_some(config.model),
                 native_session_id: (!native_session_id.is_empty()).then_some(native_session_id),
-                permission: config.permission,
+                permission: if post_only {
+                    Permission::ReadOnly
+                } else {
+                    config.permission
+                },
                 timeout_seconds: 0,
                 platform_tools: true,
                 provider,

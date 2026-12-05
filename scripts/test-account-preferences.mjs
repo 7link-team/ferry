@@ -44,7 +44,7 @@ try {
   await request(context,'/me/preferences',{locale:'xx'},'PATCH',400);
   pass('account selection and invalid locale rejected');
   // A custom theme is a recipe (base theme + seed) with per-variable overrides applied last.
-  const theme={palette:'custom',mode:'dark',customLight:{},customDark:{'--primary':'#123456'},custom:{base:'fluent',seed:'#2563eb'}};
+  const theme={palette:'custom',mode:'dark',customLight:{},customDark:{'--primary':'#123456'},custom:{base:'modern',seed:'#2563eb'}};
   await request(context,'/me/preferences',{avatar:null,theme,locale:'en-US'},'PATCH');
   assert.deepEqual(await request(anonymous,'/me/preferences'),{avatar:null,theme:null,locale:null});
   pass('preferences isolated between two actual accounts');
@@ -56,10 +56,10 @@ try {
   const errors=[];page.on('pageerror',error=>errors.push(error.message));
   await page.goto(origin+'/zh-CN/platform/workspaces');
   await page.waitForURL('**/en-US/platform/workspaces');
-  await wait(()=>page.evaluate(()=>{const root=document.documentElement;return root.dataset.theme==='fluent' && root.hasAttribute('data-custom-theme') && root.classList.contains('dark') && /^#[0-9a-f]{6}$/.test(root.style.getPropertyValue('--site-primary')) && root.style.getPropertyValue('--primary')==='#123456';}));
+  await wait(()=>page.evaluate(()=>{const root=document.documentElement;return root.dataset.theme==='modern' && root.hasAttribute('data-custom-theme') && root.classList.contains('dark') && /^#[0-9a-f]{6}$/.test(root.style.getPropertyValue('--ring')) && root.style.getPropertyValue('--primary')==='#123456';}));
   await page.getByRole('button',{name:'Theme',exact:true}).click();
-  await page.getByRole('menuitem',{name:'Flexoki',exact:true}).click();
-  await wait(async()=>(await request(fresh,'/me/preferences')).theme.palette==='flexoki');
+  await page.getByRole('menuitem',{name:'Neo-Brutalism',exact:true}).click();
+  await wait(async()=>(await request(fresh,'/me/preferences')).theme.palette==='neoBrutalism');
   await page.getByRole('button',{name:'Language',exact:true}).click();
   await page.getByRole('menuitemradio',{name:'日本語',exact:true}).click();
   await wait(async()=>(await request(fresh,'/me/preferences')).locale==='ja-JP');
@@ -74,7 +74,7 @@ try {
   const secondPage=await context.newPage();
   await secondPage.goto(origin+'/en-US/platform/workspaces');
   await secondPage.waitForURL('**/ja-JP/platform/workspaces');
-  assert.equal(await secondPage.locator('html').getAttribute('data-theme'),'flexoki');
+  assert.equal(await secondPage.locator('html').getAttribute('data-theme'),'neoBrutalism');
   pass('another browser context receives latest settings at next load');
   report.result='PASS';
 }catch(error){report.result='FAIL';report.error=String(error.stack||error);throw error;}

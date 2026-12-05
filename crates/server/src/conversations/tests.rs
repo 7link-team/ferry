@@ -1655,6 +1655,30 @@ async fn recovered_context_contains_only_completed_same_room_messages_and_is_bou
 }
 
 #[tokio::test]
+async fn cancel_all_stops_running_work_and_allows_deletion_after_acknowledgement() {
+    let (_dir, s, id) = seeded().await;
+    let turn = sent(&s, id, "bulk-stop").await;
+    let (row, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
+
+    let Json(result) = cancel_all(State(s.clone()), admin(1), Path(("1".into(), id)))
+        .await
+        .unwrap();
+    assert_eq!(result["count"], 1);
+    assert!(
+        remove(State(s.clone()), admin(1), Path(("1".into(), id)))
+            .await
+            .is_err()
+    );
+    assert!(run::heartbeat(&s, &row, &owner).await.unwrap().0);
+    run::finish(&s, &row, &owner, Some(Outcome::Cancelled), "", true)
+        .await
+        .unwrap();
+    remove(State(s.clone()), admin(1), Path(("1".into(), id)))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn stopping_requires_receipt_and_permission_revocation_stops_instead_of_dispatching() {
     let (_dir, s, id) = seeded().await;
     let first = sent(&s, id, "request-1").await;
@@ -2713,6 +2737,192 @@ async fn relayed_turns(
         out.push((turn, link));
     }
     out
+}
+
+#[tokio::test]
+async fn relay_report_replies_to_original_dispatch_without_queuing() {
+    let (_dir, s, id, _, _, running, target) = running_caller_and_target().await;
+    let dispatch = relay::intercept(&s, &running, &relay_call(id, vec![target], "Check this"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(dispatch["ok"], true);
+    let (queued, link) = relayed_turns(&s, target).await.pop().unwrap();
+    // Both fixture Agents share a working directory, so the caller must
+    // release it before the recipient can claim the delivery.
+    let mut finished = running.clone();
+    finished.state = "completed".into();
+    finished
+        .into_active_model()
+        .reset_all()
+        .update(&s.db)
+        .await
+        .unwrap();
+    let (worker, _, _) = run::claim(&s, Id::from(queued.id)).await.unwrap().unwrap();
+    let mut call = relay_call(id, vec![Id::from(link.caller_chat_agent_id)], "Checked");
+    call.body["report_only"] = json!(true);
+    call.body["request_id"] = json!("result");
+    let report = relay::intercept(&s, &worker, &call).await.unwrap().unwrap();
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["data"]["queued"], json!([]));
+    assert_eq!(report["data"]["held"], json!([]));
+    let msg_id: Id = serde_json::from_value(report["data"]["message_id"].clone()).unwrap();
+    let message = crate::entities::ai_chat_messages::Entity::find_by_id(msg_id)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(message.reply_to, Some(link.message_id));
+    assert_eq!(
+        relay::intercept(&s, &worker, &call).await.unwrap().unwrap(),
+        report
+    );
+    assert!(
+        relayed_turns(&s, Id::from(link.caller_chat_agent_id))
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn relay_caller_can_cancel_one_delivery_without_stopping_the_others() {
+    let (_dir, s, id, owner, member, running, target) = running_caller_and_target().await;
+    for text in ["First task", "Second task"] {
+        let mut call = relay_call(id, vec![target], text);
+        call.body["task_id"] = json!(text);
+        let result = relay::intercept(&s, &running, &call)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result["ok"], true);
+    }
+    let deliveries = relayed_turns(&s, target).await;
+    let first = deliveries
+        .iter()
+        .find(|(row, _)| row.prompt.contains("First task"))
+        .unwrap()
+        .0
+        .id;
+    cancel(
+        State(s.clone()),
+        owner.clone(),
+        Path(("1".into(), id, Id::from(first))),
+    )
+    .await
+    .unwrap();
+    for (row, _) in relayed_turns(&s, target).await {
+        let grant = relay::delegation(&s.db, row.id).await.unwrap().unwrap();
+        assert_eq!(grant.created_by, running.owner_id);
+        assert_eq!(grant.revoked_at > 0, row.id == first);
+        assert_eq!(
+            grant.revoked_by,
+            if row.id == first { running.owner_id } else { 0 }
+        );
+        assert_eq!(
+            row.state,
+            if row.id == first {
+                "cancelled"
+            } else {
+                "queued"
+            }
+        );
+    }
+    let path = || Path(("1".into(), id, Id::from(first)));
+    let body = || {
+        Json(relay::ReassignBody {
+            room_agent_id: target,
+        })
+    };
+    let denied = relay::reassign(State(s.clone()), member, path(), body()).await;
+    assert!(matches!(denied, Err(error) if error.0 == StatusCode::NOT_FOUND));
+    let Json(assigned) = relay::reassign(State(s.clone()), owner.clone(), path(), body())
+        .await
+        .unwrap();
+    let Json(replayed) = relay::reassign(State(s.clone()), owner, path(), body())
+        .await
+        .unwrap();
+    assert_eq!(assigned, replayed);
+    let grant = relay::delegation(&s.db, first).await.unwrap().unwrap();
+    assert_eq!(
+        assigned["turn_id"],
+        json!(Id::from(grant.replacement_turn_id))
+    );
+    let deliveries = relayed_turns(&s, target).await;
+    assert_eq!(deliveries.len(), 3);
+    assert_eq!(
+        deliveries
+            .iter()
+            .filter(|(row, _)| row.state == "queued")
+            .count(),
+        2
+    );
+    let mut duplicate = relay_call(id, vec![target], "First task");
+    duplicate.body["task_id"] = json!("First task");
+    let repeated = relay::intercept(&s, &running, &duplicate)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(repeated["ok"], true);
+    assert_eq!(relayed_turns(&s, target).await.len(), 3);
+}
+
+#[tokio::test]
+async fn relay_task_id_reuses_delivery_from_another_turn_of_the_same_root() {
+    use crate::entities::ai_chat_turns as links;
+    let (_dir, s, id, _, _, running, target) = running_caller_and_target().await;
+    let mut call = relay_call(id, vec![target], "Check this task");
+    call.body["task_id"] = json!("verification");
+    let first = relay::intercept(&s, &running, &call)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first["ok"], true);
+
+    let mut next = running.clone();
+    next.id = s.next_id().unwrap().into();
+    next.client_id = "second-coordinator-turn".into();
+    turns::Entity::insert(next.clone().into_active_model())
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let mut link = links::Entity::find_by_id(running.id)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    link.id = next.id;
+    links::Entity::insert(link.into_active_model())
+        .exec(&s.db)
+        .await
+        .unwrap();
+
+    let retry = relay::intercept(&s, &next, &call).await.unwrap().unwrap();
+    assert_eq!(retry, first);
+    assert_eq!(relayed_turns(&s, target).await.len(), 1);
+}
+
+#[tokio::test]
+async fn relay_retry_with_a_request_id_reuses_the_original_delivery() {
+    let (_dir, s, id, _owner, _member, running, target) = running_caller_and_target().await;
+    let mut call = relay_call(id, vec![target], "Check this task");
+    call.body["request_id"] = json!("verification");
+    let first = relay::intercept(&s, &running, &call)
+        .await
+        .unwrap()
+        .unwrap();
+    let retry = relay::intercept(&s, &running, &call)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first["ok"], true);
+    assert_eq!(retry, first);
+    call.body["text"] = json!("Different task");
+    let conflict = relay::intercept(&s, &running, &call)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(conflict["status"], 409);
+    assert_eq!(relayed_turns(&s, target).await.len(), 1);
 }
 
 #[tokio::test]

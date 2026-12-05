@@ -343,6 +343,7 @@ async fn main() -> anyhow::Result<()> {
         .collect::<Result<Vec<ipnet::IpNet>, _>>()?;
     let app = Router::new()
         .route("/api/status", get(status))
+        .merge(conversations::external::ingress())
         // A runner is not a browser: it proves itself with the protocol's Hello
         // frame, so these two sit outside the session cookie.
         .route("/api/runners/connect", get(hosts::runner::connect))

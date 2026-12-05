@@ -17,7 +17,7 @@ const flatten = (nodes: TreeNode[], depth = 0): { node: TreeNode; depth: number 
  * One run, like a chat thread: the tree of Agents and sub-agents it started,
  * the selected node's live steps, and a way to steer, queue, stop or follow up.
  */
-export function RunThreadPanel({ endpoint, root, node, nodes, events, canAct, onSelect, onClose, onQueue, onMessage }: {
+export function RunThreadPanel({ endpoint, root, node, nodes, events, canAct, reassignAgents, onSelect, onClose, onQueue, onMessage }: {
   endpoint: string;
   /** The root message id. */
   root: string;
@@ -27,6 +27,7 @@ export function RunThreadPanel({ endpoint, root, node, nodes, events, canAct, on
   events: readonly LiveEvent[];
   /** Whether the viewer may steer, stop and follow up on this turn. */
   canAct: (turnId: string) => boolean;
+  reassignAgents?: readonly { id: string; name: string }[];
   onSelect: (nodeId: string) => void;
   onClose: () => void;
   /** Send after the turn ends (rooms queue on the server, private chats in the page).
@@ -44,6 +45,7 @@ export function RunThreadPanel({ endpoint, root, node, nodes, events, canAct, on
     setTextState(value);
   };
   const [busy, setBusy] = useState(false);
+  const [recipient, setRecipient] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [following, setFollowing] = useState(true);
@@ -66,6 +68,10 @@ export function RunThreadPanel({ endpoint, root, node, nodes, events, canAct, on
   const running = !!turn && RUNNING.includes(turn.state);
   const steerable = running && turn.state === "running" && turn.steer;
   const allowed = !!turnId && canAct(turnId);
+  const parent = turn?.parent && tree.find(row => row.node.id === turn.parent)?.node;
+  const canStop = allowed || (!!parent && canAct(parent.turn_id));
+  const canReassign = turn?.state === "cancelled" && !!turn.delegation?.revoked_at &&
+    !turn.delegation.replacement_turn_id && !!parent && canAct(parent.turn_id) && !!reassignAgents?.length;
   const count = events.length;
   const mode = running ? (steerable ? "steer" : "queue") : "message";
   useEffect(() => {
@@ -123,6 +129,24 @@ export function RunThreadPanel({ endpoint, root, node, nodes, events, canAct, on
     }
   }
 
+  async function reassign() {
+    if (!recipient || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const replacement = await api<{ turn_id: string }>(`${endpoint}/turns/${turnId}/reassignments`, {
+        method: "POST", body: JSON.stringify({ room_agent_id: recipient }),
+      });
+      onSelect(`turn:${replacement.turn_id}`);
+      setRecipient("");
+      setNotice(t("workerReassigned"));
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <aside data-run-thread aria-label={t("runThread")}
       className="fixed inset-0 z-40 flex flex-col bg-background pt-[env(safe-area-inset-top)] md:inset-y-0 md:left-auto md:right-0 md:w-[min(80vw,32rem)] md:border-l md:pt-0 md:shadow-xl">
@@ -132,15 +156,28 @@ export function RunThreadPanel({ endpoint, root, node, nodes, events, canAct, on
         </Button>
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-sm font-semibold">{selected?.agent_name || t("runThread")}</h2>
-          <p className="truncate text-xs text-muted-foreground">{selected ? nodeStatus(selected) : ""}</p>
+          <p className="break-words text-xs text-muted-foreground">
+            {selected ? nodeStatus(selected) : ""}
+            {turn?.delegation && <> · {t(turn.delegation.revoked_at ? "workerDelegationRevoked" : turn.delegation.mode === "post_only" ? "workerDelegationPostOnly" : "workerDelegationReadWrite")}</>}
+          </p>
         </div>
-        {allowed && running && (
+        {canStop && running && (
           <Button type="button" variant="outline" size="sm" className="min-h-11 gap-1.5" disabled={busy || turn?.state === "stopping"} onClick={() => void stop()}>
             <Square className="size-3.5" />
-            {t("stopRun")}
+            {t(turn?.delegation ? "revokeWorkerDelegation" : "stopRun")}
           </Button>
         )}
       </header>
+      {canReassign && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b p-2">
+          <select key={turnId} aria-label={t("workerReassignRecipient")} value={recipient} onChange={(event) => setRecipient(event.target.value)}
+            className="min-h-11 min-w-0 flex-1 rounded-md border bg-background px-2 text-sm">
+            <option value="">{t("workerReassignRecipient")}</option>
+            {reassignAgents?.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+          </select>
+          <Button type="button" className="min-h-11" size="sm" disabled={!recipient || busy} onClick={() => void reassign()}>{t("workerReassign")}</Button>
+        </div>
+      )}
       {tree.length > 1 && (
         <nav aria-label={t("runThread")} className="max-h-[30vh] shrink-0 overflow-y-auto border-b p-1.5 text-xs">
           {tree.map(({ node: item, depth }) => (

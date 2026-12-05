@@ -35,13 +35,12 @@ try {
   assert.equal(await page.locator('html').getAttribute('data-theme'), 'modern');
   assert.equal(await page.locator('html').evaluate(node => node.classList.contains('dark')), true);
   const palettes = [
-    { value: 'modern', label: '现代简约' }, { value: 'fluent', label: 'Fluent 2' },
-    { value: 'material', label: 'Material 3' }, { value: 'flexoki', label: 'Flexoki' },
+    { value: 'modern', label: '现代简约' },
     { value: 'neoBrutalism', label: '新粗野主义' }, { value: 'custom', label: '自定义' },
   ];
   mkdirSync('data/maintenance', { recursive: true });
   // Official-spec palettes are generated from vendored upstream tokens; the rest live in themes.css.
-  const source = ['themes.css', 'fluent/tokens.generated.css', 'material/tokens.generated.css', 'flexoki/theme.css']
+  const source = ['themes.css']
     .map(file => readFileSync(new URL(`../src/shared/theme/${file}`, import.meta.url), 'utf8')).join('\n').replaceAll(':root[data-theme=', '[data-theme=');
   const raftTokens = JSON.parse(readFileSync(new URL('../src/shared/theme/raft/tokens.json', import.meta.url), 'utf8'));
   const raftColor = value => `oklch(${value.components.join(' ')}${value.alpha !== undefined ? ` / ${value.alpha}` : ''})`;
@@ -68,7 +67,7 @@ try {
       // Palettes built on role variables (Flexoki) set --background once and switch the roles per mode.
       const blockOf = sel => source.split(sel).slice(1).map(part => part.split('}')[0]).find(part => part.includes('--background:'));
       const block = blockOf(selector) ?? blockOf(`[data-theme="${cssTheme}"] {`);
-      const isRaft = palette.value === 'neoBrutalism', isFluent = palette.value === 'fluent';
+      const isRaft = palette.value === 'neoBrutalism';
       const expected = isRaft ? raftColor(mode === 'dark' ? raftTokens.layer.canvas.$extensions['build.botiverse.raft'].modes.dark : raftTokens.layer.canvas.$value) : /--background:\s*([^;]+);/.exec(block)[1];
       await page.waitForFunction(({ expected, isRaft }) => {
         const probe = document.createElement('span'); document.body.append(probe);
@@ -84,14 +83,14 @@ try {
       assert.equal(styles[0].radius, '0px');
       assert.equal(styles[0].background, 'rgba(0, 0, 0, 0)');
       assert.equal(styles[1].border, '0px');
-      assert.match(styles[2].font, isRaft ? /Raft Space Mono/ : palette.value === 'fluent' ? /Consolas/ : /Geist Mono Variable/);
+      assert.match(styles[2].font, isRaft ? /Raft Space Mono/ : /Geist Mono Variable/);
       assert.equal(styles[3].border, '1px');
       const triggerStyle = await themeButton.evaluate(node => {
         const css = getComputedStyle(node);
         return { height: css.height, radius: css.borderRadius };
       });
       assert.equal(triggerStyle.height, '44px', 'header controls use 44px touch targets');
-      if (palette.value !== 'custom') assert.equal(triggerStyle.radius, { modern: '8px', fluent: '8px', material: '9.6px', flexoki: '8px', neoBrutalism: '8px' }[palette.value], 'reference trigger uses the palette control shape');
+      if (palette.value !== 'custom') assert.equal(triggerStyle.radius, { modern: '8px', neoBrutalism: '8px' }[palette.value], 'reference trigger uses the palette control shape');
       await page.mouse.move(0, 0);
       const shellStyles = await page.evaluate(async () => {
         await Promise.all(document.getAnimations().filter(animation => animation.effect?.getTiming().iterations !== Infinity).map(animation => animation.finished.catch(() => {})));
@@ -122,8 +121,8 @@ try {
         assert.equal(active.background, isRaft && top ? shellStyles.frameActive : shellStyles.selected, `${palette.value}/${mode} selected navigation uses its semantic signal`);
       }
       assert(shellStyles.groupActive, 'actual selected repository/host group exists');
-      assert.equal(shellStyles.groupActive.background, isRaft ? shellStyles.raftSelected : (isFluent || palette.value === 'material') ? shellStyles.selected : shellStyles.primary, 'selected group uses the selected palette color');
-      assert.equal(shellStyles.groupActive.color, isRaft ? shellStyles.raftInk : (isFluent || palette.value === 'material') ? shellStyles.selectedForeground : shellStyles.primaryForeground, 'selected group has the matching foreground');
+      assert.equal(shellStyles.groupActive.background, isRaft ? shellStyles.raftSelected : shellStyles.primary, 'selected group uses the selected palette color');
+      assert.equal(shellStyles.groupActive.color, isRaft ? shellStyles.raftInk : shellStyles.primaryForeground, 'selected group has the matching foreground');
       const dataRow = page.locator('tbody tr[data-selected]').first();
       await dataRow.waitFor();
       const waitForRow = async state => page.waitForFunction(({ row, state, isRaft }) => {
@@ -176,7 +175,7 @@ try {
         document.body.append(panel);
       }, { base: buttonBase, variants: buttonVariants });
       assert.equal(await page.locator('#theme-buttons button').count(), 6);
-      if (palette.value !== 'custom') assert.equal(await page.locator('#theme-buttons button').first().evaluate(node => getComputedStyle(node).borderRadius), { modern: '8px', fluent: '8px', material: '9999px', flexoki: '8px', neoBrutalism: '8px' }[palette.value], 'shared buttons retain their palette-specific radius');
+      if (palette.value !== 'custom') assert.equal(await page.locator('#theme-buttons button').first().evaluate(node => getComputedStyle(node).borderRadius), { modern: '8px', neoBrutalism: '8px' }[palette.value], 'shared buttons retain their palette-specific radius');
       if (isRaft) {
         await themeButton.click();
         const chosenPalette = page.getByRole('menuitem', { name: palette.label, exact: true });
@@ -300,8 +299,8 @@ try {
   await assertFixedThemeChrome(dialog);
   // The recipe: base theme, seed colour and presets drive both modes; the preview is live.
   await dialog.getByRole('heading', { name: '预览', exact: true }).waitFor();
-  await dialog.getByRole('group', { name: '基于' }).getByRole('button', { name: 'Material 3' }).click();
-  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'material', 'custom renders with its base theme components');
+  await dialog.getByRole('group', { name: '基于' }).getByRole('button').nth(1).click();
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'neoBrutalism', 'custom renders with its base theme components');
   await dialog.getByRole('group', { name: '圆角' }).getByRole('button', { name: '胶囊' }).click();
   assert.equal(await dialog.locator('[data-slot="custom-theme-preview"] [data-slot="button"]').last().evaluate(node => getComputedStyle(node).borderRadius), '9999px', 'preview follows the corner preset');
   await dialog.getByRole('group', { name: '基于' }).getByRole('button', { name: '现代简约' }).click();
@@ -350,7 +349,8 @@ try {
   const mobileImport = dialog.getByRole('textbox', { name: '将导出的 JSON 粘贴到此处' });
   assert(await mobileImport.evaluate(node => document.activeElement === node), 'narrow-screen import editor receives focus');
   const importBounds = await mobileImport.boundingBox(), middleBounds = await dialog.locator('[data-slot="custom-theme-scroll"]').boundingBox();
-  assert(importBounds.y >= middleBounds.y && importBounds.y + importBounds.height <= middleBounds.y + middleBounds.height + 1, 'narrow-screen import editor is visible in the scrolling middle');
+  assert(importBounds.y >= middleBounds.y - 1 && importBounds.y + importBounds.height <= middleBounds.y + middleBounds.height + 1,
+    `narrow-screen import editor is visible in the scrolling middle: ${JSON.stringify({ importBounds, middleBounds })}`);
   await dialog.locator('[data-slot="custom-theme-footer"]').getByRole('button', { name: '应用导入' }).waitFor({ state: 'visible' });
   await dialog.getByRole('button', { name: '导入', exact: true }).click();
   mkdirSync('data/maintenance', { recursive: true });

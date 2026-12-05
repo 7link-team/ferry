@@ -222,7 +222,7 @@ async fn nodes(
     if !ids.is_empty() {
         let mut stream = events::Entity::find()
             .filter(events::Column::ConversationId.eq(c.id))
-            .filter(events::Column::TurnId.is_in(ids))
+            .filter(events::Column::TurnId.is_in(ids.iter().copied()))
             .order_by_asc(events::Column::Sequence)
             .stream(&s.db)
             .await?;
@@ -234,6 +234,14 @@ async fn nodes(
             }
         }
     }
+    use crate::entities::ai_worker_delegations as delegations;
+    let grants: HashMap<_, _> = delegations::Entity::find()
+        .filter(delegations::Column::TurnId.is_in(ids))
+        .all(&s.db)
+        .await?
+        .into_iter()
+        .map(|grant| (grant.turn_id, grant))
+        .collect();
     let mut out = Vec::new();
     for f in chosen {
         let steps = steps_of(payloads.get(&f.turn.id).map_or(&[][..], Vec::as_slice));
@@ -259,6 +267,11 @@ async fn nodes(
             "parent": f.parent.map(|p| format!("turn:{}", Id::from(p))),
             "root_message_id": Id::from(f.root),
             "turn_id": Id::from(f.turn.id),
+            "delegation": grants.get(&f.turn.id).map(|grant| json!({
+                "mode": grant.mode, "created_by": Id::from(grant.created_by),
+                "revoked_at": grant.revoked_at, "revoked_by": Id::from(grant.revoked_by),
+                "replacement_turn_id": (grant.replacement_turn_id != 0).then(|| Id::from(grant.replacement_turn_id))
+            })),
             "agent_name": f.agent_name,
             "state": f.turn.state,
             "current": now(None),
@@ -310,7 +323,11 @@ async fn nodes(
 
 /// Changes whenever the conversation, a message, or a turn's state or pending
 /// decisions change. Streamed events alone do not: they arrive through /live.
-async fn revision(conn: &impl ConnectionTrait, c: &conversations::Model) -> Result<String> {
+async fn revision(
+    conn: &impl ConnectionTrait,
+    c: &conversations::Model,
+    viewer: Id,
+) -> Result<String> {
     let max = |values: Vec<Option<i64>>| values.into_iter().flatten().max().unwrap_or(0);
     let messages: Vec<(i64, Option<i64>, Option<i64>)> = chat::Entity::find()
         .select_only()
@@ -339,7 +356,11 @@ async fn revision(conn: &impl ConnectionTrait, c: &conversations::Model) -> Resu
         turned.hash(&mut hasher);
         hasher.finish()
     };
-    Ok(format!("{}:{newest}:{changed}:{turned}", c.version))
+    let read = crate::entities::ai_chat_reads::Entity::find_by_id((c.id, i64::from(viewer)))
+        .one(conn)
+        .await?
+        .map_or(0, |row| row.message_id);
+    Ok(format!("{}:{newest}:{changed}:{turned}:{read}", c.version))
 }
 
 /// Active nodes and their ancestors, the newest events and a revision.
@@ -378,7 +399,7 @@ pub(super) async fn live(
     Ok(Json(json!({
         "nodes": nodes,
         "truncated": truncated,
-        "revision": revision(&s.db, &c).await?,
+        "revision": revision(&s.db, &c, scope.user.id).await?,
         "items": page["items"],
         "next": page["next"],
         "has_more": page["has_more"],

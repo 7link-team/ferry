@@ -36,10 +36,20 @@ async fn upload(
     State(s): State<AppState>,
     scope: Scope,
     Path((_, id)): Path<(String, Id)>,
-    mut data: Multipart,
+    data: Multipart,
 ) -> Result<(StatusCode, Json<Value>)> {
     scope.require("conversations.run")?;
     let c = find(&s.db, &scope, id).await?;
+    upload_room(s, scope, c, None, data).await
+}
+
+pub(super) async fn upload_room(
+    s: AppState,
+    scope: Scope,
+    c: conversations::Model,
+    share: Option<Id>,
+    mut data: Multipart,
+) -> Result<(StatusCode, Json<Value>)> {
     if c.state != "active" {
         return Err(conflict());
     }
@@ -79,7 +89,7 @@ async fn upload(
     let reader = Box::pin(field.map_err(|_| invalid()));
     let asset = storage
         .stage_stream(
-            scope.workspace_id.into(),
+            c.workspace_id,
             reader,
             &mime,
             0,
@@ -87,16 +97,19 @@ async fn upload(
             scope.user.id.into(),
         )
         .await?;
-    let prepared = storage.prepare(scope.workspace_id.into(), asset.id).await?;
-    let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
-    let c = find(&tx, &scope, id).await?;
+    let prepared = storage.prepare(c.workspace_id, asset.id).await?;
+    let tx = crate::variables::transaction(&s, c.workspace_id.into()).await?;
+    let c = match share {
+        Some(share) => super::shared::access(&tx, &scope, share).await?.1,
+        None => find(&tx, &scope, c.id.into()).await?,
+    };
     if c.state != "active" {
         return Err(conflict());
     }
     let file = files::Model {
         id: s.next_id()?.into(),
-        workspace_id: scope.workspace_id.into(),
-        conversation_id: id.into(),
+        workspace_id: c.workspace_id,
+        conversation_id: c.id,
         owner_id: scope.user.id.into(),
         asset_id: asset.id,
         size: asset.size,
@@ -193,17 +206,34 @@ async fn download(
     let f = resolve(&s.db, scope.workspace_id, id, file).await?;
     // Keep asset references for retention/cleanup, but a withdrawn message must
     // not leave an otherwise unshared attachment downloadable by its old URL.
-    use crate::entities::ai_chat_messages as chat;
-    let references = chat::Entity::find()
-        .filter(chat::Column::ConversationId.eq(id))
-        .filter(chat::Column::Attachments.contains(format!("\"file_id\":\"{file}\"")))
-        .all(&s.db)
-        .await?;
+    let references = references(&s.db, id, file).await?;
     if !references.is_empty() && references.iter().all(|m| m.retracted_at.is_some()) {
         return Err(ApiError::missing());
     }
-    let backend = ArtifactStore::for_state(&s).await?;
-    let content = store(&s, &backend)
+    respond(&s, f, query, headers).await
+}
+
+pub(super) async fn references(
+    conn: &impl ConnectionTrait,
+    id: Id,
+    file: Id,
+) -> Result<Vec<crate::entities::ai_chat_messages::Model>> {
+    use crate::entities::ai_chat_messages as chat;
+    Ok(chat::Entity::find()
+        .filter(chat::Column::ConversationId.eq(id))
+        .filter(chat::Column::Attachments.contains(format!("\"file_id\":\"{file}\"")))
+        .all(conn)
+        .await?)
+}
+
+pub(super) async fn respond(
+    s: &AppState,
+    f: files::Model,
+    query: Download,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let backend = ArtifactStore::for_state(s).await?;
+    let content = store(s, &backend)
         .read_file(&s.db, f.workspace_id, f.asset_id)
         .await?;
     crate::workflows::media::media_file_response(

@@ -15,7 +15,7 @@ export * from "../../features/code-insights/analysis-config";
 const filterKeys = [...analysisFilters.map(filter => filter.key), "period"];
 
 /** gitinsight's three views; earlier report links open the analyzer. */
-const views = [["overview", "贡献排名"], ["analyzer", "分析器"], ["contributors", "贡献者"]] as const;
+export const analysisViews = [["overview", "贡献排名"], ["analyzer", "分析器"], ["contributors", "贡献者"]] as const;
 
 export function RepositoryAnalysis({ workspace, connectionId, permissions, scope = "connection", refreshVersion = 0 }: { workspace: string; connectionId: string; permissions: Set<string>; scope?: "connection" | "insight"; refreshVersion?: number }) {
   useTranslation("insight-domain");
@@ -47,11 +47,12 @@ export function RepositoryAnalysis({ workspace, connectionId, permissions, scope
     setRefreshKey(value => value + 1);
   };
   const none = useMemo(() => ({}), []);
-  return <div className={scope === "insight" ? "flex min-w-0 shrink-0 flex-col gap-4" : "flex min-h-0 flex-1 flex-col gap-4 overflow-auto"}>
+  const fixedAnalyzer = scope === "insight" && view === "analyzer";
+  return <div className={scope === "insight" ? `flex min-w-0 shrink-0 flex-col gap-4 ${fixedAnalyzer ? "min-[75rem]:min-h-0 min-[75rem]:flex-1" : ""}` : "flex min-h-0 flex-1 flex-col gap-4 overflow-auto"}>
     {scope === "connection" && <ResourceForm config={form} workspace={workspace} permissions={permissions} showViewNavigation={false} />}
-    <section className="flex min-w-0 flex-col gap-4" aria-label={insightText("贡献分析报告")}>
-      <div className="sticky top-0 z-10 flex flex-wrap items-center gap-1 border-b bg-background py-2" aria-label={insightText("报告维度")}>
-        {views.map(([key, label]) => <Button key={key} size="sm" variant={view === key ? "secondary" : "ghost"} aria-pressed={view === key} onClick={() => setReport(key)}>{insightText(label)}</Button>)}
+    <section className={`flex min-w-0 flex-col gap-4 ${fixedAnalyzer ? "min-[75rem]:min-h-0 min-[75rem]:flex-1" : ""}`} aria-label={insightText("贡献分析报告")}>
+      <div className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-1 bg-background" aria-label={insightText("报告维度")}>
+        {scope === "connection" && analysisViews.map(([key, label]) => <Button key={key} size="sm" variant={view === key ? "secondary" : "ghost"} aria-pressed={view === key} onClick={() => setReport(key)}>{insightText(label)}</Button>)}
         <Button type="button" size="sm" variant="outline" className="ml-auto" onClick={() => setRefreshKey(value => value + 1)}><RefreshCw />{commonText("common.refresh")}</Button>
       </div>
       {view === "overview" ? <AnalysisOverview workspace={workspace} connectionId={connectionId} scope={scope} day={utcDay} conditions={none} refreshKey={refreshKey} onOpen={(_kind, dates) => { commit({ ...conditions, since: dates.since!, until: dates.until! }); setReport("analyzer"); }} />

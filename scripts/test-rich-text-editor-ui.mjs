@@ -21,7 +21,7 @@ const html = '<h2>Deployment report</h2>'
   + '<hr><p>Contact <a href="https://example.invalid/support" target="_blank">support</a>.</p>';
 const tableMenu = '表格操作：行、列、删除';
 // A custom theme without a recipe renders as its default base, modern.
-const palettes = ['modern', 'fluent', 'material', 'flexoki', 'neoBrutalism', 'custom'];
+const palettes = ['modern', 'neoBrutalism', 'custom'];
 const modes = ['light', 'dark'];
 
 const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });

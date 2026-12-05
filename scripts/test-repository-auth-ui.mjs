@@ -172,7 +172,7 @@ try {
   await platform.getByRole('navigation',{name:'配置分类'}).getByRole('button',{name:'主机代理',exact:true}).click();
   assert.equal(await platform.getByRole('heading',{name:'主机代理',exact:true}).count(),1,'HostAgent is the settings category; auto-upgrade is a field');
   await platform.getByRole('switch',{name:'主机代理 默认自动升级',exact:true}).waitFor();
-  for (const theme of ['modern','fluent','material','flexoki','neoBrutalism']) {
+  for (const theme of ['modern','neoBrutalism']) {
     for (const dark of [false,true]) {
       await platform.evaluate(({theme,dark})=>{document.documentElement.dataset.theme=theme;document.documentElement.classList.toggle('dark',dark);},{theme,dark});
       // df3ee96 removed the forced heading color bars (test-ui-shell-avatar asserts their absence); themes must not reintroduce them.

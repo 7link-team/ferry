@@ -5,7 +5,7 @@
  */
 import type { ThemeVariables } from "./theme-validation";
 
-export const CUSTOM_BASES = ["modern", "fluent", "material", "flexoki", "neoBrutalism"] as const;
+export const CUSTOM_BASES = ["modern", "neoBrutalism"] as const;
 export const CUSTOM_RADII = ["sharp", "round", "pill"] as const;
 export const CUSTOM_FONTS = ["system", "serif", "mono"] as const;
 export type CustomBase = (typeof CUSTOM_BASES)[number];
@@ -113,18 +113,6 @@ export function recipeVariables(recipe: CustomRecipe, dark: boolean): ThemeVaria
     const shared = { "--primary": r.primary, "--primary-foreground": r.onPrimary, "--ring": r.primary, "--chart-1": r.primary };
     switch (recipe.base) {
       case "modern": Object.assign(vars, shared, { "--sidebar-primary": r.primary, "--sidebar-primary-foreground": r.onPrimary }); break;
-      case "fluent": Object.assign(vars, {
-        "--site-primary": r.primary, "--site-on-primary": r.onPrimary,
-        "--site-primary-hover": `color-mix(in oklab, ${r.primary} 88%, ${r.onPrimary})`, "--site-primary-pressed": `color-mix(in oklab, ${r.primary} 80%, ${dark ? "#ffffff" : "#000000"})`,
-        "--site-pill": r.container, "--site-pill-foreground": r.accentText, "--chart-1": r.accentText,
-      }); break;
-      case "material": Object.assign(vars, shared, {
-        "--md-sys-color-primary": r.primary, "--md-sys-color-on-primary": r.onPrimary, "--md-primary": r.primary,
-        "--md-sys-color-secondary-container": r.container, "--md-sys-color-on-secondary-container": r.onContainer,
-        "--secondary": r.container, "--secondary-foreground": r.onContainer, "--accent": r.container, "--accent-foreground": r.onContainer,
-        "--sidebar-primary": r.container, "--sidebar-primary-foreground": r.onContainer,
-      }); break;
-      case "flexoki": Object.assign(vars, { "--flexoki-cy": r.primary, "--flexoki-on-accent": r.onPrimary }); break;
       case "neoBrutalism": Object.assign(vars, { "--raft-attention-400": r.pastel, "--raft-selected": r.pastelSoft }); break;
     }
   }

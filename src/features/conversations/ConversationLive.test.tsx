@@ -78,6 +78,7 @@ it("shows the run tree under its root message and a status bar above the compose
   await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
   const question = host.querySelector('article[data-message-id="10"]')!;
   expect([...question.querySelectorAll("[data-run-node]")].map(n => n.getAttribute("data-run-node"))).toEqual(["turn:10", "sub:10:t"]);
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-run-pill]")?.click());
   expect(host.querySelectorAll("[data-run-status] [data-run-chip]")).toHaveLength(2);
 });
 
@@ -170,6 +171,7 @@ it("opens a node from the status bar and goes back on close", async () => {
   history.replaceState({}, "", "/");
   serve(() => row("running"), () => ({ nodes: [runNode("turn:10")] }));
   await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-run-pill]")?.click());
   await act(async () => (host.querySelector('[data-run-chip="turn:10"]') as HTMLButtonElement).click());
   const query = new URLSearchParams(location.search);
   expect([query.get("run"), query.get("node")]).toEqual(["10", "turn:10"]);

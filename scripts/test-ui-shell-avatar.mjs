@@ -57,7 +57,7 @@ try {
     check(await header.evaluate(el => el.scrollWidth <= el.clientWidth + 1), label + ' header width');
     check(await page.locator('h1,h2,h3').evaluateAll(nodes => nodes.every(el => ['rgba(0, 0, 0, 0)', 'transparent'].includes(getComputedStyle(el).backgroundColor))), label + ' headings have no forced color bars');
   };
-  for (const palette of ['modern', 'fluent', 'material', 'flexoki', 'neoBrutalism', 'custom']) {
+  for (const palette of ['modern', 'neoBrutalism', 'custom']) {
     for (const mode of ['light', 'dark']) {
       await api('/me/preferences', { theme: { palette, mode, customLight: {}, customDark: {} }, locale: 'zh-CN' }, 'PATCH');
       for (const [name, path] of Object.entries(paths)) {

@@ -157,7 +157,7 @@ try {
       await page.evaluate(() => document.documentElement.classList.remove('dark'));
       console.log('PASS opaque sticky hover cells in light and dark themes');
       const shadowStyles = [];
-      for (const theme of ['modern', 'fluent', 'material', 'flexoki', 'neoBrutalism']) {
+      for (const theme of ['modern', 'neoBrutalism']) {
         for (const dark of [false, true]) {
           await page.evaluate(({ theme, dark }) => {
             document.documentElement.dataset.theme = theme;

@@ -15,9 +15,12 @@ mod ai_model_output;
 mod ai_models;
 mod blueprint_deployments;
 mod chat;
+mod chat_actions;
 pub(crate) mod chat_api;
+mod chat_external_agents;
 mod chat_interactions;
 mod chat_messages;
+mod chat_reminders;
 mod conversations;
 mod deploy_specs;
 mod deployment_failover;
@@ -44,6 +47,8 @@ pub(crate) mod room_threads;
 mod runner_timezones;
 mod scheduler;
 mod session_policy;
+mod shared_channels;
+mod worker_delegations;
 mod workflow_node_logs;
 mod workspace_avatar;
 mod workspace_timezones;
@@ -225,6 +230,11 @@ impl MigratorTrait for Migrator {
             Box::new(room_threads::Migration),
             Box::new(live_execution::Migration),
             Box::new(scheduler::Migration),
+            Box::new(worker_delegations::Migration),
+            Box::new(chat_actions::Migration),
+            Box::new(chat_reminders::Migration),
+            Box::new(chat_external_agents::Migration),
+            Box::new(shared_channels::Migration),
         ]
     }
 }

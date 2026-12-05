@@ -59,7 +59,8 @@ it("renders nothing for a lone private turn with no sub-agents", async () => {
 
 it("puts waiting nodes first in the status bar and highlights them", async () => {
   const nodes = [node("turn:1"), node("turn:2", { waiting: "approval" }), node("turn:3", { state: "completed" })];
-  await act(async () => root.render(<RunStatusBar nodes={nodes} compact={false} onOpen={() => {}} />));
+  await act(async () => root.render(<RunStatusBar nodes={nodes} onOpen={() => {}} />));
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-run-pill]")?.click());
   const chips = [...host.querySelectorAll("[data-run-chip]")];
   expect(chips.map(c => c.getAttribute("data-run-chip"))).toEqual(["turn:2", "turn:1"]);
   expect(chips[0]!.hasAttribute("data-waiting")).toBe(true);
@@ -67,13 +68,13 @@ it("puts waiting nodes first in the status bar and highlights them", async () =>
 });
 
 it("renders no status bar when nothing runs", async () => {
-  await act(async () => root.render(<RunStatusBar nodes={[node("turn:1", { state: "completed" })]} compact={false} onOpen={() => {}} />));
+  await act(async () => root.render(<RunStatusBar nodes={[node("turn:1", { state: "completed" })]} onOpen={() => {}} />));
   expect(host.innerHTML).toBe("");
 });
 
 it("folds into a count pill on phones that opens the list", async () => {
   const open = vi.fn();
-  await act(async () => root.render(<RunStatusBar nodes={[node("turn:1"), node("turn:2")]} compact onOpen={open} />));
+  await act(async () => root.render(<RunStatusBar nodes={[node("turn:1"), node("turn:2")]} onOpen={open} />));
   const pill = host.querySelector("[data-run-pill]") as HTMLButtonElement;
   expect(pill.textContent).toContain(text("runActive", { count: 2 }));
   expect(host.querySelectorAll("[data-run-chip]")).toHaveLength(0);
@@ -96,6 +97,7 @@ it("names who must approve for everyone else", () => {
 });
 
 it("says when some running work did not fit in the status bar", async () => {
-  await act(async () => root.render(<RunStatusBar nodes={[node("turn:1")]} truncated compact={false} onOpen={() => {}} />));
+  await act(async () => root.render(<RunStatusBar nodes={[node("turn:1")]} truncated onOpen={() => {}} />));
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-run-pill]")?.click());
   expect(host.querySelector("[data-run-truncated]")?.textContent).toBe(conversationText("runTruncated"));
 });

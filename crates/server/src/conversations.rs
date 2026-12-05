@@ -1,7 +1,9 @@
 //! Private conversations; HTTP owns authorization, the scheduler owns execution.
+mod actions;
 mod api;
 mod appearance;
 mod approval;
+pub(crate) mod external;
 mod files;
 mod groups;
 mod imports;
@@ -11,9 +13,11 @@ pub(crate) mod messages;
 mod placement;
 mod questions;
 mod relay;
+mod reminders;
 mod room_agents;
 pub(crate) mod run;
 mod runs;
+mod shared;
 mod steers;
 #[cfg(test)]
 mod steers_tests;
@@ -61,6 +65,10 @@ pub fn routes() -> Router<AppState> {
         .merge(relay::routes())
         .merge(threads::routes())
         .merge(interactions::routes())
+        .merge(actions::routes())
+        .merge(reminders::routes())
+        .merge(external::routes())
+        .merge(shared::routes())
         .route(
             "/{workspace}/conversations/{id}/appearance",
             axum::routing::put(appearance::update),
@@ -85,6 +93,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/{workspace}/conversations/{id}/turns/{turn}/question-answers",
             post(questions::answer),
+        )
+        .route(
+            "/{workspace}/conversations/{id}/cancellations",
+            post(cancel_all),
         )
         .route(
             "/{workspace}/conversations/{id}/turns/{turn}/cancellations",
@@ -417,7 +429,7 @@ pub(super) fn pending_in(turn: &turns::Model) -> usize {
 /// group turns whose approval belongs to another member.
 async fn pending_counts(
     db: &impl ConnectionTrait,
-    _scope: &Scope,
+    scope: &Scope,
     rows: &[conversations::Model],
 ) -> Result<HashMap<i64, usize>> {
     let mut counts = HashMap::new();
@@ -433,6 +445,32 @@ async fn pending_counts(
         if count > 0 {
             *counts.entry(turn.conversation_id).or_default() += count;
         }
+    }
+    use crate::entities::ai_chat_actions as cards;
+    let cards = cards::Entity::find()
+        .select_only()
+        .column(cards::Column::ConversationId)
+        .filter(cards::Column::ConversationId.is_in(rows.iter().map(|row| row.id)))
+        .filter(cards::Column::CreatedBy.eq(scope.user.id))
+        .filter(cards::Column::State.eq("pending"))
+        .into_tuple::<i64>()
+        .all(db)
+        .await?;
+    for room in cards {
+        *counts.entry(room).or_default() += 1;
+    }
+    use crate::entities::ai_chat_reminders as reminders;
+    let due = reminders::Entity::find()
+        .select_only()
+        .column(reminders::Column::ConversationId)
+        .filter(reminders::Column::ConversationId.is_in(rows.iter().map(|row| row.id)))
+        .filter(reminders::Column::CreatedBy.eq(scope.user.id))
+        .filter(reminders::Column::State.eq("due"))
+        .into_tuple::<i64>()
+        .all(db)
+        .await?;
+    for room in due {
+        *counts.entry(room).or_default() += 1;
     }
     Ok(counts)
 }
@@ -565,6 +603,15 @@ async fn create(
     scope: Scope,
     Json(body): Json<Create>,
 ) -> Result<(StatusCode, Json<Value>)> {
+    create_conversation(s, scope, body, None).await
+}
+
+async fn create_conversation(
+    s: AppState,
+    scope: Scope,
+    body: Create,
+    action: Option<actions::Submission>,
+) -> Result<(StatusCode, Json<Value>)> {
     scope.require("conversations.create")?;
     if !["private", "group"].contains(&body.kind.as_str()) {
         return Err(bad("conversations.kindInvalid"));
@@ -630,6 +677,27 @@ async fn create(
         .default_approval_mode;
     let extra = groups::prepare(&s, &scope, &body, &agent, &config).await?;
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    let action = match action {
+        Some(submission) => {
+            let card = actions::find(&tx, &scope, submission.room, submission.card).await?;
+            if card.result_conversation_id != 0 {
+                return Ok((
+                    StatusCode::OK,
+                    Json(json!({"id":Id::from(card.result_conversation_id)})),
+                ));
+            }
+            if card.state != "pending" {
+                return Err(conflict());
+            }
+            if !actions::targets_match(&tx, &scope, &card).await? {
+                actions::finish(&s, &tx, &scope, card, "expired", 0).await?;
+                tx.commit().await?;
+                return Err(conflict());
+            }
+            Some(card)
+        }
+        None => None,
+    };
     if available(&tx, &scope, agent_id).await?.revision_id != agent.revision_id {
         return Err(conflict());
     }
@@ -685,6 +753,9 @@ async fn create(
         json!({"name":title,"agent_id":agent_id}),
     )
     .await?;
+    if let Some(card) = action {
+        actions::finish(&s, &tx, &scope, card, "submitted", id.into()).await?;
+    }
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(json!({"id":id}))))
 }
@@ -757,6 +828,8 @@ async fn detail(
     groups::detail(&s.db, &c, &mut value).await?;
     interactions::decorate(&s.db, &scope, &c, &mut value).await?;
     introductions::decorate(&s, &scope, &c, &mut value).await?;
+    value["action_cards"] = json!(actions::list(&s.db, &scope, id).await?);
+    value["reminders"] = json!(reminders::list(&s.db, &scope, id).await?);
     Ok(Json(value))
 }
 #[derive(Deserialize)]
@@ -852,8 +925,17 @@ async fn remove(
         .exec(&tx)
         .await?;
     groups::delete(&tx, id).await?;
+    use crate::entities::ai_worker_delegations as delegations;
+    delegations::Entity::delete_many()
+        .filter(delegations::Column::ConversationId.eq(id))
+        .exec(&tx)
+        .await?;
     threads::delete(&tx, id).await?;
     interactions::delete(&tx, id).await?;
+    actions::delete(&tx, id).await?;
+    reminders::delete(&tx, id).await?;
+    external::delete(&tx, id).await?;
+    shared::delete(&tx, id).await?;
     events::Entity::delete_many()
         .filter(events::Column::ConversationId.eq(id))
         .exec(&tx)
@@ -1125,6 +1207,60 @@ async fn find_turn(
         .await?
         .ok_or_else(ApiError::missing)
 }
+async fn cancel_all(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id)): Path<(String, Id)>,
+) -> Result<Json<Value>> {
+    scope.require("conversations.run")?;
+    scope.require("conversations.update")?;
+    let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    let conversation = find(&tx, &scope, id).await?;
+    if conversation.owner_id != i64::from(scope.user.id) {
+        return Err(ApiError::missing());
+    }
+    let rows = turns::Entity::find()
+        .filter(turns::Column::ConversationId.eq(id))
+        .filter(turns::Column::State.is_in(["queued", "running", "waiting", "held"]))
+        .all(&tx)
+        .await?;
+    let count = rows.len();
+    for row in rows {
+        relay::revoke(&tx, row.id, scope.user.id).await?;
+        apply_cancellation(&tx, row).await?;
+    }
+    if count > 0 {
+        crate::hosts::activity_in(
+            &s,
+            &tx,
+            &scope,
+            "cancel",
+            "conversations",
+            &id,
+            json!({"count":count}),
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"ok":true,"count":count})))
+}
+
+async fn apply_cancellation(conn: &impl ConnectionTrait, mut row: turns::Model) -> Result<()> {
+    if row.state == "waiting" {
+        row.error.clear();
+    }
+    row.state = if row.state == "running" || row.state == "stopping" {
+        "stopping"
+    } else {
+        "cancelled"
+    }
+    .into();
+    row.version += 1;
+    row.updated_at = db::now();
+    row.into_active_model().reset_all().update(conn).await?;
+    Ok(())
+}
+
 async fn cancel(
     State(s): State<AppState>,
     scope: Scope,
@@ -1133,23 +1269,28 @@ async fn cancel(
     scope.require("conversations.run")?;
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
     let c = find(&tx, &scope, id).await?;
-    let mut row = find_turn(&tx, &c, turn).await?;
-    if row.owner_id != i64::from(scope.user.id) {
+    let row = find_turn(&tx, &c, turn).await?;
+    let owns_turn = row.owner_id == i64::from(scope.user.id);
+    let delegated = if owns_turn {
+        false
+    } else if let Some(link) = crate::entities::ai_chat_turns::Entity::find_by_id(turn)
+        .one(&tx)
+        .await?
+        .filter(|link| link.caller_turn_id != 0)
+    {
+        find_turn(&tx, &c, Id::from(link.caller_turn_id))
+            .await?
+            .owner_id
+            == i64::from(scope.user.id)
+    } else {
+        false
+    };
+    if !owns_turn && !delegated {
         return Err(ApiError::missing());
     }
-    if active(&row.state) || row.state == "waiting" {
-        if row.state == "waiting" {
-            row.error.clear();
-        }
-        row.state = if matches!(row.state.as_str(), "queued" | "waiting") {
-            "cancelled"
-        } else {
-            "stopping"
-        }
-        .into();
-        row.version += 1;
-        row.updated_at = db::now();
-        row.into_active_model().reset_all().update(&tx).await?;
+    if active(&row.state) || matches!(row.state.as_str(), "waiting" | "held") {
+        let handed_back = relay::revoke(&tx, row.id, scope.user.id).await?;
+        apply_cancellation(&tx, row).await?;
         crate::hosts::activity_in(
             &s,
             &tx,
@@ -1157,7 +1298,7 @@ async fn cancel(
             "cancel",
             "conversations",
             &id,
-            json!({"turn_id":turn}),
+            json!({"turn_id":turn,"delegation_revoked":handed_back}),
         )
         .await?;
     }

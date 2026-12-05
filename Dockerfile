@@ -9,7 +9,6 @@ COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 COPY index.html tsconfig.json vite.config.ts ./
 COPY scripts/build-raft-theme.mjs ./scripts/build-raft-theme.mjs
-COPY scripts/build-official-themes.mjs ./scripts/build-official-themes.mjs
 COPY src ./src
 # The shared TypeScript project also checks the native launcher's entry point.
 COPY desktop/ui ./desktop/ui

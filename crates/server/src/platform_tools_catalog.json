@@ -1427,10 +1427,8 @@
       "struct Create {\n    #[serde(default)]\n    host_id: Option<Id>,\n    #[serde(default)]\n    agent_id: String,\n    #[serde(default)]\n    title: String,\n    #[serde(default)]\n    cwd: Option<String>,\n    #[serde(default)]\n    permission: Option<ferry_protocol::agent::Permission>,\n    #[serde(default = \"private_kind\")]\n    kind: String,\n    #[serde(default)]\n    member_ids: Vec<Id>,\n    #[serde(default)]\n    agent_ids: Vec<Id>,\n    /// Continue this CLI session from the Agent's fixed host (private only).\n    #[serde(default)]\n    native_session_id: Option<String>,\n}"
     ],
     "permission_checks": [
-      "conversations.create",
-      "hosts.update"
-    ],
-    "permission": "conversations.create"
+      "conversations.create"
+    ]
   },
   {
     "path": "/conversations/{id}",
@@ -1472,6 +1470,20 @@
       "conversations.update"
     ],
     "permission": "conversations.update"
+  },
+  {
+    "path": "/conversations/{id}/action-cards/{card}/decisions",
+    "method": "POST",
+    "handler": "decide",
+    "source": "crates/server/src/conversations/actions.rs",
+    "signature": "async fn decide(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, room, id)): Path<(String, Id, Id)>,\n    Json(body): Json<Decision>,\n) -> Result<(StatusCode, Json<Value>)>",
+    "definitions": [
+      "struct Decision {\n    submit: bool,\n}"
+    ],
+    "permission_checks": [
+      "conversations.create"
+    ],
+    "documentation": "The requested group is created only with the current human submitter's authority."
   },
   {
     "path": "/conversations/{id}/agents",
@@ -1544,6 +1556,20 @@
     "permission": "conversations.update"
   },
   {
+    "path": "/conversations/{id}/cancellations",
+    "method": "POST",
+    "handler": "cancel_all",
+    "source": "crates/server/src/conversations.rs",
+    "signature": "async fn cancel_all(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "conversations.read",
+      "conversations.run",
+      "conversations.update"
+    ],
+    "permission": "conversations.run"
+  },
+  {
     "path": "/conversations/{id}/events",
     "method": "GET",
     "handler": "history",
@@ -1575,11 +1601,42 @@
     "documentation": "One event in full; the list carries only previews of tool output."
   },
   {
+    "path": "/conversations/{id}/external-agents",
+    "method": "GET",
+    "handler": "room_agents",
+    "source": "crates/server/src/conversations/external.rs",
+    "signature": "async fn room_agents(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": []
+  },
+  {
+    "path": "/conversations/{id}/external-agents/{agent}",
+    "method": "DELETE",
+    "handler": "ungrant",
+    "source": "crates/server/src/conversations/external.rs",
+    "signature": "async fn ungrant(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, room, agent)): Path<(String, Id, Id)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "conversations.update"
+    ]
+  },
+  {
+    "path": "/conversations/{id}/external-agents/{agent}",
+    "method": "PUT",
+    "handler": "grant",
+    "source": "crates/server/src/conversations/external.rs",
+    "signature": "async fn grant(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, room, agent)): Path<(String, Id, Id)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "conversations.update"
+    ]
+  },
+  {
     "path": "/conversations/{id}/files",
     "method": "POST",
     "handler": "upload",
     "source": "crates/server/src/conversations/files.rs",
-    "signature": "async fn upload(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    mut data: Multipart,\n) -> Result<(StatusCode, Json<Value>)>",
+    "signature": "async fn upload(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    data: Multipart,\n) -> Result<(StatusCode, Json<Value>)>",
     "definitions": [],
     "permission_checks": [
       "conversations.run"
@@ -1726,7 +1783,7 @@
     "source": "crates/server/src/conversations/interactions.rs",
     "signature": "async fn mark_read(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<Read>,\n) -> Result<Json<Value>>",
     "definitions": [
-      "struct Read {\n    message_id: Id,\n}"
+      "struct Read {\n    pub message_id: Id,\n}"
     ],
     "permission_checks": []
   },
@@ -1759,6 +1816,19 @@
     "permission": "conversations.run"
   },
   {
+    "path": "/conversations/{id}/reminders/{reminder}",
+    "method": "PATCH",
+    "handler": "change",
+    "source": "crates/server/src/conversations/reminders.rs",
+    "signature": "async fn change(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id, reminder)): Path<(String, Id, Id)>,\n    Json(body): Json<ChangeBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct ChangeBody {\n    operation: Operation,\n    version: i64,\n}",
+      "enum Operation {\n    Snooze,\n    Cancel,\n    Complete,\n}"
+    ],
+    "permission_checks": [],
+    "documentation": "Update one personal reminder with optimistic concurrency."
+  },
+  {
     "path": "/conversations/{id}/runs",
     "method": "GET",
     "handler": "runs::runs",
@@ -1778,6 +1848,44 @@
         "name": "before",
         "kind": "param"
       }
+    ]
+  },
+  {
+    "path": "/conversations/{id}/shared-channels",
+    "method": "GET",
+    "handler": "outgoing",
+    "source": "crates/server/src/conversations/shared.rs",
+    "signature": "async fn outgoing(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "conversations.update",
+      "members.update"
+    ]
+  },
+  {
+    "path": "/conversations/{id}/shared-channels",
+    "method": "POST",
+    "handler": "invite",
+    "source": "crates/server/src/conversations/shared.rs",
+    "signature": "async fn invite(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<Invite>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct Invite {\n    target_workspace: Id,\n}"
+    ],
+    "permission_checks": [
+      "conversations.update",
+      "members.update"
+    ]
+  },
+  {
+    "path": "/conversations/{id}/shared-channels/{share}",
+    "method": "DELETE",
+    "handler": "revoke",
+    "source": "crates/server/src/conversations/shared.rs",
+    "signature": "async fn revoke(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id, share)): Path<(String, Id, Id)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "conversations.update",
+      "members.update"
     ]
   },
   {
@@ -1806,8 +1914,7 @@
     "definitions": [],
     "permission_checks": [
       "conversations.read",
-      "conversations.run",
-      "conversations.update"
+      "conversations.run"
     ],
     "permission": "conversations.run"
   },
@@ -1875,6 +1982,20 @@
       "conversations.run"
     ],
     "documentation": "Human-only response to a saved Agent question: continue with arbitrary text\nand/or a suggested option, pause, or abandon. Agents cannot answer themselves.",
+    "permission": "conversations.run"
+  },
+  {
+    "path": "/conversations/{id}/turns/{turn}/reassignments",
+    "method": "POST",
+    "handler": "reassign",
+    "source": "crates/server/src/conversations/relay.rs",
+    "signature": "async fn reassign(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id, turn)): Path<(String, Id, Id)>,\n    Json(body): Json<ReassignBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct ReassignBody {\n    pub(super) room_agent_id: Id,\n}"
+    ],
+    "permission_checks": [
+      "conversations.run"
+    ],
     "permission": "conversations.run"
   },
   {
@@ -2754,6 +2875,48 @@
       "dictionaries.update"
     ],
     "permission": "dictionaries.update"
+  },
+  {
+    "path": "/external-agents",
+    "method": "GET",
+    "handler": "list",
+    "source": "crates/server/src/conversations/external.rs",
+    "signature": "async fn list(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(raw): Query<HashMap<String, String>>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "members.update"
+    ]
+  },
+  {
+    "path": "/external-agents",
+    "method": "POST",
+    "handler": "create",
+    "source": "crates/server/src/conversations/external.rs",
+    "signature": "async fn create(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(body): Json<CreateAgent>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct CreateAgent {\n    name: String,\n}"
+    ],
+    "permission_checks": [
+      "members.update"
+    ]
+  },
+  {
+    "path": "/external-agents/{agent}/credentials",
+    "method": "DELETE",
+    "handler": "revoke",
+    "source": "crates/server/src/conversations/external.rs",
+    "signature": "async fn revoke(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": []
+  },
+  {
+    "path": "/external-agents/{agent}/credentials",
+    "method": "POST",
+    "handler": "rotate",
+    "source": "crates/server/src/conversations/external.rs",
+    "signature": "async fn rotate(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": []
   },
   {
     "path": "/health-checks",
@@ -5286,6 +5449,90 @@
       "settings.update"
     ],
     "permission": "settings.update"
+  },
+  {
+    "path": "/shared-channels",
+    "method": "GET",
+    "handler": "incoming",
+    "source": "crates/server/src/conversations/shared.rs",
+    "signature": "async fn incoming(State(s): State<AppState>, scope: Scope) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "conversations.read",
+      "members.update"
+    ]
+  },
+  {
+    "path": "/shared-channels/{share}",
+    "method": "GET",
+    "handler": "history",
+    "source": "crates/server/src/conversations/shared.rs",
+    "signature": "async fn history(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, share)): Path<(String, Id)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "conversations.read"
+    ]
+  },
+  {
+    "path": "/shared-channels/{share}",
+    "method": "PATCH",
+    "handler": "change",
+    "source": "crates/server/src/conversations/shared.rs",
+    "signature": "async fn change(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(mut body): Json<Decision>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct Decision {\n    version: i64,\n    #[serde(default)]\n    revoke: bool,\n    #[serde(default)]\n    member_ids: Vec<Id>,\n}"
+    ],
+    "permission_checks": [
+      "members.update"
+    ]
+  },
+  {
+    "path": "/shared-channels/{share}/files",
+    "method": "POST",
+    "handler": "upload",
+    "source": "crates/server/src/conversations/shared.rs",
+    "signature": "async fn upload(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, share)): Path<(String, Id)>,\n    data: axum::extract::Multipart,\n) -> Result<(StatusCode, Json<Value>)>",
+    "definitions": [],
+    "permission_checks": [
+      "conversations.read",
+      "conversations.run"
+    ]
+  },
+  {
+    "path": "/shared-channels/{share}/files/{file}",
+    "method": "GET",
+    "handler": "download",
+    "source": "crates/server/src/conversations/shared.rs",
+    "signature": "async fn download(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, share, file)): Path<(String, Id, Id)>,\n    Query(query): Query<files::Download>,\n    headers: axum::http::HeaderMap,\n) -> Result<axum::response::Response>",
+    "definitions": [],
+    "permission_checks": [
+      "conversations.read"
+    ]
+  },
+  {
+    "path": "/shared-channels/{share}/messages",
+    "method": "POST",
+    "handler": "send",
+    "source": "crates/server/src/conversations/shared.rs",
+    "signature": "async fn send(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, share)): Path<(String, Id)>,\n    Json(mut body): Json<Send>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct Send {\n    prompt: String,\n    client_id: String,\n    #[serde(default)]\n    mentions: Vec<Id>,\n    #[serde(default)]\n    attachments: Vec<Attachment>,\n}"
+    ],
+    "permission_checks": [
+      "conversations.read",
+      "conversations.run"
+    ]
+  },
+  {
+    "path": "/shared-channels/{share}/read",
+    "method": "POST",
+    "handler": "read",
+    "source": "crates/server/src/conversations/shared.rs",
+    "signature": "async fn read(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, share)): Path<(String, Id)>,\n    Json(body): Json<interactions::Read>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "conversations.read"
+    ]
   },
   {
     "path": "/tags",

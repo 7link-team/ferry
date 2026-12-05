@@ -134,14 +134,7 @@ pub(super) async fn insert(
     ids.sort();
     ids.dedup();
     for user in ids {
-        let membership = workspace_members::Entity::find()
-            .filter(workspace_members::Column::WorkspaceId.eq(scope.workspace_id))
-            .filter(workspace_members::Column::UserId.eq(user))
-            .filter(workspace_members::Column::State.eq("active"))
-            .count(tx)
-            .await?
-            > 0;
-        if !membership && !(user == scope.user.id && scope.user.is_superadmin) {
+        if !eligible_member(tx, scope, user).await? {
             return Err(ApiError::missing());
         }
         members::Entity::insert(
@@ -166,6 +159,22 @@ pub(super) async fn insert(
             .await?;
     }
     Ok(())
+}
+pub(super) async fn eligible_member(
+    conn: &impl ConnectionTrait,
+    scope: &Scope,
+    user: Id,
+) -> Result<bool> {
+    if user == scope.user.id && scope.user.is_superadmin {
+        return Ok(true);
+    }
+    Ok(workspace_members::Entity::find()
+        .filter(workspace_members::Column::WorkspaceId.eq(scope.workspace_id))
+        .filter(workspace_members::Column::UserId.eq(user))
+        .filter(workspace_members::Column::State.eq("active"))
+        .one(conn)
+        .await?
+        .is_some())
 }
 pub(super) async fn detail(
     conn: &impl ConnectionTrait,
@@ -254,20 +263,14 @@ pub(super) async fn detail(
             "runtime":config["runtime"],"model":config["model"],"revision_id":Id::from(a.revision_id),"avatar":avatar(a.agent_id),"has_model":has_model(a.agent_id),"host":host}));
     }
     value["agents"] = json!(listed);
-    let chat = messages::Entity::find()
-        .filter(messages::Column::ConversationId.eq(c.id))
-        .order_by_asc(messages::Column::Id)
-        .all(conn)
-        .await?;
-    // Platform notices are stored as messages and read in the reader's language.
-    let text = |m: &messages::Model| {
-        if m.role == "notice" {
-            crate::i18n::render_stored(crate::i18n::current_locale(), &m.prompt)
-        } else {
-            m.prompt.clone()
-        }
-    };
-    value["messages"]=json!(chat.iter().map(|m|json!({"id":Id::from(m.id),"owner_id":Id::from(m.owner_id),"role":m.role,"turn_id":m.turn_id.map(Id::from),"reply_to":m.reply_to.map(Id::from),"agent_id":Id::from(m.agent_id),"sender_name":m.sender_name,"prompt":text(m),"attachments":serde_json::from_str::<Value>(&m.attachments).unwrap_or(json!([])),"targets":serde_json::from_str::<Value>(&m.targets).unwrap_or(json!([])),"created_at":m.created_at})).collect::<Vec<_>>());
+    view_messages(conn, c, value).await?;
+    value["shared_members"] = json!(
+        super::shared::guests(conn, c.id.into())
+            .await?
+            .iter()
+            .map(|user| json!({"id":Id::from(user.id),"name":user.name}))
+            .collect::<Vec<_>>()
+    );
     super::threads::detail(conn, c, value).await?;
     let links = links::Entity::find()
         .filter(links::Column::ConversationId.eq(c.id))
@@ -287,6 +290,48 @@ pub(super) async fn detail(
                 }
                 t["hop"] = json!(l.hop);
             }
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn view_messages(
+    conn: &impl ConnectionTrait,
+    c: &conversations::Model,
+    value: &mut Value,
+) -> Result<()> {
+    let chat = messages::Entity::find()
+        .filter(messages::Column::ConversationId.eq(c.id))
+        .order_by_asc(messages::Column::Id)
+        .all(conn)
+        .await?;
+    // Platform notices are stored as messages and read in the reader's language.
+    let text = |m: &messages::Model| {
+        if m.role == "notice" {
+            crate::i18n::render_stored(crate::i18n::current_locale(), &m.prompt)
+        } else {
+            m.prompt.clone()
+        }
+    };
+    value["messages"]=json!(chat.iter().map(|m|json!({"id":Id::from(m.id),"owner_id":Id::from(m.owner_id),"role":m.role,"turn_id":m.turn_id.map(Id::from),"reply_to":m.reply_to.map(Id::from),"agent_id":Id::from(m.agent_id),"sender_name":m.sender_name,"prompt":text(m),"attachments":serde_json::from_str::<Value>(&m.attachments).unwrap_or(json!([])),"targets":serde_json::from_str::<Value>(&m.targets).unwrap_or(json!([])),"created_at":m.created_at})).collect::<Vec<_>>());
+    Ok(())
+}
+
+pub(super) async fn validate_mentions(
+    conn: &impl ConnectionTrait,
+    c: &conversations::Model,
+    ids: &[Id],
+) -> Result<()> {
+    let guests = if ids.is_empty() {
+        vec![]
+    } else {
+        super::shared::guests(conn, c.id.into()).await?
+    };
+    for user in ids {
+        if !guests.iter().any(|guest| guest.id == i64::from(*user))
+            && !member(conn, c, *user).await?
+        {
+            return Err(ApiError::missing());
         }
     }
     Ok(())
@@ -326,6 +371,12 @@ pub(super) async fn finish(
     started: bool,
 ) -> Result<bool> {
     if let Some(link) = links::Entity::find_by_id(row.id).one(tx).await? {
+        if super::relay::delegation(tx, row.id)
+            .await?
+            .is_some_and(|grant| grant.mode == "post_only")
+        {
+            return Ok(true);
+        }
         let mut a = agents::Entity::find_by_id(link.chat_agent_id)
             .one(tx)
             .await?
@@ -395,11 +446,7 @@ pub(super) async fn send_message(
     if body.mentions.len() > 100 {
         return Err(invalid());
     }
-    for user in &body.mentions {
-        if !member(&tx, &c, *user).await? {
-            return Err(ApiError::missing());
-        }
-    }
+    validate_mentions(&tx, &c, &body.mentions).await?;
     files::validate_refs(&tx, &scope, id, &body.attachments).await?;
     if !is_group(&tx, id).await? {
         return Err(invalid());
@@ -556,6 +603,12 @@ async fn context_in(
     budget: usize,
     limit: Option<u64>,
 ) -> Result<String> {
+    if super::relay::delegation(conn, row.id)
+        .await?
+        .is_some_and(|grant| grant.mode == "post_only")
+    {
+        return Ok(String::new());
+    }
     let Some(link) = links::Entity::find_by_id(row.id).one(conn).await? else {
         return Ok(String::new());
     };
@@ -663,7 +716,7 @@ async fn roster(conn: &impl ConnectionTrait, conversation: i64, me: i64) -> Resu
         ));
     }
     out.push_str(&format!(
-        "To hand work to another Agent (report a failing API call, announce a contract change, ask for a fix), call ferry_request POST /conversations/{}/relay with {{\"agents\":[room Agent ids],\"text\":\"...\"}}. It needs no approval. Their reply arrives later as a new message to you; do not poll or wait for it. Pipelines and workflows you create or run here are tracked as threads in this room: when a run finishes, its result arrives as a new message to you, so do not poll run status in a loop.\n</room_agents>\n\n",
+        "To delegate a task, call ferry_request POST /conversations/{}/relay with {{\"agents\":[room Agent ids],\"text\":\"...\",\"task_id\":\"stable-id\"}}. Reuse task_id (at most 64 bytes) across turns under the same root. Set delegation_mode to post_only for a Worker that only needs to report back, or omit it for normal execution. Use report_only: true when replying with progress or results to the assigning Agent; the report is posted without starting another turn. For other relays, reuse a request_id (at most 80 bytes) on retry. Relay needs no approval. Read reports in the room when they arrive. Pipelines and workflows you start are tracked as threads and send a follow-up when they finish. Avoid polling or asking another Agent to repeat an existing task.\n</room_agents>\n\n",
         Id::from(conversation)
     ));
     Ok(out)

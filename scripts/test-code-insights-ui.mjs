@@ -12,10 +12,12 @@ async function chooseNative(control, value) {
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { resolve } from "node:path";
 import { createServer, preview } from "vite";
 import { chromium } from "playwright";
 
-const output = "data/maintenance/code-insights-ui";
+const output = resolve(process.env.LOCALAPPDATA || tmpdir(), "ferry-verification", "code-insights-ui");
 await mkdir(output, { recursive: true });
 const sourceMode = process.env.CODE_INSIGHTS_UI_SOURCE === "1";
 const liveOrigin = process.env.CODE_INSIGHTS_UI_URL;
@@ -282,6 +284,32 @@ try {
       contributor_id: "123",
     },
   ];
+  const savedAliases = insight.aliases;
+  insight.aliases = [...savedAliases, ...Array.from({ length: 24 }, (_, index) => ({
+    name: index === 0 ? "LongName".repeat(22) : `Contributor ${index}`,
+    email: `contributor-${index}@example.invalid`,
+    nickname: `Alias ${index}`,
+  }))];
+  await page.goto(origin + "/zh-CN/workspaces/2/code-insights/31?tab=authors");
+  const aliasTable = page.getByRole("table").filter({ has: page.getByRole("columnheader", { name: "提交邮箱" }) });
+  await aliasTable.getByText("Alias 23", { exact: true }).waitFor();
+  for (const width of [1366, 900, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    const layout = await aliasTable.evaluate(table => {
+      const headings = [...table.tHead.rows[0].cells].map(cell => cell.getBoundingClientRect().left);
+      const rows = [...table.tBodies[0].rows];
+      return {
+        rows: rows.length,
+        aligned: rows.every(row => [...row.cells].every((cell, index) =>
+          Math.abs(cell.getBoundingClientRect().left - headings[index]) < 1)),
+        overflow: document.documentElement.scrollWidth > innerWidth + 1,
+      };
+    });
+    assert.deepEqual(layout, { rows: 25, aligned: true, overflow: false });
+    await page.screenshot({ path: `${output}/author-table-${width}.png` });
+  }
+  insight.aliases = savedAliases;
+  await page.setViewportSize({ width: 1366, height: 900 });
   await page.goto(origin + "/zh-CN/workspaces/2/code-insights/31?tab=authors");
   assert.equal(await page.locator("input,textarea,select").count(),0);
   await page.getByRole("link", {name: "\u7f16\u8f91", exact:true}).click();
@@ -404,7 +432,7 @@ try {
   const viewBar = page.getByLabel('报告维度');
   assert.equal(await viewBar.evaluate(element => getComputedStyle(element).position), 'sticky', 'The view tabs stay in reach while reading');
   assert(await viewBar.evaluate(element => Math.abs(element.getBoundingClientRect().top - element.closest('[role="tabpanel"]').getBoundingClientRect().top) <= 1), 'Scrolled view tabs stick to the panel top');
-  await viewBar.getByRole('button', { name: '贡献排名', exact: true }).waitFor();
+  await page.getByRole('tab', { name: '贡献排名', exact: true }).waitFor();
   holdReports = true;
   reportGate = new Promise(resolve => { releaseReports = resolve; });
   const beforeReports = reportReads;
@@ -429,7 +457,7 @@ try {
   await taskStatus.getByText('12 仓库', { exact: false }).waitFor();
   await taskStatus.locator('summary').filter({ hasText: '各仓库覆盖与任务状态' }).click();
   await taskStatus.getByRole('button', { name: /定时刷新/ }).click();
-  await page.getByRole('tab', { name: '分析看板', exact: true }).click();
+  await page.getByRole('tab', { name: '贡献排名', exact: true }).click();
   await page.getByText('300', { exact: true }).first().waitFor();
   await page.waitForTimeout(250);
   reportVersion = 4;
@@ -443,8 +471,8 @@ try {
   await page.screenshot({ path: `${output}/refresh-controls-mobile.png` });
   await page.setViewportSize({ width: 1366, height: 900 });
   await page.screenshot({ path: `${output}/refresh-controls-desktop.png` });
-  await page.getByRole('tab', { name: '分析看板', exact: true }).click();
-  await page.getByLabel('报告维度').getByRole('button', { name: '分析器', exact: true }).click();
+  await page.getByRole('tab', { name: '贡献排名', exact: true }).click();
+  await page.getByRole('tab', { name: '分析器', exact: true }).click();
   await page.getByText('Author 0', { exact: true }).first().waitFor();
   for (const region of ['条件过滤', '贡献者统计', '提交日志']) await page.getByLabel(region, { exact: true }).waitFor();
   const columns = await page.evaluate(() => ['条件过滤', '贡献者统计', '提交日志'].map(label => Math.round(document.querySelector(`[aria-label="${label}"]`).getBoundingClientRect().left)));

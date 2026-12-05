@@ -2,6 +2,8 @@ import { useWorkspaceTimezone, formatDate, dayKey } from "../../shared/timezone"
 import { ConversationMembers, type ConversationMember } from "./ConversationMembers";
 import { normalizeRoom } from "./room-agents";
 import { HeldRelays, RoomControls } from "./room-controls";
+import { ExternalAgents } from "./ExternalAgents";
+import { SharedChannels } from "./SharedChannels";
 import { RoomThreadList, RoomThreadPanel, type RoomThread } from "./RoomThreads";
 import { InlineAlert } from "../../shared/ui/inline-alert";
 import { cliToolLabel } from "../../shared/forms/cli-tools";
@@ -15,7 +17,6 @@ import { buildForest, withApprovers, type LiveEvent, type RunNode } from "./run-
 import { RunTreeBlock } from "./RunTreeBlock";
 import { RunStatusBar } from "./RunStatusBar";
 import { RunThreadPanel } from "./RunThreadPanel";
-import { usePhone } from "../../shared/ui/use-phone";
 import { base } from "../../shared/api/resource";
 import { AlertDialog, Dialog } from "radix-ui";
 import { toast } from "sonner";
@@ -61,6 +62,16 @@ import {
   type Decision,
 } from "./TurnActivity";
 export type ConversationDraft = ComposerDraft;
+type OutgoingMessage = {
+  client_id: string;
+  prompt: string;
+  attachments: Attachment[];
+  reply_to?: string | undefined;
+  agents: string[];
+  mentions: string[];
+  receipt?: string | undefined;
+  error?: string | undefined;
+};
 interface Turn {
   id: string;
   owner_id: string;
@@ -120,6 +131,7 @@ interface ConversationData {
   /** False when the Agent has no configured model and therefore cannot run. */
   agent_has_model?: boolean;
   members: { id: string; name: string; avatar?: AvatarValue }[];
+  shared_members?: { id: string; name: string }[];
   agents: { id: string; name: string; state: string; avatar?: AvatarValue; runtime?: string; model?: string; revision_id?: string; host?: BoundHost | null; room_agent_id?: string; agent_id?: string; added_by?: string; sponsor_name?: string; approval_mode?: string }[];
   messages: ChatMessage[];
   id: string;
@@ -135,6 +147,22 @@ interface ConversationData {
   owner_id: string;
   members_version: string;
   threads?: RoomThread[];
+  action_cards?: {
+    id: string;
+    state: "pending" | "submitted" | "rejected" | "expired";
+    title: string;
+    targets: { id: string; name: string }[];
+    members: string[];
+    result_id: string;
+  }[];
+  reminders?: {
+    id: string;
+    title: string;
+    state: "scheduled" | "due" | "cancelled" | "completed";
+    due_at: number;
+    triggered_at: number;
+    version: number;
+  }[];
 }
 /** Pages of finished runs fetched at most, back to the oldest loaded message. */
 const RUN_PAGES = 20;
@@ -248,6 +276,7 @@ export function Conversation({
   onDeleted,
   onOpenConversation,
   onPendingChange,
+  onRead,
   initialSnapshot,
   onSnapshotChange,
   navigationAction,
@@ -262,6 +291,7 @@ export function Conversation({
   onDeleted?: () => void;
   onOpenConversation?: (id: string) => void;
   onPendingChange?: (id: string, count: number) => void;
+  onRead?: () => void;
   initialSnapshot?: ConversationSnapshot | undefined;
   onSnapshotChange?: (snapshot: ConversationSnapshot | undefined) => void;
   navigationAction?: ReactNode;
@@ -334,9 +364,17 @@ export function Conversation({
   const [newBelow, setNewBelow] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const pending = useRef<{ signature: string; client_id: string } | undefined>(
-    undefined,
-  );
+  const [outgoing, setOutgoing] = useState<OutgoingMessage[]>([]);
+  const sending = useRef(false);
+  useEffect(() => {
+    if (!data) return;
+    setOutgoing(previous => {
+      const remaining = previous.filter(message => !message.receipt || !data.messages.some(
+        item => item.id === message.receipt || (item.role === "user" && item.turn_id === message.receipt),
+      ));
+      return remaining.length === previous.length ? previous : remaining;
+    });
+  }, [data, outgoing]);
   const cursor = useRef(restored?.cursor ?? 0);
   // The last conversation snapshot applied, so an unchanged poll renders nothing.
   const applied = useRef("");
@@ -397,7 +435,8 @@ export function Conversation({
   // Count actionable requests, matching the conversation list API.
   const attention = useMemo(() => {
     const turns = new Set<string>();
-    let count = 0;
+    let count = (data?.action_cards?.filter(card => card.state === "pending").length ?? 0)
+      + (data?.reminders?.filter(reminder => reminder.state === "due").length ?? 0);
     for (const turn of data?.turns ?? []) {
       for (const decision of Object.values(turn.decisions)) {
         if (!awaitingDecision(turn, decision)) continue;
@@ -406,7 +445,7 @@ export function Conversation({
       }
     }
     return { turns, count };
-  }, [data?.turns]);
+  }, [data?.turns, data?.action_cards, data?.reminders]);
   useEffect(() => {
     if (data) onPendingChange?.(id, attention.count);
   }, [id, data, attention.count, onPendingChange]);
@@ -416,7 +455,7 @@ export function Conversation({
   const lastMessage = data?.messages.at(-1)?.id;
   const executing = !!data?.turns.some((turn) => active(turn.state));
   useEffect(() => {
-    if (!lastMessage || activity !== "allMessages" || thread || executing)
+    if (!lastMessage || activity !== "allMessages" || thread)
       return;
     const mark = () => {
       if (
@@ -430,8 +469,13 @@ export function Conversation({
       void api(endpoint + "/read", {
         method: "POST",
         body: JSON.stringify({ message_id: lastMessage }),
+      }).then(() => {
+        setData(previous => previous ? { ...previous, messages: previous.messages.map(message =>
+          BigInt(message.id) <= BigInt(lastMessage) && message.unread ? { ...message, unread: false } : message,
+        ) } : previous);
+        onRead?.();
       }).catch(() => {
-        readCursor.current = "";
+        if (readCursor.current === lastMessage) readCursor.current = "";
       });
     };
     mark();
@@ -444,7 +488,7 @@ export function Conversation({
       document.removeEventListener("visibilitychange", mark);
       node?.removeEventListener("scroll", mark);
     };
-  }, [lastMessage, endpoint, activity, thread, executing]);
+  }, [lastMessage, endpoint, activity, thread, onRead]);
   const liveFeed = useLive(endpoint, {
     cursor,
     load: async (signal) => {
@@ -466,7 +510,6 @@ export function Conversation({
     },
   });
   const connection = liveFeed.connection;
-  const phone = usePhone();
   // Finished trees come from /runs; live ones replace them by root.
   const [listed, setListed] = useState<RunNode[]>([]);
   const liveRoots = useMemo(
@@ -544,7 +587,7 @@ export function Conversation({
     if (follow.current && scroll.current)
       scroll.current.scrollTop = scroll.current.scrollHeight;
     else if (data?.messages.length) setNewBelow(true);
-  }, [messageVersion, data?.turns.length, events.length]);
+  }, [messageVersion, data?.turns.length, events.length, outgoing.length]);
   const loaded = !!data;
   useEffect(() => {
     const node = scroll.current;
@@ -585,12 +628,12 @@ export function Conversation({
       ...turn, decisions: { ...turn.decisions, [request]: { ...turn.decisions[request]!, ...patch } },
     } : turn) } : previous);
   }
-  async function act(path: string, body: unknown = {}, committed?: () => void) {
+  async function act(path: string, body: unknown = {}, committed?: () => void, method = "POST") {
     setError("");
     setBusy(true);
     try {
       await api(endpoint + path, {
-        method: "POST",
+        method,
         body: JSON.stringify(body),
       });
       const revision = ++decisionRevision.current;
@@ -626,59 +669,56 @@ export function Conversation({
     const replyTo = followUp ? undefined : retry ? data?.messages.find(message => message.role === "user" && message.turn_id === retry.id)?.reply_to : thread;
     const sendTargets = followUp ? followUp.targets : targets;
     const sendMentions = followUp ? [] : mentions;
-    if ((!prompt.trim() && !files.length) || !runnable || busy) return false;
+    if ((!prompt.trim() && !files.length) || !runnable || busy || sending.current) return false;
     if (current && data?.kind !== "group") {
       // Keep the draft; it is sent once this reply finishes.
       if (!retry && !followUp) setQueue({ after: current.id, state: "waiting" });
       return false;
     }
-    const signature = JSON.stringify({
-      prompt,
-      attachments: files,
-      retry: retry?.id,
-      targets: sendTargets,
-      mentions: sendMentions,
-      thread: replyTo,
-    });
-    if (pending.current?.signature !== signature)
-      pending.current = { signature, client_id: randomUUID() };
+    const message = { client_id: randomUUID(), prompt, attachments: files, reply_to: replyTo || undefined, agents: sendTargets, mentions: sendMentions };
+    if (!retry && !followUp) {
+      setDraft("");
+      setAttachments([]);
+      setTargets([]);
+      setMentions([]);
+      setThread("");
+    }
+    follow.current = true;
+    return deliver(message);
+  }
+  async function deliver(message: OutgoingMessage): Promise<boolean> {
+    if (!runnable || busy || sending.current || (current && data?.kind !== "group")) return false;
+    sending.current = true;
+    const pending = { ...message, error: undefined };
+    setOutgoing(previous => [...previous.filter(item => item.client_id !== message.client_id), pending]);
+    const update = (changes: Partial<OutgoingMessage>) => setOutgoing(previous => previous.map(
+      item => item.client_id === message.client_id ? { ...item, ...changes } : item,
+    ));
     setError("");
     setBusy(true);
     try {
       if (recoverable && data) {
         await api(endpoint, {
           method: "PATCH",
-          body: JSON.stringify({title: data.title, state: "active", version: data.version}),
+          body: JSON.stringify({ title: data.title, state: "active", version: data.version }),
         });
       }
-      await api(endpoint + (data?.kind === "group" ? "/messages" : "/turns"), {
+      const { client_id, prompt, attachments, reply_to, agents, mentions } = message;
+      const receipt = await api<{ id: string }>(endpoint + (data?.kind === "group" ? "/messages" : "/turns"), {
         method: "POST",
-        body: JSON.stringify({
-          prompt,
-          attachments: files,
-          client_id: pending.current.client_id,
-          ...(replyTo ? { reply_to: replyTo } : {}),
-          ...(data?.kind === "group" ? { agents: sendTargets, mentions: sendMentions } : {}),
-        }),
+        body: JSON.stringify({ client_id, prompt, attachments, reply_to, ...(data?.kind === "group" ? { agents, mentions } : {}) }),
       });
-      if (!retry && !followUp) {
-        setDraft("");
-        setAttachments([]);
-        setTargets([]);
-        setMentions([]);
-        setThread("");
-      }
-      pending.current = undefined;
-      follow.current = true;
-      setData(await fetchConversation(endpoint));
+      update({ receipt: receipt.id });
+      const latest = await fetchConversation(endpoint).catch(() => undefined);
+      if (latest) setData(latest);
       return true;
     } catch (cause) {
-      setError(errorText(cause));
-      // Recovery may have succeeded before a send/network failure. Keep the
-      // server version fresh so the next explicit retry can reuse client_id.
-      setData(await fetchConversation(endpoint).catch(() => data));
+      update({ error: errorText(cause) });
+      const latest = await fetchConversation(endpoint).catch(() => undefined);
+      if (latest) setData(latest);
       return false;
     } finally {
+      sending.current = false;
       setBusy(false);
     }
   }
@@ -823,12 +863,18 @@ export function Conversation({
               {data.kind === "group" ? <Users /> : <Info />}<span data-conversation-action-label className="md:hidden">{t(data.kind === "group" ? "conversationMembers" : "conversationInfo")}</span>
             </Button>
             {data.can_manage && <div onClick={() => setMoreOpen(false)}>{headerActions}</div>}
+            {data.can_manage && permissions.has("conversations.run") && permissions.has("conversations.update") &&
+              data.turns.some(turn => ["queued", "running", "waiting", "held"].includes(turn.state)) && (
+                <Button variant="ghost" size="sm" disabled={busy} onClick={() => { setMoreOpen(false); void act("/cancellations"); }}>
+                  {t("stopAllRuns")}
+                </Button>
+            )}
             {data.can_manage && (
               <Button
                 variant="ghost"
                 size="icon"
                 aria-label={t("deleteConversation")}
-                disabled={data.turns.some((turn) => active(turn.state))}
+                disabled={busy || data.turns.some(turn => active(turn.state) || turn.state === "waiting")}
                 onClick={() => { setMoreOpen(false); setConfirmDelete(true); }}
               >
                 <Trash2 /><span data-conversation-action-label className="md:hidden">{t("deleteConversation")}</span>
@@ -901,7 +947,7 @@ export function Conversation({
               </p>
             </div>
           </button>
-          <div className="hidden min-w-0 max-w-full flex-wrap items-center gap-1 md:flex">{managementActions}</div>
+          <div className="ml-auto flex shrink-0 items-center gap-1"><RunStatusBar nodes={liveNodes} truncated={liveFeed.truncated} onOpen={openRun} /><div className="hidden min-w-0 max-w-full flex-wrap items-center gap-1 md:flex">{managementActions}</div></div>
           <Dialog.Root open={moreOpen} onOpenChange={setMoreOpen}>
             <Dialog.Trigger asChild><Button data-conversation-more variant="ghost" size="icon" className="relative size-11 shrink-0 md:hidden" aria-label={t("conversationActions") + (attention.count ? ` · ${t("pendingFilter")} ${attention.count}` : "")}><Ellipsis />{attention.count > 0 && <span data-conversation-pending-indicator aria-hidden="true" className="absolute -right-1 top-0 min-w-4 rounded-full bg-primary px-1 text-[10px] leading-4 text-primary-foreground">{attention.count}</span>}</Button></Dialog.Trigger>
             <Dialog.Portal><Dialog.Overlay className="fixed inset-0 z-50 bg-black/40" /><Dialog.Content data-conversation-actions aria-describedby={undefined} className="dialog-shell fixed left-1/2 top-1/2 z-50 w-[min(28rem,calc(100vw-1.5rem))] -translate-x-1/2 -translate-y-1/2 rounded-2xl border bg-background p-4 shadow-xl" onCloseAutoFocus={event => { if (searchOpen) { event.preventDefault(); searchInput.current?.focus(); } else if (infoOpen || confirmDelete) event.preventDefault(); }}>
@@ -959,8 +1005,12 @@ export function Conversation({
             ?.scrollIntoView({ block: "center", behavior: "smooth" }));
         }} ownerId={data.owner_id} viewerId={data.viewer_id} primaryAgentId={data.agent_id}
         onOpenConversation={onOpenConversation}
-        roomControls={data.kind === "group" ? <RoomControls workspace={workspace} endpoint={endpoint} relayEnabled={data.config.relay_enabled !== false}
-          canRun={permissions.has("conversations.run")} onChanged={async () => setData(await fetchConversation(endpoint))} /> : null}
+        roomControls={data.kind === "group" ? <>
+          <RoomControls workspace={workspace} endpoint={endpoint} relayEnabled={data.config.relay_enabled !== false}
+            canRun={permissions.has("conversations.run")} onChanged={async () => setData(await fetchConversation(endpoint))} />
+          {data.can_manage && permissions.has("members.update") && <ExternalAgents workspace={workspace} room={id} endpoint={endpoint} />}
+          {data.can_manage && permissions.has("members.update") && <SharedChannels workspace={workspace} endpoint={endpoint} manage canSend={false} />}
+        </> : null}
         onApprovalMode={async (agentId, mode) => {
           await api(`${endpoint}/agents/${agentId}`, { method: "PATCH", body: JSON.stringify({ approval_mode: mode }) });
           setData(await fetchConversation(endpoint));
@@ -1012,7 +1062,7 @@ export function Conversation({
         <div className={`mx-auto w-full max-w-4xl ${!data.turns.length && !data.messages.length ? "flex min-h-full flex-col" : ""}`}>
           {activity !== "allMessages" &&
             (activity === "pending"
-              ? !attention.turns.size
+              ? !attention.count
               : !data.messages.some((m) =>
                   activity === "unread"
                     ? m.unread
@@ -1465,6 +1515,65 @@ export function Conversation({
                 </Fragment>
               );
             })}
+          {!search && (activity === "allMessages" || activity === "pending") && data.action_cards
+            ?.filter(card => activity !== "pending" || card.state === "pending")
+            .map(card => (
+              <section key={card.id} aria-label={t("actionCardCreateGroup")} className="my-3 min-w-0 space-y-2 rounded-lg border bg-card p-3 text-sm">
+                <h3 className="font-semibold">{t("actionCardCreateGroup")}</h3>
+                {card.title && <p className="[overflow-wrap:anywhere]">{card.title}</p>}
+                <p className="text-muted-foreground [overflow-wrap:anywhere]">{[...card.targets.map(agent => agent.name), ...card.members].join(", ")}</p>
+                {card.state === "pending" ? (
+                  <div className="flex flex-wrap gap-2">
+                    <Button className="min-h-11" disabled={busy || !permissions.has("conversations.create")} onClick={() => void act(`/action-cards/${card.id}/decisions`, { submit: true })}>{t("actionCardCreateGroup")}</Button>
+                    <Button className="min-h-11" variant="outline" disabled={busy} onClick={() => void act(`/action-cards/${card.id}/decisions`, { submit: false })}>{t("actionCardReject")}</Button>
+                  </div>
+                ) : card.state === "submitted" ? (
+                  <a className="inline-flex min-h-11 items-center text-primary underline"
+                    href={`/${i18n.language}/workspaces/${encodeURIComponent(workspace)}/conversations/${encodeURIComponent(card.result_id)}`}
+                    onClick={event => {
+                      if (!onOpenConversation || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                      event.preventDefault();
+                      onOpenConversation(card.result_id);
+                    }}>{t("actionCardOpenGroup")}</a>
+                ) : (
+                  <p role="status">{t(card.state === "rejected" ? "actionCardRejected" : "actionCardExpired")}</p>
+                )}
+              </section>
+            ))}
+          {!search && (activity === "allMessages" || activity === "pending") && data.reminders
+            ?.filter(reminder => activity !== "pending" || reminder.state === "due")
+            .map(reminder => {
+              const available = reminder.state === "scheduled" || reminder.state === "due";
+              const change = (operation: "snooze" | "cancel" | "complete") => void act(
+                `/reminders/${reminder.id}`, { operation, version: reminder.version }, undefined, "PATCH",
+              );
+              return (
+                <section key={reminder.id} className="my-3 min-w-0 space-y-2 rounded-lg border bg-card p-3 text-sm" aria-label={t("reminder")}>
+                  <h3 className="font-semibold [overflow-wrap:anywhere]">{reminder.title}</h3>
+                  <p className="text-muted-foreground">
+                    {t(`reminderState.${reminder.state}`)} · {formatDate(reminder.due_at, timezone, "datetime", i18n.language)}
+                  </p>
+                  {reminder.triggered_at > 0 && <p className="text-muted-foreground">{t("reminderTriggered")} · {formatDate(reminder.triggered_at, timezone, "datetime", i18n.language)}</p>}
+                  {available && <div className="flex flex-wrap gap-2">
+                    {reminder.state === "due" && <Button className="min-h-11" disabled={busy} onClick={() => change("complete")}>{t("reminderComplete")}</Button>}
+                    <Button className="min-h-11" variant="outline" disabled={busy} onClick={() => change("snooze")}>{t("reminderSnooze")}</Button>
+                    <Button className="min-h-11" variant="ghost" disabled={busy} onClick={() => change("cancel")}>{t("reminderCancel")}</Button>
+                  </div>}
+                </section>
+              );
+            })}
+          {activity === "allMessages" && !search && outgoing.map(message => (
+            <article key={message.client_id} className="my-3 flex min-w-0 flex-col items-end gap-1 px-2">
+              <div className="max-w-[85%] min-w-0 rounded-xl bg-primary/10 px-3 py-2 text-sm">
+                <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{message.prompt}</p>
+                {message.attachments.map((attachment, index) => <AttachmentView key={index} attachment={attachment} endpoint={endpoint} />)}
+              </div>
+              {message.error ? <div className="flex max-w-full flex-wrap items-center gap-2 text-xs text-destructive">
+                <span role="alert">{t("messageSendFailed")} {message.error}</span>
+                <Button type="button" size="sm" variant="ghost" className="min-h-11" disabled={busy || !runnable || (!!current && data.kind !== "group")} onClick={() => void deliver(message)}>{t("resendMessage")}</Button>
+              </div> : !message.receipt && <span role="status" className="text-xs text-muted-foreground">{t("messageSending")}</span>}
+            </article>
+          ))}
         </div>
       </div>
       {newBelow && !search && (
@@ -1504,7 +1613,6 @@ export function Conversation({
       {data.kind === "group" && data.turns.some(turn => turn.state === "held") && (
         <HeldRelays endpoint={endpoint} onChanged={async () => setData(await fetchConversation(endpoint))} />
       )}
-      <RunStatusBar nodes={liveNodes} truncated={liveFeed.truncated} compact={phone} onOpen={openRun} />
       {runView && (
         <RunThreadPanel
           endpoint={endpoint}
@@ -1513,6 +1621,7 @@ export function Conversation({
           nodes={[...listed, ...liveNodes]}
           events={events as LiveEvent[]}
           canAct={(turnId) => permissions.has("conversations.run") && data.turns.find((turn) => turn.id === turnId)?.owner_id === data.viewer_id}
+          reassignAgents={data.agents.filter(agent => agent.state === "active").map(agent => ({ id: agent.room_agent_id ?? agent.id, name: agent.name }))}
           onSelect={selectRunNode}
           onClose={closeRun}
           onQueue={async (text, turnId) => {
@@ -1571,7 +1680,7 @@ export function Conversation({
             current={current}
             group={data.kind === "group"}
             agents={data.agents ?? []}
-            people={data.members.filter((m) => m.id !== data.viewer_id)}
+            people={[...new Map([...data.members, ...(data.shared_members ?? [])].map(member => [member.id, member])).values()].filter(member => member.id !== data.viewer_id)}
             onStop={() => {
               if (current) void act(`/turns/${current.id}/cancellations`);
             }}

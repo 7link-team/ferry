@@ -30,6 +30,7 @@ import {
 import { conversationText as t } from "../../features/conversations/resource-config";
 import { InlineAlert } from "../../shared/ui/inline-alert";
 import { usePhone } from "../../shared/ui/use-phone";
+import { SharedChannels } from "../../features/conversations/SharedChannels";
 
 interface Summary {
   id: string;
@@ -86,6 +87,7 @@ export function ConversationsWorkspace({
   // Phones work like messaging apps: the list first, a conversation as its own page.
   const phone = usePhone();
   const [revision, setRevision] = useState(0);
+  const refreshAfterRead = useCallback(() => setRevision(value => value + 1), []);
   const [activePending, setActivePending] = useState<{ id: string; count: number }>();
   const updatePending = useCallback((id: string, count: number) => {
     setActivePending(previous => previous?.id === id && previous.count === count ? previous : { id, count });
@@ -213,6 +215,9 @@ export function ConversationsWorkspace({
   const closeForm = () => go(selected, selected ? "view" : "list");
   const sidebar = (
     <>
+      <div className="px-3 pt-3">
+        <SharedChannels workspace={workspace} manage={permissions.has("members.update")} canSend={permissions.has("conversations.run")} />
+      </div>
       <div className="space-y-3 border-b border-sidebar-border p-4">
         <div className="flex items-center justify-between gap-2">
           <h1 className="text-sm font-semibold">{t("conversationList")}</h1>
@@ -385,6 +390,7 @@ export function ConversationsWorkspace({
             initialDraft={drafts.current.get(selected)}
             initialSnapshot={session.snapshot}
             onSnapshotChange={saveSnapshot}
+            onRead={refreshAfterRead}
             onDraftChange={saveDraft}
             onPendingChange={updatePending}
             onOpenConversation={id => { setRevision(value => value + 1); go(id, "view"); }}
@@ -434,6 +440,7 @@ export function ConversationsWorkspace({
                   {t("newConversation")}
                 </Button>
               )}
+              {phone && <SharedChannels workspace={workspace} manage={permissions.has("members.update")} canSend={permissions.has("conversations.run")} />}
             </div>
           </>
         )}

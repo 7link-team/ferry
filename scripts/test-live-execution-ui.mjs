@@ -105,6 +105,7 @@ try {
         const pill = page.locator('[data-run-pill]');
         await check(async () => (await box(pill)).height >= 44, 'status pill is at least 44px tall');
       } else {
+        await page.locator('[data-run-pill]').click();
         await check(async () => (await page.locator('[data-run-chip]').first().getAttribute('data-waiting')) !== null, 'waiting node leads the status bar');
       }
       await page.screenshot({ path: `${shots}/${run.name}-feed.png`, fullPage: false });

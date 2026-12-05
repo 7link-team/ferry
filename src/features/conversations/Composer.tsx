@@ -67,6 +67,7 @@ function remember(key: string, value: string) {
 }
 export function Composer({
   endpoint,
+  messageId = "conversation-message",
   draft,
   onChange,
   onSend,
@@ -86,6 +87,7 @@ export function Composer({
   reply?: { name: string; text: string } | undefined;
   onCancelReply?: () => void;
   endpoint: string;
+  messageId?: string;
   draft: ComposerDraft;
   onChange: (value: ComposerDraft) => void;
   onSend: () => Promise<void>;
@@ -598,13 +600,13 @@ export function Composer({
             </Button>
           </div>
         )}
-        <label htmlFor="conversation-message" className="sr-only">
+        <label htmlFor={messageId} className="sr-only">
           {t("prompt")}
         </label>
         <textarea
           ref={textarea}
           rows={1}
-          id="conversation-message"
+          id={messageId}
           value={draft.prompt}
           disabled={locked || recording}
           style={{ height }}

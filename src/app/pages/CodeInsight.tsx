@@ -11,7 +11,7 @@ import { RemoteResourceHeading } from "../../shared/ui/resource-heading";
 import { ResourceForm } from "../resources/ResourceForm";
 import { ResourceTable } from "../resources/ResourceTable";
 import { href, useQueryValue, useRoute } from "../router";
-import { RepositoryAnalysis } from "./RepositoryAnalysis";
+import { analysisViews, RepositoryAnalysis } from "./RepositoryAnalysis";
 export * from "../../features/code-insights/config";
 
 export function CodeInsightDetail({
@@ -26,6 +26,17 @@ export function CodeInsightDetail({
   useTranslation("insight-domain");
   const route = useRoute();
   const [tab, setTab] = useQueryValue("tab", "dashboard");
+  const [report, setReport] = useQueryValue("analysis_report", "overview");
+  const activeTab = tab === "settings" || tab === "authors" ? tab
+    : report === "overview" || report === "contributors" ? report : "analyzer";
+  const changeTab = (next: string) => {
+    if (next === "settings" || next === "authors") {
+      setTab(next);
+      return;
+    }
+    setReport(next);
+    setTab("dashboard");
+  };
   const form = useMemo(() => codeInsightForm(workspace), [workspace]);
   const [published, setPublished] = useState(0);
   const onPublished = useCallback(() => setPublished(value => value + 1), []);
@@ -57,14 +68,14 @@ export function CodeInsightDetail({
   if (route.mode === "edit") return <div className="crud-config-page flex min-h-0 min-w-0 flex-1 flex-col"><ResourceForm config={tab === "authors" ? aliases : form} workspace={workspace} permissions={permissions} /></div>;
   return (
     <Tabs
-      value={tab === "settings" || tab === "authors" ? tab : "dashboard"}
-      onValueChange={setTab}
+      value={activeTab}
+      onValueChange={changeTab}
       className="crud-config-page flex min-h-0 min-w-0 flex-1 flex-col gap-4"
     >
       <RemoteResourceHeading endpoint={`/workspaces/${encodeURIComponent(workspace)}/code-insights/${encodeURIComponent(insightId)}`} fallback={insightId} />
       <div className="min-w-0 overflow-x-auto border-b pb-2">
         <TabsList aria-label={insightText("代码洞察详情")}>
-          <TabsTrigger value="dashboard">{insightText("分析看板")}</TabsTrigger>
+          {analysisViews.map(([key, label]) => <TabsTrigger key={key} value={key}>{insightText(label)}</TabsTrigger>)}
           <TabsTrigger value="settings">
             {insightText("配置与同步")}
           </TabsTrigger>
@@ -73,8 +84,8 @@ export function CodeInsightDetail({
           </TabsTrigger>
         </TabsList>
       </div>
-      <TabsContent
-        value="dashboard"
+      {activeTab !== "settings" && activeTab !== "authors" && <TabsContent
+        value={activeTab}
         className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto"
       >
         <RepositoryAnalysis
@@ -84,7 +95,7 @@ export function CodeInsightDetail({
           scope="insight"
           permissions={permissions}
         />
-      </TabsContent>
+      </TabsContent>}
       {/* One mounted instance keeps polling, so the dashboard refreshes when a sync publishes; it is shown only with the configuration. */}
       <div hidden={tab !== "settings"} className="shrink-0">
         <CodeInsightStatus workspace={workspace} insightId={insightId} permissions={permissions} onPublished={onPublished} />

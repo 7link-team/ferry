@@ -29,7 +29,7 @@ struct Pending {
     dispatching: bool,
 }
 fn aad(session: &sessions::Model) -> String {
-    format!(
+    let base = format!(
         "chat-api:{}:{}:{}:{}:{}:{}",
         session.workspace_id,
         session.conversation_id,
@@ -37,7 +37,12 @@ fn aad(session: &sessions::Model) -> String {
         session.model_profile_id,
         session.provider_id,
         session.model
-    )
+    );
+    if session.delegation_turn_id == 0 {
+        base
+    } else {
+        format!("{base}:delegation:{}", session.delegation_turn_id)
+    }
 }
 fn context_changed() -> ApiError {
     error(StatusCode::CONFLICT, "conversations.apiContextChanged")
@@ -81,10 +86,19 @@ async fn load(
     }
     run::api_authorized_in(&tx, &current, &room).await?;
     let (agent, provider) = configuration(&tx, c).await?;
+    let delegation_turn_id = if super::relay::delegation(&tx, turn.id)
+        .await?
+        .is_some_and(|grant| grant.mode == "post_only")
+    {
+        turn.id
+    } else {
+        0
+    };
     let old = sessions::Entity::find()
         .filter(sessions::Column::WorkspaceId.eq(turn.workspace_id))
         .filter(sessions::Column::ConversationId.eq(turn.conversation_id))
         .filter(sessions::Column::AgentId.eq(c.agent_id))
+        .filter(sessions::Column::DelegationTurnId.eq(delegation_turn_id))
         .one(&tx)
         .await?;
     let session = if let Some(old) = old {
@@ -102,6 +116,7 @@ async fn load(
             workspace_id: turn.workspace_id,
             conversation_id: turn.conversation_id,
             agent_id: c.agent_id,
+            delegation_turn_id,
             model_profile_id: agent.model_profile_id,
             provider_id: provider.id,
             model: agent.model,
@@ -1294,6 +1309,56 @@ mod tests {
         );
         task.abort();
     }
+    #[tokio::test]
+    async fn api_chat_post_only_delegation_has_separate_history() {
+        use crate::entities::ai_worker_delegations as delegations;
+        let (_dir, s, room) = fixture("http://127.0.0.1:9").await;
+        let first = sent(&s, room, "ordinary-history").await;
+        let (row, c, owner) = run::claim(&s, first).await.unwrap().unwrap();
+        let (mut session, mut history, _) = load(&s, &row, &c, &owner).await.unwrap();
+        history
+            .messages
+            .push(json!({"role":"user","content":"ordinary history"}));
+        checkpoint(&s, &row, &c, &owner, &mut session, &history, None, None)
+            .await
+            .unwrap();
+        run::finish(&s, &row, &owner, Some(Outcome::Cancelled), "", false)
+            .await
+            .unwrap();
+
+        let next = sent(&s, room, "delegation-history").await;
+        delegations::Entity::insert(
+            delegations::Model {
+                turn_id: next.into(),
+                conversation_id: room.into(),
+                mode: "post_only".into(),
+                created_at: db::now(),
+                created_by: row.owner_id,
+                revoked_at: 0,
+                revoked_by: 0,
+                replacement_turn_id: 0,
+            }
+            .into_active_model(),
+        )
+        .exec(&s.db)
+        .await
+        .unwrap();
+        let (worker, c, owner) = run::claim(&s, next).await.unwrap().unwrap();
+        let (isolated, history, _) = load(&s, &worker, &c, &owner).await.unwrap();
+        assert_ne!(session.id, isolated.id);
+        assert_eq!(isolated.delegation_turn_id, worker.id);
+        assert!(history.messages.is_empty());
+        assert_eq!(
+            sessions::Entity::find_by_id(session.id)
+                .one(&s.db)
+                .await
+                .unwrap()
+                .unwrap()
+                .encrypted_history,
+            session.encrypted_history,
+        );
+    }
+
     #[tokio::test]
     async fn api_chat_stale_lease_cannot_advance_history_or_emit_final() {
         let (_dir, s, room) = fixture("http://127.0.0.1:9").await;

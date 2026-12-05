@@ -21,7 +21,8 @@ vi.mock("../../features/conversations/Conversation", () => ({ Conversation: (pro
   activeConversation.onPendingChange = props.onPendingChange;
   return <div data-conversation-content>Existing conversation</div>;
 } }));
-vi.mock("../../shared/api/resource", () => ({
+vi.mock("../../shared/api/resource", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../shared/api/resource")>(),
   listResource: vi.fn(async () => ({
     items: [
       { id: "1", title: "Private chat", agent_name: "Agent", state: "active", kind: "private", pending: 2 },
