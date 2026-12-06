@@ -1424,11 +1424,13 @@
     "source": "crates/server/src/conversations.rs",
     "signature": "async fn create(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(body): Json<Create>,\n) -> Result<(StatusCode, Json<Value>)>",
     "definitions": [
-      "struct Create {\n    #[serde(default)]\n    host_id: Option<Id>,\n    #[serde(default)]\n    agent_id: String,\n    #[serde(default)]\n    title: String,\n    #[serde(default)]\n    cwd: Option<String>,\n    #[serde(default)]\n    permission: Option<ferry_protocol::agent::Permission>,\n    #[serde(default = \"private_kind\")]\n    kind: String,\n    #[serde(default)]\n    member_ids: Vec<Id>,\n    #[serde(default)]\n    agent_ids: Vec<Id>,\n    /// Continue this CLI session from the Agent's fixed host (private only).\n    #[serde(default)]\n    native_session_id: Option<String>,\n}"
+      "struct Create {\n    #[serde(default)]\n    host_id: Option<Id>,\n    #[serde(default)]\n    agent_id: String,\n    #[serde(default)]\n    title: String,\n    #[serde(default)]\n    cwd: Option<String>,\n    #[serde(default)]\n    permission: Option<ferry_protocol::agent::Permission>,\n    #[serde(default = \"private_kind\")]\n    kind: String,\n    #[serde(default)]\n    member_ids: Vec<Id>,\n    #[serde(default)]\n    agent_ids: Vec<Id>,\n    /// Continue this CLI session from the Agent's fixed host (private only).\n    #[serde(default)]\n    native_session_id: Option<String>,\n    #[serde(default)]\n    approval_mode: Option<String>,\n}"
     ],
     "permission_checks": [
-      "conversations.create"
-    ]
+      "conversations.create",
+      "conversations.update"
+    ],
+    "permission": "conversations.create"
   },
   {
     "path": "/conversations/{id}",

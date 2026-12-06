@@ -605,6 +605,7 @@ async fn create(
     scope: Scope,
     Json(body): Json<Create>,
 ) -> Result<(StatusCode, Json<Value>)> {
+    scope.require("conversations.create")?;
     create_conversation(s, scope, body, None).await
 }
 
@@ -614,7 +615,6 @@ async fn create_conversation(
     body: Create,
     action: Option<actions::Submission>,
 ) -> Result<(StatusCode, Json<Value>)> {
-    scope.require("conversations.create")?;
     if !["private", "group"].contains(&body.kind.as_str()) {
         return Err(bad("conversations.kindInvalid"));
     }
