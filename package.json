@@ -1,6 +1,6 @@
 {
   "name": "ferry",
-  "version": "0.16.2-alpha",
+  "version": "0.16.3-alpha",
   "private": true,
   "type": "module",
   "scripts": {

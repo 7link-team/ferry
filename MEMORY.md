@@ -1,5 +1,10 @@
 # Task State
 
+## 2026-12-06 — Release retry
+
+- v0.16.2-alpha Build and release 47605762105 attempt 2 failed at `npm test`. Public check annotations identify the missing `useQueryValue` export in the conversation workspace test mock. Container and Runner end-to-end passed. The public production status still reports v0.16.0-alpha.
+- Updated the test to use the real query hook and isolate shared-channel reads. Focused tests passed 6/6 and the full Vitest suite passed 1091 tests with one existing skip. Next: push the fix with v0.16.3-alpha, track CI and verify published assets. Keep prior tags on their original commits.
+
 ## 2026-12-06 — One conversation list
 
 - Private chats, groups, and incoming shared conversations use the same list and search. Shared titles open in the main pane via `?shared=...`, and administrators can handle pending invitations there. Source-room sharing still starts from the room's share action. Shared rows use the newest room or invitation update time. No migration.

@@ -10,10 +10,15 @@ import { observeSession, clearSession } from "../../shared/api/session";
 const route = vi.hoisted(() => ({ mode: "view", id: "1" as string | undefined }));
 afterEach(() => { route.mode = "view"; route.id = "1"; clearSession(); });
 
-vi.mock("../router", () => ({
+vi.mock("../router", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../router")>(),
   href: () => "#",
   navigate: () => undefined,
   useRoute: () => route,
+}));
+vi.mock("../../shared/api/api", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../shared/api/api")>(),
+  api: vi.fn(async () => ({ items: [] })),
 }));
 const activeConversation = vi.hoisted(() => ({ id: "", onPendingChange: undefined as undefined | ((id: string, count: number) => void) }));
 vi.mock("../../features/conversations/Conversation", () => ({ Conversation: (props: typeof activeConversation) => {
