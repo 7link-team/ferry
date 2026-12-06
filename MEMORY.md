@@ -1,5 +1,10 @@
 # Task State
 
+## 2026-12-06 — One conversation list
+
+- Private chats, groups, and incoming shared conversations use the same list and search. Shared titles open in the main pane via `?shared=...`, and administrators can handle pending invitations there. Source-room sharing still starts from the room's share action. Shared rows use the newest room or invitation update time. No migration.
+- Server check, final Web production build and 197 focused Web tests passed. Chromium fixtures passed at 1366, 900, and 390 px for the unified list, search, opening a shared chat, sending and marking read, and approving an incoming invitation. Next: push the release candidate and verify GitHub publication.
+
 ## 2026-12-06 — Shared channels and creation approval
 
 - Phase: TESTING. Move incoming shared channels into the conversation sidebar and move room invitations and external Agent access from Members into room actions. Creating a conversation can set its existing approval mode with `conversations.update`; an explicit group selection applies to the initial Agent snapshots. Legacy omissions use the existing defaults. No migration.

@@ -21,6 +21,7 @@ try {
     let snoozed = false;
     let sharedMessage;
     let sharedRead;
+    let accessChange;
     let conversationCreated;
     let invitation;
     let externalAgent;
@@ -43,7 +44,10 @@ try {
         if (method === "POST") {
           conversationCreated = route.request().postDataJSON();
           value = {id:"2"};
-        } else value = envelope([room]);
+        } else {
+          const q = new URL(route.request().url()).searchParams.get("q")?.toLowerCase() ?? "";
+          value = envelope([room, {...room,id:"10",kind:"private",title:"Private conversation"}].filter(item => item.title.toLowerCase().includes(q)));
+        }
       }
       else if (path === "/api/workspaces/1/ai-agents") value = envelope([{id:"4",name:"Coordinator"}]);
       else if (path.endsWith("/conversations/2")) value = {...room,
@@ -77,7 +81,13 @@ try {
           value = {id:"12"};
         } else value = envelope(invitation ? [{id:"12",state:"pending",target_workspace:invitation.target_workspace}] : []);
       } else if (path === "/api/workspaces/1/shared-channels") {
-        value = envelope([{id:"6",title:"Shared project",state:"active",can_open:true,version:1,member_ids:["1"]}]);
+        value = envelope([
+          {id:"6",title:"Shared project",state:"active",can_open:true,version:1,member_ids:["1"],updated_at:now},
+          {id:"13",title:"Partner invitation",state:accessChange ? "active" : "pending",can_open:false,version:1,member_ids:accessChange?.member_ids ?? []},
+        ]);
+      } else if (path.endsWith("/shared-channels/13") && method === "PATCH") {
+        accessChange = route.request().postDataJSON();
+        value = {id:"13"};
       } else if (path.endsWith("/shared-channels/6")) {
         value = {state:"active",viewer_id:"1",members:[{id:"1",name:"Owner"},{id:"2",name:"Partner"}],messages:[
           {id:"7",sender_name:"Partner",prompt:"Shared history",attachments:[],unread:!sharedRead},
@@ -125,8 +135,22 @@ try {
       await page.keyboard.press("Escape");
     }
     if (width < 768) await page.getByRole("button", {name:"会话列表",exact:true}).click();
-    await page.getByRole("button", {name:"共享频道",exact:true}).first().click();
-    await page.getByRole("button", {name:"打开频道",exact:true}).click();
+    const navigation = page.getByRole("navigation", {name:"会话列表"});
+    await navigation.getByRole("link", {name:/Collaboration room/}).waitFor();
+    await navigation.getByRole("link", {name:/Private conversation/}).waitFor();
+    assert.equal(await page.getByRole("button", {name:"共享频道",exact:true}).count(), 0);
+    await navigation.getByRole("link", {name:/Partner invitation/}).click();
+    await page.getByRole("button", {name:"管理访问成员",exact:true}).click();
+    await page.getByRole("textbox", {name:/成员 ID/}).fill("2");
+    await Promise.all([
+      page.waitForResponse(response => response.request().method() === "PATCH" && response.url().endsWith("/shared-channels/13")),
+      page.getByRole("button", {name:"确认成员",exact:true}).click(),
+    ]);
+    assert.deepEqual(accessChange, {version:1,member_ids:["2"]});
+    if (width < 768) await page.getByRole("button", {name:"会话列表",exact:true}).click();
+    await page.getByRole("textbox", {name:"搜索会话"}).fill("Shared project");
+    await navigation.getByRole("link", {name:/Private conversation/}).waitFor({state:"hidden"});
+    await navigation.getByRole("link", {name:/Shared project/}).click();
     await page.getByText("Shared history", {exact:true}).waitFor();
     const composer = page.locator("#shared-channel-message");
     await composer.fill("Shared reply");
@@ -134,11 +158,11 @@ try {
     await page.getByText("Shared reply", {exact:true}).waitFor();
     assert.equal(sharedMessage.prompt, "Shared reply");
     assert.equal(sharedRead?.message_id, "7");
-    const dialog = page.getByRole("dialog");
-    assert(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+    assert.equal(await page.getByRole("dialog").count(), 0);
+    assert(await page.locator("main").evaluate(node => node.scrollWidth <= node.clientWidth + 1));
     assert.deepEqual(errors, []);
     await page.screenshot({path:resolve(output,`shared-${width}.png`)});
-    await page.keyboard.press("Escape");
+    if (width < 768) await page.getByRole("button", {name:"会话列表",exact:true}).click();
     await page.getByRole("button", {name:"新建会话",exact:true}).first().click();
     const form = page.getByRole("dialog", {name:"新建会话"});
     await form.getByRole("combobox", {name:"审批模式",exact:true}).click();

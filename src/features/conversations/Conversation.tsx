@@ -839,7 +839,7 @@ export function Conversation({
             <ConversationApproval showLabel endpoint={endpoint} mode={data.config.approval_mode??"request"} version={data.version} canManage={!!data.can_manage&&permissions.has("conversations.update")} executing={executing} onSaved={(mode,version)=>setData(old=>old?{...old,version,config:{...old.config,approval_mode:mode}}:old)}/>
             {data.can_manage && permissions.has("conversations.update") && <ConversationAppearance showLabel endpoint={endpoint} value={data.config.appearance} canUpload={permissions.has("conversations.run") && data.state === "active"} onSaved={appearance => setData(old => old ? { ...old, config: { ...old.config, appearance } } : old)} />}
             {data.kind === "group" && data.owner_id === data.viewer_id && permissions.has("conversations.update") && permissions.has("members.update") && <>
-              <SharedChannels workspace={workspace} endpoint={endpoint} manage canSend={false} />
+              <SharedChannels endpoint={endpoint} />
               <ExternalAgents workspace={workspace} room={id} endpoint={endpoint} />
             </>}
             <Button

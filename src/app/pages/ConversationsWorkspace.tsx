@@ -4,18 +4,19 @@ import {
   ArrowLeft,
   Bot,
   MessageSquare,
+  Network,
   Pencil,
   Plus,
   Search,
   Users,
 } from "lucide-react";
 import { Dialog } from "radix-ui";
-import { href, navigate, useRoute } from "../router";
+import { href, navigate, useQueryValue, useRoute } from "../router";
 import { ResourceForm } from "../resources/ResourceForm";
-import { ApiError, errorText } from "../../shared/api/api";
+import { api, ApiError, errorText } from "../../shared/api/api";
 import { canResumeSession } from "../../shared/api/session";
 import { watchPageResume } from "../../shared/api/use-auto-refresh";
-import { listResource } from "../../shared/api/resource";
+import { base, listResource } from "../../shared/api/resource";
 import { commonText, useCommonTranslation } from "../../shared/i18n/i18n";
 import type { AnyRow } from "../../shared/resources/config";
 import type { FormConfig } from "../../shared/resources/types";
@@ -30,7 +31,7 @@ import {
 import { conversationText as t } from "../../features/conversations/resource-config";
 import { InlineAlert } from "../../shared/ui/inline-alert";
 import { usePhone } from "../../shared/ui/use-phone";
-import { SharedChannels } from "../../features/conversations/SharedChannels";
+import { SharedConversation, type Share } from "../../features/conversations/SharedChannels";
 
 interface Summary {
   id: string;
@@ -38,6 +39,7 @@ interface Summary {
   agent_name: string;
   state: string;
   kind?: string;
+  updated_at?: number;
   unread?: number;
   mentions?: number;
   /** Approvals waiting for the viewer, including ones left when a reply ended. */
@@ -74,6 +76,10 @@ export function ConversationsWorkspace({
 }) {
   useCommonTranslation();
   const route = useRoute();
+  const [sharedId] = useQueryValue("shared", "");
+  const [sharedList, setSharedList] = useState<{ workspace: string; items: Share[]; error?: string }>();
+  const shared = sharedList?.workspace === workspace ? sharedList : undefined;
+  const sharedEndpoint = base(workspace, "shared-channels");
   const [localSession] = useState<ConversationsSession>(() => ({ drafts: new Map() }));
   const session = storedSession ?? localSession;
   const [rows, setRows] = useState<Summary[]>(session.list?.rows ?? []);
@@ -94,7 +100,7 @@ export function ConversationsWorkspace({
   }, []);
   const readable = permissions.has("conversations.read");
   const editing = route.mode === "new" || route.mode === "edit";
-  const selected = route.mode === "new" ? undefined : route.id ?? (route.mode === "list" && loaded
+  const selected = route.mode === "new" || sharedId ? undefined : route.id ?? (route.mode === "list" && loaded
     && !phone ? session.selected ?? (!query ? rows[0]?.id : undefined) : undefined);
   const drafts = useRef(session.drafts);
   const saveSnapshot = useCallback((snapshot: ConversationSnapshot | undefined) => {
@@ -127,8 +133,22 @@ export function ConversationsWorkspace({
     }
     let controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
+    let sharedRequest: AbortSignal | undefined;
+    function refreshShares(signal: AbortSignal) {
+      if (sharedRequest === signal) return;
+      sharedRequest = signal;
+      void api<{ items: Share[] }>(sharedEndpoint, { signal }).then(
+        result => { if (!signal.aborted) setSharedList({ workspace, items: result.items }); },
+        cause => {
+          if (signal.aborted) return;
+          const forbidden = cause instanceof ApiError && [401, 403].includes(cause.status);
+          setSharedList(previous => ({ workspace, items: !forbidden && previous?.workspace === workspace ? previous.items : [], error: errorText(cause) }));
+        },
+      ).finally(() => { if (sharedRequest === signal) sharedRequest = undefined; });
+    }
     async function refresh(controller: AbortController) {
       if (document.hidden) return;
+      refreshShares(controller.signal);
       try {
         const results = await Promise.all(
           Array.from({ length: pages }, (_, index) =>
@@ -186,7 +206,7 @@ export function ConversationsWorkspace({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [workspace, readable, query, pages, revision, session]);
+  }, [workspace, readable, query, pages, revision, session, sharedEndpoint]);
   useEffect(() => {
     if (route.mode === "list" && loaded && !error && selected)
       navigate(
@@ -213,6 +233,16 @@ export function ConversationsWorkspace({
       {},
     );
   const closeForm = () => go(selected, selected ? "view" : "list");
+  const sharedRoute = { workspace, group: "conversations", item: "conversations", mode: "list" } as const;
+  const sharedRows = (shared?.items ?? []).filter(item => item.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const entries = [
+    ...rows.map(row => ({ type: "local" as const, row, at: row.updated_at ?? row.last_message?.created_at ?? 0 })),
+    ...sharedRows.map(row => ({ type: "shared" as const, row, at: row.updated_at ?? 0 })),
+  ].sort((a, b) => b.at - a.at);
+  const rowClass = (active: boolean) => cn(
+    "flex items-center gap-3 rounded-lg px-3 py-3 text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+    active ? "sidebar-active-item bg-sidebar-primary text-sidebar-primary-foreground" : "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+  );
   const sidebar = (
     <>
       <div className="space-y-3 border-b border-sidebar-border p-4">
@@ -244,9 +274,6 @@ export function ConversationsWorkspace({
           />
         </div>
       </div>
-      {readable && !denied && <div className="shrink-0 border-b border-sidebar-border px-2 py-1">
-        <SharedChannels workspace={workspace} manage={permissions.has("members.update")} canSend={permissions.has("conversations.run")} sidebar />
-      </div>}
       <nav
         aria-label={t("conversationList")}
         className="min-h-0 flex-1 basis-0 space-y-1 overflow-y-auto p-2"
@@ -255,12 +282,25 @@ export function ConversationsWorkspace({
         {error && (
           <InlineAlert className="m-1">{error}</InlineAlert>
         )}
-        {loaded && !error && !rows.length && (
+        {shared?.error && <InlineAlert className="m-1">{shared.error}</InlineAlert>}
+        {loaded && !error && !entries.length && (
           <p className="p-3 text-sm text-muted-foreground">
             {t(query ? "noSearchResults" : "noConversations")}
           </p>
         )}
-        {(readable && !denied ? rows : []).map((listed) => {
+        {(readable && !denied ? entries : []).map(entry => {
+          if (entry.type === "shared") {
+            const row = entry.row;
+            return <a key={`shared/${row.id}`} href={href(sharedRoute, { shared: row.id })}
+              aria-current={sharedId === row.id ? "page" : undefined} className={rowClass(sharedId === row.id)} title={row.title}>
+              <span aria-hidden className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-current/10"><Network className="size-5" /></span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-medium">{row.title}</span>
+                <span className="mt-1 block truncate text-xs opacity-70">{t(row.can_open ? "sharedState.active" : `sharedState.${row.state}`)}</span>
+              </span>
+            </a>;
+          }
+          const listed = entry.row;
           // The selected conversation's detail is authoritative; a slow list poll
           // must not put back the badge that was just cleared by its owner.
           const row = activePending && activePending.id === selected && listed.id === selected ? { ...listed, pending: activePending.count } : listed;
@@ -290,12 +330,7 @@ export function ConversationsWorkspace({
               go(row.id, "view");
             }}
             aria-current={selected === row.id ? "page" : undefined}
-            className={cn(
-              "flex items-center gap-3 rounded-lg px-3 py-3 text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
-              selected === row.id
-                ? "sidebar-active-item bg-sidebar-primary text-sidebar-primary-foreground"
-                : "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
-            )}
+            className={rowClass(selected === row.id)}
             title={row.title}
           >
             <span
@@ -376,9 +411,14 @@ export function ConversationsWorkspace({
         {sidebar}
       </aside>
       <main className="relative flex min-h-0 min-w-0 flex-col">
-        {(!selected || !readable) && <div className="flex shrink-0 items-center gap-2 border-b px-2 py-1 pt-[max(.25rem,env(safe-area-inset-top))] md:hidden"><div className="ml-auto flex min-w-0 flex-wrap items-center gap-1">{appActions}</div></div>}
+        {((!selected && !sharedId) || !readable) && <div className="flex shrink-0 items-center gap-2 border-b px-2 py-1 pt-[max(.25rem,env(safe-area-inset-top))] md:hidden"><div className="ml-auto flex min-w-0 flex-wrap items-center gap-1">{appActions}</div></div>}
         {!readable || denied ? (
           <p role="alert">{error || commonText("shell.forbidden")}</p>
+        ) : sharedId ? (
+          <SharedConversation key={`${workspace}/${sharedId}`} endpoint={`${sharedEndpoint}/${sharedId}`}
+            share={shared?.items.find(item => item.id === sharedId)} unavailable={!!shared && !shared.error} error={shared?.error}
+            manage={permissions.has("members.update")} canSend={permissions.has("conversations.run")}
+            navigationAction={backToList} appActions={appActions} onChanged={refreshAfterRead} />
         ) : selected ? (
           <Conversation
             key={`${workspace}/${selected}`}
@@ -417,7 +457,7 @@ export function ConversationsWorkspace({
               )
             }
           />
-        ) : phone && route.mode !== "new" && rows.length > 0 ? (
+        ) : phone && route.mode !== "new" && (rows.length > 0 || !!shared?.items.length || !!query) ? (
           <div data-mobile-conversation-list className="flex min-h-0 flex-1 flex-col bg-sidebar text-sidebar-foreground">{sidebar}</div>
         ) : !loaded && route.mode !== "new" ? (
           <LoadingSkeleton variant="form" />
@@ -440,7 +480,6 @@ export function ConversationsWorkspace({
                   {t("newConversation")}
                 </Button>
               )}
-              {phone && <SharedChannels workspace={workspace} manage={permissions.has("members.update")} canSend={permissions.has("conversations.run")} />}
             </div>
           </>
         )}

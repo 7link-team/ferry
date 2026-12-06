@@ -210,6 +210,7 @@ async fn incoming(State(s): State<AppState>, scope: Scope) -> Result<Json<Value>
         let c = room(&s.db, &row).await?;
         let mut item = view(&row);
         item["title"] = json!(c.title);
+        item["updated_at"] = json!(c.updated_at.max(row.updated_at));
         item["can_open"] = json!(
             member
                 && !active_users(&s.db, scope.workspace_id, &[scope.user.id])

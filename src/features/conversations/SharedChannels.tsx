@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Dialog } from "radix-ui";
-import { ArrowLeft, ChevronRight, Network, Share2, X } from "lucide-react";
-import { cn } from "cn";
+import { Network, Share2, X } from "lucide-react";
 import { api, ApiError, errorText } from "../../shared/api/api";
-import { base } from "../../shared/api/resource";
+import type { ReactNode } from "react";
 import { Button } from "../../shared/ui/button";
 import { InlineAlert } from "../../shared/ui/inline-alert";
 import { Input } from "../../shared/ui/input";
@@ -13,7 +12,7 @@ import { Composer, type ComposerDraft } from "./Composer";
 import { ConversationMessage } from "./ConversationMarkdown";
 import { conversationText as t } from "./resource-config";
 
-interface Share {
+export interface Share {
   id: string;
   title: string;
   state: string;
@@ -22,20 +21,17 @@ interface Share {
   can_open: boolean;
   version: number;
   member_ids?: string[];
+  updated_at?: number;
 }
 type Page = { items: Share[] };
 
-export function SharedChannels({ workspace, endpoint, manage, canSend, sidebar }: {
-  workspace: string; endpoint?: string; manage: boolean; canSend: boolean; sidebar?: boolean;
-}) {
-  const location = endpoint ? `${endpoint}/shared-channels` : base(workspace, "shared-channels");
-  const [open, setOpen] = useState(false);
+export function SharedChannels({ endpoint }: { endpoint: string }) {
+  const location = `${endpoint}/shared-channels`;
   const [items, setItems] = useState<Share[]>([]);
-  const [selected, setSelected] = useState<Share>();
   const [workspaceId, setWorkspaceId] = useState("");
-  const [members, setMembers] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const title = t("shareWithWorkspace");
 
   async function run(operation?: () => Promise<unknown>) {
     setBusy(true);
@@ -50,69 +46,92 @@ export function SharedChannels({ workspace, endpoint, manage, canSend, sidebar }
     }
   }
 
-  const validMembers = /^\d+(?:[ ,]+\d+)*$/.test(members.trim());
-  const title = t(endpoint ? "shareWithWorkspace" : "sharedChannels");
-  return <Dialog.Root open={open} onOpenChange={value => {
-    setOpen(value);
-    setSelected(undefined);
-    if (value) void run();
-  }}>
-    <Dialog.Trigger asChild><Button type="button" variant={sidebar || endpoint ? "ghost" : "outline"}
-      aria-label={title} title={title}
-      className={sidebar ? "min-h-11 w-full justify-start gap-3 whitespace-normal px-3 text-left hover:bg-sidebar-accent hover:text-sidebar-accent-foreground" : endpoint ? "min-h-11 md:w-11 md:px-0" : "min-h-11"}>
-      {endpoint ? <Share2 /> : <Network />}
-      <span className={endpoint ? "md:hidden" : "min-w-0 flex-1 [overflow-wrap:anywhere]"}>{title}</span>
-      {sidebar && <ChevronRight className="size-4 text-muted-foreground" />}
+  return <Dialog.Root onOpenChange={open => { if (open) void run(); }}>
+    <Dialog.Trigger asChild><Button type="button" variant="ghost" aria-label={title} title={title} className="min-h-11 md:w-11 md:px-0">
+      <Share2 /><span className="md:hidden">{title}</span>
     </Button></Dialog.Trigger>
     <Dialog.Portal>
       <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50" />
-      <Dialog.Content aria-describedby={undefined} className={cn(
-        "dialog-shell fixed left-1/2 top-1/2 z-50 w-[min(44rem,calc(100%-1rem))] -translate-x-1/2 -translate-y-1/2 gap-3 rounded-xl border bg-background p-3 shadow-xl sm:p-4",
-        selected?.can_open && "h-[min(48rem,90dvh)]",
-      )}>
+      <Dialog.Content className="dialog-shell fixed left-1/2 top-1/2 z-50 w-[min(44rem,calc(100%-1rem))] -translate-x-1/2 -translate-y-1/2 gap-3 rounded-xl border bg-background p-3 shadow-xl sm:p-4">
         <header className="flex shrink-0 items-center gap-2 border-b pb-2">
-          {selected?.can_open ? <Button type="button" variant="ghost" size="icon" className="size-11" aria-label={title} onClick={() => setSelected(undefined)}><ArrowLeft /></Button> : <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground"><Network className="size-5" /></span>}
-          <Dialog.Title className="min-w-0 flex-1 font-semibold [overflow-wrap:anywhere]">{selected?.can_open ? selected.title : title}</Dialog.Title>
+          <Share2 className="size-5 shrink-0 text-muted-foreground" />
+          <Dialog.Title className="min-w-0 flex-1 font-semibold [overflow-wrap:anywhere]">{title}</Dialog.Title>
           <Dialog.Close asChild><Button type="button" variant="ghost" size="icon" className="size-11" aria-label={t("close")}><X /></Button></Dialog.Close>
         </header>
-        {!selected?.can_open && <p className="px-1 text-sm text-muted-foreground">{t(endpoint ? "sharedOutgoingHelp" : "sharedIncomingHelp")}</p>}
+        <Dialog.Description className="text-sm text-muted-foreground">{t("sharedOutgoingHelp")}</Dialog.Description>
         {error && <InlineAlert>{error}</InlineAlert>}
-        {selected?.can_open ? <SharedHistory key={selected.id} endpoint={`${location}/${selected.id}`} canSend={canSend} /> :
-          <div className="dialog-body min-h-0 space-y-3 overflow-y-auto">
-            {busy && <p role="status" className="p-3 text-sm text-muted-foreground">{t("sharedLoading")}</p>}
-            {endpoint && manage && <div className="flex flex-wrap gap-2">
-              <Input className="min-h-11 min-w-0 flex-1 basis-44" inputMode="numeric" aria-label={t("sharedWorkspaceId")} placeholder={t("sharedWorkspaceId")} value={workspaceId} onChange={e => setWorkspaceId(e.target.value)} />
-              <Button type="button" className="min-h-11" disabled={busy || !/^\d+$/.test(workspaceId)} onClick={() => void run(async () => {
-                await api(location, {method:"POST", body:JSON.stringify({target_workspace:workspaceId})});
-                setWorkspaceId("");
-              })}>{t("sharedInvite")}</Button>
-            </div>}
-            {!busy && !error && items.length === 0 && <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">{t("sharedEmpty")}</p>}
-            {items.map(item => <section key={item.id} className="grid min-w-0 items-center gap-x-3 gap-y-2 border-b px-2 py-3 sm:grid-cols-[minmax(0,1fr)_auto]">
-              <div className="min-w-0">
-                <p className="font-medium [overflow-wrap:anywhere]">{item.title || item.target_workspace}</p>
-                <p className="mt-0.5 text-sm text-muted-foreground">{t(`sharedState.${item.state}`)}</p>
-              </div>
-              <div className="flex min-w-0 flex-wrap gap-2 [&>button]:h-auto [&>button]:whitespace-normal">
-                {item.can_open && <Button type="button" className="min-h-11" onClick={() => setSelected(item)}>{t("sharedOpen")}</Button>}
-                {!endpoint && manage && <Button type="button" variant="outline" className="min-h-11" onClick={() => {
-                  setSelected({...item, can_open:false});
-                  setMembers(item.member_ids?.join(", ") ?? "");
-                }}>{t("sharedMembers")}</Button>}
-                {item.state !== "revoked" && manage && <Button type="button" variant="ghost" className="min-h-11" disabled={busy} onClick={() => void run(() => api(`${location}/${item.id}`, endpoint ? { method:"DELETE" } : { method:"PATCH", body:JSON.stringify({ version:item.version, revoke:true }) }))}>{t("sharedRevoke")}</Button>}
-              </div>
-              {!endpoint && selected?.id === item.id && !selected.can_open && <div className="flex flex-wrap gap-2 rounded-lg bg-muted/50 p-2 sm:col-span-2">
-                <Input aria-label={t("sharedMemberIds")} placeholder={t("sharedMemberIds")} value={members} onChange={e => setMembers(e.target.value)} className="min-h-11 min-w-0 flex-1 basis-44" />
-                <Button type="button" className="min-h-11" disabled={busy || !validMembers} onClick={() => void run(async () => {
-                  await api(`${location}/${item.id}`, {method:"PATCH",body:JSON.stringify({ version:item.version, member_ids:members.trim().split(/[ ,]+/) })});
-                  setSelected(undefined);
-                })}>{t("sharedConfirm")}</Button>
-              </div>}
-            </section>)}
-          </div>}
+        <div className="dialog-body min-h-0 space-y-3 overflow-y-auto">
+          <div className="flex flex-wrap gap-2">
+            <Input className="min-h-11 min-w-0 flex-1 basis-44" inputMode="numeric" aria-label={t("sharedWorkspaceId")} placeholder={t("sharedWorkspaceId")} value={workspaceId} onChange={e => setWorkspaceId(e.target.value)} />
+            <Button type="button" className="min-h-11" disabled={busy || !/^\d+$/.test(workspaceId)} onClick={() => void run(async () => {
+              await api(location, { method: "POST", body: JSON.stringify({ target_workspace: workspaceId }) });
+              setWorkspaceId("");
+            })}>{t("sharedInvite")}</Button>
+          </div>
+          {busy && <p role="status" className="p-3 text-sm text-muted-foreground">{t("sharedLoading")}</p>}
+          {!busy && !error && items.length === 0 && <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">{t("sharedEmpty")}</p>}
+          {items.map(item => <section key={item.id} className="grid min-w-0 items-center gap-x-3 gap-y-2 border-b px-2 py-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+            <div className="min-w-0">
+              <p className="font-medium [overflow-wrap:anywhere]">{item.title || item.target_workspace}</p>
+              <p className="mt-0.5 text-sm text-muted-foreground">{t(`sharedState.${item.state}`)}</p>
+            </div>
+            {item.state !== "revoked" && <Button type="button" variant="ghost" className="min-h-11 justify-self-start" disabled={busy}
+              onClick={() => void run(() => api(`${location}/${item.id}`, { method: "DELETE" }))}>{t("sharedRevoke")}</Button>}
+          </section>)}
+        </div>
       </Dialog.Content>
     </Dialog.Portal>
   </Dialog.Root>;
+}
+
+export function SharedConversation({ endpoint, share, unavailable, error, manage, canSend, navigationAction, appActions, onChanged }: {
+  endpoint: string; share: Share | undefined; unavailable: boolean; error?: string | undefined;
+  manage: boolean; canSend: boolean; navigationAction: ReactNode; appActions?: ReactNode; onChanged: () => void;
+}) {
+  const [members, setMembers] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState("");
+
+  async function change(revoke: boolean) {
+    if (!share) return;
+    setBusy(true);
+    setActionError("");
+    try {
+      const fields = revoke ? { revoke: true } : { member_ids: (members ?? "").trim().split(/[ ,]+/) };
+      await api(endpoint, { method: "PATCH", body: JSON.stringify({ version: share.version, ...fields }) });
+      setMembers(undefined);
+      onChanged();
+    } catch (cause) {
+      setActionError(errorText(cause));
+      onChanged();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <header className="flex shrink-0 items-center gap-2 border-b bg-background px-3 py-2 md:px-6 md:py-3">
+      {navigationAction}
+      <span aria-hidden className="hidden size-10 shrink-0 items-center justify-center rounded-lg bg-muted md:flex"><Network className="size-5" /></span>
+      <h2 className="min-w-0 flex-1 truncate text-base font-semibold" title={share?.title}>{share?.title ?? t("sharedChannels")}</h2>
+      <div className="flex shrink-0 flex-wrap items-center gap-1 md:hidden">{appActions}</div>
+    </header>
+    {error && <InlineAlert className="m-3">{error}</InlineAlert>}
+    {!share && !error && <p role="status" className="p-4 text-sm text-muted-foreground">{t(unavailable ? "sharedUnavailable" : "sharedLoading")}</p>}
+    {share && manage && <div className="shrink-0 space-y-2 border-b px-3 py-2 md:px-6">
+      <div className="flex flex-wrap items-center gap-2">
+        {!share.can_open && <span className="text-sm text-muted-foreground">{t(`sharedState.${share.state}`)}</span>}
+        <Button type="button" variant="outline" className="min-h-11" onClick={() => setMembers(members === undefined ? share.member_ids?.join(", ") ?? "" : undefined)}>{t("sharedMembers")}</Button>
+        <Button type="button" variant="ghost" className="min-h-11" disabled={busy} onClick={() => void change(true)}>{t("sharedRevoke")}</Button>
+      </div>
+      {members !== undefined && <div className="flex flex-wrap gap-2">
+        <Input aria-label={t("sharedMemberIds")} placeholder={t("sharedMemberIds")} value={members} onChange={e => setMembers(e.target.value)} className="min-h-11 min-w-0 flex-1 basis-44" />
+        <Button type="button" className="min-h-11" disabled={busy || !/^\d+(?:[ ,]+\d+)*$/.test(members.trim())} onClick={() => void change(false)}>{t("sharedConfirm")}</Button>
+      </div>}
+      {actionError && <InlineAlert>{actionError}</InlineAlert>}
+    </div>}
+    {share?.can_open && <SharedHistory endpoint={endpoint} canSend={canSend} />}
+  </section>;
 }
 
 interface History {
