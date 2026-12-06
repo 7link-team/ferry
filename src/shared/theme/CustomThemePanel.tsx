@@ -1,5 +1,5 @@
 import { Download,RotateCcw,Shuffle,Upload } from 'lucide-react';
-import { useEffect,useRef,useState } from 'react';
+import { useLayoutEffect,useRef,useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import '../i18n/i18n';
 
@@ -86,15 +86,16 @@ export function CustomThemePanel() {
   const [importText, setImportText] = useState('');
   const [showImport, setShowImport] = useState(false);
   const importInput = useRef<HTMLTextAreaElement>(null);
+  const scrollPanel = useRef<HTMLDivElement>(null);
   const [feedback, setFeedback] = useState('');
   const [colorDrafts, setColorDrafts] = useState<Record<string, string>>({});
   const [seedDraft, setSeedDraft] = useState<string>();
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!showImport) return;
-    const input = importInput.current;
-    input?.focus({ preventScroll: true });
-    input?.scrollIntoView({ block: "nearest", behavior: "instant" });
+    importInput.current?.focus({ preventScroll: true });
+    const panel = scrollPanel.current;
+    if (panel) panel.scrollTop = panel.scrollHeight;
   }, [showImport]);
 
   const overrides = mode === 'light' ? customLight : customDark;
@@ -143,7 +144,7 @@ export function CustomThemePanel() {
   const followBase = t('customPanel.followBase');
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <div data-slot="custom-theme-scroll" className="min-h-0 flex-1 space-y-6 overflow-y-auto overscroll-contain p-5">
+      <div ref={scrollPanel} data-slot="custom-theme-scroll" className="min-h-0 flex-1 space-y-6 overflow-y-auto overscroll-contain p-5">
         <Choice label={t('customPanel.base')} value={custom.base} onChange={base => base && setCustom({ base })}
           options={CUSTOM_BASES.map(base => ({ value: base, label: t(base), swatch: PALETTE_PREVIEWS[base] }))} />
 
