@@ -2,6 +2,8 @@
 
 ## 2026-12-06 — Release retry
 
+- v0.16.6-alpha browser acceptance failed because the Marketplace test opened the catalog immediately after starting synchronization. The test now requires HTTP 200 and one synchronized template before opening the catalog. Full local Marketplace browser acceptance passed on Windows with the real server and Chromium. Next: verify the v0.16.7-alpha workflow and artifacts.
+
 - v0.16.5-alpha run 47659850533 passed the API catalog gate, Web build and Linux workspace Rust tests. The browser gate reproduced a clipped JSON import editor in the mobile theme dialog. The fix scrolls the dialog body to the editor during layout. The original browser regression failed locally before the fix and the full theme browser suite and TypeScript checks passed after it. Local Windows workspace Rust tests had two `cygpath` lookup failures, and all 13 host tests passed on rerun with Git's `usr/bin` on PATH. Next: verify v0.16.6-alpha publication and signed assets. Production last reported v0.16.0-alpha.
 
 - v0.16.4-alpha passed the GitHub mobile preview gate and `npm test`, then failed the checked-in platform API catalog check. Regenerated the catalog with the optional approval mode and preserved create as the required permission for discovery. The catalog check, formatting, Web production build and package manifest tests passed locally. Full Rust workspace tests are in progress.

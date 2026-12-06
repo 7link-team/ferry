@@ -119,8 +119,18 @@ try {
     await p.getByRole('button',{name:'创建',exact:true}).click();await p.waitForURL(`**/workspaces/${workspace_tenant}/marketplace-sources`);
     const sources=await(await owner.request.get(`${origin}/api${root}/marketplace-sources`)).json();const source=sources.items.find(row=>row.name==='Browser source');assert(source);
     const repository=await(await owner.request.get(`${origin}/api${root}/repositories/${source.repository_id}`)).json();assert.equal(repository.url,fixtureOrigin+'/owner/repository.git');assert.equal(repository.credential_id,credential.id);
-    await p.getByRole('row').filter({has:p.getByRole('cell',{name:'Browser source',exact:true})}).getByRole('button',{name:'立即同步',exact:true}).click();
-    await p.getByRole('row').filter({has:p.getByRole('cell',{name:'Browser source',exact:true})}).getByRole('link',{name:'目录',exact:true}).click();
+    const sourceRow = p.getByRole('row').filter({ has: p.getByRole('cell', { name: 'Browser source', exact: true }) });
+    const [syncResponse] = await Promise.all([
+      p.waitForResponse(response =>
+        response.request().method() === 'POST' &&
+        new URL(response.url()).pathname === `/api${root}/marketplace-sources/${source.id}/synchronizations`,
+      ),
+      sourceRow.getByRole('button', { name: '立即同步', exact: true }).click(),
+    ]);
+    const syncResult = await syncResponse.json();
+    assert.equal(syncResponse.status(), 200, JSON.stringify(syncResult));
+    assert.equal(syncResult.templates, 1);
+    await sourceRow.getByRole('link', { name: '目录', exact: true }).click();
     await p.getByRole('row').filter({hasText:'Browser app'}).getByRole('link',{name:'查看',exact:true}).click();
     await p.getByRole('button',{name:'导入应用模板',exact:true}).click();
     await p.waitForURL(`**/workspaces/${workspace_tenant}/app-templates/*`);
