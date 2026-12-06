@@ -215,9 +215,6 @@ export function ConversationsWorkspace({
   const closeForm = () => go(selected, selected ? "view" : "list");
   const sidebar = (
     <>
-      <div className="px-3 pt-3">
-        <SharedChannels workspace={workspace} manage={permissions.has("members.update")} canSend={permissions.has("conversations.run")} />
-      </div>
       <div className="space-y-3 border-b border-sidebar-border p-4">
         <div className="flex items-center justify-between gap-2">
           <h1 className="text-sm font-semibold">{t("conversationList")}</h1>
@@ -247,6 +244,9 @@ export function ConversationsWorkspace({
           />
         </div>
       </div>
+      {readable && !denied && <div className="shrink-0 border-b border-sidebar-border px-2 py-1">
+        <SharedChannels workspace={workspace} manage={permissions.has("members.update")} canSend={permissions.has("conversations.run")} sidebar />
+      </div>}
       <nav
         aria-label={t("conversationList")}
         className="min-h-0 flex-1 basis-0 space-y-1 overflow-y-auto p-2"

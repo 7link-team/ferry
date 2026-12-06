@@ -76,6 +76,7 @@ export function conversationLists(
 }
 export function conversationForms({
   workspace,
+  permissions,
 }: ResourceConfigContext): Record<string, FormConfig<AnyRow>> {
   return {
     conversations: form<AnyRow>({
@@ -111,6 +112,22 @@ export function conversationForms({
               label: "Title",
               labelKey: key("title"),
               type: "text",
+            },
+            {
+              key: "approval_mode",
+              label: "Approval mode",
+              labelKey: key("approvalMode"),
+              type: "select",
+              width: "full",
+              span: 2,
+              emptyLabelKey: key("approvalPlatformDefault"),
+              helpKey: key("approvalCreateHelp"),
+              when: (r) => !r.id && !!permissions?.has("conversations.update"),
+              options: [
+                { value: "request", label: "Ask every time", labelKey: key("approvalRequest") },
+                { value: "assisted", label: "Assisted", labelKey: key("approvalAssisted") },
+                { value: "yolo", label: "Automatic", labelKey: key("approvalYolo") },
+              ],
             },
             {
               key: "agent_id",

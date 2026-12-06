@@ -21,6 +21,8 @@ try {
     let snoozed = false;
     let sharedMessage;
     let sharedRead;
+    let conversationCreated;
+    let invitation;
     let externalAgent;
     let externalAllowed = false;
     const now = Date.now();
@@ -37,7 +39,13 @@ try {
       if (path === "/api/me") value = {user:{id:"1",name:"Owner",email:"owner@example.invalid",is_superadmin:false},workspaces:[{id:"1",name:"Demo",slug:"demo",role_name:"Owner",permissions}]};
       else if (path === "/api/setup") value = {required:false};
       else if (path.endsWith("/preferences")) value = {default_page_size:20,dictionaries:{}};
-      else if (path === "/api/workspaces/1/conversations") value = envelope([room]);
+      else if (path === "/api/workspaces/1/conversations") {
+        if (method === "POST") {
+          conversationCreated = route.request().postDataJSON();
+          value = {id:"2"};
+        } else value = envelope([room]);
+      }
+      else if (path === "/api/workspaces/1/ai-agents") value = envelope([{id:"4",name:"Coordinator"}]);
       else if (path.endsWith("/conversations/2")) value = {...room,
         action_cards:[{id:"3",title:"Proposed group",state:submitted?"submitted":"pending",targets:[{id:"4",name:"Coordinator"}],members:["Owner"],result_id:"9"}],
         reminders:[{id:"5",title:"Review result",state:snoozed?"scheduled":"due",due_at:now,triggered_at:now,version:1}],
@@ -63,6 +71,11 @@ try {
       } else if (path.endsWith("/conversations/2/external-agents/11")) {
         externalAllowed = method === "PUT";
         value = {enabled:externalAllowed};
+      } else if (path.endsWith("/conversations/2/shared-channels")) {
+        if (method === "POST") {
+          invitation = route.request().postDataJSON();
+          value = {id:"12"};
+        } else value = envelope(invitation ? [{id:"12",state:"pending",target_workspace:invitation.target_workspace}] : []);
       } else if (path === "/api/workspaces/1/shared-channels") {
         value = envelope([{id:"6",title:"Shared project",state:"active",can_open:true,version:1,member_ids:["1"]}]);
       } else if (path.endsWith("/shared-channels/6")) {
@@ -85,16 +98,30 @@ try {
     await page.getByRole("button", {name:"延后一小时",exact:true}).click();
     await page.getByText("已安排", {exact:false}).waitFor();
     await page.screenshot({path:resolve(output,`cards-${width}.png`)});
+    if (width < 768) await page.locator("[data-conversation-more]").click();
+    await page.getByRole("button",{name:"共享到工作区",exact:true}).click();
+    const invitationDialog = page.getByRole("dialog", {name:"共享到工作区"});
+    await invitationDialog.getByRole("textbox",{name:"目标工作空间 ID"}).fill("3");
+    await invitationDialog.getByRole("button",{name:"发送邀请",exact:true}).click();
+    await invitationDialog.getByText("等待确认", {exact:true}).waitFor();
+    assert.deepEqual(invitation, {target_workspace:"3"});
+    assert(await invitationDialog.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+    await page.screenshot({path:resolve(output,`share-invitation-${width}.png`)});
+    await page.keyboard.press("Escape");
+    if (width < 768) await page.keyboard.press("Escape");
     if (width === 1366) {
       await page.getByRole("button", {name:"成员",exact:true}).click();
-      const memberDialog = page.getByRole("dialog");
-      await memberDialog.getByRole("button",{name:"外部智能体",exact:true}).click();
+      await page.getByRole("dialog").getByRole("button",{name:"接入外部智能体",exact:true}).waitFor({state:"hidden"});
+      await page.keyboard.press("Escape");
+      await page.getByRole("button",{name:"接入外部智能体",exact:true}).click();
+      const memberDialog = page.getByRole("dialog", {name:"接入外部智能体"});
       await memberDialog.getByRole("textbox",{name:"外部智能体名称"}).fill("External fixture");
       await memberDialog.getByRole("button",{name:"创建身份",exact:true}).click();
       assert.equal(await memberDialog.getByRole("textbox",{name:"Bearer 凭证"}).inputValue(), "test-only-token");
       await memberDialog.getByRole("button",{name:"允许加入本群",exact:true}).click();
       await memberDialog.getByRole("button",{name:"从本群移除",exact:true}).waitFor();
       assert(externalAllowed);
+      await page.screenshot({path:resolve(output,`external-agent-${width}.png`),mask:[memberDialog.getByRole("textbox",{name:"Bearer 凭据"})]});
       await page.keyboard.press("Escape");
     }
     if (width < 768) await page.getByRole("button", {name:"会话列表",exact:true}).click();
@@ -111,6 +138,17 @@ try {
     assert(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
     assert.deepEqual(errors, []);
     await page.screenshot({path:resolve(output,`shared-${width}.png`)});
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", {name:"新建会话",exact:true}).first().click();
+    const form = page.getByRole("dialog", {name:"新建会话"});
+    await form.getByRole("combobox", {name:"审批模式",exact:true}).click();
+    await page.getByRole("option", {name:"帮我批准",exact:true}).click();
+    await page.screenshot({path:resolve(output,`approval-mode-${width}.png`)});
+    await form.getByRole("combobox", {name:"智能体",exact:true}).click();
+    await page.getByRole("option", {name:"Coordinator",exact:true}).click();
+    await form.locator('button[type="submit"]').click();
+    await form.waitFor({state:"hidden"});
+    assert.equal(conversationCreated.approval_mode, "assisted");
     await page.close();
   }
 } finally {

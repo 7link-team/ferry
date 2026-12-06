@@ -1,9 +1,16 @@
 # Task State
 
+## 2026-12-06 — Shared channels and creation approval
+
+- Phase: TESTING. Move incoming shared channels into the conversation sidebar and move room invitations and external Agent access from Members into room actions. Creating a conversation can set its existing approval mode with `conversations.update`; an explicit group selection applies to the initial Agent snapshots. Legacy omissions use the existing defaults. No migration.
+- Web production build and 201 focused frontend tests passed. Chromium fixtures passed at 1366, 900 and 390 px on the final dialog layout for outgoing invitation, incoming chat, and approval selection, with external Agent enrolment tested on desktop. The targeted server regression passed for private and group approvals, including invalid mode rejection. Next: watch main CI and include this change in the next release.
+
 ## 2026-12-06 — Relay completion follow-up
 
-- Phase: TESTING. Prepared v0.16.1-alpha. Worker questions reuse the pending-decision and answer routes, with atomic continuation receipts and grant replacement. Platform command details show the CLI placement captured from the active Runner and the command target. Release candidate remains local.
-- Verification: Web production build and 153 conversation Vitest tests passed. Chromium relay fixtures passed at 1440, 900, 390 and 320 px, with Chinese and Malay also tested at 390 px. The first server conversation suite passed 148 tests, including Worker pause/resume and receipt replay. The candidate server suite, which includes the final placement change, is still running. Next: push the candidate to main, check `.tmp/relay-release-test.log`, then push the release tag after verification.
+- Phase: CLOUD VERIFICATION. Commit 0fadcac2 pushed to main and tagged v0.16.1-alpha. Worker questions reuse the pending-decision and answer routes, with atomic continuation receipts and grant replacement. Platform command details show the CLI placement captured from the active Runner and the command target.
+- Verification: Final candidate server conversation suite passed 148 tests. Web production build and 153 conversation Vitest tests passed. Chromium relay fixtures passed at 1440, 900, 390 and 320 px, with Chinese and Malay also tested at 390 px. Evidence is in `%LOCALAPPDATA%/ferry-verification/v0.16.1-alpha/`.
+- Next: monitor tag runs 47598555356 (Build and release) and 47598555298 (Server container), then check published assets and the signed updater manifests. Production `/api/status` last reported 0.16.0-alpha.
+- Release blocker: iOS job 145921236012 compiled the simulator client, then failed `Exercise native iPhone client flows` with exit code 1. GitHub's public API exposes the failed step but rejects log downloads (403). The local Git credential is SSH-only and no GitHub Actions API credential is configured. A signed-in maintainer can rerun the failed jobs on the same tag and retrieve the iOS logs if it recurs. The tag must stay on 0fadcac2.
 - Program acceptance still outstanding: authenticated ASPEED/Mac mini trial and before/after token counts; model-visible context inventory and startup memory. The startup memory PRD marks privacy, write approval, quota and retention decisions as pending.
 
 - Phase: REVIEW. Production v0.16.0-alpha is published at 5a4e684b. This work is local.

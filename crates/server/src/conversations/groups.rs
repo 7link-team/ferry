@@ -113,7 +113,11 @@ pub(super) async fn prepare(
             native_session_id: String::new(),
             state: "active".into(),
             added_by: scope.user.id.into(),
-            approval_mode: super::approval::default_mode(),
+            approval_mode: body
+                .approval_mode
+                .clone()
+                .filter(|mode| !mode.is_empty())
+                .unwrap_or_else(super::approval::default_mode),
         });
     }
     Ok(result)

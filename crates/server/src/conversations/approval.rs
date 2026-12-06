@@ -11,10 +11,14 @@ pub(super) fn default_mode() -> String {
 pub(super) fn mode(config: &str) -> Result<String> {
     let config: Value = serde_json::from_str(config).map_err(|_| invalid())?;
     let value = config["approval_mode"].as_str().unwrap_or("request");
-    if !["request", "assisted", "yolo"].contains(&value) {
-        return Err(invalid());
-    }
+    validate_mode(value)?;
     Ok(value.into())
+}
+pub(super) fn validate_mode(value: &str) -> Result<()> {
+    if !["request", "assisted", "yolo"].contains(&value) {
+        return Err(bad("conversations.approvalModeInvalid"));
+    }
+    Ok(())
 }
 pub(super) fn automatic(mode: &str, call: &crate::platform_tools::Call) -> bool {
     if call.read_only() {
@@ -93,9 +97,7 @@ pub(super) async fn update(
     if crate::platform_tools::current_agent().is_some() {
         return Err(ApiError::forbidden());
     }
-    if !["request", "assisted", "yolo"].contains(&body.mode.as_str()) {
-        return Err(bad("conversations.approvalModeInvalid"));
-    }
+    validate_mode(&body.mode)?;
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
     let mut c = find(&tx, &scope, id).await?;
     if c.owner_id != i64::from(scope.user.id) {

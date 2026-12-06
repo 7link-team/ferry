@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Dialog } from "radix-ui";
+import { ArrowLeft, ChevronRight, Network, Share2, X } from "lucide-react";
+import { cn } from "cn";
 import { api, ApiError, errorText } from "../../shared/api/api";
 import { base } from "../../shared/api/resource";
 import { Button } from "../../shared/ui/button";
@@ -23,8 +25,8 @@ interface Share {
 }
 type Page = { items: Share[] };
 
-export function SharedChannels({ workspace, endpoint, manage, canSend }: {
-  workspace: string; endpoint?: string; manage: boolean; canSend: boolean;
+export function SharedChannels({ workspace, endpoint, manage, canSend, sidebar }: {
+  workspace: string; endpoint?: string; manage: boolean; canSend: boolean; sidebar?: boolean;
 }) {
   const location = endpoint ? `${endpoint}/shared-channels` : base(workspace, "shared-channels");
   const [open, setOpen] = useState(false);
@@ -49,24 +51,35 @@ export function SharedChannels({ workspace, endpoint, manage, canSend }: {
   }
 
   const validMembers = /^\d+(?:[ ,]+\d+)*$/.test(members.trim());
+  const title = t(endpoint ? "shareWithWorkspace" : "sharedChannels");
   return <Dialog.Root open={open} onOpenChange={value => {
     setOpen(value);
     setSelected(undefined);
     if (value) void run();
   }}>
-    <Dialog.Trigger asChild><Button type="button" variant="outline" className="min-h-11">{t("sharedChannels")}</Button></Dialog.Trigger>
+    <Dialog.Trigger asChild><Button type="button" variant={sidebar || endpoint ? "ghost" : "outline"}
+      aria-label={title} title={title}
+      className={sidebar ? "min-h-11 w-full justify-start gap-3 whitespace-normal px-3 text-left hover:bg-sidebar-accent hover:text-sidebar-accent-foreground" : endpoint ? "min-h-11 md:w-11 md:px-0" : "min-h-11"}>
+      {endpoint ? <Share2 /> : <Network />}
+      <span className={endpoint ? "md:hidden" : "min-w-0 flex-1 [overflow-wrap:anywhere]"}>{title}</span>
+      {sidebar && <ChevronRight className="size-4 text-muted-foreground" />}
+    </Button></Dialog.Trigger>
     <Dialog.Portal>
       <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50" />
-      <Dialog.Content aria-describedby={undefined} className="dialog-shell fixed inset-2 z-50 flex min-h-0 min-w-0 flex-col gap-2 rounded-lg border bg-background p-3 shadow-lg sm:inset-y-8 sm:left-1/2 sm:right-auto sm:w-[min(44rem,calc(100%-2rem))] sm:-translate-x-1/2">
-        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-          <Dialog.Title className="min-w-0 font-semibold [overflow-wrap:anywhere]">{selected?.title ?? t("sharedChannels")}</Dialog.Title>
-          {selected && <Button type="button" variant="ghost" className="min-h-11" onClick={() => setSelected(undefined)}>{t("conversationList")}</Button>}
-          <Dialog.Close asChild><Button type="button" variant="ghost" className="min-h-11">{t("close")}</Button></Dialog.Close>
+      <Dialog.Content aria-describedby={undefined} className={cn(
+        "dialog-shell fixed left-1/2 top-1/2 z-50 w-[min(44rem,calc(100%-1rem))] -translate-x-1/2 -translate-y-1/2 gap-3 rounded-xl border bg-background p-3 shadow-xl sm:p-4",
+        selected?.can_open && "h-[min(48rem,90dvh)]",
+      )}>
+        <header className="flex shrink-0 items-center gap-2 border-b pb-2">
+          {selected?.can_open ? <Button type="button" variant="ghost" size="icon" className="size-11" aria-label={title} onClick={() => setSelected(undefined)}><ArrowLeft /></Button> : <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground"><Network className="size-5" /></span>}
+          <Dialog.Title className="min-w-0 flex-1 font-semibold [overflow-wrap:anywhere]">{selected?.can_open ? selected.title : title}</Dialog.Title>
+          <Dialog.Close asChild><Button type="button" variant="ghost" size="icon" className="size-11" aria-label={t("close")}><X /></Button></Dialog.Close>
         </header>
+        {!selected?.can_open && <p className="px-1 text-sm text-muted-foreground">{t(endpoint ? "sharedOutgoingHelp" : "sharedIncomingHelp")}</p>}
         {error && <InlineAlert>{error}</InlineAlert>}
         {selected?.can_open ? <SharedHistory key={selected.id} endpoint={`${location}/${selected.id}`} canSend={canSend} /> :
-          <div className="min-h-0 flex-1 space-y-3 overflow-auto">
-            {busy && <p role="status">{t("sharedLoading")}</p>}
+          <div className="dialog-body min-h-0 space-y-3 overflow-y-auto">
+            {busy && <p role="status" className="p-3 text-sm text-muted-foreground">{t("sharedLoading")}</p>}
             {endpoint && manage && <div className="flex flex-wrap gap-2">
               <Input className="min-h-11 min-w-0 flex-1 basis-44" inputMode="numeric" aria-label={t("sharedWorkspaceId")} placeholder={t("sharedWorkspaceId")} value={workspaceId} onChange={e => setWorkspaceId(e.target.value)} />
               <Button type="button" className="min-h-11" disabled={busy || !/^\d+$/.test(workspaceId)} onClick={() => void run(async () => {
@@ -74,11 +87,13 @@ export function SharedChannels({ workspace, endpoint, manage, canSend }: {
                 setWorkspaceId("");
               })}>{t("sharedInvite")}</Button>
             </div>}
-            {!busy && items.length === 0 && <p className="text-sm text-muted-foreground">{t("sharedEmpty")}</p>}
-            {items.map(item => <section key={item.id} className="min-w-0 space-y-2 rounded-md border p-3">
-              <p className="font-medium [overflow-wrap:anywhere]">{item.title || item.target_workspace}</p>
-              <p className="text-sm text-muted-foreground">{t(`sharedState.${item.state}`)}</p>
-              <div className="flex flex-wrap gap-2">
+            {!busy && !error && items.length === 0 && <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">{t("sharedEmpty")}</p>}
+            {items.map(item => <section key={item.id} className="grid min-w-0 items-center gap-x-3 gap-y-2 border-b px-2 py-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+              <div className="min-w-0">
+                <p className="font-medium [overflow-wrap:anywhere]">{item.title || item.target_workspace}</p>
+                <p className="mt-0.5 text-sm text-muted-foreground">{t(`sharedState.${item.state}`)}</p>
+              </div>
+              <div className="flex min-w-0 flex-wrap gap-2 [&>button]:h-auto [&>button]:whitespace-normal">
                 {item.can_open && <Button type="button" className="min-h-11" onClick={() => setSelected(item)}>{t("sharedOpen")}</Button>}
                 {!endpoint && manage && <Button type="button" variant="outline" className="min-h-11" onClick={() => {
                   setSelected({...item, can_open:false});
@@ -86,7 +101,7 @@ export function SharedChannels({ workspace, endpoint, manage, canSend }: {
                 }}>{t("sharedMembers")}</Button>}
                 {item.state !== "revoked" && manage && <Button type="button" variant="ghost" className="min-h-11" disabled={busy} onClick={() => void run(() => api(`${location}/${item.id}`, endpoint ? { method:"DELETE" } : { method:"PATCH", body:JSON.stringify({ version:item.version, revoke:true }) }))}>{t("sharedRevoke")}</Button>}
               </div>
-              {!endpoint && selected?.id === item.id && !selected.can_open && <div className="flex flex-wrap gap-2">
+              {!endpoint && selected?.id === item.id && !selected.can_open && <div className="flex flex-wrap gap-2 rounded-lg bg-muted/50 p-2 sm:col-span-2">
                 <Input aria-label={t("sharedMemberIds")} placeholder={t("sharedMemberIds")} value={members} onChange={e => setMembers(e.target.value)} className="min-h-11 min-w-0 flex-1 basis-44" />
                 <Button type="button" className="min-h-11" disabled={busy || !validMembers} onClick={() => void run(async () => {
                   await api(`${location}/${item.id}`, {method:"PATCH",body:JSON.stringify({ version:item.version, member_ids:members.trim().split(/[ ,]+/) })});
@@ -173,7 +188,7 @@ function SharedHistory({ endpoint, canSend }: { endpoint: string; canSend: boole
     {error && <InlineAlert>{error}</InlineAlert>}
     {!room && !error && <p role="status">{t("sharedLoading")}</p>}
     {room && <>
-      <div ref={feed} className="min-h-0 flex-1 space-y-2 overflow-auto p-1" aria-label={t("messages")}>
+      <div ref={feed} className="dialog-body min-h-0 flex-1 space-y-2 overflow-auto p-1" aria-label={t("messages")}>
         {room.messages.map(message => <article key={message.id} className="min-w-0 rounded-md border p-3" aria-label={message.sender_name}>
           <p className="text-sm font-medium [overflow-wrap:anywhere]">{message.sender_name}</p>
           <ConversationMessage endpoint={endpoint} streaming={false}>{message.retracted_at ? t("retracted") : message.prompt}</ConversationMessage>

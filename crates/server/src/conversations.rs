@@ -594,6 +594,8 @@ pub struct Create {
     /// Continue this CLI session from the Agent's fixed host (private only).
     #[serde(default)]
     native_session_id: Option<String>,
+    #[serde(default)]
+    approval_mode: Option<String>,
 }
 fn private_kind() -> String {
     "private".into()
@@ -672,9 +674,22 @@ async fn create_conversation(
     let id = s.next_id()?;
     // Creating only creates: the host is chosen at each Agent's first message
     // (an imported session is already bound to the host it lives on).
-    config.approval_mode = crate::accounts::conversation_policy::Configuration::load(&s.db)
-        .await?
-        .default_approval_mode;
+    config.approval_mode = match body
+        .approval_mode
+        .as_deref()
+        .filter(|mode| !mode.is_empty())
+    {
+        Some(mode) => {
+            scope.require("conversations.update")?;
+            approval::validate_mode(mode)?;
+            mode.into()
+        }
+        None => {
+            crate::accounts::conversation_policy::Configuration::load(&s.db)
+                .await?
+                .default_approval_mode
+        }
+    };
     let extra = groups::prepare(&s, &scope, &body, &agent, &config).await?;
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
     let action = match action {

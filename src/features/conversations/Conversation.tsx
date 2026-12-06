@@ -838,6 +838,10 @@ export function Conversation({
   const managementActions = <>
             <ConversationApproval showLabel endpoint={endpoint} mode={data.config.approval_mode??"request"} version={data.version} canManage={!!data.can_manage&&permissions.has("conversations.update")} executing={executing} onSaved={(mode,version)=>setData(old=>old?{...old,version,config:{...old.config,approval_mode:mode}}:old)}/>
             {data.can_manage && permissions.has("conversations.update") && <ConversationAppearance showLabel endpoint={endpoint} value={data.config.appearance} canUpload={permissions.has("conversations.run") && data.state === "active"} onSaved={appearance => setData(old => old ? { ...old, config: { ...old.config, appearance } } : old)} />}
+            {data.kind === "group" && data.owner_id === data.viewer_id && permissions.has("conversations.update") && permissions.has("members.update") && <>
+              <SharedChannels workspace={workspace} endpoint={endpoint} manage canSend={false} />
+              <ExternalAgents workspace={workspace} room={id} endpoint={endpoint} />
+            </>}
             <Button
               variant="ghost"
               size="icon"
@@ -1008,8 +1012,6 @@ export function Conversation({
         roomControls={data.kind === "group" ? <>
           <RoomControls workspace={workspace} endpoint={endpoint} relayEnabled={data.config.relay_enabled !== false}
             canRun={permissions.has("conversations.run")} onChanged={async () => setData(await fetchConversation(endpoint))} />
-          {data.can_manage && permissions.has("members.update") && <ExternalAgents workspace={workspace} room={id} endpoint={endpoint} />}
-          {data.can_manage && permissions.has("members.update") && <SharedChannels workspace={workspace} endpoint={endpoint} manage canSend={false} />}
         </> : null}
         onApprovalMode={async (agentId, mode) => {
           await api(`${endpoint}/agents/${agentId}`, { method: "PATCH", body: JSON.stringify({ approval_mode: mode }) });

@@ -308,6 +308,7 @@ async fn decide(
             member_ids: proposal.member_ids,
             agent_ids: proposal.agent_ids,
             native_session_id: None,
+            approval_mode: None,
         },
         Some(Submission { room, card: id }),
     )

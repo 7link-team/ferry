@@ -222,6 +222,39 @@ async fn conversation_member_avatars_are_scoped_and_do_not_expose_agent_config()
 }
 
 #[tokio::test]
+async fn creating_conversations_persists_explicit_approval_for_private_and_group_agents() {
+    let (_dir, s, existing) = seeded().await;
+    let scope = admin(1);
+    let agent = find(&s.db, &scope, existing).await.unwrap().agent_id;
+    for (kind, mode) in [("private", "assisted"), ("group", "yolo")] {
+        let body = serde_json::from_value(json!({
+            "kind":kind,"agent_id":agent.to_string(),"approval_mode":mode
+        }))
+        .unwrap();
+        let (_, Json(receipt)) = create(State(s.clone()), scope.clone(), Json(body))
+            .await
+            .unwrap();
+        let id: Id = serde_json::from_value(receipt["id"].clone()).unwrap();
+        let room = find(&s.db, &scope, id).await.unwrap();
+        assert_eq!(approval::mode(&room.config).unwrap(), mode);
+        if kind == "group" {
+            use crate::entities::ai_chat_agents as agents;
+            let member = agents::Entity::find()
+                .filter(agents::Column::ConversationId.eq(id))
+                .one(&s.db)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(member.approval_mode, mode);
+        }
+    }
+    let invalid =
+        serde_json::from_value(json!({"agent_id":agent.to_string(),"approval_mode":"unknown"}))
+            .unwrap();
+    assert!(create(State(s), scope, Json(invalid)).await.is_err());
+}
+
+#[tokio::test]
 async fn superadmin_group_owner_does_not_require_workspace_membership_or_join_it() {
     use crate::entities::{ai_chat_members as people, workspace_members};
     let (_dir, s, id) = seeded().await;
