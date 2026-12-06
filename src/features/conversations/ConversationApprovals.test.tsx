@@ -392,6 +392,20 @@ it("summarises tool calls, platform requests and decisions readably, with raw da
   expect(host.querySelector("[data-execution-timeline=readable]")).not.toBeNull();
 });
 
+it("distinguishes the CLI host from the command target in execution details", async () => {
+  const events = [
+    { type: "platform_result", request_id: "remote", call: { method: "POST", path: "/nodes/22/commands", cli_host_id: "11", command_target_id: "22" }, result: { status: 200, ok: true } },
+    { type: "platform_result", request_id: "legacy", call: { method: "POST", path: "/nodes/33/commands" }, result: { status: 200, ok: true } },
+  ];
+  await act(async () => root.render(<ExecutionTimeline viewerId="2" events={events} decisions={{}} turnState="completed" usage={null} stateLabel="done" />));
+  const hostDetails = [...host.querySelectorAll("dl")].find((list) => list.textContent?.includes(conversationText("platformCliHost")));
+  expect([...hostDetails!.querySelectorAll("dt")].map((term) => term.textContent?.trim())).toEqual([
+    conversationText("platformCliHost"), conversationText("platformCommandTarget"),
+  ]);
+  expect([...hostDetails!.querySelectorAll("dd")].map((value) => value.textContent)).toEqual(["11", "22"]);
+  expect(host.textContent).toContain("/nodes/33/commands");
+});
+
 it("still renders when storage throws", async () => {
   vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw Error("blocked"); });
   vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw Error("blocked"); });

@@ -1,4 +1,5 @@
 {
+  "conversations.relayBatchFinished": "委任したタスク {count} 件が終了しました。",
   "permission.group.conversations": "会話",
   "conversations.invalid": "会話、メッセージ、またはテキスト添付が無効です。",
   "conversations.changed": "会話が変更されました。再読み込みして保存してください。",

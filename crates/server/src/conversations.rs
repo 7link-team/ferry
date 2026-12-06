@@ -926,6 +926,7 @@ async fn remove(
         .await?;
     groups::delete(&tx, id).await?;
     use crate::entities::ai_worker_delegations as delegations;
+    relay::clear_summaries(&tx, id).await?;
     delegations::Entity::delete_many()
         .filter(delegations::Column::ConversationId.eq(id))
         .exec(&tx)
@@ -1219,6 +1220,7 @@ async fn cancel_all(
     if conversation.owner_id != i64::from(scope.user.id) {
         return Err(ApiError::missing());
     }
+    relay::clear_summaries(&tx, id).await?;
     let rows = turns::Entity::find()
         .filter(turns::Column::ConversationId.eq(id))
         .filter(turns::Column::State.is_in(["queued", "running", "waiting", "held"]))

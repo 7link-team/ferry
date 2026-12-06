@@ -1,4 +1,5 @@
 {
+  "conversations.relayBatchFinished": "{count} 項委派任務已結束。",
   "permission.group.conversations": "會話",
   "conversations.invalid": "會話、訊息或文字附件無效。",
   "conversations.changed": "會話已變更，請重新整理後儲存。",

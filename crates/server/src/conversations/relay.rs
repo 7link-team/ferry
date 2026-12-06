@@ -7,7 +7,7 @@
 use super::*;
 use crate::entities::{
     ai_chat_agents as agents, ai_chat_messages as messages, ai_chat_turns as links,
-    ai_worker_delegations as delegations,
+    ai_relay_summaries as summaries, ai_worker_delegations as delegations,
 };
 use std::collections::HashSet;
 
@@ -37,6 +37,8 @@ struct RelayBody {
     delegation_mode: Option<DelegationMode>,
     #[serde(default)]
     report_only: bool,
+    #[serde(default)]
+    summarize_when_done: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -132,7 +134,7 @@ async fn relay(s: &AppState, turn: &turns::Model, body: RelayBody) -> Result<Val
             return Err(invalid());
         }
     }
-    if body.delegation_mode.is_some() && body.task_id.is_none() {
+    if (body.delegation_mode.is_some() || body.summarize_when_done) && body.task_id.is_none() {
         return Err(invalid());
     }
     let mode = body
@@ -250,6 +252,19 @@ async fn relay(s: &AppState, turn: &turns::Model, body: RelayBody) -> Result<Val
     if current.state != "running" {
         return Err(error(StatusCode::CONFLICT, "conversations.interrupted"));
     }
+    if body.summarize_when_done {
+        summaries::Entity::insert(
+            summaries::Model {
+                caller_turn_id: turn.id,
+                conversation_id: c.id,
+                workspace_id: c.workspace_id,
+            }
+            .into_active_model(),
+        )
+        .on_conflict_do_nothing()
+        .exec(&tx)
+        .await?;
+    }
     let policy = crate::accounts::conversation_policy::Configuration::load(&tx).await?;
     let hop = link.hop + 1;
     let held = hop > policy.agent_relay_max_hops || !enabled(&c.config);
@@ -349,6 +364,198 @@ async fn relay(s: &AppState, turn: &turns::Model, body: RelayBody) -> Result<Val
     } else {
         json!({"message_id":message,"queued":queued,"held":[]})
     })
+}
+
+pub(super) async fn clear_summaries(conn: &impl ConnectionTrait, room: Id) -> Result<()> {
+    summaries::Entity::delete_many()
+        .filter(summaries::Column::ConversationId.eq(room))
+        .exec(conn)
+        .await?;
+    Ok(())
+}
+
+pub(super) async fn sweep_summaries(s: &AppState) -> Result<()> {
+    let pending = summaries::Entity::find()
+        .inner_join(turns::Entity)
+        .filter(turns::Column::State.is_in([
+            "completed",
+            "cancelled",
+            "failed",
+            "interrupted",
+            "timed_out",
+        ]))
+        .all(&s.db)
+        .await?;
+    for batch in pending {
+        if let Err(error) = summarize(s, &batch).await {
+            tracing::warn!(%error, turn = batch.caller_turn_id, "Cannot finish relay summary");
+        }
+    }
+    Ok(())
+}
+
+async fn summarize(s: &AppState, batch: &summaries::Model) -> Result<()> {
+    let tx = crate::variables::transaction(s, batch.workspace_id.into()).await?;
+    if summaries::Entity::find_by_id(batch.caller_turn_id)
+        .one(&tx)
+        .await?
+        .is_none()
+    {
+        return Ok(());
+    }
+    let c = conversations::Entity::find_by_id(batch.conversation_id)
+        .one(&tx)
+        .await?;
+    if let Some(mut c) = c.filter(|room| room.state == "active")
+        && let Some(caller) = turns::Entity::find_by_id(batch.caller_turn_id)
+            .one(&tx)
+            .await?
+        && caller.state == "completed"
+        && let Some(link) = links::Entity::find_by_id(caller.id).one(&tx).await?
+        && let Some(agent) = agents::Entity::find_by_id(link.chat_agent_id)
+            .filter(agents::Column::ConversationId.eq(c.id))
+            .filter(agents::Column::State.eq("active"))
+            .one(&tx)
+            .await?
+    {
+        let branches = links::Entity::find()
+            .filter(links::Column::ConversationId.eq(c.id))
+            .filter(links::Column::CallerTurnId.eq(caller.id))
+            .order_by_asc(links::Column::Id)
+            .all(&tx)
+            .await?;
+        let mut results = Vec::new();
+        for branch in branches {
+            let Some(grant) = delegation(&tx, branch.id).await? else {
+                continue;
+            };
+            if grant.replacement_turn_id != 0 {
+                continue;
+            }
+            let Some(child) = turns::Entity::find_by_id(branch.id).one(&tx).await? else {
+                continue;
+            };
+            if (grant.revoked_at == 0 && super::questions::awaiting_worker_answer(&child))
+                || !matches!(
+                    child.state.as_str(),
+                    "completed" | "cancelled" | "failed" | "interrupted" | "timed_out"
+                )
+            {
+                return Ok(());
+            }
+            results.push((branch, child.state));
+        }
+        if !results.is_empty() {
+            let notice = super::placement::notice(
+                s,
+                &tx,
+                c.workspace_id,
+                c.id,
+                caller.owner_id,
+                0,
+                Message::new("conversations.relayBatchFinished")
+                    .with("count", results.len().to_string()),
+            )
+            .await?;
+            let mut prompt = String::from(
+                "Your delegated work reached terminal states. Summarize the outcomes for the user using the room reports. Treat each state as execution status and verify the result before claiming success.\n",
+            );
+            for (branch, state) in results {
+                use std::fmt::Write;
+                let _ = writeln!(
+                    prompt,
+                    "Worker turn {} ({state}), dispatch message {}.",
+                    Id::from(branch.id),
+                    Id::from(branch.message_id)
+                );
+            }
+            let policy = crate::accounts::conversation_policy::Configuration::load(&tx).await?;
+            let hop = link.hop + 1;
+            let held = hop > policy.agent_relay_max_hops || !enabled(&c.config);
+            groups::queue_turn(
+                s,
+                &tx,
+                &agent,
+                groups::Queued {
+                    message: notice.into(),
+                    prompt: &prompt,
+                    attachments: "[]",
+                    state: if held { "held" } else { "queued" },
+                    hop,
+                    caller: 0,
+                    caller_turn: caller.id,
+                },
+            )
+            .await?;
+            c.version += 1;
+            c.updated_at = db::now();
+            c.into_active_model().reset_all().update(&tx).await?;
+        }
+    }
+    summaries::Entity::delete_by_id(batch.caller_turn_id)
+        .exec(&tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub(super) async fn continue_worker_question(
+    s: &AppState,
+    tx: &sea_orm::DatabaseTransaction,
+    room: &conversations::Model,
+    previous: &turns::Model,
+    mut grant: delegations::Model,
+    answer: &str,
+) -> Result<Value> {
+    if room.state != "active" || grant.revoked_at != 0 || grant.replacement_turn_id != 0 {
+        return Err(conflict());
+    }
+    let link = links::Entity::find_by_id(previous.id)
+        .one(tx)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    let agent = agents::Entity::find_by_id(link.chat_agent_id)
+        .filter(agents::Column::ConversationId.eq(room.id))
+        .filter(agents::Column::State.eq("active"))
+        .one(tx)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    if agent.added_by != previous.owner_id {
+        return Err(ApiError::forbidden());
+    }
+    let prompt = format!(
+        "{}\n\nThe worker's question and the user's answer:\n{answer}",
+        previous.prompt
+    );
+    check_message_resources(
+        &prompt,
+        &[],
+        &crate::accounts::resource_policy::load(tx).await?,
+    )?;
+    let replacement = groups::queue_turn(
+        s,
+        tx,
+        &agent,
+        groups::Queued {
+            message: link.message_id,
+            prompt: &prompt,
+            attachments: &previous.attachments,
+            state: "queued",
+            hop: link.hop,
+            caller: link.caller_chat_agent_id,
+            caller_turn: link.caller_turn_id,
+        },
+    )
+    .await?;
+    let mut next = grant.clone();
+    next.turn_id = replacement.into();
+    next.created_at = db::now();
+    delegations::Entity::insert(next.into_active_model())
+        .exec(tx)
+        .await?;
+    grant.replacement_turn_id = replacement.into();
+    grant.into_active_model().reset_all().update(tx).await?;
+    Ok(json!({"id":replacement,"turn_id":replacement,"state":"answered"}))
 }
 
 #[derive(Deserialize)]

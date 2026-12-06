@@ -307,6 +307,32 @@ pub mod ai_chat_reminders {
     pub enum Relation {}
     impl ActiveModelBehavior for ActiveModel {}
 }
+pub mod ai_relay_summaries {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "ai_relay_summaries")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub caller_turn_id: i64,
+        pub conversation_id: i64,
+        pub workspace_id: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {
+        #[sea_orm(
+            belongs_to = "super::ai_turns::Entity",
+            from = "Column::CallerTurnId",
+            to = "super::ai_turns::Column::Id"
+        )]
+        Caller,
+    }
+    impl Related<super::ai_turns::Entity> for Entity {
+        fn to() -> RelationDef {
+            Relation::Caller.def()
+        }
+    }
+    impl ActiveModelBehavior for ActiveModel {}
+}
 pub mod ai_chat_threads {
     use sea_orm::entity::prelude::*;
     /// A pipeline or workflow created (linked) or run from a room.

@@ -1,4 +1,6 @@
 {
+  "platformCliHost": ["CLI execution host","CLI 执行主机","CLI 執行主機","CLI 実行ホスト","CLI 실행 호스트","Hos pelaksanaan CLI"],
+  "platformCommandTarget": ["Command target","命令目标节点","命令目標節點","コマンド対象ノード","명령 대상 노드","Nod sasaran arahan"],
   "sharedChannels": ["Shared channels", "共享频道", "共享頻道", "共有チャンネル", "공유 채널", "Saluran dikongsi"],
   "sharedLoading": ["Loading shared channels…", "正在加载共享频道…", "正在載入共享頻道…", "共有チャンネルを読み込み中…", "공유 채널을 불러오는 중…", "Memuatkan saluran dikongsi…"],
   "sharedWorkspaceId": ["Target workspace ID", "目标工作空间 ID", "目標工作空間 ID", "対象ワークスペース ID", "대상 작업 공간 ID", "ID ruang kerja sasaran"],

@@ -1,5 +1,15 @@
 # Task State
 
+## 2026-12-06 — Relay completion follow-up
+
+- Phase: TESTING. Prepared v0.16.1-alpha. Worker questions reuse the pending-decision and answer routes, with atomic continuation receipts and grant replacement. Platform command details show the CLI placement captured from the active Runner and the command target. Release candidate remains local.
+- Verification: Web production build and 153 conversation Vitest tests passed. Chromium relay fixtures passed at 1440, 900, 390 and 320 px, with Chinese and Malay also tested at 390 px. The first server conversation suite passed 148 tests, including Worker pause/resume and receipt replay. The candidate server suite, which includes the final placement change, is still running. Next: push the candidate to main, check `.tmp/relay-release-test.log`, then push the release tag after verification.
+- Program acceptance still outstanding: authenticated ASPEED/Mac mini trial and before/after token counts; model-visible context inventory and startup memory. The startup memory PRD marks privacy, write approval, quota and retention decisions as pending.
+
+- Phase: REVIEW. Production v0.16.0-alpha is published at 5a4e684b. This work is local.
+- Explicit `summarize_when_done` on a new delegation opts the issuing turn into a single follow-up. Existing Worker grants identify direct branches. Housekeeping waits for a completed coordinator and terminal branches, then atomically posts the notice, queues the follow-up and removes the pending entry. Reassignment tracks the replacement branch. Stop-all and room deletion clear pending follow-ups.
+- Verification: 9 relay tests and the stop-all/delete regression passed. The initial test helper only counted Agent-to-Agent sends and was corrected to count follow-up turns by parent. Format and diff checks passed. Next: connect Worker blockers to the pending decision flow and record CLI placement alongside platform command targets. Startup memory and real two-host acceptance remain outstanding.
+
 ## 当前事项清单（2026-12-01 核对）
 | 编号 | 状态 | 事项 | 下一步/证据 |
 |---|---|---|---|

@@ -33,7 +33,13 @@ export interface ActivityEvent {
   result?: unknown;
   input?: unknown;
   /** What a platform result answered: tool, method and path (never a body). */
-  call?: { tool?: string; method?: string | null; path?: string | null };
+  call?: {
+    tool?: string;
+    method?: string | null;
+    path?: string | null;
+    cli_host_id?: string;
+    command_target_id?: string;
+  };
   outcome?: string;
   usage?: { input_tokens: number; output_tokens: number } | null;
 }
@@ -494,6 +500,10 @@ export function ExecutionTimeline({
                     <span className={failed ? "text-destructive" : "text-emerald-700 dark:text-emerald-400"}>{tv(failed ? "platformFailed" : "platformOk")}</span>
                     {created && <span> · {tv(method === "POST" ? "platformCreated" : "platformUpdated", { name: created })}</span>}
                   </p>
+                  {call?.command_target_id && <dl className="mt-1 flex flex-wrap gap-x-4 gap-y-1 break-all text-xs text-muted-foreground">
+                    {call.cli_host_id && <div><dt className="inline">{tv("platformCliHost")} </dt><dd className="inline">{call.cli_host_id}</dd></div>}
+                    <div><dt className="inline">{tv("platformCommandTarget")} </dt><dd className="inline">{call.command_target_id}</dd></div>
+                  </dl>}
                   {message && <p className="mt-1 break-words text-destructive">{message}</p>}
                   {failed && typeof result.guidance === "string" && <p className="mt-1 break-words">{result.guidance}</p>}
                 </Row>

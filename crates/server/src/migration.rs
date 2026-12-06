@@ -41,6 +41,7 @@ mod platform_conversation;
 mod platform_monitor;
 mod platform_storage;
 mod preview_ingress;
+mod relay_summaries;
 mod resource_policy;
 pub(crate) mod room_agent_sponsors;
 pub(crate) mod room_threads;
@@ -235,6 +236,7 @@ impl MigratorTrait for Migrator {
             Box::new(chat_reminders::Migration),
             Box::new(chat_external_agents::Migration),
             Box::new(shared_channels::Migration),
+            Box::new(relay_summaries::Migration),
         ]
     }
 }

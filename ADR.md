@@ -1460,3 +1460,28 @@ workspace on the same instance. Invitation acceptance and room writes
 serialize on the source workspace. Shared routes authorize against the target
 workspace and expose messages, conversation attachments and read positions.
 Revocation retains history under the source room's lifecycle.
+
+## 2026-12-06 - One follow-up for delegated tasks
+
+An explicit `summarize_when_done` on a new task relay enables a follow-up for
+the issuing turn. The existing Worker grants define its direct branches, with
+replacement turns taking over recalled branches. After the issuing turn
+completes, the conversation sweep checks the branch states. It posts a
+localized notice and schedules the assigning Agent once, under the existing
+relay hop and room settings. It consumes the pending row in the same
+transaction. Room deletion and stop-all remove pending follow-ups.
+
+The queue has a BIGINT primary key `caller_turn_id`, BIGINT
+`workspace_id`, and BIGINT `conversation_id`. All columns are required.
+The room index supports stop-all and deletion. The table is additive and is
+preserved on downgrade. The deployer must upgrade nodes before exercising
+the new relay parameter.
+
+Worker blockers use the existing human question and answer endpoints. Pending
+and paused questions hold the coordinator's follow-up. Continuing keeps the
+same Worker, dispatch, hop and grant mode and records the replacement and
+answer receipt in one transaction. Revoked grants cannot be continued.
+
+Platform command results record the Runner selected for the current CLI turn
+and the node targeted by the command. API turns have no CLI Runner. Older
+results can omit both fields.

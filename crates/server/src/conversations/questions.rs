@@ -68,6 +68,15 @@ pub(super) fn pending(turn: &turns::Model) -> bool {
         })
 }
 
+pub(super) fn awaiting_worker_answer(turn: &turns::Model) -> bool {
+    pending(turn)
+        || serde_json::from_str::<HashMap<String, Value>>(&turn.decisions).is_ok_and(|items| {
+            items
+                .values()
+                .any(|item| item["tool"] == "ferry_ask_user" && item["resolved"] == "paused")
+        })
+}
+
 pub(super) async fn record(
     s: &AppState,
     row: &turns::Model,
@@ -192,6 +201,16 @@ pub(super) async fn answer(
     );
     item["response"] = response;
     item["decided_by"] = json!(scope.user.id);
+    let mut delegated_receipt = None;
+    if body.action == "continue"
+        && let Some(grant) = super::relay::delegation(&tx, row.id).await?
+    {
+        let receipt =
+            super::relay::continue_worker_question(&s, &tx, &c, &row, grant, &prompt).await?;
+        item["resolved"] = json!("answered");
+        item["receipt"] = receipt.clone();
+        delegated_receipt = Some(receipt);
+    }
     if body.action != "continue" {
         item["resolved"] = json!(if body.action == "pause" {
             "paused"
@@ -206,7 +225,7 @@ pub(super) async fn answer(
             }
             .into();
         }
-    } else {
+    } else if delegated_receipt.is_none() {
         // The continuation is committed before normal turn admission. Clear a
         // prior pause so a failed send can only retry this exact response;
         // otherwise another answer could replace it and enqueue a second task.
@@ -219,6 +238,9 @@ pub(super) async fn answer(
     crate::hosts::activity_in(&s,&tx,&scope,"decision","conversations",&id,
         json!({"kind":"question","turn_id":turn,"request_id":body.request_id,"action":body.action,"answer":body.answer,"option_id":body.option_id})).await?;
     tx.commit().await?;
+    if let Some(receipt) = delegated_receipt {
+        return Ok(Json(receipt));
+    }
     if body.action != "continue" {
         return Ok(Json(
             json!({"ok":true,"state":if body.action=="pause" {"paused"} else {"abandoned"}}),

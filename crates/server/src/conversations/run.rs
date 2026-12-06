@@ -119,6 +119,7 @@ async fn platform_call_with_slots(
     arguments: Value,
     mut approved: Option<bool>,
     slots: Option<std::sync::Arc<tokio::sync::Semaphore>>,
+    cli_host: Option<Id>,
 ) -> (String, Value) {
     let _slot = match slots.as_ref() {
         Some(slots) => match slots.acquire().await {
@@ -134,7 +135,7 @@ async fn platform_call_with_slots(
     };
     // What was asked, kept with the result for a readable history: never the
     // body, and the path without its query string.
-    let summary = json!({
+    let mut summary = json!({
         "tool": name,
         "method": arguments["method"].as_str().unwrap_or(if name == "ferry_discover" { "GET" } else { "" }),
         "path": arguments["path"].as_str().map(|path| path.split('?').next().unwrap_or("").to_owned()),
@@ -153,6 +154,9 @@ async fn platform_call_with_slots(
         tx.rollback().await?;
         let scope = actor(&s, &current, &execution).await?;
         let agent = available(&s.db, &scope, execution.agent_id.into()).await?;
+        if name == "ferry_ask_user" {
+            return Ok(Some(super::questions::record(&s,&row,&owner,&request_id,arguments).await?));
+        }
         if post_only {
             if name != "ferry_request" {
                 return Err(ApiError::forbidden());
@@ -162,9 +166,6 @@ async fn platform_call_with_slots(
             call.validate()?;
             return super::relay::intercept(&s, &current, &call).await?
                 .map(Some).ok_or_else(ApiError::forbidden);
-        }
-        if name == "ferry_ask_user" {
-            return Ok(Some(super::questions::record(&s,&row,&owner,&request_id,arguments).await?));
         }
         let scope = crate::platform_tools::authorized_scope(&s, scope, &agent).await?;
         if name == "ferry_discover" {
@@ -213,6 +214,17 @@ async fn platform_call_with_slots(
             return Ok(Some(json!({"status":403,"ok":false,"error":"The user declined this platform operation. No operation was executed."})));
         }
         let (method, path) = (call.method.clone(), call.path.clone());
+        if method == "POST"
+            && let Some(target) = summary["path"].as_str()
+                .and_then(|path| path.strip_prefix("/nodes/"))
+                .and_then(|path| path.strip_suffix("/commands"))
+                .and_then(|id| id.parse::<Id>().ok())
+        {
+            summary["command_target_id"] = json!(target);
+            if let Some(host) = cli_host {
+                summary["cli_host_id"] = json!(host);
+            }
+        }
         let value = crate::platform_tools::dispatch_as_agent(&s, scope, call, agent.id.into()).await?;
         super::threads::record(&s, &current, &method, &path, &value).await;
         Ok(Some(value))
@@ -257,7 +269,10 @@ pub(super) async fn platform_call(
     arguments: Value,
     approved: Option<bool>,
 ) -> (String, Value) {
-    platform_call_with_slots(s, row, owner, request_id, name, arguments, approved, None).await
+    platform_call_with_slots(
+        s, row, owner, request_id, name, arguments, approved, None, None,
+    )
+    .await
 }
 
 pub(super) async fn approved_platform_call(
@@ -285,6 +300,9 @@ pub(super) async fn approved_platform_call(
 /// their fixed host every sixth call (a Runner coming online also retries
 /// them at once). `round` counts calls.
 pub(crate) async fn housekeeping(s: &AppState, round: u64) {
+    if let Err(error) = super::relay::sweep_summaries(s).await {
+        tracing::warn!(%error, "Cannot deliver relay summaries");
+    }
     if let Err(error) = super::reminders::sweep(s).await {
         tracing::warn!(%error, "Cannot deliver conversation reminders");
     }
@@ -984,6 +1002,7 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
         Ok((
             channel,
             files,
+            config.host_id,
             Request {
                 resource_policy: Some(resources),
                 binding: Some(binding),
@@ -1008,7 +1027,7 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
     // Admission is bounded; choosing a host may probe several Runners, so the
     // lease is renewed meanwhile and it cannot dispatch after losing it.
     let prepared = tokio::time::timeout(ADMISSION, renewing(&s, &row, &owner, prepare)).await;
-    let (channel, files, request) = match prepared {
+    let (channel, files, cli_host, request) = match prepared {
         Ok(Ok(value)) => value,
         Ok(Err(e)) => {
             match e.2.as_ref().filter(|m| m.key == placement::WAITING_HOST) {
@@ -1089,7 +1108,7 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                     // a queued write must persist its approval before finish marks it expired.
                     if let Event::PlatformCall { request_id, name, arguments } = event {
                         if !stopping {
-                            tool_tasks.spawn(platform_call_with_slots(s.clone(), row.clone(), owner.clone(), request_id, name, arguments, None, tool_slots.clone()));
+                            tool_tasks.spawn(platform_call_with_slots(s.clone(), row.clone(), owner.clone(), request_id, name, arguments, None, tool_slots.clone(), Some(cli_host)));
                         }
                         continue;
                     }
@@ -1111,7 +1130,7 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                 }
                 if let Event::PlatformCall{request_id,name,arguments} = event {
                     if !stopping {
-                        tool_tasks.spawn(platform_call_with_slots(s.clone(),row.clone(),owner.clone(),request_id,name,arguments,None,tool_slots.clone()));
+                        tool_tasks.spawn(platform_call_with_slots(s.clone(),row.clone(),owner.clone(),request_id,name,arguments,None,tool_slots.clone(),Some(cli_host)));
                     } else { cancel.send_replace(true);stopping=true; }
                     continue;
                 }
@@ -1129,7 +1148,7 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                     if !stopping {for input in decisions {
                         if let Input::Decision{ref request_id,allow} = input {
                             if let Some(arguments)=approved_platform_call(&s,&row,&owner,request_id).await? {
-                                tool_tasks.spawn(platform_call_with_slots(s.clone(),row.clone(),owner.clone(),request_id.clone(),"ferry_request".into(),arguments,Some(allow),tool_slots.clone()));
+                                tool_tasks.spawn(platform_call_with_slots(s.clone(),row.clone(),owner.clone(),request_id.clone(),"ferry_request".into(),arguments,Some(allow),tool_slots.clone(),Some(cli_host)));
                                 continue;
                             }
                         }

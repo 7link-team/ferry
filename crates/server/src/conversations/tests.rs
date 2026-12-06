@@ -2785,6 +2785,178 @@ async fn relay_report_replies_to_original_dispatch_without_queuing() {
 }
 
 #[tokio::test]
+async fn relay_summary_waits_for_all_delegations_and_wakes_the_caller_once() {
+    let (_dir, s, id, _, _, running, target) = running_caller_and_target().await;
+    let mut first = relay_call(id, vec![target], "First branch");
+    first.body["task_id"] = json!("first");
+    first.body["summarize_when_done"] = json!(true);
+    let mut second = relay_call(id, vec![target], "Second branch");
+    second.body["task_id"] = json!("second");
+    for call in [&first, &second, &first] {
+        let response = relay::intercept(&s, &running, call).await.unwrap().unwrap();
+        assert_eq!(response["ok"], true, "{response}");
+    }
+    let deliveries = relayed_turns(&s, target).await;
+    assert_eq!(deliveries.len(), 2);
+    let caller_agent = deliveries[0].1.caller_chat_agent_id;
+    let caller_turn = running.id;
+    let followups = || async {
+        use crate::entities::ai_chat_turns as links;
+        links::Entity::find()
+            .filter(links::Column::ChatAgentId.eq(caller_agent))
+            .filter(links::Column::CallerTurnId.eq(caller_turn))
+            .all(&s.db)
+            .await
+            .unwrap()
+    };
+    let mut finished = running;
+    finished.state = "completed".into();
+    finished
+        .into_active_model()
+        .reset_all()
+        .update(&s.db)
+        .await
+        .unwrap();
+    for (index, (mut branch, _)) in deliveries.into_iter().enumerate() {
+        branch.state = if index == 0 { "completed" } else { "failed" }.into();
+        branch
+            .into_active_model()
+            .reset_all()
+            .update(&s.db)
+            .await
+            .unwrap();
+        if index == 0 {
+            relay::sweep_summaries(&s).await.unwrap();
+            assert!(followups().await.is_empty());
+        }
+    }
+    let (first, second) = tokio::join!(relay::sweep_summaries(&s), relay::sweep_summaries(&s));
+    first.unwrap();
+    second.unwrap();
+    let queued = followups().await;
+    assert_eq!(queued.len(), 1);
+    let wake = turns::Entity::find_by_id(queued[0].id)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(wake.prompt.contains("(completed)"));
+    assert!(wake.prompt.contains("(failed)"));
+    relay::sweep_summaries(&s).await.unwrap();
+    assert_eq!(followups().await.len(), 1);
+}
+
+#[tokio::test]
+async fn relay_worker_question_pauses_summary_and_continues_the_same_dispatch() {
+    let (_dir, s, id, owner, member, caller, target) = running_caller_and_target().await;
+    let mut dispatch = relay_call(id, vec![target], "Check the endpoint");
+    dispatch.body["task_id"] = json!("check-endpoint");
+    dispatch.body["delegation_mode"] = json!("post_only");
+    dispatch.body["summarize_when_done"] = json!(true);
+    assert_eq!(
+        relay::intercept(&s, &caller, &dispatch)
+            .await
+            .unwrap()
+            .unwrap()["ok"],
+        true
+    );
+    let (queued, link) = relayed_turns(&s, target).await.pop().unwrap();
+    let caller_id = caller.id;
+    let finish = |mut turn: turns::Model| async {
+        turn.state = "completed".into();
+        turn.into_active_model()
+            .reset_all()
+            .update(&s.db)
+            .await
+            .unwrap();
+    };
+    finish(caller).await;
+    let (worker, _, lease) = run::claim(&s, queued.id.into()).await.unwrap().unwrap();
+    let grant = relay::delegation(&s.db, worker.id).await.unwrap().unwrap();
+    assert_eq!(grant.mode, "post_only");
+    let result = run::platform_call(
+        s.clone(),
+        worker.clone(),
+        lease,
+        "endpoint".into(),
+        "ferry_ask_user".into(),
+        json!({"title":"Endpoint missing","question":"Which endpoint should I check?"}),
+        None,
+    )
+    .await
+    .1;
+    assert_eq!(result["data"]["state"], "awaiting_user", "{result}");
+    let blocked = turns::Entity::find_by_id(worker.id)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(questions::pending(&blocked));
+    finish(blocked).await;
+
+    let followups = || async {
+        use crate::entities::ai_chat_turns as links;
+        links::Entity::find()
+            .filter(links::Column::ChatAgentId.eq(link.caller_chat_agent_id))
+            .filter(links::Column::CallerTurnId.eq(caller_id))
+            .all(&s.db)
+            .await
+            .unwrap()
+    };
+    let answer = |scope, action, answer| {
+        questions::answer(
+            State(s.clone()),
+            scope,
+            Path(("1".into(), id, worker.id.into())),
+            Json(
+                serde_json::from_value(
+                    json!({"request_id":"endpoint", "action":action,"answer":answer}),
+                )
+                .unwrap(),
+            ),
+        )
+    };
+    relay::sweep_summaries(&s).await.unwrap();
+    assert!(followups().await.is_empty());
+    assert!(answer(owner, "continue", "Wrong user").await.is_err());
+    assert_eq!(
+        answer(member.clone(), "pause", "").await.unwrap().0["state"],
+        "paused"
+    );
+    relay::sweep_summaries(&s).await.unwrap();
+    assert!(followups().await.is_empty());
+
+    let receipt = answer(member.clone(), "continue", "/health")
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(
+        answer(member, "continue", "/health").await.unwrap().0,
+        receipt
+    );
+    let replacement: Id = serde_json::from_value(receipt["turn_id"].clone()).unwrap();
+    let deliveries = relayed_turns(&s, target).await;
+    assert_eq!(deliveries.len(), 2);
+    let (next, next_link) = deliveries
+        .into_iter()
+        .find(|(turn, _)| turn.id == i64::from(replacement))
+        .unwrap();
+    assert!(next.prompt.contains("/health"));
+    assert_eq!(next_link.message_id, link.message_id);
+    assert_eq!(next_link.hop, link.hop);
+    assert_eq!(next_link.caller_turn_id, caller_id);
+    let grant = relay::delegation(&s.db, worker.id).await.unwrap().unwrap();
+    let next_grant = relay::delegation(&s.db, next.id).await.unwrap().unwrap();
+    assert_eq!(grant.replacement_turn_id, next.id);
+    assert_eq!(grant.mode, next_grant.mode);
+    relay::sweep_summaries(&s).await.unwrap();
+    assert!(followups().await.is_empty());
+    finish(next).await;
+    relay::sweep_summaries(&s).await.unwrap();
+    assert_eq!(followups().await.len(), 1);
+}
+
+#[tokio::test]
 async fn relay_caller_can_cancel_one_delivery_without_stopping_the_others() {
     let (_dir, s, id, owner, member, running, target) = running_caller_and_target().await;
     for text in ["First task", "Second task"] {

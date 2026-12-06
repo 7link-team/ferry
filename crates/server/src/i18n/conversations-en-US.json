@@ -1,4 +1,5 @@
 {
+  "conversations.relayBatchFinished": "{count} delegated tasks have ended.",
   "permission.group.conversations": "Conversations",
   "conversations.invalid": "Invalid conversation, message or text attachment.",
   "conversations.changed": "This conversation changed. Reload before saving.",
