@@ -514,7 +514,11 @@ try {
     await tabPanel.getByText('工作流执行 · preview').first().waitFor({ timeout: 30000 });
     // Phones (<768px) list previews as rows instead of a table.
     if (page.viewportSize().width < 768) {
-      assert(await tabPanel.locator('[data-phone-row]').count() >= 3, 'Phone preview list shows every preview');
+      // Chromium can finish resizing before React commits the media-query change.
+      const rows = tabPanel.locator('[data-phone-row]');
+      await rows.nth(2).waitFor({ timeout: 30000 });
+      assert.equal(await rows.getByText('流水线运行 · web', { exact: true }).count(), 2);
+      assert.equal(await rows.getByText('工作流执行 · preview', { exact: true }).count(), 1);
       return;
     }
     const table=tabPanel.locator('table').first();

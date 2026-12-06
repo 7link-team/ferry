@@ -2,6 +2,8 @@
 
 ## 2026-12-06 — Release retry
 
+- v0.16.3-alpha run 47650943857 failed `preview-domains` after desktop source links passed. The test waited for text that appears in both layouts, then immediately counted phone-only rows after resizing. It now waits for the third mobile row and checks both pipeline previews and the workflow preview. Local full preview automation passed with a real Windows Runner, Actions worker and Chromium at three widths. Next: publish v0.16.4-alpha and verify the tag run.
+
 - v0.16.2-alpha Build and release 47605762105 attempt 2 failed at `npm test`. Public check annotations identify the missing `useQueryValue` export in the conversation workspace test mock. Container and Runner end-to-end passed. The public production status still reports v0.16.0-alpha.
 - Updated the test to use the real query hook and isolate shared-channel reads. Focused tests passed 6/6 and the full Vitest suite passed 1091 tests with one existing skip. Next: push the fix with v0.16.3-alpha, track CI and verify published assets. Keep prior tags on their original commits.
 
