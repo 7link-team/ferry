@@ -105,7 +105,10 @@ pub async fn execute(
         return Err(invalid());
     }
     let row = find(&s.db, scope.workspace_id, id).await?;
-    if row.kind == "goal" || row.assignee_kind != "agent" || Status::parse(&row.status).finished() {
+    if super::api::container(&row.kind)
+        || row.assignee_kind != "agent"
+        || Status::parse(&row.status).finished()
+    {
         return Err(conflict("collaboration.not_executable"));
     }
     let agent = Id::from(row.assignee_id);

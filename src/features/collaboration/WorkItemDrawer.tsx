@@ -21,13 +21,14 @@ export const canExecute = (item: WorkItem, permissions: Set<string>) =>
   item.kind !== "goal" && item.assignee_kind === "agent" && !["done", "closed"].includes(item.status)
   && permissions.has("collaboration.update") && permissions.has("conversations.run");
 
-export function WorkItemDrawer({ workspace, id, create, permissions, goals, assignees, conversationHref, onClose, onChanged }: {
+export function WorkItemDrawer({ workspace, id, create, permissions, parents, assignees, conversationHref, onClose, onChanged }: {
   workspace: string;
   /** Existing item, or null with `create` for a new one. */
   id: string | null;
   create?: { kind: Kind; parent_id?: string };
   permissions: Set<string>;
-  goals: WorkItem[];
+  /** Goals and requirements, for the parent field. */
+  parents: WorkItem[];
   assignees: Assignee[];
   conversationHref: (id: string) => string;
   onClose: () => void;
@@ -124,7 +125,7 @@ export function WorkItemDrawer({ workspace, id, create, permissions, goals, assi
                 {permissions.has("collaboration.update") && permissions.has("conversations.read") && <Button variant="outline" size="sm" className="min-h-11 md:min-h-8" disabled={busy} onClick={() => void act(async () => { await collaborationApi.join(workspace, item.id); }, ct("joined"))}><UserPlus className="size-4" />{ct("join")}</Button>}
               </div>}
             </section>}
-            <WorkItemForm draft={draft} goals={goals.filter(g => g.id !== id)} assignees={assignees} readOnly={!editable} onChange={setDraft} />
+            <WorkItemForm draft={draft} parents={parents.filter(g => g.id !== id)} assignees={assignees} readOnly={!editable} onChange={setDraft} />
             {item && <section className="mt-6" aria-label={ct("history")}>
               <h2 className="mb-2 text-sm font-semibold">{ct("history")}</h2>
               {!events.length ? <p className="text-sm text-muted-foreground">{ct("noHistory")}</p> : <ol className="space-y-1.5 text-sm">

@@ -89,7 +89,7 @@ pub(crate) async fn focus_ids_at(
         return Err(invalid());
     }
     let leaves = live(workspace_id)
-        .filter(items::Column::Kind.ne("goal"))
+        .filter(items::Column::Kind.is_not_in(["goal", "requirement"]))
         .all(conn)
         .await?;
     let ctx = Ctx::load_at(conn, workspace_id, &leaves, now).await?;
@@ -150,7 +150,7 @@ pub(crate) async fn overview_at(
     let assignee = params.assignee_id.map(i64::from).unwrap_or(0);
     if !params.assignee_kind.is_empty() {
         scoped.retain(|r| {
-            r.kind == "goal"
+            super::api::container(&r.kind)
                 || (r.assignee_kind == params.assignee_kind
                     && (assignee == 0 || r.assignee_id == assignee))
         });
@@ -158,7 +158,7 @@ pub(crate) async fn overview_at(
     let leaves: Vec<&items::Model> = scoped
         .iter()
         .copied()
-        .filter(|r| r.kind != "goal")
+        .filter(|r| !super::api::container(&r.kind))
         .collect();
 
     let status = |r: &items::Model| Status::parse(&r.status);
@@ -180,9 +180,18 @@ pub(crate) async fn overview_at(
     };
     let mut stats = counts(None);
     stats["done_percent"] = json!(model::progress(
-        &leaves.iter().map(|r| (status(r), r.estimate_minutes)).collect::<Vec<_>>()
+        &leaves
+            .iter()
+            .map(|r| (status(r), r.estimate_minutes))
+            .collect::<Vec<_>>()
     ));
     stats["by_kind"] = json!({ "task": counts(Some("task")), "defect": counts(Some("defect")) });
+    // A task under a requirement belongs to the requirement's goal.
+    let by_id: HashMap<i64, &items::Model> = all.iter().map(|r| (r.id, r)).collect();
+    let goal_of = |r: &items::Model| match by_id.get(&r.parent_id) {
+        Some(parent) if parent.kind == "requirement" => parent.parent_id,
+        _ => r.parent_id,
+    };
 
     // Timeline: each goal with its dated direct tasks/defects; ungrouped last.
     let dated = |r: &&items::Model| !r.start_date.is_empty() || !r.due_date.is_empty();
@@ -200,8 +209,8 @@ pub(crate) async fn overview_at(
             .copied()
             .filter(dated)
             .filter(|r| match parent {
-                Some(p) => r.parent_id == p,
-                None => !goal_ids.contains(&r.parent_id),
+                Some(p) => goal_of(r) == p,
+                None => !goal_ids.contains(&goal_of(r)),
             })
             .collect();
         let start = |r: &items::Model| {
@@ -241,7 +250,7 @@ pub(crate) async fn overview_at(
         let entry = load
             .entry((r.assignee_kind.clone(), r.assignee_id))
             .or_default();
-        if r.kind != "goal" && r.assignee_kind == "user" {
+        if r.assignee_kind == "user" {
             if r.due_date.is_empty() && r.start_date.is_empty() {
                 entry.1 += 1;
             }

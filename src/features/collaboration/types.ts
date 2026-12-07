@@ -1,22 +1,25 @@
 import type { AvatarValue } from "../../shared/api/api";
 import { commonText, type TextValues } from "../../shared/i18n/i18n";
 
-export const KINDS = ["goal", "task", "defect"] as const;
+export const KINDS = ["goal", "requirement", "task", "defect"] as const;
 export const STATUSES = ["todo", "in_progress", "review", "done", "closed"] as const;
 export const PRIORITIES = ["urgent", "high", "medium", "low"] as const;
 export const SEVERITIES = ["critical", "major", "minor"] as const;
-/** Menu entries: the overview, then one page per type. */
-export const SECTIONS = ["overview", "goal", "task", "defect"] as const;
+/**
+ * Menu entries. Views (overview, board, calendar) show every type at a
+ * glance with quick actions; each type then has its own managed list.
+ */
+export const VIEW_SECTIONS = ["overview", "board", "calendar"] as const;
+export const SECTIONS = [...VIEW_SECTIONS, ...KINDS] as const;
 /** Each section's menu key, which is also its `?view=` value. */
-export const SECTION_KEYS = { overview: "overview", goal: "goals", task: "tasks", defect: "defects" } as const;
-/** How a type page shows its items; the list is the default. */
-export const DISPLAYS = ["list", "board", "calendar"] as const;
+export const SECTION_KEYS = { overview: "overview", board: "board", calendar: "calendar", goal: "goals", requirement: "requirements", task: "tasks", defect: "defects" } as const;
 
 export type Kind = typeof KINDS[number];
+/** Goals and requirements hold other items; their progress comes from them. */
+export const isContainer = (kind: Kind) => kind === "goal" || kind === "requirement";
 export type Status = typeof STATUSES[number];
 export type Priority = typeof PRIORITIES[number];
 export type Section = typeof SECTIONS[number];
-export type Display = typeof DISPLAYS[number];
 export const sectionOf = (key: string): Section =>
   (Object.entries(SECTION_KEYS).find(([, value]) => value === key)?.[0] as Section | undefined) ?? "overview";
 

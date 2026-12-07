@@ -1,4 +1,4 @@
-import { Bug, CircleAlert, Flag, SquareCheck } from "lucide-react";
+import { Bug, CircleAlert, Flag, SquareCheck, FileText } from "lucide-react";
 import { cn } from "cn";
 import { IdentityAvatar } from "../../shared/ui/identity-avatar";
 import { blockedLabel, ct, statusLabel, type Assignee, type Kind, type Status, type WorkItem } from "./types";
@@ -33,8 +33,8 @@ export function BlockedBadge({ blocked }: { blocked: WorkItem["blocked"] }) {
 }
 
 export function KindIcon({ kind, className = "size-4" }: { kind: Kind; className?: string }) {
-  const Icon = kind === "goal" ? Flag : kind === "defect" ? Bug : SquareCheck;
-  return <Icon className={cn("shrink-0", kind === "defect" ? "text-destructive" : kind === "goal" ? "text-primary" : "text-muted-foreground", className)} role="img" aria-label={ct(`kind.${kind}`)} />;
+  const Icon = kind === "goal" ? Flag : kind === "requirement" ? FileText : kind === "defect" ? Bug : SquareCheck;
+  return <Icon className={cn("shrink-0", kind === "defect" ? "text-destructive" : kind === "goal" || kind === "requirement" ? "text-primary" : "text-muted-foreground", className)} role="img" aria-label={ct(`kind.${kind}`)} />;
 }
 
 export function AssigneeChip({ assignee, compact = false }: { assignee: Assignee | null; compact?: boolean }) {

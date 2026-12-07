@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { Input } from "../../shared/ui/input";
 import { AssigneePicker, assigneeValue, parseAssignee } from "./AssigneePicker";
 import type { WorkItemInput } from "./api";
-import { ct, hours, KINDS, PRIORITIES, SEVERITIES, type Assignee, type Kind, type WorkItem } from "./types";
+import { ct, hours, KINDS, PRIORITIES, SEVERITIES, type Assignee, type Kind, type WorkItem, isContainer } from "./types";
 
 export type Draft = Required<Pick<WorkItemInput, "kind" | "parent_id" | "title" | "description" | "priority" | "severity" | "assignee_kind" | "assignee_id" | "start_date" | "due_date" | "estimate_minutes" | "blocked_reason">>;
 
@@ -21,7 +21,7 @@ export function switchKind(draft: Draft, kind: Kind): Draft {
   const next = { ...draft, kind };
   if (kind !== "defect") next.severity = "";
   else if (!next.severity) next.severity = "major";
-  if (kind === "goal") {
+  if (isContainer(kind)) {
     next.estimate_minutes = 0;
     if (next.assignee_kind === "agent") Object.assign(next, { assignee_kind: "", assignee_id: "0" });
   }
@@ -42,16 +42,18 @@ function Field({ id, label, children, wide = false, help }: { id: string; label:
 }
 const control = "min-h-11 w-full min-w-0 rounded-md border bg-background px-2 text-base sm:min-h-9 sm:text-sm";
 
-export function WorkItemForm({ draft, goals, assignees, readOnly, onChange }: {
+export function WorkItemForm({ draft, parents, assignees, readOnly, onChange }: {
   draft: Draft;
-  /** Goals this item may sit under (the item itself excluded by the caller). */
-  goals: WorkItem[];
+  /** Goals and requirements this item may sit under (the item itself excluded by the caller). */
+  parents: WorkItem[];
   assignees: Assignee[];
   readOnly: boolean;
   onChange: (draft: Draft) => void;
 }) {
   const patch = (values: Partial<Draft>) => onChange({ ...draft, ...values });
-  const goal = draft.kind === "goal";
+  const goal = isContainer(draft.kind);
+  // Goals and requirements go under goals; tasks and defects under either.
+  const options = parents.filter(p => goal ? p.kind === "goal" : isContainer(p.kind));
   return <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
     <Field id="wi-kind" label={ct("kind")}>
       <select id="wi-kind" className={control} value={draft.kind} disabled={readOnly} onChange={event => onChange(switchKind(draft, event.target.value as Kind))}>
@@ -61,7 +63,7 @@ export function WorkItemForm({ draft, goals, assignees, readOnly, onChange }: {
     <Field id="wi-parent" label={ct("parent")}>
       <select id="wi-parent" className={control} value={draft.parent_id} disabled={readOnly} onChange={event => patch({ parent_id: event.target.value })}>
         <option value="0">{ct("none")}</option>
-        {goals.map(g => <option key={g.id} value={g.id}>#{g.number} {g.title}</option>)}
+        {options.map(g => <option key={g.id} value={g.id}>#{g.number} {ct(`kind.${g.kind}`)} · {g.title}</option>)}
       </select>
     </Field>
     <Field id="wi-title" label={ct("title")} wide>

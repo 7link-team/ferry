@@ -32,7 +32,7 @@ async function renderDrawer(current: WorkItem, execute?: () => Response) {
     return json(current);
   });
   vi.stubGlobal("fetch", fetch);
-  await act(async () => root.render(<WorkItemDrawer workspace="1" id={current.id} permissions={all} goals={[]} assignees={[]} conversationHref={id => `/c/${id}`} onClose={() => {}} onChanged={() => {}} />));
+  await act(async () => root.render(<WorkItemDrawer workspace="1" id={current.id} permissions={all} parents={[]} assignees={[]} conversationHref={id => `/c/${id}`} onClose={() => {}} onChanged={() => {}} />));
   await act(async () => {});
   return fetch;
 }
@@ -46,7 +46,10 @@ it("puts collaboration between conversations and applications", () => {
   expect(group.label).toBe("协作");
   expect(group.items.map(i => [i.key, i.resource, i.params?.view, i.permission])).toEqual([
     ["overview", "work-items", "overview", "collaboration.read"],
+    ["board", "work-items", "board", "collaboration.read"],
+    ["calendar", "work-items", "calendar", "collaboration.read"],
     ["goals", "work-items", "goals", "collaboration.read"],
+    ["requirements", "work-items", "requirements", "collaboration.read"],
     ["tasks", "work-items", "tasks", "collaboration.read"],
     ["defects", "work-items", "defects", "collaboration.read"],
   ]);

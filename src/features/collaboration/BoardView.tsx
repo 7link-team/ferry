@@ -50,7 +50,7 @@ export function BoardView({ workspace, permissions, filters, refreshKey, open, c
   const load = useCallback(async () => {
     try {
       const conditions = listConditions(filters);
-      const data = await collaborationApi.list(workspace, { kind: "task,defect", ...conditions, sort: "rank", page_size: "200" });
+      const data = await collaborationApi.list(workspace, { kind: "requirement,task,defect", ...conditions, sort: "rank", page_size: "200" });
       setItems(data.items); setError("");
     } catch (failure) { setError(errorText(failure)); }
   }, [workspace, filters.goal, filters.assignee, filters.kind, filters.priority]); // eslint-disable-line react-hooks/exhaustive-deps

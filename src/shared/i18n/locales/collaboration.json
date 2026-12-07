@@ -1,6 +1,10 @@
 {
   "nav": ["Collaboration", "协作", "協作", "コラボレーション", "협업", "Kolaborasi"],
   "nav.goals": ["Goals", "目标", "目標", "目標", "목표", "Matlamat"],
+  "nav.requirements": ["Requirements", "需求", "需求", "要件", "요구사항", "Keperluan"],
+  "section.views": ["Views", "视图", "視圖", "ビュー", "보기", "Paparan"],
+  "section.items": ["Manage", "管理", "管理", "管理", "관리", "Urus"],
+  "newRequirement": ["New requirement", "新建需求", "新建需求", "要件を作成", "요구사항 만들기", "Keperluan baharu"],
   "nav.tasks": ["Tasks", "任务", "任務", "タスク", "작업", "Tugas"],
   "nav.defects": ["Defects", "缺陷", "缺陷", "不具合", "결함", "Kecacatan"],
   "display": ["Display", "显示方式", "顯示方式", "表示方法", "표시 방식", "Paparan"],
@@ -17,6 +21,7 @@
   "emptyHelp": ["Start with a goal, then add tasks under it and assign them to people or Agents.", "先新建一个目标，再在其下添加任务，并指派给成员或 Agent。", "先新建一個目標，再在其下新增任務，並指派給成員或 Agent。", "まず目標を作成し、その下にタスクを追加してメンバーまたは Agent に割り当てます。", "먼저 목표를 만들고 그 아래에 작업을 추가한 뒤 멤버나 Agent에게 지정하세요.", "Mulakan dengan matlamat, kemudian tambah tugas di bawahnya dan tugaskan kepada ahli atau Agent."],
   "kind": ["Type", "类型", "類型", "種類", "유형", "Jenis"],
   "kind.goal": ["Goal", "目标", "目標", "目標", "목표", "Matlamat"],
+  "kind.requirement": ["Requirement", "需求", "需求", "要件", "요구사항", "Keperluan"],
   "kind.task": ["Task", "任务", "任務", "タスク", "작업", "Tugas"],
   "kind.defect": ["Defect", "缺陷", "缺陷", "不具合", "결함", "Kecacatan"],
   "status": ["Status", "状态", "狀態", "ステータス", "상태", "Status"],

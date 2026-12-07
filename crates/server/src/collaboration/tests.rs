@@ -739,7 +739,14 @@ async fn overview_counts_timeline_and_workload_exactly() {
         assert_eq!(stats[key], expected, "{key}: {stats}");
     }
     // Each key number splits exactly into tasks and defects.
-    for key in ["total", "done", "in_progress", "blocked", "overdue", "due_this_week"] {
+    for key in [
+        "total",
+        "done",
+        "in_progress",
+        "blocked",
+        "overdue",
+        "due_this_week",
+    ] {
         assert_eq!(
             stats["by_kind"]["task"][key].as_u64().unwrap()
                 + stats["by_kind"]["defect"][key].as_u64().unwrap(),
@@ -1226,4 +1233,93 @@ async fn lists_items_due_within_a_calendar_range() {
         .await
         .unwrap_err();
     assert_eq!(error.0, 400);
+}
+
+#[tokio::test]
+async fn requirements_sit_under_goals_and_hold_tasks_and_defects() {
+    let (_dir, s) = setup().await;
+    let try_create = |body: Value| {
+        let s = s.clone();
+        async move {
+            create(
+                State(s),
+                admin(1),
+                Json(serde_json::from_value(body).unwrap()),
+            )
+            .await
+            .map(|(_, Json(v))| v)
+        }
+    };
+    let goal = create_item(&s, admin(1), json!({"kind":"goal","title":"Launch"})).await;
+    let need = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"requirement","title":"Sign-in","parent_id":goal["id"]}),
+    )
+    .await;
+    let task = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"task","title":"Form","parent_id":need["id"],"due_date":"2026-12-09"}),
+    )
+    .await;
+    create_item(
+        &s,
+        admin(1),
+        json!({"kind":"defect","title":"Typo","severity":"minor","parent_id":need["id"]}),
+    )
+    .await;
+    // Requirements go under goals only, and hold no goals or requirements.
+    for body in [
+        json!({"kind":"requirement","title":"x","parent_id":need["id"]}),
+        json!({"kind":"requirement","title":"x","parent_id":task["id"]}),
+        json!({"kind":"goal","title":"x","parent_id":need["id"]}),
+        json!({"kind":"task","title":"x","parent_id":task["id"]}),
+    ] {
+        assert_eq!(try_create(body.clone()).await.unwrap_err().0, 400, "{body}");
+    }
+    // Like goals, a requirement has no estimate and no Agent assignee.
+    assert_eq!(
+        try_create(json!({"kind":"requirement","title":"x","estimate_minutes":30}))
+            .await
+            .unwrap_err()
+            .0,
+        400
+    );
+    // A requirement with children cannot become a task.
+    assert_eq!(
+        patch(&s, admin(1), id_of(&need), json!({"kind":"task"}))
+            .await
+            .unwrap_err()
+            .0,
+        400
+    );
+    // Progress rolls up from tasks and defects through the requirement.
+    let item = |id: Id| {
+        let s = s.clone();
+        async move {
+            let Json(v) = get(State(s), admin(1), Path(("1".into(), id)))
+                .await
+                .unwrap();
+            v
+        }
+    };
+    for to in ["in_progress", "review", "done"] {
+        move_to(&s, id_of(&task), to).await.unwrap();
+    }
+    assert_eq!(item(id_of(&need)).await["progress"], 50);
+    assert_eq!(item(id_of(&goal)).await["progress"], 50);
+    // The overview counts tasks and defects only, and files the task under the goal.
+    let overview =
+        super::overview::overview_at(&s.db, 1.into(), Default::default(), crate::db::now())
+            .await
+            .unwrap();
+    assert_eq!(overview["stats"]["total"], 2, "{}", overview["stats"]);
+    let launch = overview["timeline"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["goal"]["title"] == "Launch")
+        .unwrap();
+    assert_eq!(launch["items"][0]["title"], "Form");
 }

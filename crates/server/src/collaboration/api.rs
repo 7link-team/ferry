@@ -24,7 +24,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
-pub(crate) const KINDS: [&str; 3] = ["goal", "task", "defect"];
+pub(crate) const KINDS: [&str; 4] = ["goal", "requirement", "task", "defect"];
+
+/// Goals and requirements hold other items; their progress comes from them.
+pub(crate) fn container(kind: &str) -> bool {
+    matches!(kind, "goal" | "requirement")
+}
 const PRIORITIES: [&str; 4] = ["urgent", "high", "medium", "low"];
 const SEVERITIES: [&str; 3] = ["critical", "major", "minor"];
 const MAX_GOAL_DEPTH: usize = 3;
@@ -124,7 +129,7 @@ impl Ctx {
         };
         let turns = latest_turns(conn, linked).await?;
         let mut children: HashMap<i64, Vec<items::Model>> = HashMap::new();
-        if rows.iter().any(|r| r.kind == "goal") {
+        if rows.iter().any(|r| container(&r.kind)) {
             for row in live(workspace_id).all(conn).await? {
                 children.entry(row.parent_id).or_default().push(row);
             }
@@ -149,7 +154,7 @@ impl Ctx {
                 continue;
             }
             for child in self.children.get(&parent).into_iter().flatten() {
-                if child.kind == "goal" {
+                if container(&child.kind) {
                     stack.push(child.id);
                 } else {
                     leaves.push((Status::parse(&child.status), child.estimate_minutes));
@@ -199,7 +204,7 @@ impl Ctx {
                 self.rooms.get(&row.conversation_id).map_or("deleted", String::as_str)
             }),
             "rank": row.rank,
-            "progress": (row.kind == "goal").then(|| self.progress(row.id)),
+            "progress": container(&row.kind).then(|| self.progress(row.id)),
             "overdue": model::overdue(status, &row.due_date, &self.today),
             "created_at": row.created_at,
             "created_by": Id::from(row.created_by),
@@ -514,7 +519,7 @@ impl Fields {
             if self.kind != "defect" {
                 self.severity.clear();
             }
-            if self.kind == "goal" {
+            if container(&self.kind) {
                 self.estimate_minutes = 0;
                 if self.assignee_kind == "agent" {
                     self.assignee_kind.clear();
@@ -563,7 +568,7 @@ impl Fields {
 
     fn check_shape(&self) -> Result<()> {
         let chars = self.title.chars().count();
-        let goal = self.kind == "goal";
+        let goal = container(&self.kind);
         let ok = KINDS.contains(&self.kind.as_str())
             && (1..=200).contains(&chars)
             && self.description.chars().count() <= 20_000
@@ -627,8 +632,9 @@ async fn check_assignee(conn: &impl ConnectionTrait, workspace_id: Id, f: &Field
     }
 }
 
-/// Parent rules: tasks/defects under a goal; goals under goals, at most three
-/// levels, never under themselves; a task/defect has no children.
+/// Parent rules: tasks/defects under a goal or requirement; requirements
+/// under a goal; goals under goals, at most three levels, never under
+/// themselves. Tasks/defects have no children, requirements only tasks/defects.
 async fn check_tree(
     conn: &impl ConnectionTrait,
     workspace_id: Id,
@@ -637,17 +643,26 @@ async fn check_tree(
 ) -> Result<()> {
     let all = live(workspace_id).all(conn).await?;
     let by_id: HashMap<i64, &items::Model> = all.iter().map(|r| (r.id, r)).collect();
-    if let Some(id) = id
-        && f.kind != "goal"
-        && all.iter().any(|r| r.parent_id == id)
-    {
-        return Err(parent_invalid());
+    if let Some(id) = id {
+        let mut children = all.iter().filter(|r| r.parent_id == id);
+        let allowed = match f.kind.as_str() {
+            "goal" => true,
+            "requirement" => children.all(|r| !container(&r.kind)),
+            _ => children.next().is_none(),
+        };
+        if !allowed {
+            return Err(parent_invalid());
+        }
     }
     if f.parent_id == 0 {
         return Ok(());
     }
     let parent = by_id.get(&f.parent_id).ok_or_else(parent_invalid)?;
-    if parent.kind != "goal" {
+    let fits = match f.kind.as_str() {
+        "goal" | "requirement" => parent.kind == "goal",
+        _ => container(&parent.kind),
+    };
+    if !fits {
         return Err(parent_invalid());
     }
     if f.kind != "goal" {
