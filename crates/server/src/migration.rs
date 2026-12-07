@@ -106,6 +106,8 @@ fn long_text(name: &str, backend: DbBackend) -> ColumnDef {
 pub struct Migrator;
 
 #[cfg(test)]
+mod lock_tests;
+#[cfg(test)]
 pub(crate) mod workflow_tests;
 
 #[async_trait::async_trait]
