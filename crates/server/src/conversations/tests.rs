@@ -4362,3 +4362,72 @@ async fn a_large_session_left_idle_past_its_cache_is_not_resumed() {
         .unwrap();
     assert!(!run::recycle(&s.db, &row).await.unwrap());
 }
+
+#[tokio::test]
+async fn relay_holds_work_for_an_agent_that_keeps_failing() {
+    let (_dir, s, id, _, _, running, target) = running_caller_and_target().await;
+    let seed = |error: &str, at: i64| {
+        let error = error.to_owned();
+        let s = s.clone();
+        async move {
+            let r = relay::intercept(
+                &s,
+                &running_turn(&s, id).await,
+                &relay_call(id, vec![target], &format!("job {at}")),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let turn: Id = serde_json::from_value(r["data"]["queued"][0]["turn_id"].clone())
+                .or_else(|_| serde_json::from_value(r["data"]["held"][0]["turn_id"].clone()))
+                .unwrap();
+            let mut row = turns::Entity::find_by_id(turn)
+                .one(&s.db)
+                .await
+                .unwrap()
+                .unwrap();
+            row.state = "failed".into();
+            row.error = error;
+            row.updated_at = at;
+            row.into_active_model()
+                .reset_all()
+                .update(&s.db)
+                .await
+                .unwrap();
+        }
+    };
+    for _ in 0..3 {
+        seed("CLI exited with code 1", db::now()).await;
+    }
+    let held = relay::intercept(&s, &running, &relay_call(id, vec![target], "again"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        held["data"]["held"][0]["reason"], "repeated_failure",
+        "{held}"
+    );
+    assert_eq!(held["data"]["queued"], json!([]));
+}
+
+async fn running_turn(s: &AppState, room: Id) -> turns::Model {
+    turns::Entity::find()
+        .filter(turns::Column::ConversationId.eq(room))
+        .filter(turns::Column::State.eq("running"))
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn provider_limit_errors_are_recognised_without_matching_ids() {
+    assert!(relay::provider_limited_for_test(
+        "HTTP 429 Too Many Requests"
+    ));
+    assert!(relay::provider_limited_for_test(
+        "Claude usage limit reached"
+    ));
+    assert!(!relay::provider_limited_for_test("turn 14290 failed"));
+    assert!(!relay::provider_limited_for_test("compile error"));
+}

@@ -368,7 +368,13 @@ async fn relay(s: &AppState, turn: &turns::Model, body: RelayBody) -> Result<Val
         body.text
     );
     let mut queued = vec![];
+    let mut stalled = vec![];
     for a in rows.iter().filter(|_| !body.report_only) {
+        let failing = if held {
+            None
+        } else {
+            failing(&tx, a.id).await?
+        };
         let id = groups::queue_turn(
             s,
             &tx,
@@ -377,7 +383,11 @@ async fn relay(s: &AppState, turn: &turns::Model, body: RelayBody) -> Result<Val
                 message: message.into(),
                 prompt: &prompt,
                 attachments: "[]",
-                state: if held { "held" } else { "queued" },
+                state: if held || failing.is_some() {
+                    "held"
+                } else {
+                    "queued"
+                },
                 hop,
                 caller: caller.id,
                 caller_turn: turn.id,
@@ -401,7 +411,12 @@ async fn relay(s: &AppState, turn: &turns::Model, body: RelayBody) -> Result<Val
             .exec(&tx)
             .await?;
         }
-        queued.push(json!({"room_agent_id":Id::from(a.id),"turn_id":id}));
+        let item = json!({"room_agent_id":Id::from(a.id),"turn_id":id});
+        if let Some(reason) = failing {
+            stalled.push(json!({"room_agent_id":Id::from(a.id),"turn_id":id,"reason":reason}));
+        } else {
+            queued.push(item);
+        }
     }
     c.version += 1;
     c.updated_at = db::now();
@@ -414,12 +429,78 @@ async fn relay(s: &AppState, turn: &turns::Model, body: RelayBody) -> Result<Val
             "Delivery is held: the relay limit was reached or relay is off for this room. A human must continue it."
         };
         json!({"message_id":message,"queued":[],"held":queued,"note":note})
+    } else if !stalled.is_empty() {
+        json!({"message_id":message,"queued":queued,"held":stalled,
+            "note":"Some deliveries are held because those Agents keep failing (see reason). A human must continue them once the cause is fixed."})
     } else if unseen.is_empty() {
         json!({"message_id":message,"queued":queued,"held":[]})
     } else {
         json!({"message_id":message,"queued":queued,"held":[],"unseen":unseen_view,
             "note":"Your report was posted. These room messages arrived after your context was built; read them before acting further."})
     })
+}
+
+/// Why automatic work for a room Agent should wait for a person: its recent
+/// turns keep failing the same way, or the provider just refused it for a
+/// limit. Sending more would only burn turns until someone fixes the cause.
+pub(super) async fn failing(
+    conn: &impl ConnectionTrait,
+    room_agent: i64,
+) -> Result<Option<&'static str>> {
+    let ids: Vec<i64> = links::Entity::find()
+        .select_only()
+        .column(links::Column::Id)
+        .filter(links::Column::ChatAgentId.eq(room_agent))
+        .order_by_desc(links::Column::Id)
+        .limit(20)
+        .into_tuple()
+        .all(conn)
+        .await?;
+    let recent = turns::Entity::find()
+        .filter(turns::Column::Id.is_in(ids))
+        .filter(turns::Column::State.is_in(["completed", "failed", "timed_out", "interrupted"]))
+        .order_by_desc(turns::Column::Id)
+        .limit(REPEATED_FAILURES as u64)
+        .all(conn)
+        .await?;
+    let Some(last) = recent.first() else {
+        return Ok(None);
+    };
+    if last.state != "completed"
+        && provider_limited(&last.error)
+        && db::now() - last.updated_at < PROVIDER_LIMIT_HOLD_MS
+    {
+        return Ok(Some("provider_limit"));
+    }
+    let repeated = recent.len() == REPEATED_FAILURES
+        && recent.iter().all(|turn| {
+            matches!(turn.state.as_str(), "failed" | "timed_out") && !turn.error.is_empty()
+        })
+        && recent.iter().all(|turn| turn.error == last.error);
+    Ok(repeated.then_some("repeated_failure"))
+}
+
+const REPEATED_FAILURES: usize = 3;
+const PROVIDER_LIMIT_HOLD_MS: i64 = 30 * 60 * 1000;
+
+fn provider_limited(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    let status_429 = error.match_indices("429").any(|(at, _)| {
+        let bytes = error.as_bytes();
+        (at == 0 || !bytes[at - 1].is_ascii_digit())
+            && bytes.get(at + 3).is_none_or(|b| !b.is_ascii_digit())
+    });
+    status_429
+        || [
+            "rate limit",
+            "rate_limit",
+            "usage limit",
+            "quota",
+            "overloaded",
+            "too many requests",
+        ]
+        .iter()
+        .any(|sign| error.contains(sign))
 }
 
 /// Relayed turns in a row that did nothing but relay before the next relay
@@ -613,7 +694,9 @@ async fn summarize(s: &AppState, batch: &summaries::Model) -> Result<()> {
                 }
                 let policy = crate::accounts::conversation_policy::Configuration::load(&tx).await?;
                 let hop = link.hop + 1;
-                let held = hop > policy.agent_relay_max_hops || !enabled(&c.config);
+                let held = hop > policy.agent_relay_max_hops
+                    || !enabled(&c.config)
+                    || failing(&tx, agent.id).await?.is_some();
                 groups::queue_turn(
                     s,
                     &tx,
@@ -921,4 +1004,9 @@ pub(super) async fn resume(
     }
     tx.commit().await?;
     Ok(Json(json!({"queued":held.len()})))
+}
+
+#[cfg(test)]
+pub(super) fn provider_limited_for_test(error: &str) -> bool {
+    provider_limited(error)
 }

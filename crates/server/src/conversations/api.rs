@@ -1289,7 +1289,7 @@ mod tests {
         assert_eq!(first.state, "completed", "{}", first.error);
         assert_eq!(
             serde_json::from_str::<Value>(&first.usage).unwrap(),
-            json!({"input_tokens":2,"output_tokens":3}),
+            json!({"input_tokens":2,"output_tokens":3,"context_tokens":2}),
             "question turn retains its provider usage"
         );
         assert_eq!(
@@ -1577,7 +1577,7 @@ mod tests {
         assert_eq!(history.tool_calls, 1);
         assert_eq!(
             serde_json::from_str::<Value>(&completed.usage).unwrap(),
-            json!({"input_tokens":8,"output_tokens":6})
+            json!({"input_tokens":8,"output_tokens":6,"context_tokens":7})
         );
 
         let seen = requests.lock().unwrap();
@@ -2123,7 +2123,7 @@ mod tests {
         assert_eq!(first.state, "completed", "{}", first.error);
         assert_eq!(
             serde_json::from_str::<Value>(&first.usage).unwrap(),
-            json!({"input_tokens":7,"output_tokens":10})
+            json!({"input_tokens":7,"output_tokens":10,"context_tokens":5})
         );
         output_setting(&s, room, 512).await;
         assert_eq!(
