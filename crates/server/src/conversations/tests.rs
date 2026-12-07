@@ -4431,3 +4431,43 @@ fn provider_limit_errors_are_recognised_without_matching_ids() {
     assert!(!relay::provider_limited_for_test("turn 14290 failed"));
     assert!(!relay::provider_limited_for_test("compile error"));
 }
+
+#[tokio::test]
+async fn a_delegation_waiting_too_long_is_reported_once() {
+    use crate::entities::ai_chat_messages as chat;
+    let (_dir, s, id, _, _, running, target) = running_caller_and_target().await;
+    let mut call = relay_call(id, vec![target], "Check the Mac mini");
+    call.body["task_id"] = json!("mac");
+    relay::intercept(&s, &running, &call)
+        .await
+        .unwrap()
+        .unwrap();
+    let (mut branch, _) = relayed_turns(&s, target).await.pop().unwrap();
+    let notices = || async {
+        chat::Entity::find()
+            .filter(chat::Column::ConversationId.eq(id))
+            .filter(chat::Column::ClientId.like("stalled-delegation-%"))
+            .all(&s.db)
+            .await
+            .unwrap()
+    };
+    relay::sweep_stalled(&s).await.unwrap();
+    assert!(notices().await.is_empty(), "not yet");
+    branch.updated_at = db::now() - 31 * 60 * 1000;
+    branch
+        .into_active_model()
+        .reset_all()
+        .update(&s.db)
+        .await
+        .unwrap();
+    relay::sweep_stalled(&s).await.unwrap();
+    relay::sweep_stalled(&s).await.unwrap();
+    let sent = notices().await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].owner_id, running.owner_id, "the delegating person");
+    assert!(
+        sent[0].prompt.contains("delegationStalledQueued"),
+        "{}",
+        sent[0].prompt
+    );
+}

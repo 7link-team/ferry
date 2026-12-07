@@ -70,5 +70,7 @@
   "conversations.importPrivateOnly": "Sesi CLI hanya boleh diimport ke perbualan peribadi.",
   "conversations.imported": "{count} mesej diimport daripada sesi CLI pada {host} untuk rujukan; mesej baharu meneruskan sesi itu pada {host}.",
   "conversations.importedTruncated": "{count} mesej terkini diimport daripada sesi CLI pada {host} (yang lebih lama kekal dalam CLI) untuk rujukan; mesej baharu meneruskan sesi itu pada {host}.",
-  "conversations.relayBatchFinishedWithoutCoordinator": "{count} tugas yang diwakilkan telah tamat. Agent penyelaras tidak selesai ({state}), jadi tiada ringkasan automatik."
+  "conversations.relayBatchFinishedWithoutCoordinator": "{count} tugas yang diwakilkan telah tamat. Agent penyelaras tidak selesai ({state}), jadi tiada ringkasan automatik.",
+  "conversations.delegationStalledHeld": "Satu tugas yang diwakilkan telah ditahan selama {minutes} minit dan perlu diteruskan oleh seseorang.",
+  "conversations.delegationStalledQueued": "Satu tugas yang diwakilkan telah menunggu {minutes} minit untuk bermula. Semak sama ada Agentnya sibuk atau hosnya di luar talian."
 }

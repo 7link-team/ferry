@@ -356,6 +356,11 @@ pub(crate) async fn housekeeping(s: &AppState, round: u64) {
     if let Err(error) = super::threads::sweep(s).await {
         tracing::warn!(%error, "Cannot report room runs");
     }
+    if round % 12 == 7
+        && let Err(error) = super::relay::sweep_stalled(s).await
+    {
+        tracing::warn!(%error, "Cannot report stalled delegations");
+    }
     if round % 6 == 3
         && let Err(error) = resume_waiting(&s.db).await
     {

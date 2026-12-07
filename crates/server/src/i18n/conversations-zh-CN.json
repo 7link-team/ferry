@@ -70,5 +70,7 @@
   "conversations.importPrivateOnly": "CLI 会话只能导入为单聊。",
   "conversations.imported": "已从主机 {host} 上的 CLI 会话导入 {count} 条历史消息，仅供查看；之后的消息在 {host} 上接着该会话运行。",
   "conversations.importedTruncated": "已从主机 {host} 上的 CLI 会话导入最近 {count} 条历史消息（更早的仍保留在 CLI 中），仅供查看；之后的消息在 {host} 上接着该会话运行。",
-  "conversations.relayBatchFinishedWithoutCoordinator": "{count} 项委派任务已结束。协调 Agent 未正常完成（{state}），不会自动汇总。"
+  "conversations.relayBatchFinishedWithoutCoordinator": "{count} 项委派任务已结束。协调 Agent 未正常完成（{state}），不会自动汇总。",
+  "conversations.delegationStalledHeld": "一项委派任务已暂停 {minutes} 分钟，需要有人继续处理。",
+  "conversations.delegationStalledQueued": "一项委派任务已等待 {minutes} 分钟仍未开始，请检查对应 Agent 是否繁忙或主机是否离线。"
 }

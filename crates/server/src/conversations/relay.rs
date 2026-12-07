@@ -725,6 +725,101 @@ async fn summarize(s: &AppState, batch: &summaries::Model) -> Result<()> {
     Ok(())
 }
 
+/// A delegation that has not started this long is worth a person's look.
+const STALLED_MS: i64 = 30 * 60 * 1000;
+
+/// Tells whoever delegated work, once per delivery, that it has been waiting
+/// to start for a long time: held for a person, or queued behind other work.
+/// Without it a branch can sit unnoticed while the coordinator waits for it.
+pub(super) async fn sweep_stalled(s: &AppState) -> Result<()> {
+    let waiting: Vec<i64> = turns::Entity::find()
+        .select_only()
+        .column(turns::Column::Id)
+        .filter(turns::Column::State.is_in(["held", "queued"]))
+        .filter(turns::Column::UpdatedAt.lt(db::now() - STALLED_MS))
+        .order_by_asc(turns::Column::Id)
+        .limit(500)
+        .into_tuple()
+        .all(&s.db)
+        .await?;
+    if waiting.is_empty() {
+        return Ok(());
+    }
+    let stalled = delegations::Entity::find()
+        .filter(delegations::Column::TurnId.is_in(waiting))
+        .filter(delegations::Column::RevokedAt.eq(0))
+        .filter(delegations::Column::ReplacementTurnId.eq(0))
+        .limit(50)
+        .all(&s.db)
+        .await?;
+    for grant in stalled {
+        if let Err(error) = remind_stalled(s, &grant).await {
+            tracing::warn!(%error, turn = grant.turn_id, "Cannot report a stalled delegation");
+        }
+    }
+    Ok(())
+}
+
+async fn remind_stalled(s: &AppState, grant: &delegations::Model) -> Result<()> {
+    let Some(turn) = turns::Entity::find_by_id(grant.turn_id).one(&s.db).await? else {
+        return Ok(());
+    };
+    let tx = crate::variables::transaction(s, turn.workspace_id.into()).await?;
+    let client_id = format!("stalled-delegation-{}", grant.turn_id);
+    let reminded = messages::Entity::find()
+        .filter(messages::Column::ConversationId.eq(grant.conversation_id))
+        .filter(messages::Column::Role.eq("notice"))
+        .filter(messages::Column::ClientId.eq(&client_id))
+        .one(&tx)
+        .await?
+        .is_some();
+    let current = turns::Entity::find_by_id(grant.turn_id).one(&tx).await?;
+    let Some(current) = current.filter(|turn| matches!(turn.state.as_str(), "held" | "queued"))
+    else {
+        return Ok(());
+    };
+    let room = conversations::Entity::find_by_id(grant.conversation_id)
+        .one(&tx)
+        .await?
+        .filter(|room| room.state == "active");
+    if reminded || room.is_none() {
+        return Ok(());
+    }
+    let id = super::placement::notice(
+        s,
+        &tx,
+        current.workspace_id,
+        grant.conversation_id,
+        grant.created_by,
+        0,
+        Message::new(if current.state == "held" {
+            "conversations.delegationStalledHeld"
+        } else {
+            "conversations.delegationStalledQueued"
+        })
+        .with(
+            "minutes",
+            ((db::now() - current.updated_at) / 60_000).to_string(),
+        ),
+    )
+    .await?;
+    messages::Entity::update_many()
+        .col_expr(
+            messages::Column::ClientId,
+            sea_orm::sea_query::Expr::value(client_id),
+        )
+        .filter(messages::Column::Id.eq(id))
+        .exec(&tx)
+        .await?;
+    if let Some(mut room) = room {
+        room.version += 1;
+        room.updated_at = db::now();
+        room.into_active_model().reset_all().update(&tx).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 pub(super) async fn continue_worker_question(
     s: &AppState,
     tx: &sea_orm::DatabaseTransaction,

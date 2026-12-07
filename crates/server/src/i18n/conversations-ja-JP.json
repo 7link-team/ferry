@@ -70,5 +70,7 @@
   "conversations.importPrivateOnly": "CLI セッションは個別チャットにのみインポートできます。",
   "conversations.imported": "{host} 上の CLI セッションから {count} 件の履歴メッセージをインポートしました（閲覧用）。以降のメッセージは {host} でそのセッションを続けて実行します。",
   "conversations.importedTruncated": "{host} 上の CLI セッションから最新 {count} 件の履歴メッセージをインポートしました（それ以前は CLI に残ります。閲覧用）。以降のメッセージは {host} でそのセッションを続けて実行します。",
-  "conversations.relayBatchFinishedWithoutCoordinator": "委任したタスク {count} 件が終了しました。調整役の Agent が正常に完了しなかったため（{state}）、自動の要約は行われません。"
+  "conversations.relayBatchFinishedWithoutCoordinator": "委任したタスク {count} 件が終了しました。調整役の Agent が正常に完了しなかったため（{state}）、自動の要約は行われません。",
+  "conversations.delegationStalledHeld": "委任したタスクが {minutes} 分間保留されています。続行するには操作が必要です。",
+  "conversations.delegationStalledQueued": "委任したタスクが {minutes} 分間開始されていません。Agent が処理中か、ホストがオフラインでないか確認してください。"
 }

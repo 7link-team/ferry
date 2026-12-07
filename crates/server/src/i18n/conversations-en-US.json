@@ -70,5 +70,7 @@
   "conversations.importPrivateOnly": "CLI sessions can only be imported into a private conversation.",
   "conversations.imported": "Imported {count} messages from the CLI session on {host}. They are shown for reference; new messages continue that session on {host}.",
   "conversations.importedTruncated": "Imported the latest {count} messages from the CLI session on {host}; older ones stay in the CLI. They are shown for reference; new messages continue that session on {host}.",
-  "conversations.relayBatchFinishedWithoutCoordinator": "{count} delegated tasks have ended. The coordinating Agent did not finish ({state}), so no summary will follow."
+  "conversations.relayBatchFinishedWithoutCoordinator": "{count} delegated tasks have ended. The coordinating Agent did not finish ({state}), so no summary will follow.",
+  "conversations.delegationStalledHeld": "A delegated task has been held for {minutes} minutes and needs someone to continue it.",
+  "conversations.delegationStalledQueued": "A delegated task has waited {minutes} minutes to start. Check whether its Agent is busy or its host is offline."
 }
