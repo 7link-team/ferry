@@ -1899,3 +1899,30 @@ fn codex_usage_reports_cached_input_and_context() {
     assert_eq!(usage.cache_write_tokens, None, "unknown is not zero");
     assert_eq!(usage.context_tokens, Some(120));
 }
+
+/// Scheduling, cron and remote-trigger tools would let an Agent wake itself
+/// outside Ferry's scheduler and approvals; no permission mode offers them.
+#[test]
+fn claude_never_gets_its_own_scheduling_tools() {
+    let mut r = request(Runtime::Claude);
+    for permission in [Permission::ReadOnly, Permission::OnRequest] {
+        for write_workdir in [false, true] {
+            for platform_tools in [false, true] {
+                r.permission = permission;
+                r.write_workdir = write_workdir;
+                r.platform_tools = platform_tools;
+                let (tools, allowed) = claude_tools(&r);
+                for listed in tools.split(',').chain(allowed.split(',')) {
+                    let name = listed.split('(').next().unwrap_or("");
+                    assert!(
+                        !name.contains("Cron")
+                            && !name.contains("Schedule")
+                            && !name.contains("RemoteTrigger")
+                            && !name.contains("Monitor"),
+                        "{name}"
+                    );
+                }
+            }
+        }
+    }
+}

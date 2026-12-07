@@ -4471,3 +4471,21 @@ async fn a_delegation_waiting_too_long_is_reported_once() {
         sent[0].prompt
     );
 }
+
+#[test]
+fn execution_host_context_names_the_cli_machine() {
+    let mut host = crate::hosts::fake::host_row(1, 42, "Mac mini \"lab\"", "online");
+    host.os = "macos".into();
+    host.arch = "aarch64".into();
+    let text = run::host_context(&host);
+    assert!(text.starts_with("<execution_host source=\"platform\">\n"));
+    let body: Value = serde_json::from_str(
+        text.trim_start_matches("<execution_host source=\"platform\">\n")
+            .trim_end()
+            .trim_end_matches("</execution_host>")
+            .trim(),
+    )
+    .unwrap();
+    assert_eq!(body["name"], "Mac mini \"lab\"");
+    assert_eq!(body["os"], "macos");
+}

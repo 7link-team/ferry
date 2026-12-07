@@ -68,6 +68,21 @@ fn clock_context(zone: Option<chrono_tz::Tz>, at: i64) -> Result<String> {
     ))
 }
 
+/// Where this turn's CLI runs, so the Agent can tell its own machine from the
+/// node a platform host command targets.
+pub(super) fn host_context(host: &crate::entities::hosts::Model) -> String {
+    format!(
+        "<execution_host source=\"platform\">\n{}\n</execution_host>\n\n",
+        json!({
+            "host_id": Id::from(host.id),
+            "name": host.name,
+            "os": host.os,
+            "arch": host.arch,
+            "note": "Your own shell and file tools act on this host. A platform host command acts on the node named in its request path, which may be a different host."
+        })
+    )
+}
+
 /// How long a provider keeps a prompt cache warm, at most.
 const RECYCLE_IDLE_MS: i64 = 60 * 60 * 1000;
 /// Above this, re-reading a session whose cache went cold costs more than
@@ -998,7 +1013,7 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
         let mut prompt =
             super::introductions::prompt(&s, &row, &c, &scope, &policy, &config).await?;
         let clock = clock_context(business_timezone, db::now())?;
-        prompt = format!("{clock}{prompt}");
+        prompt = format!("{clock}{}{prompt}", host_context(&host));
         let resources = crate::accounts::resource_policy::load(&s.db).await?;
         let prompt_limit = ferry_protocol::resources::byte_limit(resources.agent_prompt_bytes);
         if !ferry_protocol::resources::allows(resources.agent_prompt_bytes, prompt.len()) {
