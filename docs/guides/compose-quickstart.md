@@ -89,7 +89,24 @@ docker compose --env-file .env.production -f compose.production.yaml -f compose.
 docker compose --env-file .env.production -f compose.production.yaml -f compose.postgres.yaml --profile redis -f compose.storage.yaml down
 ```
 
-`compose.storage.yaml` 由当前 quickstart 生成，必须放在最后；旧部署先重新运行 quickstart 生成此文件。启用了 Caddy 时，在它之前加 `-f compose.https.yaml`。`down` 保留持久数据；**不要给已有部署随意加 `-v`**。不要修改已有 `FERRY_MASTER_KEY`，否则已有凭证无法解密。
+`compose.storage.yaml` 由当前 quickstart 生成，必须放在最后；旧部署先重新运行 quickstart 生成此文件。启用了 Caddy 时，在它之前加 `-f compose.https.yaml`。`down` 保留持久数据；**不要给已有部署随意加 `-v`**。不要直接替换已有 `FERRY_MASTER_KEY`，否则已有凭证无法解密；需要轮换时按下文“主密钥轮换”操作。
+
+### 主密钥轮换
+
+1. 用 `openssl rand -hex 32` 生成新密钥。
+2. 在 `.env.production` 中把原 `FERRY_MASTER_KEY` 的值移到 `FERRY_MASTER_KEY_PREVIOUS`（已有旧密钥时用英文逗号追加），再把新密钥写入 `FERRY_MASTER_KEY`，然后重启服务。
+3. 新写入的密文只用新密钥；旧密文用 `FERRY_MASTER_KEY_PREVIOUS` 中的密钥解密，并在下次被保存时换成新密钥。不做全量重加密，因此在确认所有旧密文都已重新保存前，不要从 `FERRY_MASTER_KEY_PREVIOUS` 删除旧密钥。任一旧密钥格式错误时服务拒绝启动，错误信息会指出第几个。
+
+### 重置账号密码（服务器本机）
+
+无法通过邮件找回密码时，在服务器上执行（新密码从标准输入读取一行，至少 8 个字符，不能与最近 5 次密码相同）：
+
+```sh
+printf '%s
+' '新密码' | docker compose --env-file .env.production -f compose.production.yaml -f compose.postgres.yaml --profile redis -f compose.storage.yaml exec -T ferry ferry-server admin reset-password user@example.com
+```
+
+成功后该账号所有登录会话失效，并在平台活动记录中以系统身份写入 `admin.reset_password`。邮箱不存在时退出码为 2。该命令不提供 HTTP 接口。
 
 ## 一键升级
 

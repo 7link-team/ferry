@@ -94,6 +94,21 @@ struct Config {
     /// Trusted reverse-proxy networks allowed to supply X-Forwarded-For.
     #[arg(long, env = "FERRY_TRUSTED_PROXIES")]
     trusted_proxies: Option<String>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(clap::Subcommand)]
+enum Command {
+    /// 服务器本机运维命令（不提供 HTTP 接口）。
+    #[command(subcommand)]
+    Admin(AdminCommand),
+}
+
+#[derive(clap::Subcommand)]
+enum AdminCommand {
+    /// 重置账号密码：新密码从标准输入读取一行，并使该账号所有会话失效。
+    ResetPassword { email: String },
 }
 
 #[tokio::main]
@@ -115,6 +130,9 @@ async fn main() -> anyhow::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&cfg.data_dir, std::fs::Permissions::from_mode(0o700))?;
     }
+    if let Some(Command::Admin(command)) = cfg.command.take() {
+        return admin(&cfg, command).await;
+    }
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -125,21 +143,7 @@ async fn main() -> anyhow::Result<()> {
         .map_err(|_| anyhow::anyhow!("该数据目录已有服务运行，不能重复启动。"))?;
 
     let instance_id = instance_id(&cfg.data_dir)?;
-    let mut db = match &cfg.database_url {
-        Some(url) => Database::connect(db::utc_options(ConnectOptions::new(url.clone()))).await?,
-        None => {
-            let path = cfg.data_dir.canonicalize()?.join("ferry.sqlite");
-            let mut options = ConnectOptions::new("sqlite://ferry");
-            options.sqlx_logging(false).map_sqlx_sqlite_opts(move |o| {
-                o.filename(&path)
-                    .create_if_missing(true)
-                    .journal_mode(sea_orm::sqlx::sqlite::SqliteJournalMode::Wal)
-                    .foreign_keys(true)
-            });
-            Database::connect(db::utc_options(options)).await?
-        }
-    };
-    migration::Migrator::up(&db, None).await?;
+    let mut db = connect(&cfg).await?;
     let monitor = platform_monitor::Store::default();
     let sql_monitor = monitor.clone();
     db.set_metric_callback(move |info| sql_monitor.record(info));
@@ -528,6 +532,71 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("服务已安全关闭");
     drop(lock);
     Ok(())
+}
+
+/// The configured database, migrated to this build's schema.
+async fn connect(cfg: &Config) -> anyhow::Result<sea_orm::DatabaseConnection> {
+    let db = match &cfg.database_url {
+        Some(url) => Database::connect(db::utc_options(ConnectOptions::new(url.clone()))).await?,
+        None => {
+            let path = cfg.data_dir.canonicalize()?.join("ferry.sqlite");
+            let mut options = ConnectOptions::new("sqlite://ferry");
+            options.sqlx_logging(false).map_sqlx_sqlite_opts(move |o| {
+                o.filename(&path)
+                    .create_if_missing(true)
+                    .journal_mode(sea_orm::sqlx::sqlite::SqliteJournalMode::Wal)
+                    .foreign_keys(true)
+            });
+            Database::connect(db::utc_options(options)).await?
+        }
+    };
+    migration::Migrator::up(&db, None).await?;
+    Ok(db)
+}
+
+/// Operator commands share the database and master key with the server but
+/// start no HTTP listener or background work, so they run beside it.
+async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
+    let AdminCommand::ResetPassword { email } = command;
+    let mut password = String::new();
+    std::io::stdin().read_line(&mut password)?;
+    let password = password.trim_end_matches(['\r', '\n']).to_owned();
+    let db = connect(cfg).await?;
+    let instance_id = instance_id(&cfg.data_dir)?;
+    // Its own worker slot: the running server keeps issuing ids meanwhile.
+    let worker =
+        worker::Worker::allocate(&db, &format!("{instance_id}:admin:{}", std::process::id()))
+            .await?;
+    let s: state::AppState = Arc::new(state::State {
+        monitor: Default::default(),
+        host_monitor: Default::default(),
+        scheduler: scheduler::Handle::for_worker(
+            worker.id(),
+            worker.boot().into(),
+            worker.generator.clone(),
+        ),
+        cluster: None,
+        db: db.clone(),
+        data_dir: cfg.data_dir.clone(),
+        instance_id,
+        server_mode: cfg.server_mode,
+        secure_cookie: cfg.secure_cookie,
+        bind: cfg.bind,
+        vault: vault::Vault::open(&cfg.data_dir, cfg.server_mode)?,
+        ids: worker.generator.clone(),
+    });
+    let outcome = accounts::admin_cli::reset_password(&s, &email, &password).await;
+    worker.release(&db).await?;
+    match outcome.map_err(|error| anyhow::anyhow!("{}", error.1))? {
+        accounts::admin_cli::Outcome::Reset => {
+            println!("密码已重置，该账号的所有登录会话已失效。");
+            Ok(())
+        }
+        accounts::admin_cli::Outcome::NoSuchUser => {
+            eprintln!("找不到该邮箱对应的账号。");
+            std::process::exit(2);
+        }
+    }
 }
 
 async fn status(
