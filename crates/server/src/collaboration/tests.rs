@@ -792,6 +792,10 @@ async fn overview_counts_timeline_and_workload_exactly() {
         ["t1", "t4", "t5"]
     );
     assert_eq!(focus("everything").await.unwrap_err().0, 400);
+    // Status and total tiles count tasks/defects only, never goals.
+    assert_eq!(named(focus("in_progress").await.unwrap()), ["t1", "t4"]);
+    assert_eq!(named(focus("done").await.unwrap()), ["t2"]);
+    assert_eq!(focus("total").await.unwrap().len(), 6);
     let Json(blocked) = list(
         State(s.clone()),
         admin(1),
@@ -820,6 +824,37 @@ async fn overview_counts_timeline_and_workload_exactly() {
     .await
     .unwrap_err();
     assert_eq!(error.0, 400);
+
+    // The list's goal filter takes the same subtree, sub-goals included.
+    let g3 = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"goal","title":"G3","parent_id":g2["id"]}),
+    )
+    .await;
+    create_item(
+        &s,
+        admin(1),
+        json!({"kind":"task","title":"t7","parent_id":g3["id"]}),
+    )
+    .await;
+    let goal = |id: &Value| {
+        Query(HashMap::from([
+            ("goal".to_owned(), id.as_str().unwrap().to_owned()),
+            ("kind".to_owned(), "task,defect".to_owned()),
+            ("sort".to_owned(), "number".to_owned()),
+        ]))
+    };
+    let Json(subtree) = list(State(s.clone()), admin(1), goal(&g2["id"]))
+        .await
+        .unwrap();
+    let titles: Vec<&str> = subtree["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["t4", "t5", "t6", "t7"]);
 }
 
 /// User 2 as an active member of workspace 1 with every permission.
@@ -971,6 +1006,18 @@ async fn agents_work_items_in_a_shared_room_and_their_turns_move_the_item() {
     assert_eq!(failed["blocked"]["kind"], "failed");
     end_latest(&s, conversation, "cancelled").await;
     assert_eq!(read(&s, id).await["blocked"]["kind"], "stopped");
+
+    // Continuing after each failure sends a new message every time.
+    for round in 0..2 {
+        let before = turns_of(&s, conversation).await.len();
+        execute_as(&s, admin(1), id, "").await.unwrap();
+        assert_eq!(
+            turns_of(&s, conversation).await.len(),
+            before + 1,
+            "round {round}"
+        );
+        end_latest(&s, conversation, "failed").await;
+    }
 }
 
 #[tokio::test]

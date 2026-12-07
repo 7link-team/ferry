@@ -53,7 +53,9 @@ it("asks for the range and filters and opens the list behind each key number", a
   await act(async () => tile("blocked").click());
   expect(props.showList).toHaveBeenLastCalledWith({ focus: "blocked" });
   await act(async () => tile("in_progress").click());
-  expect(props.showList).toHaveBeenLastCalledWith({ "list.status": "in_progress" });
+  expect(props.showList).toHaveBeenLastCalledWith({ focus: "in_progress" });
+  await act(async () => tile("total").click());
+  expect(props.showList).toHaveBeenLastCalledWith({ focus: "total" });
 });
 
 it("draws bars from start to due, the today line, blocked reasons and unscheduled items", async () => {

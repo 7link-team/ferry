@@ -342,6 +342,14 @@ pub async fn list(
             });
         }
     }
+    // `goal` is a goal's whole subtree (the overview's scope), unlike `parent_id`.
+    if let Some(goal) = raw.remove("goal").filter(|g| !g.is_empty()) {
+        let goal: i64 = goal.parse().map_err(|_| invalid())?;
+        let all = live(scope.workspace_id).all(&s.db).await?;
+        let mut ids = super::overview::subtree(&all, goal);
+        ids.remove(&goal);
+        base = base.filter(items::Column::Id.is_in(ids));
+    }
     let query = ListQuery::parse(&SPEC, &raw)?;
     if let Some(focus) = focus {
         let ids =

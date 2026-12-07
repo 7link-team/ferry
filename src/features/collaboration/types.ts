@@ -109,7 +109,8 @@ export interface Filters {
 /** List-endpoint conditions for the page filters. */
 export function listConditions(filters: Pick<Filters, "goal" | "assignee" | "kind" | "priority">): Record<string, string> {
   const out: Record<string, string> = {};
-  if (filters.goal) out.parent_id = filters.goal;
+  // The goal's whole subtree, as the overview counts it.
+  if (filters.goal) out.goal = filters.goal;
   if (filters.kind) out.kind = filters.kind;
   if (filters.priority) out.priority = filters.priority;
   const assignee = parseAssignee(filters.assignee);

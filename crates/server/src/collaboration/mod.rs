@@ -6,7 +6,7 @@ pub(crate) mod model;
 pub(crate) mod overview;
 pub(crate) mod rank;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use crate::state::AppState;
 use axum::{

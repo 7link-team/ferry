@@ -1,4 +1,6 @@
-//! Board order inside a status column: base62 fractional keys (ASCII order is
+//! Board order inside a status column: base36 fractional keys (digits and
+//! lowercase only, so byte order, SQLite and case-insensitive PostgreSQL/MySQL
+//! collations agree; ASCII order is
 //! numeric order), never ending in '0', so a new key always fits between two
 //! neighbours until it grows past `MAX_LEN`; then the column is renumbered.
 use super::model::Status;
@@ -7,7 +9,8 @@ use sea_orm::{
     ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, sea_query::Expr,
 };
 
-const DIGITS: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+const BASE: u32 = 36;
+const DIGITS: &[u8; BASE as usize] = b"0123456789abcdefghijklmnopqrstuvwxyz";
 pub const MAX_LEN: usize = 32;
 
 fn value(c: u8) -> u32 {
@@ -45,7 +48,7 @@ fn midpoint(a: &[u32], b: Option<&[u32]>) -> Vec<u32> {
         }
     }
     let da = a.first().copied().unwrap_or(0);
-    let db = b.and_then(|b| b.first().copied()).unwrap_or(62);
+    let db = b.and_then(|b| b.first().copied()).unwrap_or(BASE);
     if db - da > 1 {
         return vec![(da + db) / 2];
     }
@@ -62,17 +65,17 @@ fn midpoint(a: &[u32], b: Option<&[u32]>) -> Vec<u32> {
 /// `count` evenly spaced keys, in order.
 pub fn spaced(count: usize) -> Vec<String> {
     let mut width = 1;
-    while 62u64.pow(width) <= (count as u64 + 1) * 2 {
+    while u64::from(BASE).pow(width) <= (count as u64 + 1) * 2 {
         width += 1;
     }
-    let span = 62u64.pow(width);
+    let span = u64::from(BASE).pow(width);
     (1..=count as u64)
         .map(|i| {
             let mut n = i * span / (count as u64 + 1);
             let mut out = vec![0u32; width as usize];
             for slot in out.iter_mut().rev() {
-                *slot = (n % 62) as u32;
-                n /= 62;
+                *slot = (n % u64::from(BASE)) as u32;
+                n /= u64::from(BASE);
             }
             while out.last() == Some(&0) {
                 out.pop();
@@ -145,8 +148,34 @@ mod tests {
             assert!(!mid.ends_with('0'));
             low = mid;
         }
-        assert_eq!(between("1", Some("2")), "1V");
+        assert_eq!(between("1", Some("2")), "1i");
         assert_eq!(between("1", Some("12")), "11");
+    }
+
+    /// PostgreSQL/MySQL default collations ignore case, so keys must use one
+    /// case only; then byte order and collation order agree.
+    #[test]
+    fn keys_sort_the_same_under_case_insensitive_collation() {
+        let mut keys = spaced(500);
+        let mut low = keys[0].clone();
+        for _ in 0..40 {
+            low = between(&low, Some(&keys[1]));
+            keys.push(low.clone());
+        }
+        keys.push(between("", Some(&keys[0])));
+        keys.push(between(keys.last().unwrap(), None));
+        for key in &keys {
+            assert!(
+                key.bytes()
+                    .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase()),
+                "{key}"
+            );
+        }
+        let mut bytes = keys.clone();
+        bytes.sort();
+        let mut folded = keys.clone();
+        folded.sort_by_key(|k| k.to_lowercase());
+        assert_eq!(bytes, folded);
     }
 
     #[test]

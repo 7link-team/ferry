@@ -10,14 +10,14 @@ import { GoalCards, Timeline } from "./Timeline";
 import { ct, parseAssignee, type Overview, type ViewProps } from "./types";
 import { Workload } from "./Workload";
 
-/** Where each key number leads: the list narrowed to the items it counts. */
+/** Where each key number leads: the list narrowed to exactly the tasks/defects it counts. */
 export const statTarget: Record<StatKey, Record<string, string>> = {
-  done: { "list.status": "done" },
-  in_progress: { "list.status": "in_progress" },
+  done: { focus: "done" },
+  in_progress: { focus: "in_progress" },
   blocked: { focus: "blocked" },
   overdue: { focus: "overdue" },
   due_this_week: { focus: "due_this_week" },
-  total: {},
+  total: { focus: "total" },
 };
 
 export function OverviewView({ workspace, filters, range, today, refreshKey, open, showList }: ViewProps) {

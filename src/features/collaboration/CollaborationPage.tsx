@@ -62,8 +62,9 @@ export function CollaborationPage({ workspace, permissions, view, viewHref, goTo
   const conditions = useMemo(() => ({ ...listConditions({ goal, assignee, kind, priority }), ...(focus ? { focus } : {}) }), [goal, assignee, kind, priority, focus]);
   const changed = useCallback(() => { setRefreshKey(key => key + 1); void loadOptions(); }, [loadOptions]);
   const open = useCallback((item: WorkItem) => setOpened(item.id), [setOpened]);
+  /** From a key number: the overview's own scope (goal, assignee) plus what the number counts. */
   const showList = (values: Record<string, string>) => {
-    const query = Object.fromEntries(Object.entries({ goal, assignee, kind, priority, ...values }).filter(([, value]) => value));
+    const query = Object.fromEntries(Object.entries({ goal, assignee, ...values }).filter(([, value]) => value));
     goTo("list", query);
   };
   /** Filters are shared by the four views, so switching keeps them. */
@@ -72,7 +73,7 @@ export function CollaborationPage({ workspace, permissions, view, viewHref, goTo
   const creating = opened.startsWith("new:") ? (opened.slice(4) as Kind) : null;
   const canCreate = permissions.has("collaboration.create");
   const listConfig = useMemo(() => workItemListConfig(conditions, open), [conditions, open]);
-  const focusLabel: Record<string, string> = { blocked: ct("stat.blocked"), overdue: ct("stat.overdue"), due_this_week: ct("stat.dueThisWeek") };
+  const focusLabel: Record<string, string> = { total: ct("stat.total"), in_progress: ct("stat.inProgress"), done: ct("status.done"), blocked: ct("stat.blocked"), overdue: ct("stat.overdue"), due_this_week: ct("stat.dueThisWeek") };
   const body: ReactNode = view === "overview" ? <OverviewView {...props} /> : view === "board" ? <BoardView {...props} /> : view === "calendar" ? <CalendarView {...props} /> : <div key={JSON.stringify(conditions)} className="flex min-h-min min-w-0 flex-col gap-2">
     {focus && <div><button type="button" data-focus={focus} aria-label={`${focusLabel[focus] ?? focus} · ${ct("focus.clear")}`} onClick={() => setFocus("")} className="inline-flex min-h-11 items-center gap-1.5 rounded-full border bg-accent px-3 text-sm sm:min-h-8">{focusLabel[focus] ?? focus}<X className="size-3.5" /></button></div>}
     {table(listConfig, refreshKey)}
@@ -94,14 +95,17 @@ export function CollaborationPage({ workspace, permissions, view, viewHref, goTo
         {goals.map(g => <option key={g.id} value={g.id}>#{g.number} {g.title}</option>)}
       </select>
       <AssigneePicker id="collaboration-assignee" label={ct("assignee")} includeAll value={assignee} options={assignees} onChange={setAssignee} />
-      <select aria-label={ct("kind")} className={selectClass} value={kind} onChange={event => setKind(event.target.value)}>
-        <option value="">{ct("kind")}: {ct("filter.all")}</option>
-        {KINDS.map(k => <option key={k} value={k}>{ct(`kind.${k}`)}</option>)}
-      </select>
-      <select aria-label={ct("priority")} className={selectClass} value={priority} onChange={event => setPriority(event.target.value)}>
-        <option value="">{ct("priority")}: {ct("filter.all")}</option>
-        {PRIORITIES.map(p => <option key={p} value={p}>{ct(`priority.${p}`)}</option>)}
-      </select>
+      {/* The overview counts every type and priority, so those two filters belong to the other views. */}
+      {view !== "overview" && <>
+        <select aria-label={ct("kind")} className={selectClass} value={kind} onChange={event => setKind(event.target.value)}>
+          <option value="">{ct("kind")}: {ct("filter.all")}</option>
+          {KINDS.map(k => <option key={k} value={k}>{ct(`kind.${k}`)}</option>)}
+        </select>
+        <select aria-label={ct("priority")} className={selectClass} value={priority} onChange={event => setPriority(event.target.value)}>
+          <option value="">{ct("priority")}: {ct("filter.all")}</option>
+          {PRIORITIES.map(p => <option key={p} value={p}>{ct(`priority.${p}`)}</option>)}
+        </select>
+      </>}
       <select aria-label={ct("filter.range")} className={selectClass} value={filters.range} onChange={event => setRangeKind(event.target.value)}>
         {(["week", "month", "custom"] as const).map(r => <option key={r} value={r}>{ct(`range.${r}`)}</option>)}
       </select>

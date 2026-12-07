@@ -41,7 +41,7 @@ it("places items on their due day of the month in the workspace calendar", async
   const url = String(fetch.mock.calls[0]![0]);
   expect(url).toContain("due_from=2026-12-01");
   expect(url).toContain("due_to=2026-12-31");
-  expect(url).toContain("parent_id=7");
+  expect(url).toContain("goal=7"); // The whole goal subtree, as the overview counts it.
   expect(cell("2026-12-09").getAttribute("aria-current")).toBe("date");
   expect(cell("2026-12-09").textContent).toContain("Item 1");
   expect(cell("2026-12-01").querySelector(".text-destructive")?.textContent).toContain("Item 2");

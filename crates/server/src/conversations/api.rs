@@ -278,6 +278,18 @@ async fn checkpoint(
     session.version += 1;
     session.encrypted_history = encrypted;
     session.last_turn_id = turn.id;
+    // API turns complete here, not in `run::finish`; work items mirror it the same way.
+    if final_text.is_some()
+        && turn.purpose != "introduction"
+        && let Err(error) = crate::collaboration::agent::on_turn_finished(
+            s,
+            turn.conversation_id.into(),
+            "completed",
+        )
+        .await
+    {
+        tracing::warn!(conversation = turn.conversation_id, %error, "work item did not reflect the finished turn");
+    }
     Ok(())
 }
 fn accumulate_usage(history: &mut History, usage: Option<&Value>) {
@@ -1184,6 +1196,40 @@ mod tests {
             .await
             .unwrap()
             .unwrap()
+    }
+    #[tokio::test]
+    async fn an_api_agent_finishing_moves_its_work_item_to_review() {
+        let (url, server, _) = upstream(vec![answer("Done")]).await;
+        let (_dir, s, room) = fixture(&url).await;
+        let item = crate::collaboration::tests::create_item(
+            &s,
+            admin(1),
+            json!({"kind":"task","title":"Write docs"}),
+        )
+        .await;
+        let id = crate::collaboration::tests::id_of(&item);
+        crate::entities::work_items::Entity::update_many()
+            .col_expr(
+                crate::entities::work_items::Column::ConversationId,
+                Expr::value(i64::from(room)),
+            )
+            .col_expr(
+                crate::entities::work_items::Column::Status,
+                Expr::value("in_progress"),
+            )
+            .filter(crate::entities::work_items::Column::Id.eq(i64::from(id)))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        let row = execute_turn(&s, room, "api-work-item").await;
+        assert_eq!(row.state, "completed", "{}", row.error);
+        let after = crate::entities::work_items::Entity::find_by_id(i64::from(id))
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(after.status, "review");
+        server.abort();
     }
     #[tokio::test]
     async fn api_chat_roundtrips_a_b_a_private_history_and_real_provenance() {

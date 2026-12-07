@@ -5,10 +5,7 @@ use super::api::{self, find, invalid, view};
 use super::model::Status;
 use crate::{
     accounts::workspace::Scope,
-    entities::{
-        ai_conversations as conversations, ai_turns as turns, work_item_events as events,
-        work_items as items,
-    },
+    entities::{ai_conversations as conversations, ai_turns as turns, work_items as items},
     error::{ApiError, Json, Path, Result},
     i18n::Message,
     snowflake::Id,
@@ -173,12 +170,10 @@ pub async fn execute(
     {
         return Err(conflict("collaboration.agent_busy"));
     }
-    let first = work.count(&s.db).await? == 0;
-    let sent = events::Entity::find()
-        .filter(events::Column::WorkItemId.eq(row.id))
-        .count(&s.db)
-        .await?;
-    // Same client id until something changes, so a retried click is one message.
+    let sent = work.count(&s.db).await?;
+    let first = sent == 0;
+    // Same client id until the room has another turn, so a double click is one
+    // message while a retry after each ended turn is a new one.
     crate::conversations::post_to_agent(
         &s,
         &scope,
