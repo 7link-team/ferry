@@ -184,5 +184,9 @@
   "workspace.error.timezone_invalid": "Pilih zon waktu IANA yang sah untuk ruang kerja ini.",
   "auth.session_current": "Ini ialah sesi yang sedang anda gunakan. Log keluar untuk menamatkannya.",
   "auth.token_name_invalid": "Masukkan nama token antara 1 hingga 80 aksara.",
-  "auth.token_expiry_invalid": "Pilih tempoh sah 1 hingga 365 hari, atau tiada tamat tempoh."
+  "auth.token_expiry_invalid": "Pilih tempoh sah 1 hingga 365 hari, atau tiada tamat tempoh.",
+  "auth.password_reused": "Pilih kata laluan yang tidak digunakan baru-baru ini. 5 kata laluan terakhir anda tidak boleh digunakan semula.",
+  "auth.reset_code_invalid": "Kod tetapan semula tidak sah atau telah tamat tempoh. Minta kod baharu.",
+  "mail.resetSubject": "Kod tetapan semula kata laluan",
+  "mail.resetBody": "Kod tetapan semula kata laluan anda ialah {code}. Ia tamat tempoh dalam {expires_minutes} minit. Jika anda tidak memintanya, abaikan e-mel ini; kata laluan anda kekal tidak berubah."
 }

@@ -184,5 +184,9 @@
   "workspace.error.timezone_invalid": "請選擇有效的工作空間 IANA 時區。",
   "auth.session_current": "這是你目前正在使用的工作階段，請透過登出結束它。",
   "auth.token_name_invalid": "請輸入 1 到 80 個字元的權杖名稱。",
-  "auth.token_expiry_invalid": "有效期請選擇 1 到 365 天，或永不過期。"
+  "auth.token_expiry_invalid": "有效期請選擇 1 到 365 天，或永不過期。",
+  "auth.password_reused": "請選擇近期未使用過的密碼，最近 5 次使用的密碼不能再次使用。",
+  "auth.reset_code_invalid": "重設碼無效或已過期，請重新取得。",
+  "mail.resetSubject": "密碼重設驗證碼",
+  "mail.resetBody": "你的密碼重設驗證碼是 {code}，{expires_minutes} 分鐘內有效。如果不是你本人操作，請忽略本郵件，密碼不會改變。"
 }

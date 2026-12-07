@@ -184,5 +184,9 @@
   "workspace.error.timezone_invalid": "このワークスペースに有効な IANA タイムゾーンを選択してください。",
   "auth.session_current": "これは現在使用中のセッションです。終了するにはログアウトしてください。",
   "auth.token_name_invalid": "トークン名を 1〜80 文字で入力してください。",
-  "auth.token_expiry_invalid": "有効期間は 1〜365 日、または無期限を選択してください。"
+  "auth.token_expiry_invalid": "有効期間は 1〜365 日、または無期限を選択してください。",
+  "auth.password_reused": "最近使用していないパスワードを選択してください。直近 5 回のパスワードは再利用できません。",
+  "auth.reset_code_invalid": "リセットコードが無効か期限切れです。新しいコードを取得してください。",
+  "mail.resetSubject": "パスワードリセットコード",
+  "mail.resetBody": "パスワードリセットコードは {code} です。有効期限は {expires_minutes} 分です。心当たりがない場合はこのメールを無視してください。パスワードは変更されません。"
 }

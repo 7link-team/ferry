@@ -406,6 +406,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/monitor/pageview",post(platform_monitor::pageview))
         .route("/api/users", post(accounts::auth::register))
         .route("/api/registration-code", post(accounts::mail::request_code))
+        .route("/api/password-reset/code", post(accounts::password::request_code))
+        .route("/api/password-reset", post(accounts::password::reset))
         .route("/api/platform/mail-test", post(accounts::mail::test))
         .route("/api/sessions", post(accounts::auth::login).delete(accounts::auth::logout))
         .route("/api/sessions/refresh", post(accounts::auth::refresh))

@@ -5,6 +5,7 @@ pub(crate) mod conversation_policy;
 pub(crate) mod login_guard;
 pub(crate) mod mail;
 pub(crate) mod otp;
+pub(crate) mod password;
 pub(crate) mod platform;
 pub(crate) mod platform_scripts;
 pub(crate) mod preferences;

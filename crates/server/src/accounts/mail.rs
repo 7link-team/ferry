@@ -82,6 +82,34 @@ impl Configuration {
     pub fn required(&self) -> bool {
         self.enabled && self.verified_at.is_some() && self.code_enabled.unwrap_or(true)
     }
+    /// Platform mail is enabled and has passed a test send.
+    pub fn available(&self) -> bool {
+        self.enabled && self.verified_at.is_some()
+    }
+    pub(super) fn tag(&self) -> &str {
+        &self.tag
+    }
+    /// The password reset email, in the request's language.
+    pub(super) async fn send_password_reset(
+        &self,
+        to: &str,
+        code: &str,
+        minutes: u32,
+        policy: &ferry_protocol::resources::ResourcePolicy,
+    ) -> Result<()> {
+        let locale = crate::i18n::current_locale();
+        let subject = crate::i18n::render(locale, &crate::i18n::Message::new("mail.resetSubject"));
+        let text = crate::i18n::render(
+            locale,
+            &crate::i18n::Message::new("mail.resetBody")
+                .with("code", code)
+                .with("expires_minutes", &minutes.to_string()),
+        );
+        let body = include_str!("../../../../src/shared/mail/layout.html")
+            .replacen("{{title}}", &escape_html(&subject), 1)
+            .replacen("{{content}}", &plain_html(&text), 1);
+        self.send(to, subject, body, policy).await
+    }
     fn code_minutes(&self) -> u32 {
         self.code_valid_minutes.unwrap_or(10)
     }
@@ -545,6 +573,62 @@ async fn rate(conn: &impl ConnectionTrait, id: String, limit: i64, now: i64) -> 
     }
     Ok(())
 }
+/// Removes expired codes and counters.
+pub(super) async fn sweep(conn: &impl ConnectionTrait, now: i64) -> Result<()> {
+    email_codes::Entity::delete_many()
+        .filter(email_codes::Column::ExpiresAt.lt(now))
+        .exec(conn)
+        .await?;
+    Ok(())
+}
+/// A code was sent under `id` within the last minute.
+pub(super) async fn cooling(conn: &impl ConnectionTrait, id: &str, now: i64) -> Result<bool> {
+    Ok(email_codes::Entity::find_by_id(id)
+        .one(conn)
+        .await?
+        .is_some_and(|r| r.updated_at > now - 60000))
+}
+/// Hourly sending limits per client IP and per recipient, shared by every
+/// emailed code.
+pub(super) async fn limit(
+    conn: &impl ConnectionTrait,
+    ip: &str,
+    email: &str,
+    now: i64,
+) -> Result<()> {
+    rate(conn, format!("rate:ip:{ip}:{}", now / 3600000), 20, now).await?;
+    rate(
+        conn,
+        format!("rate:email:{email}:{}", now / 3600000),
+        10,
+        now,
+    )
+    .await
+}
+/// Replaces any code under `id` with a new six-digit one; only its hash is
+/// stored. Returns the code and its hash.
+pub(super) async fn store_code(
+    conn: &impl ConnectionTrait,
+    id: &str,
+    minutes: u32,
+    tag: &str,
+    now: i64,
+) -> Result<(String, String)> {
+    let code = format!("{:06}", rand::thread_rng().gen_range(0..1000000));
+    let hash = auth::hash(&code)?;
+    email_codes::Entity::delete_by_id(id).exec(conn).await?;
+    email_codes::ActiveModel {
+        id: Set(id.to_owned()),
+        code_hash: Set(hash.clone()),
+        count: Set(0),
+        expires_at: Set(now + i64::from(minutes) * 60000),
+        updated_at: Set(now),
+        config_tag: Set(tag.to_owned()),
+    }
+    .insert(conn)
+    .await?;
+    Ok((code, hash))
+}
 pub async fn request_code(
     State(s): State<AppState>,
     ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
@@ -564,43 +648,17 @@ pub async fn request_code(
         return Err(ApiError::forbidden());
     }
     let now = db::now();
-    email_codes::Entity::delete_many()
-        .filter(email_codes::Column::ExpiresAt.lt(now))
-        .exec(&tx)
-        .await?;
+    sweep(&tx, now).await?;
     let id = format!("code:{email}");
-    if email_codes::Entity::find_by_id(&id)
-        .one(&tx)
-        .await?
-        .is_some_and(|r| r.updated_at > now - 60000)
-    {
+    if cooling(&tx, &id, now).await? {
         return Err(ApiError::localized(
             StatusCode::TOO_MANY_REQUESTS,
             crate::i18n::Message::new("mail.rateLimit"),
         ));
     }
     let ip = auth::login_ip(peer.ip(), &headers, &proxies);
-    rate(&tx, format!("rate:ip:{ip}:{}", now / 3600000), 20, now).await?;
-    rate(
-        &tx,
-        format!("rate:email:{email}:{}", now / 3600000),
-        10,
-        now,
-    )
-    .await?;
-    let code = format!("{:06}", rand::thread_rng().gen_range(0..1000000));
-    let hash = auth::hash(&code)?;
-    email_codes::Entity::delete_by_id(&id).exec(&tx).await?;
-    email_codes::ActiveModel {
-        id: Set(id.clone()),
-        code_hash: Set(hash.clone()),
-        count: Set(0),
-        expires_at: Set(now + i64::from(config.code_minutes()) * 60000),
-        updated_at: Set(now),
-        config_tag: Set(config.tag.clone()),
-    }
-    .insert(&tx)
-    .await?;
+    limit(&tx, &ip.to_string(), &email, now).await?;
+    let (code, hash) = store_code(&tx, &id, config.code_minutes(), &config.tag, now).await?;
     tx.commit().await?;
     let (subject, body) = config.message(&email, Some(&code));
     if let Err(e) = config.send(&email, subject, body, &policy).await {
@@ -625,11 +683,22 @@ pub async fn consume(
     if !config.required() {
         return Ok(true);
     }
-    let id = format!("code:{email}");
+    take_code(conn, &format!("code:{email}"), &config.tag, code).await
+}
+
+/// Checks a six-digit code under `id`. A wrong code counts toward the limit of
+/// five; a right one is deleted so it cannot be used twice.
+pub(super) async fn take_code(
+    conn: &impl ConnectionTrait,
+    id: &str,
+    tag: &str,
+    code: &str,
+) -> Result<bool> {
+    let id = id.to_owned();
     let Some(row) = email_codes::Entity::find_by_id(&id).one(conn).await? else {
         return Ok(false);
     };
-    if row.expires_at <= db::now() || row.count >= 5 || row.config_tag != config.tag {
+    if row.expires_at <= db::now() || row.count >= 5 || row.config_tag != tag {
         return Ok(false);
     }
     if code.len() != 6
@@ -645,6 +714,23 @@ pub async fn consume(
     }
     email_codes::Entity::delete_by_id(id).exec(conn).await?;
     Ok(true)
+}
+
+/// Enabled, verified platform mail whose server refuses connections.
+#[cfg(test)]
+pub(crate) fn sealed_for_tests(s: &AppState) -> String {
+    Configuration {
+        enabled: true,
+        verified_at: Some(1),
+        host: "127.0.0.1".into(),
+        port: 9,
+        security: "none".into(),
+        from: "noreply@example.invalid".into(),
+        tag: "test".into(),
+        ..Configuration::default()
+    }
+    .seal(s)
+    .unwrap()
 }
 
 #[cfg(test)]

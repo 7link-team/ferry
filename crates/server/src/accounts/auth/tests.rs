@@ -936,3 +936,223 @@ async fn api_token_lifecycle() {
         StatusCode::UNAUTHORIZED
     );
 }
+
+async fn set_password(s: &AppState, user: i64, password: &str) {
+    users::Entity::update_many()
+        .col_expr(
+            users::Column::PasswordHash,
+            Expr::value(hash(password).unwrap()),
+        )
+        .filter(users::Column::Id.eq(user))
+        .exec(&s.db)
+        .await
+        .unwrap();
+}
+
+fn error_key(error: ApiError) -> String {
+    error.2.map(|message| message.key).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn password_reset_flow() {
+    use crate::accounts::password;
+    use crate::entities::{email_codes, password_history, platform_state};
+    use axum::extract::{ConnectInfo, Extension};
+    let (_dir, s) = crate::agents::tests::setup().await;
+    platform_state::Entity::update_many()
+        .col_expr(
+            platform_state::Column::MailConfig,
+            Expr::value(crate::accounts::mail::sealed_for_tests(&s)),
+        )
+        .exec(&s.db)
+        .await
+        .unwrap();
+    set_password(&s, 1, "old-password-1").await;
+    let session = start_session(&s, &Id::from(1), &s.db).await.unwrap();
+    let request = |email: &str| {
+        password::request_code(
+            State(s.clone()),
+            ConnectInfo("198.51.100.7:4000".parse().unwrap()),
+            Extension(TrustedProxies::default()),
+            HeaderMap::new(),
+            Json(password::ResetRequest {
+                email: email.into(),
+            }),
+        )
+    };
+    let Json(missing) = request("nobody@example.invalid").await.unwrap();
+    let Json(existing) = request("USER1@example.invalid").await.unwrap();
+    assert_eq!(missing, existing);
+    assert_eq!(existing, json!({"retry_after":60,"expires_in":1800}));
+    assert!(
+        email_codes::Entity::find_by_id("reset:nobody@example.invalid")
+            .one(&s.db)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let id = "reset:user1@example.invalid";
+    let row = email_codes::Entity::find_by_id(id)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let minutes = (row.expires_at - row.updated_at) / 60_000;
+    assert_eq!(minutes, 30);
+    let db = s.db.clone();
+    let known = |code: &'static str| {
+        let db = db.clone();
+        async move {
+            email_codes::Entity::update_many()
+                .col_expr(
+                    email_codes::Column::CodeHash,
+                    Expr::value(hash(code).unwrap()),
+                )
+                .col_expr(email_codes::Column::Count, Expr::value(0))
+                .filter(email_codes::Column::Id.eq(id))
+                .exec(&db)
+                .await
+                .unwrap();
+        }
+    };
+    known("123456").await;
+    let reset = |email: &str, code: &str, new_password: &str| {
+        password::reset(
+            State(s.clone()),
+            Json(password::Reset {
+                email: email.into(),
+                code: code.into(),
+                new_password: new_password.into(),
+            }),
+        )
+    };
+    for _ in 0..5 {
+        let error = reset("user1@example.invalid", "000000", "brand-new-pass")
+            .await
+            .unwrap_err();
+        assert_eq!(error_key(error), "auth.reset_code_invalid");
+    }
+    let error = reset("user1@example.invalid", "123456", "brand-new-pass")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error_key(error),
+        "auth.reset_code_invalid",
+        "5 failures exhaust the code"
+    );
+    let error = reset("nobody@example.invalid", "123456", "brand-new-pass")
+        .await
+        .unwrap_err();
+    assert_eq!(error_key(error), "auth.reset_code_invalid");
+    known("654321").await;
+    // A correct code does not allow reusing a recent password, and stays usable.
+    let error = reset("user1@example.invalid", "654321", "old-password-1")
+        .await
+        .unwrap_err();
+    assert_eq!(error_key(error), "auth.password_reused");
+    let status = reset("user1@example.invalid", "654321", "brand-new-pass")
+        .await
+        .unwrap();
+    assert_eq!(status, axum::http::StatusCode::NO_CONTENT);
+    assert!(cookie_account(&s, &session.token).await.is_err());
+    let user = users::Entity::find_by_id(1)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(verify("brand-new-pass", &user.password_hash));
+    let history = password_history::Entity::find()
+        .filter(password_history::Column::UserId.eq(1))
+        .all(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(history.len(), 1);
+    assert!(verify("old-password-1", &history[0].password_hash));
+    // The code is single use.
+    let error = reset("user1@example.invalid", "654321", "another-new-pass")
+        .await
+        .unwrap_err();
+    assert_eq!(error_key(error), "auth.reset_code_invalid");
+}
+
+#[tokio::test]
+async fn password_reset_is_offered_only_with_verified_platform_mail() {
+    use axum::response::IntoResponse;
+    let (_dir, s) = crate::agents::tests::setup().await;
+    let read = || async {
+        let response = crate::accounts::platform::status(State(s.clone()))
+            .await
+            .unwrap()
+            .into_response();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice::<Value>(&bytes).unwrap()
+    };
+    assert_eq!(read().await["password_reset"], false);
+    crate::entities::platform_state::Entity::update_many()
+        .col_expr(
+            crate::entities::platform_state::Column::MailConfig,
+            Expr::value(crate::accounts::mail::sealed_for_tests(&s)),
+        )
+        .exec(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(read().await["password_reset"], true);
+}
+
+#[tokio::test]
+async fn password_history_on_change() {
+    let (_dir, s) = crate::agents::tests::setup().await;
+    let passwords: Vec<String> = (1..=6).map(|n| format!("password-{n:02}")).collect();
+    set_password(&s, 1, &passwords[0]).await;
+    let account = || Account {
+        user: crate::agents::tests::admin(1).user,
+        session_id: Id::from(1),
+        token_workspace: None,
+    };
+    let change = |version: i64, current: &str, new: &str| ProfileUpdate {
+        avatar: None,
+        version,
+        name: "Owner".into(),
+        email: "user1@example.invalid".into(),
+        new_password: new.into(),
+        current_password: current.into(),
+    };
+    for (index, pair) in passwords.windows(2).enumerate() {
+        update_profile(
+            State(s.clone()),
+            account(),
+            Json(change(index as i64 + 1, &pair[0], &pair[1])),
+        )
+        .await
+        .unwrap();
+    }
+    // Password 6 is current; 2–6 are the five most recent and are refused.
+    for reused in &passwords[1..] {
+        let error = update_profile(
+            State(s.clone()),
+            account(),
+            Json(change(6, &passwords[5], reused)),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error_key(error), "auth.password_reused", "{reused}");
+    }
+    update_profile(
+        State(s.clone()),
+        account(),
+        Json(change(6, &passwords[5], &passwords[0])),
+    )
+    .await
+    .unwrap();
+    assert!(
+        crate::entities::password_history::Entity::find()
+            .filter(crate::entities::password_history::Column::UserId.eq(1))
+            .all(&s.db)
+            .await
+            .unwrap()
+            .len()
+            <= 4
+    );
+}

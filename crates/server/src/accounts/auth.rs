@@ -364,7 +364,7 @@ pub(crate) fn email(raw: &str) -> Result<String> {
     Ok(email)
 }
 
-fn password(password: &str) -> Result<()> {
+pub(crate) fn password(password: &str) -> Result<()> {
     // Length, not a composition rule: composition rules push people toward
     // "Password1!" and are worse than a longer passphrase.
     if password.chars().count() < 8 {
@@ -949,6 +949,9 @@ pub async fn update_profile(
             crate::i18n::Message::new("auth.current_password_invalid"),
         ));
     }
+    if password_changed {
+        super::password::ensure_not_reused(&tx, account.user.id, &body.new_password).await?;
+    }
     if email_changed
         && users::Entity::find()
             .filter(users::Column::Email.eq(new_email.clone()))
@@ -976,6 +979,16 @@ pub async fn update_profile(
         .filter(users::Column::Id.eq(row.id))
         .exec(&tx)
         .await?;
+    if password_changed {
+        super::password::remember(
+            &s,
+            &tx,
+            account.user.id,
+            &row.password_hash,
+            account.user.id,
+        )
+        .await?;
+    }
     if email_changed {
         account_email_verifications::Entity::delete_by_id(row.id)
             .exec(&tx)

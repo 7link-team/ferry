@@ -98,13 +98,15 @@ pub async fn status(State(s): State<AppState>) -> Result<impl axum::response::In
         .one(&s.db)
         .await?
         .ok_or_else(ApiError::missing)?;
+    let mail = super::mail::Configuration::read(&s, row.mail_config.as_deref())?;
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
         Json(json!({
             "required": row.initialized == 0,
             "has_users": users::Entity::find().count(&s.db).await? > 0,
             "registration_enabled": row.initialized != 0 && row.registration_enabled != 0,
-            "email_verification_required": super::mail::Configuration::read(&s,row.mail_config.as_deref())?.required(),
+            "email_verification_required": mail.required(),
+            "password_reset": mail.available(),
         })),
     ))
 }

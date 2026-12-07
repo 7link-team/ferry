@@ -184,5 +184,9 @@
   "workspace.error.timezone_invalid": "이 작업 공간에 유효한 IANA 시간대를 선택하세요.",
   "auth.session_current": "현재 사용 중인 세션입니다. 종료하려면 로그아웃하세요.",
   "auth.token_name_invalid": "토큰 이름을 1~80자로 입력하세요.",
-  "auth.token_expiry_invalid": "유효 기간은 1~365일 또는 만료 없음을 선택하세요."
+  "auth.token_expiry_invalid": "유효 기간은 1~365일 또는 만료 없음을 선택하세요.",
+  "auth.password_reused": "최근에 사용하지 않은 비밀번호를 선택하세요. 최근 5개의 비밀번호는 다시 사용할 수 없습니다.",
+  "auth.reset_code_invalid": "재설정 코드가 잘못되었거나 만료되었습니다. 새 코드를 요청하세요.",
+  "mail.resetSubject": "비밀번호 재설정 코드",
+  "mail.resetBody": "비밀번호 재설정 코드는 {code}입니다. {expires_minutes}분 후 만료됩니다. 요청하지 않았다면 이 메일을 무시하세요. 비밀번호는 변경되지 않습니다."
 }

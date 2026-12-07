@@ -1310,6 +1310,7 @@ mod tests {
             include_str!("accounts/auth.rs"),
             include_str!("accounts/sessions.rs"),
             include_str!("accounts/api_tokens.rs"),
+            include_str!("accounts/password.rs"),
             include_str!("resources/resource.rs"),
             include_str!("accounts/workspace.rs"),
             include_str!("accounts/workspace_admin.rs"),
