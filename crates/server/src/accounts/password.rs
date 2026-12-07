@@ -23,6 +23,9 @@ use serde_json::{Value, json};
 /// Recent passwords that cannot be reused, counting the current one.
 const RECENT: u64 = 5;
 const RESET_MINUTES: u32 = 30;
+/// Wrong reset codes allowed per address in one window, across all codes.
+const RESET_FAILURES: i64 = 10;
+const RESET_FAILURE_WINDOW: i64 = 24 * 60 * 60 * 1000;
 
 /// 422 rather than 400: the request was valid (a bad reset code is the 400),
 /// only the chosen password is refused, so forms can attach it to that field.
@@ -138,6 +141,7 @@ pub async fn request_code(
         .await?;
     if user.is_none() || mail::cooling(&tx, &id, now).await? {
         tx.commit().await?;
+        mail::decoy_store();
         return Ok(Json(answer));
     }
     let (code, _) = mail::store_code(&tx, &id, RESET_MINUTES, config.tag(), now).await?;
@@ -180,7 +184,28 @@ pub async fn reset(State(s): State<AppState>, Json(body): Json<Reset>) -> Result
     if !config.available() {
         return Err(ApiError::forbidden());
     }
+    // Wrong codes are counted per address across re-issued codes (and for
+    // addresses without an account alike): five tries per code alone would
+    // allow fifty guesses an hour.
+    let now = db::now();
+    let guard = format!("reset-failed:{}", crate::hosts::runner::fingerprint(&email));
+    let failures = super::login_guard::current(&tx, &guard, now).await?;
+    if failures
+        .as_ref()
+        .is_some_and(|row| row.count >= RESET_FAILURES)
+    {
+        tx.commit().await?;
+        return Err(super::login_guard::limited());
+    }
     if !mail::take_code(&tx, &format!("reset:{email}"), config.tag(), &body.code).await? {
+        super::login_guard::save(
+            &tx,
+            guard,
+            failures.as_ref().map_or(1, |row| row.count + 1),
+            None,
+            failures.map_or(now + RESET_FAILURE_WINDOW, |row| row.expires_at),
+        )
+        .await?;
         // Failed attempts must survive the rejected reset.
         tx.commit().await?;
         return Err(invalid());

@@ -686,8 +686,22 @@ pub async fn consume(
     take_code(conn, &format!("code:{email}"), &config.tag, code).await
 }
 
+/// The hashing work of storing a code, done when nothing is stored, so a
+/// missing account answers as slowly as an existing one.
+pub(super) fn decoy_store() {
+    let _ = auth::hash("000000");
+}
+
+/// The verification work of checking a code, done when there is no usable code.
+fn decoy_check() {
+    static DECOY: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| auth::hash("decoy").unwrap_or_default());
+    let _ = auth::verify("000000", &DECOY);
+}
+
 /// Checks a six-digit code under `id`. A wrong code counts toward the limit of
-/// five; a right one is deleted so it cannot be used twice.
+/// five; a right one is deleted so it cannot be used twice. Every answer costs
+/// one hash verification, so timing does not reveal whether a code exists.
 pub(super) async fn take_code(
     conn: &impl ConnectionTrait,
     id: &str,
@@ -696,9 +710,11 @@ pub(super) async fn take_code(
 ) -> Result<bool> {
     let id = id.to_owned();
     let Some(row) = email_codes::Entity::find_by_id(&id).one(conn).await? else {
+        decoy_check();
         return Ok(false);
     };
     if row.expires_at <= db::now() || row.count >= 5 || row.config_tag != tag {
+        decoy_check();
         return Ok(false);
     }
     if code.len() != 6

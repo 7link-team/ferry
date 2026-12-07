@@ -1078,6 +1078,132 @@ async fn password_reset_flow() {
 }
 
 #[tokio::test]
+async fn password_reset_hides_accounts_and_limits_guesses_across_codes() {
+    use crate::accounts::password;
+    use crate::entities::{email_codes, platform_state};
+    use axum::extract::{ConnectInfo, Extension};
+    use std::time::{Duration, Instant};
+    let (_dir, s) = crate::agents::tests::setup().await;
+    platform_state::Entity::update_many()
+        .col_expr(
+            platform_state::Column::MailConfig,
+            Expr::value(crate::accounts::mail::sealed_for_tests(&s)),
+        )
+        .exec(&s.db)
+        .await
+        .unwrap();
+    set_password(&s, 1, "old-password-1").await;
+    let id = "reset:user1@example.invalid";
+    let request = |email: &'static str, ip: &'static str| {
+        let s = s.clone();
+        async move {
+            let started = Instant::now();
+            password::request_code(
+                State(s),
+                ConnectInfo(ip.parse().unwrap()),
+                Extension(TrustedProxies::default()),
+                HeaderMap::new(),
+                Json(password::ResetRequest {
+                    email: email.into(),
+                }),
+            )
+            .await
+            .unwrap();
+            started.elapsed()
+        }
+    };
+    let reset = |email: &'static str, code: &'static str| {
+        let s = s.clone();
+        async move {
+            let started = Instant::now();
+            let outcome = password::reset(
+                State(s),
+                Json(password::Reset {
+                    email: email.into(),
+                    code: code.into(),
+                    new_password: "brand-new-pass".into(),
+                }),
+            )
+            .await;
+            (started.elapsed(), outcome)
+        }
+    };
+    let clear = || async {
+        email_codes::Entity::delete_by_id(id)
+            .exec(&s.db)
+            .await
+            .unwrap();
+    };
+    // Existing and missing accounts do the same hashing work, so response
+    // times do not reveal which addresses are registered.
+    let (mut known, mut missing, mut cooling) = (Duration::MAX, Duration::MAX, Duration::MAX);
+    for _ in 0..3 {
+        clear().await;
+        known = known.min(request("user1@example.invalid", "198.51.100.1:1").await);
+        cooling = cooling.min(request("user1@example.invalid", "198.51.100.2:1").await);
+        missing = missing.min(request("nobody@example.invalid", "198.51.100.3:1").await);
+    }
+    assert!(
+        missing * 2 >= known,
+        "missing {missing:?} vs known {known:?}"
+    );
+    assert!(
+        cooling * 2 >= known,
+        "cooling {cooling:?} vs known {known:?}"
+    );
+    let (mut with_code, mut without) = (Duration::MAX, Duration::MAX);
+    for _ in 0..3 {
+        with_code = with_code.min(reset("user1@example.invalid", "000000").await.0);
+        without = without.min(reset("nobody@example.invalid", "000000").await.0);
+    }
+    assert!(
+        without * 2 >= with_code,
+        "without {without:?} vs with code {with_code:?}"
+    );
+    // Failed guesses are counted per address across re-issued codes: after
+    // ten, even the right code is refused until the window passes.
+    for round in 0..3 {
+        clear().await;
+        request("user1@example.invalid", "198.51.100.4:1").await;
+        for _ in 0..if round == 2 { 1 } else { 3 } {
+            let _ = reset("user1@example.invalid", "000000").await;
+        }
+    }
+    // 3 (timing) + 3 + 3 + 1 = 10 failures for this address.
+    email_codes::Entity::update_many()
+        .col_expr(
+            email_codes::Column::CodeHash,
+            Expr::value(hash("123456").unwrap()),
+        )
+        .col_expr(email_codes::Column::Count, Expr::value(0))
+        .filter(email_codes::Column::Id.eq(id))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let (_, outcome) = reset("user1@example.invalid", "123456").await;
+    assert_eq!(
+        outcome.unwrap_err().0,
+        axum::http::StatusCode::TOO_MANY_REQUESTS
+    );
+    // Unknown addresses are limited the same way (3 timing failures + 7).
+    for _ in 0..7 {
+        let (_, outcome) = reset("nobody@example.invalid", "000000").await;
+        assert_eq!(outcome.unwrap_err().0, axum::http::StatusCode::BAD_REQUEST);
+    }
+    let (_, outcome) = reset("nobody@example.invalid", "000000").await;
+    assert_eq!(
+        outcome.unwrap_err().0,
+        axum::http::StatusCode::TOO_MANY_REQUESTS
+    );
+    let user = users::Entity::find_by_id(1)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(verify("old-password-1", &user.password_hash));
+}
+
+#[tokio::test]
 async fn password_reset_is_offered_only_with_verified_platform_mail() {
     use axum::response::IntoResponse;
     let (_dir, s) = crate::agents::tests::setup().await;
