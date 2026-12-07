@@ -692,9 +692,9 @@ async fn overview_counts_timeline_and_workload_exactly() {
     let item = |body: Value| create_item(&s, admin(1), body);
     let t1 = item(json!({"kind":"task","title":"t1","parent_id":g1["id"],"assignee_kind":"user","assignee_id":"1","start_date":"2026-12-07","due_date":"2026-12-08","estimate_minutes":240})).await;
     let t2 = item(json!({"kind":"task","title":"t2","parent_id":g1["id"],"assignee_kind":"user","assignee_id":"1","due_date":"2026-12-10","estimate_minutes":60})).await;
-    let t3 = item(json!({"kind":"defect","title":"t3","severity":"minor","parent_id":g1["id"],"assignee_kind":"user","assignee_id":"1","estimate_minutes":30})).await;
+    let _t3 = item(json!({"kind":"defect","title":"t3","severity":"minor","parent_id":g1["id"],"assignee_kind":"user","assignee_id":"1","estimate_minutes":30})).await;
     let t4 = item(json!({"kind":"task","title":"t4","parent_id":g2["id"],"assignee_kind":"agent","assignee_id":agent,"due_date":"2026-12-11"})).await;
-    let t5 = item(json!({"kind":"task","title":"t5","parent_id":g2["id"],"assignee_kind":"user","assignee_id":"1","start_date":"2026-12-09","due_date":"2026-12-09","estimate_minutes":90,"blocked_reason":"keys"})).await;
+    let _t5 = item(json!({"kind":"task","title":"t5","parent_id":g2["id"],"assignee_kind":"user","assignee_id":"1","start_date":"2026-12-09","due_date":"2026-12-09","estimate_minutes":90,"blocked_reason":"keys"})).await;
     let t6 = item(json!({"kind":"task","title":"t6","parent_id":g2["id"],"due_date":"2026-12-01"}))
         .await;
     for (it, path) in [
@@ -790,4 +790,283 @@ async fn overview_counts_timeline_and_workload_exactly() {
     .await
     .unwrap_err();
     assert_eq!(error.0, 400);
+}
+
+/// User 2 as an active member of workspace 1 with every permission.
+async fn second_member(s: &AppState) -> Scope {
+    use sea_orm::Set;
+    crate::entities::workspace_members::Entity::insert(
+        crate::entities::workspace_members::ActiveModel {
+            id: Set(50),
+            workspace_id: Set(1),
+            user_id: Set(2),
+            role_id: Set(1),
+            state: Set("active".into()),
+            created_at: Set(0),
+            updated_at: Set(0),
+            version: Set(1),
+        },
+    )
+    .exec(&s.db)
+    .await
+    .unwrap();
+    let mut scope = admin(1);
+    scope.user.id = 2.into();
+    scope.user.name = "Owner 2".into();
+    scope
+}
+
+async fn execute_as(s: &AppState, scope: Scope, id: Id, note: &str) -> crate::error::Result<Value> {
+    super::agent::execute(
+        State(s.clone()),
+        scope,
+        Path(("1".into(), id)),
+        Json(serde_json::from_value(json!({ "note": note })).unwrap()),
+    )
+    .await
+    .map(|Json(v)| v)
+}
+
+async fn turns_of(s: &AppState, conversation: i64) -> Vec<crate::entities::ai_turns::Model> {
+    crate::entities::ai_turns::Entity::find()
+        .filter(crate::entities::ai_turns::Column::ConversationId.eq(conversation))
+        .filter(crate::entities::ai_turns::Column::Purpose.ne("introduction"))
+        .order_by_asc(crate::entities::ai_turns::Column::Id)
+        .all(&s.db)
+        .await
+        .unwrap()
+}
+
+async fn end_latest(s: &AppState, conversation: i64, state: &str) {
+    let latest = turns_of(s, conversation).await.pop().unwrap();
+    crate::entities::ai_turns::Entity::update_many()
+        .col_expr(
+            crate::entities::ai_turns::Column::State,
+            sea_orm::sea_query::Expr::value(state),
+        )
+        .filter(crate::entities::ai_turns::Column::Id.eq(latest.id))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    super::agent::on_turn_finished(s, conversation.into(), state)
+        .await
+        .unwrap();
+}
+
+async fn read(s: &AppState, id: Id) -> Value {
+    get(State(s.clone()), admin(1), Path(("1".into(), id)))
+        .await
+        .unwrap()
+        .0
+}
+
+#[tokio::test]
+async fn agents_work_items_in_a_shared_room_and_their_turns_move_the_item() {
+    let (dir, s) = setup().await;
+    let agent = test_agent(&s, dir.path()).await;
+    let clicker = second_member(&s).await;
+    let item = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"task","title":"Ship it","description":"Do the thing","due_date":"2026-12-24","assignee_kind":"agent","assignee_id":agent}),
+    )
+    .await;
+    let id = id_of(&item);
+
+    // First run: a group room with the clicker and the creator, linked at once.
+    let started = execute_as(&s, clicker.clone(), id, "").await.unwrap();
+    assert_eq!(started["status"], "in_progress");
+    assert_eq!(started["conversation_state"], "active");
+    let conversation: i64 = started["conversation_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_ne!(conversation, 0);
+    let room = crate::entities::ai_conversations::Entity::find_by_id(conversation)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(room.owner_id, 2);
+    assert!(room.title.starts_with("#1 Ship it"));
+    let mut members: Vec<i64> = crate::entities::ai_chat_members::Entity::find()
+        .filter(crate::entities::ai_chat_members::Column::ConversationId.eq(conversation))
+        .all(&s.db)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|m| m.user_id)
+        .collect();
+    members.sort();
+    assert_eq!(members, [1, 2]);
+    let sent = turns_of(&s, conversation).await;
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].prompt.contains("#1 Ship it") && sent[0].prompt.contains("Do the thing"));
+    assert!(sent[0].prompt.contains("2026-12-24"));
+
+    // Busy: not queued behind the running turn.
+    let busy = execute_as(&s, admin(1), id, "").await.unwrap_err();
+    assert_eq!(busy.0, 409);
+    assert_eq!(busy.2.unwrap().key, "collaboration.agent_busy");
+
+    // Completed → review, recorded as the Agent's.
+    end_latest(&s, conversation, "completed").await;
+    let reviewed = read(&s, id).await;
+    assert_eq!(reviewed["status"], "review");
+    assert_eq!(reviewed["blocked"], Value::Null);
+    let finished = events_of(&s, id)
+        .await
+        .into_iter()
+        .find(|e| e.action == "agent_finished")
+        .unwrap();
+    assert_eq!(finished.created_by, 0);
+
+    // Rework from review reuses the room and continues.
+    let again = execute_as(&s, admin(1), id, "Please add tests")
+        .await
+        .unwrap();
+    assert_eq!(again["status"], "in_progress");
+    assert_eq!(again["conversation_id"], started["conversation_id"]);
+    let latest = turns_of(&s, conversation).await.pop().unwrap();
+    assert!(
+        latest.prompt.contains("Continue working on #1")
+            && latest.prompt.contains("Please add tests")
+    );
+
+    // Failure and stop leave the status and show why it is stuck.
+    end_latest(&s, conversation, "failed").await;
+    let failed = read(&s, id).await;
+    assert_eq!(failed["status"], "in_progress");
+    assert_eq!(failed["blocked"]["kind"], "failed");
+    end_latest(&s, conversation, "cancelled").await;
+    assert_eq!(read(&s, id).await["blocked"]["kind"], "stopped");
+}
+
+#[tokio::test]
+async fn a_failed_send_keeps_the_room_and_a_retry_reuses_it() {
+    let (dir, s) = setup().await;
+    let agent = test_agent(&s, dir.path()).await;
+    let item = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"defect","title":"Bug","severity":"major","assignee_kind":"agent","assignee_id":agent}),
+    )
+    .await;
+    let id = id_of(&item);
+    let started = execute_as(&s, admin(1), id, "").await.unwrap();
+    let conversation: i64 = started["conversation_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    end_latest(&s, conversation, "completed").await;
+    // The room's Agent row is gone: sending fails, nothing else changes.
+    let set_state = |state: &'static str| {
+        let s = s.clone();
+        async move {
+            crate::entities::ai_chat_agents::Entity::update_many()
+                .col_expr(
+                    crate::entities::ai_chat_agents::Column::State,
+                    sea_orm::sea_query::Expr::value(state),
+                )
+                .filter(crate::entities::ai_chat_agents::Column::ConversationId.eq(conversation))
+                .exec(&s.db)
+                .await
+                .unwrap();
+        }
+    };
+    set_state("removed").await;
+    assert!(execute_as(&s, admin(1), id, "").await.is_err());
+    let kept = read(&s, id).await;
+    assert_eq!(kept["status"], "review");
+    assert_eq!(kept["conversation_id"], started["conversation_id"]);
+    set_state("active").await;
+    let retried = execute_as(&s, admin(1), id, "").await.unwrap();
+    assert_eq!(retried["conversation_id"], started["conversation_id"]);
+    assert_eq!(retried["status"], "in_progress");
+
+    // Only Agent-assigned, unfinished tasks/defects can be handed over.
+    let human = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"task","title":"Mine","assignee_kind":"user","assignee_id":"1"}),
+    )
+    .await;
+    let error = execute_as(&s, admin(1), id_of(&human), "")
+        .await
+        .unwrap_err();
+    assert_eq!(error.2.unwrap().key, "collaboration.not_executable");
+}
+
+#[tokio::test]
+async fn a_reassigned_item_ignores_its_old_room() {
+    let (dir, s) = setup().await;
+    let agent = test_agent(&s, dir.path()).await;
+    let item = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"task","title":"Moved","assignee_kind":"agent","assignee_id":agent}),
+    )
+    .await;
+    let id = id_of(&item);
+    let started = execute_as(&s, admin(1), id, "").await.unwrap();
+    let conversation: i64 = started["conversation_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let moved = patch(
+        &s,
+        admin(1),
+        id,
+        json!({"assignee_kind":"user","assignee_id":"1"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(moved["conversation_id"], "0");
+    end_latest(&s, conversation, "completed").await;
+    let after = read(&s, id).await;
+    assert_eq!(after["status"], "in_progress");
+    assert_eq!(after["blocked"], Value::Null);
+}
+
+#[tokio::test]
+async fn joining_lets_a_non_member_read_the_room() {
+    let (dir, s) = setup().await;
+    let agent = test_agent(&s, dir.path()).await;
+    let item = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"task","title":"Watch","assignee_kind":"agent","assignee_id":agent}),
+    )
+    .await;
+    let id = id_of(&item);
+    let outsider = second_member(&s).await;
+    let error = super::agent::join(State(s.clone()), outsider.clone(), Path(("1".into(), id)))
+        .await
+        .unwrap_err();
+    assert_eq!(error.2.unwrap().key, "collaboration.no_conversation");
+    let started = execute_as(&s, admin(1), id, "").await.unwrap();
+    let conversation: Id = serde_json::from_value(started["conversation_id"].clone()).unwrap();
+    let call = || crate::platform_tools::Call {
+        method: "GET".into(),
+        path: format!("/conversations/{conversation}"),
+        ..Default::default()
+    };
+    let hidden = crate::platform_tools::dispatch(&s, outsider.clone(), call())
+        .await
+        .unwrap();
+    assert_eq!(hidden["status"], 404);
+    super::agent::join(State(s.clone()), outsider.clone(), Path(("1".into(), id)))
+        .await
+        .unwrap();
+    let visible = crate::platform_tools::dispatch(&s, outsider.clone(), call())
+        .await
+        .unwrap();
+    assert_eq!(visible["status"], 200, "{visible}");
+    // Joining twice is harmless.
+    super::agent::join(State(s.clone()), outsider, Path(("1".into(), id)))
+        .await
+        .unwrap();
 }

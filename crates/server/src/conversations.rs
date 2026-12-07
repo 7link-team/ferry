@@ -42,6 +42,7 @@ use axum::{
     routing::{get, post},
 };
 use futures::TryStreamExt;
+pub(crate) use groups::{join, post_to_agent};
 pub use run::scheduler;
 pub(crate) use runs::waiting_kind;
 use sea_orm::{
@@ -608,6 +609,28 @@ async fn create(
 ) -> Result<(StatusCode, Json<Value>)> {
     scope.require("conversations.create")?;
     create_conversation(s, scope, body, None).await
+}
+
+/// A group room for a collaboration work item (design §5): the caller owns
+/// it, `member_ids` join it, and `agent_id` is its only Agent. Same checks as
+/// creating it through the API.
+pub(crate) async fn create_group_for(
+    s: &AppState,
+    scope: &Scope,
+    title: String,
+    agent_id: Id,
+    member_ids: Vec<Id>,
+) -> Result<Id> {
+    scope.require("conversations.create")?;
+    let body: Create = serde_json::from_value(json!({
+        "kind": "group",
+        "title": title,
+        "agent_ids": [agent_id],
+        "member_ids": member_ids,
+    }))
+    .map_err(|_| invalid())?;
+    let (_, Json(created)) = create_conversation(s.clone(), scope.clone(), body, None).await?;
+    serde_json::from_value(created["id"].clone()).map_err(|_| invalid())
 }
 
 async fn create_conversation(

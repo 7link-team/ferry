@@ -6,8 +6,8 @@ use crate::{
     accounts::workspace::Scope,
     db,
     entities::{
-        ai_agents, ai_turns as turns, users, work_item_events as events, work_items as items,
-        workspace_members, workspaces,
+        ai_agents, ai_conversations, ai_turns as turns, users, work_item_events as events,
+        work_items as items, workspace_members, workspaces,
     },
     error::{ApiError, Json, Path, Query, Result},
     i18n::Message,
@@ -77,6 +77,8 @@ pub(crate) struct Ctx {
     pub today: String,
     pub timezone: String,
     turns: HashMap<i64, TurnView>,
+    /// conversation id → state; a linked id missing here was deleted.
+    rooms: HashMap<i64, String>,
     assignees: HashMap<(String, i64), Value>,
     /// parent id → live children (for goal progress).
     children: HashMap<i64, Vec<items::Model>>,
@@ -103,14 +105,24 @@ impl Ctx {
             .and_then(|w| w.timezone)
             .unwrap_or_else(|| "UTC".to_owned());
         let today = model::today_in(&timezone, now);
-        let turns = latest_turns(
-            conn,
-            rows.iter()
-                .map(|r| r.conversation_id)
-                .filter(|id| *id != 0)
-                .collect(),
-        )
-        .await?;
+        let linked: Vec<i64> = rows
+            .iter()
+            .map(|r| r.conversation_id)
+            .filter(|id| *id != 0)
+            .collect();
+        let rooms = if linked.is_empty() {
+            HashMap::new()
+        } else {
+            ai_conversations::Entity::find()
+                .filter(ai_conversations::Column::Id.is_in(linked.clone()))
+                .filter(ai_conversations::Column::WorkspaceId.eq(workspace_id))
+                .all(conn)
+                .await?
+                .into_iter()
+                .map(|c| (c.id, c.state))
+                .collect()
+        };
+        let turns = latest_turns(conn, linked).await?;
         let mut children: HashMap<i64, Vec<items::Model>> = HashMap::new();
         if rows.iter().any(|r| r.kind == "goal") {
             for row in live(workspace_id).all(conn).await? {
@@ -122,6 +134,7 @@ impl Ctx {
             today,
             timezone,
             turns,
+            rooms,
             assignees,
             children,
         })
@@ -182,6 +195,9 @@ impl Ctx {
             "blocked_reason": row.blocked_reason,
             "blocked": blocked,
             "conversation_id": Id::from(row.conversation_id),
+            "conversation_state": (row.conversation_id != 0).then(|| {
+                self.rooms.get(&row.conversation_id).map_or("deleted", String::as_str)
+            }),
             "rank": row.rank,
             "progress": (row.kind == "goal").then(|| self.progress(row.id)),
             "overdue": model::overdue(status, &row.due_date, &self.today),

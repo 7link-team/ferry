@@ -570,6 +570,75 @@ pub(super) async fn send_message(
     tx.commit().await?;
     Ok((StatusCode::ACCEPTED, Json(json!({"id":message}))))
 }
+/// Sends `prompt` to one Agent of a group room, naming it through the room
+/// Agent row (`agents`), exactly like a member posting from the room.
+pub(crate) async fn post_to_agent(
+    s: &AppState,
+    scope: &Scope,
+    conversation_id: Id,
+    agent_id: Id,
+    prompt: String,
+    client_id: String,
+) -> Result<()> {
+    let room_agent = agents::Entity::find()
+        .filter(agents::Column::ConversationId.eq(conversation_id))
+        .filter(agents::Column::AgentId.eq(agent_id))
+        .filter(agents::Column::State.ne("removed"))
+        .one(&s.db)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    let body = MessageBody {
+        prompt,
+        client_id,
+        attachments: vec![],
+        targets: vec![],
+        reply_to: None,
+        mentions: vec![],
+        agents: vec![room_agent.id.into()],
+        thread_id: None,
+    };
+    send_message(
+        State(s.clone()),
+        scope.clone(),
+        Path((scope.workspace_id.to_string(), conversation_id)),
+        Json(body),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Adds the caller to a group room they are eligible for; already a member
+/// (or the owner) is a no-op.
+pub(crate) async fn join(s: &AppState, scope: &Scope, conversation_id: Id) -> Result<()> {
+    scope.require("conversations.read")?;
+    let tx = crate::variables::transaction(s, scope.workspace_id).await?;
+    let c = conversations::Entity::find_by_id(conversation_id)
+        .filter(conversations::Column::WorkspaceId.eq(scope.workspace_id))
+        .one(&tx)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    if !is_group(&tx, conversation_id).await? || !eligible_member(&tx, scope, scope.user.id).await?
+    {
+        return Err(ApiError::missing());
+    }
+    if c.owner_id == i64::from(scope.user.id) || member(&tx, &c, scope.user.id).await? {
+        return Ok(());
+    }
+    members::Entity::insert(
+        members::Model {
+            id: s.next_id()?.into(),
+            workspace_id: scope.workspace_id.into(),
+            conversation_id: conversation_id.into(),
+            user_id: scope.user.id.into(),
+        }
+        .into_active_model(),
+    )
+    .exec(&tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 pub(super) async fn delete(tx: &sea_orm::DatabaseTransaction, id: Id) -> Result<()> {
     members::Entity::delete_many()
         .filter(members::Column::ConversationId.eq(id))

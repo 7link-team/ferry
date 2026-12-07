@@ -3943,3 +3943,62 @@ async fn live_is_scoped_to_conversation_visibility() {
     assert!(live_of(&s, stranger.clone(), id).await.is_err());
     assert!(runs_of(&s, stranger, id, None).await.is_err());
 }
+
+#[tokio::test]
+async fn a_finished_room_turn_moves_the_work_item_it_was_sent_for() {
+    let (_dir, s, old) = seeded().await;
+    let agent = find(&s.db, &admin(1), old).await.unwrap().agent_id;
+    let (_, Json(item)) = crate::collaboration::api::create(
+        State(s.clone()),
+        admin(1),
+        Json(
+            serde_json::from_value(
+                json!({"kind":"task","title":"Room work","assignee_kind":"agent","assignee_id":Id::from(agent)}),
+            )
+            .unwrap(),
+        ),
+    )
+    .await
+    .unwrap();
+    let item_id: Id = serde_json::from_value(item["id"].clone()).unwrap();
+    let Json(started) = crate::collaboration::agent::execute(
+        State(s.clone()),
+        admin(1),
+        Path(("1".into(), item_id)),
+        Json(serde_json::from_value(json!({})).unwrap()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(started["status"], "in_progress");
+    let room: i64 = started["conversation_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let queued = turns::Entity::find()
+        .filter(turns::Column::ConversationId.eq(room))
+        .filter(turns::Column::Purpose.eq("message"))
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let (row, _, lease) = run::claim(&s, queued.id.into()).await.unwrap().unwrap();
+    run::append(
+        &s,
+        &row,
+        &lease,
+        Event::Session {
+            native_session_id: "work-item-session".into(),
+        },
+    )
+    .await
+    .unwrap();
+    run::finish(&s, &row, &lease, Some(Outcome::Completed), "", true)
+        .await
+        .unwrap();
+    let Json(after) =
+        crate::collaboration::api::get(State(s.clone()), admin(1), Path(("1".into(), item_id)))
+            .await
+            .unwrap();
+    assert_eq!(after["status"], "review");
+}
