@@ -1449,6 +1449,9 @@
     "실행 위치",
     "Lokasi pelaksanaan"
   ],
+  "externalSender": ["External", "外部", "外部", "外部", "외부", "Luaran"],
+  "guestSender": ["Guest", "访客", "訪客", "ゲスト", "게스트", "Tetamu"],
+  "quietNotices": ["{{count}} platform notices · latest: {{last}}", "{{count}} 条平台通知 · 最新：{{last}}", "{{count}} 則平台通知 · 最新：{{last}}", "プラットフォーム通知 {{count}} 件 · 最新: {{last}}", "플랫폼 알림 {{count}}개 · 최신: {{last}}", "{{count}} notis platform · terkini: {{last}}"],
   "relayMessage": ["Agent relay", "Agent 传话", "Agent 傳話", "Agent 間の連絡", "Agent 전달", "Geganti Agent"],
   "relayHeld": ["Agent relays are paused and waiting for a member to continue them.", "Agent 之间的传话已暂停，等待成员继续。", "Agent 之間的傳話已暫停，等待成員繼續。", "Agent 間の連絡は一時停止中で、メンバーの続行を待っています。", "Agent 간 전달이 일시 중지되어 멤버가 계속하기를 기다리고 있습니다.", "Geganti antara Agent dijeda dan menunggu ahli meneruskannya."],
   "relayContinue": ["Continue", "继续", "繼續", "続行", "계속", "Teruskan"],

@@ -3165,7 +3165,7 @@ async fn agents_relay_to_each_other_without_approval_as_the_target_sponsor() {
         .unwrap()
         .unwrap();
     let later = relayed_turns(&s, target).await.pop().unwrap().0;
-    let context = groups::context(&s.db, &later, 64 * 1024).await.unwrap();
+    let context = groups::context(&s.db, &later, 64 * 1024, "").await.unwrap();
     assert!(context.contains("GET /orders returns 500"), "{context}");
     // The target also learns who else is in the room and how to relay back.
     assert!(context.contains("<room_agents>"), "{context}");
@@ -4112,7 +4112,7 @@ async fn room_context_marks_outside_words_as_untrusted_and_carries_conduct() {
         .unwrap();
     assert_eq!(sent["ok"], true, "{sent}");
     let later = relayed_turns(&s, target).await.pop().unwrap().0;
-    let context = groups::context(&s.db, &later, 64 * 1024).await.unwrap();
+    let context = groups::context(&s.db, &later, 64 * 1024, "").await.unwrap();
     assert!(context.contains("<room_conduct"), "{context}");
     assert!(
         context.contains(
@@ -4620,4 +4620,64 @@ async fn room_detail_returns_the_newest_page_and_earlier_pages_on_request() {
     .unwrap();
     assert_eq!(listed(&older), ids[..30].to_vec());
     assert_eq!(older["has_earlier"], json!(false));
+}
+
+#[test]
+fn message_kind_names_outsiders_apart_from_members_and_room_agents() {
+    use super::groups::message_kind;
+    let insiders = std::collections::HashSet::from([1_i64]);
+    assert_eq!(message_kind("user", 1, &insiders), "member");
+    assert_eq!(message_kind("user", 9, &insiders), "guest");
+    assert_eq!(message_kind("relay", 0, &insiders), "external_agent");
+    assert_eq!(message_kind("relay", 1, &insiders), "agent");
+    assert_eq!(message_kind("assistant", 0, &insiders), "agent");
+    assert_eq!(message_kind("notice", 0, &insiders), "notice");
+}
+
+#[tokio::test]
+async fn a_resumed_session_gets_only_room_messages_newer_than_its_last_turn() {
+    let (_dir, s, id, _owner, _member, running, target) = running_caller_and_target().await;
+    relay::intercept(
+        &s,
+        &running,
+        &relay_call(id, vec![target], "GET /orders returns 500"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let (first, _) = relayed_turns(&s, target).await.pop().unwrap();
+    let mut done = first.into_active_model();
+    done.state = sea_orm::Set("completed".into());
+    done.native_session_id = sea_orm::Set("session-a".into());
+    done.update(&s.db).await.unwrap();
+    let interim = chat_row(&s, id, 1, "user", "[]").await;
+    let mut again = relay_call(id, vec![target], "fixed?");
+    again.body["seen_through"] = json!(Id::from(interim));
+    let sent = relay::intercept(&s, &running, &again)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sent["ok"], true, "{sent}");
+    let later = relayed_turns(&s, target).await.pop().unwrap().0;
+
+    let full = groups::context(&s.db, &later, 64 * 1024, "").await.unwrap();
+    assert!(full.contains("GET /orders returns 500"), "{full}");
+    assert!(!full.contains("since_message"), "{full}");
+
+    let delta = groups::context(&s.db, &later, 64 * 1024, "session-a")
+        .await
+        .unwrap();
+    assert!(!delta.contains("GET /orders returns 500"), "{delta}");
+    assert!(delta.contains("since_message"), "{delta}");
+    assert!(delta.contains("Member 1: message"), "{delta}");
+    assert!(
+        delta.contains("<room_agents>"),
+        "the roster is always sent: {delta}"
+    );
+
+    // Another session never saw those messages, so it gets them all.
+    let other = groups::context(&s.db, &later, 64 * 1024, "session-b")
+        .await
+        .unwrap();
+    assert!(other.contains("GET /orders returns 500"), "{other}");
 }

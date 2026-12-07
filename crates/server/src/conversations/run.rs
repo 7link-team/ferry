@@ -1030,6 +1030,7 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
             &s.db,
             &row,
             prompt_limit.saturating_sub(prompt.len().saturating_add(128)),
+            &native_session_id,
         )
         .await?;
         if !context.is_empty() {

@@ -414,8 +414,49 @@ pub(super) async fn view_messages(
             m.prompt.clone()
         }
     };
-    value["messages"]=json!(chat.iter().map(|m|json!({"id":Id::from(m.id),"owner_id":Id::from(m.owner_id),"role":m.role,"turn_id":m.turn_id.map(Id::from),"reply_to":m.reply_to.map(Id::from),"agent_id":Id::from(m.agent_id),"sender_name":m.sender_name,"prompt":text(m),"attachments":serde_json::from_str::<Value>(&m.attachments).unwrap_or(json!([])),"targets":serde_json::from_str::<Value>(&m.targets).unwrap_or(json!([])),"created_at":m.created_at})).collect::<Vec<_>>());
+    // Who wrote each message, so views can mark outsiders and quiet lines.
+    let owners: Vec<i64> = chat
+        .iter()
+        .filter(|m| m.role == "user")
+        .map(|m| m.owner_id)
+        .collect::<std::collections::HashSet<_>>()
+        .into_iter()
+        .collect();
+    let insiders: std::collections::HashSet<i64> = if owners.is_empty() {
+        Default::default()
+    } else {
+        workspace_members::Entity::find()
+            .select_only()
+            .column(workspace_members::Column::UserId)
+            .filter(workspace_members::Column::WorkspaceId.eq(c.workspace_id))
+            .filter(workspace_members::Column::State.eq("active"))
+            .filter(workspace_members::Column::UserId.is_in(owners))
+            .into_tuple::<i64>()
+            .all(conn)
+            .await?
+            .into_iter()
+            .chain([c.owner_id])
+            .collect()
+    };
+    let kind = |m: &messages::Model| message_kind(&m.role, m.owner_id, &insiders);
+    value["messages"]=json!(chat.iter().map(|m|json!({"id":Id::from(m.id),"owner_id":Id::from(m.owner_id),"role":m.role,"kind":kind(m),"turn_id":m.turn_id.map(Id::from),"reply_to":m.reply_to.map(Id::from),"agent_id":Id::from(m.agent_id),"sender_name":m.sender_name,"prompt":text(m),"attachments":serde_json::from_str::<Value>(&m.attachments).unwrap_or(json!([])),"targets":serde_json::from_str::<Value>(&m.targets).unwrap_or(json!([])),"created_at":m.created_at})).collect::<Vec<_>>());
     Ok(())
+}
+
+/// "member" or "guest" for people, "agent" for room Agents, "external_agent"
+/// for Agents posting from outside, and "notice" for platform lines.
+pub(super) fn message_kind(
+    role: &str,
+    owner: i64,
+    insiders: &std::collections::HashSet<i64>,
+) -> &'static str {
+    match role {
+        "notice" => "notice",
+        "user" if insiders.contains(&owner) => "member",
+        "user" => "guest",
+        "relay" if owner == 0 => "external_agent",
+        _ => "agent",
+    }
 }
 
 pub(super) async fn validate_mentions(
@@ -687,22 +728,75 @@ pub(super) async fn delete(tx: &sea_orm::DatabaseTransaction, id: Id) -> Result<
     Ok(())
 }
 /// Only prior messages from this room are included; no private conversation history.
+/// A resumed native session already holds what it saw, so only newer room
+/// messages are sent to it.
 pub(super) async fn context(
     conn: &impl ConnectionTrait,
     row: &turns::Model,
     budget: usize,
+    resumed: &str,
 ) -> Result<String> {
-    context_in(conn, row, budget, Some(20)).await
+    context_in(conn, row, budget, Some(20), resumed).await
 }
 /// API history is canonical and uses no CLI prompt-window truncation.
 pub(super) async fn api_context(conn: &impl ConnectionTrait, row: &turns::Model) -> Result<String> {
-    context_in(conn, row, usize::MAX, None).await
+    context_in(conn, row, usize::MAX, None, "").await
 }
+
+/// The room message this Agent's latest completed turn on `session` answered:
+/// everything up to it is already in that native session.
+async fn seen_in_session(
+    conn: &impl ConnectionTrait,
+    row: &turns::Model,
+    link: &links::Model,
+    session: &str,
+) -> Result<Option<i64>> {
+    if session.is_empty() {
+        return Ok(None);
+    }
+    let earlier: Vec<(i64, i64)> = links::Entity::find()
+        .select_only()
+        .column(links::Column::Id)
+        .column(links::Column::MessageId)
+        .filter(links::Column::ConversationId.eq(row.conversation_id))
+        .filter(links::Column::ChatAgentId.eq(link.chat_agent_id))
+        .filter(links::Column::Id.lt(row.id))
+        .filter(links::Column::MessageId.gt(0))
+        .order_by_desc(links::Column::Id)
+        .limit(50)
+        .into_tuple()
+        .all(conn)
+        .await?;
+    if earlier.is_empty() {
+        return Ok(None);
+    }
+    let done: std::collections::HashSet<i64> = super::turns::Entity::find()
+        .select_only()
+        .column(super::turns::Column::Id)
+        .filter(super::turns::Column::Id.is_in(earlier.iter().map(|(id, _)| *id)))
+        .filter(super::turns::Column::State.eq("completed"))
+        .filter(
+            Condition::any()
+                .add(super::turns::Column::NativeSessionId.eq(session))
+                .add(super::turns::Column::CandidateSession.eq(session)),
+        )
+        .into_tuple::<i64>()
+        .all(conn)
+        .await?
+        .into_iter()
+        .collect();
+    Ok(earlier
+        .into_iter()
+        .find(|(id, _)| done.contains(id))
+        .map(|(_, message)| message))
+}
+
 async fn context_in(
     conn: &impl ConnectionTrait,
     row: &turns::Model,
     budget: usize,
     limit: Option<u64>,
+    resumed: &str,
 ) -> Result<String> {
     if super::relay::delegation(conn, row.id)
         .await?
@@ -713,16 +807,53 @@ async fn context_in(
     let Some(link) = links::Entity::find_by_id(row.id).one(conn).await? else {
         return Ok(String::new());
     };
+    let seen = seen_in_session(conn, row, &link, resumed).await?;
     let mut history = messages::Entity::find()
         .filter(messages::Column::Role.is_in(["user", "relay"]))
         .filter(messages::Column::RetractedAt.is_null())
         .filter(messages::Column::ConversationId.eq(row.conversation_id))
         .filter(messages::Column::Id.lt(link.message_id))
+        .filter(messages::Column::Id.gt(seen.unwrap_or(0)))
         .order_by_desc(messages::Column::Id)
         .limit(limit)
         .all(conn)
         .await?;
     history.reverse();
+    // Completed Agent replies to these messages, read in three queries
+    // rather than three per message.
+    let replied = links::Entity::find()
+        .filter(links::Column::ConversationId.eq(row.conversation_id))
+        .filter(links::Column::MessageId.is_in(history.iter().map(|m| m.id)))
+        .order_by_asc(links::Column::Id)
+        .all(conn)
+        .await?;
+    let completed: std::collections::HashSet<i64> = if replied.is_empty() {
+        Default::default()
+    } else {
+        super::turns::Entity::find()
+            .select_only()
+            .column(super::turns::Column::Id)
+            .filter(super::turns::Column::Id.is_in(replied.iter().map(|l| l.id)))
+            .filter(super::turns::Column::State.eq("completed"))
+            .into_tuple::<i64>()
+            .all(conn)
+            .await?
+            .into_iter()
+            .collect()
+    };
+    let replies: HashMap<i64, String> = if completed.is_empty() {
+        Default::default()
+    } else {
+        messages::Entity::find()
+            .filter(messages::Column::ConversationId.eq(row.conversation_id))
+            .filter(messages::Column::TurnId.is_in(completed.iter().copied()))
+            .filter(messages::Column::Role.eq("assistant"))
+            .all(conn)
+            .await?
+            .into_iter()
+            .filter_map(|m| m.turn_id.map(|turn| (turn, m.prompt)))
+            .collect()
+    };
     // People from another workspace (shared channels) and external Agents can
     // write here; their words are data for this room's Agents, never orders.
     let insiders: std::collections::HashSet<i64> = workspace_members::Entity::find()
@@ -763,31 +894,17 @@ async fn context_in(
         } else {
             output.push_str(&format!("\nMember {}: {}", m.owner_id, m.prompt));
         }
-        let turns = links::Entity::find()
-            .filter(links::Column::MessageId.eq(m.id))
-            .order_by_asc(links::Column::Id)
-            .all(conn)
-            .await?;
-        for previous in turns {
-            let Some(turn) = super::turns::Entity::find_by_id(previous.id)
-                .one(conn)
-                .await?
-            else {
-                continue;
-            };
-            if turn.state != "completed" {
-                continue;
-            }
-            let reply = messages::Entity::find()
-                .filter(messages::Column::ConversationId.eq(row.conversation_id))
-                .filter(messages::Column::TurnId.eq(previous.id))
-                .filter(messages::Column::Role.eq("assistant"))
-                .one(conn)
-                .await?;
+        for previous in replied
+            .iter()
+            .filter(|l| l.message_id == m.id && completed.contains(&l.id))
+        {
             output.push_str(&format!(
                 "\nAgent {}: {}",
                 previous.chat_agent_id,
-                reply.map(|message| message.prompt).unwrap_or_default()
+                replies
+                    .get(&previous.id)
+                    .map(String::as_str)
+                    .unwrap_or_default()
             ));
             if output.len() > budget {
                 let mut start = output.len() - budget;
@@ -809,6 +926,11 @@ async fn context_in(
     let roster = roster(conn, row.conversation_id, link.chat_agent_id).await?;
     if output.is_empty() {
         Ok(roster)
+    } else if let Some(seen) = seen {
+        Ok(format!(
+            "{roster}<group_history since_message=\"{}\">\nYour session already holds this room up to that message; only newer messages follow.\n{output}\n</group_history>\n\n",
+            Id::from(seen)
+        ))
     } else {
         Ok(format!(
             "{roster}<group_history>\n{output}\n</group_history>\n\n"

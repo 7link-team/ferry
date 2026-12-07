@@ -105,6 +105,8 @@ interface ChatMessage {
   /** "notice" lines come from the platform itself, e.g. a host switch. */
   /** "relay" is one room Agent writing to others. */
   role: "user" | "assistant" | "notice" | "relay";
+  /** Who wrote it: a workspace member, a shared-channel guest, a room Agent, an outside Agent or the platform. */
+  kind?: "member" | "guest" | "agent" | "external_agent" | "notice";
   turn_id: string | null;
   reply_to: string | null;
   agent_id: string;
@@ -204,6 +206,17 @@ const active = (value: string) =>
 type ExecutionItem = { name?: string | undefined; state?: string | undefined; result?: unknown };
 const NO_ITEMS: ReadonlyMap<string, ExecutionItem> = new Map();
 const NO_EVENTS: readonly ActivityEvent[] = [];
+/** Consecutive platform notices fold into one line from this many on. */
+const QUIET_NOTICES = 3;
+/** The run of notices that the entry at `index` belongs to. */
+export function noticeRun(entries: { message?: { id: string; role: string } | undefined }[], index: number) {
+  const notice = (i: number) => entries[i]?.message?.role === "notice";
+  let start = index;
+  while (start > 0 && notice(start - 1)) start--;
+  let end = index;
+  while (notice(end + 1)) end++;
+  return { first: entries[start]!.message!.id, length: end - start + 1 };
+}
 // Keep a room's human messages and concurrent Agent replies in actual arrival
 // order. A reply link is metadata, not permission to move a later reply backwards.
 export function conversationTimeline(messages: ChatMessage[], turns: Turn[]) {
@@ -318,6 +331,8 @@ export function Conversation({
       return value ? withEarlier(value, earlier.current) : value;
     });
   const [loadingEarlier, setLoadingEarlier] = useState(false);
+  // Runs of platform notices fold into one quiet line until opened.
+  const [openNotices, setOpenNotices] = useState<ReadonlySet<string>>(new Set());
   // Scroll height before older messages were added above, to keep the view still.
   const prepended = useRef<number | undefined>(undefined);
   // Invalidate reads started before a decision write completed.
@@ -1167,6 +1182,19 @@ export function Conversation({
               const m = entry.message;
               const turn = entry.turn;
               // A platform notice (e.g. the execution host changed) is a line, not a message bubble.
+              if (m?.role === "notice") {
+                const run = noticeRun(entries, index);
+                if (run.length >= QUIET_NOTICES && !openNotices.has(run.first)) {
+                  if (run.first !== m.id) return null;
+                  return (
+                    <button key={m.id} type="button" data-conversation-notices={run.length}
+                      className="mx-auto my-2 block max-w-xl rounded-2xl border border-dashed bg-card/70 px-3 py-1 text-center text-xs text-muted-foreground hover:bg-card"
+                      onClick={() => setOpenNotices((old) => new Set(old).add(run.first))}>
+                      {commonText("conversations:quietNotices", { count: run.length, last: entries[index + run.length - 1]?.message?.prompt ?? "" })}
+                    </button>
+                  );
+                }
+              }
               if (m?.role === "notice")
                 return (
                   <p key={m.id} role="note" data-conversation-notice className="mx-auto my-2 max-w-xl rounded-2xl border bg-card/90 px-3 py-1.5 text-center text-xs text-muted-foreground">
@@ -1251,6 +1279,11 @@ export function Conversation({
                         {m?.role === "relay" && (
                           <span data-relay-message className="rounded border border-primary/40 px-1 text-[10px] text-primary">
                             {t("relayMessage")}
+                          </span>
+                        )}
+                        {(m?.kind === "external_agent" || m?.kind === "guest") && (
+                          <span data-message-kind={m.kind} className="rounded border border-amber-500/50 px-1 text-[10px] text-amber-700 dark:text-amber-400">
+                            {t(m.kind === "guest" ? "guestSender" : "externalSender")}
                           </span>
                         )}
 
