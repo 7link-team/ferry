@@ -637,3 +637,92 @@ async fn last_seen_is_written_at_most_once_a_minute() {
         .unwrap();
     assert!(seen().await > stale, "seen over a minute ago: written");
 }
+
+async fn cookie_account(s: &AppState, token: &str) -> Result<Account> {
+    let (mut parts, _) = axum::http::Request::builder()
+        .header(header::COOKIE, format!("{COOKIE}={token}"))
+        .body(())
+        .unwrap()
+        .into_parts();
+    Account::from_request_parts(&mut parts, s).await
+}
+
+#[tokio::test]
+async fn sessions_list_and_revoke() {
+    use crate::accounts::sessions as login_sessions;
+    use axum::extract::Path;
+    let (_dir, s) = crate::agents::tests::setup().await;
+    let agent = "Mozilla/5.0 ".repeat(40);
+    let a = start_session_with(&s, &Id::from(1), &s.db, "203.0.113.5", &agent)
+        .await
+        .unwrap();
+    let b = start_session(&s, &Id::from(1), &s.db).await.unwrap();
+    let other = start_session(&s, &Id::from(2), &s.db).await.unwrap();
+    let a_row = access_row(&s, &a.token).await;
+    let b_row = access_row(&s, &b.token).await;
+    assert_eq!(a_row.ip, "203.0.113.5");
+    assert_eq!(a_row.user_agent.chars().count(), 255);
+    let Json(listed) = login_sessions::list(
+        State(s.clone()),
+        cookie_account(&s, &a.token).await.unwrap(),
+    )
+    .await
+    .unwrap();
+    let items = listed["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{listed}");
+    let current: Vec<_> = items.iter().filter(|i| i["current"] == true).collect();
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0]["id"], Id::from(a_row.id).to_string());
+    assert_eq!(current[0]["ip"], "203.0.113.5");
+    // Another user cannot see or revoke A's session.
+    let error = login_sessions::revoke(
+        State(s.clone()),
+        cookie_account(&s, &other.token).await.unwrap(),
+        Path(Id::from(a_row.id)),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.0, axum::http::StatusCode::NOT_FOUND);
+    // The current session is ended by signing out, not from the list.
+    let error = login_sessions::revoke(
+        State(s.clone()),
+        cookie_account(&s, &a.token).await.unwrap(),
+        Path(Id::from(a_row.id)),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.0, axum::http::StatusCode::CONFLICT);
+    assert_eq!(error.2.unwrap().key, "auth.session_current");
+    let status = login_sessions::revoke(
+        State(s.clone()),
+        cookie_account(&s, &a.token).await.unwrap(),
+        Path(Id::from(b_row.id)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, axum::http::StatusCode::NO_CONTENT);
+    assert!(cookie_account(&s, &b.token).await.is_err());
+    assert!(
+        refresh(State(s.clone()), refresh_headers(&b.refresh_token))
+            .await
+            .is_err()
+    );
+    assert!(
+        session_refresh_tokens::Entity::find_by_id(b_row.id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let c = start_session(&s, &Id::from(1), &s.db).await.unwrap();
+    let Json(revoked) = login_sessions::revoke_others(
+        State(s.clone()),
+        cookie_account(&s, &a.token).await.unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(revoked["revoked"], 1);
+    assert!(cookie_account(&s, &c.token).await.is_err());
+    assert!(cookie_account(&s, &a.token).await.is_ok());
+    assert!(cookie_account(&s, &other.token).await.is_ok());
+}

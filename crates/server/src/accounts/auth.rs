@@ -485,7 +485,7 @@ pub async fn login(
         return Ok(([(header::CACHE_CONTROL, "no-store")], Json(challenge)).into_response());
     }
     super::login_guard::succeeded(&tx, &email).await?;
-    let session = start_session(&s, &id, &tx).await?;
+    let session = start_session_with(&s, &id, &tx, &ip, &user_agent(&headers)).await?;
     users::Entity::update_many()
         .col_expr(users::Column::LastLoginAt, Expr::value(db::now()))
         .col_expr(
@@ -506,6 +506,28 @@ pub(crate) async fn start_session(
     user_id: &Id,
     conn: &impl sea_orm::ConnectionTrait,
 ) -> Result<SessionCookies> {
+    start_session_with(s, user_id, conn, "", "").await
+}
+
+/// Longest stored User-Agent; the session list only needs a summary.
+const USER_AGENT_CHARS: usize = 255;
+
+pub(crate) fn user_agent(headers: &HeaderMap) -> String {
+    headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// `start_session` with the device details shown in the session list.
+pub(crate) async fn start_session_with(
+    s: &AppState,
+    user_id: &Id,
+    conn: &impl sea_orm::ConnectionTrait,
+    ip: &str,
+    user_agent: &str,
+) -> Result<SessionCookies> {
     let (id, now) = (s.next_id()?, db::now());
     let policy = super::session_policy::Configuration::load(conn).await?;
     let (access_ms, refresh_ms) = policy.lifetimes(now)?;
@@ -519,8 +541,8 @@ pub(crate) async fn start_session(
         created_at: Set(now),
         seen_at: Set(now),
         expires_at: Set(now + access_ms),
-        ip: Set(String::new()),
-        user_agent: Set(String::new()),
+        ip: Set(ip.chars().take(64).collect()),
+        user_agent: Set(user_agent.chars().take(USER_AGENT_CHARS).collect()),
     })
     .exec(conn)
     .await?;

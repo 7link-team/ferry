@@ -181,5 +181,6 @@
   "mail.invitationUnavailable": "招待する前に、プラットフォーム設定でメールサービスを設定、有効化してテストしてください。",
   "mail.invitationSubject": "ワークスペースへの招待",
   "mail.invitationBody": "{workspace} への参加に招待されました。\n招待コード：{code}\nログインまたは登録してから、ワークスペースの作成・参加画面でこのコードを入力してください。",
-  "workspace.error.timezone_invalid": "このワークスペースに有効な IANA タイムゾーンを選択してください。"
+  "workspace.error.timezone_invalid": "このワークスペースに有効な IANA タイムゾーンを選択してください。",
+  "auth.session_current": "これは現在使用中のセッションです。終了するにはログアウトしてください。"
 }

@@ -1308,6 +1308,7 @@ mod tests {
     fn account_and_workspace_keys_are_available_in_every_catalog() {
         for source in [
             include_str!("accounts/auth.rs"),
+            include_str!("accounts/sessions.rs"),
             include_str!("resources/resource.rs"),
             include_str!("accounts/workspace.rs"),
             include_str!("accounts/workspace_admin.rs"),

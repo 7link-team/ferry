@@ -43,7 +43,11 @@ impl MigrationTrait for Migration {
                     .string_len(64)
                     .not_null(),
             )
-            .col(ColumnDef::new(Alias::new("prefix")).string_len(16).not_null())
+            .col(
+                ColumnDef::new(Alias::new("prefix"))
+                    .string_len(16)
+                    .not_null(),
+            )
             .col(stamp("expires_at"))
             .col(stamp("last_used_at"))
             .col(stamp("created_at"))
@@ -109,8 +113,13 @@ impl MigrationTrait for Migration {
             }
         }
         for table in ["api_tokens", "password_history"] {
-            m.drop_table(Table::drop().if_exists().table(Alias::new(table)).to_owned())
-                .await?;
+            m.drop_table(
+                Table::drop()
+                    .if_exists()
+                    .table(Alias::new(table))
+                    .to_owned(),
+            )
+            .await?;
         }
         for column in ["user_agent", "ip"] {
             if m.has_column("sessions", column).await? {
@@ -200,7 +209,9 @@ mod tests {
             assert!(m.has_index(index.0, index.1).await.unwrap(), "{index:?}");
         }
         assert!(Migration.down(&m).await.is_err(), "rollback keeps tokens");
-        db.execute_unprepared("DELETE FROM api_tokens").await.unwrap();
+        db.execute_unprepared("DELETE FROM api_tokens")
+            .await
+            .unwrap();
         db.execute_unprepared("DELETE FROM password_history")
             .await
             .unwrap();
