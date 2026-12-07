@@ -273,6 +273,14 @@ static CATALOGS: LazyLock<[Catalog; 6]> = LazyLock::new(|| {
             include_str!("i18n/reviews-ko-KR.json"),
             include_str!("i18n/reviews-ms-MY.json"),
         ],
+        [
+            include_str!("i18n/collaboration-en-US.json"),
+            include_str!("i18n/collaboration-zh-CN.json"),
+            include_str!("i18n/collaboration-zh-TW.json"),
+            include_str!("i18n/collaboration-ja-JP.json"),
+            include_str!("i18n/collaboration-ko-KR.json"),
+            include_str!("i18n/collaboration-ms-MY.json"),
+        ],
     ] {
         for (catalog, source) in catalogs.iter_mut().zip(domain) {
             let domain: Catalog =
@@ -1308,6 +1316,9 @@ mod tests {
     fn account_and_workspace_keys_are_available_in_every_catalog() {
         for source in [
             include_str!("accounts/auth.rs"),
+            include_str!("accounts/sessions.rs"),
+            include_str!("accounts/api_tokens.rs"),
+            include_str!("accounts/password.rs"),
             include_str!("resources/resource.rs"),
             include_str!("accounts/workspace.rs"),
             include_str!("accounts/workspace_admin.rs"),

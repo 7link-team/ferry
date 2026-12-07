@@ -128,6 +128,7 @@ mod tests {
                 is_superadmin: false,
             },
             session_id: 1.into(),
+            token_workspace: None,
         }
     }
     #[tokio::test]

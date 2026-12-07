@@ -19,6 +19,8 @@ services:
     ports: ["${FERRY_BIND_ADDRESS:-0.0.0.0}:${FERRY_PORT:-4290}:4290"]
     environment:
       FERRY_MASTER_KEY: ${FERRY_MASTER_KEY:?Required}
+      # Retired master keys (comma-separated) kept only to read older secrets.
+      FERRY_MASTER_KEY_PREVIOUS: ${FERRY_MASTER_KEY_PREVIOUS:-}
       FERRY_SECURE_COOKIE: ${FERRY_SECURE_COOKIE:-false}
       FERRY_TRUSTED_PROXIES: ${FERRY_TRUSTED_PROXIES:-}
       FERRY_NATS_URL: nats://ferry:${NATS_PASSWORD:?Required}@nats:4222

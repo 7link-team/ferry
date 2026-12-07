@@ -2092,6 +2092,106 @@
     "permission": "variables.read"
   },
   {
+    "path": "/work-items",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "q",
+        "kind": "search"
+      },
+      {
+        "name": "page",
+        "kind": "page"
+      },
+      {
+        "name": "page_size",
+        "kind": "page_size"
+      },
+      {
+        "name": "sort",
+        "kind": "sort",
+        "options": [
+          "number",
+          "-number",
+          "rank",
+          "-rank",
+          "due_date",
+          "-due_date",
+          "start_date",
+          "-start_date",
+          "priority",
+          "-priority",
+          "created_at",
+          "-created_at",
+          "updated_at",
+          "-updated_at"
+        ]
+      },
+      {
+        "name": "kind",
+        "kind": "filter"
+      },
+      {
+        "name": "status",
+        "kind": "filter"
+      },
+      {
+        "name": "priority",
+        "kind": "filter"
+      },
+      {
+        "name": "assignee_kind",
+        "kind": "filter"
+      },
+      {
+        "name": "assignee_id",
+        "kind": "filter"
+      },
+      {
+        "name": "parent_id",
+        "kind": "filter"
+      }
+    ]
+  },
+  {
+    "path": "/work-items-assignees",
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/work-items-overview",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "from",
+        "kind": "param"
+      },
+      {
+        "name": "to",
+        "kind": "param"
+      },
+      {
+        "name": "goal",
+        "kind": "param"
+      },
+      {
+        "name": "assignee_kind",
+        "kind": "param"
+      },
+      {
+        "name": "assignee_id",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/work-items/{id}",
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/work-items/{id}/events",
+    "permission": "collaboration.read"
+  },
+  {
     "path": "/workflow-definition-format"
   },
   {

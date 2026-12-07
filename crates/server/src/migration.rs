@@ -8,6 +8,7 @@ mod access_addresses;
 mod account_email_verification;
 mod account_otp;
 mod account_preferences;
+mod account_security;
 mod agent_models;
 mod ai_agents;
 mod ai_model_cli_options;
@@ -49,6 +50,7 @@ mod runner_timezones;
 mod scheduler;
 mod session_policy;
 mod shared_channels;
+mod work_items;
 mod worker_delegations;
 mod workflow_node_logs;
 mod workspace_avatar;
@@ -104,6 +106,8 @@ fn long_text(name: &str, backend: DbBackend) -> ColumnDef {
 
 pub struct Migrator;
 
+#[cfg(test)]
+mod lock_tests;
 #[cfg(test)]
 pub(crate) mod workflow_tests;
 
@@ -237,6 +241,8 @@ impl MigratorTrait for Migrator {
             Box::new(chat_external_agents::Migration),
             Box::new(shared_channels::Migration),
             Box::new(relay_summaries::Migration),
+            Box::new(account_security::Migration),
+            Box::new(work_items::Migration),
         ]
     }
 }

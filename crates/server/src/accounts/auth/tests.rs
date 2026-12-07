@@ -1,5 +1,7 @@
 use super::*;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set, sea_query::Expr};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set, sea_query::Expr,
+};
 
 #[tokio::test]
 async fn legacy_profile_without_email_verification_evidence_is_unverified() {
@@ -7,6 +9,7 @@ async fn legacy_profile_without_email_verification_evidence_is_unverified() {
     let account = Account {
         user: crate::agents::tests::admin(1).user,
         session_id: Id::from(1),
+        token_workspace: None,
     };
     let Json(value) = profile(State(s), account).await.unwrap();
     assert_eq!(value["email_verified"], false);
@@ -18,6 +21,7 @@ async fn email_verification_requires_matching_evidence_and_email_change_clears_i
     let account = || Account {
         user: crate::agents::tests::admin(1).user,
         session_id: Id::from(1),
+        token_workspace: None,
     };
     users::Entity::update_many()
         .col_expr(
@@ -487,6 +491,8 @@ async fn expired_access_does_not_delete_a_session_with_a_live_refresh_grant() {
         created_at: Set(db::now()),
         seen_at: Set(db::now()),
         expires_at: Set(db::now() - 1),
+        ip: Set(String::new()),
+        user_agent: Set(String::new()),
     })
     .exec(&s.db)
     .await
@@ -544,6 +550,7 @@ async fn platform_exposes_configurable_access_refresh_and_active_renewal_default
         crate::accounts::platform::Admin(Account {
             user: crate::agents::tests::admin(1).user,
             session_id: 0.into(),
+            token_workspace: None,
         }),
     )
     .await
@@ -567,6 +574,8 @@ async fn authenticated_requests_do_not_slide_the_existing_session_deadline() {
         created_at: Set(db::now()),
         seen_at: Set(db::now()),
         expires_at: Set(deadline),
+        ip: Set(String::new()),
+        user_agent: Set(String::new()),
     })
     .exec(&s.db)
     .await
@@ -603,6 +612,8 @@ async fn last_seen_is_written_at_most_once_a_minute() {
         created_at: Set(recent),
         seen_at: Set(recent),
         expires_at: Set(db::now() + 100_000),
+        ip: Set(String::new()),
+        user_agent: Set(String::new()),
     })
     .exec(&s.db)
     .await
@@ -630,4 +641,672 @@ async fn last_seen_is_written_at_most_once_a_minute() {
         .await
         .unwrap();
     assert!(seen().await > stale, "seen over a minute ago: written");
+}
+
+async fn cookie_account(s: &AppState, token: &str) -> Result<Account> {
+    let (mut parts, _) = axum::http::Request::builder()
+        .header(header::COOKIE, format!("{COOKIE}={token}"))
+        .body(())
+        .unwrap()
+        .into_parts();
+    Account::from_request_parts(&mut parts, s).await
+}
+
+#[tokio::test]
+async fn sessions_list_and_revoke() {
+    use crate::accounts::sessions as login_sessions;
+    use axum::extract::Path;
+    let (_dir, s) = crate::agents::tests::setup().await;
+    let agent = "Mozilla/5.0 ".repeat(40);
+    let a = start_session_with(&s, &Id::from(1), &s.db, "203.0.113.5", &agent)
+        .await
+        .unwrap();
+    let b = start_session(&s, &Id::from(1), &s.db).await.unwrap();
+    let other = start_session(&s, &Id::from(2), &s.db).await.unwrap();
+    let a_row = access_row(&s, &a.token).await;
+    let b_row = access_row(&s, &b.token).await;
+    assert_eq!(a_row.ip, "203.0.113.5");
+    assert_eq!(a_row.user_agent.chars().count(), 255);
+    let Json(listed) = login_sessions::list(
+        State(s.clone()),
+        cookie_account(&s, &a.token).await.unwrap(),
+    )
+    .await
+    .unwrap();
+    let items = listed["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{listed}");
+    let current: Vec<_> = items.iter().filter(|i| i["current"] == true).collect();
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0]["id"], Id::from(a_row.id).to_string());
+    assert_eq!(current[0]["ip"], "203.0.113.5");
+    // Another user cannot see or revoke A's session.
+    let error = login_sessions::revoke(
+        State(s.clone()),
+        cookie_account(&s, &other.token).await.unwrap(),
+        Path(Id::from(a_row.id)),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.0, axum::http::StatusCode::NOT_FOUND);
+    // The current session is ended by signing out, not from the list.
+    let error = login_sessions::revoke(
+        State(s.clone()),
+        cookie_account(&s, &a.token).await.unwrap(),
+        Path(Id::from(a_row.id)),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.0, axum::http::StatusCode::CONFLICT);
+    assert_eq!(error.2.unwrap().key, "auth.session_current");
+    let status = login_sessions::revoke(
+        State(s.clone()),
+        cookie_account(&s, &a.token).await.unwrap(),
+        Path(Id::from(b_row.id)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, axum::http::StatusCode::NO_CONTENT);
+    assert!(cookie_account(&s, &b.token).await.is_err());
+    assert!(
+        refresh(State(s.clone()), refresh_headers(&b.refresh_token))
+            .await
+            .is_err()
+    );
+    assert!(
+        session_refresh_tokens::Entity::find_by_id(b_row.id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let c = start_session(&s, &Id::from(1), &s.db).await.unwrap();
+    let Json(revoked) = login_sessions::revoke_others(
+        State(s.clone()),
+        cookie_account(&s, &a.token).await.unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(revoked["revoked"], 1);
+    assert!(cookie_account(&s, &c.token).await.is_err());
+    assert!(cookie_account(&s, &a.token).await.is_ok());
+    assert!(cookie_account(&s, &other.token).await.is_ok());
+}
+
+enum Credential<'a> {
+    Cookie(&'a str),
+    Bearer(&'a str),
+}
+
+async fn call(
+    s: &AppState,
+    method: &str,
+    uri: &str,
+    credential: Credential<'_>,
+    body: Option<Value>,
+) -> (axum::http::StatusCode, Value) {
+    use axum::routing::{delete, get};
+    use tower_service::Service;
+    let mut router = axum::Router::new()
+        .route(
+            "/api/profile/tokens",
+            get(crate::accounts::api_tokens::list).post(crate::accounts::api_tokens::create),
+        )
+        .route(
+            "/api/profile/tokens/{id}",
+            delete(crate::accounts::api_tokens::revoke),
+        )
+        .route("/api/me", get(me))
+        .nest("/api/workspaces", crate::workspace_routes())
+        .with_state(s.clone());
+    let mut request = axum::http::Request::builder().method(method).uri(uri);
+    request = match credential {
+        Credential::Cookie(token) => request.header(header::COOKIE, format!("{COOKIE}={token}")),
+        Credential::Bearer(token) => {
+            request.header(header::AUTHORIZATION, format!("Bearer {token}"))
+        }
+    };
+    let request = match body {
+        Some(body) => request
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(body.to_string())),
+        None => request.body(axum::body::Body::empty()),
+    }
+    .unwrap();
+    let response = router.call(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn api_token_lifecycle() {
+    use axum::http::StatusCode;
+    let (_dir, s) = crate::agents::tests::setup().await;
+    // The shared fixture has members but no roles; give workspace 1 a reader.
+    crate::entities::workspace_roles::Entity::insert(
+        crate::entities::workspace_roles::ActiveModel {
+            id: Set(1),
+            workspace_id: Set(1),
+            name: Set("Reader".into()),
+            permissions: Set(r#"["tags.read"]"#.into()),
+            builtin: Set(0),
+            created_at: Set(0),
+            updated_at: Set(0),
+            version: Set(1),
+        },
+    )
+    .exec(&s.db)
+    .await
+    .unwrap();
+    let session = start_session(&s, &Id::from(1), &s.db).await.unwrap();
+    let cookie = || Credential::Cookie(&session.token);
+    let create = |body: Value| call(&s, "POST", "/api/profile/tokens", cookie(), Some(body));
+    let (status, created) = create(json!({"name":"ci","workspace_id":"1"})).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let token = created["token"].as_str().unwrap().to_owned();
+    assert!(token.starts_with("fy_pat_"), "{token}");
+    assert_eq!(created["prefix"], token[..12]);
+    assert_eq!(created["expires_at"], 0);
+    let stored = crate::entities::api_tokens::Entity::find()
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.token_hash, crate::tokens::fingerprint(&token));
+    assert!(!format!("{stored:?}").contains(&token[12..]));
+    let bearer = || Credential::Bearer(&token);
+    assert_eq!(
+        call(&s, "GET", "/api/workspaces/1/tags", bearer(), None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let used = crate::entities::api_tokens::Entity::find()
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(used.last_used_at > 0);
+    assert_eq!(
+        call(&s, "GET", "/api/workspaces/2/tags", bearer(), None)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    for (method, uri) in [("GET", "/api/profile/tokens"), ("GET", "/api/me")] {
+        assert_eq!(
+            call(&s, method, uri, bearer(), None).await.0,
+            StatusCode::FORBIDDEN,
+            "{uri}"
+        );
+    }
+    let (status, listed) = call(&s, "GET", "/api/profile/tokens", cookie(), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    assert!(listed["items"][0].get("token").is_none());
+    assert_eq!(listed["items"][0]["prefix"], token[..12]);
+    let id = created["id"].as_str().unwrap();
+    assert_eq!(
+        call(
+            &s,
+            "DELETE",
+            &format!("/api/profile/tokens/{id}"),
+            cookie(),
+            None
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        call(&s, "GET", "/api/workspaces/1/tags", bearer(), None)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (_, listed) = call(&s, "GET", "/api/profile/tokens", cookie(), None).await;
+    assert!(listed["items"].as_array().unwrap().is_empty());
+    // Expired tokens stop working.
+    let (status, expiring) =
+        create(json!({"name":"short","workspace_id":"1","expires_in_days":1})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(expiring["expires_at"].as_i64().unwrap() > db::now());
+    crate::entities::api_tokens::Entity::update_many()
+        .col_expr(
+            crate::entities::api_tokens::Column::ExpiresAt,
+            Expr::value(db::now() - 1),
+        )
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let short = expiring["token"].as_str().unwrap();
+    assert_eq!(
+        call(
+            &s,
+            "GET",
+            "/api/workspaces/1/tags",
+            Credential::Bearer(short),
+            None
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    for body in [
+        json!({"name":"zero","workspace_id":"1","expires_in_days":0}),
+        json!({"name":"long","workspace_id":"1","expires_in_days":366}),
+        json!({"name":"  ","workspace_id":"1"}),
+        json!({"name":"x".repeat(81),"workspace_id":"1"}),
+    ] {
+        assert_eq!(
+            create(body.clone()).await.0,
+            StatusCode::BAD_REQUEST,
+            "{body}"
+        );
+    }
+    // Only workspaces the user is an active member of.
+    assert_eq!(
+        create(json!({"name":"other","workspace_id":"2"})).await.0,
+        StatusCode::NOT_FOUND
+    );
+    // A token of a user who loses membership stops working.
+    let (_, kept) = create(json!({"name":"member","workspace_id":"1"})).await;
+    crate::entities::workspace_members::Entity::update_many()
+        .col_expr(
+            crate::entities::workspace_members::Column::State,
+            Expr::value("removed"),
+        )
+        .filter(crate::entities::workspace_members::Column::UserId.eq(1))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        call(
+            &s,
+            "GET",
+            "/api/workspaces/1/tags",
+            Credential::Bearer(kept["token"].as_str().unwrap()),
+            None
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+async fn set_password(s: &AppState, user: i64, password: &str) {
+    users::Entity::update_many()
+        .col_expr(
+            users::Column::PasswordHash,
+            Expr::value(hash(password).unwrap()),
+        )
+        .filter(users::Column::Id.eq(user))
+        .exec(&s.db)
+        .await
+        .unwrap();
+}
+
+fn error_key(error: ApiError) -> String {
+    error.2.map(|message| message.key).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn password_reset_flow() {
+    use crate::accounts::password;
+    use crate::entities::{email_codes, password_history, platform_state};
+    use axum::extract::{ConnectInfo, Extension};
+    let (_dir, s) = crate::agents::tests::setup().await;
+    platform_state::Entity::update_many()
+        .col_expr(
+            platform_state::Column::MailConfig,
+            Expr::value(crate::accounts::mail::sealed_for_tests(&s)),
+        )
+        .exec(&s.db)
+        .await
+        .unwrap();
+    set_password(&s, 1, "old-password-1").await;
+    let session = start_session(&s, &Id::from(1), &s.db).await.unwrap();
+    let request = |email: &str| {
+        password::request_code(
+            State(s.clone()),
+            ConnectInfo("198.51.100.7:4000".parse().unwrap()),
+            Extension(TrustedProxies::default()),
+            HeaderMap::new(),
+            Json(password::ResetRequest {
+                email: email.into(),
+            }),
+        )
+    };
+    let Json(missing) = request("nobody@example.invalid").await.unwrap();
+    let Json(existing) = request("USER1@example.invalid").await.unwrap();
+    assert_eq!(missing, existing);
+    assert_eq!(existing, json!({"retry_after":60,"expires_in":1800}));
+    assert!(
+        email_codes::Entity::find_by_id("reset:nobody@example.invalid")
+            .one(&s.db)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let id = "reset:user1@example.invalid";
+    let row = email_codes::Entity::find_by_id(id)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let minutes = (row.expires_at - row.updated_at) / 60_000;
+    assert_eq!(minutes, 30);
+    let db = s.db.clone();
+    let known = |code: &'static str| {
+        let db = db.clone();
+        async move {
+            email_codes::Entity::update_many()
+                .col_expr(
+                    email_codes::Column::CodeHash,
+                    Expr::value(hash(code).unwrap()),
+                )
+                .col_expr(email_codes::Column::Count, Expr::value(0))
+                .filter(email_codes::Column::Id.eq(id))
+                .exec(&db)
+                .await
+                .unwrap();
+        }
+    };
+    known("123456").await;
+    let reset = |email: &str, code: &str, new_password: &str| {
+        password::reset(
+            State(s.clone()),
+            Json(password::Reset {
+                email: email.into(),
+                code: code.into(),
+                new_password: new_password.into(),
+            }),
+        )
+    };
+    for _ in 0..5 {
+        let error = reset("user1@example.invalid", "000000", "brand-new-pass")
+            .await
+            .unwrap_err();
+        assert_eq!(error_key(error), "auth.reset_code_invalid");
+    }
+    let error = reset("user1@example.invalid", "123456", "brand-new-pass")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error_key(error),
+        "auth.reset_code_invalid",
+        "5 failures exhaust the code"
+    );
+    let error = reset("nobody@example.invalid", "123456", "brand-new-pass")
+        .await
+        .unwrap_err();
+    assert_eq!(error_key(error), "auth.reset_code_invalid");
+    known("654321").await;
+    // A correct code does not allow reusing a recent password, and stays usable.
+    let error = reset("user1@example.invalid", "654321", "old-password-1")
+        .await
+        .unwrap_err();
+    // 422, unlike a bad code (400), so the form can show it on the password field.
+    assert_eq!(error.0, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(error_key(error), "auth.password_reused");
+    // A token minted before recovery must not outlive it.
+    crate::entities::api_tokens::ActiveModel {
+        id: sea_orm::Set(9_001),
+        user_id: sea_orm::Set(1),
+        workspace_id: sea_orm::Set(1),
+        name: sea_orm::Set("pre-reset".into()),
+        token_hash: sea_orm::Set("f".repeat(64)),
+        prefix: sea_orm::Set("fy_pat_00000".into()),
+        expires_at: sea_orm::Set(0),
+        last_used_at: sea_orm::Set(0),
+        created_at: sea_orm::Set(1),
+        created_by: sea_orm::Set(1),
+        revoked_at: sea_orm::Set(0),
+        revoked_by: sea_orm::Set(0),
+    }
+    .insert(&s.db)
+    .await
+    .unwrap();
+    let status = reset("user1@example.invalid", "654321", "brand-new-pass")
+        .await
+        .unwrap();
+    assert_eq!(status, axum::http::StatusCode::NO_CONTENT);
+    assert!(cookie_account(&s, &session.token).await.is_err());
+    let token = crate::entities::api_tokens::Entity::find_by_id(9_001_i64)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(token.revoked_at, 0, "reset must revoke API tokens");
+    let user = users::Entity::find_by_id(1)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(verify("brand-new-pass", &user.password_hash));
+    let history = password_history::Entity::find()
+        .filter(password_history::Column::UserId.eq(1))
+        .all(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(history.len(), 1);
+    assert!(verify("old-password-1", &history[0].password_hash));
+    // The code is single use.
+    let error = reset("user1@example.invalid", "654321", "another-new-pass")
+        .await
+        .unwrap_err();
+    assert_eq!(error_key(error), "auth.reset_code_invalid");
+}
+
+#[tokio::test]
+async fn password_reset_hides_accounts_and_limits_guesses_across_codes() {
+    use crate::accounts::password;
+    use crate::entities::{email_codes, platform_state};
+    use axum::extract::{ConnectInfo, Extension};
+    use std::time::{Duration, Instant};
+    let (_dir, s) = crate::agents::tests::setup().await;
+    platform_state::Entity::update_many()
+        .col_expr(
+            platform_state::Column::MailConfig,
+            Expr::value(crate::accounts::mail::sealed_for_tests(&s)),
+        )
+        .exec(&s.db)
+        .await
+        .unwrap();
+    set_password(&s, 1, "old-password-1").await;
+    let id = "reset:user1@example.invalid";
+    let request = |email: &'static str, ip: &'static str| {
+        let s = s.clone();
+        async move {
+            let started = Instant::now();
+            password::request_code(
+                State(s),
+                ConnectInfo(ip.parse().unwrap()),
+                Extension(TrustedProxies::default()),
+                HeaderMap::new(),
+                Json(password::ResetRequest {
+                    email: email.into(),
+                }),
+            )
+            .await
+            .unwrap();
+            started.elapsed()
+        }
+    };
+    let reset = |email: &'static str, code: &'static str| {
+        let s = s.clone();
+        async move {
+            let started = Instant::now();
+            let outcome = password::reset(
+                State(s),
+                Json(password::Reset {
+                    email: email.into(),
+                    code: code.into(),
+                    new_password: "brand-new-pass".into(),
+                }),
+            )
+            .await;
+            (started.elapsed(), outcome)
+        }
+    };
+    let clear = || async {
+        email_codes::Entity::delete_by_id(id)
+            .exec(&s.db)
+            .await
+            .unwrap();
+    };
+    // Existing and missing accounts do the same hashing work, so response
+    // times do not reveal which addresses are registered.
+    let (mut known, mut missing, mut cooling) = (Duration::MAX, Duration::MAX, Duration::MAX);
+    for _ in 0..3 {
+        clear().await;
+        known = known.min(request("user1@example.invalid", "198.51.100.1:1").await);
+        cooling = cooling.min(request("user1@example.invalid", "198.51.100.2:1").await);
+        missing = missing.min(request("nobody@example.invalid", "198.51.100.3:1").await);
+    }
+    assert!(
+        missing * 2 >= known,
+        "missing {missing:?} vs known {known:?}"
+    );
+    assert!(
+        cooling * 2 >= known,
+        "cooling {cooling:?} vs known {known:?}"
+    );
+    let (mut with_code, mut without) = (Duration::MAX, Duration::MAX);
+    for _ in 0..3 {
+        with_code = with_code.min(reset("user1@example.invalid", "000000").await.0);
+        without = without.min(reset("nobody@example.invalid", "000000").await.0);
+    }
+    assert!(
+        without * 2 >= with_code,
+        "without {without:?} vs with code {with_code:?}"
+    );
+    // Failed guesses are counted per address across re-issued codes: after
+    // ten, even the right code is refused until the window passes.
+    for round in 0..3 {
+        clear().await;
+        request("user1@example.invalid", "198.51.100.4:1").await;
+        for _ in 0..if round == 2 { 1 } else { 3 } {
+            let _ = reset("user1@example.invalid", "000000").await;
+        }
+    }
+    // 3 (timing) + 3 + 3 + 1 = 10 failures for this address.
+    email_codes::Entity::update_many()
+        .col_expr(
+            email_codes::Column::CodeHash,
+            Expr::value(hash("123456").unwrap()),
+        )
+        .col_expr(email_codes::Column::Count, Expr::value(0))
+        .filter(email_codes::Column::Id.eq(id))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let (_, outcome) = reset("user1@example.invalid", "123456").await;
+    assert_eq!(
+        outcome.unwrap_err().0,
+        axum::http::StatusCode::TOO_MANY_REQUESTS
+    );
+    // Unknown addresses are limited the same way (3 timing failures + 7).
+    for _ in 0..7 {
+        let (_, outcome) = reset("nobody@example.invalid", "000000").await;
+        assert_eq!(outcome.unwrap_err().0, axum::http::StatusCode::BAD_REQUEST);
+    }
+    let (_, outcome) = reset("nobody@example.invalid", "000000").await;
+    assert_eq!(
+        outcome.unwrap_err().0,
+        axum::http::StatusCode::TOO_MANY_REQUESTS
+    );
+    let user = users::Entity::find_by_id(1)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(verify("old-password-1", &user.password_hash));
+}
+
+#[tokio::test]
+async fn password_reset_is_offered_only_with_verified_platform_mail() {
+    use axum::response::IntoResponse;
+    let (_dir, s) = crate::agents::tests::setup().await;
+    let read = || async {
+        let response = crate::accounts::platform::status(State(s.clone()))
+            .await
+            .unwrap()
+            .into_response();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice::<Value>(&bytes).unwrap()
+    };
+    assert_eq!(read().await["password_reset"], false);
+    crate::entities::platform_state::Entity::update_many()
+        .col_expr(
+            crate::entities::platform_state::Column::MailConfig,
+            Expr::value(crate::accounts::mail::sealed_for_tests(&s)),
+        )
+        .exec(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(read().await["password_reset"], true);
+}
+
+#[tokio::test]
+async fn password_history_on_change() {
+    let (_dir, s) = crate::agents::tests::setup().await;
+    let passwords: Vec<String> = (1..=6).map(|n| format!("password-{n:02}")).collect();
+    set_password(&s, 1, &passwords[0]).await;
+    let account = || Account {
+        user: crate::agents::tests::admin(1).user,
+        session_id: Id::from(1),
+        token_workspace: None,
+    };
+    let change = |version: i64, current: &str, new: &str| ProfileUpdate {
+        avatar: None,
+        version,
+        name: "Owner".into(),
+        email: "user1@example.invalid".into(),
+        new_password: new.into(),
+        current_password: current.into(),
+    };
+    for (index, pair) in passwords.windows(2).enumerate() {
+        update_profile(
+            State(s.clone()),
+            account(),
+            Json(change(index as i64 + 1, &pair[0], &pair[1])),
+        )
+        .await
+        .unwrap();
+    }
+    // Password 6 is current; 2–6 are the five most recent and are refused.
+    for reused in &passwords[1..] {
+        let error = update_profile(
+            State(s.clone()),
+            account(),
+            Json(change(6, &passwords[5], reused)),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error_key(error), "auth.password_reused", "{reused}");
+    }
+    update_profile(
+        State(s.clone()),
+        account(),
+        Json(change(6, &passwords[5], &passwords[0])),
+    )
+    .await
+    .unwrap();
+    assert!(
+        crate::entities::password_history::Entity::find()
+            .filter(crate::entities::password_history::Column::UserId.eq(1))
+            .all(&s.db)
+            .await
+            .unwrap()
+            .len()
+            <= 4
+    );
 }

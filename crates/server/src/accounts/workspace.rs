@@ -698,6 +698,26 @@ pub const PERMISSIONS: &[(&str, &str, &str)] = &[
         "permission.action.read",
     ),
     (
+        "collaboration.read",
+        "permission.group.collaboration",
+        "permission.action.read",
+    ),
+    (
+        "collaboration.create",
+        "permission.group.collaboration",
+        "permission.action.create",
+    ),
+    (
+        "collaboration.update",
+        "permission.group.collaboration",
+        "permission.action.update",
+    ),
+    (
+        "collaboration.delete",
+        "permission.group.collaboration",
+        "permission.action.delete",
+    ),
+    (
         "workspace.manage",
         "permission.group.workspace",
         "permission.action.manage",
@@ -827,6 +847,7 @@ fn builtin_permissions(role: &str) -> Vec<String> {
                 "cron-jobs",
                 "variables",
                 "holes",
+                "collaboration",
             ]
             .iter()
             .flat_map(|m| {
@@ -853,26 +874,33 @@ fn builtin_permissions(role: &str) -> Vec<String> {
             .collect::<Vec<_>>(),
         ),
         "operator" => expand(
-            &["host-groups", "hosts", "tags", "cron-jobs", "holes"]
-                .iter()
-                .flat_map(|m| {
-                    ["read", "create", "update", "delete"]
-                        .iter()
-                        .map(move |a| format!("{m}.{a}"))
-                })
-                .chain([
-                    "hosts.terminal".into(),
-                    "ai-agents.use".into(),
-                    "conversations.read".into(),
-                    "conversations.create".into(),
-                    "conversations.update".into(),
-                    "conversations.run".into(),
-                    "hosts.files".into(),
-                    "hosts.enroll".into(),
-                    "dashboard.read".into(),
-                    "activity.read".into(),
-                ])
-                .collect::<Vec<_>>(),
+            &[
+                "host-groups",
+                "hosts",
+                "tags",
+                "cron-jobs",
+                "holes",
+                "collaboration",
+            ]
+            .iter()
+            .flat_map(|m| {
+                ["read", "create", "update", "delete"]
+                    .iter()
+                    .map(move |a| format!("{m}.{a}"))
+            })
+            .chain([
+                "hosts.terminal".into(),
+                "ai-agents.use".into(),
+                "conversations.read".into(),
+                "conversations.create".into(),
+                "conversations.update".into(),
+                "conversations.run".into(),
+                "hosts.files".into(),
+                "hosts.enroll".into(),
+                "dashboard.read".into(),
+                "activity.read".into(),
+            ])
+            .collect::<Vec<_>>(),
         ),
         _ => reads()
             .into_iter()
@@ -908,6 +936,7 @@ pub async fn prepare_permissions(s: &AppState) -> Result<()> {
                     || p.starts_with("pipeline-environments.")
                     || p.starts_with("workflows.")
                     || p.starts_with("workflow-groups.")
+                    || p.starts_with("collaboration.")
                     || (*key == "developer"
                         && matches!(p.as_str(), "hosts.read" | "hosts.terminal"))
                     || matches!(
@@ -998,7 +1027,7 @@ impl FromRequestParts<AppState> for Scope {
             }
             return Ok(delegated.0);
         }
-        let account = Account::from_request_parts(parts, s).await?;
+        let account = Account::resolve(parts, s).await?;
         let Path(params) =
             Path::<std::collections::HashMap<String, String>>::from_request_parts(parts, s)
                 .await
@@ -1009,6 +1038,13 @@ impl FromRequestParts<AppState> for Scope {
             .and_then(|value| value.parse::<Id>().ok())
             .filter(|id| i64::from(*id) > 0)
             .ok_or_else(ApiError::missing)?;
+        // A personal API token acts only in the workspace it was issued for.
+        if account
+            .token_workspace
+            .is_some_and(|allowed| allowed != workspace)
+        {
+            return Err(ApiError::forbidden());
+        }
         Self::for_user(&s.db, workspace, account.user).await
     }
 }
@@ -1543,6 +1579,53 @@ mod tests {
         assert!(viewer.iter().all(|p| p.ends_with(".read")));
         assert!(builtin_permissions("owner").contains(&"workspace.manage".to_string()));
         assert!(!builtin_permissions("admin").contains(&"workspace.manage".to_string()));
+    }
+
+    #[tokio::test]
+    async fn collaboration_permissions_seeded() {
+        use sea_orm::ActiveModelTrait;
+        let all = ["read", "create", "update", "delete"].map(|a| format!("collaboration.{a}"));
+        for role in ["owner", "admin", "developer", "operator"] {
+            let granted = builtin_permissions(role);
+            for permission in &all {
+                assert!(granted.contains(permission), "{role} lacks {permission}");
+            }
+        }
+        let viewer: Vec<String> = builtin_permissions("viewer")
+            .into_iter()
+            .filter(|p| p.starts_with("collaboration."))
+            .collect();
+        assert_eq!(viewer, vec!["collaboration.read".to_string()]);
+
+        let (_dir, s) = crate::agents::tests::setup().await;
+        let mut legacy = builtin_permissions("developer");
+        legacy.retain(|p| !p.starts_with("collaboration."));
+        let role = workspace_roles::ActiveModel {
+            id: Set(300),
+            workspace_id: Set(1),
+            name: Set("开发".into()),
+            permissions: Set(serde_json::to_string(&legacy).unwrap()),
+            builtin: Set(1),
+            created_at: Set(1),
+            updated_at: Set(1),
+            version: Set(1),
+        }
+        .insert(&s.db)
+        .await
+        .unwrap();
+        prepare_permissions(&s).await.unwrap();
+        let row = workspace_roles::Entity::find_by_id(role.id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        let permissions: Vec<String> = serde_json::from_str(&row.permissions).unwrap();
+        for permission in &all {
+            assert!(
+                permissions.contains(permission),
+                "upgrade lacks {permission}"
+            );
+        }
     }
 
     #[test]

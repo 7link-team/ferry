@@ -11,6 +11,11 @@
 //! The master key comes from `FERRY_MASTER_KEY` (Docker) or a 0600 file in the
 //! data directory (desktop). A deployment that configures neither is refused
 //! at startup rather than quietly storing secrets in the clear.
+//!
+//! Rotation is a key ring, not a re-encryption pass: set the new key and list
+//! the old ones in `FERRY_MASTER_KEY_PREVIOUS` (comma-separated). New values
+//! are sealed with the current key only; old values still open with a previous
+//! key and move to the current key the next time they are written.
 //
 // ponytail: one master key, no per-workspace key-wrapping layer. The design
 // doc's wrapped-DEK scheme buys crypto-shredding a single workspace by
@@ -33,6 +38,28 @@ const VERSION: u8 = 1;
 #[derive(Clone)]
 pub struct Vault {
     key: [u8; KEY_BYTES],
+    /// Retired keys, only ever used to open.
+    previous: Vec<[u8; KEY_BYTES]>,
+}
+
+/// Parses `FERRY_MASTER_KEY_PREVIOUS`; an error names the 1-based entry.
+fn previous_keys(raw: &str) -> anyhow::Result<Vec<[u8; KEY_BYTES]>> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .enumerate()
+        .map(|(index, entry)| {
+            hex::decode(entry)
+                .ok()
+                .and_then(|bytes| <[u8; KEY_BYTES]>::try_from(bytes.as_slice()).ok())
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "FERRY_MASTER_KEY_PREVIOUS 第 {} 个密钥无效：每个旧密钥必须是 64 位十六进制字符（32 字节），以逗号分隔。",
+                        index + 1
+                    )
+                })
+        })
+        .collect()
 }
 
 impl Vault {
@@ -50,6 +77,14 @@ impl Vault {
     /// Supplying `FERRY_MASTER_KEY` is still the better operational choice: it
     /// keeps the key out of the backup that contains the ciphertext.
     pub fn open(data_dir: &Path, server_mode: bool) -> anyhow::Result<Self> {
+        let previous =
+            previous_keys(&std::env::var("FERRY_MASTER_KEY_PREVIOUS").unwrap_or_default())?;
+        let mut vault = Self::open_current(data_dir, server_mode)?;
+        vault.previous = previous;
+        Ok(vault)
+    }
+
+    fn open_current(data_dir: &Path, server_mode: bool) -> anyhow::Result<Self> {
         if let Ok(configured) = std::env::var("FERRY_MASTER_KEY") {
             let raw = configured.trim();
             anyhow::ensure!(
@@ -65,7 +100,7 @@ impl Vault {
                     bytes.len()
                 )
             })?;
-            return Ok(Self { key });
+            return Ok(Self::current(key));
         }
 
         let path = data_dir.join("master.key");
@@ -76,7 +111,7 @@ impl Vault {
                 .as_slice()
                 .try_into()
                 .map_err(|_| anyhow::anyhow!("{} 不是 32 字节密钥。", path.display()))?;
-            return Ok(Self { key });
+            return Ok(Self::current(key));
         }
 
         let mut key = [0u8; KEY_BYTES];
@@ -95,7 +130,14 @@ impl Vault {
         } else {
             tracing::info!(path = %path.display(), "已生成本机主密钥");
         }
-        Ok(Self { key })
+        Ok(Self::current(key))
+    }
+
+    fn current(key: [u8; KEY_BYTES]) -> Self {
+        Self {
+            key,
+            previous: Vec::new(),
+        }
     }
 
     fn cipher(&self) -> XChaCha20Poly1305 {
@@ -162,19 +204,23 @@ impl Vault {
         if nonce.len() != NONCE_BYTES {
             return Err(broken());
         }
-        let plain = self
-            .cipher()
-            .decrypt(
-                &XNonce::from(<[u8; NONCE_BYTES]>::try_from(&nonce[..]).map_err(|_| broken())?),
-                Payload {
-                    msg: &body,
-                    aad: aad.as_bytes(),
-                },
-            )
+        let nonce = XNonce::from(<[u8; NONCE_BYTES]>::try_from(&nonce[..]).map_err(|_| broken())?);
+        std::iter::once(&self.key)
+            .chain(&self.previous)
+            .find_map(|key| {
+                XChaCha20Poly1305::new(key.into())
+                    .decrypt(
+                        &nonce,
+                        Payload {
+                            msg: &body,
+                            aad: aad.as_bytes(),
+                        },
+                    )
+                    .ok()
+            })
             // A wrong master key and a tampered or relocated row are the same
             // failure here on purpose: the response must not say which.
-            .map_err(|_| broken())?;
-        Ok(plain)
+            .ok_or_else(broken)
     }
 }
 
@@ -205,7 +251,55 @@ mod tests {
     fn vault() -> Vault {
         Vault {
             key: [7u8; KEY_BYTES],
+            previous: Vec::new(),
         }
+    }
+
+    #[test]
+    fn vault_reads_previous_keys() {
+        let a = [1u8; KEY_BYTES];
+        let b = [2u8; KEY_BYTES];
+        let old = Vault {
+            key: a,
+            previous: Vec::new(),
+        };
+        let sealed = old.seal("rotated", "aad").unwrap();
+        let rotated = Vault {
+            key: b,
+            previous: vec![a],
+        };
+        assert_eq!(rotated.open_secret(&sealed, "aad").unwrap(), "rotated");
+        // A moved ciphertext still fails under every key.
+        assert!(rotated.open_secret(&sealed, "other").is_err());
+        let forgotten = Vault {
+            key: b,
+            previous: Vec::new(),
+        };
+        assert!(forgotten.open_secret(&sealed, "aad").is_err());
+        // New values are always sealed with the current key.
+        let fresh = rotated.seal("fresh", "aad").unwrap();
+        assert_eq!(forgotten.open_secret(&fresh, "aad").unwrap(), "fresh");
+        assert!(old.open_secret(&fresh, "aad").is_err());
+    }
+
+    #[test]
+    fn previous_keys_are_parsed_and_errors_name_the_entry() {
+        let a = hex::encode([1u8; KEY_BYTES]);
+        let b = hex::encode([2u8; KEY_BYTES]);
+        assert!(previous_keys("").unwrap().is_empty());
+        assert_eq!(
+            previous_keys(&format!(" {a} , {b} ,")).unwrap(),
+            vec![[1u8; KEY_BYTES], [2u8; KEY_BYTES]]
+        );
+        let error = previous_keys(&format!("{a},nothex"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("FERRY_MASTER_KEY_PREVIOUS"), "{error}");
+        assert!(error.contains('2'), "{error}");
+        let error = previous_keys(&format!("{a},{b},abcd"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains('3'), "{error}");
     }
 
     /// The property the whole scheme rests on: a restart must find the same
@@ -310,6 +404,7 @@ mod tests {
         let sealed = vault().seal("secret", "aad").unwrap();
         let other = Vault {
             key: [9u8; KEY_BYTES],
+            previous: Vec::new(),
         };
         assert!(other.open_secret(&sealed, "aad").is_err());
     }

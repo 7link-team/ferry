@@ -232,6 +232,15 @@ pub(crate) async fn probe_with(
         "invalid Agent directory"
     );
     let directory_exists = tokio::fs::metadata(cwd).await.is_ok_and(|m| m.is_dir());
+    // The home the native CLI runs with: a provisioned one, else this user's.
+    let home = environment.home.clone().or_else(|| {
+        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+            .map(std::path::PathBuf::from)
+    });
+    let (skills, mcp_servers) =
+        tokio::task::spawn_blocking(move || discover(runtime, home.as_deref()))
+            .await
+            .unwrap_or_default();
     let mut status = Probe {
         platform_tools: true,
         runtime,
@@ -252,6 +261,8 @@ pub(crate) async fn probe_with(
             .map(|p| p.to_string_lossy().into_owned()),
         write_workdir: super::confines_writes(runtime),
         file_tools: super::file_tools::report().await,
+        skills,
+        mcp_servers,
     };
     let Some(path) = environment.executable.as_ref() else {
         // Say where it was looked for, so "installed but not found" is explainable.
@@ -309,6 +320,102 @@ pub(crate) async fn probe_with(
         .into();
     }
     Ok(status)
+}
+
+/// Most names reported per list; a Runner never sends an unbounded catalogue.
+const NAMES: usize = 200;
+/// Native configuration larger than this is not read (names would not fit anyway).
+const CONFIG_BYTES: u64 = 16 << 20;
+
+/// Skill and MCP server names configured for `runtime` under `home`. Names
+/// only: skill contents, MCP commands, URLs and environment never leave the
+/// host. Anything unreadable is simply empty.
+pub(super) fn discover(
+    runtime: Runtime,
+    home: Option<&std::path::Path>,
+) -> (Vec<String>, Vec<String>) {
+    let Some(home) = home else {
+        return (Vec::new(), Vec::new());
+    };
+    let (folder, mcp) = match runtime {
+        Runtime::Claude => (
+            home.join(".claude"),
+            read_config(&home.join(".claude.json"))
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .and_then(|value| {
+                    value["mcpServers"]
+                        .as_object()
+                        .map(|servers| servers.keys().cloned().collect())
+                })
+                .unwrap_or_default(),
+        ),
+        Runtime::Codex => (
+            home.join(".codex"),
+            read_config(&home.join(".codex").join("config.toml"))
+                .map(|text| codex_mcp_servers(&text))
+                .unwrap_or_default(),
+        ),
+        _ => return (Vec::new(), Vec::new()),
+    };
+    let skills = std::fs::read_dir(folder.join("skills"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|entry| entry.path().join("SKILL.md").is_file())
+                .filter_map(|entry| entry.file_name().into_string().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    (names(skills), names(mcp))
+}
+
+fn read_config(path: &std::path::Path) -> Option<String> {
+    let metadata = std::fs::metadata(path).ok()?;
+    (metadata.is_file() && metadata.len() <= CONFIG_BYTES)
+        .then(|| std::fs::read_to_string(path).ok())
+        .flatten()
+}
+
+/// Sorted, unique, printable, bounded names.
+fn names(mut items: Vec<String>) -> Vec<String> {
+    items.retain(|name| {
+        !name.is_empty()
+            && !name.starts_with('.')
+            && name.len() <= 128
+            && !name.chars().any(char::is_control)
+    });
+    items.sort();
+    items.dedup();
+    items.truncate(NAMES);
+    items
+}
+
+/// `[mcp_servers.<name>]` table headers (and their sub-tables) from Codex's
+/// config.toml. Line based: the Runner carries no TOML parser.
+fn codex_mcp_servers(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            let header = line.strip_prefix('[').filter(|_| !line.starts_with("[["))?;
+            let rest = header
+                .trim_start()
+                .strip_prefix("mcp_servers")?
+                .trim_start();
+            let rest = rest.strip_prefix('.')?.trim_start();
+            match rest.chars().next()? {
+                quote @ ('"' | '\'') => {
+                    let body = &rest[1..];
+                    body.find(quote).map(|end| body[..end].to_owned())
+                }
+                _ => {
+                    let end = rest
+                        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+                        .unwrap_or(rest.len());
+                    Some(rest[..end].to_owned())
+                }
+            }
+        })
+        .collect()
 }
 
 async fn native_models(runtime: Runtime, executable: &std::path::Path) -> Vec<String> {

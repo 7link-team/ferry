@@ -7,6 +7,8 @@ import { Button } from "../shared/ui/button";
 import { ResourceForm } from "./resources/ResourceForm";
 import { navigate } from "./router";
 import { AccountOtp } from "./AccountOtp";
+import { AccountSessions } from "./AccountSessions";
+import { AccountTokens } from "./AccountTokens";
 import { AvatarEditor, type AvatarValue } from "../shared/ui/identity-avatar";
 import { AppHeader } from "./AppHeader";
 import { ThemeSwitcher } from "../shared/theme/ThemeSwitcher";
@@ -15,7 +17,7 @@ import { LanguageSwitcher } from "../shared/i18n/LanguageSwitcher";
 type Row = Record<string, unknown> & { id: string };
 
 /** The signed-in user's own account: one record at /api/profile/1. */
-const profile = (userId: string): FormConfig<Row> => ({
+const profile = (userId: string, workspaces: { id: string; name: string }[]): FormConfig<Row> => ({
   resource: "profile", endpoint: "/profile", heading: () => commonText("account.title"), blank: {}, sections: [
     { group: "basics", groupKey: "account.basics", title: "基本信息", titleKey: "common.basic", fields: [
       { key: "avatar", label: "Avatar", labelKey: "identity:avatar", type: "custom", span: 2,
@@ -37,6 +39,12 @@ const profile = (userId: string): FormConfig<Row> => ({
     { group: "security", groupKey: "account.security", title: "二步验证", titleKey: "otp:title", fields: [
       { key: "otp", label: "二步验证", labelKey: "otp:title", type: "custom", span: 2, render: () => <AccountOtp /> },
     ] },
+    { group: "security", groupKey: "account.security", title: "登录设备", titleKey: "security:sessionsTitle", fields: [
+      { key: "sessions", label: "登录设备", labelKey: "security:sessionsTitle", type: "custom", span: 2, render: () => <AccountSessions /> },
+    ] },
+    { group: "security", groupKey: "account.security", title: "个人 API 令牌", titleKey: "security:tokensTitle", fields: [
+      { key: "api_tokens", label: "个人 API 令牌", labelKey: "security:tokensTitle", type: "custom", span: 2, render: () => <AccountTokens workspaces={workspaces} /> },
+    ] },
     { group: "security", groupKey: "account.security", title: "身份确认", titleKey: "account.verify", fields: [
       { key: "current_password", label: "当前密码", labelKey: "account.currentPassword", type: "password", help: "修改登录邮箱或密码时必须填写；只改姓名可留空。", helpKey: "account.verifyHelp" },
     ] },
@@ -47,7 +55,10 @@ export const accountRoute = { workspace: "_account", group: "account", item: "pr
 
 export function Account({ identity, reload, headerActions }: { identity: Identity; reload: () => void; headerActions?: ReactNode }) {
   useCommonTranslation();
-  const config = useMemo(() => profile(identity.user.id), [identity.user.id]);
+  // Identity refreshes return new objects; keep the form mounted unless names or ids change.
+  const workspaceKey = JSON.stringify(identity.workspaces.map(({ id, name }) => [id, name]));
+  const workspaces = useMemo(() => (JSON.parse(workspaceKey) as [string, string][]).map(([id, name]) => ({ id, name })), [workspaceKey]);
+  const config = useMemo(() => profile(identity.user.id, workspaces), [identity.user.id, workspaces]);
   // Cancelling discards edits; successful saves refresh the existing form data.
   const [saves, setSaves] = useState(0);
   const back = () => navigate(identity.user.is_superadmin && !identity.workspaces.length

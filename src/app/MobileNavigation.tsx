@@ -1,5 +1,5 @@
 import type { MouseEventHandler } from "react";
-import { Ellipsis, GitBranch, House, Layers, MessagesSquare, Server, Settings, Users, Workflow, Activity } from "lucide-react";
+import { Ellipsis, GitBranch, House, Layers, MessagesSquare, Server, Settings, SquareKanban, Users, Workflow, Activity } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../shared/ui/dropdown-menu";
 import { cn } from "cn";
@@ -10,7 +10,7 @@ export interface MobileDestination {
   href: string;
   onClick: MouseEventHandler<HTMLAnchorElement>;
 }
-const icons = { dashboard: House, conversations: MessagesSquare, workflow: Workflow, host: Server, deploy: Layers, repository: GitBranch, ops: Settings, workspaces: Layers, users: Users, monitor: Activity, settings: Settings };
+const icons = { dashboard: House, conversations: MessagesSquare, collaboration: SquareKanban, workflow: Workflow, host: Server, deploy: Layers, repository: GitBranch, ops: Settings, workspaces: Layers, users: Users, monitor: Activity, settings: Settings };
 
 /** Uses the same authorized destinations and URLs as desktop navigation. */
 export function MobileNavigation({ items, active, primary = ["dashboard", "conversations", "workflow", "host"] }: { items: MobileDestination[]; active: string; primary?: string[] }) {

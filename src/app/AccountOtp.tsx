@@ -14,7 +14,7 @@ type Status = { enabled: boolean; enrollment_enabled: boolean; recovery_remainin
 type Enrollment = { secret: string; qr_svg: string };
 type Codes = { recovery_codes: string[] };
 
-function SecurityDialog({ title, help, children, footer, close }: { title: string; help: string; children: ReactNode; footer: ReactNode; close: () => void }) {
+export function SecurityDialog({ title, help, children, footer, close }: { title: string; help: string; children: ReactNode; footer: ReactNode; close: () => void }) {
   return <Dialog.Root open onOpenChange={open => { if (!open) close(); }}><Dialog.Portal>
     <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50" />
     <Dialog.Content className="dialog-shell fixed left-1/2 top-1/2 z-50 max-h-[90dvh] w-[min(30rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-xl border bg-background p-5 text-foreground shadow-lg">

@@ -1,0 +1,15 @@
+{
+  "permission.group.collaboration": "협업",
+  "collaboration.invalid": "작업 항목이 올바르지 않습니다. 제목(1~200자), 유형, 우선순위, 심각도(결함만), 날짜(YYYY-MM-DD, 시작일은 마감일 이전), 예상 시간(0~100000분)을 확인하세요.",
+  "collaboration.parent_invalid": "상위 항목이 올바르지 않습니다. 작업과 결함은 목표 아래에만 둘 수 있으며, 목표는 최대 3단계이고 순환될 수 없습니다.",
+  "collaboration.assignee_invalid": "담당자가 올바르지 않습니다. 이 워크스페이스의 활성 멤버 또는 활성 Agent를 선택하세요. 목표는 멤버만 담당할 수 있습니다.",
+  "collaboration.transition_invalid": "이 상태 변경은 허용되지 않습니다. 새로 고침한 후 제시된 상태 중에서 선택하세요.",
+  "collaboration.goal_has_children": "이 목표에 아직 작업 항목 {count}개가 있습니다. 먼저 이동하거나 삭제하세요.",
+  "collaboration.number_conflict": "다른 작업 항목이 같은 번호를 사용했습니다. 다시 시도하세요.",
+  "collaboration.not_executable": "Agent에 지정되었고 완료되거나 닫히지 않은 작업 또는 결함만 Agent에게 맡길 수 있습니다.",
+  "collaboration.agent_busy": "Agent가 처리 중입니다. 대화를 열어 확인할 수 있습니다.",
+  "collaboration.no_conversation": "이 작업 항목에는 아직 대화가 없습니다. 먼저 Agent에게 맡기세요.",
+  "collaboration.prompt.first": "#{number} {title} 작업을 처리해 주세요.\n\n{description}\n\n마감일: {due}\n\n완료하면 변경 내용과 검증 결과를 요약해 주세요.",
+  "collaboration.prompt.continue": "#{number} 작업을 계속 진행해 주세요.{note}",
+  "collaboration.prompt.none": "(없음)"
+}

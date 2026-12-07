@@ -131,6 +131,15 @@ it("keeps shared resource menu contexts in query parameters", () => {
   }
 });
 
+it("opens the collaboration view named in the link", () => {
+  for (const view of ["overview", "board", "calendar", "list"]) {
+    const url = new URL(href({ workspace, group: "collaboration", item: view, mode: "list" }, { view, goal: "5" }), "http://localhost");
+    expect(url.pathname).toBe(`/en-US/workspaces/${workspace}/work-items`);
+    expect(parse(url.pathname, url.search)).toMatchObject({ group: "collaboration", item: view, mode: "list" });
+  }
+  expect(parse(`/en-US/workspaces/${workspace}/work-items`, "")).toMatchObject({ item: "overview" });
+});
+
 it("round trips explicit locale deep links and account routes", () => {
   const route = parse(`/ja-JP/workspaces/${workspace}/nodes/123/edit`, "?page=2");
   expect(route).toMatchObject({ locale: "ja-JP", workspace, item: "hosts", id: "123", mode: "edit" });

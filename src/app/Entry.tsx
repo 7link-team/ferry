@@ -20,11 +20,12 @@ import { Input } from "../shared/ui/input";
 import { navigate,useRoute } from "./router";
 import { LoginChallenge, type LoginChallengeData, type LoginProof } from "./LoginChallenge";
 import { OtpLogin } from "./AccountOtp";
+import { PasswordReset } from "./PasswordReset";
 import { InlineAlert } from "../shared/ui/inline-alert";
 
 type Step = "setup" | "sign-in" | "register" | "workspace";
 
-type SetupStatus = { required: boolean; has_users: boolean; registration_enabled: boolean; email_verification_required?:boolean };
+type SetupStatus = { required: boolean; has_users: boolean; registration_enabled: boolean; email_verification_required?:boolean; password_reset?: boolean };
 // Remove the local sidecar proof before any API request; never persist it.
 let desktopSetupToken = new URLSearchParams(location.hash.slice(1)).get("setup") ?? "";
 if (desktopSetupToken) history.replaceState(history.state, "", location.pathname + location.search);
@@ -55,6 +56,8 @@ export function Entry({ onReady, error: outerError, signedIn = false, initialize
   }, [signedIn, initialize, attempt]);
   const [busy, setBusy] = useState(false);
   const [otpToken, setOtpToken] = useState("");
+  const [resetting, setResetting] = useState(false);
+  const [notice, setNotice] = useState("");
   const [challenge,setChallenge]=useState<LoginChallengeData>();
   const [proof,setProof]=useState<LoginProof>({});
   const [loginEmail,setLoginEmail]=useState("");
@@ -188,7 +191,13 @@ export function Entry({ onReady, error: outerError, signedIn = false, initialize
           </AutoForm>
         )}
 
-        {step === "sign-in" && (
+        {notice && <p role="status" className="rounded-md border px-3 py-2 text-sm">{notice}</p>}
+
+        {step === "sign-in" && resetting && <PasswordReset
+          onDone={() => { setResetting(false); setError(""); setNotice(commonText("security:resetDone")); }}
+          onCancel={() => { setResetting(false); setError(""); }} />}
+
+        {step === "sign-in" && !resetting && (
           <AutoForm
             className="space-y-3"
             columns={1}
@@ -212,6 +221,7 @@ export function Entry({ onReady, error: outerError, signedIn = false, initialize
           >
             <Button type="submit" className="w-full" disabled={busy}>
               {busy && <Loader2 className="animate-spin" />}{commonText("auth.signIn")}</Button>
+            {setup?.password_reset && <Button type="button" variant="link" className="w-full" disabled={busy} onClick={() => { setResetting(true); setError(""); setNotice(""); }}>{commonText("security:forgotPassword")}</Button>}
             {setup?.registration_enabled && <Button
               type="button"
               variant="link"

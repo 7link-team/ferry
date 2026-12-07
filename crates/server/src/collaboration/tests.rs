@@ -1,0 +1,1213 @@
+use super::api::*;
+use crate::accounts::workspace::Scope;
+use crate::agents::tests::{admin, setup};
+use crate::entities::{work_item_events, work_items};
+use crate::error::{Json, Path, Query};
+use crate::snowflake::Id;
+use crate::state::AppState;
+use axum::extract::State;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+pub(crate) fn viewer(workspace: i64) -> Scope {
+    let mut scope = admin(workspace);
+    scope.permissions.retain(|p| p.ends_with(".read"));
+    scope
+}
+
+pub(crate) async fn create_item(s: &AppState, scope: Scope, body: Value) -> Value {
+    let (_, Json(item)) = create(
+        State(s.clone()),
+        scope,
+        Json(serde_json::from_value(body).unwrap()),
+    )
+    .await
+    .unwrap();
+    item
+}
+
+pub(crate) fn id_of(item: &Value) -> Id {
+    serde_json::from_value(item["id"].clone()).unwrap()
+}
+
+pub(crate) async fn patch(
+    s: &AppState,
+    scope: Scope,
+    id: Id,
+    body: Value,
+) -> crate::error::Result<Value> {
+    update(
+        State(s.clone()),
+        scope,
+        Path(("1".into(), id)),
+        Json(serde_json::from_value(body).unwrap()),
+    )
+    .await
+    .map(|Json(v)| v)
+}
+
+async fn events_of(s: &AppState, id: Id) -> Vec<work_item_events::Model> {
+    work_item_events::Entity::find()
+        .filter(work_item_events::Column::WorkItemId.eq(i64::from(id)))
+        .order_by_asc(work_item_events::Column::Id)
+        .all(&s.db)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn work_items_are_created_read_updated_deleted_with_history() {
+    let (_dir, s) = setup().await;
+    let goal = create_item(&s, admin(1), json!({"kind":"goal","title":"  Launch  "})).await;
+    assert_eq!(goal["title"], "Launch");
+    assert_eq!(goal["number"], 1);
+    assert_eq!(goal["status"], "todo");
+    assert_eq!(goal["priority"], "medium");
+    assert_eq!(goal["progress"], 0);
+    let task = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"task","title":"Write docs","parent_id":goal["id"],"assignee_kind":"user","assignee_id":"1","due_date":"2026-12-10","estimate_minutes":120}),
+    )
+    .await;
+    assert_eq!(task["number"], 2);
+    assert_eq!(task["assignee"]["name"], "Owner 1");
+    assert_eq!(task["progress"], Value::Null);
+    let id = id_of(&task);
+    let Json(read) = get(State(s.clone()), admin(1), Path(("1".into(), id)))
+        .await
+        .unwrap();
+    assert_eq!(read["title"], "Write docs");
+    let updated = patch(
+        &s,
+        admin(1),
+        id,
+        json!({"title":"Write the docs","priority":"high"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated["title"], "Write the docs");
+    assert_eq!(updated["priority"], "high");
+    let Json(history) = events(State(s.clone()), admin(1), Path(("1".into(), id)))
+        .await
+        .unwrap();
+    assert_eq!(history["items"][0]["action"], "updated");
+    assert_eq!(history["items"][1]["action"], "created");
+    assert_eq!(history["items"][0]["created_by_name"], "Owner 1");
+    let Json(list) = list(
+        State(s.clone()),
+        admin(1),
+        Query(HashMap::from([("kind".to_string(), "task".to_string())])),
+    )
+    .await
+    .unwrap();
+    assert_eq!(list["total"], 1);
+    // A goal with live children cannot be deleted.
+    let refused = remove(State(s.clone()), admin(1), Path(("1".into(), id_of(&goal))))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.0, axum::http::StatusCode::CONFLICT);
+    remove(State(s.clone()), admin(1), Path(("1".into(), id)))
+        .await
+        .unwrap();
+    let gone = get(State(s.clone()), admin(1), Path(("1".into(), id)))
+        .await
+        .unwrap_err();
+    assert_eq!(gone.0, axum::http::StatusCode::NOT_FOUND);
+    remove(State(s.clone()), admin(1), Path(("1".into(), id_of(&goal))))
+        .await
+        .unwrap();
+    // Numbers are never reused.
+    let next = create_item(&s, admin(1), json!({"kind":"task","title":"After"})).await;
+    assert_eq!(next["number"], 3);
+    let actions: Vec<String> = events_of(&s, id)
+        .await
+        .into_iter()
+        .map(|e| e.action)
+        .collect();
+    assert_eq!(actions, ["created", "updated", "deleted"]);
+    // Deleted items are invisible to every endpoint, history included.
+    let hidden = events(State(s.clone()), admin(1), Path(("1".into(), id)))
+        .await
+        .unwrap_err();
+    assert_eq!(hidden.0, 404);
+    let detail: Value = serde_json::from_str(&events_of(&s, id).await[1].detail).unwrap();
+    assert_eq!(detail["title"]["before"], "Write docs");
+    assert_eq!(detail["title"]["after"], "Write the docs");
+}
+
+#[tokio::test]
+async fn viewers_cannot_write() {
+    let (_dir, s) = setup().await;
+    let error = create(
+        State(s.clone()),
+        viewer(1),
+        Json(serde_json::from_value(json!({"kind":"task","title":"x"})).unwrap()),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.0, axum::http::StatusCode::FORBIDDEN);
+    let item = create_item(&s, admin(1), json!({"kind":"task","title":"x"})).await;
+    let error = patch(&s, viewer(1), id_of(&item), json!({"title":"y"}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.0, axum::http::StatusCode::FORBIDDEN);
+    let error = remove(
+        State(s.clone()),
+        viewer(1),
+        Path(("1".into(), id_of(&item))),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.0, axum::http::StatusCode::FORBIDDEN);
+    get(
+        State(s.clone()),
+        viewer(1),
+        Path(("1".into(), id_of(&item))),
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn another_workspace_cannot_see_or_touch_an_item() {
+    let (_dir, s) = setup().await;
+    let item = create_item(&s, admin(1), json!({"kind":"task","title":"Private"})).await;
+    let id = id_of(&item);
+    let path = || Path(("2".into(), id));
+    assert_eq!(
+        get(State(s.clone()), admin(2), path()).await.unwrap_err().0,
+        404
+    );
+    assert_eq!(
+        patch(&s, admin(2), id, json!({"title":"x"}))
+            .await
+            .unwrap_err()
+            .0,
+        404
+    );
+    assert_eq!(
+        remove(State(s.clone()), admin(2), path())
+            .await
+            .unwrap_err()
+            .0,
+        404
+    );
+    assert_eq!(
+        events(State(s.clone()), admin(2), path())
+            .await
+            .unwrap_err()
+            .0,
+        404
+    );
+    let Json(list) = list(State(s.clone()), admin(2), Query(HashMap::new()))
+        .await
+        .unwrap();
+    assert_eq!(list["total"], 0);
+    // Not a parent either.
+    let error = create(
+        State(s.clone()),
+        admin(2),
+        Json(
+            serde_json::from_value(json!({"kind":"task","title":"x","parent_id":item["id"]}))
+                .unwrap(),
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.0, 400);
+}
+
+#[tokio::test]
+async fn concurrent_creates_get_consecutive_numbers() {
+    let (_dir, s) = setup().await;
+    let mut handles = Vec::new();
+    for i in 0..20 {
+        let s = s.clone();
+        handles.push(tokio::spawn(async move {
+            create_item(
+                &s,
+                admin(1),
+                json!({"kind":"task","title":format!("Task {i}")}),
+            )
+            .await
+        }));
+    }
+    let mut numbers = Vec::new();
+    for handle in handles {
+        numbers.push(handle.await.unwrap()["number"].as_i64().unwrap());
+    }
+    numbers.sort();
+    assert_eq!(numbers, (1..=20).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn hierarchy_rejects_cycles_depth_and_non_goal_parents() {
+    let (_dir, s) = setup().await;
+    let a = create_item(&s, admin(1), json!({"kind":"goal","title":"A"})).await;
+    let b = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"goal","title":"B","parent_id":a["id"]}),
+    )
+    .await;
+    let c = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"goal","title":"C","parent_id":b["id"]}),
+    )
+    .await;
+    // A fourth goal level.
+    let error = create(
+        State(s.clone()),
+        admin(1),
+        Json(
+            serde_json::from_value(json!({"kind":"goal","title":"D","parent_id":c["id"]})).unwrap(),
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.0, 400);
+    // A under its own descendant.
+    assert_eq!(
+        patch(&s, admin(1), id_of(&a), json!({"parent_id":c["id"]}))
+            .await
+            .unwrap_err()
+            .0,
+        400
+    );
+    assert_eq!(
+        patch(&s, admin(1), id_of(&a), json!({"parent_id":a["id"]}))
+            .await
+            .unwrap_err()
+            .0,
+        400
+    );
+    // Moving a two-level subtree under C would make four levels.
+    let x = create_item(&s, admin(1), json!({"kind":"goal","title":"X"})).await;
+    create_item(
+        &s,
+        admin(1),
+        json!({"kind":"goal","title":"Y","parent_id":x["id"]}),
+    )
+    .await;
+    assert_eq!(
+        patch(&s, admin(1), id_of(&x), json!({"parent_id":b["id"]}))
+            .await
+            .unwrap_err()
+            .0,
+        400
+    );
+    // A task is never a parent.
+    let task = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"task","title":"T","parent_id":c["id"]}),
+    )
+    .await;
+    let error = create(
+        State(s.clone()),
+        admin(1),
+        Json(
+            serde_json::from_value(json!({"kind":"task","title":"U","parent_id":task["id"]}))
+                .unwrap(),
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.0, 400);
+    // A goal with children cannot become a task.
+    assert_eq!(
+        patch(&s, admin(1), id_of(&c), json!({"kind":"task"}))
+            .await
+            .unwrap_err()
+            .0,
+        400
+    );
+}
+
+#[tokio::test]
+async fn severity_belongs_to_defects_and_kind_changes_clear_fields() {
+    let (_dir, s) = setup().await;
+    let bad = |body: Value| {
+        let s = s.clone();
+        async move {
+            create(
+                State(s),
+                admin(1),
+                Json(serde_json::from_value(body).unwrap()),
+            )
+            .await
+            .unwrap_err()
+            .0
+        }
+    };
+    assert_eq!(bad(json!({"kind":"defect","title":"x"})).await, 400);
+    assert_eq!(
+        bad(json!({"kind":"task","title":"x","severity":"major"})).await,
+        400
+    );
+    assert_eq!(bad(json!({"kind":"task","title":" "})).await, 400);
+    assert_eq!(
+        bad(json!({"kind":"task","title":"x".repeat(201)})).await,
+        400
+    );
+    assert_eq!(bad(json!({"kind":"epic","title":"x"})).await, 400);
+    assert_eq!(
+        bad(json!({"kind":"task","title":"x","priority":"now"})).await,
+        400
+    );
+    assert_eq!(
+        bad(json!({"kind":"task","title":"x","start_date":"2026-12-10","due_date":"2026-12-09"}))
+            .await,
+        400
+    );
+    assert_eq!(
+        bad(json!({"kind":"task","title":"x","due_date":"2026-13-01"})).await,
+        400
+    );
+    assert_eq!(
+        bad(json!({"kind":"task","title":"x","estimate_minutes":100001})).await,
+        400
+    );
+    assert_eq!(
+        bad(json!({"kind":"task","title":"x","assignee_kind":"user","assignee_id":"2"})).await,
+        400
+    );
+    assert_eq!(
+        bad(json!({"kind":"goal","title":"x","assignee_kind":"agent","assignee_id":"1"})).await,
+        400
+    );
+    let defect = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"defect","title":"Crash","severity":"critical","estimate_minutes":30}),
+    )
+    .await;
+    assert_eq!(defect["severity"], "critical");
+    let task = patch(&s, admin(1), id_of(&defect), json!({"kind":"task"}))
+        .await
+        .unwrap();
+    assert_eq!(task["severity"], "");
+    let goal = patch(&s, admin(1), id_of(&defect), json!({"kind":"goal"}))
+        .await
+        .unwrap();
+    assert_eq!(goal["estimate_minutes"], 0);
+    assert_eq!(
+        patch(&s, admin(1), id_of(&defect), json!({"kind":"defect"}))
+            .await
+            .unwrap_err()
+            .0,
+        400
+    );
+}
+
+#[tokio::test]
+async fn reassignment_clears_the_conversation_and_records_it() {
+    let (_dir, s) = setup().await;
+    let item = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"task","title":"x","assignee_kind":"user","assignee_id":"1"}),
+    )
+    .await;
+    let id = id_of(&item);
+    work_items::Entity::update_many()
+        .col_expr(
+            work_items::Column::ConversationId,
+            sea_orm::sea_query::Expr::value(777i64),
+        )
+        .filter(work_items::Column::Id.eq(i64::from(id)))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let cleared = patch(
+        &s,
+        admin(1),
+        id,
+        json!({"assignee_kind":"","assignee_id":"0"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cleared["conversation_id"], "0");
+    assert_eq!(cleared["assignee"], Value::Null);
+    let assigned = events_of(&s, id)
+        .await
+        .into_iter()
+        .find(|e| e.action == "assigned")
+        .unwrap();
+    let detail: Value = serde_json::from_str(&assigned.detail).unwrap();
+    assert_eq!(detail["conversation_id"], "777");
+    assert_eq!(detail["assignee_kind"]["before"], "user");
+    let blocked = patch(
+        &s,
+        admin(1),
+        id,
+        json!({"blocked_reason":"Waiting for keys"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(blocked["blocked"]["kind"], "manual");
+    assert_eq!(blocked["blocked"]["reason"], "Waiting for keys");
+    patch(&s, admin(1), id, json!({"blocked_reason":""}))
+        .await
+        .unwrap();
+    let actions: Vec<String> = events_of(&s, id)
+        .await
+        .into_iter()
+        .map(|e| e.action)
+        .collect();
+    assert_eq!(actions, ["created", "assigned", "blocked", "unblocked"]);
+}
+
+async fn move_to(s: &AppState, id: Id, to: &str) -> crate::error::Result<Value> {
+    transition(
+        State(s.clone()),
+        admin(1),
+        Path(("1".into(), id)),
+        Json(serde_json::from_value(json!({ "to": to })).unwrap()),
+    )
+    .await
+    .map(|Json(v)| v)
+}
+
+#[tokio::test]
+async fn transitions_follow_the_table_and_track_closing() {
+    let (_dir, s) = setup().await;
+    let item = create_item(&s, admin(1), json!({"kind":"task","title":"Flow"})).await;
+    let id = id_of(&item);
+    let refused = move_to(&s, id, "done").await.unwrap_err();
+    assert_eq!(refused.0, 409);
+    assert_eq!(refused.2.unwrap().key, "collaboration.transition_invalid");
+    assert_eq!(move_to(&s, id, "finished").await.unwrap_err().0, 400);
+    assert_eq!(
+        move_to(&s, id, "in_progress").await.unwrap()["status"],
+        "in_progress"
+    );
+    assert_eq!(move_to(&s, id, "review").await.unwrap()["status"], "review");
+    let done = move_to(&s, id, "done").await.unwrap();
+    assert_eq!(done["status"], "done");
+    assert!(done["closed_at"].as_i64().unwrap() > 0);
+    assert_eq!(done["closed_by"], "1");
+    let reopened = move_to(&s, id, "in_progress").await.unwrap();
+    assert_eq!(reopened["closed_at"], 0);
+    assert_eq!(reopened["closed_by"], "0");
+    let closed = move_to(&s, id, "closed").await.unwrap();
+    assert!(closed["closed_at"].as_i64().unwrap() > 0);
+    assert_eq!(move_to(&s, id, "todo").await.unwrap()["closed_at"], 0);
+    let error = transition(
+        State(s.clone()),
+        viewer(1),
+        Path(("1".into(), id)),
+        Json(serde_json::from_value(json!({"to":"in_progress"})).unwrap()),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.0, 403);
+    let statuses: Vec<Value> = events_of(&s, id)
+        .await
+        .into_iter()
+        .filter(|e| e.action == "status")
+        .map(|e| serde_json::from_str::<Value>(&e.detail).unwrap()["after"].clone())
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            "in_progress",
+            "review",
+            "done",
+            "in_progress",
+            "closed",
+            "todo"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn repeated_inserts_at_one_board_position_keep_their_order() {
+    let (_dir, s) = setup().await;
+    let a = create_item(&s, admin(1), json!({"kind":"task","title":"A"})).await;
+    let b = create_item(&s, admin(1), json!({"kind":"task","title":"B"})).await;
+    let mut inserted: Vec<Value> = Vec::new();
+    for i in 0..50 {
+        let item = create_item(&s, admin(1), json!({"kind":"task","title":format!("N{i}")})).await;
+        // Always straight after A, i.e. before the previously inserted card.
+        let next = inserted.last().unwrap_or(&b).clone();
+        rank(
+            State(s.clone()),
+            admin(1),
+            Path(("1".into(), id_of(&item))),
+            Json(
+                serde_json::from_value(json!({"before_id":a["id"],"after_id":next["id"]})).unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+        inserted.push(item);
+    }
+    let Json(list) = list(
+        State(s.clone()),
+        admin(1),
+        Query(HashMap::from([
+            ("status".to_string(), "todo".to_string()),
+            ("sort".to_string(), "rank".to_string()),
+            ("page_size".to_string(), "100".to_string()),
+        ])),
+    )
+    .await
+    .unwrap();
+    let titles: Vec<String> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["title"].as_str().unwrap().to_owned())
+        .collect();
+    let mut expected = vec!["A".to_string()];
+    expected.extend((0..50).rev().map(|i| format!("N{i}")));
+    expected.push("B".into());
+    assert_eq!(titles, expected);
+    // A neighbour from another column is refused.
+    move_to(&s, id_of(&b), "in_progress").await.unwrap();
+    let error = rank(
+        State(s.clone()),
+        admin(1),
+        Path(("1".into(), id_of(&a))),
+        Json(serde_json::from_value(json!({"after_id":b["id"]})).unwrap()),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.0, 400);
+}
+
+#[tokio::test]
+async fn long_columns_are_renumbered_without_losing_order() {
+    let (_dir, s) = setup().await;
+    for i in 0..260 {
+        create_item(
+            &s,
+            admin(1),
+            json!({"kind":"task","title":format!("{i:03}")}),
+        )
+        .await;
+    }
+    let rows = crate::collaboration::rank::column(1.into(), super::model::Status::Todo)
+        .all(&s.db)
+        .await
+        .unwrap();
+    assert!(
+        rows.iter()
+            .all(|r| r.rank.len() <= crate::collaboration::rank::MAX_LEN)
+    );
+    let titles: Vec<&str> = rows.iter().map(|r| r.title.as_str()).collect();
+    let expected: Vec<String> = (0..260).map(|i| format!("{i:03}")).collect();
+    assert_eq!(titles, expected);
+}
+
+/// A workspace-1 Agent usable by the admin scope, as the conversation tests set it up.
+pub(crate) async fn test_agent(s: &AppState, cwd: &std::path::Path) -> Id {
+    use sea_orm::IntoActiveModel;
+    crate::entities::workspace_roles::Entity::insert(
+        crate::entities::workspace_roles::Model {
+            id: 1,
+            workspace_id: 1,
+            name: "Collaboration test role".into(),
+            permissions: serde_json::to_string(&admin(1).permissions).unwrap(),
+            builtin: 0,
+            created_at: 0,
+            updated_at: 0,
+            version: 1,
+        }
+        .into_active_model(),
+    )
+    .exec(&s.db)
+    .await
+    .unwrap();
+    let data = json!({"name":"Builder","runtime":"claude","model_profile_id":crate::agents::tests::test_cli_model(1,"claude").to_string(),"host_id":"1","owner_id":"1","cwd":cwd.to_string_lossy(),"system_prompt":"Build things","permission":"on_request","visibility":"workspace","state":"enabled"});
+    let (_, Json(created)) = crate::agents::create(
+        State(s.clone()),
+        admin(1),
+        Json(serde_json::from_value(data).unwrap()),
+    )
+    .await
+    .unwrap();
+    serde_json::from_value(created["id"].clone()).unwrap()
+}
+
+pub(crate) async fn insert_turn(
+    s: &AppState,
+    conversation: i64,
+    state: &str,
+    created: i64,
+    updated: i64,
+) -> i64 {
+    use sea_orm::IntoActiveModel;
+    let id = i64::from(s.next_id().unwrap());
+    crate::entities::ai_turns::Entity::insert(
+        crate::entities::ai_turns::Model {
+            id,
+            workspace_id: 1,
+            conversation_id: conversation,
+            owner_id: 1,
+            expires_at: 0,
+            version: 1,
+            created_at: created,
+            updated_at: updated,
+            state: state.into(),
+            lease_owner: String::new(),
+            client_id: format!("c{id}"),
+            prompt: "work".into(),
+            attachments: "[]".into(),
+            native_session_id: String::new(),
+            candidate_session: String::new(),
+            error: String::new(),
+            usage: String::new(),
+            decisions: "{}".into(),
+            purpose: "message".into(),
+            introduction_id: 0,
+            introduction_locale: String::new(),
+        }
+        .into_active_model(),
+    )
+    .exec(&s.db)
+    .await
+    .unwrap();
+    id
+}
+
+fn utc(day: u32, hour: u32, minute: u32) -> i64 {
+    use chrono::TimeZone;
+    chrono::Utc
+        .with_ymd_and_hms(2026, 12, day, hour, minute, 0)
+        .unwrap()
+        .timestamp_millis()
+}
+
+#[tokio::test]
+async fn overview_counts_timeline_and_workload_exactly() {
+    let (dir, s) = setup().await;
+    let agent = test_agent(&s, dir.path()).await;
+    let g1 = create_item(&s, admin(1), json!({"kind":"goal","title":"G1"})).await;
+    let g2 = create_item(&s, admin(1), json!({"kind":"goal","title":"G2"})).await;
+    let item = |body: Value| create_item(&s, admin(1), body);
+    let t1 = item(json!({"kind":"task","title":"t1","parent_id":g1["id"],"assignee_kind":"user","assignee_id":"1","start_date":"2026-12-07","due_date":"2026-12-08","estimate_minutes":240})).await;
+    let t2 = item(json!({"kind":"task","title":"t2","parent_id":g1["id"],"assignee_kind":"user","assignee_id":"1","due_date":"2026-12-10","estimate_minutes":60})).await;
+    let t3 = item(json!({"kind":"defect","title":"t3","severity":"minor","parent_id":g1["id"],"assignee_kind":"user","assignee_id":"1","estimate_minutes":30})).await;
+    let t4 = item(json!({"kind":"task","title":"t4","parent_id":g2["id"],"assignee_kind":"agent","assignee_id":agent,"due_date":"2026-12-11"})).await;
+    let t5 = item(json!({"kind":"task","title":"t5","parent_id":g2["id"],"assignee_kind":"user","assignee_id":"1","start_date":"2026-12-09","due_date":"2026-12-09","estimate_minutes":90,"blocked_reason":"keys"})).await;
+    let t6 = item(json!({"kind":"task","title":"t6","parent_id":g2["id"],"due_date":"2026-12-01"}))
+        .await;
+    for (it, path) in [
+        (&t1, &["in_progress"][..]),
+        (&t2, &["in_progress", "review", "done"][..]),
+        (&t4, &["in_progress"][..]),
+        (&t6, &["closed"][..]),
+    ] {
+        for to in path {
+            move_to(&s, id_of(it), to).await.unwrap();
+        }
+    }
+    let conversation = i64::from(s.next_id().unwrap());
+    work_items::Entity::update_many()
+        .col_expr(
+            work_items::Column::ConversationId,
+            sea_orm::sea_query::Expr::value(conversation),
+        )
+        .filter(work_items::Column::Id.eq(i64::from(id_of(&t4))))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    insert_turn(&s, conversation, "completed", utc(1, 9, 0), utc(1, 9, 40)).await;
+    insert_turn(&s, conversation, "completed", utc(8, 10, 0), utc(8, 10, 30)).await;
+    insert_turn(&s, conversation, "failed", utc(9, 1, 0), utc(9, 1, 15)).await;
+
+    let now = utc(9, 4, 0); // Wednesday
+    let value = super::overview::overview_at(&s.db, 1.into(), Default::default(), now)
+        .await
+        .unwrap();
+    assert_eq!(value["from"], "2026-12-07");
+    assert_eq!(value["to"], "2026-12-13");
+    assert_eq!(
+        value["stats"],
+        json!({"done_percent":14,"total":6,"in_progress":2,"blocked":2,"overdue":1,"due_this_week":3})
+    );
+    let titles = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["title"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let timeline = value["timeline"].as_array().unwrap();
+    assert_eq!(timeline.len(), 2);
+    assert_eq!(timeline[0]["goal"]["title"], "G1");
+    assert_eq!(titles(&timeline[0]["items"]), ["t1", "t2"]);
+    assert_eq!(timeline[1]["goal"]["progress"], 0);
+    assert_eq!(titles(&timeline[1]["items"]), ["t6", "t5", "t4"]);
+    assert_eq!(timeline[1]["items"][2]["blocked"]["kind"], "failed");
+    assert_eq!(timeline[1]["items"][1]["blocked"]["kind"], "manual");
+    assert_eq!(titles(&value["unscheduled"]), ["t3"]);
+    let minutes = |row: &Value| -> Vec<i64> {
+        row["days"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["minutes"].as_i64().unwrap())
+            .collect()
+    };
+    let workload = value["workload"].as_array().unwrap();
+    assert_eq!(workload.len(), 2);
+    let person = workload
+        .iter()
+        .find(|w| w["assignee"]["kind"] == "user")
+        .unwrap();
+    assert_eq!(person["assignee"]["name"], "Owner 1");
+    assert_eq!(minutes(person), [120, 120, 90, 0, 0, 0, 0]);
+    assert_eq!(person["unscheduled_count"], 1);
+    let robot = workload
+        .iter()
+        .find(|w| w["assignee"]["kind"] == "agent")
+        .unwrap();
+    assert_eq!(robot["assignee"]["name"], "Builder");
+    assert_eq!(minutes(robot), [0, 30, 15, 0, 0, 0, 0]);
+
+    // Each key number's list shows exactly the items it counted.
+    let focus = |name: &'static str| super::overview::focus_ids_at(&s.db, 1.into(), name, now);
+    let title_of = |id: &i64| -> String {
+        [&t1, &t2, &t3, &t4, &t5, &t6]
+            .iter()
+            .find(|v| i64::from(id_of(v)) == *id)
+            .map(|v| v["title"].as_str().unwrap().to_owned())
+            .unwrap()
+    };
+    let named = |ids: Vec<i64>| -> Vec<String> {
+        let mut out: Vec<String> = ids.iter().map(title_of).collect();
+        out.sort();
+        out
+    };
+    assert_eq!(named(focus("blocked").await.unwrap()), ["t4", "t5"]);
+    assert_eq!(named(focus("overdue").await.unwrap()), ["t1"]);
+    assert_eq!(
+        named(focus("due_this_week").await.unwrap()),
+        ["t1", "t4", "t5"]
+    );
+    assert_eq!(focus("everything").await.unwrap_err().0, 400);
+    // Status and total tiles count tasks/defects only, never goals.
+    assert_eq!(named(focus("in_progress").await.unwrap()), ["t1", "t4"]);
+    assert_eq!(named(focus("done").await.unwrap()), ["t2"]);
+    assert_eq!(focus("total").await.unwrap().len(), 6);
+    let Json(blocked) = list(
+        State(s.clone()),
+        admin(1),
+        Query(HashMap::from([("focus".to_owned(), "blocked".to_owned())])),
+    )
+    .await
+    .unwrap();
+    assert_eq!(blocked["total"], 2);
+
+    // Goal filter keeps one subtree; a reversed range is refused.
+    let only = super::overview::overview_at(
+        &s.db,
+        1.into(),
+        serde_json::from_value(json!({"goal": g2["id"]})).unwrap(),
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(only["stats"]["total"], 3);
+    let error = super::overview::overview_at(
+        &s.db,
+        1.into(),
+        serde_json::from_value(json!({"from":"2026-12-10","to":"2026-12-01"})).unwrap(),
+        now,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.0, 400);
+
+    // The list's goal filter takes the same subtree, sub-goals included.
+    let g3 = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"goal","title":"G3","parent_id":g2["id"]}),
+    )
+    .await;
+    create_item(
+        &s,
+        admin(1),
+        json!({"kind":"task","title":"t7","parent_id":g3["id"]}),
+    )
+    .await;
+    let goal = |id: &Value| {
+        Query(HashMap::from([
+            ("goal".to_owned(), id.as_str().unwrap().to_owned()),
+            ("kind".to_owned(), "task,defect".to_owned()),
+            ("sort".to_owned(), "number".to_owned()),
+        ]))
+    };
+    let Json(subtree) = list(State(s.clone()), admin(1), goal(&g2["id"]))
+        .await
+        .unwrap();
+    let titles: Vec<&str> = subtree["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["t4", "t5", "t6", "t7"]);
+}
+
+/// User 2 as an active member of workspace 1 with every permission.
+async fn second_member(s: &AppState) -> Scope {
+    use sea_orm::Set;
+    crate::entities::workspace_members::Entity::insert(
+        crate::entities::workspace_members::ActiveModel {
+            id: Set(50),
+            workspace_id: Set(1),
+            user_id: Set(2),
+            role_id: Set(1),
+            state: Set("active".into()),
+            created_at: Set(0),
+            updated_at: Set(0),
+            version: Set(1),
+        },
+    )
+    .exec(&s.db)
+    .await
+    .unwrap();
+    let mut scope = admin(1);
+    scope.user.id = 2.into();
+    scope.user.name = "Owner 2".into();
+    scope
+}
+
+async fn execute_as(s: &AppState, scope: Scope, id: Id, note: &str) -> crate::error::Result<Value> {
+    super::agent::execute(
+        State(s.clone()),
+        scope,
+        Path(("1".into(), id)),
+        Json(serde_json::from_value(json!({ "note": note })).unwrap()),
+    )
+    .await
+    .map(|Json(v)| v)
+}
+
+async fn turns_of(s: &AppState, conversation: i64) -> Vec<crate::entities::ai_turns::Model> {
+    crate::entities::ai_turns::Entity::find()
+        .filter(crate::entities::ai_turns::Column::ConversationId.eq(conversation))
+        .filter(crate::entities::ai_turns::Column::Purpose.ne("introduction"))
+        .order_by_asc(crate::entities::ai_turns::Column::Id)
+        .all(&s.db)
+        .await
+        .unwrap()
+}
+
+async fn end_latest(s: &AppState, conversation: i64, state: &str) {
+    let latest = turns_of(s, conversation).await.pop().unwrap();
+    crate::entities::ai_turns::Entity::update_many()
+        .col_expr(
+            crate::entities::ai_turns::Column::State,
+            sea_orm::sea_query::Expr::value(state),
+        )
+        .filter(crate::entities::ai_turns::Column::Id.eq(latest.id))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    super::agent::on_turn_finished(s, conversation.into(), state)
+        .await
+        .unwrap();
+}
+
+async fn read(s: &AppState, id: Id) -> Value {
+    get(State(s.clone()), admin(1), Path(("1".into(), id)))
+        .await
+        .unwrap()
+        .0
+}
+
+#[tokio::test]
+async fn agents_work_items_in_a_shared_room_and_their_turns_move_the_item() {
+    let (dir, s) = setup().await;
+    let agent = test_agent(&s, dir.path()).await;
+    let clicker = second_member(&s).await;
+    let item = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"task","title":"Ship it","description":"Do the thing","due_date":"2026-12-24","assignee_kind":"agent","assignee_id":agent}),
+    )
+    .await;
+    let id = id_of(&item);
+
+    // First run: a group room with the clicker and the creator, linked at once.
+    let started = execute_as(&s, clicker.clone(), id, "").await.unwrap();
+    assert_eq!(started["status"], "in_progress");
+    assert_eq!(started["conversation_state"], "active");
+    let conversation: i64 = started["conversation_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_ne!(conversation, 0);
+    let room = crate::entities::ai_conversations::Entity::find_by_id(conversation)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(room.owner_id, 2);
+    assert!(room.title.starts_with("#1 Ship it"));
+    let mut members: Vec<i64> = crate::entities::ai_chat_members::Entity::find()
+        .filter(crate::entities::ai_chat_members::Column::ConversationId.eq(conversation))
+        .all(&s.db)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|m| m.user_id)
+        .collect();
+    members.sort();
+    assert_eq!(members, [1, 2]);
+    let sent = turns_of(&s, conversation).await;
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].prompt.contains("#1 Ship it") && sent[0].prompt.contains("Do the thing"));
+    assert!(sent[0].prompt.contains("2026-12-24"));
+
+    // Busy: not queued behind the running turn.
+    let busy = execute_as(&s, admin(1), id, "").await.unwrap_err();
+    assert_eq!(busy.0, 409);
+    assert_eq!(busy.2.unwrap().key, "collaboration.agent_busy");
+
+    // Completed → review, recorded as the Agent's.
+    end_latest(&s, conversation, "completed").await;
+    let reviewed = read(&s, id).await;
+    assert_eq!(reviewed["status"], "review");
+    assert_eq!(reviewed["blocked"], Value::Null);
+    let finished = events_of(&s, id)
+        .await
+        .into_iter()
+        .find(|e| e.action == "agent_finished")
+        .unwrap();
+    assert_eq!(finished.created_by, 0);
+
+    // Rework from review reuses the room and continues.
+    let again = execute_as(&s, admin(1), id, "Please add tests")
+        .await
+        .unwrap();
+    assert_eq!(again["status"], "in_progress");
+    assert_eq!(again["conversation_id"], started["conversation_id"]);
+    let latest = turns_of(&s, conversation).await.pop().unwrap();
+    assert!(
+        latest.prompt.contains("Continue working on #1")
+            && latest.prompt.contains("Please add tests")
+    );
+
+    // Failure and stop leave the status and show why it is stuck.
+    end_latest(&s, conversation, "failed").await;
+    let failed = read(&s, id).await;
+    assert_eq!(failed["status"], "in_progress");
+    assert_eq!(failed["blocked"]["kind"], "failed");
+    end_latest(&s, conversation, "cancelled").await;
+    assert_eq!(read(&s, id).await["blocked"]["kind"], "stopped");
+
+    // Continuing after each failure sends a new message every time.
+    for round in 0..2 {
+        let before = turns_of(&s, conversation).await.len();
+        execute_as(&s, admin(1), id, "").await.unwrap();
+        assert_eq!(
+            turns_of(&s, conversation).await.len(),
+            before + 1,
+            "round {round}"
+        );
+        end_latest(&s, conversation, "failed").await;
+    }
+}
+
+#[tokio::test]
+async fn a_failed_send_keeps_the_room_and_a_retry_reuses_it() {
+    let (dir, s) = setup().await;
+    let agent = test_agent(&s, dir.path()).await;
+    let item = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"defect","title":"Bug","severity":"major","assignee_kind":"agent","assignee_id":agent}),
+    )
+    .await;
+    let id = id_of(&item);
+    let started = execute_as(&s, admin(1), id, "").await.unwrap();
+    let conversation: i64 = started["conversation_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    end_latest(&s, conversation, "completed").await;
+    // The room's Agent row is gone: sending fails, nothing else changes.
+    let set_state = |state: &'static str| {
+        let s = s.clone();
+        async move {
+            crate::entities::ai_chat_agents::Entity::update_many()
+                .col_expr(
+                    crate::entities::ai_chat_agents::Column::State,
+                    sea_orm::sea_query::Expr::value(state),
+                )
+                .filter(crate::entities::ai_chat_agents::Column::ConversationId.eq(conversation))
+                .exec(&s.db)
+                .await
+                .unwrap();
+        }
+    };
+    set_state("removed").await;
+    assert!(execute_as(&s, admin(1), id, "").await.is_err());
+    let kept = read(&s, id).await;
+    assert_eq!(kept["status"], "review");
+    assert_eq!(kept["conversation_id"], started["conversation_id"]);
+    set_state("active").await;
+    let retried = execute_as(&s, admin(1), id, "").await.unwrap();
+    assert_eq!(retried["conversation_id"], started["conversation_id"]);
+    assert_eq!(retried["status"], "in_progress");
+
+    // Only Agent-assigned, unfinished tasks/defects can be handed over.
+    let human = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"task","title":"Mine","assignee_kind":"user","assignee_id":"1"}),
+    )
+    .await;
+    let error = execute_as(&s, admin(1), id_of(&human), "")
+        .await
+        .unwrap_err();
+    assert_eq!(error.2.unwrap().key, "collaboration.not_executable");
+}
+
+#[tokio::test]
+async fn a_reassigned_item_ignores_its_old_room() {
+    let (dir, s) = setup().await;
+    let agent = test_agent(&s, dir.path()).await;
+    let item = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"task","title":"Moved","assignee_kind":"agent","assignee_id":agent}),
+    )
+    .await;
+    let id = id_of(&item);
+    let started = execute_as(&s, admin(1), id, "").await.unwrap();
+    let conversation: i64 = started["conversation_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let moved = patch(
+        &s,
+        admin(1),
+        id,
+        json!({"assignee_kind":"user","assignee_id":"1"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(moved["conversation_id"], "0");
+    end_latest(&s, conversation, "completed").await;
+    let after = read(&s, id).await;
+    assert_eq!(after["status"], "in_progress");
+    assert_eq!(after["blocked"], Value::Null);
+}
+
+#[tokio::test]
+async fn joining_lets_a_non_member_read_the_room() {
+    let (dir, s) = setup().await;
+    let agent = test_agent(&s, dir.path()).await;
+    let item = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"task","title":"Watch","assignee_kind":"agent","assignee_id":agent}),
+    )
+    .await;
+    let id = id_of(&item);
+    let outsider = second_member(&s).await;
+    let error = super::agent::join(State(s.clone()), outsider.clone(), Path(("1".into(), id)))
+        .await
+        .unwrap_err();
+    assert_eq!(error.2.unwrap().key, "collaboration.no_conversation");
+    let started = execute_as(&s, admin(1), id, "").await.unwrap();
+    let conversation: Id = serde_json::from_value(started["conversation_id"].clone()).unwrap();
+    let call = || crate::platform_tools::Call {
+        method: "GET".into(),
+        path: format!("/conversations/{conversation}"),
+        ..Default::default()
+    };
+    let hidden = crate::platform_tools::dispatch(&s, outsider.clone(), call())
+        .await
+        .unwrap();
+    assert_eq!(hidden["status"], 404);
+    super::agent::join(State(s.clone()), outsider.clone(), Path(("1".into(), id)))
+        .await
+        .unwrap();
+    let visible = crate::platform_tools::dispatch(&s, outsider.clone(), call())
+        .await
+        .unwrap();
+    assert_eq!(visible["status"], 200, "{visible}");
+    // Joining twice is harmless.
+    super::agent::join(State(s.clone()), outsider, Path(("1".into(), id)))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn assignees_list_members_and_enabled_agents_to_readers() {
+    let (dir, s) = setup().await;
+    let agent = test_agent(&s, dir.path()).await;
+    let Json(value) = assignee_options(State(s.clone()), viewer(1)).await.unwrap();
+    let items = value["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["kind"], "user");
+    assert_eq!(items[0]["name"], "Owner 1");
+    assert_eq!(items[1]["kind"], "agent");
+    assert_eq!(items[1]["id"], json!(agent));
+    let Json(other) = assignee_options(State(s.clone()), admin(2)).await.unwrap();
+    assert_eq!(other["items"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn lists_items_due_within_a_calendar_range() {
+    let (_dir, s) = setup().await;
+    for (title, due) in [
+        ("a", "2026-11-30"),
+        ("b", "2026-12-01"),
+        ("c", "2026-12-31"),
+        ("d", "2027-01-01"),
+        ("e", ""),
+    ] {
+        create_item(
+            &s,
+            admin(1),
+            json!({"kind":"task","title":title,"due_date":due}),
+        )
+        .await;
+    }
+    let query = |pairs: &[(&str, &str)]| {
+        Query(
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect::<HashMap<_, _>>(),
+        )
+    };
+    let Json(month) = list(
+        State(s.clone()),
+        admin(1),
+        query(&[
+            ("due_from", "2026-12-01"),
+            ("due_to", "2026-12-31"),
+            ("sort", "due_date"),
+        ]),
+    )
+    .await
+    .unwrap();
+    let titles: Vec<&str> = month["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["b", "c"]);
+    let error = list(State(s.clone()), admin(1), query(&[("due_from", "12/01")]))
+        .await
+        .unwrap_err();
+    assert_eq!(error.0, 400);
+}

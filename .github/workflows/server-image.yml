@@ -89,7 +89,10 @@ jobs:
         with:
           context: .
           target: runtime
-          provenance: false
+          # Each architecture carries an SBOM and full SLSA provenance as
+          # attestation manifests next to the image.
+          provenance: mode=max
+          sbom: true
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
@@ -113,6 +116,8 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       packages: write
+      # Keyless cosign signing: the workflow's OIDC identity is the signer.
+      id-token: write
     env:
       RELEASE_TAG: ${{ needs.build.outputs.release }}
     steps:
@@ -128,6 +133,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish the version and move latest to it
+        id: publish
         shell: bash
         run: |
           amd64=$(cat digests/amd64); arm64=$(cat digests/arm64)
@@ -135,6 +141,7 @@ jobs:
           # Re-running a release (e.g. to retry asset uploads) keeps the existing image.
           if docker buildx imagetools inspect "$IMAGE:$RELEASE_TAG" --raw > existing.json 2> inspect-error.txt; then
             echo "::notice::$IMAGE:$RELEASE_TAG is already published; keeping it unchanged"
+            echo "digest=$(docker buildx imagetools inspect "$IMAGE:$RELEASE_TAG" --format '{{json .Manifest}}' | jq -r .digest)" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           grep -Eqi 'not found|manifest_unknown|manifest unknown' inspect-error.txt || { cat inspect-error.txt; exit 1; }
@@ -143,10 +150,28 @@ jobs:
           docker buildx imagetools inspect "$IMAGE:$RELEASE_TAG" --raw > version.json
           jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"]' version.json
           docker buildx imagetools inspect "$IMAGE:$RELEASE_TAG"
+          echo "digest=$(docker buildx imagetools inspect "$IMAGE:$RELEASE_TAG" --format '{{json .Manifest}}' | jq -r .digest)" >> "$GITHUB_OUTPUT"
+      # Only tag pushes are signed: the verified identity is this workflow at a
+      # release tag, so a manual re-run from a branch cannot vouch for an image.
+      - uses: sigstore/cosign-installer@v3
+        if: github.ref_type == 'tag'
+      - name: Sign the published index and verify the signature
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          DIGEST: ${{ steps.publish.outputs.digest }}
+        run: |
+          [[ "$DIGEST" == sha256:* ]] || { echo "::error::No published digest to sign"; exit 1; }
+          cosign sign --yes "$IMAGE@$DIGEST"
+          cosign verify "$IMAGE@$DIGEST" \
+            --certificate-identity-regexp 'https://github.com/.+/.github/workflows/server-image.yml@refs/tags/.*' \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          echo "::notice::Signed $IMAGE@$DIGEST"
 
   # Remove registry entries no version uses: commit images (sha-*), build
   # scratch tags and untagged leftovers. Entries referenced by a version or
-  # latest (including their per-architecture images) are always kept.
+  # latest (including their per-architecture images and SBOM/provenance
+  # attestations) are always kept, as are cosign signatures of kept digests.
   prune:
     needs: publish
     runs-on: ubuntu-24.04
@@ -185,6 +210,9 @@ jobs:
             | .[]
             | select((.metadata.container.tags | any(test("^v[0-9]") or . == "latest")) | not)
             | select(.name as $d | $k | index($d) | not)
+            | select((.metadata.container.tags | any(
+                test("^sha256-[0-9a-f]{64}[.](sig|att|sbom)$")
+                and (("sha256:" + .[7:71]) as $s | $k | index($s)))) | not)
             | "\(.id) \(.name) \(.metadata.container.tags | join(","))"' all.json > delete.txt
           echo "Keeping $kept digests; deleting $(wc -l < delete.txt) versions"
           while read -r id digest tags; do

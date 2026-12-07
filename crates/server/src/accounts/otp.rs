@@ -542,7 +542,7 @@ pub async fn login(
     login_guards::Entity::delete_by_id(key).exec(&tx).await?;
     guard::succeeded(&tx, &user.email).await?;
     let id = Id::from(user.id);
-    let session = auth::start_session(&s, &id, &tx).await?;
+    let session = auth::start_session_with(&s, &id, &tx, &ip, &auth::user_agent(&headers)).await?;
     users::Entity::update_many()
         .col_expr(
             users::Column::LastLoginAt,

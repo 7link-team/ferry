@@ -5782,6 +5782,249 @@
     "permission": "variables.reveal"
   },
   {
+    "path": "/work-items",
+    "method": "GET",
+    "handler": "api::list",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn list(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(mut raw): Query<HashMap<String, String>>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.delete",
+      "collaboration.read"
+    ],
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "q",
+        "kind": "search"
+      },
+      {
+        "name": "page",
+        "kind": "page"
+      },
+      {
+        "name": "page_size",
+        "kind": "page_size"
+      },
+      {
+        "name": "sort",
+        "kind": "sort",
+        "options": [
+          "number",
+          "-number",
+          "rank",
+          "-rank",
+          "due_date",
+          "-due_date",
+          "start_date",
+          "-start_date",
+          "priority",
+          "-priority",
+          "created_at",
+          "-created_at",
+          "updated_at",
+          "-updated_at"
+        ]
+      },
+      {
+        "name": "kind",
+        "kind": "filter"
+      },
+      {
+        "name": "status",
+        "kind": "filter"
+      },
+      {
+        "name": "priority",
+        "kind": "filter"
+      },
+      {
+        "name": "assignee_kind",
+        "kind": "filter"
+      },
+      {
+        "name": "assignee_id",
+        "kind": "filter"
+      },
+      {
+        "name": "parent_id",
+        "kind": "filter"
+      }
+    ]
+  },
+  {
+    "path": "/work-items",
+    "method": "POST",
+    "handler": "api::create",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn create(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(body): Json<Body>,\n) -> Result<(StatusCode, Json<Value>)>",
+    "definitions": [
+      "struct Body {\n    kind: Option<String>,\n    parent_id: Option<Id>,\n    title: Option<String>,\n    description: Option<String>,\n    priority: Option<String>,\n    severity: Option<String>,\n    assignee_kind: Option<String>,\n    assignee_id: Option<Id>,\n    start_date: Option<String>,\n    due_date: Option<String>,\n    estimate_minutes: Option<i32>,\n    blocked_reason: Option<String>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.create"
+    ],
+    "permission": "collaboration.create"
+  },
+  {
+    "path": "/work-items-assignees",
+    "method": "GET",
+    "handler": "api::assignee_options",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn assignee_options(State(s): State<AppState>, scope: Scope) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "Who a work item can be assigned to: active members and enabled Agents the\ncaller can see. Served here so assigning needs no member/Agent admin rights.",
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/work-items-overview",
+    "method": "GET",
+    "handler": "overview::overview",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn overview(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(params): Query<Params>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct Params {\n    #[serde(default)]\n    from: String,\n    #[serde(default)]\n    to: String,\n    #[serde(default)]\n    goal: Option<Id>,\n    #[serde(default)]\n    assignee_kind: String,\n    #[serde(default)]\n    assignee_id: Option<Id>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "from",
+        "kind": "param"
+      },
+      {
+        "name": "to",
+        "kind": "param"
+      },
+      {
+        "name": "goal",
+        "kind": "param"
+      },
+      {
+        "name": "assignee_kind",
+        "kind": "param"
+      },
+      {
+        "name": "assignee_id",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/work-items/{id}",
+    "method": "DELETE",
+    "handler": "api::remove",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn remove(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<StatusCode>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.delete"
+    ],
+    "permission": "collaboration.delete"
+  },
+  {
+    "path": "/work-items/{id}",
+    "method": "GET",
+    "handler": "api::get",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn get(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/work-items/{id}",
+    "method": "PATCH",
+    "handler": "api::update",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn update(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<Body>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct Body {\n    kind: Option<String>,\n    parent_id: Option<Id>,\n    title: Option<String>,\n    description: Option<String>,\n    priority: Option<String>,\n    severity: Option<String>,\n    assignee_kind: Option<String>,\n    assignee_id: Option<Id>,\n    start_date: Option<String>,\n    due_date: Option<String>,\n    estimate_minutes: Option<i32>,\n    blocked_reason: Option<String>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.update"
+    ],
+    "permission": "collaboration.update"
+  },
+  {
+    "path": "/work-items/{id}/events",
+    "method": "GET",
+    "handler": "api::events",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn events(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/work-items/{id}/execute",
+    "method": "POST",
+    "handler": "agent::execute",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn execute(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<ExecuteBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct ExecuteBody {\n    #[serde(default)]\n    note: String,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.update",
+      "conversations.run"
+    ],
+    "permission": "collaboration.update"
+  },
+  {
+    "path": "/work-items/{id}/join",
+    "method": "POST",
+    "handler": "agent::join",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn join(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<StatusCode>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.update",
+      "conversations.read"
+    ],
+    "documentation": "Adds the caller to the item's room so they can read, approve and answer.",
+    "permission": "collaboration.update"
+  },
+  {
+    "path": "/work-items/{id}/rank",
+    "method": "POST",
+    "handler": "api::rank",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn rank(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<RankBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct RankBody {\n    #[serde(default)]\n    before_id: Option<Id>,\n    #[serde(default)]\n    after_id: Option<Id>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.read",
+      "collaboration.update"
+    ],
+    "documentation": "Places an item between the card above it (`before_id`) and the card below\nit (`after_id`) in its own column. Either may be omitted at a column edge.",
+    "permission": "collaboration.update"
+  },
+  {
+    "path": "/work-items/{id}/transition",
+    "method": "POST",
+    "handler": "api::transition",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn transition(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<TransitionBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct TransitionBody {\n    to: String,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.update"
+    ],
+    "permission": "collaboration.update"
+  },
+  {
     "path": "/workflow-definition-format",
     "method": "GET",
     "handler": "definition_format",
