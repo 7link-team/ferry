@@ -1082,3 +1082,40 @@ pub async fn rank(
     tx.commit().await?;
     Ok(Json(value))
 }
+
+/// Who a work item can be assigned to: active members and enabled Agents the
+/// caller can see. Served here so assigning needs no member/Agent admin rights.
+pub async fn assignee_options(State(s): State<AppState>, scope: Scope) -> Result<Json<Value>> {
+    scope.require("collaboration.read")?;
+    let member_ids: Vec<i64> = workspace_members::Entity::find()
+        .select_only()
+        .column(workspace_members::Column::UserId)
+        .filter(workspace_members::Column::WorkspaceId.eq(scope.workspace_id))
+        .filter(workspace_members::Column::State.eq("active"))
+        .into_tuple()
+        .all(&s.db)
+        .await?;
+    let people = users::Entity::find()
+        .filter(users::Column::Id.is_in(member_ids.clone()))
+        .filter(users::Column::Active.eq(1))
+        .order_by_asc(users::Column::Name)
+        .all(&s.db)
+        .await?;
+    let avatars = crate::accounts::preferences::avatars(&s.db, member_ids).await?;
+    let agents = ai_agents::Entity::find()
+        .filter(ai_agents::Column::WorkspaceId.eq(scope.workspace_id))
+        .filter(ai_agents::Column::State.eq("enabled"))
+        .order_by_asc(ai_agents::Column::Name)
+        .all(&s.db)
+        .await?
+        .into_iter()
+        .filter(|a| a.visibility == "workspace" || a.owner_id == i64::from(scope.user.id));
+    let mut items: Vec<Value> = people
+        .iter()
+        .map(|u| json!({"kind":"user","id":Id::from(u.id),"name":u.name,"avatar":avatars.get(&u.id)}))
+        .collect();
+    items.extend(agents.map(|a| {
+        json!({"kind":"agent","id":Id::from(a.id),"name":a.name,"avatar":a.avatar.as_deref().and_then(|v| serde_json::from_str::<Value>(v).ok())})
+    }));
+    Ok(Json(json!({"items": items})))
+}

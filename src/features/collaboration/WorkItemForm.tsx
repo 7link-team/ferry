@@ -1,0 +1,99 @@
+import type { ReactNode } from "react";
+import { Input } from "../../shared/ui/input";
+import { AssigneePicker, assigneeValue, parseAssignee } from "./AssigneePicker";
+import type { WorkItemInput } from "./api";
+import { ct, hours, KINDS, PRIORITIES, SEVERITIES, type Assignee, type Kind, type WorkItem } from "./types";
+
+export type Draft = Required<Pick<WorkItemInput, "kind" | "parent_id" | "title" | "description" | "priority" | "severity" | "assignee_kind" | "assignee_id" | "start_date" | "due_date" | "estimate_minutes" | "blocked_reason">>;
+
+export const blankDraft = (kind: Kind = "task", parent_id = "0"): Draft => ({
+  kind, parent_id, title: "", description: "", priority: "medium", severity: kind === "defect" ? "major" : "",
+  assignee_kind: "", assignee_id: "0", start_date: "", due_date: "", estimate_minutes: 0, blocked_reason: "",
+});
+export const draftOf = (item: WorkItem): Draft => ({
+  kind: item.kind, parent_id: item.parent_id, title: item.title, description: item.description, priority: item.priority,
+  severity: item.severity, assignee_kind: item.assignee_kind, assignee_id: item.assignee_id, start_date: item.start_date,
+  due_date: item.due_date, estimate_minutes: item.estimate_minutes, blocked_reason: item.blocked_reason,
+});
+
+/** Changing the type clears what the new type does not use (design §10 字段联动). */
+export function switchKind(draft: Draft, kind: Kind): Draft {
+  const next = { ...draft, kind };
+  if (kind !== "defect") next.severity = "";
+  else if (!next.severity) next.severity = "major";
+  if (kind === "goal") {
+    next.estimate_minutes = 0;
+    if (next.assignee_kind === "agent") Object.assign(next, { assignee_kind: "", assignee_id: "0" });
+  }
+  return next;
+}
+
+/** Only fields that differ, so a PATCH never overwrites someone else's edit. */
+export function changes(before: Draft, after: Draft): WorkItemInput {
+  return Object.fromEntries(Object.entries(after).filter(([key, value]) => before[key as keyof Draft] !== value)) as WorkItemInput;
+}
+
+function Field({ id, label, children, wide = false, help }: { id: string; label: string; children: ReactNode; wide?: boolean; help?: string }) {
+  return <div className={wide ? "sm:col-span-2" : undefined}>
+    <label htmlFor={id} className="mb-1 block text-sm font-medium">{label}</label>
+    {children}
+    {help && <p className="mt-1 text-xs text-muted-foreground">{help}</p>}
+  </div>;
+}
+const control = "min-h-11 w-full min-w-0 rounded-md border bg-background px-2 text-base sm:min-h-9 sm:text-sm";
+
+export function WorkItemForm({ draft, goals, assignees, readOnly, onChange }: {
+  draft: Draft;
+  /** Goals this item may sit under (the item itself excluded by the caller). */
+  goals: WorkItem[];
+  assignees: Assignee[];
+  readOnly: boolean;
+  onChange: (draft: Draft) => void;
+}) {
+  const patch = (values: Partial<Draft>) => onChange({ ...draft, ...values });
+  const goal = draft.kind === "goal";
+  return <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+    <Field id="wi-kind" label={ct("kind")}>
+      <select id="wi-kind" className={control} value={draft.kind} disabled={readOnly} onChange={event => onChange(switchKind(draft, event.target.value as Kind))}>
+        {KINDS.map(kind => <option key={kind} value={kind}>{ct(`kind.${kind}`)}</option>)}
+      </select>
+    </Field>
+    <Field id="wi-parent" label={ct("parent")}>
+      <select id="wi-parent" className={control} value={draft.parent_id} disabled={readOnly} onChange={event => patch({ parent_id: event.target.value })}>
+        <option value="0">{ct("none")}</option>
+        {goals.map(g => <option key={g.id} value={g.id}>#{g.number} {g.title}</option>)}
+      </select>
+    </Field>
+    <Field id="wi-title" label={ct("title")} wide>
+      <Input id="wi-title" className="min-h-11 sm:min-h-9" maxLength={200} required value={draft.title} readOnly={readOnly} onChange={event => patch({ title: event.target.value })} />
+    </Field>
+    <Field id="wi-priority" label={ct("priority")}>
+      <select id="wi-priority" className={control} value={draft.priority} disabled={readOnly} onChange={event => patch({ priority: event.target.value as Draft["priority"] })}>
+        {PRIORITIES.map(p => <option key={p} value={p}>{ct(`priority.${p}`)}</option>)}
+      </select>
+    </Field>
+    {draft.kind === "defect" && <Field id="wi-severity" label={ct("severity")}>
+      <select id="wi-severity" className={control} value={draft.severity} disabled={readOnly} onChange={event => patch({ severity: event.target.value })}>
+        {SEVERITIES.map(s => <option key={s} value={s}>{ct(`severity.${s}`)}</option>)}
+      </select>
+    </Field>}
+    <Field id="wi-assignee" label={goal ? ct("owner") : ct("assignee")}>
+      <AssigneePicker id="wi-assignee" label={goal ? ct("owner") : ct("assignee")} value={assigneeValue(draft.assignee_kind, draft.assignee_id)} options={assignees} membersOnly={goal} disabled={readOnly} onChange={value => patch(parseAssignee(value))} />
+    </Field>
+    <Field id="wi-start" label={ct("start")}>
+      <Input id="wi-start" type="date" className="min-h-11 sm:min-h-9" value={draft.start_date} max={draft.due_date || undefined} readOnly={readOnly} onChange={event => patch({ start_date: event.target.value })} />
+    </Field>
+    <Field id="wi-due" label={ct("due")}>
+      <Input id="wi-due" type="date" className="min-h-11 sm:min-h-9" value={draft.due_date} min={draft.start_date || undefined} readOnly={readOnly} onChange={event => patch({ due_date: event.target.value })} />
+    </Field>
+    {!goal && <Field id="wi-estimate" label={ct("estimate")}>
+      <Input id="wi-estimate" type="number" min={0} max={1666} step={0.5} inputMode="decimal" className="min-h-11 sm:min-h-9" value={draft.estimate_minutes ? hours(draft.estimate_minutes) : ""} readOnly={readOnly} onChange={event => patch({ estimate_minutes: Math.max(0, Math.round(Number(event.target.value || 0) * 60)) })} />
+    </Field>}
+    <Field id="wi-blocked" label={ct("blockedReason")} wide help={ct("blockedReasonHelp")}>
+      <Input id="wi-blocked" className="min-h-11 sm:min-h-9" maxLength={500} value={draft.blocked_reason} readOnly={readOnly} onChange={event => patch({ blocked_reason: event.target.value })} />
+    </Field>
+    <Field id="wi-description" label={ct("description")} wide>
+      <textarea id="wi-description" className="min-h-28 w-full min-w-0 rounded-md border bg-background px-3 py-2 text-base sm:text-sm" maxLength={20000} value={draft.description} readOnly={readOnly} onChange={event => patch({ description: event.target.value })} />
+    </Field>
+  </div>;
+}

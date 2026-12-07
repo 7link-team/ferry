@@ -45,6 +45,17 @@ export const nav: NavGroup[] = [
     items: [{key:"conversations",get label(){return commonText("conversations:nav");},resource:"conversations",permission:"conversations.read"}],
   },
   {
+    key: "collaboration",
+    get label() { return commonText("collaboration:nav"); },
+    items: (["overview", "board", "calendar", "list"] as const).map(view => ({
+      key: view,
+      get label() { return commonText(`collaboration:view.${view}`); },
+      resource: "work-items",
+      params: { view },
+      permission: "collaboration.read",
+    })),
+  },
+  {
     key: "deploy",
     get label() { return commonText("nav.applications"); },
     items: [

@@ -30,4 +30,8 @@ pub fn routes() -> Router<AppState> {
         .route("/{workspace}/work-items/{id}/execute", post(agent::execute))
         .route("/{workspace}/work-items/{id}/join", post(agent::join))
         .route("/{workspace}/work-items-overview", get(overview::overview))
+        .route(
+            "/{workspace}/work-items-assignees",
+            get(api::assignee_options),
+        )
 }

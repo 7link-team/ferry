@@ -1070,3 +1070,18 @@ async fn joining_lets_a_non_member_read_the_room() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn assignees_list_members_and_enabled_agents_to_readers() {
+    let (dir, s) = setup().await;
+    let agent = test_agent(&s, dir.path()).await;
+    let Json(value) = assignee_options(State(s.clone()), viewer(1)).await.unwrap();
+    let items = value["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["kind"], "user");
+    assert_eq!(items[0]["name"], "Owner 1");
+    assert_eq!(items[1]["kind"], "agent");
+    assert_eq!(items[1]["id"], json!(agent));
+    let Json(other) = assignee_options(State(s.clone()), admin(2)).await.unwrap();
+    assert_eq!(other["items"].as_array().unwrap().len(), 1);
+}
