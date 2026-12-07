@@ -8,6 +8,7 @@ mod access_addresses;
 mod account_email_verification;
 mod account_otp;
 mod account_preferences;
+mod account_security;
 mod agent_models;
 mod ai_agents;
 mod ai_model_cli_options;
@@ -237,6 +238,7 @@ impl MigratorTrait for Migrator {
             Box::new(chat_external_agents::Migration),
             Box::new(shared_channels::Migration),
             Box::new(relay_summaries::Migration),
+            Box::new(account_security::Migration),
         ]
     }
 }

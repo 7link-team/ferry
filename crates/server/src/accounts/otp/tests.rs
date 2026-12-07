@@ -118,6 +118,8 @@ async fn fixture() -> (tempfile::TempDir, AppState) {
             created_at: Set(0),
             seen_at: Set(0),
             expires_at: Set(db::now() + auth::SESSION_MS),
+            ip: Set(String::new()),
+            user_agent: Set(String::new()),
         })
         .exec(&s.db)
         .await

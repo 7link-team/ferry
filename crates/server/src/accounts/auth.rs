@@ -519,6 +519,8 @@ pub(crate) async fn start_session(
         created_at: Set(now),
         seen_at: Set(now),
         expires_at: Set(now + access_ms),
+        ip: Set(String::new()),
+        user_agent: Set(String::new()),
     })
     .exec(conn)
     .await?;

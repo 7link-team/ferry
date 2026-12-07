@@ -487,6 +487,8 @@ async fn expired_access_does_not_delete_a_session_with_a_live_refresh_grant() {
         created_at: Set(db::now()),
         seen_at: Set(db::now()),
         expires_at: Set(db::now() - 1),
+        ip: Set(String::new()),
+        user_agent: Set(String::new()),
     })
     .exec(&s.db)
     .await
@@ -567,6 +569,8 @@ async fn authenticated_requests_do_not_slide_the_existing_session_deadline() {
         created_at: Set(db::now()),
         seen_at: Set(db::now()),
         expires_at: Set(deadline),
+        ip: Set(String::new()),
+        user_agent: Set(String::new()),
     })
     .exec(&s.db)
     .await
@@ -603,6 +607,8 @@ async fn last_seen_is_written_at_most_once_a_minute() {
         created_at: Set(recent),
         seen_at: Set(recent),
         expires_at: Set(db::now() + 100_000),
+        ip: Set(String::new()),
+        user_agent: Set(String::new()),
     })
     .exec(&s.db)
     .await
