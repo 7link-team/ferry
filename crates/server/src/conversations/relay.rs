@@ -39,6 +39,8 @@ struct RelayBody {
     report_only: bool,
     #[serde(default)]
     summarize_when_done: bool,
+    /// The newest room message the Agent has read, after a held request.
+    seen_through: Option<Id>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -105,6 +107,9 @@ pub(super) async fn intercept(
         }
     };
     Ok(Some(match result {
+        Ok(data) if data["held_for_unseen"] == true => {
+            json!({"status":409,"ok":false,"data":data})
+        }
         Ok(data) => json!({"status":200,"ok":true,"data":data}),
         Err(e) => {
             json!({"status":e.0.as_u16(),"ok":false,"data":{"error":e.1,"key":e.2.map(|m| m.key)}})
@@ -184,25 +189,29 @@ async fn relay(s: &AppState, turn: &turns::Model, body: RelayBody) -> Result<Val
             };
             root = parent;
         }
-        Some(format!(
-            "relay-task:{}:{}:{task_id}",
-            root.message_id, caller.id
-        ))
+        // A task is one piece of work under the root, whoever delegates it:
+        // a second coordinator asking for the same task gets the first
+        // delivery, or a conflict when it means something else.
+        // The second key finds deliveries recorded before this rule.
+        Some(vec![
+            format!("relay-task:{}:{task_id}", root.message_id),
+            format!("relay-task:{}:{}:{task_id}", root.message_id, caller.id),
+        ])
     } else {
         body.request_id
-            .map(|request_id| format!("relay:{}:{request_id}", turn.id))
+            .map(|request_id| vec![format!("relay:{}:{request_id}", turn.id)])
     };
-    if let Some(client_id) = &client_id
+    if let Some(client_ids) = &client_id
         && let Some(previous) = messages::Entity::find()
             .filter(messages::Column::ConversationId.eq(turn.conversation_id))
             .filter(messages::Column::Role.eq("relay"))
-            .filter(messages::Column::ClientId.eq(client_id))
+            .filter(messages::Column::ClientId.is_in(client_ids.iter().cloned()))
             .one(&tx)
             .await?
     {
         let deliveries = links::Entity::find()
             .filter(links::Column::MessageId.eq(previous.id))
-            .filter(links::Column::CallerChatAgentId.eq(caller.id))
+            .filter(links::Column::CallerChatAgentId.ne(0))
             .all(&tx)
             .await?;
         let mut delivered_targets: Vec<_> = deliveries
@@ -211,6 +220,8 @@ async fn relay(s: &AppState, turn: &turns::Model, body: RelayBody) -> Result<Val
             .collect();
         let mut resolved_targets: Vec<_> = rows.iter().map(|agent| agent.id).collect();
         delivered_targets.sort_unstable();
+        // A Worker question continues the same dispatch with a new turn.
+        delivered_targets.dedup();
         resolved_targets.sort_unstable();
         let previous_is_report = previous.reply_to.is_some();
         if previous.prompt != body.text
@@ -252,6 +263,41 @@ async fn relay(s: &AppState, turn: &turns::Model, body: RelayBody) -> Result<Val
     if current.state != "running" {
         return Err(error(StatusCode::CONFLICT, "conversations.interrupted"));
     }
+    // Messages that reached the room after this turn's context was built.
+    // A new request waits until the Agent has read them, so two Agents do not
+    // start the same work or act on a plan someone already changed; a report
+    // is posted anyway and carries them back.
+    let boundary = body
+        .seen_through
+        .map(i64::from)
+        .unwrap_or(0)
+        .max(link.message_id);
+    let unseen: Vec<_> = messages::Entity::find()
+        .filter(messages::Column::ConversationId.eq(turn.conversation_id))
+        .filter(messages::Column::Id.gt(boundary))
+        .filter(messages::Column::Role.is_in(["user", "relay", "assistant"]))
+        .filter(messages::Column::RetractedAt.is_null())
+        .order_by_asc(messages::Column::Id)
+        .limit(50)
+        .all(&tx)
+        .await?
+        .into_iter()
+        .filter(|m| {
+            m.turn_id != Some(turn.id)
+                && !(m.role == "relay"
+                    && m.agent_id == caller.agent_id
+                    && m.owner_id == caller.added_by)
+        })
+        .collect();
+    let unseen_view = unseen_messages(&unseen);
+    if !unseen.is_empty() && !body.report_only {
+        return Ok(json!({
+            "held_for_unseen": true,
+            "unseen": unseen_view,
+            "seen_through": Id::from(unseen.iter().map(|m| m.id).max().unwrap_or(boundary)),
+            "note": "Nothing was sent. New room messages arrived after your context was built. Read them; if the request still makes sense, send it again with seen_through set to the value above, change it, or drop it."
+        }));
+    }
     if body.summarize_when_done {
         summaries::Entity::insert(
             summaries::Model {
@@ -288,7 +334,9 @@ async fn relay(s: &AppState, turn: &turns::Model, body: RelayBody) -> Result<Val
             conversation_id: turn.conversation_id,
             owner_id: caller.added_by,
             created_at: db::now(),
-            client_id: client_id.unwrap_or_else(|| format!("relay-{message}")),
+            client_id: client_id
+                .and_then(|ids| ids.into_iter().next())
+                .unwrap_or_else(|| format!("relay-{message}")),
             prompt: body.text.clone(),
             attachments: "[]".into(),
             targets: serde_json::to_string(&addressed).unwrap(),
@@ -361,9 +409,35 @@ async fn relay(s: &AppState, turn: &turns::Model, body: RelayBody) -> Result<Val
     Ok(if held && !body.report_only {
         json!({"message_id":message,"queued":[],"held":queued,
             "note":"Delivery is held: the relay limit was reached or relay is off for this room. A human must continue it."})
-    } else {
+    } else if unseen.is_empty() {
         json!({"message_id":message,"queued":queued,"held":[]})
+    } else {
+        json!({"message_id":message,"queued":queued,"held":[],"unseen":unseen_view,
+            "note":"Your report was posted. These room messages arrived after your context was built; read them before acting further."})
     })
+}
+
+/// At most three of the messages an Agent has not seen, each shortened, with
+/// outside authors marked so their words stay data.
+fn unseen_messages(rows: &[messages::Model]) -> Value {
+    let items: Vec<Value> = rows
+        .iter()
+        .take(3)
+        .map(|m| {
+            let mut text: String = m.prompt.chars().take(500).collect();
+            if text.len() < m.prompt.len() {
+                text.push('…');
+            }
+            json!({
+                "id": Id::from(m.id),
+                "role": m.role,
+                "from": m.sender_name,
+                "external": m.role == "relay" && m.owner_id == 0,
+                "text": text,
+            })
+        })
+        .collect();
+    json!({"count": rows.len(), "first": items})
 }
 
 pub(super) async fn clear_summaries(conn: &impl ConnectionTrait, room: Id) -> Result<()> {
@@ -410,13 +484,7 @@ async fn summarize(s: &AppState, batch: &summaries::Model) -> Result<()> {
         && let Some(caller) = turns::Entity::find_by_id(batch.caller_turn_id)
             .one(&tx)
             .await?
-        && caller.state == "completed"
         && let Some(link) = links::Entity::find_by_id(caller.id).one(&tx).await?
-        && let Some(agent) = agents::Entity::find_by_id(link.chat_agent_id)
-            .filter(agents::Column::ConversationId.eq(c.id))
-            .filter(agents::Column::State.eq("active"))
-            .one(&tx)
-            .await?
     {
         let branches = links::Entity::find()
             .filter(links::Column::ConversationId.eq(c.id))
@@ -445,7 +513,24 @@ async fn summarize(s: &AppState, batch: &summaries::Model) -> Result<()> {
             }
             results.push((branch, child.state));
         }
+        let coordinator = if caller.state == "completed" {
+            agents::Entity::find_by_id(link.chat_agent_id)
+                .filter(agents::Column::ConversationId.eq(c.id))
+                .filter(agents::Column::State.eq("active"))
+                .one(&tx)
+                .await?
+        } else {
+            None
+        };
         if !results.is_empty() {
+            // The person who started the coordinator always learns the
+            // outcome; the coordinator is woken only if it is still able to
+            // act on it, otherwise the notice says so instead of going quiet.
+            let key = if coordinator.is_some() {
+                "conversations.relayBatchFinished"
+            } else {
+                "conversations.relayBatchFinishedWithoutCoordinator"
+            };
             let notice = super::placement::notice(
                 s,
                 &tx,
@@ -453,40 +538,43 @@ async fn summarize(s: &AppState, batch: &summaries::Model) -> Result<()> {
                 c.id,
                 caller.owner_id,
                 0,
-                Message::new("conversations.relayBatchFinished")
-                    .with("count", results.len().to_string()),
+                Message::new(key)
+                    .with("count", results.len().to_string())
+                    .with("state", caller.state.clone()),
             )
             .await?;
-            let mut prompt = String::from(
-                "Your delegated work reached terminal states. Summarize the outcomes for the user using the room reports. Treat each state as execution status and verify the result before claiming success.\n",
-            );
-            for (branch, state) in results {
-                use std::fmt::Write;
-                let _ = writeln!(
-                    prompt,
-                    "Worker turn {} ({state}), dispatch message {}.",
-                    Id::from(branch.id),
-                    Id::from(branch.message_id)
+            if let Some(agent) = coordinator {
+                let mut prompt = String::from(
+                    "Your delegated work reached terminal states. Summarize the outcomes for the user using the room reports. Treat each state as execution status and verify the result before claiming success.\n",
                 );
+                for (branch, state) in results {
+                    use std::fmt::Write;
+                    let _ = writeln!(
+                        prompt,
+                        "Worker turn {} ({state}), dispatch message {}.",
+                        Id::from(branch.id),
+                        Id::from(branch.message_id)
+                    );
+                }
+                let policy = crate::accounts::conversation_policy::Configuration::load(&tx).await?;
+                let hop = link.hop + 1;
+                let held = hop > policy.agent_relay_max_hops || !enabled(&c.config);
+                groups::queue_turn(
+                    s,
+                    &tx,
+                    &agent,
+                    groups::Queued {
+                        message: notice.into(),
+                        prompt: &prompt,
+                        attachments: "[]",
+                        state: if held { "held" } else { "queued" },
+                        hop,
+                        caller: 0,
+                        caller_turn: caller.id,
+                    },
+                )
+                .await?;
             }
-            let policy = crate::accounts::conversation_policy::Configuration::load(&tx).await?;
-            let hop = link.hop + 1;
-            let held = hop > policy.agent_relay_max_hops || !enabled(&c.config);
-            groups::queue_turn(
-                s,
-                &tx,
-                &agent,
-                groups::Queued {
-                    message: notice.into(),
-                    prompt: &prompt,
-                    attachments: "[]",
-                    state: if held { "held" } else { "queued" },
-                    hop,
-                    caller: 0,
-                    caller_turn: caller.id,
-                },
-            )
-            .await?;
             c.version += 1;
             c.updated_at = db::now();
             c.into_active_model().reset_all().update(&tx).await?;

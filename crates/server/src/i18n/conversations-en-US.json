@@ -69,5 +69,6 @@
   "conversations.importNeedsOwnLogin": "This model uses a custom API, so the CLI runs with a separate configuration and cannot continue sessions made with its own login. Turn off the custom API to import.",
   "conversations.importPrivateOnly": "CLI sessions can only be imported into a private conversation.",
   "conversations.imported": "Imported {count} messages from the CLI session on {host}. They are shown for reference; new messages continue that session on {host}.",
-  "conversations.importedTruncated": "Imported the latest {count} messages from the CLI session on {host}; older ones stay in the CLI. They are shown for reference; new messages continue that session on {host}."
+  "conversations.importedTruncated": "Imported the latest {count} messages from the CLI session on {host}; older ones stay in the CLI. They are shown for reference; new messages continue that session on {host}.",
+  "conversations.relayBatchFinishedWithoutCoordinator": "{count} delegated tasks have ended. The coordinating Agent did not finish ({state}), so no summary will follow."
 }

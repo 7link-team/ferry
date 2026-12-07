@@ -69,5 +69,6 @@
   "conversations.importNeedsOwnLogin": "このモデルはカスタム API を使うため、CLI は別の設定で動作し、CLI 自身のログインで作成したセッションを続けられません。インポートするにはカスタム API をオフにしてください。",
   "conversations.importPrivateOnly": "CLI セッションは個別チャットにのみインポートできます。",
   "conversations.imported": "{host} 上の CLI セッションから {count} 件の履歴メッセージをインポートしました（閲覧用）。以降のメッセージは {host} でそのセッションを続けて実行します。",
-  "conversations.importedTruncated": "{host} 上の CLI セッションから最新 {count} 件の履歴メッセージをインポートしました（それ以前は CLI に残ります。閲覧用）。以降のメッセージは {host} でそのセッションを続けて実行します。"
+  "conversations.importedTruncated": "{host} 上の CLI セッションから最新 {count} 件の履歴メッセージをインポートしました（それ以前は CLI に残ります。閲覧用）。以降のメッセージは {host} でそのセッションを続けて実行します。",
+  "conversations.relayBatchFinishedWithoutCoordinator": "委任したタスク {count} 件が終了しました。調整役の Agent が正常に完了しなかったため（{state}）、自動の要約は行われません。"
 }

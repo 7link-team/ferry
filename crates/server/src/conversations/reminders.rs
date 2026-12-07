@@ -198,29 +198,46 @@ pub(super) async fn sweep(s: &AppState) -> Result<()> {
         .all(&s.db)
         .await?;
     for selected in due {
-        let tx = crate::variables::transaction(s, selected.workspace_id.into()).await?;
-        let row = reminders::Entity::find_by_id(selected.id)
-            .filter(reminders::Column::State.eq("scheduled"))
-            .filter(reminders::Column::DueAt.lte(now))
-            .one(&tx)
-            .await?;
-        if let Some(mut row) = row {
-            let mut room = conversations::Entity::find_by_id(row.conversation_id)
-                .one(&tx)
-                .await?
-                .ok_or_else(ApiError::missing)?;
-            row.state = "due".into();
-            row.triggered_at = now;
-            row.triggered_by = 0;
-            row.updated_at = now;
-            row.updated_by = 0;
-            row.version += 1;
-            row.into_active_model().reset_all().update(&tx).await?;
-            room.version += 1;
-            room.into_active_model().reset_all().update(&tx).await?;
+        // One broken row must not stop the others from being delivered.
+        if let Err(error) = deliver(s, &selected, now).await {
+            tracing::warn!(%error, reminder = selected.id, "Cannot deliver reminder");
         }
-        tx.commit().await?;
     }
+    Ok(())
+}
+
+async fn deliver(s: &AppState, selected: &reminders::Model, now: i64) -> Result<()> {
+    let tx = crate::variables::transaction(s, selected.workspace_id.into()).await?;
+    let Some(mut row) = reminders::Entity::find_by_id(selected.id)
+        .filter(reminders::Column::State.eq("scheduled"))
+        .filter(reminders::Column::DueAt.lte(now))
+        .one(&tx)
+        .await?
+    else {
+        return Ok(());
+    };
+    // A reminder only reaches someone who can still open the conversation.
+    let room = match Scope::for_actor_in(&tx, row.workspace_id.into(), row.created_by.into()).await
+    {
+        Ok(scope) => find(&tx, &scope, row.conversation_id.into())
+            .await
+            .ok()
+            .filter(|room| room.state == "active"),
+        Err(_) => None,
+    };
+    let reachable = room.is_some();
+    row.state = if reachable { "due" } else { "cancelled" }.into();
+    row.triggered_at = if reachable { now } else { 0 };
+    row.triggered_by = 0;
+    row.updated_at = now;
+    row.updated_by = 0;
+    row.version += 1;
+    row.into_active_model().reset_all().update(&tx).await?;
+    if let Some(mut room) = room {
+        room.version += 1;
+        room.into_active_model().reset_all().update(&tx).await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -299,5 +316,56 @@ mod tests {
         );
         let Json(cancelled) = attempt(owner, Operation::Cancel, 3).await.unwrap();
         assert_eq!(cancelled["state"], "cancelled");
+    }
+
+    #[tokio::test]
+    async fn sweep_skips_a_broken_reminder_and_cancels_one_nobody_can_open() {
+        let (_dir, s, room, owner, _member, turn, _) =
+            super::super::tests::running_caller_and_target().await;
+        let path = format!("/conversations/{room}/reminders");
+        let due = chrono::DateTime::from_timestamp_millis(db::now() + 120_000)
+            .unwrap()
+            .with_timezone(&chrono::FixedOffset::east_opt(0).unwrap());
+        let mut ids = vec![];
+        for title in ["Lost room", "Kept room"] {
+            let made = propose(
+                &s,
+                &turn,
+                &turn.lease_owner,
+                title,
+                &path,
+                json!({"title":title,"due_at":due.to_rfc3339()}),
+            )
+            .await
+            .unwrap();
+            ids.push(serde_json::from_value::<Id>(made["id"].clone()).unwrap());
+        }
+        for (index, id) in ids.iter().enumerate() {
+            let mut row = reminders::Entity::find_by_id(*id)
+                .one(&s.db)
+                .await
+                .unwrap()
+                .unwrap();
+            row.due_at = db::now() - 10 + index as i64;
+            if index == 0 {
+                // Its conversation no longer exists.
+                row.conversation_id = 424242;
+            }
+            row.into_active_model()
+                .reset_all()
+                .update(&s.db)
+                .await
+                .unwrap();
+        }
+        sweep(&s).await.unwrap();
+        let lost = reminders::Entity::find_by_id(ids[0])
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(lost.state, "cancelled");
+        assert_eq!(lost.triggered_at, 0);
+        let state = list(&s.db, &owner, room).await.unwrap();
+        assert_eq!(state[0]["state"], "due", "{state:?}");
     }
 }

@@ -68,6 +68,15 @@ fn clock_context(zone: Option<chrono_tz::Tz>, at: i64) -> Result<String> {
     ))
 }
 
+/// `/conversations/{id}/{action}` exactly; other paths that merely end the
+/// same way belong to other platform APIs.
+fn conversation_action(path: &str, action: &str) -> bool {
+    path.strip_prefix("/conversations/")
+        .and_then(|rest| rest.strip_suffix(action))
+        .and_then(|rest| rest.strip_suffix('/'))
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// One turn's text: platform rules, then the Agent's configured instructions and
 /// the user's message, each delimited and labelled so the model never mistakes
 /// the configuration (set by an administrator) for the user's own words.
@@ -185,11 +194,11 @@ async fn platform_call_with_slots(
         }
         let call: crate::platform_tools::Call = serde_json::from_value(arguments.clone()).map_err(|_| invalid())?;
         call.validate()?;
-        if call.method == "POST" && call.path.ends_with("/action-cards") {
+        if call.method == "POST" && conversation_action(&call.path, "action-cards") {
             let card = super::actions::propose(&s, &current, &owner, &request_id, &call.path, call.body).await?;
             return Ok(Some(json!({"status":200,"ok":true,"data":card})));
         }
-        if call.method == "POST" && call.path.ends_with("/reminders") {
+        if call.method == "POST" && conversation_action(&call.path, "reminders") {
             let reminder = super::reminders::propose(&s, &current, &owner, &request_id, &call.path, call.body).await?;
             return Ok(Some(json!({"status":200,"ok":true,"data":reminder})));
         }
@@ -1343,4 +1352,28 @@ async fn sharing_directory(
         .filter(|row| row.id == agent || (mine.is_some() && directory(&row.config) == mine))
         .map(|row| row.id)
         .collect())
+}
+
+#[cfg(test)]
+mod conversation_action_tests {
+    #[test]
+    fn only_the_conversation_endpoint_is_intercepted() {
+        assert!(super::conversation_action(
+            "/conversations/42/reminders",
+            "reminders"
+        ));
+        assert!(super::conversation_action(
+            "/conversations/42/action-cards",
+            "action-cards"
+        ));
+        for path in [
+            "/alerts/42/reminders",
+            "/conversations/42/turns/1/reminders",
+            "/conversations//reminders",
+            "/conversations/42/reminders/1",
+            "/conversations/x/reminders",
+        ] {
+            assert!(!super::conversation_action(path, "reminders"), "{path}");
+        }
+    }
 }

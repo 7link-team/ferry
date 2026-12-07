@@ -69,5 +69,6 @@
   "conversations.importNeedsOwnLogin": "Model ini menggunakan API tersuai, jadi CLI berjalan dengan konfigurasi berasingan dan tidak dapat meneruskan sesi daripada log masuknya sendiri. Matikan API tersuai untuk mengimport.",
   "conversations.importPrivateOnly": "Sesi CLI hanya boleh diimport ke perbualan peribadi.",
   "conversations.imported": "{count} mesej diimport daripada sesi CLI pada {host} untuk rujukan; mesej baharu meneruskan sesi itu pada {host}.",
-  "conversations.importedTruncated": "{count} mesej terkini diimport daripada sesi CLI pada {host} (yang lebih lama kekal dalam CLI) untuk rujukan; mesej baharu meneruskan sesi itu pada {host}."
+  "conversations.importedTruncated": "{count} mesej terkini diimport daripada sesi CLI pada {host} (yang lebih lama kekal dalam CLI) untuk rujukan; mesej baharu meneruskan sesi itu pada {host}.",
+  "conversations.relayBatchFinishedWithoutCoordinator": "{count} tugas yang diwakilkan telah tamat. Agent penyelaras tidak selesai ({state}), jadi tiada ringkasan automatik."
 }

@@ -69,5 +69,6 @@
   "conversations.importNeedsOwnLogin": "이 모델은 사용자 지정 API를 쓰므로 CLI가 별도 설정으로 실행되어 CLI 자체 로그인으로 만든 세션을 이어갈 수 없습니다. 가져오려면 사용자 지정 API를 끄세요.",
   "conversations.importPrivateOnly": "CLI 세션은 개인 대화로만 가져올 수 있습니다.",
   "conversations.imported": "{host}의 CLI 세션에서 기록 메시지 {count}개를 가져왔습니다(보기 전용). 이후 메시지는 {host}에서 해당 세션을 이어 실행합니다.",
-  "conversations.importedTruncated": "{host}의 CLI 세션에서 최근 기록 메시지 {count}개를 가져왔습니다(이전 메시지는 CLI에 남음, 보기 전용). 이후 메시지는 {host}에서 해당 세션을 이어 실행합니다."
+  "conversations.importedTruncated": "{host}의 CLI 세션에서 최근 기록 메시지 {count}개를 가져왔습니다(이전 메시지는 CLI에 남음, 보기 전용). 이후 메시지는 {host}에서 해당 세션을 이어 실행합니다.",
+  "conversations.relayBatchFinishedWithoutCoordinator": "위임한 작업 {count}개가 종료되었습니다. 조정 Agent가 정상적으로 끝나지 않아({state}) 자동 요약은 없습니다."
 }

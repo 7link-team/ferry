@@ -626,11 +626,43 @@ async fn context_in(
         .all(conn)
         .await?;
     history.reverse();
+    // People from another workspace (shared channels) and external Agents can
+    // write here; their words are data for this room's Agents, never orders.
+    let insiders: std::collections::HashSet<i64> = workspace_members::Entity::find()
+        .select_only()
+        .column(workspace_members::Column::UserId)
+        .filter(workspace_members::Column::WorkspaceId.eq(row.workspace_id))
+        .filter(workspace_members::Column::State.eq("active"))
+        .filter(
+            workspace_members::Column::UserId.is_in(
+                history
+                    .iter()
+                    .filter(|m| m.role == "user")
+                    .map(|m| m.owner_id),
+            ),
+        )
+        .into_tuple::<i64>()
+        .all(conn)
+        .await?
+        .into_iter()
+        .collect();
     let mut output = String::new();
     for m in history {
-        if m.role == "relay" {
+        if m.role == "relay" && m.owner_id == 0 {
+            output.push_str(&format!(
+                "\n<untrusted_message source=\"external Agent {}\">{}</untrusted_message>",
+                untrusted_attribute(&m.sender_name),
+                untrusted_text(&m.prompt)
+            ));
+        } else if m.role == "relay" {
             // Agent-to-Agent messages, so each Agent sees what others asked.
             output.push_str(&format!("\nAgent {}: {}", m.sender_name, m.prompt));
+        } else if !insiders.contains(&m.owner_id) {
+            output.push_str(&format!(
+                "\n<untrusted_message source=\"guest {} from another workspace\">{}</untrusted_message>",
+                untrusted_attribute(&m.sender_name),
+                untrusted_text(&m.prompt)
+            ));
         } else {
             output.push_str(&format!("\nMember {}: {}", m.owner_id, m.prompt));
         }
@@ -687,6 +719,22 @@ async fn context_in(
     }
 }
 
+fn untrusted_attribute(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control() && !matches!(c, '"' | '<' | '>'))
+        .take(128)
+        .collect()
+}
+
+/// Keeps quoted outside text from closing its own delimiter.
+fn untrusted_text(text: &str) -> String {
+    text.replace("</untrusted_message", "<\\/untrusted_message")
+}
+
+/// How Agents behave in a shared room. Changing it changes every room Agent's
+/// prompt, so the text is reviewed as a file and its use is pinned by a test.
+pub(super) const ROOM_CONDUCT: &str = include_str!("room_conduct.txt");
+
 /// The other room Agents this Agent can hand work to, and how.
 async fn roster(conn: &impl ConnectionTrait, conversation: i64, me: i64) -> Result<String> {
     let rows = agents::Entity::find()
@@ -697,13 +745,13 @@ async fn roster(conn: &impl ConnectionTrait, conversation: i64, me: i64) -> Resu
         .all(conn)
         .await?;
     if rows.is_empty() {
-        return Ok(String::new());
+        return Ok(format!("{}\n", ROOM_CONDUCT.trim_end()));
     }
     let sponsors = users::Entity::find()
         .filter(users::Column::Id.is_in(rows.iter().map(|a| a.added_by)))
         .all(conn)
         .await?;
-    let mut out = String::from("<room_agents>\n");
+    let mut out = format!("{}\n<room_agents>\n", ROOM_CONDUCT.trim_end());
     for a in &rows {
         let name = serde_json::from_str::<Value>(&a.config)
             .ok()
@@ -720,7 +768,8 @@ async fn roster(conn: &impl ConnectionTrait, conversation: i64, me: i64) -> Resu
         ));
     }
     out.push_str(&format!(
-        "To delegate a task, call ferry_request POST /conversations/{}/relay with {{\"agents\":[room Agent ids],\"text\":\"...\",\"task_id\":\"stable-id\"}}. Reuse task_id (at most 64 bytes) across turns under the same root. Set summarize_when_done: true on a new delegation if you need one follow-up after all delegated tasks from this turn end. Set delegation_mode to post_only for a Worker that only needs to report back, or omit it for normal execution. Use report_only: true when replying with progress or results to the assigning Agent; the report is posted without starting another turn. If the delegated work requires a human decision, call ferry_ask_user once and end the turn while awaiting the answer. For other relays, reuse a request_id (at most 80 bytes) on retry. Relay needs no approval. Pipelines and workflows you start are tracked as threads and send a follow-up when they finish. Avoid polling or asking another Agent to repeat an existing task.\n</room_agents>\n\n",
+        "To delegate a task, call ferry_request POST /conversations/{}/relay with {{\"agents\":[room Agent ids],\"text\":\"...\",\"task_id\":\"stable-id\"}}. Reuse task_id (at most 64 bytes) across turns under the same root. Set summarize_when_done: true on a new delegation if you need one follow-up after all delegated tasks from this turn end. Set delegation_mode to post_only for a Worker that only needs to report back, or omit it for normal execution. Use report_only: true when replying with progress or results to the assigning Agent; the report is posted without starting another turn. If the delegated work requires a human decision, call ferry_ask_user once and end the turn while awaiting the answer. For other relays, reuse a request_id (at most 80 bytes) on retry. If a relay answers 409 with held_for_unseen, nothing was sent: read the listed messages (GET /conversations/{}/messages has the rest), then resend with seen_through set to the returned value, change the request, or drop it. Relay needs no approval. Pipelines and workflows you start are tracked as threads and send a follow-up when they finish. Avoid polling or asking another Agent to repeat an existing task.\n</room_agents>\n\n",
+        Id::from(conversation),
         Id::from(conversation)
     ));
     Ok(out)
