@@ -313,7 +313,8 @@ async fn relay(s: &AppState, turn: &turns::Model, body: RelayBody) -> Result<Val
     }
     let policy = crate::accounts::conversation_policy::Configuration::load(&tx).await?;
     let hop = link.hop + 1;
-    let held = hop > policy.agent_relay_max_hops || !enabled(&c.config);
+    let looping = !body.report_only && idle_relays(&tx, &link).await? >= IDLE_RELAY_LIMIT;
+    let held = hop > policy.agent_relay_max_hops || !enabled(&c.config) || looping;
     let name = serde_json::from_str::<Value>(&caller.config)
         .ok()
         .and_then(|config| config["name"].as_str().map(str::to_owned))
@@ -407,14 +408,68 @@ async fn relay(s: &AppState, turn: &turns::Model, body: RelayBody) -> Result<Val
     c.into_active_model().reset_all().update(&tx).await?;
     tx.commit().await?;
     Ok(if held && !body.report_only {
-        json!({"message_id":message,"queued":[],"held":queued,
-            "note":"Delivery is held: the relay limit was reached or relay is off for this room. A human must continue it."})
+        let note = if looping {
+            "Delivery is held: the last Agent turns in this chain only passed work along without doing any of it. A human must continue it."
+        } else {
+            "Delivery is held: the relay limit was reached or relay is off for this room. A human must continue it."
+        };
+        json!({"message_id":message,"queued":[],"held":queued,"note":note})
     } else if unseen.is_empty() {
         json!({"message_id":message,"queued":queued,"held":[]})
     } else {
         json!({"message_id":message,"queued":queued,"held":[],"unseen":unseen_view,
             "note":"Your report was posted. These room messages arrived after your context was built; read them before acting further."})
     })
+}
+
+/// Relayed turns in a row that did nothing but relay before the next relay
+/// waits for a person.
+const IDLE_RELAY_LIMIT: usize = 3;
+
+/// How many relayed turns, ending with the calling one, only passed work on:
+/// no CLI tool, no platform call other than a relay. A person's message or
+/// any real step ends the count.
+pub(super) async fn idle_relays(
+    conn: &impl ConnectionTrait,
+    calling: &links::Model,
+) -> Result<usize> {
+    let mut count = 0;
+    let mut current = Some(calling.clone());
+    while let Some(link) = current {
+        if link.caller_turn_id == 0 || count >= IDLE_RELAY_LIMIT {
+            break;
+        }
+        if worked(conn, &link).await? {
+            break;
+        }
+        count += 1;
+        current = links::Entity::find_by_id(link.caller_turn_id)
+            .filter(links::Column::ConversationId.eq(link.conversation_id))
+            .one(conn)
+            .await?;
+    }
+    Ok(count)
+}
+
+async fn worked(conn: &impl ConnectionTrait, link: &links::Model) -> Result<bool> {
+    let relay = format!("/conversations/{}/relay", Id::from(link.conversation_id));
+    let rows: Vec<String> = events::Entity::find()
+        .select_only()
+        .column(events::Column::Payload)
+        .filter(events::Column::TurnId.eq(link.id))
+        .into_tuple()
+        .all(conn)
+        .await?;
+    Ok(rows.iter().any(|payload| {
+        let Ok(event) = serde_json::from_str::<Value>(payload) else {
+            return false;
+        };
+        match event["type"].as_str() {
+            Some("tool") => true,
+            Some("platform_result") => event["call"]["path"].as_str() != Some(relay.as_str()),
+            _ => false,
+        }
+    }))
 }
 
 /// At most three of the messages an Agent has not seen, each shortened, with

@@ -4189,3 +4189,63 @@ async fn relay_waits_until_the_agent_has_read_newer_room_messages() {
     assert_eq!(sent["ok"], true, "{sent}");
     assert_eq!(relayed_turns(&s, target).await.len(), 1);
 }
+
+#[tokio::test]
+async fn relay_holds_when_the_chain_only_passes_work_along() {
+    use crate::entities::{ai_chat_turns as links, ai_events as events};
+    let (_dir, s, id, _, _, running, target) = running_caller_and_target().await;
+    let mut link = links::Entity::find_by_id(running.id)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    // Two earlier relayed turns lead to the running one, none of which worked.
+    let (older, oldest) = (s.next_id().unwrap(), s.next_id().unwrap());
+    for (turn, caller) in [(older, oldest), (oldest, s.next_id().unwrap())] {
+        let mut row = link.clone();
+        row.id = turn.into();
+        row.caller_turn_id = caller.into();
+        links::Entity::insert(row.into_active_model())
+            .exec(&s.db)
+            .await
+            .unwrap();
+    }
+    link.caller_turn_id = older.into();
+    link.clone()
+        .into_active_model()
+        .reset_all()
+        .update(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(relay::idle_relays(&s.db, &link).await.unwrap(), 3);
+    let held = relay::intercept(&s, &running, &relay_call(id, vec![target], "pass it on"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(held["data"]["queued"], json!([]), "{held}");
+    assert!(
+        held["data"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("only passed work along")
+    );
+    assert_eq!(relayed_turns(&s, target).await[0].0.state, "held");
+    // One real step in the chain ends the count.
+    events::Entity::insert(
+        events::Model {
+            id: s.next_id().unwrap().into(),
+            workspace_id: 1,
+            conversation_id: id.into(),
+            turn_id: older.into(),
+            sequence: 1,
+            created_at: 0,
+            payload: json!({"type":"tool","item_id":"1","name":"Bash","state":"completed"})
+                .to_string(),
+        }
+        .into_active_model(),
+    )
+    .exec(&s.db)
+    .await
+    .unwrap();
+    assert_eq!(relay::idle_relays(&s.db, &link).await.unwrap(), 1);
+}
