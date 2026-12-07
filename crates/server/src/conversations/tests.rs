@@ -4249,3 +4249,71 @@ async fn relay_holds_when_the_chain_only_passes_work_along() {
     .unwrap();
     assert_eq!(relay::idle_relays(&s.db, &link).await.unwrap(), 1);
 }
+
+/// The dual-host check from the adoption plan: one coordinator asks for both
+/// directions, retries after a lost answer, a second coordinator asks again,
+/// both branches end together, and the coordinator is woken exactly once.
+#[tokio::test]
+async fn two_way_host_check_runs_each_direction_once_and_summarizes_once() {
+    let (_dir, s, id, _, _, running, target) = running_caller_and_target().await;
+    let calls: Vec<_> = [
+        ("aspeed-to-mac", "ASPEED → Mac mini"),
+        ("mac-to-aspeed", "Mac mini → ASPEED"),
+    ]
+    .into_iter()
+    .map(|(task, text)| {
+        let mut call = relay_call(id, vec![target], text);
+        call.body["task_id"] = json!(task);
+        call.body["summarize_when_done"] = json!(true);
+        call
+    })
+    .collect();
+    let mut first = vec![];
+    for call in &calls {
+        first.push(relay::intercept(&s, &running, call).await.unwrap().unwrap());
+    }
+    // The answer was lost; the same turn and another coordinator retry.
+    let other = second_coordinator(&s, id, &running).await;
+    for (call, answer) in calls.iter().zip(&first) {
+        assert_eq!(
+            &relay::intercept(&s, &running, call).await.unwrap().unwrap(),
+            answer
+        );
+        let mut again = relay_call(id, vec![target], call.body["text"].as_str().unwrap());
+        again.body["task_id"] = call.body["task_id"].clone();
+        assert_eq!(
+            &relay::intercept(&s, &other, &again).await.unwrap().unwrap(),
+            answer
+        );
+    }
+    let branches = relayed_turns(&s, target).await;
+    assert_eq!(branches.len(), 2, "one delivery per direction");
+    let caller_agent = branches[0].1.caller_chat_agent_id;
+    let mut done = running.clone();
+    done.state = "completed".into();
+    done.into_active_model()
+        .reset_all()
+        .update(&s.db)
+        .await
+        .unwrap();
+    for (mut branch, _) in branches {
+        branch.state = "completed".into();
+        branch
+            .into_active_model()
+            .reset_all()
+            .update(&s.db)
+            .await
+            .unwrap();
+    }
+    let (a, b) = tokio::join!(relay::sweep_summaries(&s), relay::sweep_summaries(&s));
+    a.unwrap();
+    b.unwrap();
+    relay::sweep_summaries(&s).await.unwrap();
+    let wakes = crate::entities::ai_chat_turns::Entity::find()
+        .filter(crate::entities::ai_chat_turns::Column::ChatAgentId.eq(caller_agent))
+        .filter(crate::entities::ai_chat_turns::Column::CallerTurnId.eq(running.id))
+        .all(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(wakes.len(), 1, "the coordinator is woken once");
+}
