@@ -1485,3 +1485,36 @@ answer receipt in one transaction. Revoked grants cannot be continued.
 Platform command results record the Runner selected for the current CLI turn
 and the node targeted by the command. API turns have no CLI Runner. Older
 results can omit both fields.
+
+## 2026-12-07 - Relay guards adopted from the Raft review
+
+A relay `task_id` identifies one task under the root message, whichever
+coordinator delegates it. Lookups also accept the earlier caller-scoped key,
+so deliveries recorded before this rule still deduplicate for their caller.
+
+A new relay is held, with nothing written, when the room has `user`, `relay`
+or `assistant` messages newer than the turn's trigger message and the
+Agent's `seen_through`, excluding its own relays and reply. The 409 response
+previews at most three of them. Reports are always posted and return the
+same preview. Steers are not room messages and do not count.
+
+Deliveries are held for a person when the calling chain has three relayed
+turns in a row with no CLI tool event and no platform result other than a
+relay. Deliveries and delegation follow-ups to a room Agent are held when its
+last three finished turns failed with the same non-empty error, or its last
+turn failed with a provider-limit error within 30 minutes. These are
+per-Agent rules; per-credential pauses need the host and login on the turn.
+
+A turn does not resume its native session when the last completed turn on
+that session reported more than 128k context tokens and ended over an hour
+ago. It starts fresh with Ferry's history and a session note. `Usage` gains
+optional cache-read, cache-write and context-token fields; absent means the
+runtime did not report them. Older peers ignore them.
+
+When the coordinating turn of a summarized batch does not complete, the
+requester receives a notice instead of a follow-up. Delegations held or
+queued for 30 minutes produce one notice to the delegator, keyed by the
+delivery turn. Platform notices count as unread only for their owner, or for
+everyone when the owner is 0. Shared-channel guests and external Agents
+appear in room Agent context inside `untrusted_message`, and every room Agent
+receives the conduct rules in `room_conduct.txt`.
