@@ -10,6 +10,7 @@ mod artifact_store;
 mod assets;
 mod blueprint;
 mod cluster;
+mod collaboration;
 mod content_assets;
 mod credentials;
 mod cron_jobs;
@@ -1447,6 +1448,7 @@ fn workspace_routes() -> Router<state::AppState> {
         .merge(workflows::media::routes())
         .merge(workflows::ai::routes())
         .merge(workflows::integration::routes())
+        .merge(collaboration::routes())
         .fallback(|| async { error::ApiError::missing() });
     workspace_api
 }

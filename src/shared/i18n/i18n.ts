@@ -19,6 +19,7 @@ import holeMessages from "./locales/holes.json";
 import otpMessages from "./locales/otp.json";
 import securityMessages from "./locales/security.json";
 import identityMessages from "./locales/identity.json";
+import collaborationMessages from "./locales/collaboration.json";
 
 // Column order is explicit so adding/reordering supported locales cannot change translations.
 const typedLocales = ["en-US", "zh-CN", "zh-TW", "ja-JP", "ko-KR", "ms-MY"];
@@ -46,6 +47,7 @@ for (const locale of typedLocales) i18n.addResourceBundle(locale, "security", Ob
 for (const locale of typedLocales) i18n.addResourceBundle(locale, "identity", Object.fromEntries(Object.entries(identityMessages).map(([key, values]) => [key, values[typedLocales.indexOf(locale)]])));
 
 for (const locale of typedLocales) i18n.addResourceBundle(locale, "monitoring", Object.fromEntries(Object.entries(monitoringMessages).map(([key, values]) => [key, values[typedLocales.indexOf(locale)]])));
+for (const locale of typedLocales) i18n.addResourceBundle(locale, "collaboration", Object.fromEntries(Object.entries(collaborationMessages).map(([key, values]) => [key, values[typedLocales.indexOf(locale)]])));
 
 export function workflowText(key: keyof typeof workflowMessages): string {
   return i18n.t(key, { ns: "workflow-domain", keySeparator: false });

@@ -1,0 +1,294 @@
+//! `GET /work-items-overview`: key numbers, the per-goal timeline and the
+//! person/Agent × day workload, all in the workspace's calendar.
+use super::api::{Ctx, invalid, live};
+use super::model::{self, Status};
+use crate::{
+    accounts::workspace::Scope,
+    db,
+    entities::{ai_turns as turns, work_items as items},
+    error::{Json, Query, Result},
+    snowflake::Id,
+    state::AppState,
+};
+use axum::extract::State;
+use chrono::{Datelike, Duration, NaiveDate};
+use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// Longest workload range, so the grid stays bounded.
+const MAX_DAYS: i64 = 62;
+const ENDED: [&str; 5] = [
+    "completed",
+    "failed",
+    "timed_out",
+    "interrupted",
+    "cancelled",
+];
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Params {
+    #[serde(default)]
+    from: String,
+    #[serde(default)]
+    to: String,
+    #[serde(default)]
+    goal: Option<Id>,
+    #[serde(default)]
+    assignee_kind: String,
+    #[serde(default)]
+    assignee_id: Option<Id>,
+}
+
+pub async fn overview(
+    State(s): State<AppState>,
+    scope: Scope,
+    Query(params): Query<Params>,
+) -> Result<Json<Value>> {
+    scope.require("collaboration.read")?;
+    Ok(Json(
+        overview_at(&s.db, scope.workspace_id, params, db::now()).await?,
+    ))
+}
+
+fn week_of(day: NaiveDate) -> (NaiveDate, NaiveDate) {
+    let monday = day - Duration::days(i64::from(day.weekday().num_days_from_monday()));
+    (monday, monday + Duration::days(6))
+}
+
+/// A goal and everything under it (sub-goals, their tasks/defects).
+pub(crate) fn subtree(all: &[items::Model], goal: i64) -> HashSet<i64> {
+    let mut keep = HashSet::from([goal]);
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for row in all {
+            if keep.contains(&row.parent_id) && keep.insert(row.id) {
+                grew = true;
+            }
+        }
+    }
+    keep
+}
+
+/// Tasks/defects behind a key number (`total`, `in_progress`, `done`,
+/// `blocked`, `overdue`, `due_this_week`), with the same definitions the
+/// overview counts with; the list endpoint narrows to them with `?focus=`.
+pub(crate) async fn focus_ids_at(
+    conn: &impl ConnectionTrait,
+    workspace_id: Id,
+    focus: &str,
+    now: i64,
+) -> Result<Vec<i64>> {
+    if !matches!(
+        focus,
+        "total" | "in_progress" | "done" | "blocked" | "overdue" | "due_this_week"
+    ) {
+        return Err(invalid());
+    }
+    let leaves = live(workspace_id)
+        .filter(items::Column::Kind.ne("goal"))
+        .all(conn)
+        .await?;
+    let ctx = Ctx::load_at(conn, workspace_id, &leaves, now).await?;
+    let (monday, sunday) = week_of(model::parse_date(&ctx.today).ok_or_else(invalid)?);
+    Ok(leaves
+        .iter()
+        .filter(|r| {
+            let status = Status::parse(&r.status);
+            match focus {
+                "total" => true,
+                "in_progress" => status == Status::InProgress,
+                "done" => status == Status::Done,
+                "blocked" => ctx.blocked(r).is_some(),
+                "overdue" => model::overdue(status, &r.due_date, &ctx.today),
+                _ => {
+                    !status.finished()
+                        && model::parse_date(&r.due_date)
+                            .is_some_and(|d| d >= monday && d <= sunday)
+                }
+            }
+        })
+        .map(|r| r.id)
+        .collect())
+}
+
+fn text(day: NaiveDate) -> String {
+    day.format("%Y-%m-%d").to_string()
+}
+
+pub(crate) async fn overview_at(
+    conn: &impl ConnectionTrait,
+    workspace_id: Id,
+    params: Params,
+    now: i64,
+) -> Result<Value> {
+    let all = live(workspace_id).all(conn).await?;
+    let ctx = Ctx::load_at(conn, workspace_id, &all, now).await?;
+    let today = model::parse_date(&ctx.today).ok_or_else(invalid)?;
+    let (monday, sunday) = week_of(today);
+    let from = match params.from.as_str() {
+        "" => monday,
+        v => model::parse_date(v).ok_or_else(invalid)?,
+    };
+    let to = match params.to.as_str() {
+        "" => sunday,
+        v => model::parse_date(v).ok_or_else(invalid)?,
+    };
+    if to < from || (to - from).num_days() >= MAX_DAYS {
+        return Err(invalid());
+    }
+
+    // Scope: a goal's subtree, then an assignee among tasks/defects.
+    let mut scoped: Vec<&items::Model> = all.iter().collect();
+    if let Some(goal) = params.goal.map(i64::from).filter(|g| *g != 0) {
+        let keep = subtree(&all, goal);
+        scoped.retain(|r| keep.contains(&r.id));
+    }
+    let assignee = params.assignee_id.map(i64::from).unwrap_or(0);
+    if !params.assignee_kind.is_empty() {
+        scoped.retain(|r| {
+            r.kind == "goal"
+                || (r.assignee_kind == params.assignee_kind
+                    && (assignee == 0 || r.assignee_id == assignee))
+        });
+    }
+    let leaves: Vec<&items::Model> = scoped
+        .iter()
+        .copied()
+        .filter(|r| r.kind != "goal")
+        .collect();
+
+    let status = |r: &items::Model| Status::parse(&r.status);
+    let in_week = |due: &str| model::parse_date(due).is_some_and(|d| d >= monday && d <= sunday);
+    let stats = json!({
+        "done_percent": model::progress(
+            &leaves.iter().map(|r| (status(r), r.estimate_minutes)).collect::<Vec<_>>()
+        ),
+        "total": leaves.len(),
+        "in_progress": leaves.iter().filter(|r| status(r) == Status::InProgress).count(),
+        "blocked": leaves.iter().filter(|r| ctx.blocked(r).is_some()).count(),
+        "overdue": leaves.iter().filter(|r| model::overdue(status(r), &r.due_date, &ctx.today)).count(),
+        "due_this_week": leaves.iter().filter(|r| !status(r).finished() && in_week(&r.due_date)).count(),
+    });
+
+    // Timeline: each goal with its dated direct tasks/defects; ungrouped last.
+    let dated = |r: &&items::Model| !r.start_date.is_empty() || !r.due_date.is_empty();
+    let mut goals: Vec<&items::Model> = scoped
+        .iter()
+        .copied()
+        .filter(|r| r.kind == "goal")
+        .collect();
+    goals.sort_by_key(|g| g.number);
+    let goal_ids: HashSet<i64> = goals.iter().map(|g| g.id).collect();
+    let rows_of = |parent: Option<i64>| {
+        let mut rows: Vec<Value> = Vec::new();
+        let mut picked: Vec<&items::Model> = leaves
+            .iter()
+            .copied()
+            .filter(dated)
+            .filter(|r| match parent {
+                Some(p) => r.parent_id == p,
+                None => !goal_ids.contains(&r.parent_id),
+            })
+            .collect();
+        let start = |r: &items::Model| {
+            if r.start_date.is_empty() {
+                r.due_date.clone()
+            } else {
+                r.start_date.clone()
+            }
+        };
+        picked.sort_by_key(|r| (start(r), r.due_date.clone(), r.number));
+        rows.extend(picked.into_iter().map(|r| ctx.json(r)));
+        rows
+    };
+    let mut timeline: Vec<Value> = goals
+        .iter()
+        .map(|g| json!({"goal": ctx.json(g), "items": rows_of(Some(g.id))}))
+        .collect();
+    let loose = rows_of(None);
+    if !loose.is_empty() {
+        timeline.push(json!({"goal": null, "items": loose}));
+    }
+    let unscheduled: Vec<Value> = leaves
+        .iter()
+        .filter(|r| !dated(r))
+        .map(|r| ctx.json(r))
+        .collect();
+
+    // Workload: people by spread estimates, Agents by measured turn time.
+    let days: Vec<String> = (0..=(to - from).num_days())
+        .map(|i| text(from + Duration::days(i)))
+        .collect();
+    let mut load: BTreeMap<(String, i64), (BTreeMap<String, i64>, usize)> = BTreeMap::new();
+    for r in leaves
+        .iter()
+        .filter(|r| !status(r).finished() && !r.assignee_kind.is_empty())
+    {
+        let entry = load
+            .entry((r.assignee_kind.clone(), r.assignee_id))
+            .or_default();
+        if r.kind != "goal" && r.assignee_kind == "user" {
+            if r.due_date.is_empty() && r.start_date.is_empty() {
+                entry.1 += 1;
+            }
+            for (day, minutes) in model::spread(r.estimate_minutes, &r.start_date, &r.due_date) {
+                *entry.0.entry(day).or_default() += i64::from(minutes);
+            }
+        }
+    }
+    let agent_of: HashMap<i64, i64> = leaves
+        .iter()
+        .filter(|r| r.assignee_kind == "agent" && r.conversation_id != 0)
+        .map(|r| (r.conversation_id, r.assignee_id))
+        .collect();
+    if !agent_of.is_empty() {
+        let first = text(from);
+        let last = text(to);
+        // Widen by a day each side for time-zone offsets; dates decide below.
+        let window = from
+            .and_hms_opt(0, 0, 0)
+            .map_or(0, |t| t.and_utc().timestamp_millis())
+            - 86_400_000;
+        for turn in turns::Entity::find()
+            .filter(turns::Column::ConversationId.is_in(agent_of.keys().copied()))
+            .filter(turns::Column::State.is_in(ENDED))
+            .filter(turns::Column::Purpose.ne("introduction"))
+            .filter(turns::Column::UpdatedAt.gte(window))
+            .all(conn)
+            .await?
+        {
+            let day = text(model::date_in(&ctx.timezone, turn.updated_at));
+            if day < first || day > last {
+                continue;
+            }
+            let agent = agent_of[&turn.conversation_id];
+            let entry = load.entry(("agent".into(), agent)).or_default();
+            *entry.0.entry(day).or_default() +=
+                ((turn.updated_at - turn.created_at).max(0) + 30_000) / 60_000;
+        }
+    }
+    let workload: Vec<Value> = load
+        .iter()
+        .map(|((kind, id), (per_day, unscheduled))| {
+            json!({
+                "assignee": ctx.assignee(kind, *id).unwrap_or_else(|| json!({"kind": kind, "id": Id::from(*id), "name": "", "avatar": null})),
+                "days": days.iter().map(|d| json!({"date": d, "minutes": per_day.get(d).copied().unwrap_or(0)})).collect::<Vec<_>>(),
+                "unscheduled_count": unscheduled,
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "today": ctx.today,
+        "from": text(from),
+        "to": text(to),
+        "stats": stats,
+        "timeline": timeline,
+        "unscheduled": unscheduled,
+        "workload": workload,
+    }))
+}

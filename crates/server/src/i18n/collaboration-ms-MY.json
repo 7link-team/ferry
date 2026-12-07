@@ -1,0 +1,15 @@
+{
+  "permission.group.collaboration": "Kolaborasi",
+  "collaboration.invalid": "Item kerja tidak sah. Semak tajuk (1-200 aksara), jenis, keutamaan, keterukan (kecacatan sahaja), tarikh (YYYY-MM-DD, mula tidak selepas tarikh akhir) dan anggaran (0-100000 minit).",
+  "collaboration.parent_invalid": "Induk tidak sah. Tugas dan kecacatan mesti di bawah matlamat; matlamat bersarang paling banyak tiga aras dan tidak boleh berkitar.",
+  "collaboration.assignee_invalid": "Penerima tugasan tidak sah. Pilih ahli aktif ruang kerja ini atau Agent yang didayakan; matlamat hanya boleh dimiliki oleh ahli.",
+  "collaboration.transition_invalid": "Perubahan status ini tidak dibenarkan. Muat semula dan pilih salah satu status yang ditawarkan.",
+  "collaboration.goal_has_children": "Matlamat ini masih mempunyai {count} item kerja. Alihkan atau padamkannya dahulu.",
+  "collaboration.number_conflict": "Item kerja lain mengambil nombor yang sama. Cuba lagi.",
+  "collaboration.not_executable": "Hanya tugas atau kecacatan yang ditugaskan kepada Agent dan belum selesai atau ditutup boleh diserahkan kepada Agent.",
+  "collaboration.agent_busy": "Agent sedang mengusahakannya. Buka perbualan untuk mengikuti.",
+  "collaboration.no_conversation": "Item kerja ini belum mempunyai perbualan. Serahkan kepada Agent dahulu.",
+  "collaboration.prompt.first": "Sila usahakan #{number} {title}.\n\n{description}\n\nTarikh akhir: {due}\n\nApabila selesai, ringkaskan perubahan dan hasil pengesahan anda.",
+  "collaboration.prompt.continue": "Teruskan mengusahakan #{number}.{note}",
+  "collaboration.prompt.none": "(tiada)"
+}

@@ -2826,3 +2826,60 @@ pub mod scheduler_runs {
     pub enum Relation {}
     impl ActiveModelBehavior for ActiveModel {}
 }
+
+pub mod work_items {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "work_items")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        pub number: i64,
+        pub kind: String,
+        pub parent_id: i64,
+        pub title: String,
+        pub description: String,
+        pub status: String,
+        pub priority: String,
+        pub severity: String,
+        pub assignee_kind: String,
+        pub assignee_id: i64,
+        pub start_date: String,
+        pub due_date: String,
+        pub estimate_minutes: i32,
+        pub blocked_reason: String,
+        pub conversation_id: i64,
+        pub rank: String,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+        pub closed_at: i64,
+        pub closed_by: i64,
+        pub deleted_at: i64,
+        pub deleted_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod work_item_events {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "work_item_events")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        pub work_item_id: i64,
+        pub action: String,
+        pub detail: String,
+        pub created_at: i64,
+        pub created_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
