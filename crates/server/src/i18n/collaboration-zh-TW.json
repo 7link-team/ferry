@@ -1,0 +1,15 @@
+{
+  "permission.group.collaboration": "協作",
+  "collaboration.invalid": "工作項無效。請檢查標題（1–200 字元）、類型、優先級、嚴重度（僅缺陷）、日期（YYYY-MM-DD，開始不晚於截止）和預估（0–100000 分鐘）。",
+  "collaboration.parent_invalid": "父項無效。任務和缺陷只能屬於目標；目標最多巢狀三層，且不能成環。",
+  "collaboration.assignee_invalid": "負責人無效。請選擇本工作區的有效成員或未停用的 Agent；目標只能由成員負責。",
+  "collaboration.transition_invalid": "不允許此狀態流轉，請重新整理後從可選狀態中選擇。",
+  "collaboration.goal_has_children": "該目標下仍有 {count} 個工作項，請先移走或刪除。",
+  "collaboration.number_conflict": "編號被其他工作項佔用，請重試。",
+  "collaboration.not_executable": "只有指派給 Agent 且未完成、未關閉的任務或缺陷才能交給 Agent 執行。",
+  "collaboration.agent_busy": "Agent 正在處理，可進入會話查看。",
+  "collaboration.no_conversation": "該工作項還沒有會話，請先交給 Agent 執行。",
+  "collaboration.prompt.first": "請處理 #{number} {title}。\n\n{description}\n\n截止日期：{due}\n\n完成後請總結改動與驗證結果。",
+  "collaboration.prompt.continue": "繼續處理 #{number}。{note}",
+  "collaboration.prompt.none": "（無）"
+}

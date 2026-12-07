@@ -49,6 +49,7 @@ mod runner_timezones;
 mod scheduler;
 mod session_policy;
 mod shared_channels;
+mod work_items;
 mod worker_delegations;
 mod workflow_node_logs;
 mod workspace_avatar;
@@ -237,6 +238,7 @@ impl MigratorTrait for Migrator {
             Box::new(chat_external_agents::Migration),
             Box::new(shared_channels::Migration),
             Box::new(relay_summaries::Migration),
+            Box::new(work_items::Migration),
         ]
     }
 }
