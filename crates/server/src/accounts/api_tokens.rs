@@ -192,6 +192,19 @@ pub async fn create(
     Ok(Json(value))
 }
 
+/// Account recovery (password reset by email code or by the admin command)
+/// must also cut off every token, or a token an intruder minted would survive.
+pub(crate) async fn revoke_all(conn: &impl ConnectionTrait, user: Id, by: Id) -> Result<u64> {
+    Ok(api_tokens::Entity::update_many()
+        .col_expr(api_tokens::Column::RevokedAt, Expr::value(db::now()))
+        .col_expr(api_tokens::Column::RevokedBy, Expr::value(i64::from(by)))
+        .filter(api_tokens::Column::UserId.eq(i64::from(user)))
+        .filter(api_tokens::Column::RevokedAt.eq(0))
+        .exec(conn)
+        .await?
+        .rows_affected)
+}
+
 pub async fn revoke(
     State(s): State<AppState>,
     account: Account,

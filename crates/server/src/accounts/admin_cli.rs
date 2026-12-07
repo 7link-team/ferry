@@ -36,6 +36,7 @@ pub(crate) async fn reset_password(s: &AppState, email: &str, new: &str) -> Resu
         .await?;
     password::remember(s, &tx, id, &user.password_hash, Id::from(0)).await?;
     let revoked = sessions::revoke_all(&tx, id, None).await?;
+    let tokens_revoked = super::api_tokens::revoke_all(&tx, id, Id::from(0)).await?;
     crate::hosts::activity_record(
         s,
         &tx,
@@ -44,7 +45,7 @@ pub(crate) async fn reset_password(s: &AppState, email: &str, new: &str) -> Resu
         "admin.reset_password",
         "users",
         id,
-        serde_json::json!({"via": "cli", "sessions_revoked": revoked}),
+        serde_json::json!({"via": "cli", "sessions_revoked": revoked, "tokens_revoked": tokens_revoked}),
     )
     .await?;
     tx.commit().await?;

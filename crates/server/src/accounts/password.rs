@@ -231,6 +231,7 @@ pub async fn reset(State(s): State<AppState>, Json(body): Json<Reset>) -> Result
         .await?;
     remember(&s, &tx, id, &user.password_hash, id).await?;
     super::sessions::revoke_all(&tx, id, None).await?;
+    super::api_tokens::revoke_all(&tx, id, id).await?;
     platform::audit(
         &s,
         &tx,

@@ -1,5 +1,7 @@
 use super::*;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set, sea_query::Expr};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set, sea_query::Expr,
+};
 
 #[tokio::test]
 async fn legacy_profile_without_email_verification_evidence_is_unverified() {
@@ -1052,11 +1054,35 @@ async fn password_reset_flow() {
     // 422, unlike a bad code (400), so the form can show it on the password field.
     assert_eq!(error.0, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(error_key(error), "auth.password_reused");
+    // A token minted before recovery must not outlive it.
+    crate::entities::api_tokens::ActiveModel {
+        id: sea_orm::Set(9_001),
+        user_id: sea_orm::Set(1),
+        workspace_id: sea_orm::Set(1),
+        name: sea_orm::Set("pre-reset".into()),
+        token_hash: sea_orm::Set("f".repeat(64)),
+        prefix: sea_orm::Set("fy_pat_00000".into()),
+        expires_at: sea_orm::Set(0),
+        last_used_at: sea_orm::Set(0),
+        created_at: sea_orm::Set(1),
+        created_by: sea_orm::Set(1),
+        revoked_at: sea_orm::Set(0),
+        revoked_by: sea_orm::Set(0),
+    }
+    .insert(&s.db)
+    .await
+    .unwrap();
     let status = reset("user1@example.invalid", "654321", "brand-new-pass")
         .await
         .unwrap();
     assert_eq!(status, axum::http::StatusCode::NO_CONTENT);
     assert!(cookie_account(&s, &session.token).await.is_err());
+    let token = crate::entities::api_tokens::Entity::find_by_id(9_001_i64)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(token.revoked_at, 0, "reset must revoke API tokens");
     let user = users::Entity::find_by_id(1)
         .one(&s.db)
         .await
