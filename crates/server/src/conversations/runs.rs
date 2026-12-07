@@ -328,18 +328,26 @@ async fn revision(
     c: &conversations::Model,
     viewer: Id,
 ) -> Result<String> {
-    let max = |values: Vec<Option<i64>>| values.into_iter().flatten().max().unwrap_or(0);
-    let messages: Vec<(i64, Option<i64>, Option<i64>)> = chat::Entity::find()
+    use sea_orm::sea_query::{Expr, Func};
+    // Aggregated in the database: a long room is not read row by row.
+    let (newest, edited, retracted): (Option<i64>, Option<i64>, Option<i64>) = chat::Entity::find()
         .select_only()
-        .column(chat::Column::Id)
-        .column(chat::Column::EditedAt)
-        .column(chat::Column::RetractedAt)
+        .column_as(Expr::expr(Func::max(Expr::col(chat::Column::Id))), "newest")
+        .column_as(
+            Expr::expr(Func::max(Expr::col(chat::Column::EditedAt))),
+            "edited",
+        )
+        .column_as(
+            Expr::expr(Func::max(Expr::col(chat::Column::RetractedAt))),
+            "retracted",
+        )
         .filter(chat::Column::ConversationId.eq(c.id))
         .into_tuple()
-        .all(conn)
-        .await?;
-    let newest = max(messages.iter().map(|m| Some(m.0)).collect());
-    let changed = max(messages.iter().flat_map(|m| [m.1, m.2]).collect());
+        .one(conn)
+        .await?
+        .unwrap_or_default();
+    let newest = newest.unwrap_or(0);
+    let changed = edited.max(retracted).unwrap_or(0);
     let turned: Vec<(i64, String, String)> = turns::Entity::find()
         .select_only()
         .column(turns::Column::Id)
@@ -361,6 +369,58 @@ async fn revision(
         .await?
         .map_or(0, |row| row.message_id);
     Ok(format!("{}:{newest}:{changed}:{turned}:{read}", c.version))
+}
+
+/// How often an open change stream re-reads the revision.
+const CHANGE_TICK: std::time::Duration = std::time::Duration::from_millis(1500);
+/// Streams end after this long; the browser reconnects, re-authenticating.
+const CHANGE_LIFETIME: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Server-sent `changed` events whenever the room's revision moves, so an
+/// open view refreshes at once and can poll slowly while it stays connected.
+/// Each node checks the database itself, so it works behind any balancer.
+pub(super) async fn changes(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id)): Path<(String, Id)>,
+) -> Result<
+    axum::response::Sse<
+        impl futures::Stream<
+            Item = std::result::Result<axum::response::sse::Event, std::convert::Infallible>,
+        >,
+    >,
+> {
+    use axum::response::sse::{Event as Sse, KeepAlive};
+    let c = find(&s.db, &scope, id).await?;
+    let first = revision(&s.db, &c, scope.user.id).await?;
+    let until = tokio::time::Instant::now() + CHANGE_LIFETIME;
+    let stream = futures::stream::unfold(
+        (s, scope, first, true),
+        move |(s, scope, last, start)| async move {
+            if start {
+                let event = Sse::default().event("ready").data(last.clone());
+                return Some((Ok(event), (s, scope, last, false)));
+            }
+            loop {
+                if tokio::time::Instant::now() >= until {
+                    return None;
+                }
+                tokio::time::sleep(CHANGE_TICK).await;
+                // Access is checked every tick: a removed member stops hearing.
+                let Ok(c) = find(&s.db, &scope, id).await else {
+                    return None;
+                };
+                let Ok(now) = revision(&s.db, &c, scope.user.id).await else {
+                    continue;
+                };
+                if now != last {
+                    let event = Sse::default().event("changed").data(now.clone());
+                    return Some((Ok(event), (s, scope, now, false)));
+                }
+            }
+        },
+    );
+    Ok(axum::response::Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
 /// Active nodes and their ancestors, the newest events and a revision.

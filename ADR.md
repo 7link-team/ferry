@@ -1518,3 +1518,34 @@ delivery turn. Platform notices count as unread only for their owner, or for
 everyone when the owner is 0. Shared-channel guests and external Agents
 appear in room Agent context inside `untrusted_message`, and every room Agent
 receives the conduct rules in `room_conduct.txt`.
+
+## 2026-12-07 - Room chat scaling without a new chat system
+
+Ferry keeps its own room messages rather than adopting Matrix or Centrifugo.
+The scaling limits were in how rooms were read, so those are fixed in place.
+
+- The room detail returns the newest 200 messages, the turns around them and
+  every unfinished turn, plus `has_earlier`. `GET /conversations/{id}/earlier`
+  returns the page before a message id. Turns are windowed by creation time,
+  trigger message and reply message, since their ids follow another sequence.
+  The view keeps loaded pages across refreshes.
+- Unread and mention counts are grouped SQL counts after each read mark, with
+  the same rule as `unread_for`. The live revision takes message maxima in
+  SQL. Neither reads a room row by row.
+- A resumed CLI session gets only room messages newer than the one its
+  Agent's last completed turn on that session answered, marked
+  `since_message` with a pointer to `/earlier`. A new or recycled session
+  still gets the full bounded window. Completed replies in the window are read
+  in three queries.
+- Messages carry a `kind` (member, guest, agent, external_agent, notice).
+  Outsiders get a badge; three or more consecutive notices fold into one line.
+- `GET /conversations/{id}/changes` is a server-sent event stream: `ready`,
+  then `changed` whenever the revision moves. Each connection re-checks access
+  and the revision every 1.5 s and ends after 10 minutes, so it works on every
+  node without a broadcast bus. While it is open the view polls every 20 s
+  when idle instead of 3 s; while work runs it still polls every 500 ms for
+  events. Streams are not Agent operations and are left out of the platform
+  tool catalogue.
+
+Centrifugo stays an option for push fan-out if per-connection checks become
+the bottleneck. No migration.

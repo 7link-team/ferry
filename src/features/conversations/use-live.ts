@@ -7,6 +7,8 @@ import type { LiveEvent, RunNode } from "./run-tree";
 /** While something runs, poll twice a second; otherwise every three seconds. */
 export const FAST_POLL = 500;
 export const IDLE_POLL = 3000;
+/** While the change stream is open it signals news, so idle polling only backs it up. */
+export const STREAMED_POLL = 20000;
 const RUNNING = ["queued", "running", "stopping"];
 
 export interface LiveOptions {
@@ -39,6 +41,9 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
     let controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let revision: string | undefined | null = null;
+    // Pushed "changed" signals; polling stays as the fallback when absent.
+    let streamed = false;
+    let stream: EventSource | undefined;
     let shown = "[]";
     const take = (items: LiveEvent[], next: number) => {
       const { cursor, onEvents } = latest.current;
@@ -49,7 +54,7 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
     };
     async function refresh(controller: AbortController) {
       if (document.hidden) return;
-      let delay = IDLE_POLL;
+      let delay = streamed ? STREAMED_POLL : IDLE_POLL;
       const { signal } = controller;
       try {
         const live = await api<LiveResponse>(`${endpoint}/live?after=${latest.current.cursor.current}`, { signal });
@@ -99,7 +104,15 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
     };
     const stop = watchPageResume(resume);
     if (!document.hidden) void refresh(controller);
+    if (typeof EventSource !== "undefined") {
+      stream = new EventSource(`/api${endpoint}/changes`, { withCredentials: true });
+      stream.addEventListener("ready", () => { streamed = true; });
+      stream.addEventListener("changed", () => { streamed = true; if (!document.hidden) resume(); });
+      // The browser reconnects by itself; poll at the normal pace meanwhile.
+      stream.onerror = () => { streamed = false; };
+    }
     return () => {
+      stream?.close();
       stop();
       controller.abort();
       clearTimeout(timer);

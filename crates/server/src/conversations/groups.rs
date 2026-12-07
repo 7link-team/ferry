@@ -928,8 +928,9 @@ async fn context_in(
         Ok(roster)
     } else if let Some(seen) = seen {
         Ok(format!(
-            "{roster}<group_history since_message=\"{}\">\nYour session already holds this room up to that message; only newer messages follow.\n{output}\n</group_history>\n\n",
-            Id::from(seen)
+            "{roster}<group_history since_message=\"{seen}\">\nYour session already holds this room up to that message; only newer messages follow. For anything older, GET /conversations/{room}/earlier?before={seen}.\n{output}\n</group_history>\n\n",
+            seen = Id::from(seen),
+            room = Id::from(row.conversation_id),
         ))
     } else {
         Ok(format!(

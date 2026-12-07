@@ -89,3 +89,47 @@ it("reports when the server left nodes out", async () => {
   await advance(500);
   expect(host.querySelector("span")!.getAttribute("data-truncated")).toBe("false");
 });
+
+class FakeStream {
+  static last: FakeStream | undefined;
+  listeners = new Map<string, () => void>();
+  onerror: (() => void) | null = null;
+  closed = false;
+  constructor(public url: string) { FakeStream.last = this; }
+  addEventListener(name: string, listener: () => void) { this.listeners.set(name, listener); }
+  emit(name: string) { this.listeners.get(name)?.(); }
+  close() { this.closed = true; }
+}
+
+it("polls slowly while the change stream is open and refreshes when it signals", async () => {
+  vi.stubGlobal("EventSource", FakeStream);
+  try {
+    const state = { nodes: [] as RunNode[], revision: "a" };
+    const mock = mockLive(state);
+    const load = vi.fn(async () => {});
+    await act(async () => root.render(<Probe load={load} />));
+    const stream = FakeStream.last!;
+    expect(stream.url).toBe("/api/api/w/conversations/2/changes");
+    await act(async () => stream.emit("ready"));
+    await advance(3100);
+    const settled = lives(mock);
+    await advance(6000);
+    expect(lives(mock)).toBe(settled);
+    state.revision = "b";
+    await act(async () => stream.emit("changed"));
+    await advance(10);
+    expect(lives(mock)).toBe(settled + 1);
+    expect(load).toHaveBeenCalledTimes(2);
+    // A dropped stream falls back to the normal idle pace.
+    await act(async () => stream.onerror?.());
+    await advance(20000);
+    const after = lives(mock);
+    await advance(3100);
+    expect(lives(mock)).toBe(after + 1);
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    expect(stream.closed).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

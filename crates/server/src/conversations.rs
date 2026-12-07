@@ -80,6 +80,10 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/{workspace}/conversations/{id}/events", get(history))
         .route("/{workspace}/conversations/{id}/live", get(runs::live))
+        .route(
+            "/{workspace}/conversations/{id}/changes",
+            get(runs::changes),
+        )
         .route("/{workspace}/conversations/{id}/runs", get(runs::runs))
         .route(
             "/{workspace}/conversations/{id}/events/{sequence}",

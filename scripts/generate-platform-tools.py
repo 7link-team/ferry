@@ -162,6 +162,8 @@ for file in source.rglob('*.rs'):
         route=match.group(1).removeprefix('/{workspace}') or '/'
         for method,handler in re.findall(r'\b(get|post|put|patch|delete|any)\(\s*([\w:]+)\s*\)',text[start:end]):
             operations[(route,method)]={'path':route,'method':method.upper(),'handler':handler,'source':str(file.relative_to(root)).replace('\\','/'),**contract(handler,file)}
+# Server-sent event streams stay open for minutes; they are for browsers, not Agent calls.
+operations={key:value for key,value in operations.items() if 'Sse<' not in value.get('signature','')}
 rows=sorted(operations.values(),key=lambda v:(v['path'],v['method']))
 # Both MCP clients and the workflow editor need the actual supported query keys.
 output=json.dumps([{**{k:v for k,v in row.items() if k!='_query'},**({'query':row['_query']} if row.get('_query') else {})} for row in rows],ensure_ascii=False,indent=2)+'\n'

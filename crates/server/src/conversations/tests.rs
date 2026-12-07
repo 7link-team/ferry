@@ -4681,3 +4681,31 @@ async fn a_resumed_session_gets_only_room_messages_newer_than_its_last_turn() {
         .unwrap();
     assert!(other.contains("GET /orders returns 500"), "{other}");
 }
+
+#[tokio::test]
+async fn change_stream_signals_when_a_new_message_arrives() {
+    use axum::response::IntoResponse;
+    use http_body_util::BodyExt;
+    let (_dir, s, id, owner, _member) = sponsored_room().await;
+    let response = runs::changes(State(s.clone()), owner.clone(), Path(("1".into(), id)))
+        .await
+        .unwrap()
+        .into_response();
+    assert_eq!(
+        response.headers()["content-type"],
+        "text/event-stream",
+        "a browser EventSource stream"
+    );
+    let mut body = response.into_body();
+    let mut next = async || {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(10), body.frame())
+            .await
+            .expect("an event in time")
+            .unwrap()
+            .unwrap();
+        String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap()
+    };
+    assert!(next().await.starts_with("event: ready"));
+    chat_row(&s, id, 2, "user", "[]").await;
+    assert!(next().await.starts_with("event: changed"));
+}

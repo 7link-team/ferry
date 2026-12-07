@@ -1572,6 +1572,26 @@
     "permission": "conversations.run"
   },
   {
+    "path": "/conversations/{id}/earlier",
+    "method": "GET",
+    "handler": "earlier",
+    "source": "crates/server/src/conversations.rs",
+    "signature": "async fn earlier(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Query(query): Query<EarlierQuery>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct EarlierQuery {\n    before: Id,\n}"
+    ],
+    "permission_checks": [
+      "conversations.read"
+    ],
+    "documentation": "The page of messages, and their turns, just before `before`.",
+    "query": [
+      {
+        "name": "before",
+        "kind": "param"
+      }
+    ]
+  },
+  {
     "path": "/conversations/{id}/events",
     "method": "GET",
     "handler": "history",

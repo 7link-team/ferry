@@ -642,6 +642,15 @@
     "path": "/conversations/{id}"
   },
   {
+    "path": "/conversations/{id}/earlier",
+    "query": [
+      {
+        "name": "before",
+        "kind": "param"
+      }
+    ]
+  },
+  {
     "path": "/conversations/{id}/events",
     "query": [
       {
