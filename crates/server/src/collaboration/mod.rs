@@ -2,6 +2,7 @@
 //! 在群聊会话里执行，Agent 的执行状态回写到工作项上。
 pub(crate) mod agent;
 pub(crate) mod api;
+pub(crate) mod knowledge;
 pub(crate) mod model;
 pub(crate) mod overview;
 pub(crate) mod rank;
@@ -11,6 +12,7 @@ pub(crate) mod tests;
 use crate::state::AppState;
 use axum::{
     Router,
+    extract::DefaultBodyLimit,
     routing::{get, post},
 };
 
@@ -33,5 +35,23 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/{workspace}/work-items-assignees",
             get(api::assignee_options),
+        )
+        .route(
+            "/{workspace}/knowledge-docs",
+            get(knowledge::list).post(knowledge::create),
+        )
+        .route(
+            "/{workspace}/knowledge-docs/{id}",
+            get(knowledge::get)
+                .patch(knowledge::update)
+                .delete(knowledge::remove),
+        )
+        .route(
+            "/{workspace}/collaboration-files",
+            post(knowledge::upload).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/{workspace}/collaboration-files/{file}",
+            get(knowledge::download),
         )
 }

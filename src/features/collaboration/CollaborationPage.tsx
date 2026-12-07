@@ -1,10 +1,13 @@
-import { Plus, X } from "lucide-react";
+import { ChevronDown, Plus, X } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { errorText } from "../../shared/api/api";
 import { useQueryValue } from "../../shared/routing/url-state";
 import { useWorkspaceTimezone } from "../../shared/timezone";
 import { Button } from "../../shared/ui/button";
 import { InlineAlert, RetryButton } from "../../shared/ui/inline-alert";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../shared/ui/dropdown-menu";
+import { KnowledgeView } from "./KnowledgeView";
+import { KindIcon } from "./StatusBadge";
 import { collaborationApi } from "./api";
 import { AssigneePicker } from "./AssigneePicker";
 import { monthRange, today, weekRange } from "./dates";
@@ -25,13 +28,15 @@ const newLabel: Record<Kind, string> = { goal: "newGoal", requirement: "newRequi
  * actions (open, move, assign). Goals, requirements, tasks and defects each
  * have their own page: the shared resource list, sized like any other list.
  */
-export function CollaborationPage({ workspace, permissions, section, goTo, conversationHref, table }: {
+export function CollaborationPage({ workspace, permissions, section, goTo, conversationHref, sectionHref, table }: {
   workspace: string;
   permissions: Set<string>;
   section: Section;
   /** Opens another section with these query values. */
   goTo: (section: Section, query: Record<string, string>) => void;
   conversationHref: (id: string) => string;
+  /** A link to a section with these query values. */
+  sectionHref: (section: Section, query: Record<string, string>) => string;
   /** Renders the shared resource table for a type's list. */
   table: (config: ListConfig<WorkItem>, refreshKey: number) => ReactNode;
 }) {
@@ -46,6 +51,7 @@ export function CollaborationPage({ workspace, permissions, section, goTo, conve
   const [opened, setOpened] = useQueryValue("item", "");
   /** A key number from the overview (blocked/overdue/due this week) narrowing the list. */
   const [focus, setFocus] = useQueryValue("focus", "");
+  const [docId, setDocId] = useQueryValue("doc", "");
   const [parents, setParents] = useState<WorkItem[]>([]);
   const [assignees, setAssignees] = useState<Assignee[]>([]);
   const [error, setError] = useState("");
@@ -77,9 +83,14 @@ export function CollaborationPage({ workspace, permissions, section, goTo, conve
     const query = Object.fromEntries(Object.entries({ goal, assignee, ...values }).filter(([, value]) => value));
     goTo(target === "defect" ? "defect" : "task", query);
   };
-  const props: ViewProps = { workspace, permissions, filters, range, today: day, refreshKey, open, showList, changed };
-  const creating = opened.startsWith("new:") ? (opened.slice(4) as Kind) : null;
   const canCreate = permissions.has("collaboration.create");
+  // `new:{kind}` or `new:{kind}:{due date}` opens the drawer for a new item.
+  const [, newKind, newDue] = /^new:([a-z]+)(?::(\d{4}-\d{2}-\d{2}))?$/.exec(opened) ?? [];
+  const creating = newKind && (KINDS as readonly string[]).includes(newKind) ? newKind as Kind : null;
+  const create = canCreate ? (type: Kind, due?: string) => setOpened(`new:${type}${due ? `:${due}` : ""}`) : undefined;
+  const props: ViewProps = { workspace, permissions, filters, range, today: day, refreshKey, open, showList, changed, create };
+  const docHref = useCallback((id: string) => sectionHref("knowledge", { doc: id }), [sectionHref]);
+  const itemHref = useCallback((id: string) => sectionHref("task", { item: id }), [sectionHref]);
   const focusLabel: Record<string, string> = { total: ct("stat.total"), in_progress: ct("stat.inProgress"), done: ct("status.done"), blocked: ct("stat.blocked"), overdue: ct("stat.overdue"), due_this_week: ct("stat.dueThisWeek") };
 
   const goalSelect = (className: string) => <select aria-label={ct("filter.goal")} className={className} value={goal} onChange={event => setGoal(event.target.value)}>
@@ -92,7 +103,8 @@ export function CollaborationPage({ workspace, permissions, section, goTo, conve
     key={opened}
     workspace={workspace}
     id={creating ? null : opened}
-    {...(creating ? { create: { kind: creating, ...(goal && creating !== "goal" ? { parent_id: goal } : {}) } } : {})}
+    {...(creating ? { create: { kind: creating, ...(goal && creating !== "goal" ? { parent_id: goal } : {}), ...(newDue ? { due_date: newDue } : {}) } } : {})}
+    docHref={docHref}
     permissions={permissions}
     parents={parents}
     assignees={assignees}
@@ -110,6 +122,8 @@ export function CollaborationPage({ workspace, permissions, section, goTo, conve
     </div> } },
   // The toolbar reads the latest filters and options through this render.
   }), [conditions, open, goals, assignees, canCreate, kind]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (section === "knowledge") return <KnowledgeView workspace={workspace} permissions={permissions} selected={docId} select={setDocId} docHref={docHref} itemHref={itemHref} />;
 
   // A type's list fills the page like every other resource list: this element
   // is the shell's stretched row, and the table inside it grows into it.
@@ -142,6 +156,12 @@ export function CollaborationPage({ workspace, permissions, section, goTo, conve
           {PRIORITIES.map(p => <option key={p} value={p}>{ct(`priority.${p}`)}</option>)}
         </select>
       </>}
+      {create && <DropdownMenu>
+        <DropdownMenuTrigger asChild><Button type="button" className="min-h-11 sm:min-h-9 lg:col-start-5 lg:justify-self-end"><Plus className="size-4" />{ct("quickCreate")}<ChevronDown className="size-3.5" /></Button></DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {KINDS.map(type => <DropdownMenuItem key={type} className="min-h-11 sm:min-h-8" onSelect={() => create(type)}><KindIcon kind={type} className="size-4" />{ct(newLabel[type])}</DropdownMenuItem>)}
+        </DropdownMenuContent>
+      </DropdownMenu>}
     </section>
     {alert}
     {section === "overview" ? <OverviewView {...props} /> : section === "board" ? <BoardView {...props} /> : <CalendarView {...props} />}

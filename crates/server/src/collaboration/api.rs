@@ -571,7 +571,7 @@ impl Fields {
         let goal = container(&self.kind);
         let ok = KINDS.contains(&self.kind.as_str())
             && (1..=200).contains(&chars)
-            && self.description.chars().count() <= 20_000
+            && self.description.chars().count() <= 100_000
             && PRIORITIES.contains(&self.priority.as_str())
             && if self.kind == "defect" {
                 SEVERITIES.contains(&self.severity.as_str())

@@ -1311,6 +1311,40 @@
     "permission": "code-insights.sync"
   },
   {
+    "path": "/collaboration-files",
+    "method": "POST",
+    "handler": "knowledge::upload",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn upload(\n    State(s): State<AppState>,\n    scope: Scope,\n    mut data: Multipart,\n) -> Result<(StatusCode, Json<Value>)>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.create",
+      "collaboration.update"
+    ],
+    "documentation": "Uploads one image, video or attachment for a description or document.\nSend the file as the multipart field `file`."
+  },
+  {
+    "path": "/collaboration-files/{file}",
+    "method": "GET",
+    "handler": "knowledge::download",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn download(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, file)): Path<(String, Id)>,\n    Query(query): Query<Download>,\n    headers: HeaderMap,\n) -> Result<Response>",
+    "definitions": [
+      "struct Download {\n    #[serde(default)]\n    download: bool,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "The file's bytes (ranges supported, so videos seek); `download=true`\nasks the browser to save it under its name.",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "download",
+        "kind": "param"
+      }
+    ]
+  },
+  {
     "path": "/config-templates",
     "method": "GET",
     "handler": "templates::configs::list",
@@ -1424,7 +1458,7 @@
     "source": "crates/server/src/conversations.rs",
     "signature": "async fn create(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(body): Json<Create>,\n) -> Result<(StatusCode, Json<Value>)>",
     "definitions": [
-      "struct Create {\n    #[serde(default)]\n    host_id: Option<Id>,\n    #[serde(default)]\n    agent_id: String,\n    #[serde(default)]\n    title: String,\n    #[serde(default)]\n    cwd: Option<String>,\n    #[serde(default)]\n    permission: Option<ferry_protocol::agent::Permission>,\n    #[serde(default = \"private_kind\")]\n    kind: String,\n    #[serde(default)]\n    member_ids: Vec<Id>,\n    #[serde(default)]\n    agent_ids: Vec<Id>,\n    /// Continue this CLI session from the Agent's fixed host (private only).\n    #[serde(default)]\n    native_session_id: Option<String>,\n    #[serde(default)]\n    approval_mode: Option<String>,\n}"
+      "struct Create {\n    #[serde(default)]\n    host_id: Option<Id>,\n    #[serde(default)]\n    agent_id: String,\n    #[serde(default)]\n    title: String,\n    #[serde(default)]\n    cwd: Option<String>,\n    #[serde(default)]\n    permission: Option<ferry_protocol::agent::Permission>,\n    #[serde(default = \"private_kind\")]\n    kind: String,\n    #[serde(default)]\n    member_ids: Vec<Id>,\n    #[serde(default)]\n    agent_ids: Vec<Id>,\n    /// Continue this CLI session from the Agent's fixed host (private only).\n    #[serde(default)]\n    native_session_id: Option<String>,\n    #[serde(default)]\n    approval_mode: Option<String>,\n    /// A group Agent's own approval mode; Agents left out use `approval_mode`.\n    #[serde(default)]\n    agent_modes: HashMap<Id, String>,\n}"
     ],
     "permission_checks": [
       "conversations.create",
@@ -3229,6 +3263,80 @@
       "holes.update"
     ],
     "permission": "holes.update"
+  },
+  {
+    "path": "/knowledge-docs",
+    "method": "GET",
+    "handler": "knowledge::list",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn list(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(params): Query<ListParams>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct ListParams {\n    /// Words in a title or body; without it the whole tree comes back.\n    #[serde(default)]\n    q: String,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "The folder/document tree (without bodies), or documents matching `q`\nwith a snippet of where they match.",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "q",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/knowledge-docs",
+    "method": "POST",
+    "handler": "knowledge::create",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn create(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(body): Json<DocBody>,\n) -> Result<(StatusCode, Json<Value>)>",
+    "definitions": [
+      "struct DocBody {\n    #[serde(default)]\n    kind: Option<String>,\n    #[serde(default)]\n    parent_id: Option<Id>,\n    #[serde(default)]\n    title: Option<String>,\n    #[serde(default)]\n    body: Option<String>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.create"
+    ],
+    "permission": "collaboration.create"
+  },
+  {
+    "path": "/knowledge-docs/{id}",
+    "method": "DELETE",
+    "handler": "knowledge::remove",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn remove(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<StatusCode>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.delete"
+    ],
+    "permission": "collaboration.delete"
+  },
+  {
+    "path": "/knowledge-docs/{id}",
+    "method": "GET",
+    "handler": "knowledge::get",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn get(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "One document or folder: the body, the folders above it, what it holds\nand the work items that link to it.",
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/knowledge-docs/{id}",
+    "method": "PATCH",
+    "handler": "knowledge::update",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn update(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<DocBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct DocBody {\n    #[serde(default)]\n    kind: Option<String>,\n    #[serde(default)]\n    parent_id: Option<Id>,\n    #[serde(default)]\n    title: Option<String>,\n    #[serde(default)]\n    body: Option<String>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.update"
+    ],
+    "permission": "collaboration.update"
   },
   {
     "path": "/marketplace",

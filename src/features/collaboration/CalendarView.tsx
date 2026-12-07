@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { cn } from "cn";
 import { errorText } from "../../shared/api/api";
@@ -25,7 +25,7 @@ function Entry({ item, open }: { item: WorkItem; open: (item: WorkItem) => void 
 }
 
 /** Month view by due date; a list grouped by day on phones. */
-export function CalendarView({ workspace, filters, range, today, refreshKey, open }: ViewProps) {
+export function CalendarView({ workspace, filters, range, today, refreshKey, open, create }: ViewProps) {
   const phone = usePhone();
   const [month, setMonth] = useState(() => monthRange(range.from).from);
   useEffect(() => setMonth(monthRange(range.from).from), [range.from]);
@@ -83,8 +83,8 @@ export function CalendarView({ workspace, filters, range, today, refreshKey, ope
           const all = expanded === day;
           const outside = day < bounds.from || day > bounds.to;
           return <div key={day} data-day={day} aria-current={day === today ? "date" : undefined}
-            className={cn("flex min-h-28 min-w-0 flex-col gap-0.5 border-b border-r p-1 [&:nth-child(7n)]:border-r-0", outside && "bg-muted/40 text-muted-foreground")}>
-            <span className="flex items-center justify-end gap-1 px-1 text-xs">{day === today && <span className="text-primary">{ct("today")}</span>}<span className={cn("tabular-nums", day === today && "rounded-full bg-primary px-1.5 font-semibold text-primary-foreground")}>{Number(day.slice(8))}</span></span>
+            className={cn("group flex min-h-28 min-w-0 flex-col gap-0.5 border-b border-r p-1 [&:nth-child(7n)]:border-r-0", outside && "bg-muted/40 text-muted-foreground")}>
+            <span className="flex items-center justify-end gap-1 px-1 text-xs">{create && <button type="button" aria-label={ct("calendar.add", { date: day })} title={ct("calendar.add", { date: day })} onClick={() => create("task", day)} className="mr-auto flex size-6 items-center justify-center rounded text-muted-foreground opacity-0 group-hover:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100"><Plus className="size-3.5" /></button>}{day === today && <span className="text-primary">{ct("today")}</span>}<span className={cn("tabular-nums", day === today && "rounded-full bg-primary px-1.5 font-semibold text-primary-foreground")}>{Number(day.slice(8))}</span></span>
             {(all ? list : list.slice(0, PER_DAY)).map(item => <Entry key={item.id} item={item} open={open} />)}
             {list.length > PER_DAY && <button type="button" aria-expanded={all} onClick={() => setExpanded(all ? "" : day)} className="min-h-6 self-start rounded px-1 text-xs font-medium text-primary hover:bg-accent">{all ? ct("collapse") : ct("more", { count: list.length - PER_DAY })}</button>}
           </div>;

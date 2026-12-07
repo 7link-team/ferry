@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Input } from "../../shared/ui/input";
+import { MarkdownField } from "./MarkdownField";
 import { AssigneePicker, assigneeValue, parseAssignee } from "./AssigneePicker";
 import type { WorkItemInput } from "./api";
 import { ct, hours, KINDS, PRIORITIES, SEVERITIES, type Assignee, type Kind, type WorkItem, isContainer } from "./types";
@@ -42,8 +43,11 @@ function Field({ id, label, children, wide = false, help }: { id: string; label:
 }
 const control = "min-h-11 w-full min-w-0 rounded-md border bg-background px-2 text-base sm:min-h-9 sm:text-sm";
 
-export function WorkItemForm({ draft, parents, assignees, readOnly, onChange }: {
+export function WorkItemForm({ workspace, draft, parents, assignees, readOnly, docHref, onChange }: {
+  workspace: string;
   draft: Draft;
+  /** Where a `doc:` link in the description opens. */
+  docHref?: ((id: string) => string) | undefined;
   /** Goals and requirements this item may sit under (the item itself excluded by the caller). */
   parents: WorkItem[];
   assignees: Assignee[];
@@ -69,6 +73,10 @@ export function WorkItemForm({ draft, parents, assignees, readOnly, onChange }: 
     <Field id="wi-title" label={ct("title")} wide>
       <Input id="wi-title" className="min-h-11 sm:min-h-9" maxLength={200} required value={draft.title} readOnly={readOnly} onChange={event => patch({ title: event.target.value })} />
     </Field>
+    <div className="sm:col-span-2">
+      <label htmlFor="wi-description" className="mb-1 block text-sm font-medium">{ct("description")}</label>
+      <MarkdownField id="wi-description" workspace={workspace} label={ct("description")} value={draft.description} readOnly={readOnly} docHref={docHref} onChange={description => patch({ description })} />
+    </div>
     <Field id="wi-priority" label={ct("priority")}>
       <select id="wi-priority" className={control} value={draft.priority} disabled={readOnly} onChange={event => patch({ priority: event.target.value as Draft["priority"] })}>
         {PRIORITIES.map(p => <option key={p} value={p}>{ct(`priority.${p}`)}</option>)}
@@ -93,9 +101,6 @@ export function WorkItemForm({ draft, parents, assignees, readOnly, onChange }: 
     </Field>}
     <Field id="wi-blocked" label={ct("blockedReason")} wide help={ct("blockedReasonHelp")}>
       <Input id="wi-blocked" className="min-h-11 sm:min-h-9" maxLength={500} value={draft.blocked_reason} readOnly={readOnly} onChange={event => patch({ blocked_reason: event.target.value })} />
-    </Field>
-    <Field id="wi-description" label={ct("description")} wide>
-      <textarea id="wi-description" className="min-h-28 w-full min-w-0 rounded-md border bg-background px-3 py-2 text-base sm:text-sm" maxLength={20000} value={draft.description} readOnly={readOnly} onChange={event => patch({ description: event.target.value })} />
     </Field>
   </div>;
 }

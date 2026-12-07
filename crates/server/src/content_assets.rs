@@ -322,6 +322,7 @@ impl Store<'_> {
                 | "user_pin"
                 | "workflow"
                 | "conversation_file"
+                | "collab_file"
         ) || owner_id <= 0
         {
             return Err(fault());

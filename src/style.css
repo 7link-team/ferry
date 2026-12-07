@@ -6,6 +6,10 @@
 @custom-variant dark (&:is(.dark *));
 
 @layer components {
+  .rich-text img { @apply my-2 max-h-[32rem] max-w-full rounded-md border; }
+  .rich-text.tiptap p.is-editor-empty:first-child::before { @apply pointer-events-none float-left h-0 text-muted-foreground; content: attr(data-placeholder); }
+  .rich-text.tiptap img.ProseMirror-selectednode { @apply ring-2 ring-ring; }
+  .rich-text.tiptap a { @apply cursor-text; }
   .conversation-markdown { @apply min-w-0 text-foreground; }
   .conversation-markdown p { @apply my-2; }
   .conversation-markdown > :first-child { margin-top: 0; }

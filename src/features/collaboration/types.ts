@@ -10,9 +10,9 @@ export const SEVERITIES = ["critical", "major", "minor"] as const;
  * glance with quick actions; each type then has its own managed list.
  */
 export const VIEW_SECTIONS = ["overview", "board", "calendar"] as const;
-export const SECTIONS = [...VIEW_SECTIONS, ...KINDS] as const;
+export const SECTIONS = [...VIEW_SECTIONS, ...KINDS, "knowledge"] as const;
 /** Each section's menu key, which is also its `?view=` value. */
-export const SECTION_KEYS = { overview: "overview", board: "board", calendar: "calendar", goal: "goals", requirement: "requirements", task: "tasks", defect: "defects" } as const;
+export const SECTION_KEYS = { overview: "overview", board: "board", calendar: "calendar", goal: "goals", requirement: "requirements", task: "tasks", defect: "defects", knowledge: "knowledge" } as const;
 
 export type Kind = typeof KINDS[number];
 /** Goals and requirements hold other items; their progress comes from them. */
@@ -143,4 +143,6 @@ export interface ViewProps {
   /** Jump to a type's list (`kind`: task or defect) with these filters (key numbers). */
   showList: (values: Record<string, string>) => void;
   changed: () => void;
+  /** Opens a new item of this type (due on `due`); absent without permission. */
+  create?: ((kind: Kind, due?: string) => void) | undefined;
 }

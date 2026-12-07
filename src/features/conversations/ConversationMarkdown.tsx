@@ -1,6 +1,6 @@
 import { Children, createContext, isValidElement, memo, useContext, useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import type { Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import DOMPurify from "dompurify";
@@ -9,6 +9,7 @@ import { createThemeColorReader, useTheme } from "../../shared/theme/theme";
 import { ConversationReport } from "./ConversationReport";
 import { CollapsibleMessage } from "./CollapsibleMessage";
 import { ConversationResourceLink, conversationResource } from "./ConversationResourceLink";
+import { currentLocale, localizedPath } from "../../shared/i18n/locale";
 const MarkdownEndpoint = createContext<string | undefined>(undefined);
 function MessageLink({ href, children }: { href?: string | undefined; children?: ReactNode }) {
   const endpoint = useContext(MarkdownEndpoint);
@@ -17,6 +18,12 @@ function MessageLink({ href, children }: { href?: string | undefined; children?:
   if (endpoint && href?.startsWith(prefix) && /^\d+$/.test(href.slice(prefix.length)) && /\.md$/i.test(name)) {
     return <ConversationReport href={href} name={name} renderContent={text => <ConversationMarkdown endpoint={endpoint}>{text}</ConversationMarkdown>} />;
   }
+  // `doc:{id}` quotes a knowledge base document of this workspace.
+  const doc = /^doc:(\d+)$/.exec(href ?? "")?.[1];
+  const workspace = endpoint?.match(/^\/workspaces\/([^/]+)\//)?.[1];
+  if (doc) return workspace
+    ? <a href={`${localizedPath(`/workspaces/${workspace}/work-items`, currentLocale())}?view=knowledge&doc=${doc}`} target="_blank" rel="noopener noreferrer" data-doc-link={doc}>{children}</a>
+    : <span data-doc-link={doc}>{children}</span>;
   const resource = conversationResource(href, endpoint);
   if (resource) return <ConversationResourceLink resource={resource}>{children}</ConversationResourceLink>;
   return <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
@@ -103,8 +110,11 @@ const markdownComponents: Components = {
     },
 };
 
+/** Keeps knowledge base `doc:` links; everything else uses the default safe list. */
+const messageUrl = (url: string) => /^doc:\d+$/.test(url) ? url : defaultUrlTransform(url);
+
 export function ConversationMarkdown({ children, endpoint }: { children: string; endpoint?: string | undefined }) {
-  return <MarkdownEndpoint.Provider value={endpoint}><div className="conversation-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{children}</ReactMarkdown></div></MarkdownEndpoint.Provider>;
+  return <MarkdownEndpoint.Provider value={endpoint}><div className="conversation-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents} urlTransform={messageUrl}>{children}</ReactMarkdown></div></MarkdownEndpoint.Provider>;
 }
 
 /** Keep deliverable cards reachable even when the accompanying answer is folded. */

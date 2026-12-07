@@ -21,23 +21,25 @@ export const canExecute = (item: WorkItem, permissions: Set<string>) =>
   item.kind !== "goal" && item.assignee_kind === "agent" && !["done", "closed"].includes(item.status)
   && permissions.has("collaboration.update") && permissions.has("conversations.run");
 
-export function WorkItemDrawer({ workspace, id, create, permissions, parents, assignees, conversationHref, onClose, onChanged }: {
+export function WorkItemDrawer({ workspace, id, create, permissions, parents, assignees, conversationHref, docHref, onClose, onChanged }: {
   workspace: string;
   /** Existing item, or null with `create` for a new one. */
   id: string | null;
-  create?: { kind: Kind; parent_id?: string };
+  create?: { kind: Kind; parent_id?: string; due_date?: string };
   permissions: Set<string>;
   /** Goals and requirements, for the parent field. */
   parents: WorkItem[];
   assignees: Assignee[];
   conversationHref: (id: string) => string;
+  /** Where a `doc:` link opens (the knowledge base). */
+  docHref?: ((id: string) => string) | undefined;
   onClose: () => void;
   onChanged: (item: WorkItem | null) => void;
 }) {
   const timezone = useWorkspaceTimezone();
   const [item, setItem] = useState<WorkItem | null>(null);
   const [events, setEvents] = useState<WorkItemEvent[]>([]);
-  const [draft, setDraft] = useState<Draft>(() => blankDraft(create?.kind, create?.parent_id));
+  const [draft, setDraft] = useState<Draft>(() => ({ ...blankDraft(create?.kind, create?.parent_id), ...(create?.due_date ? { due_date: create.due_date } : {}) }));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
@@ -85,12 +87,12 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, as
   }, ct("saved"));
   const dirty = !item || JSON.stringify(draftOf(item)) !== JSON.stringify(draft);
 
-  const title = id ? item ? `#${item.number} ${item.title}` : ct("details") : ct(create?.kind === "goal" ? "newGoal" : "new");
+  const title = id ? item ? `#${item.number} ${item.title}` : ct("details") : ct(create ? ({ goal: "newGoal", requirement: "newRequirement", task: "newTask", defect: "newDefect" } as const)[create.kind] : "new");
   const linked = item && item.conversation_id !== "0" ? item.conversation_state : null;
   return <Dialog.Root open onOpenChange={open => { if (!open && !busy) onClose(); }}>
     <Dialog.Portal>
       <Dialog.Overlay className="fixed inset-0 z-40 bg-black/40" />
-      <Dialog.Content aria-describedby={undefined} data-work-item-drawer className="fixed inset-0 z-50 flex min-w-0 flex-col bg-background shadow-xl md:inset-y-0 md:right-0 md:left-auto md:w-[min(40rem,calc(100vw-4rem))] md:border-l">
+      <Dialog.Content aria-describedby={undefined} data-work-item-drawer className="fixed inset-0 z-50 flex min-w-0 flex-col bg-background shadow-xl md:inset-y-0 md:right-0 md:left-auto md:w-[min(48rem,calc(100vw-4rem))] md:border-l">
         <div className="flex min-w-0 items-start gap-2 border-b px-4 py-3">
           {item && <KindIcon kind={item.kind} className="mt-1 size-4" />}
           <Dialog.Title className="min-w-0 flex-1 text-base font-semibold break-words">{title}</Dialog.Title>
@@ -125,7 +127,7 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, as
                 {permissions.has("collaboration.update") && permissions.has("conversations.read") && <Button variant="outline" size="sm" className="min-h-11 md:min-h-8" disabled={busy} onClick={() => void act(async () => { await collaborationApi.join(workspace, item.id); }, ct("joined"))}><UserPlus className="size-4" />{ct("join")}</Button>}
               </div>}
             </section>}
-            <WorkItemForm draft={draft} parents={parents.filter(g => g.id !== id)} assignees={assignees} readOnly={!editable} onChange={setDraft} />
+            <WorkItemForm workspace={workspace} docHref={docHref} draft={draft} parents={parents.filter(g => g.id !== id)} assignees={assignees} readOnly={!editable} onChange={setDraft} />
             {item && <section className="mt-6" aria-label={ct("history")}>
               <h2 className="mb-2 text-sm font-semibold">{ct("history")}</h2>
               {!events.length ? <p className="text-sm text-muted-foreground">{ct("noHistory")}</p> : <ol className="space-y-1.5 text-sm">

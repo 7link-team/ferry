@@ -1323,3 +1323,115 @@ async fn requirements_sit_under_goals_and_hold_tasks_and_defects() {
         .unwrap();
     assert_eq!(launch["items"][0]["title"], "Form");
 }
+
+mod knowledge_base {
+    use super::*;
+    use crate::collaboration::knowledge;
+
+    async fn doc(s: &AppState, scope: Scope, body: Value) -> crate::error::Result<Value> {
+        knowledge::create(
+            State(s.clone()),
+            scope,
+            Json(serde_json::from_value(body).unwrap()),
+        )
+        .await
+        .map(|(_, Json(v))| v)
+    }
+    async fn search(s: &AppState, scope: Scope, q: &str) -> Value {
+        let Json(v) = knowledge::list(
+            State(s.clone()),
+            scope,
+            Query(serde_json::from_value(json!({"q": q})).unwrap()),
+        )
+        .await
+        .unwrap();
+        v
+    }
+    async fn read_doc(s: &AppState, scope: Scope, id: Id) -> crate::error::Result<Value> {
+        knowledge::get(State(s.clone()), scope, Path(("1".into(), id)))
+            .await
+            .map(|Json(v)| v)
+    }
+
+    #[tokio::test]
+    async fn documents_live_in_folders_are_searched_and_linked_from_items() {
+        let (_dir, s) = setup().await;
+        let space = doc(&s, admin(1), json!({"kind":"folder","title":"Testing"}))
+            .await
+            .unwrap();
+        let guide = doc(
+            &s,
+            admin(1),
+            json!({"title":"Acceptance guide","parent_id":space["id"],"body":"# Steps\n\nRun the **smoke** suite, then sign off."}),
+        )
+        .await
+        .unwrap();
+        // A document cannot hold another node, and a folder has no body.
+        assert!(
+            doc(&s, admin(1), json!({"title":"x","parent_id":guide["id"]}))
+                .await
+                .is_err()
+        );
+        assert!(
+            doc(&s, admin(1), json!({"kind":"folder","title":""}))
+                .await
+                .is_err()
+        );
+
+        let tree = search(&s, admin(1), "").await;
+        assert_eq!(tree["total"], 2);
+        assert!(tree["items"][0].get("body").is_none());
+        let hits = search(&s, viewer(1), "smoke suite").await;
+        assert_eq!(hits["total"], 1);
+        assert_eq!(hits["items"][0]["title"], "Acceptance guide");
+        assert!(
+            hits["items"][0]["snippet"]
+                .as_str()
+                .unwrap()
+                .contains("smoke")
+        );
+        assert_eq!(search(&s, admin(1), "nothing-here").await["total"], 0);
+        assert_eq!(search(&s, admin(2), "smoke").await["total"], 0);
+
+        let id = id_of(&guide);
+        let task = create_item(
+            &s,
+            admin(1),
+            json!({"kind":"task","title":"Ship","description":format!("Follow [the guide](doc:{id}).")}),
+        )
+        .await;
+        let read = read_doc(&s, viewer(1), id).await.unwrap();
+        assert_eq!(read["path"][0]["title"], "Testing");
+        assert_eq!(read["referenced_by"][0]["number"], task["number"]);
+        assert!(read["body"].as_str().unwrap().contains("smoke"));
+        assert!(read_doc(&s, admin(2), id).await.is_err());
+
+        // Moving a folder under itself is refused; a non-empty folder stays.
+        let space_id = id_of(&space);
+        let moved = knowledge::update(
+            State(s.clone()),
+            admin(1),
+            Path(("1".into(), space_id)),
+            Json(serde_json::from_value(json!({"parent_id": space["id"]})).unwrap()),
+        )
+        .await;
+        assert!(moved.is_err());
+        assert!(
+            knowledge::remove(State(s.clone()), admin(1), Path(("1".into(), space_id)))
+                .await
+                .is_err()
+        );
+        assert!(
+            knowledge::remove(State(s.clone()), viewer(1), Path(("1".into(), id)))
+                .await
+                .is_err()
+        );
+        knowledge::remove(State(s.clone()), admin(1), Path(("1".into(), id)))
+            .await
+            .unwrap();
+        knowledge::remove(State(s.clone()), admin(1), Path(("1".into(), space_id)))
+            .await
+            .unwrap();
+        assert_eq!(search(&s, admin(1), "").await["total"], 0);
+    }
+}

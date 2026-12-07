@@ -1,0 +1,145 @@
+/**
+ * The knowledge base and rich descriptions end to end: folders and documents,
+ * formatting stored as Markdown, image and video uploads, document links from
+ * a task back to the document, search, and quick create from the views.
+ */
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtemp, open, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createServer as netServer } from 'node:net';
+import { preview } from 'vite';
+import { chromium } from 'playwright';
+
+const freePort = async () => {
+  const listener = netServer();
+  await new Promise(r => listener.listen(0, '127.0.0.1', r));
+  const port = listener.address().port;
+  await new Promise(r => listener.close(r));
+  return port;
+};
+const work = await mkdtemp(join(tmpdir(), 'knowledge-'));
+const port = await freePort();
+const backend = `http://127.0.0.1:${port}`;
+const log = await open(join(work, 'server.log'), 'w');
+const env = { ...process.env, FERRY_DATA_DIR: work, FERRY_BIND: `127.0.0.1:${port}` };
+delete env.FERRY_DATABASE_URL;
+const server = spawn(resolve(process.env.FERRY_BINARY || 'target/debug/ferry-server'), [], { env, stdio: ['ignore', log.fd, log.fd], windowsHide: true });
+let browser, vite;
+try {
+  for (let i = 0; ; i++) {
+    assert.equal(server.exitCode, null, 'server exited');
+    try { if ((await fetch(`${backend}/api/status`)).ok) break; } catch {}
+    assert(i < 300, 'server startup timed out');
+    await new Promise(r => setTimeout(r, 100));
+  }
+  vite = await preview({ preview: { host: '127.0.0.1', port: await freePort(), strictPort: true, proxy: { '/api': { target: backend, ws: true } } } });
+  const origin = `http://127.0.0.1:${vite.httpServer.address().port}`;
+  browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHROME_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROME_PATH } : {}) });
+  const context = await browser.newContext({ locale: 'zh-CN', extraHTTPHeaders: { 'Accept-Language': 'zh-CN' }, viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(15000);
+  let cookie = '';
+  async function post(path, data) {
+    const response = await fetch(`${backend}/api${path}`, { method: 'POST', headers: { 'X-Ferry-Request': '1', 'Accept-Language': 'zh-CN', 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify(data), signal: AbortSignal.timeout(30000) });
+    const cookies = response.headers.getSetCookie();
+    if (cookies.length) {
+      cookie = cookies.map(c => c.split(';')[0]).join('; ');
+      await context.addCookies(cookies.map(c => {
+        const value = c.split(';')[0], at = value.indexOf('=');
+        return { name: value.slice(0, at), value: value.slice(at + 1), url: backend };
+      }));
+    }
+    assert(response.ok, `${path}: ${!response.ok ? await response.text() : response.status}`);
+    return response.json();
+  }
+  await post('/setup', { name: 'KB Admin', email: 'kb@example.invalid', password: 'temporary-kb-password', token: (await readFile(join(work, 'setup-token'), 'utf8')).trim() });
+  const workspace = (await post('/workspaces', { name: 'KB', slug: 'kb' })).id;
+
+
+  const shots = process.env.KNOWLEDGE_SHOTS;
+  const shot = async name => { if (shots) await page.screenshot({ path: join(shots, `${name}.png`), fullPage: false }); };
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  const base = `/zh-CN/workspaces/${workspace}/work-items`;
+
+  // Knowledge base: a folder as a space, a document with formatting and an image.
+  await page.goto(`${origin}${base}?view=knowledge`);
+  await page.getByText('还没有文档').first().waitFor();
+  await page.getByRole('button', { name: '新建文件夹' }).click();
+  await page.getByLabel('文件夹名称').fill('测试空间');
+  await page.getByLabel('文件夹名称').press('Enter');
+  await page.locator('h2', { hasText: '测试空间' }).waitFor();
+  await page.getByRole('button', { name: '新建文档' }).click();
+  await page.getByRole('textbox', { name: '标题' }).first().fill('验收指南');
+  await page.getByRole('textbox', { name: '标题' }).first().press('Enter');
+  const editor = page.locator('[data-rich-editor] .tiptap');
+  await editor.waitFor();
+  await editor.click();
+  await page.keyboard.type('运行 ');
+  await page.getByRole('button', { name: '加粗' }).click();
+  await page.keyboard.type('冒烟');
+  await page.getByRole('button', { name: '加粗' }).click();
+  await page.keyboard.type(' 用例，然后签字。');
+  await page.locator('[data-rich-editor] input[type="file"]').setInputFiles({ name: 'shot.png', mimeType: 'image/png', buffer: png });
+  await editor.locator('img').waitFor();
+  await page.getByRole('tab', { name: 'Markdown' }).click();
+  const source = await page.locator('[data-rich-editor] textarea').inputValue();
+  assert.match(source, /运行 \*\*冒烟\*\* 用例/);
+  assert.match(source, /!\[shot\.png\]\(\/api\/workspaces\/\d+\/collaboration-files\/\d+\)/);
+  await page.getByRole('tab', { name: '富文本' }).click();
+  await shot('knowledge-edit');
+  await page.getByRole('button', { name: '保存' }).click();
+  await page.locator('article strong', { hasText: '冒烟' }).waitFor();
+  const image = page.locator('article img');
+  await image.waitFor();
+  assert(await image.evaluate(img => img.complete && img.naturalWidth > 0), 'uploaded image loads');
+  const docUrl = new URL(page.url());
+  const docId = docUrl.searchParams.get('doc');
+  assert(docId, 'document id in the URL');
+  await shot('knowledge-view');
+
+  // Search by body text.
+  await page.getByLabel('搜索文档').fill('冒烟');
+  await page.getByText('运行 **冒烟** 用例').or(page.getByText(/冒烟/)).first().waitFor();
+
+  // The board's New menu opens a task; its description links the document and attaches a video.
+  await page.goto(`${origin}${base}?view=board`);
+  await page.getByRole('button', { name: '新建' }).click();
+  await page.getByRole('menuitem', { name: '新建任务' }).click();
+  const drawer = page.locator('[data-work-item-drawer]');
+  await drawer.getByLabel('标题').fill('上线检查');
+  await drawer.locator('[data-rich-editor] .tiptap').click();
+  await page.keyboard.type('按指南验收：');
+  await drawer.getByRole('button', { name: '引用文档' }).click();
+  await page.getByRole('button', { name: /验收指南/ }).click();
+  await drawer.locator('[data-rich-editor] input[type="file"]').setInputFiles({ name: 'demo.mp4', mimeType: 'video/mp4', buffer: Buffer.from('not really a video') });
+  await drawer.locator('[data-rich-editor] .tiptap a', { hasText: 'demo.mp4' }).waitFor();
+  await shot('task-editor');
+  await drawer.getByRole('button', { name: '保存' }).click();
+  await drawer.waitFor({ state: 'detached' });
+
+  // The document lists the task that links it.
+  await page.goto(`${origin}${base}?view=knowledge&doc=${docId}`);
+  await page.getByText('引用此文档的工作项').waitFor();
+  await page.getByRole('link', { name: /#1 上线检查/ }).waitFor();
+
+  // The task shows the link and the video read-only to a reader; the API keeps Markdown.
+  const tasks = await (await fetch(`${backend}/api/workspaces/${workspace}/work-items?kind=task`, { headers: { Cookie: cookie } })).json();
+  assert.match(tasks.items[0].description, new RegExp(`\\[验收指南\\]\\(doc:${docId}\\)`));
+  assert.match(tasks.items[0].description, /\[demo\.mp4\]\(\/api\/workspaces\/\d+\/collaboration-files\/\d+\)/);
+
+  // The calendar offers to add on a day.
+  await page.goto(`${origin}${base}?view=calendar`);
+  await page.locator('[data-day] button[aria-label^="新建截止于"]').first().waitFor({ state: 'attached' });
+  const day = await page.locator('[data-day]').nth(10).getAttribute('data-day');
+  await page.locator(`[data-day="${day}"]`).hover();
+  await page.locator(`[data-day="${day}"] button[aria-label^="新建截止于"]`).click();
+  assert.equal(await page.locator('[data-work-item-drawer] #wi-due').inputValue(), day);
+  await shot('calendar-add');
+  console.log('knowledge base, editor uploads, document links and quick create verified');
+} finally {
+  await browser?.close();
+  await vite?.close();
+  server.kill();
+}

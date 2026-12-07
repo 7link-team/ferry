@@ -76,6 +76,14 @@ fn prompt(row: &items::Model, first: bool, note: &str) -> String {
             text.push_str("\n\n");
             text.push_str(note);
         }
+        // Linked documents and uploaded files are read through platform tools.
+        if description.contains("(doc:") || description.contains("/collaboration-files/") {
+            text.push_str("\n\n");
+            text.push_str(&crate::i18n::render(
+                locale,
+                &Message::new("collaboration.prompt.references"),
+            ));
+        }
         return text;
     } else {
         Message::new("collaboration.prompt.continue")

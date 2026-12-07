@@ -1,15 +1,18 @@
 {
   "permission.group.collaboration": "Collaboration",
   "collaboration.invalid": "Invalid work item. Check the title (1-200 characters), type, priority, severity (defects only), dates (YYYY-MM-DD, start not after due) and estimate (0-100000 minutes).",
-  "collaboration.parent_invalid": "Invalid parent. Tasks and defects belong to a goal; goals nest at most three levels and cannot contain themselves.",
+  "collaboration.parent_invalid": "Invalid parent. A requirement belongs to a goal; tasks and defects belong to a goal or a requirement; goals nest at most three levels, without cycles.",
   "collaboration.assignee_invalid": "Invalid assignee. Choose an active member of this workspace or an enabled Agent; goals can only be owned by a member.",
   "collaboration.transition_invalid": "This status change is not allowed. Refresh and choose one of the offered statuses.",
   "collaboration.goal_has_children": "This goal still has {count} work items. Move or delete them first.",
+  "collaboration.doc_invalid": "Invalid document. Check the title (1–200 characters) and body (at most 200,000 characters); the parent must be a folder, without cycles, at most 6 levels deep.",
+  "collaboration.folder_not_empty": "This folder still holds {count} items. Move or delete them first.",
   "collaboration.number_conflict": "Another work item took the same number. Try again.",
   "collaboration.not_executable": "Only a task or defect assigned to an Agent, and not done or closed, can be handed to the Agent.",
   "collaboration.agent_busy": "The Agent is already working on it. Open the conversation to follow along.",
   "collaboration.no_conversation": "This work item has no conversation yet. Hand it to the Agent first.",
   "collaboration.prompt.first": "Please work on #{number} {title}.\n\n{description}\n\nDue: {due}\n\nWhen you finish, summarise what you changed and how you verified it.",
   "collaboration.prompt.continue": "Continue working on #{number}.{note}",
-  "collaboration.prompt.none": "(none)"
+  "collaboration.prompt.none": "(none)",
+  "collaboration.prompt.references": "`doc:ID` links in the description are knowledge base documents: read one with the platform tool GET /knowledge-docs/<ID>, search with GET /knowledge-docs?q=words. `/api/workspaces/…/collaboration-files/<ID>` links are uploaded images, videos or attachments: download with GET /collaboration-files/<ID>."
 }

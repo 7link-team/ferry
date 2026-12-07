@@ -618,6 +618,16 @@
     ]
   },
   {
+    "path": "/collaboration-files/{file}",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "download",
+        "kind": "param"
+      }
+    ]
+  },
+  {
     "path": "/config-templates",
     "permission": "config-templates.read",
     "query": [
@@ -1207,6 +1217,20 @@
   },
   {
     "path": "/holes/{id}"
+  },
+  {
+    "path": "/knowledge-docs",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "q",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/knowledge-docs/{id}",
+    "permission": "collaboration.read"
   },
   {
     "path": "/marketplace",

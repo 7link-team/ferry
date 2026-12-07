@@ -428,6 +428,7 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
               section={sectionOf(item.key)}
               goTo={(section, query) => navigate({ workspace: current.id, group: "collaboration", item: SECTION_KEYS[section], mode: "list" }, { view: SECTION_KEYS[section], ...query })}
               conversationHref={id => href({ workspace: current.id, group: "conversations", item: "conversations", id, mode: "view" }, {})}
+              sectionHref={(section, query) => href({ workspace: current.id, group: "collaboration", item: SECTION_KEYS[section], mode: "list" }, { view: SECTION_KEYS[section], ...query })}
               table={(config, refreshKey) => <ResourceTable config={{ ...config, defaultPageSize: preferences?.default_page_size ?? 20 }} workspace={current.id} permissions={permissions} refreshKey={refreshKey} />}
             /> : listConfig ? (
               <div className={item.resource === "members" && permissions.has("members.create") ? "grid min-h-min min-w-0 grid-rows-[auto_minmax(min-content,1fr)]" : "flex min-h-min min-w-0 flex-col"}>

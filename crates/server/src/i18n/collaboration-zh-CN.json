@@ -1,15 +1,18 @@
 {
   "permission.group.collaboration": "协作",
   "collaboration.invalid": "工作项无效。请检查标题（1–200 字符）、类型、优先级、严重度（仅缺陷）、日期（YYYY-MM-DD，开始不晚于截止）和预估（0–100000 分钟）。",
-  "collaboration.parent_invalid": "父项无效。任务和缺陷只能属于目标；目标最多嵌套三层，且不能成环。",
+  "collaboration.parent_invalid": "父项无效。需求只能属于目标；任务和缺陷可以属于目标或需求；目标最多嵌套三层，且不能成环。",
   "collaboration.assignee_invalid": "负责人无效。请选择本工作区的有效成员或未停用的 Agent；目标只能由成员负责。",
   "collaboration.transition_invalid": "不允许此状态流转，请刷新后从可选状态中选择。",
   "collaboration.goal_has_children": "该目标下仍有 {count} 个工作项，请先移走或删除。",
+  "collaboration.doc_invalid": "文档无效。请检查标题（1–200 字符）、正文（不超过 20 万字符），父级必须是文件夹且不能成环（最多 6 层）。",
+  "collaboration.folder_not_empty": "该文件夹下仍有 {count} 项，请先移走或删除。",
   "collaboration.number_conflict": "编号被其他工作项占用，请重试。",
   "collaboration.not_executable": "只有指派给 Agent 且未完成、未关闭的任务或缺陷才能交给 Agent 执行。",
   "collaboration.agent_busy": "Agent 正在处理，可进入会话查看。",
   "collaboration.no_conversation": "该工作项还没有会话，请先交给 Agent 执行。",
   "collaboration.prompt.first": "请处理 #{number} {title}。\n\n{description}\n\n截止日期：{due}\n\n完成后请总结改动与验证结果。",
   "collaboration.prompt.continue": "继续处理 #{number}。{note}",
-  "collaboration.prompt.none": "（无）"
+  "collaboration.prompt.none": "（无）",
+  "collaboration.prompt.references": "描述中的 `doc:编号` 链接是知识库文档，可用平台工具 GET /knowledge-docs/<编号> 读取，GET /knowledge-docs?q=关键词 检索；`/api/workspaces/…/collaboration-files/<编号>` 是上传的图片、视频或附件，可用 GET /collaboration-files/<编号> 下载。"
 }
