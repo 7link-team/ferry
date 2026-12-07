@@ -2,53 +2,86 @@
 use super::*;
 use crate::entities::{ai_chat_messages as chat, ai_chat_reads as reads, ai_chat_saves as saves};
 use sea_orm::sea_query::OnConflict;
+use sea_orm::{Condition, QuerySelect};
 
+/// Unread and mention counts per room for this person. The database counts
+/// only messages after each room's read mark, through the (conversation, id)
+/// index, instead of loading every message of every room.
 pub(super) async fn counts(
     conn: &impl ConnectionTrait,
     scope: &Scope,
     rooms: &[conversations::Model],
 ) -> Result<HashMap<i64, (usize, usize)>> {
+    use sea_orm::sea_query::Expr;
+    let mut result = HashMap::new();
     if rooms.is_empty() {
-        return Ok(HashMap::new());
+        return Ok(result);
     }
     let ids: Vec<i64> = rooms.iter().map(|c| c.id).collect();
-    let read = reads::Entity::find()
-        .filter(reads::Column::ConversationId.is_in(ids.clone()))
-        .filter(reads::Column::UserId.eq(scope.user.id))
-        .all(conn)
-        .await?;
-    let rows = chat::Entity::find()
-        .select_only()
-        .columns([
-            chat::Column::ConversationId,
-            chat::Column::Id,
-            chat::Column::OwnerId,
-            chat::Column::Role,
-            chat::Column::Mentions,
-        ])
-        .filter(chat::Column::ConversationId.is_in(ids))
-        .filter(chat::Column::RetractedAt.is_null())
-        .into_tuple::<(i64, i64, i64, String, String)>()
-        .all(conn)
-        .await?;
-    let mut result = HashMap::new();
-    for (room, id, owner, role, mentions) in rows {
-        if id
-            <= read
-                .iter()
-                .find(|r| r.conversation_id == room)
-                .map_or(0, |r| r.message_id)
-            || !unread_for(&role, owner, scope.user.id)
-        {
-            continue;
+    let user = i64::from(scope.user.id);
+    let mention = format!("%\"{}\"%", scope.user.id);
+    for chunk in ids.chunks(200) {
+        let read: HashMap<i64, i64> = reads::Entity::find()
+            .filter(reads::Column::ConversationId.is_in(chunk.iter().copied()))
+            .filter(reads::Column::UserId.eq(user))
+            .all(conn)
+            .await?
+            .into_iter()
+            .map(|r| (r.conversation_id, r.message_id))
+            .collect();
+        let mut after = Condition::any();
+        for room in chunk {
+            after = after.add(
+                Condition::all()
+                    .add(chat::Column::ConversationId.eq(*room))
+                    .add(chat::Column::Id.gt(read.get(room).copied().unwrap_or(0))),
+            );
         }
-        let counts = result.entry(room).or_insert((0, 0));
-        counts.0 += 1;
-        if serde_json::from_str::<Vec<Id>>(&mentions)
-            .unwrap_or_default()
-            .contains(&scope.user.id)
-        {
-            counts.1 += 1;
+        // Same rule as `unread_for`: never one's own words, and a notice only
+        // for the person it concerns or the whole room.
+        let unread = Condition::all()
+            .add(after)
+            .add(chat::Column::RetractedAt.is_null())
+            .add(
+                Condition::any()
+                    .add(chat::Column::Role.ne("user"))
+                    .add(chat::Column::OwnerId.ne(user)),
+            )
+            .add(
+                Condition::any()
+                    .add(chat::Column::Role.ne("notice"))
+                    .add(chat::Column::OwnerId.is_in([0, user])),
+            );
+        let totals: Vec<(i64, i64)> = chat::Entity::find()
+            .select_only()
+            .column(chat::Column::ConversationId)
+            .column_as(
+                Expr::expr(sea_orm::sea_query::Func::count(Expr::col(chat::Column::Id))),
+                "count",
+            )
+            .filter(unread.clone())
+            .group_by(chat::Column::ConversationId)
+            .into_tuple()
+            .all(conn)
+            .await?;
+        let mentioned: Vec<(i64, i64)> = chat::Entity::find()
+            .select_only()
+            .column(chat::Column::ConversationId)
+            .column_as(
+                Expr::expr(sea_orm::sea_query::Func::count(Expr::col(chat::Column::Id))),
+                "count",
+            )
+            .filter(unread)
+            .filter(chat::Column::Mentions.like(mention.as_str()))
+            .group_by(chat::Column::ConversationId)
+            .into_tuple()
+            .all(conn)
+            .await?;
+        for (room, count) in totals {
+            result.entry(room).or_insert((0, 0)).0 = count as usize;
+        }
+        for (room, count) in mentioned {
+            result.entry(room).or_insert((0, 0)).1 = count as usize;
         }
     }
     Ok(result)
@@ -108,19 +141,41 @@ pub(super) async fn decorate(
         .one(conn)
         .await?
         .map_or(0, |r| r.message_id);
-    let saved = saves::Entity::find()
+    let saved: std::collections::HashSet<i64> = saves::Entity::find()
         .filter(saves::Column::ConversationId.eq(c.id))
         .filter(saves::Column::UserId.eq(scope.user.id))
         .all(conn)
-        .await?;
-    let messages = chat::Entity::find()
-        .filter(chat::Column::ConversationId.eq(c.id))
-        .all(conn)
-        .await?;
+        .await?
+        .into_iter()
+        .map(|s| s.message_id)
+        .collect();
+    // Only the page being returned, not the whole conversation.
+    let page: Vec<i64> = value["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| serde_json::from_value::<Id>(m["id"].clone()).ok())
+        .map(i64::from)
+        .collect();
+    let messages: HashMap<i64, chat::Model> = if page.is_empty() {
+        HashMap::new()
+    } else {
+        chat::Entity::find()
+            .filter(chat::Column::ConversationId.eq(c.id))
+            .filter(chat::Column::Id.is_in(page))
+            .all(conn)
+            .await?
+            .into_iter()
+            .map(|m| (m.id, m))
+            .collect()
+    };
     value["last_read_id"] = json!(Id::from(read));
     if let Some(rows) = value["messages"].as_array_mut() {
         for v in rows {
-            if let Some(m) = messages.iter().find(|m| json!(Id::from(m.id)) == v["id"]) {
+            let id = serde_json::from_value::<Id>(v["id"].clone())
+                .ok()
+                .map(i64::from);
+            if let Some(m) = id.and_then(|id| messages.get(&id)) {
                 v["version"] = json!(m.version);
                 v["edited_at"] = json!(m.edited_at);
                 v["retracted_at"] = json!(m.retracted_at);
@@ -128,7 +183,7 @@ pub(super) async fn decorate(
                     v["attachments"] = json!([]);
                 }
                 v["mentions"] = serde_json::from_str(&m.mentions).unwrap_or(json!([]));
-                v["saved"] = json!(saved.iter().any(|s| s.message_id == m.id));
+                v["saved"] = json!(saved.contains(&m.id));
                 v["unread"] = json!(
                     m.id > read
                         && m.retracted_at.is_none()

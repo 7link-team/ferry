@@ -351,7 +351,9 @@ async fn history(
     let (_, c) = access(&s.db, &scope, share).await?;
     let id = Id::from(c.id);
     let mut value = json!({"title":c.title,"state":c.state,"viewer_id":scope.user.id});
-    groups::view_messages(&s.db, &c, &mut value).await?;
+    let page = groups::Page::newest(&s.db, c.id).await?;
+    value["has_earlier"] = json!(page.has_earlier);
+    groups::view_messages(&s.db, &c, &mut value, &page).await?;
     interactions::decorate(&s.db, &scope, &c, &mut value).await?;
     let people = members::Entity::find()
         .filter(members::Column::ConversationId.eq(id))

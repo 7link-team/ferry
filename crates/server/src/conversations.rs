@@ -59,6 +59,7 @@ pub fn routes() -> Router<AppState> {
             "/{workspace}/conversations/{id}",
             get(detail).patch(update).delete(remove),
         )
+        .route("/{workspace}/conversations/{id}/earlier", get(earlier))
         .merge(files::routes())
         .merge(groups::routes())
         .merge(room_agents::routes())
@@ -387,6 +388,86 @@ fn view(c: &conversations::Model) -> Value {
         "config":config,"binding":serde_json::from_str::<Value>(&c.binding).unwrap_or(Value::Null),
         "version":c.version,"created_at":c.created_at,"updated_at":c.updated_at})
 }
+/// Turns that belong with a page: started within its time span, triggered by
+/// or replying to one of its messages, and (for the newest page) any turn not
+/// yet finished, however old.
+async fn page_turns(
+    conn: &impl ConnectionTrait,
+    c: &conversations::Model,
+    page: &groups::Page,
+    unfinished: bool,
+) -> Result<Vec<turns::Model>> {
+    use crate::entities::{ai_chat_messages as chat, ai_chat_turns as links};
+    use sea_orm::{Condition, QueryTrait};
+    let upper = page.before.unwrap_or(i64::MAX);
+    let replies = chat::Entity::find()
+        .select_only()
+        .column(chat::Column::TurnId)
+        .filter(chat::Column::ConversationId.eq(c.id))
+        .filter(chat::Column::TurnId.is_not_null())
+        .filter(chat::Column::Id.gte(page.floor))
+        .filter(chat::Column::Id.lt(upper))
+        .into_query();
+    let triggered = links::Entity::find()
+        .select_only()
+        .column(links::Column::Id)
+        .filter(links::Column::ConversationId.eq(c.id))
+        .filter(links::Column::MessageId.gte(page.floor.max(1)))
+        .filter(links::Column::MessageId.lt(upper))
+        .into_query();
+    let mut span = Condition::all().add(turns::Column::CreatedAt.gte(page.from_at));
+    if let Some(until) = page.until_at {
+        span = span.add(turns::Column::CreatedAt.lt(until));
+    }
+    let mut around = Condition::any()
+        .add(span)
+        .add(turns::Column::Id.in_subquery(replies))
+        .add(turns::Column::Id.in_subquery(triggered));
+    if unfinished {
+        around = around.add(turns::Column::State.is_not_in([
+            "completed",
+            "cancelled",
+            "failed",
+            "interrupted",
+            "timed_out",
+        ]));
+    }
+    Ok(turns::Entity::find()
+        .filter(turns::Column::ConversationId.eq(c.id))
+        .filter(around)
+        .order_by_asc(turns::Column::Id)
+        .all(conn)
+        .await?)
+}
+
+#[derive(Deserialize)]
+struct EarlierQuery {
+    before: Id,
+}
+
+/// The page of messages, and their turns, just before `before`.
+async fn earlier(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id)): Path<(String, Id)>,
+    Query(query): Query<EarlierQuery>,
+) -> Result<Json<Value>> {
+    let c = find(&s.db, &scope, id).await?;
+    let page = groups::Page::before(&s.db, c.id, query.before.into()).await?;
+    let mut value = json!({
+        "turns": page_turns(&s.db, &c, &page, false)
+            .await?
+            .iter()
+            .map(view_turn)
+            .collect::<Vec<_>>(),
+        "has_earlier": page.has_earlier,
+    });
+    groups::view_messages(&s.db, &c, &mut value, &page).await?;
+    groups::link_turns(&s.db, &c, &mut value).await?;
+    interactions::decorate(&s.db, &scope, &c, &mut value).await?;
+    Ok(Json(value))
+}
+
 pub(super) fn view_turn(t: &turns::Model) -> Value {
     let mut decisions = serde_json::from_str::<Value>(&t.decisions).unwrap_or(json!({}));
     if let Some(items) = decisions.as_object_mut() {
@@ -830,17 +911,18 @@ async fn detail(
     );
     value["viewer_id"] = json!(scope.user.id);
     value["host"] = placement::host_view(&s.db, &c.config, &c.binding).await?;
+    // The newest page of messages and the turns around it; unfinished turns
+    // always come along. Older pages load from `/earlier`.
+    let page = groups::Page::newest(&s.db, c.id).await?;
     value["turns"] = json!(
-        turns::Entity::find()
-            .filter(turns::Column::ConversationId.eq(id))
-            .order_by_asc(turns::Column::Id)
-            .all(&s.db)
+        page_turns(&s.db, &c, &page, true)
             .await?
             .iter()
             .map(view_turn)
             .collect::<Vec<_>>()
     );
-    groups::detail(&s.db, &c, &mut value).await?;
+    value["has_earlier"] = json!(page.has_earlier);
+    groups::detail(&s.db, &c, &mut value, &page).await?;
     interactions::decorate(&s.db, &scope, &c, &mut value).await?;
     introductions::decorate(&s, &scope, &c, &mut value).await?;
     value["action_cards"] = json!(actions::list(&s.db, &scope, id).await?);

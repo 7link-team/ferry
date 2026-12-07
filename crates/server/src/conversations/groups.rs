@@ -180,10 +180,80 @@ pub(super) async fn eligible_member(
         .await?
         .is_some())
 }
+/// Messages a view returns at once; older pages load on request.
+pub(super) const PAGE_SIZE: u64 = 200;
+
+/// A run of messages by id: from `floor` up to (not including) `before`.
+pub(super) struct Page {
+    pub floor: i64,
+    pub before: Option<i64>,
+    pub has_earlier: bool,
+    /// When the page's oldest and the next newer message were written;
+    /// turns are windowed by time since their ids follow another sequence.
+    pub from_at: i64,
+    pub until_at: Option<i64>,
+}
+
+impl Page {
+    pub(super) async fn newest(conn: &impl ConnectionTrait, room: i64) -> Result<Self> {
+        Self::ending(conn, room, None).await
+    }
+    pub(super) async fn before(
+        conn: &impl ConnectionTrait,
+        room: i64,
+        before: i64,
+    ) -> Result<Self> {
+        Self::ending(conn, room, Some(before)).await
+    }
+    async fn ending(conn: &impl ConnectionTrait, room: i64, before: Option<i64>) -> Result<Self> {
+        let ids: Vec<i64> = messages::Entity::find()
+            .select_only()
+            .column(messages::Column::Id)
+            .filter(messages::Column::ConversationId.eq(room))
+            .filter(messages::Column::Id.lt(before.unwrap_or(i64::MAX)))
+            .order_by_desc(messages::Column::Id)
+            .limit(PAGE_SIZE + 1)
+            .into_tuple()
+            .all(conn)
+            .await?;
+        let has_earlier = ids.len() as u64 > PAGE_SIZE;
+        let floor = if has_earlier {
+            ids[PAGE_SIZE as usize - 1]
+        } else {
+            0
+        };
+        let at = |id: i64| async move {
+            messages::Entity::find_by_id(id)
+                .select_only()
+                .column(messages::Column::CreatedAt)
+                .into_tuple::<i64>()
+                .one(conn)
+                .await
+        };
+        let from_at = if has_earlier {
+            at(floor).await?.unwrap_or(0)
+        } else {
+            0
+        };
+        let until_at = match before {
+            Some(id) => at(id).await?,
+            None => None,
+        };
+        Ok(Self {
+            floor,
+            before,
+            has_earlier,
+            from_at,
+            until_at,
+        })
+    }
+}
+
 pub(super) async fn detail(
     conn: &impl ConnectionTrait,
     c: &conversations::Model,
     value: &mut Value,
+    page: &Page,
 ) -> Result<()> {
     let people = members::Entity::find()
         .filter(members::Column::ConversationId.eq(c.id))
@@ -267,7 +337,7 @@ pub(super) async fn detail(
             "runtime":config["runtime"],"model":config["model"],"revision_id":Id::from(a.revision_id),"avatar":avatar(a.agent_id),"has_model":has_model(a.agent_id),"host":host}));
     }
     value["agents"] = json!(listed);
-    view_messages(conn, c, value).await?;
+    view_messages(conn, c, value, page).await?;
     value["shared_members"] = json!(
         super::shared::guests(conn, c.id.into())
             .await?
@@ -276,8 +346,32 @@ pub(super) async fn detail(
             .collect::<Vec<_>>()
     );
     super::threads::detail(conn, c, value).await?;
+    link_turns(conn, c, value).await
+}
+
+/// Adds each listed turn's message, room Agent and hop.
+pub(super) async fn link_turns(
+    conn: &impl ConnectionTrait,
+    c: &conversations::Model,
+    value: &mut Value,
+) -> Result<()> {
+    let ids: Vec<i64> = value["turns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| serde_json::from_value::<Id>(t["id"].clone()).ok())
+        .map(i64::from)
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
     let links = links::Entity::find()
         .filter(links::Column::ConversationId.eq(c.id))
+        .filter(links::Column::Id.is_in(ids))
+        .all(conn)
+        .await?;
+    let snapshots = agents::Entity::find()
+        .filter(agents::Column::ConversationId.eq(c.id))
         .all(conn)
         .await?;
     if let Some(turns) = value["turns"].as_array_mut() {
@@ -303,9 +397,12 @@ pub(super) async fn view_messages(
     conn: &impl ConnectionTrait,
     c: &conversations::Model,
     value: &mut Value,
+    page: &Page,
 ) -> Result<()> {
     let chat = messages::Entity::find()
         .filter(messages::Column::ConversationId.eq(c.id))
+        .filter(messages::Column::Id.gte(page.floor))
+        .filter(messages::Column::Id.lt(page.before.unwrap_or(i64::MAX)))
         .order_by_asc(messages::Column::Id)
         .all(conn)
         .await?;

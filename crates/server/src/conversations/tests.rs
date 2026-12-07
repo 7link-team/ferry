@@ -4498,7 +4498,126 @@ fn notices_are_unread_only_for_the_person_they_concern() {
     assert!(unread_for("user", 8, me));
     assert!(unread_for("notice", 7, me));
     assert!(unread_for("notice", 0, me), "room-wide notice");
-    assert!(!unread_for("notice", 8, me), "someone else's delegation report");
+    assert!(
+        !unread_for("notice", 8, me),
+        "someone else's delegation report"
+    );
     assert!(unread_for("assistant", 8, me));
     assert!(unread_for("relay", 8, me));
+}
+
+async fn chat_row(s: &AppState, room: Id, owner: i64, role: &str, mentions: &str) -> i64 {
+    use crate::entities::ai_chat_messages as chat;
+    let id: i64 = s.next_id().unwrap().into();
+    chat::Entity::insert(
+        chat::Model {
+            id,
+            workspace_id: 1,
+            conversation_id: room.into(),
+            owner_id: owner,
+            created_at: db::now(),
+            client_id: format!("row-{id}"),
+            prompt: format!("message {id}"),
+            attachments: "[]".into(),
+            targets: "[]".into(),
+            role: role.into(),
+            agent_id: 0,
+            turn_id: None,
+            reply_to: None,
+            sender_name: String::new(),
+            text_items: None,
+            version: 1,
+            edited_at: None,
+            retracted_at: None,
+            mentions: mentions.into(),
+        }
+        .into_active_model(),
+    )
+    .exec(&s.db)
+    .await
+    .unwrap();
+    id
+}
+
+#[tokio::test]
+async fn unread_counts_follow_the_read_mark_and_who_a_message_concerns() {
+    use crate::entities::{ai_chat_messages as chat, ai_chat_reads as reads};
+    let (_dir, s, id, owner, _member) = sponsored_room().await;
+    let room = find(&s.db, &owner, id).await.unwrap();
+    let seen = chat_row(&s, id, 2, "user", "[]").await;
+    reads::Entity::insert(
+        reads::Model {
+            conversation_id: id.into(),
+            user_id: 1,
+            workspace_id: 1,
+            message_id: seen,
+        }
+        .into_active_model(),
+    )
+    .exec(&s.db)
+    .await
+    .unwrap();
+    chat_row(&s, id, 1, "user", "[]").await; // my own words
+    chat_row(&s, id, 2, "user", "[\"1\"]").await; // mentions me
+    chat_row(&s, id, 2, "user", "[\"2\"]").await; // mentions someone else
+    chat_row(&s, id, 0, "relay", "[]").await;
+    chat_row(&s, id, 0, "notice", "[]").await; // room-wide
+    chat_row(&s, id, 2, "notice", "[]").await; // someone else's report
+    let gone = chat_row(&s, id, 2, "user", "[\"1\"]").await;
+    chat::Entity::update_many()
+        .col_expr(
+            chat::Column::RetractedAt,
+            sea_orm::sea_query::Expr::value(db::now()),
+        )
+        .filter(chat::Column::Id.eq(gone))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let counts = super::interactions::counts(&s.db, &owner, &[room.clone()])
+        .await
+        .unwrap();
+    assert_eq!(counts.get(&room.id), Some(&(4, 1)));
+    let mut other = owner.clone();
+    other.user.id = 2.into();
+    let counts = super::interactions::counts(&s.db, &other, &[room.clone()])
+        .await
+        .unwrap();
+    // No read mark: my words, the relay, both notices (one is their report);
+    // the mention of them is in their own message, which never counts.
+    assert_eq!(counts.get(&room.id), Some(&(4, 0)));
+}
+
+#[tokio::test]
+async fn room_detail_returns_the_newest_page_and_earlier_pages_on_request() {
+    let (_dir, s, id, owner, _member) = sponsored_room().await;
+    let total = groups::PAGE_SIZE as usize + 30;
+    let mut ids = Vec::new();
+    for _ in 0..total {
+        ids.push(chat_row(&s, id, 2, "user", "[]").await);
+    }
+    let Json(newest) = detail(State(s.clone()), owner.clone(), Path(("1".into(), id)))
+        .await
+        .unwrap();
+    let listed = |v: &Value| -> Vec<i64> {
+        v["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap().parse().unwrap())
+            .collect()
+    };
+    assert_eq!(listed(&newest), ids[30..].to_vec());
+    assert_eq!(newest["has_earlier"], json!(true));
+    let Json(older) = earlier(
+        State(s.clone()),
+        owner.clone(),
+        Path(("1".into(), id)),
+        Query(EarlierQuery {
+            before: ids[30].into(),
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(listed(&older), ids[..30].to_vec());
+    assert_eq!(older["has_earlier"], json!(false));
 }

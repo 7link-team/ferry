@@ -1,0 +1,26 @@
+import { describe, expect, it } from "vitest";
+import { addEarlier, withEarlier } from "./history-pages";
+
+const m = (id: string) => ({ id });
+
+describe("history pages", () => {
+  it("keeps the newest page unchanged until earlier pages load", () => {
+    const latest = { messages: [m("300")], turns: [m("7")], has_earlier: true };
+    expect(withEarlier(latest, undefined)).toBe(latest);
+  });
+
+  it("puts earlier pages in front and reports whether more remain", () => {
+    let earlier = addEarlier(undefined, { messages: [m("150"), m("200")], turns: [m("5")], has_earlier: true });
+    earlier = addEarlier(earlier, { messages: [m("90"), m("100")], turns: [m("4"), m("5")], has_earlier: false });
+    const merged = withEarlier({ messages: [m("250"), m("300")], turns: [m("5"), m("7")], has_earlier: true }, earlier);
+    expect(merged.messages.map((x) => x.id)).toEqual(["90", "100", "150", "200", "250", "300"]);
+    expect(merged.turns.map((x) => x.id)).toEqual(["4", "5", "7"]);
+    expect(merged.has_earlier).toBe(false);
+  });
+
+  it("drops earlier copies of messages the newest page already has", () => {
+    const earlier = addEarlier(undefined, { messages: [m("99"), m("100")], turns: [], has_earlier: false });
+    const merged = withEarlier({ messages: [m("100"), m("101")], turns: [] }, earlier);
+    expect(merged.messages.map((x) => x.id)).toEqual(["99", "100", "101"]);
+  });
+});

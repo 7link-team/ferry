@@ -9,7 +9,8 @@ import { InlineAlert } from "../../shared/ui/inline-alert";
 import { cliToolLabel } from "../../shared/forms/cli-tools";
 import { randomUUID } from "../../shared/uuid";
 import { IdentityAvatar, type AvatarValue } from "../../shared/ui/identity-avatar";
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode, type SetStateAction } from "react";
+import { addEarlier, withEarlier, type EarlierPages } from "./history-pages";
 import { api, errorText } from "../../shared/api/api";
 import { useLive } from "./use-live";
 import { NodeTimeline } from "./NodeTimeline";
@@ -143,6 +144,8 @@ interface ConversationData {
   binding: { execution_user: string; canonical_directory: string } | null;
   host?: BoundHost | null;
   turns: Turn[];
+  /** Older messages exist before the returned page. */
+  has_earlier?: boolean;
   version: number;
   owner_id: string;
   members_version: string;
@@ -301,7 +304,22 @@ export function Conversation({
   const timezone = useWorkspaceTimezone();
   const endpoint = `${base(workspace, "conversations")}/${encodeURIComponent(id)}`;
   const restored = initialSnapshot?.id === id ? initialSnapshot : undefined;
-  const [data, setData] = useState<ConversationData | undefined>(restored?.data);
+  const [data, setRawData] = useState<ConversationData | undefined>(restored?.data);
+  // Older pages the reader loaded; every refresh of the newest page keeps them.
+  const earlier = useRef<EarlierPages<ChatMessage, Turn> | undefined>(undefined);
+  const earlierFor = useRef(endpoint);
+  if (earlierFor.current !== endpoint) {
+    earlierFor.current = endpoint;
+    earlier.current = undefined;
+  }
+  const setData = (next: SetStateAction<ConversationData | undefined>) =>
+    setRawData((previous) => {
+      const value = typeof next === "function" ? next(previous) : next;
+      return value ? withEarlier(value, earlier.current) : value;
+    });
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  // Scroll height before older messages were added above, to keep the view still.
+  const prepended = useRef<number | undefined>(undefined);
   // Invalidate reads started before a decision write completed.
   const decisionRevision = useRef(0);
   const [events, setEvents] = useState<Event[]>(restored?.events ?? []);
@@ -503,6 +521,7 @@ export function Conversation({
     },
     onEvents: (fresh) => setEvents((old) => [...old, ...(fresh as Event[])]),
     onLost: () => {
+      earlier.current = undefined;
       setData(undefined);
       setEvents([]);
       cursor.current = 0;
@@ -584,6 +603,11 @@ export function Conversation({
     .map((message) => `${message.id}:${message.prompt.length}`)
     .join(",");
   useEffect(() => {
+    if (prepended.current !== undefined && scroll.current) {
+      scroll.current.scrollTop += scroll.current.scrollHeight - prepended.current;
+      prepended.current = undefined;
+      return;
+    }
     if (follow.current && scroll.current)
       scroll.current.scrollTop = scroll.current.scrollHeight;
     else if (data?.messages.length) setNewBelow(true);
@@ -1093,6 +1117,32 @@ export function Conversation({
               <h2 className="text-base font-semibold tracking-tight">{t("emptyConversationTitle")}</h2>
               <p className="mt-2 max-w-64 text-sm leading-relaxed text-muted-foreground">{t("noMessages")}</p>
               </div>
+            </div>
+          )}
+          {activity === "allMessages" && data.has_earlier && (
+            <div className="flex justify-center py-2">
+              <Button type="button" variant="ghost" size="sm" disabled={loadingEarlier} onClick={async () => {
+                const oldest = data.messages[0]?.id;
+                if (!oldest) return;
+                setLoadingEarlier(true);
+                try {
+                  const page = await api<{ messages: ChatMessage[]; turns: Turn[]; has_earlier: boolean }>(
+                    `${endpoint}/earlier?before=${encodeURIComponent(oldest)}`,
+                  );
+                  // Map the page's Agent ids as the newest page was: against the raw room rows.
+                  const agents = data.agents.map((agent) => agent.room_agent_id && agent.agent_id ? { ...agent, id: agent.agent_id } : agent);
+                  const room = normalizeRoom({ ...data, agents, ...page });
+                  earlier.current = addEarlier(earlier.current, { ...page, messages: room.messages, turns: room.turns });
+                  prepended.current = scroll.current?.scrollHeight;
+                  setData((old) => old && { ...old });
+                } catch (error) {
+                  toast.error(errorText(error));
+                } finally {
+                  setLoadingEarlier(false);
+                }
+              }}>
+                {t(loadingEarlier ? "loadingEarlierMessages" : "loadEarlierMessages")}
+              </Button>
             </div>
           )}
           {conversationTimeline(data.messages.filter((message) => !message.thread_id), data.turns)
