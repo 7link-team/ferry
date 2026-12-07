@@ -309,6 +309,7 @@ async fn decide(
             agent_ids: proposal.agent_ids,
             native_session_id: None,
             approval_mode: None,
+            agent_modes: HashMap::new(),
         },
         Some(Submission { room, card: id }),
     )

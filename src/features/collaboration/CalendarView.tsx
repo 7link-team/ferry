@@ -63,7 +63,7 @@ export function CalendarView({ workspace, filters, range, today, refreshKey, ope
       {error && <InlineAlert action={<RetryButton onClick={() => void load()} />}>{error}</InlineAlert>}
       {!days.length && <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">{ct("empty")}</p>}
       {days.map(day => <section key={day} data-day-group={day} aria-label={day} className="min-w-0 rounded-lg border">
-        <h3 className={cn("border-b px-3 py-2 text-sm font-medium", day === today && "text-destructive")}>{dayLabel(day, { month: "short", day: "numeric", weekday: "short" })}{day === today && ` · ${ct("today")}`}</h3>
+        <h3 className={cn("border-b px-3 py-2 text-sm font-medium", day === today && "text-primary")}>{dayLabel(day, { month: "short", day: "numeric", weekday: "short" })}{day === today && ` · ${ct("today")}`}</h3>
         <ul className="flex min-w-0 flex-col p-1">{byDay.get(day)!.map(item => <li key={item.id} className="min-w-0 [&>button]:min-h-11 [&>button]:text-sm"><Entry item={item} open={open} /></li>)}</ul>
       </section>)}
     </div>;
@@ -84,7 +84,7 @@ export function CalendarView({ workspace, filters, range, today, refreshKey, ope
           const outside = day < bounds.from || day > bounds.to;
           return <div key={day} data-day={day} aria-current={day === today ? "date" : undefined}
             className={cn("flex min-h-28 min-w-0 flex-col gap-0.5 border-b border-r p-1 [&:nth-child(7n)]:border-r-0", outside && "bg-muted/40 text-muted-foreground")}>
-            <span className={cn("self-end px-1 text-xs tabular-nums", day === today && "rounded-full bg-destructive px-1.5 font-semibold text-destructive-foreground")}>{Number(day.slice(8))}</span>
+            <span className="flex items-center justify-end gap-1 px-1 text-xs">{day === today && <span className="text-primary">{ct("today")}</span>}<span className={cn("tabular-nums", day === today && "rounded-full bg-primary px-1.5 font-semibold text-primary-foreground")}>{Number(day.slice(8))}</span></span>
             {(all ? list : list.slice(0, PER_DAY)).map(item => <Entry key={item.id} item={item} open={open} />)}
             {list.length > PER_DAY && <button type="button" aria-expanded={all} onClick={() => setExpanded(all ? "" : day)} className="min-h-6 self-start rounded px-1 text-xs font-medium text-primary hover:bg-accent">{all ? ct("collapse") : ct("more", { count: list.length - PER_DAY })}</button>}
           </div>;

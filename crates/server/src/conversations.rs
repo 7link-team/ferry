@@ -683,6 +683,9 @@ pub struct Create {
     native_session_id: Option<String>,
     #[serde(default)]
     approval_mode: Option<String>,
+    /// A group Agent's own approval mode; Agents left out use `approval_mode`.
+    #[serde(default)]
+    agent_modes: HashMap<Id, String>,
 }
 fn private_kind() -> String {
     "private".into()

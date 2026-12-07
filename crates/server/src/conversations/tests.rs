@@ -4768,3 +4768,37 @@ async fn a_finished_room_turn_moves_the_work_item_it_was_sent_for() {
             .unwrap();
     assert_eq!(after["status"], "review");
 }
+
+#[tokio::test]
+async fn a_group_agent_can_have_its_own_approval_mode() {
+    use crate::entities::ai_chat_agents as agents;
+    let (_dir, s, existing) = seeded().await;
+    let scope = admin(1);
+    let agent = Id::from(find(&s.db, &scope, existing).await.unwrap().agent_id);
+    let body = serde_json::from_value(json!({
+        "kind":"group","agent_ids":[agent],"approval_mode":"yolo",
+        "agent_modes":{ agent.to_string(): "assisted" }
+    }))
+    .unwrap();
+    let (_, Json(receipt)) = create(State(s.clone()), scope.clone(), Json(body))
+        .await
+        .unwrap();
+    let id: Id = serde_json::from_value(receipt["id"].clone()).unwrap();
+    // The room keeps its default; the Agent keeps the mode chosen for it.
+    assert_eq!(
+        approval::mode(&find(&s.db, &scope, id).await.unwrap().config).unwrap(),
+        "yolo"
+    );
+    let member = agents::Entity::find()
+        .filter(agents::Column::ConversationId.eq(id))
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(member.approval_mode, "assisted");
+    let invalid = serde_json::from_value(json!({
+        "kind":"group","agent_ids":[agent],"agent_modes":{ agent.to_string(): "whatever" }
+    }))
+    .unwrap();
+    assert!(create(State(s), scope, Json(invalid)).await.is_err());
+}

@@ -2,7 +2,6 @@ import { commonText } from "../../shared/i18n/i18n";
 import {
   form,
   list,
-  namedOptions,
   cronDate,
   type AnyRow,
   type ResourceConfigContext,
@@ -10,6 +9,7 @@ import {
 import type { FormConfig, ListConfig, Option } from "../../shared/resources/types";
 import { listResource } from "../../shared/api/resource";
 import { NativeSessionPicker } from "./NativeSessionPicker";
+import { AgentRoster, KindChoice, PeoplePicker } from "./RosterFields";
 export const conversationText = (key: string) =>
   commonText(`conversations:${key}`);
 const key = (value: string) => `conversations:${value}`;
@@ -87,6 +87,7 @@ export function conversationForms({
         kind: "private",
         member_ids: [],
         agent_ids: [],
+        agent_modes: {},
         agent_id: "",
         state: "active",
       },
@@ -97,15 +98,16 @@ export function conversationForms({
               key: "kind",
               label: "Conversation type",
               labelKey: key("kind"),
-              type: "select",
+              type: "custom",
               required: true,
+              width: "full",
+              span: 2,
               when: (r) => !r.id,
-              resetOnChange: ["agent_id", "member_ids", "agent_ids"],
-              options: ["private", "group"].map((value) => ({
-                value,
-                label: value,
-                labelKey: key(value === "private" ? "direct" : "group"),
-              })),
+              // Two types: one choice, and switching clears what the other type picked.
+              render: ({ draft, readOnly, onPatch }) => (
+                <KindChoice value={String(draft.kind ?? "private")} disabled={readOnly}
+                  onChange={(kind) => onPatch({ kind, agent_id: "", member_ids: [], agent_ids: [], agent_modes: {}, native_session_id: "" })} />
+              ),
             },
             {
               key: "title",
@@ -160,26 +162,35 @@ export function conversationForms({
               ),
             },
             {
-              key: "member_ids",
-              label: "People",
-              labelKey: key("people"),
-              type: "multiselect",
-              searchable: true,
-              when: (r) => !r.id && r.kind === "group",
-              options: namedOptions(workspace, "conversation-participants"),
-            },
-            {
               key: "agent_ids",
               label: "Agents",
               labelKey: "agents:title",
-              type: "multiselect",
-              searchable: true,
+              type: "custom",
               required: true,
+              width: "full",
+              span: 2,
+              helpKey: key("approvalAgentHelp"),
               when: (r) => !r.id && r.kind === "group",
-              options: conversationAgentOptions(workspace, {
-                for_use: "true",
-                visibility: "workspace",
-              }),
+              render: ({ workspace, draft, onPatch }) => (
+                <AgentRoster workspace={workspace}
+                  value={(draft.agent_ids as string[] | undefined) ?? []}
+                  modes={(draft.agent_modes as Record<string, string> | undefined) ?? {}}
+                  canSetModes={!!permissions?.has("conversations.update")}
+                  onChange={onPatch} />
+              ),
+            },
+            {
+              key: "member_ids",
+              label: "People",
+              labelKey: key("people"),
+              type: "custom",
+              width: "full",
+              span: 2,
+              when: (r) => !r.id && r.kind === "group",
+              render: ({ workspace, draft, onPatch }) => (
+                <PeoplePicker workspace={workspace} value={(draft.member_ids as string[] | undefined) ?? []}
+                  onChange={(member_ids) => onPatch({ member_ids })} />
+              ),
             },
             {
               key: "state",
