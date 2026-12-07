@@ -5,11 +5,14 @@ import { commonText } from "../../shared/i18n/i18n";
 import { Button } from "../../shared/ui/button";
 import { InlineAlert } from "../../shared/ui/inline-alert";
 
-const t = (key: string) => commonText(`resource-domain:fileTools.${key}`);
+const t = (key: string, options?: Record<string, string>) => commonText(`resource-domain:fileTools.${key}`, options);
+type RuntimeNames = { runtime: string; skills?: string[]; mcp_servers?: string[] };
+type Report = { tools: string[]; write_workdir: boolean; runtimes?: RuntimeNames[] };
+const RUNTIME_NAMES: Record<string, string> = { codex: "Codex", claude: "Claude" };
 
 /** Inspect on entry; explicit refresh is available after tools are installed. */
 export function HostFileTools({ workspace, hostId }: { workspace: string; hostId: string }) {
-  const [result, setResult] = useState<{ tools: string[]; write_workdir: boolean }>();
+  const [result, setResult] = useState<Report>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const request = useRef<AbortController | undefined>(undefined);
@@ -21,7 +24,7 @@ export function HostFileTools({ workspace, hostId }: { workspace: string; hostId
     setResult(undefined);
     setError("");
     try {
-      const value = await api<{ tools: string[]; write_workdir: boolean }>(`${base(workspace, "hosts")}/${encodeURIComponent(hostId)}/file-tools`, { signal: controller.signal });
+      const value = await api<Report>(`${base(workspace, "hosts")}/${encodeURIComponent(hostId)}/file-tools`, { signal: controller.signal });
       if (!controller.signal.aborted) setResult(value);
     } catch (cause) {
       if (!controller.signal.aborted) setError(errorText(cause));
@@ -52,6 +55,28 @@ export function HostFileTools({ workspace, hostId }: { workspace: string; hostId
         </ul>
       ) : (
         <p role="status" className="text-muted-foreground">{t("none")}</p>
+      ))}
+      {result && <RuntimeNameRows runtimes={result.runtimes ?? []} />}
+    </div>
+  );
+}
+
+/** Skill and MCP server names per runtime; a runtime or list with none is not shown. */
+function RuntimeNameRows({ runtimes }: { runtimes: RuntimeNames[] }) {
+  const rows = runtimes.flatMap(({ runtime, skills = [], mcp_servers = [] }) => {
+    const name = RUNTIME_NAMES[runtime] ?? runtime;
+    const lists: [string, string[]][] = [["skills", skills], ["mcp", mcp_servers]];
+    return lists
+      .filter(([, names]) => names.length)
+      .map(([kind, names]) => ({ key: `${runtime}-${kind}`, label: t(kind, { runtime: name }), names: names.join(", ") }));
+  });
+  if (!rows.length) return null;
+  return (
+    <div className="space-y-1 text-xs" data-testid="host-runtime-names">
+      {rows.map(row => (
+        <div key={row.key} className="min-w-0 break-words [overflow-wrap:anywhere]">
+          <span className="font-medium">{row.label}</span><span className="text-muted-foreground">{row.names}</span>
+        </div>
       ))}
     </div>
   );

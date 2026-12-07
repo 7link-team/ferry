@@ -65,6 +65,7 @@ fn admin(id: i64) -> Admin {
             is_superadmin: true,
         },
         session_id: 1.into(),
+        token_workspace: None,
     })
 }
 

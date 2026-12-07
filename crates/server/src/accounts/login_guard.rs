@@ -35,7 +35,7 @@ fn error(status: StatusCode, key: &str) -> ApiError {
 fn required_error() -> ApiError {
     error(StatusCode::PRECONDITION_REQUIRED, "auth.captchaRequired")
 }
-fn limited() -> ApiError {
+pub(super) fn limited() -> ApiError {
     error(StatusCode::TOO_MANY_REQUESTS, "auth.loginRateLimit")
 }
 fn local() -> String {

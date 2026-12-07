@@ -448,6 +448,8 @@ pub(crate) fn probe_answer(
         canonical_directory: Some(cwd.into()),
         write_workdir: true,
         file_tools: vec![],
+        skills: vec![],
+        mcp_servers: vec![],
     }
 }
 

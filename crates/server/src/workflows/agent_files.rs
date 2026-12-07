@@ -613,11 +613,38 @@ pub async fn host_tools(
     }
     let channel = crate::hosts::remote::open(&s, &scope.workspace_id, &id).await?;
     // An empty directory is a catalogue inspection: nothing is created on the host.
-    let probe = channel.agent_probe(Runtime::Codex, "", None).await?;
-    Ok(crate::error::Json(json!({
-        "tools": probe.file_tools,
-        "write_workdir": probe.write_workdir,
-    })))
+    let (probe, claude) = tokio::join!(
+        channel.agent_probe(Runtime::Codex, "", None),
+        channel.agent_probe(Runtime::Claude, "", None)
+    );
+    // Claude's skill and MCP names are extra detail: never fail the check on them.
+    Ok(crate::error::Json(tools_report(
+        &probe?,
+        claude.ok().as_ref(),
+    )))
+}
+
+/// File tools plus, per runtime, the skill and MCP server names the Runner
+/// reported (names only; older Runners report none).
+fn tools_report(
+    codex: &ferry_protocol::agent::Probe,
+    claude: Option<&ferry_protocol::agent::Probe>,
+) -> Value {
+    let runtimes: Vec<Value> = std::iter::once(codex)
+        .chain(claude)
+        .map(|probe| {
+            json!({
+                "runtime": probe.runtime,
+                "skills": probe.skills,
+                "mcp_servers": probe.mcp_servers,
+            })
+        })
+        .collect();
+    json!({
+        "tools": codex.file_tools,
+        "write_workdir": codex.write_workdir,
+        "runtimes": runtimes,
+    })
 }
 
 /// One workflow file as node output, stored through the shared file-artifact helper.
@@ -659,6 +686,34 @@ pub(super) async fn store(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_tools_report_skill_and_mcp_names_per_runtime() {
+        let mut codex = crate::hosts::fake::probe_answer(Runtime::Codex, "");
+        codex.file_tools = vec!["ffmpeg 6.1".into()];
+        codex.skills = vec!["pptx".into()];
+        codex.mcp_servers = vec!["github".into()];
+        let mut claude = crate::hosts::fake::probe_answer(Runtime::Claude, "");
+        claude.skills = vec!["docx".into()];
+        let body = tools_report(&codex, Some(&claude));
+        assert_eq!(body["tools"], json!(["ffmpeg 6.1"]));
+        assert_eq!(body["write_workdir"], true);
+        assert_eq!(
+            body["runtimes"],
+            json!([
+                {"runtime":"codex","skills":["pptx"],"mcp_servers":["github"]},
+                {"runtime":"claude","skills":["docx"],"mcp_servers":[]}
+            ])
+        );
+        // A Runner whose Claude probe failed still reports Codex.
+        assert_eq!(
+            tools_report(&codex, None)["runtimes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
 
     #[test]
     fn file_settings_default_and_reject_bad_values() {

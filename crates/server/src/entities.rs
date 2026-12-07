@@ -754,6 +754,51 @@ pub mod sessions {
         pub created_at: i64,
         pub seen_at: i64,
         pub expires_at: i64,
+        pub ip: String,
+        pub user_agent: String,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// Personal API tokens; only the fingerprint of the secret is stored.
+pub mod api_tokens {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "api_tokens")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub user_id: i64,
+        pub workspace_id: i64,
+        pub name: String,
+        pub token_hash: String,
+        pub prefix: String,
+        pub expires_at: i64,
+        pub last_used_at: i64,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub revoked_at: i64,
+        pub revoked_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// Argon2 hashes of a user's previous passwords.
+pub mod password_history {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "password_history")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub user_id: i64,
+        pub password_hash: String,
+        pub created_at: i64,
+        pub created_by: i64,
     }
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}

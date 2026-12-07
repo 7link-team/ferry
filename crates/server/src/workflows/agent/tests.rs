@@ -1336,6 +1336,8 @@ async fn runner_problems_name_the_host_and_the_cli() {
         canonical_directory: Some("/w".into()),
         write_workdir: true,
         file_tools: vec![],
+        skills: vec![],
+        mcp_servers: vec![],
     });
     let error = fixture.execute().await.unwrap_err();
     assert_eq!(key(&error), "workflow.agentCliMissing");
@@ -1359,6 +1361,8 @@ async fn runner_problems_name_the_host_and_the_cli() {
         canonical_directory: Some("/w".into()),
         write_workdir: true,
         file_tools: vec![],
+        skills: vec![],
+        mcp_servers: vec![],
     });
     assert_eq!(
         key(&fixture.execute().await.unwrap_err()),

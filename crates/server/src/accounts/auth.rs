@@ -130,19 +130,55 @@ pub struct User {
 /// endpoints that choose or create one. Workspace resources take `Scope`.
 pub struct Account {
     pub user: User,
+    /// `0` when the request authenticated with a personal API token.
     pub session_id: Id,
+    /// The only workspace a personal API token may act in; `None` for a
+    /// browser session.
+    pub token_workspace: Option<Id>,
 }
 
 impl FromRequestParts<AppState> for Account {
     type Rejection = ApiError;
 
+    /// Endpoints outside a workspace (profile, sessions, tokens, platform
+    /// administration, creating or joining workspaces) are session-only: a
+    /// personal API token is confined to its workspace's `Scope`.
     async fn from_request_parts(parts: &mut Parts, s: &AppState) -> Result<Self> {
+        let account = Self::resolve(parts, s).await?;
+        account.require_session()?;
+        Ok(account)
+    }
+}
+
+impl Account {
+    /// Rejects requests authenticated with a personal API token.
+    pub fn require_session(&self) -> Result<()> {
+        if self.token_workspace.is_some() {
+            return Err(ApiError::forbidden());
+        }
+        Ok(())
+    }
+
+    /// A browser session cookie, or else a personal API token bearer header.
+    pub(crate) async fn resolve(parts: &mut Parts, s: &AppState) -> Result<Self> {
         // The cookie is a random secret, never the row's primary key: a
         // snowflake carries its own creation time, so using it here would let
         // anyone who knows roughly when a user signed in enumerate the few
         // thousand candidates. Only its hash is stored, so a database leak
         // does not hand over live sessions either.
-        let token = cookie(&parts.headers, COOKIE).ok_or_else(ApiError::unauthorized)?;
+        let Some(token) = cookie(&parts.headers, COOKIE) else {
+            let account = super::api_tokens::authenticate(s, &parts.headers).await?;
+            if let Some(user) = parts
+                .extensions
+                .get::<crate::platform_monitor::RequestUser>()
+            {
+                user.0.store(
+                    i64::from(account.user.id),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+            }
+            return Ok(account);
+        };
         let hash = crate::tokens::fingerprint(&token);
         #[derive(FromQueryResult)]
         struct SessionUser {
@@ -219,6 +255,7 @@ impl FromRequestParts<AppState> for Account {
                 is_superadmin: row.is_superadmin != 0,
             },
             session_id,
+            token_workspace: None,
         })
     }
 }
@@ -327,7 +364,7 @@ pub(crate) fn email(raw: &str) -> Result<String> {
     Ok(email)
 }
 
-fn password(password: &str) -> Result<()> {
+pub(crate) fn password(password: &str) -> Result<()> {
     // Length, not a composition rule: composition rules push people toward
     // "Password1!" and are worse than a longer passphrase.
     if password.chars().count() < 8 {
@@ -366,6 +403,9 @@ pub struct Registration {
 }
 pub async fn register(
     State(s): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    axum::Extension(proxies): axum::Extension<TrustedProxies>,
+    headers: HeaderMap,
     Json(request): Json<Registration>,
 ) -> Result<impl axum::response::IntoResponse> {
     let body = request.credentials;
@@ -422,7 +462,8 @@ pub async fn register(
         .exec(&tx)
         .await?;
     }
-    let session = start_session(&s, &id, &tx).await?;
+    let ip = login_ip(peer.ip(), &headers, &proxies).to_string();
+    let session = start_session_with(&s, &id, &tx, &ip, &user_agent(&headers)).await?;
     tx.commit().await?;
     Ok((session.headers(&s), Json(json!({"id": id, "email": email}))))
 }
@@ -485,7 +526,7 @@ pub async fn login(
         return Ok(([(header::CACHE_CONTROL, "no-store")], Json(challenge)).into_response());
     }
     super::login_guard::succeeded(&tx, &email).await?;
-    let session = start_session(&s, &id, &tx).await?;
+    let session = start_session_with(&s, &id, &tx, &ip, &user_agent(&headers)).await?;
     users::Entity::update_many()
         .col_expr(users::Column::LastLoginAt, Expr::value(db::now()))
         .col_expr(
@@ -506,6 +547,28 @@ pub(crate) async fn start_session(
     user_id: &Id,
     conn: &impl sea_orm::ConnectionTrait,
 ) -> Result<SessionCookies> {
+    start_session_with(s, user_id, conn, "", "").await
+}
+
+/// Longest stored User-Agent; the session list only needs a summary.
+const USER_AGENT_CHARS: usize = 255;
+
+pub(crate) fn user_agent(headers: &HeaderMap) -> String {
+    headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// `start_session` with the device details shown in the session list.
+pub(crate) async fn start_session_with(
+    s: &AppState,
+    user_id: &Id,
+    conn: &impl sea_orm::ConnectionTrait,
+    ip: &str,
+    user_agent: &str,
+) -> Result<SessionCookies> {
     let (id, now) = (s.next_id()?, db::now());
     let policy = super::session_policy::Configuration::load(conn).await?;
     let (access_ms, refresh_ms) = policy.lifetimes(now)?;
@@ -519,6 +582,8 @@ pub(crate) async fn start_session(
         created_at: Set(now),
         seen_at: Set(now),
         expires_at: Set(now + access_ms),
+        ip: Set(ip.chars().take(64).collect()),
+        user_agent: Set(user_agent.chars().take(USER_AGENT_CHARS).collect()),
     })
     .exec(conn)
     .await?;
@@ -888,6 +953,9 @@ pub async fn update_profile(
             crate::i18n::Message::new("auth.current_password_invalid"),
         ));
     }
+    if password_changed {
+        super::password::ensure_not_reused(&tx, account.user.id, &body.new_password).await?;
+    }
     if email_changed
         && users::Entity::find()
             .filter(users::Column::Email.eq(new_email.clone()))
@@ -915,6 +983,16 @@ pub async fn update_profile(
         .filter(users::Column::Id.eq(row.id))
         .exec(&tx)
         .await?;
+    if password_changed {
+        super::password::remember(
+            &s,
+            &tx,
+            account.user.id,
+            &row.password_hash,
+            account.user.id,
+        )
+        .await?;
+    }
     if email_changed {
         account_email_verifications::Entity::delete_by_id(row.id)
             .exec(&tx)
