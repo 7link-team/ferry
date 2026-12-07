@@ -603,3 +603,191 @@ async fn long_columns_are_renumbered_without_losing_order() {
     let expected: Vec<String> = (0..260).map(|i| format!("{i:03}")).collect();
     assert_eq!(titles, expected);
 }
+
+/// A workspace-1 Agent usable by the admin scope, as the conversation tests set it up.
+pub(crate) async fn test_agent(s: &AppState, cwd: &std::path::Path) -> Id {
+    use sea_orm::IntoActiveModel;
+    crate::entities::workspace_roles::Entity::insert(
+        crate::entities::workspace_roles::Model {
+            id: 1,
+            workspace_id: 1,
+            name: "Collaboration test role".into(),
+            permissions: serde_json::to_string(&admin(1).permissions).unwrap(),
+            builtin: 0,
+            created_at: 0,
+            updated_at: 0,
+            version: 1,
+        }
+        .into_active_model(),
+    )
+    .exec(&s.db)
+    .await
+    .unwrap();
+    let data = json!({"name":"Builder","runtime":"claude","model_profile_id":crate::agents::tests::test_cli_model(1,"claude").to_string(),"host_id":"1","owner_id":"1","cwd":cwd.to_string_lossy(),"system_prompt":"Build things","permission":"on_request","visibility":"workspace","state":"enabled"});
+    let (_, Json(created)) = crate::agents::create(
+        State(s.clone()),
+        admin(1),
+        Json(serde_json::from_value(data).unwrap()),
+    )
+    .await
+    .unwrap();
+    serde_json::from_value(created["id"].clone()).unwrap()
+}
+
+pub(crate) async fn insert_turn(
+    s: &AppState,
+    conversation: i64,
+    state: &str,
+    created: i64,
+    updated: i64,
+) -> i64 {
+    use sea_orm::IntoActiveModel;
+    let id = i64::from(s.next_id().unwrap());
+    crate::entities::ai_turns::Entity::insert(
+        crate::entities::ai_turns::Model {
+            id,
+            workspace_id: 1,
+            conversation_id: conversation,
+            owner_id: 1,
+            expires_at: 0,
+            version: 1,
+            created_at: created,
+            updated_at: updated,
+            state: state.into(),
+            lease_owner: String::new(),
+            client_id: format!("c{id}"),
+            prompt: "work".into(),
+            attachments: "[]".into(),
+            native_session_id: String::new(),
+            candidate_session: String::new(),
+            error: String::new(),
+            usage: String::new(),
+            decisions: "{}".into(),
+            purpose: "message".into(),
+            introduction_id: 0,
+            introduction_locale: String::new(),
+        }
+        .into_active_model(),
+    )
+    .exec(&s.db)
+    .await
+    .unwrap();
+    id
+}
+
+fn utc(day: u32, hour: u32, minute: u32) -> i64 {
+    use chrono::TimeZone;
+    chrono::Utc
+        .with_ymd_and_hms(2026, 12, day, hour, minute, 0)
+        .unwrap()
+        .timestamp_millis()
+}
+
+#[tokio::test]
+async fn overview_counts_timeline_and_workload_exactly() {
+    let (dir, s) = setup().await;
+    let agent = test_agent(&s, dir.path()).await;
+    let g1 = create_item(&s, admin(1), json!({"kind":"goal","title":"G1"})).await;
+    let g2 = create_item(&s, admin(1), json!({"kind":"goal","title":"G2"})).await;
+    let item = |body: Value| create_item(&s, admin(1), body);
+    let t1 = item(json!({"kind":"task","title":"t1","parent_id":g1["id"],"assignee_kind":"user","assignee_id":"1","start_date":"2026-12-07","due_date":"2026-12-08","estimate_minutes":240})).await;
+    let t2 = item(json!({"kind":"task","title":"t2","parent_id":g1["id"],"assignee_kind":"user","assignee_id":"1","due_date":"2026-12-10","estimate_minutes":60})).await;
+    let t3 = item(json!({"kind":"defect","title":"t3","severity":"minor","parent_id":g1["id"],"assignee_kind":"user","assignee_id":"1","estimate_minutes":30})).await;
+    let t4 = item(json!({"kind":"task","title":"t4","parent_id":g2["id"],"assignee_kind":"agent","assignee_id":agent,"due_date":"2026-12-11"})).await;
+    let t5 = item(json!({"kind":"task","title":"t5","parent_id":g2["id"],"assignee_kind":"user","assignee_id":"1","start_date":"2026-12-09","due_date":"2026-12-09","estimate_minutes":90,"blocked_reason":"keys"})).await;
+    let t6 = item(json!({"kind":"task","title":"t6","parent_id":g2["id"],"due_date":"2026-12-01"}))
+        .await;
+    for (it, path) in [
+        (&t1, &["in_progress"][..]),
+        (&t2, &["in_progress", "review", "done"][..]),
+        (&t4, &["in_progress"][..]),
+        (&t6, &["closed"][..]),
+    ] {
+        for to in path {
+            move_to(&s, id_of(it), to).await.unwrap();
+        }
+    }
+    let conversation = i64::from(s.next_id().unwrap());
+    work_items::Entity::update_many()
+        .col_expr(
+            work_items::Column::ConversationId,
+            sea_orm::sea_query::Expr::value(conversation),
+        )
+        .filter(work_items::Column::Id.eq(i64::from(id_of(&t4))))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    insert_turn(&s, conversation, "completed", utc(1, 9, 0), utc(1, 9, 40)).await;
+    insert_turn(&s, conversation, "completed", utc(8, 10, 0), utc(8, 10, 30)).await;
+    insert_turn(&s, conversation, "failed", utc(9, 1, 0), utc(9, 1, 15)).await;
+
+    let now = utc(9, 4, 0); // Wednesday
+    let value = super::overview::overview_at(&s.db, 1.into(), Default::default(), now)
+        .await
+        .unwrap();
+    assert_eq!(value["from"], "2026-12-07");
+    assert_eq!(value["to"], "2026-12-13");
+    assert_eq!(
+        value["stats"],
+        json!({"done_percent":14,"total":6,"in_progress":2,"blocked":2,"overdue":1,"due_this_week":3})
+    );
+    let titles = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["title"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let timeline = value["timeline"].as_array().unwrap();
+    assert_eq!(timeline.len(), 2);
+    assert_eq!(timeline[0]["goal"]["title"], "G1");
+    assert_eq!(titles(&timeline[0]["items"]), ["t1", "t2"]);
+    assert_eq!(timeline[1]["goal"]["progress"], 0);
+    assert_eq!(titles(&timeline[1]["items"]), ["t6", "t5", "t4"]);
+    assert_eq!(timeline[1]["items"][2]["blocked"]["kind"], "failed");
+    assert_eq!(timeline[1]["items"][1]["blocked"]["kind"], "manual");
+    assert_eq!(titles(&value["unscheduled"]), ["t3"]);
+    let minutes = |row: &Value| -> Vec<i64> {
+        row["days"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["minutes"].as_i64().unwrap())
+            .collect()
+    };
+    let workload = value["workload"].as_array().unwrap();
+    assert_eq!(workload.len(), 2);
+    let person = workload
+        .iter()
+        .find(|w| w["assignee"]["kind"] == "user")
+        .unwrap();
+    assert_eq!(person["assignee"]["name"], "Owner 1");
+    assert_eq!(minutes(person), [120, 120, 90, 0, 0, 0, 0]);
+    assert_eq!(person["unscheduled_count"], 1);
+    let robot = workload
+        .iter()
+        .find(|w| w["assignee"]["kind"] == "agent")
+        .unwrap();
+    assert_eq!(robot["assignee"]["name"], "Builder");
+    assert_eq!(minutes(robot), [0, 30, 15, 0, 0, 0, 0]);
+
+    // Goal filter keeps one subtree; a reversed range is refused.
+    let only = super::overview::overview_at(
+        &s.db,
+        1.into(),
+        serde_json::from_value(json!({"goal": g2["id"]})).unwrap(),
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(only["stats"]["total"], 3);
+    let error = super::overview::overview_at(
+        &s.db,
+        1.into(),
+        serde_json::from_value(json!({"from":"2026-12-10","to":"2026-12-01"})).unwrap(),
+        now,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.0, 400);
+}

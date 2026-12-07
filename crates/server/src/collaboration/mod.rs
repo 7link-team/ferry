@@ -2,6 +2,7 @@
 //! 在群聊会话里执行，Agent 的执行状态回写到工作项上。
 pub(crate) mod api;
 pub(crate) mod model;
+pub(crate) mod overview;
 pub(crate) mod rank;
 #[cfg(test)]
 mod tests;
@@ -25,4 +26,5 @@ pub fn routes() -> Router<AppState> {
             post(api::transition),
         )
         .route("/{workspace}/work-items/{id}/rank", post(api::rank))
+        .route("/{workspace}/work-items-overview", get(overview::overview))
 }

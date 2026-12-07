@@ -88,12 +88,21 @@ impl Ctx {
         workspace_id: Id,
         rows: &[items::Model],
     ) -> Result<Ctx> {
+        Ctx::load_at(conn, workspace_id, rows, db::now()).await
+    }
+
+    pub(crate) async fn load_at(
+        conn: &impl ConnectionTrait,
+        workspace_id: Id,
+        rows: &[items::Model],
+        now: i64,
+    ) -> Result<Ctx> {
         let timezone = workspaces::Entity::find_by_id(i64::from(workspace_id))
             .one(conn)
             .await?
             .and_then(|w| w.timezone)
             .unwrap_or_else(|| "UTC".to_owned());
-        let today = model::today_in(&timezone, db::now());
+        let today = model::today_in(&timezone, now);
         let turns = latest_turns(
             conn,
             rows.iter()
@@ -135,6 +144,10 @@ impl Ctx {
             }
         }
         model::progress(&leaves)
+    }
+
+    pub(crate) fn assignee(&self, kind: &str, id: i64) -> Option<Value> {
+        self.assignees.get(&(kind.to_owned(), id)).cloned()
     }
 
     pub(crate) fn blocked(&self, row: &items::Model) -> Option<model::Blocked> {
