@@ -4489,3 +4489,16 @@ fn execution_host_context_names_the_cli_machine() {
     assert_eq!(body["name"], "Mac mini \"lab\"");
     assert_eq!(body["os"], "macos");
 }
+
+#[test]
+fn notices_are_unread_only_for_the_person_they_concern() {
+    use super::interactions::unread_for;
+    let me = Id::from(7);
+    assert!(!unread_for("user", 7, me));
+    assert!(unread_for("user", 8, me));
+    assert!(unread_for("notice", 7, me));
+    assert!(unread_for("notice", 0, me), "room-wide notice");
+    assert!(!unread_for("notice", 8, me), "someone else's delegation report");
+    assert!(unread_for("assistant", 8, me));
+    assert!(unread_for("relay", 8, me));
+}

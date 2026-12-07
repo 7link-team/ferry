@@ -38,7 +38,7 @@ pub(super) async fn counts(
                 .iter()
                 .find(|r| r.conversation_id == room)
                 .map_or(0, |r| r.message_id)
-            || (role == "user" && owner == i64::from(scope.user.id))
+            || !unread_for(&role, owner, scope.user.id)
         {
             continue;
         }
@@ -52,6 +52,18 @@ pub(super) async fn counts(
         }
     }
     Ok(result)
+}
+
+/// Whether a message can be unread for this person. Their own words never
+/// are; a platform notice is news only to the person it concerns (owner 0
+/// concerns the whole room), so one member's delegation report does not mark
+/// the room unread for everyone else.
+pub(super) fn unread_for(role: &str, owner: i64, user: Id) -> bool {
+    match role {
+        "user" => owner != i64::from(user),
+        "notice" => owner == 0 || owner == i64::from(user),
+        _ => true,
+    }
 }
 
 pub(super) fn routes() -> Router<AppState> {
@@ -120,7 +132,7 @@ pub(super) async fn decorate(
                 v["unread"] = json!(
                     m.id > read
                         && m.retracted_at.is_none()
-                        && !(m.role == "user" && m.owner_id == i64::from(scope.user.id))
+                        && unread_for(&m.role, m.owner_id, scope.user.id)
                 );
             }
         }
