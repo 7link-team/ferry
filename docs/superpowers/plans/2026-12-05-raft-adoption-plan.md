@@ -8,16 +8,16 @@
 
 | 阶段 | 吸收项 | Raft 源码中的行为 | Ferry 交付后可看到的变化 |
 |---|---|---|---|
-| 1 | **忙碌时暂存提及、就绪后再交付** | Raft 判断运行时是否可接收消息，忙碌或未就绪则暂存 | Ferry 任务显示等待接收方，恢复后只交付一次 [源码](https://github.com/botiverse/raft-source/blob/8a89bcc6d014470aabf413f457b42b8e77909458/packages/daemon/src/agentProcessManager.ts#L13010) |
-| 1 | **按消息身份去重** | Raft 用消息 ID 或序号识别同一待投递消息 | Ferry 重连后重送同一事件不会重复交付 [源码](https://github.com/botiverse/raft-source/blob/8a89bcc6d014470aabf413f457b42b8e77909458/packages/daemon/src/agentInboxDeliveryDebt.ts#L50) |
-| 1 | **任务有负责人和领取冲突** | Raft 任务服务检查领取冲突与状态流转 | Ferry 的每个检查方向有明确负责人，可追踪领取、交接和结果 [源码](https://github.com/botiverse/raft-source/blob/8a89bcc6d014470aabf413f457b42b8e77909458/packages/server/src/services/taskService.ts#L343) |
+| 1 | **忙碌时暂存提及、就绪后再交付** | Raft 按运行时分开处理：按轮次运行的进程进收件箱，Claude 忙碌时只写一条不带正文的通知，Codex 直接插入当前轮次 | Ferry 任务显示等待接收方，恢复后只交付一次 [源码](https://github.com/botiverse/raft-source/blob/8a89bcc6d014470aabf413f457b42b8e77909458/packages/daemon/src/agentProcessManager.ts#L13010) |
+| 1 | **按消息身份去重** | Raft 的进程内收件箱按消息 ID 去重（重启即失效）；跨重连靠 `recentDeliveryIds.ts` 记最近 4096 条、保留 10 分钟 | Ferry 重连后重送同一事件不会重复交付 [源码](https://github.com/botiverse/raft-source/blob/8a89bcc6d014470aabf413f457b42b8e77909458/packages/daemon/src/recentDeliveryIds.ts) |
+| 1 | **任务有负责人和领取冲突** | Raft 用 CAS 检查领取冲突，只拦「再开一个冲突执行」；状态之间没有流转图，任意状态可互转 | Ferry 的每个检查方向有明确负责人，可追踪领取、交接和结果 [源码](https://github.com/botiverse/raft-source/blob/8a89bcc6d014470aabf413f457b42b8e77909458/packages/server/src/services/taskService.ts#L343) |
 | 1 | **选择性唤醒** | Raft 的 App 事件可以唤醒 Agent 或仅进入收件箱 | Ferry 将此原则用到派工与回报，进度归入原任务，按确认规则唤醒协调者 [源码](https://github.com/botiverse/raft-source/blob/8a89bcc6d014470aabf413f457b42b8e77909458/packages/server/src/services/appNotificationWakeRules.ts#L70) |
 | 2 | **集中查看待处理** | Raft Inbox 汇集需要关注的消息和任务 | Ferry 在现有「待处理」集中看审批、需要输入和阻塞 [源码](https://github.com/botiverse/raft-source/blob/8a89bcc6d014470aabf413f457b42b8e77909458/manual/agent-knowledge/inbox.md) |
 | 2 | **按权威序号断线补齐** | Raft 客户端追踪活动序号和补齐目标 | Ferry 重连后补齐缺失事件，多端已读收敛，旧回执无法回退读边界 [源码](https://github.com/botiverse/raft-source/blob/8a89bcc6d014470aabf413f457b42b8e77909458/packages/web/src/store/inboxStore.ts#L602) |
-| 2 | **区分已送达与模型已看** | Raft 对照模型已看边界，保留前面尚未看到的消息 | Ferry 可续读遗漏上下文，后到消息不会使旧的未见内容被跳过 [源码](https://github.com/botiverse/raft-source/blob/8a89bcc6d014470aabf413f457b42b8e77909458/packages/daemon/src/agentInboxStateMachine.ts#L317) |
-| 3 | **有预算的启动记忆索引** | Raft 新会话读取 MEMORY.md 的有限头部，并标出截断 | Ferry 新建或重建会话时可看到授权的记忆索引，详情展示来源、版本和截断状态 [源码](https://github.com/botiverse/raft-source/blob/8a89bcc6d014470aabf413f457b42b8e77909458/packages/daemon/src/startupMemoryBlock.ts#L119) |
+| 2 | **区分已送达与模型已看** | Raft 用模型已看边界拦截发送：Agent 没看到新消息就发言会被挡下并附最多 3 条未看消息，由 Agent 自己去读 | Ferry 可续读遗漏上下文，后到消息不会使旧的未见内容被跳过 [源码](https://github.com/botiverse/raft-source/blob/8a89bcc6d014470aabf413f457b42b8e77909458/packages/daemon/src/agentInboxStateMachine.ts#L317) |
+| 3 | **有预算的启动记忆索引** | Raft 只在新会话注入 MEMORY.md 头部（约 16 KB，截断落在末 20% 时退到行尾），续接一律不注入 | Ferry 新建或重建会话时可看到授权的记忆索引，详情展示来源、版本和截断状态 [源码](https://github.com/botiverse/raft-source/blob/8a89bcc6d014470aabf413f457b42b8e77909458/packages/daemon/src/startupMemoryBlock.ts#L119) |
 
-另有两项来自 Ferry 自身的问题。**子任务级去重**用于拦住内容相似但消息 ID 不同的重复派工，沿用 Raft 的消息去重无法单独覆盖这一场景。**双主机归因**在同一次执行中分别显示 CLI 绑定主机与平台命令目标。这两项随阶段 1 交付。 [Ferry 中继](../../../crates/server/src/conversations/relay.rs) · [Ferry 主机调度](../../../crates/server/src/conversations/placement.rs)
+另有两项来自 Ferry 自身的问题，Raft 没有对应机制（它没有子任务和任务依赖）。**子任务级去重**用于拦住内容相似但消息 ID 不同的重复派工，沿用 Raft 的消息去重无法单独覆盖这一场景。**双主机归因**在同一次执行中分别显示 CLI 绑定主机与平台命令目标。这两项随阶段 1 交付。 [Ferry 中继](../../../crates/server/src/conversations/relay.rs) · [Ferry 主机调度](../../../crates/server/src/conversations/placement.rs)
 
 **用 ASPEED 和 Mac mini 验收。** 用户提出双向检查后，两个方向各生成一项有负责人的任务。忙碌时显示等待，网络重试后仍是原任务。需要协调者决策的阻塞进入「待处理」，分支结果归到原任务。执行详情能看出哪台机器运行 CLI，以及命令实际发往哪台机器。
 
@@ -27,13 +27,13 @@
 
 ### 1. 忙碌时暂存，接收方就绪后再交付
 
-Raft 根据运行时是否支持中途输入、当前轮次是否结束、会话是否就绪决定投递时机。Ferry 先在显式跨 Agent 派工中采用这个行为。服务端接受派工后在原任务下显示「等待接收方」，并区分接收方忙碌、会话未就绪和固定主机离线。接收方就绪才领取任务。恢复时重新核对会话成员、执行权限和固定主机。用户主动插话沿用当前显式操作入口。
+Raft 根据运行时是否支持中途输入、当前轮次是否结束、会话是否就绪决定投递时机，且忙碌时只推「有新消息」的通知和预览，正文由 Agent 自己读取。Ferry 先在显式跨 Agent 派工中采用这个行为。服务端接受派工后在原任务下显示「等待接收方」，并区分接收方忙碌、会话未就绪和固定主机离线。接收方就绪才领取任务。恢复时重新核对会话成员、执行权限和固定主机。用户主动插话沿用当前显式操作入口。
 
 验收时让接收方保持忙碌，连续投递两项不同任务。运行中任务保持原输入，两项待交付任务各有自己的记录。接收方就绪后各自只执行一次。离线恢复、取消和撤权分别验证，已取消或已失去权限的任务不会启动。 [Raft 投递路径](https://github.com/botiverse/raft-source/blob/8a89bcc6d014470aabf413f457b42b8e77909458/packages/daemon/src/agentProcessManager.ts#L13010)
 
 ### 2. 分开处理重复投递和重复派工
 
-Raft 的待投递队列使用消息 ID 或序号识别重复通知。Ferry 落地时让一次已接受的消息在重试与重连后保留相同身份，并返回已有交付记录。交付确认与执行结果分别记录，收到确认前重试只补交付。
+Raft 的进程内待投递队列使用消息 ID 识别重复通知，服务端重送另由 `recentDeliveryIds` 去重；服务端写接口另有幂等账本（Agent+路由范围、24 小时、请求指纹不一致返回 409）。Ferry 落地时让一次已接受的消息在重试与重连后保留相同身份，并返回已有交付记录。交付确认与执行结果分别记录，收到确认前重试只补交付。
 
 Ferry 还需处理两条不同消息重复派同一件事。建议由调用方为根任务下每个子任务提供稳定标识，结合接收 Agent 识别重复派工。相同标识和相同任务内容返回已有记录。相同标识但执行目标或任务内容不一致时报告冲突，避免把另一件事合并进去。显式重试仍关联原任务，新增尝试记录。数据库唯一键和状态更新原子性在设计阶段验证。
 
@@ -41,7 +41,7 @@ Ferry 还需处理两条不同消息重复派同一件事。建议由调用方�
 
 ### 3. 明确任务负责人、交接和完成证据
 
-Raft 任务服务检查领取冲突和状态变化。Ferry 可先把这一机制落到现有根消息执行树，每个子任务显示任务目的、接收 Agent、负责人、状态、最后结果和执行记录。建议状态覆盖等待、执行中、阻塞、完成、失败和已取消。完成记录应附可核验的摘要或产物引用。转交记录保留原负责人和已完成事实，明确后续由谁接手。运行中的转交需先确认旧执行结束或取消，以免两个负责人同时做同一项工作。
+Raft 任务服务只检查领取冲突（CAS + `claimedAt`），预派不算开工，派工会清空领取时间；状态本身可任意互转。Ferry 可先把这一机制落到现有根消息执行树，每个子任务显示任务目的、接收 Agent、负责人、状态、最后结果和执行记录。建议状态覆盖等待、执行中、阻塞、完成、失败和已取消。完成记录应附可核验的摘要或产物引用。转交记录保留原负责人和已完成事实，明确后续由谁接手。运行中的转交需先确认旧执行结束或取消，以免两个负责人同时做同一项工作。
 
 验收覆盖并发领取只能有一个生效、跨会话领取被拒、无权限转交被拒、运行中转交顺序、取消后迟到回报，以及长任务标题和空结果展示。 [Raft 领取冲突](https://github.com/botiverse/raft-source/blob/8a89bcc6d014470aabf413f457b42b8e77909458/packages/server/src/services/taskService.ts#L343)
 
@@ -65,13 +65,13 @@ Raft 记录服务端活动序号和待追赶位置。Ferry 复用已有事件补
 
 ### 7. 记录模型实际看到了哪些上下文
 
-Raft 的状态机处理「较新消息已看、较旧消息还未看」的情况。Ferry 将用户已读、运行时收到和模型已看作为三种独立事实。模型确认采用当前运行时能提供的证据。存在缺口时，从仍有权限且尚未交给模型的消息中按预算补齐。运行时无法提供模型已看证据时，状态显示未确认。具体补读策略与输入预算一并评审。
+Raft 的状态机处理「较新消息已看、较旧消息还未看」的情况，主要用途是在发送前拦截：服务端受限写入表把写入分为「暂缓」（发消息、建任务、领取、派工）和「附带」（改状态等照常写入并附上未看消息）两类。Ferry 将用户已读、运行时收到和模型已看作为三种独立事实。模型确认采用当前运行时能提供的证据。存在缺口时，从仍有权限且尚未交给模型的消息中按预算补齐。运行时无法提供模型已看证据时，状态显示未确认。具体补读策略与输入预算一并评审。
 
 验收先让较新的消息先到，确认旧消息仍进入补齐范围。验证重试、切换运行时、主机重绑和来源撤权。试点记录注入消息的标识和次数，用于核对遗漏和重复。 [Raft 已看边界](https://github.com/botiverse/raft-source/blob/8a89bcc6d014470aabf413f457b42b8e77909458/packages/daemon/src/agentInboxStateMachine.ts#L317)
 
 ### 8. 为新建或重建会话注入有预算的记忆索引
 
-Raft 新会话读取有限的 MEMORY.md 内容并标注截断。Ferry 借用限定预算的启动索引，接入已有知识 PRD。试点对象为显式授权写入的记忆。每条索引可追到来源、版本和工作区，新会话启动时重新校验授权并按预算选取，原生续接的注入频率随运行时行为评审。用户能看到本轮用了哪些来源以及是否截断，并可撤回后续使用权限。
+Raft 只在新会话读取有限的 MEMORY.md 内容并标注截断，续接不注入，以免与缓存前缀重复。Ferry 借用限定预算的启动索引，接入已有知识 PRD。试点对象为显式授权写入的记忆。每条索引可追到来源、版本和工作区，新会话启动时重新校验授权并按预算选取，原生续接不注入（与 Raft 一致）。用户能看到本轮用了哪些来源以及是否截断，并可撤回后续使用权限。
 
 验收覆盖空索引、超长多语言输入、同名跨工作区、来源撤回、CLI 会话重建和重复注入。相同任务分别运行有索引和无索引的冷启动，比较可复核结果、用户需补充的上下文和输入用量。预算阈值、写入主体和保持时长由知识 PRD 的产品决议给出。 [Raft 启动记忆](https://github.com/botiverse/raft-source/blob/8a89bcc6d014470aabf413f457b42b8e77909458/packages/daemon/src/startupMemoryBlock.ts#L119) · [Ferry 知识 PRD](../../prd/agent-knowledge-learning-and-collaboration-prd.md)
 
@@ -333,3 +333,51 @@ CREATE INDEX ai_chat_actions_recipient ON ai_chat_actions (conversation_id, crea
 | 验收追踪 | HTTP 授权回归及浏览器源/目标操作。Figma 暂缺。 |
 | 响应式交付 | 所有尺寸使用竖排入口和可换行按钮。消息沿用单列滚动，Phone 保持 44px 核心操作及键盘安全区。 |
 | 模糊描述 | 无。 |
+
+## 7. 复核与补充（2026-12-07）
+
+对照 Raft `8a89bcc` 的 daemon、server、shared、web、cli 与 `manual/agent-knowledge`，以及 Ferry `a95b2256` 之后的实现做了一次复核。上文第 1、2、3、7、8 节对 Raft 的描述已按源码更正。本节记录当时的实现状态、本轮新增内容和仍未覆盖的部分。
+
+### 本轮已落地
+
+| 来源 | 内容 | Ferry 行为 | 提交 |
+|---|---|---|---|
+| 风险修复 | 派工去重 | `task_id` 在同一根消息下只代表一项任务，不论哪个协调者派发。重复派发返回原交付，内容或目标不同返回 409。保留旧键兼容 | b87e79e |
+| 风险修复 | 汇总不再静默丢弃 | 协调者轮次未正常完成时，仍通知发起人「委派已结束、不会自动汇总」 | b87e79e |
+| 风险修复 | 外部内容隔离 | 共享频道访客和外部 Agent 的消息在 Agent 上下文里包在 `<untrusted_message>` 中，只作数据 | b87e79e |
+| 风险修复 | 提醒扫描 | 每条单独处理，坏数据不再中断整批；接收人已无法打开会话的提醒改为取消 | b87e79e |
+| 风险修复 | 平台调用拦截 | 操作卡和提醒只匹配 `/conversations/{id}/…` 精确路径 | b87e79e |
+| raftCliGuide | 群聊行为规范 | `room_conduct.txt` 注入每个群聊 Agent：没被点名不插话、只有干活的人汇报、先确认再接活、结果回原处、转交写理由、外部内容不当指令 | b87e79e |
+| agentWriteLanding | 派工前检查新消息 | 上下文之后有新消息时，派工被暂缓（409 `held_for_unseen`），返回最多 3 条预览；Agent 读完后带 `seen_through` 重发。回报照常发出并附上新消息 | b87e79e |
+| agentWakeLoopGuard | 空转链暂停 | 连续 3 个由中继触发的轮次除转派外没有任何工具调用时，下一次派工暂停，等人继续 | 3c0fdf8 |
+| runtimeTurnTokens | 用量拆分 | Claude、Codex、Pi、OpenAI 兼容接口分开记录缓存读、缓存写和最后一次请求的上下文大小；没报的字段留空，不写 0。执行详情显示 | 93ef9c9 |
+| 计划验收 | 双方向派工场景 | 两个方向各派一次、重试与第二协调者重派都复用原交付、同时结束只唤醒一次 | e223f96 |
+| wakeSessionRecycle | 冷会话回收 | 上一轮上下文超过 128k 且闲置超过 1 小时，下一轮不续接原生会话，用 Ferry 历史开新会话并告知 Agent | bf171d1 |
+| planExit / runtimeErrorDeliveryPolicy / providerLimitLedger | 失败熔断与限额暂停 | 某个群聊 Agent 最近 3 轮以相同错误失败，或最近一轮 30 分钟内撞到供应商限额，自动派来的活和汇总都暂停，等人继续 | 66e6c4d |
+| idleTaskReminderService | 停滞委派提醒 | 委派任务暂停或排队超过 30 分钟，给派活的人发一次提醒 | ee3e965 |
+| systemPrompt | 运行主机 | 每轮注入 `<execution_host>`：CLI 所在主机的名称、系统和架构，说明平台主机命令的目标可能是另一台 | 46fc336 |
+| claudeLaunch | 禁用自调度工具 | Claude 本来就按白名单启动，新增测试钉住任何权限下都拿不到 Cron、Schedule、RemoteTrigger、Monitor | 46fc336 |
+| systemMessageBornRead | 通知不刷未读 | 平台通知只对相关的人算未读（owner 为 0 的全房间通知除外） | 5016c16 |
+
+### 核对后不需要做的
+
+| Raft 机制 | 原因 |
+|---|---|
+| Codex 闲置 1 小时停进程 | Ferry Runner 每轮单独启动 CLI，轮次之间没有常驻进程 |
+| 续接时刷新常驻提示词 | Ferry 每轮都把平台指令和 Agent 指令放进输入，不依赖 `--append-system-prompt` |
+| 登录 shell 环境捕获 | Runner 已在 `paths.rs` 读取登录 shell 的 PATH |
+| raft-event-buffer | 只存内存的遥测缓冲，崩溃会丢数据，不适合 Ferry |
+| 终态 outbox 应答 | Raft 服务端开关为关（`RUNTIME_OUTCOME_ACK_ENABLED = false`），评分应降为 3 |
+| 工作流实例快照 | Raft 实际没有快照，也没有分支，Ferry 现有工作流更完整 |
+
+### 仍未覆盖
+
+| 事项 | 现状 | 下一步 |
+|---|---|---|
+| 阶段 0 基线与双主机实机验收 | 无 ASPEED 与 Mac mini 实测证据 | 部署后按「一次双主机任务的端到端验收」表实测 |
+| 等待原因细分 | 不能区分接收方忙碌、会话未就绪和主机离线 | 在执行树 waiting 状态加原因 |
+| 待处理跨会话列表 | 只有按会话计数 | 汇集审批、提问、阻塞并显示等待对象 |
+| 模型已看边界的完整版 | 本轮只做了派工前检查，没有运行时上报的已看位置 | 需要 Runner 回报每轮实际注入的消息 |
+| 启动记忆 | 未开始 | 依知识 PRD 决议 |
+| 按凭证的限额暂停 | 本轮按 Agent 判断；同一主机共用登录的其他 Agent 不会一起暂停 | 需要在轮次上记录主机与登录方式 |
+| 测试覆盖 | 协作界面的浏览器测试全用 mock；新表只在 SQLite 实跑 | 补真后端浏览器用例；在 CI 的 MySQL/PostgreSQL 上跑会话测试 |
