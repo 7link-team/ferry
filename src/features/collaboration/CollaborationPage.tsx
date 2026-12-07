@@ -7,47 +7,13 @@ import { Button } from "../../shared/ui/button";
 import { InlineAlert, RetryButton } from "../../shared/ui/inline-alert";
 import { cn } from "cn";
 import { collaborationApi } from "./api";
-import { AssigneePicker, parseAssignee } from "./AssigneePicker";
+import { AssigneePicker } from "./AssigneePicker";
 import { monthRange, today, weekRange } from "./dates";
+import { BoardView } from "./BoardView";
 import { WorkItemDrawer } from "./WorkItemDrawer";
 import { workItemListConfig } from "./WorkItemList";
 import type { ListConfig } from "../../shared/resources/types";
-import { ct, KINDS, PRIORITIES, VIEWS, type Assignee, type Kind, type View, type WorkItem } from "./types";
-
-export interface Filters {
-  goal: string;
-  assignee: string;
-  kind: string;
-  priority: string;
-  range: "week" | "month" | "custom";
-  from: string;
-  to: string;
-}
-
-/** List-endpoint conditions for the page filters. */
-export function listConditions(filters: Pick<Filters, "goal" | "assignee" | "kind" | "priority">): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (filters.goal) out.parent_id = filters.goal;
-  if (filters.kind) out.kind = filters.kind;
-  if (filters.priority) out.priority = filters.priority;
-  const assignee = parseAssignee(filters.assignee);
-  if (assignee.assignee_kind) Object.assign(out, assignee);
-  return out;
-}
-
-export interface ViewProps {
-  workspace: string;
-  permissions: Set<string>;
-  filters: Filters;
-  /** The range the filters resolve to, in the workspace calendar. */
-  range: { from: string; to: string };
-  today: string;
-  refreshKey: number;
-  open: (item: WorkItem) => void;
-  /** Jump to the list with these filters (key numbers). */
-  showList: (values: Record<string, string>) => void;
-  changed: () => void;
-}
+import { ct, KINDS, listConditions, PRIORITIES, VIEWS, type Assignee, type Filters, type Kind, type View, type ViewProps, type WorkItem } from "./types";
 
 const selectClass = "min-h-11 w-full min-w-0 rounded-md border bg-background px-2 text-base sm:min-h-9 sm:text-sm";
 
@@ -97,11 +63,10 @@ export function CollaborationPage({ workspace, permissions, view, viewHref, goTo
     goTo("list", query);
   };
   const props: ViewProps = { workspace, permissions, filters, range, today: day, refreshKey, open, showList, changed };
-  void props; // Consumed by the board, calendar and overview views.
   const creating = opened.startsWith("new:") ? (opened.slice(4) as Kind) : null;
   const canCreate = permissions.has("collaboration.create");
   const listConfig = useMemo(() => workItemListConfig(conditions, open), [conditions, open]);
-  const body: ReactNode = <div key={JSON.stringify(conditions)} className="flex min-h-min min-w-0 flex-col">{table(listConfig, refreshKey)}</div>;
+  const body: ReactNode = view === "board" ? <BoardView {...props} /> : <div key={JSON.stringify(conditions)} className="flex min-h-min min-w-0 flex-col">{table(listConfig, refreshKey)}</div>;
 
   return <div className="flex min-w-0 flex-col gap-3 pb-4">
     <div className="flex min-w-0 flex-wrap items-center gap-2">

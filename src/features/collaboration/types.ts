@@ -90,3 +90,43 @@ export const blockedLabel = (blocked: NonNullable<WorkItem["blocked"]>) =>
 
 /** Minutes as hours with at most one decimal. */
 export const hours = (minutes: number) => String(Math.round(minutes / 6) / 10);
+
+export const parseAssignee = (value: string): { assignee_kind: "" | "user" | "agent"; assignee_id: string } => {
+  const [kind, id] = value.split(":");
+  return kind === "user" || kind === "agent" ? { assignee_kind: kind, assignee_id: id ?? "0" } : { assignee_kind: "", assignee_id: "0" };
+};
+
+export interface Filters {
+  goal: string;
+  assignee: string;
+  kind: string;
+  priority: string;
+  range: "week" | "month" | "custom";
+  from: string;
+  to: string;
+}
+
+/** List-endpoint conditions for the page filters. */
+export function listConditions(filters: Pick<Filters, "goal" | "assignee" | "kind" | "priority">): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (filters.goal) out.parent_id = filters.goal;
+  if (filters.kind) out.kind = filters.kind;
+  if (filters.priority) out.priority = filters.priority;
+  const assignee = parseAssignee(filters.assignee);
+  if (assignee.assignee_kind) Object.assign(out, assignee);
+  return out;
+}
+
+export interface ViewProps {
+  workspace: string;
+  permissions: Set<string>;
+  filters: Filters;
+  /** The range the filters resolve to, in the workspace calendar. */
+  range: { from: string; to: string };
+  today: string;
+  refreshKey: number;
+  open: (item: WorkItem) => void;
+  /** Jump to the list with these filters (key numbers). */
+  showList: (values: Record<string, string>) => void;
+  changed: () => void;
+}

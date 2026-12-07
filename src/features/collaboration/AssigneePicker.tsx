@@ -1,11 +1,7 @@
 import { ct, type Assignee } from "./types";
+export { parseAssignee } from "./types";
 
 export const assigneeValue = (kind: string, id: string) => (kind && id && id !== "0" ? `${kind}:${id}` : "");
-export const parseAssignee = (value: string): { assignee_kind: "" | "user" | "agent"; assignee_id: string } => {
-  const [kind, id] = value.split(":");
-  return kind === "user" || kind === "agent" ? { assignee_kind: kind, assignee_id: id ?? "0" } : { assignee_kind: "", assignee_id: "0" };
-};
-
 /** Members and Agents in one list; goals are owned by members only. */
 export function AssigneePicker({ id, value, options, membersOnly = false, includeAll = false, disabled, onChange, label }: {
   id: string;
