@@ -1,0 +1,895 @@
+//! `/api/workspaces/{ws}/work-items`: CRUD, history, transitions and board
+//! order. Every query is bound to the scope's workspace and skips logically
+//! deleted rows; every write appends to `work_item_events`.
+use super::model::{self, Status, TurnView};
+use crate::{
+    accounts::workspace::Scope,
+    db,
+    entities::{
+        ai_agents, ai_turns as turns, users, work_item_events as events, work_items as items,
+        workspace_members, workspaces,
+    },
+    error::{ApiError, Json, Path, Query, Result},
+    i18n::Message,
+    resources::resource::{self, ListQuery, Spec},
+    snowflake::Id,
+    state::AppState,
+};
+use axum::{extract::State, http::StatusCode};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
+    QuerySelect, Set, sea_query::Expr,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+
+pub(crate) const KINDS: [&str; 3] = ["goal", "task", "defect"];
+const PRIORITIES: [&str; 4] = ["urgent", "high", "medium", "low"];
+const SEVERITIES: [&str; 3] = ["critical", "major", "minor"];
+const MAX_GOAL_DEPTH: usize = 3;
+
+const SPEC: Spec = Spec {
+    search: &["title"],
+    filters: &[
+        "kind",
+        "status",
+        "priority",
+        "assignee_kind",
+        "assignee_id",
+        "parent_id",
+    ],
+    sortable: &[
+        "number",
+        "rank",
+        "due_date",
+        "start_date",
+        "priority",
+        "created_at",
+        "updated_at",
+    ],
+    default_sort: "-number",
+};
+
+pub(crate) fn invalid() -> ApiError {
+    ApiError::localized(
+        StatusCode::BAD_REQUEST,
+        Message::new("collaboration.invalid"),
+    )
+}
+fn parent_invalid() -> ApiError {
+    ApiError::localized(
+        StatusCode::BAD_REQUEST,
+        Message::new("collaboration.parent_invalid"),
+    )
+}
+fn assignee_invalid() -> ApiError {
+    ApiError::localized(
+        StatusCode::BAD_REQUEST,
+        Message::new("collaboration.assignee_invalid"),
+    )
+}
+
+// ---------------------------------------------------------------- reading
+
+/// Everything an item's computed fields need, loaded once per response.
+pub(crate) struct Ctx {
+    pub today: String,
+    pub timezone: String,
+    turns: HashMap<i64, TurnView>,
+    assignees: HashMap<(String, i64), Value>,
+    /// parent id → live children (for goal progress).
+    children: HashMap<i64, Vec<items::Model>>,
+}
+
+impl Ctx {
+    pub(crate) async fn load(
+        conn: &impl ConnectionTrait,
+        workspace_id: Id,
+        rows: &[items::Model],
+    ) -> Result<Ctx> {
+        let timezone = workspaces::Entity::find_by_id(i64::from(workspace_id))
+            .one(conn)
+            .await?
+            .and_then(|w| w.timezone)
+            .unwrap_or_else(|| "UTC".to_owned());
+        let today = model::today_in(&timezone, db::now());
+        let turns = latest_turns(
+            conn,
+            rows.iter()
+                .map(|r| r.conversation_id)
+                .filter(|id| *id != 0)
+                .collect(),
+        )
+        .await?;
+        let mut children: HashMap<i64, Vec<items::Model>> = HashMap::new();
+        if rows.iter().any(|r| r.kind == "goal") {
+            for row in live(workspace_id).all(conn).await? {
+                children.entry(row.parent_id).or_default().push(row);
+            }
+        }
+        let assignees = assignees(conn, workspace_id, rows).await?;
+        Ok(Ctx {
+            today,
+            timezone,
+            turns,
+            assignees,
+            children,
+        })
+    }
+
+    fn progress(&self, goal: i64) -> u8 {
+        let mut leaves = Vec::new();
+        let mut stack = vec![goal];
+        let mut seen = HashSet::new();
+        while let Some(parent) = stack.pop() {
+            if !seen.insert(parent) {
+                continue;
+            }
+            for child in self.children.get(&parent).into_iter().flatten() {
+                if child.kind == "goal" {
+                    stack.push(child.id);
+                } else {
+                    leaves.push((Status::parse(&child.status), child.estimate_minutes));
+                }
+            }
+        }
+        model::progress(&leaves)
+    }
+
+    pub(crate) fn blocked(&self, row: &items::Model) -> Option<model::Blocked> {
+        model::blocked(
+            Status::parse(&row.status),
+            &row.blocked_reason,
+            self.turns.get(&row.conversation_id).cloned(),
+        )
+    }
+
+    pub(crate) fn json(&self, row: &items::Model) -> Value {
+        let status = Status::parse(&row.status);
+        let blocked = self
+            .blocked(row)
+            .map(|b| json!({"kind": b.kind(), "reason": b.reason()}));
+        json!({
+            "id": Id::from(row.id),
+            "number": row.number,
+            "kind": row.kind,
+            "parent_id": Id::from(row.parent_id),
+            "title": row.title,
+            "description": row.description,
+            "status": status.as_str(),
+            "priority": row.priority,
+            "severity": row.severity,
+            "assignee_kind": row.assignee_kind,
+            "assignee_id": Id::from(row.assignee_id),
+            "assignee": self.assignees.get(&(row.assignee_kind.clone(), row.assignee_id)),
+            "start_date": row.start_date,
+            "due_date": row.due_date,
+            "estimate_minutes": row.estimate_minutes,
+            "blocked_reason": row.blocked_reason,
+            "blocked": blocked,
+            "conversation_id": Id::from(row.conversation_id),
+            "rank": row.rank,
+            "progress": (row.kind == "goal").then(|| self.progress(row.id)),
+            "overdue": model::overdue(status, &row.due_date, &self.today),
+            "created_at": row.created_at,
+            "created_by": Id::from(row.created_by),
+            "updated_at": row.updated_at,
+            "updated_by": Id::from(row.updated_by),
+            "closed_at": row.closed_at,
+            "closed_by": Id::from(row.closed_by),
+        })
+    }
+}
+
+/// The latest non-introduction turn of each conversation, in two queries.
+pub(crate) async fn latest_turns(
+    conn: &impl ConnectionTrait,
+    conversations: Vec<i64>,
+) -> Result<HashMap<i64, TurnView>> {
+    if conversations.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let latest: Vec<i64> = turns::Entity::find()
+        .select_only()
+        .column_as(turns::Column::Id.max(), "id")
+        .filter(turns::Column::ConversationId.is_in(conversations))
+        .filter(turns::Column::Purpose.ne("introduction"))
+        .group_by(turns::Column::ConversationId)
+        .into_tuple()
+        .all(conn)
+        .await?;
+    Ok(turns::Entity::find()
+        .filter(turns::Column::Id.is_in(latest))
+        .all(conn)
+        .await?
+        .into_iter()
+        .map(|t| {
+            let waiting = crate::conversations::waiting_kind(&t);
+            (
+                t.conversation_id,
+                TurnView {
+                    state: t.state,
+                    waiting,
+                },
+            )
+        })
+        .collect())
+}
+
+async fn assignees(
+    conn: &impl ConnectionTrait,
+    workspace_id: Id,
+    rows: &[items::Model],
+) -> Result<HashMap<(String, i64), Value>> {
+    let ids = |kind: &str| -> Vec<i64> {
+        rows.iter()
+            .filter(|r| r.assignee_kind == kind && r.assignee_id != 0)
+            .map(|r| r.assignee_id)
+            .collect()
+    };
+    let mut out = HashMap::new();
+    let people = ids("user");
+    if !people.is_empty() {
+        let avatars = crate::accounts::preferences::avatars(conn, people.clone()).await?;
+        for user in users::Entity::find()
+            .filter(users::Column::Id.is_in(people))
+            .all(conn)
+            .await?
+        {
+            out.insert(
+                ("user".to_owned(), user.id),
+                json!({"kind":"user","id":Id::from(user.id),"name":user.name,"avatar":avatars.get(&user.id)}),
+            );
+        }
+    }
+    let robots = ids("agent");
+    if !robots.is_empty() {
+        for agent in ai_agents::Entity::find()
+            .filter(ai_agents::Column::WorkspaceId.eq(workspace_id))
+            .filter(ai_agents::Column::Id.is_in(robots))
+            .all(conn)
+            .await?
+        {
+            let avatar = agent
+                .avatar
+                .as_deref()
+                .and_then(|v| serde_json::from_str::<Value>(v).ok());
+            out.insert(
+                ("agent".to_owned(), agent.id),
+                json!({"kind":"agent","id":Id::from(agent.id),"name":agent.name,"avatar":avatar,"state":agent.state}),
+            );
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn live(workspace_id: Id) -> sea_orm::Select<items::Entity> {
+    items::Entity::find()
+        .filter(items::Column::WorkspaceId.eq(workspace_id))
+        .filter(items::Column::DeletedAt.eq(0))
+}
+
+pub(crate) async fn find(
+    conn: &impl ConnectionTrait,
+    workspace_id: Id,
+    id: Id,
+) -> Result<items::Model> {
+    live(workspace_id)
+        .filter(items::Column::Id.eq(id))
+        .one(conn)
+        .await?
+        .ok_or_else(ApiError::missing)
+}
+
+pub(crate) async fn view(
+    conn: &impl ConnectionTrait,
+    workspace_id: Id,
+    row: &items::Model,
+) -> Result<Value> {
+    let ctx = Ctx::load(conn, workspace_id, std::slice::from_ref(row)).await?;
+    Ok(ctx.json(row))
+}
+
+pub async fn list(
+    State(s): State<AppState>,
+    scope: Scope,
+    Query(raw): Query<HashMap<String, String>>,
+) -> Result<Json<Value>> {
+    scope.require("collaboration.read")?;
+    let query = ListQuery::parse(&SPEC, &raw)?;
+    let (rows, total): (Vec<items::Model>, u64) = resource::list(
+        &s.db,
+        &SPEC,
+        items::Entity::find().filter(items::Column::DeletedAt.eq(0)),
+        &scope.workspace_id,
+        &query,
+    )
+    .await?;
+    let ctx = Ctx::load(&s.db, scope.workspace_id, &rows).await?;
+    Ok(Json(json!({
+        "items": rows.iter().map(|r| ctx.json(r)).collect::<Vec<_>>(),
+        "total": total, "page": query.page, "page_size": query.page_size,
+    })))
+}
+
+pub async fn get(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id)): Path<(String, Id)>,
+) -> Result<Json<Value>> {
+    scope.require("collaboration.read")?;
+    let row = find(&s.db, scope.workspace_id, id).await?;
+    Ok(Json(view(&s.db, scope.workspace_id, &row).await?))
+}
+
+pub async fn events(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id)): Path<(String, Id)>,
+) -> Result<Json<Value>> {
+    scope.require("collaboration.read")?;
+    find(&s.db, scope.workspace_id, id).await?;
+    let rows = events::Entity::find()
+        .filter(events::Column::WorkspaceId.eq(scope.workspace_id))
+        .filter(events::Column::WorkItemId.eq(id))
+        .order_by_desc(events::Column::CreatedAt)
+        .order_by_desc(events::Column::Id)
+        .all(&s.db)
+        .await?;
+    let people: Vec<i64> = rows
+        .iter()
+        .map(|e| e.created_by)
+        .filter(|id| *id != 0)
+        .collect();
+    let names: HashMap<i64, String> = users::Entity::find()
+        .filter(users::Column::Id.is_in(people))
+        .all(&s.db)
+        .await?
+        .into_iter()
+        .map(|u| (u.id, u.name))
+        .collect();
+    Ok(Json(json!({"items": rows.iter().map(|e| json!({
+        "id": Id::from(e.id),
+        "action": e.action,
+        "detail": serde_json::from_str::<Value>(&e.detail).unwrap_or(Value::Null),
+        "created_at": e.created_at,
+        "created_by": Id::from(e.created_by),
+        "created_by_name": names.get(&e.created_by),
+    })).collect::<Vec<_>>()})))
+}
+
+// ---------------------------------------------------------------- writing
+
+pub(crate) async fn record(
+    s: &AppState,
+    conn: &impl ConnectionTrait,
+    row: &items::Model,
+    action: &str,
+    detail: Value,
+    by: i64,
+) -> Result<()> {
+    events::Entity::insert(events::ActiveModel {
+        id: Set(i64::from(s.next_id()?)),
+        workspace_id: Set(row.workspace_id),
+        work_item_id: Set(row.id),
+        action: Set(action.to_owned()),
+        detail: Set(detail.to_string()),
+        created_at: Set(db::now()),
+        created_by: Set(by),
+    })
+    .exec(conn)
+    .await?;
+    Ok(())
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Body {
+    kind: Option<String>,
+    parent_id: Option<Id>,
+    title: Option<String>,
+    description: Option<String>,
+    priority: Option<String>,
+    severity: Option<String>,
+    assignee_kind: Option<String>,
+    assignee_id: Option<Id>,
+    start_date: Option<String>,
+    due_date: Option<String>,
+    estimate_minutes: Option<i32>,
+    blocked_reason: Option<String>,
+}
+
+/// The editable fields of a work item, validated together.
+#[derive(Clone, PartialEq)]
+struct Fields {
+    kind: String,
+    parent_id: i64,
+    title: String,
+    description: String,
+    priority: String,
+    severity: String,
+    assignee_kind: String,
+    assignee_id: i64,
+    start_date: String,
+    due_date: String,
+    estimate_minutes: i32,
+    blocked_reason: String,
+}
+
+impl Fields {
+    fn of(row: &items::Model) -> Fields {
+        Fields {
+            kind: row.kind.clone(),
+            parent_id: row.parent_id,
+            title: row.title.clone(),
+            description: row.description.clone(),
+            priority: row.priority.clone(),
+            severity: row.severity.clone(),
+            assignee_kind: row.assignee_kind.clone(),
+            assignee_id: row.assignee_id,
+            start_date: row.start_date.clone(),
+            due_date: row.due_date.clone(),
+            estimate_minutes: row.estimate_minutes,
+            blocked_reason: row.blocked_reason.clone(),
+        }
+    }
+
+    fn blank() -> Fields {
+        Fields {
+            kind: String::new(),
+            parent_id: 0,
+            title: String::new(),
+            description: String::new(),
+            priority: "medium".into(),
+            severity: String::new(),
+            assignee_kind: String::new(),
+            assignee_id: 0,
+            start_date: String::new(),
+            due_date: String::new(),
+            estimate_minutes: 0,
+            blocked_reason: String::new(),
+        }
+    }
+
+    /// Apply a body. A kind change clears fields the new kind does not use.
+    fn apply(mut self, body: Body) -> Fields {
+        let kind_changed = body.kind.as_ref().is_some_and(|k| *k != self.kind);
+        if let Some(v) = body.kind {
+            self.kind = v.trim().to_owned();
+        }
+        if kind_changed {
+            if self.kind != "defect" {
+                self.severity.clear();
+            }
+            if self.kind == "goal" {
+                self.estimate_minutes = 0;
+                if self.assignee_kind == "agent" {
+                    self.assignee_kind.clear();
+                    self.assignee_id = 0;
+                }
+            }
+        }
+        if let Some(v) = body.parent_id {
+            self.parent_id = i64::from(v);
+        }
+        if let Some(v) = body.title {
+            self.title = v.trim().to_owned();
+        }
+        if let Some(v) = body.description {
+            self.description = v;
+        }
+        if let Some(v) = body.priority {
+            self.priority = v.trim().to_owned();
+        }
+        if let Some(v) = body.severity {
+            self.severity = v.trim().to_owned();
+        }
+        if let Some(v) = body.assignee_kind {
+            self.assignee_kind = v.trim().to_owned();
+            if self.assignee_kind.is_empty() {
+                self.assignee_id = 0;
+            }
+        }
+        if let Some(v) = body.assignee_id {
+            self.assignee_id = i64::from(v);
+        }
+        if let Some(v) = body.start_date {
+            self.start_date = v.trim().to_owned();
+        }
+        if let Some(v) = body.due_date {
+            self.due_date = v.trim().to_owned();
+        }
+        if let Some(v) = body.estimate_minutes {
+            self.estimate_minutes = v;
+        }
+        if let Some(v) = body.blocked_reason {
+            self.blocked_reason = v.trim().to_owned();
+        }
+        self
+    }
+
+    fn check_shape(&self) -> Result<()> {
+        let chars = self.title.chars().count();
+        let goal = self.kind == "goal";
+        let ok = KINDS.contains(&self.kind.as_str())
+            && (1..=200).contains(&chars)
+            && self.description.chars().count() <= 20_000
+            && PRIORITIES.contains(&self.priority.as_str())
+            && if self.kind == "defect" {
+                SEVERITIES.contains(&self.severity.as_str())
+            } else {
+                self.severity.is_empty()
+            }
+            && (0..=100_000).contains(&self.estimate_minutes)
+            && (!goal || self.estimate_minutes == 0)
+            && self.blocked_reason.chars().count() <= 500
+            && [&self.start_date, &self.due_date]
+                .iter()
+                .all(|d| d.is_empty() || model::parse_date(d).is_some())
+            && (self.start_date.is_empty()
+                || self.due_date.is_empty()
+                || self.start_date <= self.due_date);
+        if !ok {
+            return Err(invalid());
+        }
+        let assignee_ok = match self.assignee_kind.as_str() {
+            "" => self.assignee_id == 0,
+            "user" => self.assignee_id != 0,
+            "agent" => self.assignee_id != 0 && !goal,
+            _ => false,
+        };
+        if !assignee_ok {
+            return Err(assignee_invalid());
+        }
+        Ok(())
+    }
+}
+
+async fn check_assignee(conn: &impl ConnectionTrait, workspace_id: Id, f: &Fields) -> Result<()> {
+    let found = match f.assignee_kind.as_str() {
+        "user" => {
+            workspace_members::Entity::find()
+                .filter(workspace_members::Column::WorkspaceId.eq(workspace_id))
+                .filter(workspace_members::Column::UserId.eq(f.assignee_id))
+                .filter(workspace_members::Column::State.eq("active"))
+                .count(conn)
+                .await?
+                > 0
+        }
+        "agent" => {
+            ai_agents::Entity::find()
+                .filter(ai_agents::Column::WorkspaceId.eq(workspace_id))
+                .filter(ai_agents::Column::Id.eq(f.assignee_id))
+                .filter(ai_agents::Column::State.eq("enabled"))
+                .count(conn)
+                .await?
+                > 0
+        }
+        _ => true,
+    };
+    if found {
+        Ok(())
+    } else {
+        Err(assignee_invalid())
+    }
+}
+
+/// Parent rules: tasks/defects under a goal; goals under goals, at most three
+/// levels, never under themselves; a task/defect has no children.
+async fn check_tree(
+    conn: &impl ConnectionTrait,
+    workspace_id: Id,
+    id: Option<i64>,
+    f: &Fields,
+) -> Result<()> {
+    let all = live(workspace_id).all(conn).await?;
+    let by_id: HashMap<i64, &items::Model> = all.iter().map(|r| (r.id, r)).collect();
+    if let Some(id) = id
+        && f.kind != "goal"
+        && all.iter().any(|r| r.parent_id == id)
+    {
+        return Err(parent_invalid());
+    }
+    if f.parent_id == 0 {
+        return Ok(());
+    }
+    let parent = by_id.get(&f.parent_id).ok_or_else(parent_invalid)?;
+    if parent.kind != "goal" {
+        return Err(parent_invalid());
+    }
+    if f.kind != "goal" {
+        return Ok(());
+    }
+    // Depth of the parent (1 = top-level goal), refusing cycles through `id`.
+    let mut depth = 0;
+    let mut cursor = Some(f.parent_id);
+    while let Some(current) = cursor {
+        if Some(current) == id || depth > MAX_GOAL_DEPTH {
+            return Err(parent_invalid());
+        }
+        depth += 1;
+        cursor = by_id.get(&current).map(|r| r.parent_id).filter(|p| *p != 0);
+    }
+    // Height of this goal's own goal subtree (1 = no child goals).
+    let mut height = 1;
+    if let Some(id) = id {
+        let mut level = vec![id];
+        loop {
+            let next: Vec<i64> = all
+                .iter()
+                .filter(|r| r.kind == "goal" && level.contains(&r.parent_id))
+                .map(|r| r.id)
+                .collect();
+            if next.is_empty() || height > MAX_GOAL_DEPTH {
+                break;
+            }
+            height += 1;
+            level = next;
+        }
+    }
+    if depth + height > MAX_GOAL_DEPTH {
+        return Err(parent_invalid());
+    }
+    Ok(())
+}
+
+pub async fn create(
+    State(s): State<AppState>,
+    scope: Scope,
+    Json(body): Json<Body>,
+) -> Result<(StatusCode, Json<Value>)> {
+    scope.require("collaboration.create")?;
+    let fields = Fields::blank().apply(body);
+    fields.check_shape()?;
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+        check_assignee(&tx, scope.workspace_id, &fields).await?;
+        check_tree(&tx, scope.workspace_id, None, &fields).await?;
+        let number: Option<i64> = items::Entity::find()
+            .select_only()
+            .column_as(items::Column::Number.max(), "number")
+            .filter(items::Column::WorkspaceId.eq(scope.workspace_id))
+            .into_tuple::<Option<i64>>()
+            .one(&tx)
+            .await?
+            .flatten();
+        let rank = super::rank::append(&tx, scope.workspace_id, Status::Todo).await?;
+        let now = db::now();
+        let by = i64::from(scope.user.id);
+        let f = fields.clone();
+        let row = items::Model {
+            id: i64::from(s.next_id()?),
+            workspace_id: i64::from(scope.workspace_id),
+            number: number.unwrap_or(0) + 1,
+            kind: f.kind,
+            parent_id: f.parent_id,
+            title: f.title,
+            description: f.description,
+            status: Status::Todo.as_str().to_owned(),
+            priority: f.priority,
+            severity: f.severity,
+            assignee_kind: f.assignee_kind,
+            assignee_id: f.assignee_id,
+            start_date: f.start_date,
+            due_date: f.due_date,
+            estimate_minutes: f.estimate_minutes,
+            blocked_reason: f.blocked_reason,
+            conversation_id: 0,
+            rank,
+            created_at: now,
+            created_by: by,
+            updated_at: now,
+            updated_by: by,
+            closed_at: 0,
+            closed_by: 0,
+            deleted_at: 0,
+            deleted_by: 0,
+        };
+        let active: items::ActiveModel = row.clone().into();
+        match items::Entity::insert(active).exec(&tx).await {
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.sql_err(),
+                    Some(sea_orm::SqlErr::UniqueConstraintViolation(_))
+                ) =>
+            {
+                drop(tx);
+                if attempt >= 3 {
+                    return Err(ApiError::localized(
+                        StatusCode::CONFLICT,
+                        Message::new("collaboration.number_conflict"),
+                    ));
+                }
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        }
+        record(
+            &s,
+            &tx,
+            &row,
+            "created",
+            json!({"number": row.number, "kind": row.kind, "title": row.title}),
+            by,
+        )
+        .await?;
+        let value = view(&tx, scope.workspace_id, &row).await?;
+        tx.commit().await?;
+        return Ok((StatusCode::CREATED, Json(value)));
+    }
+}
+
+fn change<T: PartialEq + serde::Serialize>(
+    out: &mut serde_json::Map<String, Value>,
+    name: &str,
+    before: &T,
+    after: &T,
+) {
+    if before != after {
+        out.insert(name.to_owned(), json!({"before": before, "after": after}));
+    }
+}
+
+pub async fn update(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id)): Path<(String, Id)>,
+    Json(body): Json<Body>,
+) -> Result<Json<Value>> {
+    scope.require("collaboration.update")?;
+    let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    let row = find(&tx, scope.workspace_id, id).await?;
+    let before = Fields::of(&row);
+    let after = before.clone().apply(body);
+    if after == before {
+        let value = view(&tx, scope.workspace_id, &row).await?;
+        return Ok(Json(value));
+    }
+    after.check_shape()?;
+    if (after.assignee_kind.as_str(), after.assignee_id)
+        != (before.assignee_kind.as_str(), before.assignee_id)
+    {
+        check_assignee(&tx, scope.workspace_id, &after).await?;
+    }
+    if after.parent_id != before.parent_id || after.kind != before.kind {
+        check_tree(&tx, scope.workspace_id, Some(row.id), &after).await?;
+    }
+    let by = i64::from(scope.user.id);
+    let reassigned = (after.assignee_kind.as_str(), after.assignee_id)
+        != (before.assignee_kind.as_str(), before.assignee_id);
+    let mut next = row.clone();
+    next.kind = after.kind.clone();
+    next.parent_id = after.parent_id;
+    next.title = after.title.clone();
+    next.description = after.description.clone();
+    next.priority = after.priority.clone();
+    next.severity = after.severity.clone();
+    next.assignee_kind = after.assignee_kind.clone();
+    next.assignee_id = after.assignee_id;
+    next.start_date = after.start_date.clone();
+    next.due_date = after.due_date.clone();
+    next.estimate_minutes = after.estimate_minutes;
+    next.blocked_reason = after.blocked_reason.clone();
+    if reassigned {
+        next.conversation_id = 0;
+    }
+    next.updated_at = db::now();
+    next.updated_by = by;
+    let mut active = sea_orm::ActiveModelTrait::reset_all(
+        sea_orm::IntoActiveModel::into_active_model(next.clone()),
+    );
+    for column in [items::Column::Id, items::Column::WorkspaceId] {
+        sea_orm::ActiveModelTrait::not_set(&mut active, column);
+    }
+    items::Entity::update_many()
+        .set(active)
+        .filter(items::Column::Id.eq(row.id))
+        .filter(items::Column::WorkspaceId.eq(scope.workspace_id))
+        .exec(&tx)
+        .await?;
+
+    let mut updated = serde_json::Map::new();
+    change(&mut updated, "kind", &before.kind, &after.kind);
+    change(
+        &mut updated,
+        "parent_id",
+        &Id::from(before.parent_id),
+        &Id::from(after.parent_id),
+    );
+    change(&mut updated, "title", &before.title, &after.title);
+    if before.description != after.description {
+        updated.insert("description".into(), json!({"changed": true}));
+    }
+    change(&mut updated, "priority", &before.priority, &after.priority);
+    change(&mut updated, "severity", &before.severity, &after.severity);
+    change(
+        &mut updated,
+        "start_date",
+        &before.start_date,
+        &after.start_date,
+    );
+    change(&mut updated, "due_date", &before.due_date, &after.due_date);
+    change(
+        &mut updated,
+        "estimate_minutes",
+        &before.estimate_minutes,
+        &after.estimate_minutes,
+    );
+    if !updated.is_empty() {
+        record(&s, &tx, &next, "updated", Value::Object(updated), by).await?;
+    }
+    if reassigned {
+        let mut detail = serde_json::Map::new();
+        change(
+            &mut detail,
+            "assignee_kind",
+            &before.assignee_kind,
+            &after.assignee_kind,
+        );
+        change(
+            &mut detail,
+            "assignee_id",
+            &Id::from(before.assignee_id),
+            &Id::from(after.assignee_id),
+        );
+        detail.insert(
+            "conversation_id".into(),
+            json!(Id::from(row.conversation_id)),
+        );
+        record(&s, &tx, &next, "assigned", Value::Object(detail), by).await?;
+    }
+    if before.blocked_reason != after.blocked_reason {
+        let action = if after.blocked_reason.is_empty() {
+            "unblocked"
+        } else {
+            "blocked"
+        };
+        record(
+            &s,
+            &tx,
+            &next,
+            action,
+            json!({"blocked_reason": {"before": before.blocked_reason, "after": after.blocked_reason}}),
+            by,
+        )
+        .await?;
+    }
+    let value = view(&tx, scope.workspace_id, &next).await?;
+    tx.commit().await?;
+    Ok(Json(value))
+}
+
+pub async fn remove(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id)): Path<(String, Id)>,
+) -> Result<StatusCode> {
+    scope.require("collaboration.delete")?;
+    let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    let row = find(&tx, scope.workspace_id, id).await?;
+    let children = live(scope.workspace_id)
+        .filter(items::Column::ParentId.eq(row.id))
+        .count(&tx)
+        .await?;
+    if children > 0 {
+        return Err(ApiError::localized(
+            StatusCode::CONFLICT,
+            Message::new("collaboration.goal_has_children").with("count", children.to_string()),
+        ));
+    }
+    let by = i64::from(scope.user.id);
+    items::Entity::update_many()
+        .col_expr(items::Column::DeletedAt, Expr::value(db::now()))
+        .col_expr(items::Column::DeletedBy, Expr::value(by))
+        .filter(items::Column::Id.eq(row.id))
+        .filter(items::Column::WorkspaceId.eq(scope.workspace_id))
+        .exec(&tx)
+        .await?;
+    record(&s, &tx, &row, "deleted", json!({}), by).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}

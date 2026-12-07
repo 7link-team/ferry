@@ -1373,6 +1373,7 @@ fn workspace_routes() -> Router<state::AppState> {
         .merge(workflows::media::routes())
         .merge(workflows::ai::routes())
         .merge(workflows::integration::routes())
+        .merge(collaboration::routes())
         .fallback(|| async { error::ApiError::missing() });
     workspace_api
 }

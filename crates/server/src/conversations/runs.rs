@@ -108,6 +108,15 @@ fn current(steps: &Steps, owner: Option<&str>) -> Value {
         )
 }
 
+/// `waiting()` as a plain kind, for work items that mirror a turn's wait.
+pub(crate) fn waiting_kind(turn: &turns::Model) -> Option<&'static str> {
+    match waiting(turn).as_str() {
+        Some("question") => Some("question"),
+        Some("approval") => Some("approval"),
+        _ => None,
+    }
+}
+
 fn waiting(turn: &turns::Model) -> Value {
     if turn.state != "running" {
         return Value::Null;
