@@ -323,18 +323,20 @@ pub(crate) async fn view(
 pub async fn list(
     State(s): State<AppState>,
     scope: Scope,
-    Query(raw): Query<HashMap<String, String>>,
+    Query(mut raw): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>> {
     scope.require("collaboration.read")?;
+    // `focus` is a key number from the overview (blocked/overdue/due this week).
+    let focus = raw.remove("focus").filter(|f| !f.is_empty());
     let query = ListQuery::parse(&SPEC, &raw)?;
-    let (rows, total): (Vec<items::Model>, u64) = resource::list(
-        &s.db,
-        &SPEC,
-        items::Entity::find().filter(items::Column::DeletedAt.eq(0)),
-        &scope.workspace_id,
-        &query,
-    )
-    .await?;
+    let mut base = items::Entity::find().filter(items::Column::DeletedAt.eq(0));
+    if let Some(focus) = focus {
+        let ids =
+            super::overview::focus_ids_at(&s.db, scope.workspace_id, &focus, db::now()).await?;
+        base = base.filter(items::Column::Id.is_in(ids));
+    }
+    let (rows, total): (Vec<items::Model>, u64) =
+        resource::list(&s.db, &SPEC, base, &scope.workspace_id, &query).await?;
     let ctx = Ctx::load(&s.db, scope.workspace_id, &rows).await?;
     Ok(Json(json!({
         "items": rows.iter().map(|r| ctx.json(r)).collect::<Vec<_>>(),

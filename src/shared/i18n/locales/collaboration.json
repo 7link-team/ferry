@@ -110,5 +110,6 @@
   "noHistory": ["No history yet.", "暂无记录。", "暫無記錄。", "履歴はまだありません。", "아직 기록이 없습니다.", "Belum ada sejarah."],
   "details": ["Work item", "工作项详情", "工作項詳情", "作業項目の詳細", "작업 항목 상세", "Butiran item kerja"],
   "saved": ["Saved.", "已保存。", "已儲存。", "保存しました。", "저장했습니다.", "Disimpan."],
-  "number": ["No.", "编号", "編號", "番号", "번호", "No."]
+  "number": ["No.", "编号", "編號", "番号", "번호", "No."],
+  "focus.clear": ["Clear this filter", "清除此筛选", "清除此篩選", "この絞り込みを解除", "이 필터 지우기", "Kosongkan penapis ini"]
 }

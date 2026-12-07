@@ -58,6 +58,42 @@ fn week_of(day: NaiveDate) -> (NaiveDate, NaiveDate) {
     (monday, monday + Duration::days(6))
 }
 
+/// Tasks/defects behind a key number (`blocked`, `overdue`, `due_this_week`),
+/// with the same definitions the overview counts with; the list endpoint
+/// narrows to them with `?focus=`.
+pub(crate) async fn focus_ids_at(
+    conn: &impl ConnectionTrait,
+    workspace_id: Id,
+    focus: &str,
+    now: i64,
+) -> Result<Vec<i64>> {
+    if !matches!(focus, "blocked" | "overdue" | "due_this_week") {
+        return Err(invalid());
+    }
+    let leaves = live(workspace_id)
+        .filter(items::Column::Kind.ne("goal"))
+        .all(conn)
+        .await?;
+    let ctx = Ctx::load_at(conn, workspace_id, &leaves, now).await?;
+    let (monday, sunday) = week_of(model::parse_date(&ctx.today).ok_or_else(invalid)?);
+    Ok(leaves
+        .iter()
+        .filter(|r| {
+            let status = Status::parse(&r.status);
+            match focus {
+                "blocked" => ctx.blocked(r).is_some(),
+                "overdue" => model::overdue(status, &r.due_date, &ctx.today),
+                _ => {
+                    !status.finished()
+                        && model::parse_date(&r.due_date)
+                            .is_some_and(|d| d >= monday && d <= sunday)
+                }
+            }
+        })
+        .map(|r| r.id)
+        .collect())
+}
+
 fn text(day: NaiveDate) -> String {
     day.format("%Y-%m-%d").to_string()
 }

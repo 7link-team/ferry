@@ -1,4 +1,4 @@
-import { Plus } from "lucide-react";
+import { Plus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { errorText } from "../../shared/api/api";
 import { useQueryValue } from "../../shared/routing/url-state";
@@ -10,6 +10,7 @@ import { collaborationApi } from "./api";
 import { AssigneePicker } from "./AssigneePicker";
 import { monthRange, today, weekRange } from "./dates";
 import { BoardView } from "./BoardView";
+import { OverviewView } from "./OverviewView";
 import { WorkItemDrawer } from "./WorkItemDrawer";
 import { workItemListConfig } from "./WorkItemList";
 import type { ListConfig } from "../../shared/resources/types";
@@ -36,6 +37,8 @@ export function CollaborationPage({ workspace, permissions, view, viewHref, goTo
   const [from, setFrom] = useQueryValue("from", "");
   const [to, setTo] = useQueryValue("to", "");
   const [opened, setOpened] = useQueryValue("item", "");
+  /** A key number from the overview (blocked/overdue/due this week) narrowing the list. */
+  const [focus, setFocus] = useQueryValue("focus", "");
   const [goals, setGoals] = useState<WorkItem[]>([]);
   const [assignees, setAssignees] = useState<Assignee[]>([]);
   const [error, setError] = useState("");
@@ -55,23 +58,29 @@ export function CollaborationPage({ workspace, permissions, view, viewHref, goTo
   const day = today(timezone);
   const range = rangeKind === "month" ? monthRange(day) : rangeKind === "custom" && from && to && from <= to ? { from, to } : weekRange(day);
   const filters: Filters = { goal, assignee, kind, priority, range: rangeKind === "month" || rangeKind === "custom" ? rangeKind : "week", from, to };
-  const conditions = useMemo(() => listConditions({ goal, assignee, kind, priority }), [goal, assignee, kind, priority]);
+  const conditions = useMemo(() => ({ ...listConditions({ goal, assignee, kind, priority }), ...(focus ? { focus } : {}) }), [goal, assignee, kind, priority, focus]);
   const changed = useCallback(() => { setRefreshKey(key => key + 1); void loadOptions(); }, [loadOptions]);
   const open = useCallback((item: WorkItem) => setOpened(item.id), [setOpened]);
   const showList = (values: Record<string, string>) => {
     const query = Object.fromEntries(Object.entries({ goal, assignee, kind, priority, ...values }).filter(([, value]) => value));
     goTo("list", query);
   };
+  /** Filters are shared by the four views, so switching keeps them. */
+  const shared = Object.fromEntries(Object.entries({ goal, assignee, kind, priority, range: rangeKind === "week" ? "" : rangeKind, from, to }).filter(([, value]) => value));
   const props: ViewProps = { workspace, permissions, filters, range, today: day, refreshKey, open, showList, changed };
   const creating = opened.startsWith("new:") ? (opened.slice(4) as Kind) : null;
   const canCreate = permissions.has("collaboration.create");
   const listConfig = useMemo(() => workItemListConfig(conditions, open), [conditions, open]);
-  const body: ReactNode = view === "board" ? <BoardView {...props} /> : <div key={JSON.stringify(conditions)} className="flex min-h-min min-w-0 flex-col">{table(listConfig, refreshKey)}</div>;
+  const focusLabel: Record<string, string> = { blocked: ct("stat.blocked"), overdue: ct("stat.overdue"), due_this_week: ct("stat.dueThisWeek") };
+  const body: ReactNode = view === "overview" ? <OverviewView {...props} /> : view === "board" ? <BoardView {...props} /> : <div key={JSON.stringify(conditions)} className="flex min-h-min min-w-0 flex-col gap-2">
+    {focus && <div><button type="button" data-focus={focus} aria-label={`${focusLabel[focus] ?? focus} · ${ct("focus.clear")}`} onClick={() => setFocus("")} className="inline-flex min-h-11 items-center gap-1.5 rounded-full border bg-accent px-3 text-sm sm:min-h-8">{focusLabel[focus] ?? focus}<X className="size-3.5" /></button></div>}
+    {table(listConfig, refreshKey)}
+  </div>;
 
   return <div className="flex min-w-0 flex-col gap-3 pb-4">
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       <nav aria-label={ct("views")} className="flex min-w-0 max-w-full overflow-x-auto rounded-md border p-0.5">
-        {VIEWS.map(entry => <a key={entry} href={viewHref(entry)} aria-current={entry === view ? "page" : undefined} className={cn("inline-flex min-h-11 items-center rounded px-3 text-sm whitespace-nowrap sm:min-h-8", entry === view ? "bg-primary font-medium text-primary-foreground" : "text-muted-foreground hover:bg-accent hover:text-accent-foreground")}>{ct(`view.${entry}`)}</a>)}
+        {VIEWS.map(entry => <a key={entry} href={viewHref(entry, shared)} aria-current={entry === view ? "page" : undefined} className={cn("inline-flex min-h-11 items-center rounded px-3 text-sm whitespace-nowrap sm:min-h-8", entry === view ? "bg-primary font-medium text-primary-foreground" : "text-muted-foreground hover:bg-accent hover:text-accent-foreground")}>{ct(`view.${entry}`)}</a>)}
       </nav>
       {canCreate && <div className="ml-auto flex gap-2">
         <Button variant="outline" className="min-h-11 sm:min-h-9" onClick={() => setOpened("new:goal")}><Plus className="size-4" />{ct("newGoal")}</Button>

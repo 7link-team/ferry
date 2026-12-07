@@ -692,9 +692,9 @@ async fn overview_counts_timeline_and_workload_exactly() {
     let item = |body: Value| create_item(&s, admin(1), body);
     let t1 = item(json!({"kind":"task","title":"t1","parent_id":g1["id"],"assignee_kind":"user","assignee_id":"1","start_date":"2026-12-07","due_date":"2026-12-08","estimate_minutes":240})).await;
     let t2 = item(json!({"kind":"task","title":"t2","parent_id":g1["id"],"assignee_kind":"user","assignee_id":"1","due_date":"2026-12-10","estimate_minutes":60})).await;
-    let _t3 = item(json!({"kind":"defect","title":"t3","severity":"minor","parent_id":g1["id"],"assignee_kind":"user","assignee_id":"1","estimate_minutes":30})).await;
+    let t3 = item(json!({"kind":"defect","title":"t3","severity":"minor","parent_id":g1["id"],"assignee_kind":"user","assignee_id":"1","estimate_minutes":30})).await;
     let t4 = item(json!({"kind":"task","title":"t4","parent_id":g2["id"],"assignee_kind":"agent","assignee_id":agent,"due_date":"2026-12-11"})).await;
-    let _t5 = item(json!({"kind":"task","title":"t5","parent_id":g2["id"],"assignee_kind":"user","assignee_id":"1","start_date":"2026-12-09","due_date":"2026-12-09","estimate_minutes":90,"blocked_reason":"keys"})).await;
+    let t5 = item(json!({"kind":"task","title":"t5","parent_id":g2["id"],"assignee_kind":"user","assignee_id":"1","start_date":"2026-12-09","due_date":"2026-12-09","estimate_minutes":90,"blocked_reason":"keys"})).await;
     let t6 = item(json!({"kind":"task","title":"t6","parent_id":g2["id"],"due_date":"2026-12-01"}))
         .await;
     for (it, path) in [
@@ -770,6 +770,36 @@ async fn overview_counts_timeline_and_workload_exactly() {
         .unwrap();
     assert_eq!(robot["assignee"]["name"], "Builder");
     assert_eq!(minutes(robot), [0, 30, 15, 0, 0, 0, 0]);
+
+    // Each key number's list shows exactly the items it counted.
+    let focus = |name: &'static str| super::overview::focus_ids_at(&s.db, 1.into(), name, now);
+    let title_of = |id: &i64| -> String {
+        [&t1, &t2, &t3, &t4, &t5, &t6]
+            .iter()
+            .find(|v| i64::from(id_of(v)) == *id)
+            .map(|v| v["title"].as_str().unwrap().to_owned())
+            .unwrap()
+    };
+    let named = |ids: Vec<i64>| -> Vec<String> {
+        let mut out: Vec<String> = ids.iter().map(title_of).collect();
+        out.sort();
+        out
+    };
+    assert_eq!(named(focus("blocked").await.unwrap()), ["t4", "t5"]);
+    assert_eq!(named(focus("overdue").await.unwrap()), ["t1"]);
+    assert_eq!(
+        named(focus("due_this_week").await.unwrap()),
+        ["t1", "t4", "t5"]
+    );
+    assert_eq!(focus("everything").await.unwrap_err().0, 400);
+    let Json(blocked) = list(
+        State(s.clone()),
+        admin(1),
+        Query(HashMap::from([("focus".to_owned(), "blocked".to_owned())])),
+    )
+    .await
+    .unwrap();
+    assert_eq!(blocked["total"], 2);
 
     // Goal filter keeps one subtree; a reversed range is refused.
     let only = super::overview::overview_at(
