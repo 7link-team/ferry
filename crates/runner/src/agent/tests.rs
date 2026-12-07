@@ -1878,3 +1878,50 @@ async fn an_undeliverable_steer_does_not_end_the_turn() {
         .unwrap();
     assert_eq!(outcome, Outcome::Cancelled);
 }
+
+#[test]
+fn discovers_skill_and_mcp_names() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    for runtime in [".claude", ".codex"] {
+        for name in ["pptx", "docx"] {
+            let skill = root.join(runtime).join("skills").join(name);
+            std::fs::create_dir_all(&skill).unwrap();
+            std::fs::write(skill.join("SKILL.md"), "---\nname: x\n---").unwrap();
+        }
+        // A folder without SKILL.md is not a skill.
+        std::fs::create_dir_all(root.join(runtime).join("skills").join("notes")).unwrap();
+    }
+    std::fs::write(
+        root.join(".claude.json"),
+        r#"{"mcpServers":{"github":{"command":"secret-cmd","env":{"TOKEN":"x"}},"atlas":{"url":"https://x"}},"other":1}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(".codex").join("config.toml"),
+        "model = \"o3\"\n[mcp_servers.github]\ncommand = \"npx\"\n[mcp_servers.github.env]\nTOKEN = \"x\"\n  [ mcp_servers.\"docs-search\" ] # remote\nurl = \"https://x\"\n[profiles.fast]\nmodel = \"x\"\n",
+    )
+    .unwrap();
+    let (skills, mcp) = probe::discover(Runtime::Claude, Some(root));
+    assert_eq!(skills, ["docx", "pptx"]);
+    assert_eq!(mcp, ["atlas", "github"]);
+    let (skills, mcp) = probe::discover(Runtime::Codex, Some(root));
+    assert_eq!(skills, ["docx", "pptx"]);
+    assert_eq!(mcp, ["docs-search", "github"]);
+    // Unreadable or absent configuration is empty, never an error.
+    std::fs::write(root.join(".claude.json"), "not json").unwrap();
+    assert!(probe::discover(Runtime::Claude, Some(root)).1.is_empty());
+    assert_eq!(
+        probe::discover(Runtime::Pi, Some(root)),
+        (Vec::new(), Vec::new())
+    );
+    assert_eq!(
+        probe::discover(Runtime::Codex, None),
+        (Vec::new(), Vec::new())
+    );
+    let empty = tempfile::tempdir().unwrap();
+    assert_eq!(
+        probe::discover(Runtime::Codex, Some(empty.path())),
+        (Vec::new(), Vec::new())
+    );
+}

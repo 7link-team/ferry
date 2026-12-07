@@ -125,6 +125,14 @@ pub struct Probe {
     /// tools, ffmpeg, CLI skills...), as short descriptions. Never installed by Ferry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub file_tools: Vec<String>,
+    /// Skill names installed for this runtime and execution user (names only,
+    /// never contents). Absent on older Runners.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
+    /// MCP server names configured for this runtime (names only, never
+    /// commands, URLs or secrets). Absent on older Runners.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -387,6 +395,21 @@ mod tests {
                 .get("file_tools")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn probe_without_skill_fields_deserializes() {
+        let probe = json!({"runtime":"codex","execution_user":"u","executable":null,
+            "version":null,"authentication":"unknown","directory_exists":true,"error":null});
+        let mut parsed: Probe = serde_json::from_value(probe).unwrap();
+        assert!(parsed.skills.is_empty() && parsed.mcp_servers.is_empty());
+        let sent = serde_json::to_value(&parsed).unwrap();
+        assert!(sent.get("skills").is_none() && sent.get("mcp_servers").is_none());
+        parsed.skills = vec!["pptx".into()];
+        parsed.mcp_servers = vec!["github".into()];
+        let sent = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(sent["skills"], json!(["pptx"]));
+        assert_eq!(sent["mcp_servers"], json!(["github"]));
     }
 }
 

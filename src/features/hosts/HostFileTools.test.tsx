@@ -59,3 +59,21 @@ it("does not apply a late capability response to another host", async () => {
   expect(host.textContent).toContain("new host tool");
   expect(host.textContent).not.toContain("old host tool");
 });
+
+it("lists each runtime's skill and MCP server names and hides empty rows", async () => {
+  calls.mockResolvedValueOnce({ tools: ["ffmpeg 6.1"], write_workdir: true, runtimes: [
+    { runtime: "codex", skills: ["docx", "pptx"], mcp_servers: ["github"] },
+    { runtime: "claude", skills: [], mcp_servers: [] },
+  ] } as never);
+  await act(async () => root.render(<HostFileTools workspace="7" hostId="42" />));
+  const rows = [...host.querySelectorAll("[data-testid='host-runtime-names'] > div")].map(row => row.textContent);
+  expect(rows).toEqual([
+    commonText("resource-domain:fileTools.skills", { runtime: "Codex" }) + "docx, pptx",
+    commonText("resource-domain:fileTools.mcp", { runtime: "Codex" }) + "github",
+  ]);
+  expect(host.textContent).not.toContain("Claude");
+  // Older servers send no runtimes at all.
+  calls.mockResolvedValueOnce({ tools: [], write_workdir: true } as never);
+  await check();
+  expect(host.querySelector("[data-testid='host-runtime-names']")).toBeNull();
+});
