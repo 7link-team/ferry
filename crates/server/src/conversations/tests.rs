@@ -4317,3 +4317,48 @@ async fn two_way_host_check_runs_each_direction_once_and_summarizes_once() {
         .unwrap();
     assert_eq!(wakes.len(), 1, "the coordinator is woken once");
 }
+
+#[tokio::test]
+async fn a_large_session_left_idle_past_its_cache_is_not_resumed() {
+    let (_dir, s, _, _, _, running, _) = running_caller_and_target().await;
+    let mut row = running.clone();
+    row.native_session_id = "native-1".into();
+    assert!(!run::recycle(&s.db, &row).await.unwrap(), "no earlier turn");
+    let mut previous = running.clone();
+    previous.id = s.next_id().unwrap().into();
+    previous.client_id = "earlier".into();
+    previous.state = "completed".into();
+    previous.native_session_id = String::new();
+    previous.candidate_session = "native-1".into();
+    for (context, idle_ms, expected) in [
+        (200_000, 2 * 3_600_000, true),
+        (200_000, 60_000, false),
+        (50_000, 2 * 3_600_000, false),
+    ] {
+        previous.usage =
+            json!({"input_tokens":1,"output_tokens":1,"context_tokens":context}).to_string();
+        previous.updated_at = db::now() - idle_ms;
+        turns::Entity::delete_by_id(previous.id)
+            .exec(&s.db)
+            .await
+            .unwrap();
+        turns::Entity::insert(previous.clone().into_active_model())
+            .exec(&s.db)
+            .await
+            .unwrap();
+        assert_eq!(
+            run::recycle(&s.db, &row).await.unwrap(),
+            expected,
+            "{context} {idle_ms}"
+        );
+    }
+    // Usage that never reported a context size keeps the session.
+    previous.usage = json!({"input_tokens":1,"output_tokens":1}).to_string();
+    previous
+        .into_active_model()
+        .reset_all()
+        .update(&s.db)
+        .await
+        .unwrap();
+    assert!(!run::recycle(&s.db, &row).await.unwrap());
+}

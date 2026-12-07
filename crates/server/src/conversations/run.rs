@@ -68,6 +68,44 @@ fn clock_context(zone: Option<chrono_tz::Tz>, at: i64) -> Result<String> {
     ))
 }
 
+/// How long a provider keeps a prompt cache warm, at most.
+const RECYCLE_IDLE_MS: i64 = 60 * 60 * 1000;
+/// Above this, re-reading a session whose cache went cold costs more than
+/// starting a new one from the conversation's own history.
+const RECYCLE_CONTEXT_TOKENS: u64 = 128_000;
+
+/// Whether to start a new native session instead of resuming a large one that
+/// has sat idle past its cache: the next request would re-read the whole
+/// context at full price. Ferry's history carries the conversation over.
+pub(super) async fn recycle(conn: &impl ConnectionTrait, row: &turns::Model) -> Result<bool> {
+    if row.native_session_id.is_empty() {
+        return Ok(false);
+    }
+    let Some(previous) = turns::Entity::find()
+        .filter(turns::Column::ConversationId.eq(row.conversation_id))
+        .filter(turns::Column::Id.ne(row.id))
+        .filter(turns::Column::State.eq("completed"))
+        .filter(
+            sea_orm::Condition::any()
+                .add(turns::Column::NativeSessionId.eq(&row.native_session_id))
+                .add(turns::Column::CandidateSession.eq(&row.native_session_id)),
+        )
+        .order_by_desc(turns::Column::Id)
+        .one(conn)
+        .await?
+    else {
+        return Ok(false);
+    };
+    let context = serde_json::from_str::<Option<ferry_protocol::agent::Usage>>(&previous.usage)
+        .ok()
+        .flatten()
+        .and_then(|usage| usage.context_tokens);
+    Ok(
+        context.is_some_and(|tokens| tokens > RECYCLE_CONTEXT_TOKENS)
+            && db::now() - previous.updated_at > RECYCLE_IDLE_MS,
+    )
+}
+
 /// `/conversations/{id}/{action}` exactly; other paths that merely end the
 /// same way belong to other platform APIs.
 fn conversation_action(path: &str, action: &str) -> bool {
@@ -935,7 +973,8 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
         let confined = files && config.permission == Permission::ReadOnly;
         // A new host or binding cannot resume the old native session; the
         // conversation's history in Ferry is sent instead.
-        let native_session_id = if fresh || post_only {
+        let recycled = !fresh && !post_only && recycle(&s.db, &row).await?;
+        let native_session_id = if fresh || post_only || recycled {
             String::new()
         } else {
             row.native_session_id.clone()
@@ -975,6 +1014,11 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
         .await?;
         if !context.is_empty() {
             prompt = format!("{context}{prompt}");
+        }
+        if recycled {
+            prompt = format!(
+                "<session_note source=\"platform\">This turn starts a new CLI session: the previous one was large and idle past its cache. Earlier conversation follows as history; re-read files or state you need instead of assuming them.</session_note>\n\n{prompt}"
+            );
         }
         if native_session_id.is_empty() && !groups::is_group(&s.db, c.id.into()).await? {
             let history = messages::recovery_context(
