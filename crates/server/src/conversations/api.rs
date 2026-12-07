@@ -278,18 +278,6 @@ async fn checkpoint(
     session.version += 1;
     session.encrypted_history = encrypted;
     session.last_turn_id = turn.id;
-    // API turns complete here, not in `run::finish`; work items mirror it the same way.
-    if final_text.is_some()
-        && turn.purpose != "introduction"
-        && let Err(error) = crate::collaboration::agent::on_turn_finished(
-            s,
-            turn.conversation_id.into(),
-            "completed",
-        )
-        .await
-    {
-        tracing::warn!(conversation = turn.conversation_id, %error, "work item did not reflect the finished turn");
-    }
     Ok(())
 }
 fn accumulate_usage(history: &mut History, usage: Option<&Value>) {
@@ -706,6 +694,25 @@ pub(super) async fn execute(
         room.version += 1;
         room.into_active_model().reset_all().update(&tx).await?;
         tx.commit().await?;
+        return Ok(());
+    }
+    // API turns complete in `checkpoint`, not `run::finish`. Mirror the outcome
+    // only here, after the heartbeat monitor has stopped: awaiting inside
+    // `checkpoint` let the monitor observe the already-completed turn and
+    // report a lost lease, turning a finished turn into a failure.
+    if row.purpose != "introduction"
+        && turns::Entity::find_by_id(row.id)
+            .one(&s.db)
+            .await?
+            .is_some_and(|turn| turn.state == "completed")
+        && let Err(error) = crate::collaboration::agent::on_turn_finished(
+            &s,
+            row.conversation_id.into(),
+            "completed",
+        )
+        .await
+    {
+        tracing::warn!(conversation = row.conversation_id, %error, "work item did not reflect the finished turn");
     }
     Ok(())
 }
