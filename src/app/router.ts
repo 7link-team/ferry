@@ -52,7 +52,9 @@ function parseRoute(pathname: string, search: string): Route {
     const candidates = nav.flatMap(group => group.items
       .filter(item => resourceName(item.resource) === resource)
       .map(item => ({ group, item })));
+    const view = new URLSearchParams(search).get("view");
     const selected = candidates.find(({item})=>workflowKind && item.params?.workflow_kind===workflowKind)
+      ?? candidates.find(({ item }) => view && item.params?.view === view)
       ?? candidates.find(({ item }) => scope && item.params?.scope === scope)
       ?? (resource === "credentials" ? candidates.find(({ group, item }) => group.key === "workflow" && item.key === "credentials" && !item.params?.scope) : undefined)
       ?? candidates.find(({ item }) => !item.hidden) ?? candidates[0];
