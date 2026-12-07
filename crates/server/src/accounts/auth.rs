@@ -403,6 +403,9 @@ pub struct Registration {
 }
 pub async fn register(
     State(s): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    axum::Extension(proxies): axum::Extension<TrustedProxies>,
+    headers: HeaderMap,
     Json(request): Json<Registration>,
 ) -> Result<impl axum::response::IntoResponse> {
     let body = request.credentials;
@@ -459,7 +462,8 @@ pub async fn register(
         .exec(&tx)
         .await?;
     }
-    let session = start_session(&s, &id, &tx).await?;
+    let ip = login_ip(peer.ip(), &headers, &proxies).to_string();
+    let session = start_session_with(&s, &id, &tx, &ip, &user_agent(&headers)).await?;
     tx.commit().await?;
     Ok((session.headers(&s), Json(json!({"id": id, "email": email}))))
 }

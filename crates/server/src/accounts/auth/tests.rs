@@ -1049,6 +1049,8 @@ async fn password_reset_flow() {
     let error = reset("user1@example.invalid", "654321", "old-password-1")
         .await
         .unwrap_err();
+    // 422, unlike a bad code (400), so the form can show it on the password field.
+    assert_eq!(error.0, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(error_key(error), "auth.password_reused");
     let status = reset("user1@example.invalid", "654321", "brand-new-pass")
         .await

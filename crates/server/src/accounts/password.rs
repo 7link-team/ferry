@@ -24,9 +24,11 @@ use serde_json::{Value, json};
 const RECENT: u64 = 5;
 const RESET_MINUTES: u32 = 30;
 
+/// 422 rather than 400: the request was valid (a bad reset code is the 400),
+/// only the chosen password is refused, so forms can attach it to that field.
 fn reused() -> ApiError {
     ApiError::localized(
-        StatusCode::BAD_REQUEST,
+        StatusCode::UNPROCESSABLE_ENTITY,
         crate::i18n::Message::new("auth.password_reused"),
     )
 }

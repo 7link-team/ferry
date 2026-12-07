@@ -118,6 +118,9 @@ pub struct Setup {
 }
 pub async fn initialize(
     State(s): State<AppState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    axum::Extension(proxies): axum::Extension<auth::TrustedProxies>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<Setup>,
 ) -> Result<impl axum::response::IntoResponse> {
     let email = auth::check(&body.credentials, false)?;
@@ -194,7 +197,14 @@ pub async fn initialize(
         .filter(platform_state::Column::Id.eq(1))
         .exec(&tx)
         .await?;
-    let session = auth::start_session(&s, &id, &tx).await?;
+    let session = auth::start_session_with(
+        &s,
+        &id,
+        &tx,
+        &auth::login_ip(peer.ip(), &headers, &proxies).to_string(),
+        &auth::user_agent(&headers),
+    )
+    .await?;
     let actor = auth::User {
         id,
         email: email.clone(),
