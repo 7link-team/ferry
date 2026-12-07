@@ -7,7 +7,10 @@ pub(crate) mod rank;
 mod tests;
 
 use crate::state::AppState;
-use axum::{Router, routing::get};
+use axum::{
+    Router,
+    routing::{get, post},
+};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -17,4 +20,9 @@ pub fn routes() -> Router<AppState> {
             get(api::get).patch(api::update).delete(api::remove),
         )
         .route("/{workspace}/work-items/{id}/events", get(api::events))
+        .route(
+            "/{workspace}/work-items/{id}/transition",
+            post(api::transition),
+        )
+        .route("/{workspace}/work-items/{id}/rank", post(api::rank))
 }

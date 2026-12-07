@@ -460,3 +460,146 @@ async fn reassignment_clears_the_conversation_and_records_it() {
         .collect();
     assert_eq!(actions, ["created", "assigned", "blocked", "unblocked"]);
 }
+
+async fn move_to(s: &AppState, id: Id, to: &str) -> crate::error::Result<Value> {
+    transition(
+        State(s.clone()),
+        admin(1),
+        Path(("1".into(), id)),
+        Json(serde_json::from_value(json!({ "to": to })).unwrap()),
+    )
+    .await
+    .map(|Json(v)| v)
+}
+
+#[tokio::test]
+async fn transitions_follow_the_table_and_track_closing() {
+    let (_dir, s) = setup().await;
+    let item = create_item(&s, admin(1), json!({"kind":"task","title":"Flow"})).await;
+    let id = id_of(&item);
+    let refused = move_to(&s, id, "done").await.unwrap_err();
+    assert_eq!(refused.0, 409);
+    assert_eq!(refused.2.unwrap().key, "collaboration.transition_invalid");
+    assert_eq!(move_to(&s, id, "finished").await.unwrap_err().0, 400);
+    assert_eq!(
+        move_to(&s, id, "in_progress").await.unwrap()["status"],
+        "in_progress"
+    );
+    assert_eq!(move_to(&s, id, "review").await.unwrap()["status"], "review");
+    let done = move_to(&s, id, "done").await.unwrap();
+    assert_eq!(done["status"], "done");
+    assert!(done["closed_at"].as_i64().unwrap() > 0);
+    assert_eq!(done["closed_by"], "1");
+    let reopened = move_to(&s, id, "in_progress").await.unwrap();
+    assert_eq!(reopened["closed_at"], 0);
+    assert_eq!(reopened["closed_by"], "0");
+    let closed = move_to(&s, id, "closed").await.unwrap();
+    assert!(closed["closed_at"].as_i64().unwrap() > 0);
+    assert_eq!(move_to(&s, id, "todo").await.unwrap()["closed_at"], 0);
+    let error = transition(
+        State(s.clone()),
+        viewer(1),
+        Path(("1".into(), id)),
+        Json(serde_json::from_value(json!({"to":"in_progress"})).unwrap()),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.0, 403);
+    let statuses: Vec<Value> = events_of(&s, id)
+        .await
+        .into_iter()
+        .filter(|e| e.action == "status")
+        .map(|e| serde_json::from_str::<Value>(&e.detail).unwrap()["after"].clone())
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            "in_progress",
+            "review",
+            "done",
+            "in_progress",
+            "closed",
+            "todo"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn repeated_inserts_at_one_board_position_keep_their_order() {
+    let (_dir, s) = setup().await;
+    let a = create_item(&s, admin(1), json!({"kind":"task","title":"A"})).await;
+    let b = create_item(&s, admin(1), json!({"kind":"task","title":"B"})).await;
+    let mut inserted: Vec<Value> = Vec::new();
+    for i in 0..50 {
+        let item = create_item(&s, admin(1), json!({"kind":"task","title":format!("N{i}")})).await;
+        // Always straight after A, i.e. before the previously inserted card.
+        let next = inserted.last().unwrap_or(&b).clone();
+        rank(
+            State(s.clone()),
+            admin(1),
+            Path(("1".into(), id_of(&item))),
+            Json(
+                serde_json::from_value(json!({"before_id":a["id"],"after_id":next["id"]})).unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+        inserted.push(item);
+    }
+    let Json(list) = list(
+        State(s.clone()),
+        admin(1),
+        Query(HashMap::from([
+            ("status".to_string(), "todo".to_string()),
+            ("sort".to_string(), "rank".to_string()),
+            ("page_size".to_string(), "100".to_string()),
+        ])),
+    )
+    .await
+    .unwrap();
+    let titles: Vec<String> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["title"].as_str().unwrap().to_owned())
+        .collect();
+    let mut expected = vec!["A".to_string()];
+    expected.extend((0..50).rev().map(|i| format!("N{i}")));
+    expected.push("B".into());
+    assert_eq!(titles, expected);
+    // A neighbour from another column is refused.
+    move_to(&s, id_of(&b), "in_progress").await.unwrap();
+    let error = rank(
+        State(s.clone()),
+        admin(1),
+        Path(("1".into(), id_of(&a))),
+        Json(serde_json::from_value(json!({"after_id":b["id"]})).unwrap()),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.0, 400);
+}
+
+#[tokio::test]
+async fn long_columns_are_renumbered_without_losing_order() {
+    let (_dir, s) = setup().await;
+    for i in 0..260 {
+        create_item(
+            &s,
+            admin(1),
+            json!({"kind":"task","title":format!("{i:03}")}),
+        )
+        .await;
+    }
+    let rows = crate::collaboration::rank::column(1.into(), super::model::Status::Todo)
+        .all(&s.db)
+        .await
+        .unwrap();
+    assert!(
+        rows.iter()
+            .all(|r| r.rank.len() <= crate::collaboration::rank::MAX_LEN)
+    );
+    let titles: Vec<&str> = rows.iter().map(|r| r.title.as_str()).collect();
+    let expected: Vec<String> = (0..260).map(|i| format!("{i:03}")).collect();
+    assert_eq!(titles, expected);
+}

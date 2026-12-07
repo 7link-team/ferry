@@ -893,3 +893,163 @@ pub async fn remove(
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
+
+// ---------------------------------------------------------------- flow
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransitionBody {
+    to: String,
+}
+
+/// Moves an item to `to` (already validated against the table) at the end of
+/// the target column; done/closed stamp `closed_*`, reopening clears them.
+pub(crate) async fn apply_transition(
+    s: &AppState,
+    conn: &impl ConnectionTrait,
+    row: &items::Model,
+    to: Status,
+    by: i64,
+) -> Result<items::Model> {
+    let from = Status::parse(&row.status);
+    let workspace_id = Id::from(row.workspace_id);
+    let mut next = row.clone();
+    next.status = to.as_str().to_owned();
+    next.rank = super::rank::append(conn, workspace_id, to).await?;
+    let now = db::now();
+    (next.closed_at, next.closed_by) = if to.finished() { (now, by) } else { (0, 0) };
+    next.updated_at = now;
+    next.updated_by = by;
+    items::Entity::update_many()
+        .col_expr(items::Column::Status, Expr::value(next.status.clone()))
+        .col_expr(items::Column::Rank, Expr::value(next.rank.clone()))
+        .col_expr(items::Column::ClosedAt, Expr::value(next.closed_at))
+        .col_expr(items::Column::ClosedBy, Expr::value(next.closed_by))
+        .col_expr(items::Column::UpdatedAt, Expr::value(now))
+        .col_expr(items::Column::UpdatedBy, Expr::value(by))
+        .filter(items::Column::Id.eq(row.id))
+        .filter(items::Column::WorkspaceId.eq(row.workspace_id))
+        .exec(conn)
+        .await?;
+    record(
+        s,
+        conn,
+        &next,
+        "status",
+        json!({"before": from.as_str(), "after": to.as_str()}),
+        by,
+    )
+    .await?;
+    Ok(next)
+}
+
+pub(crate) fn transition_invalid() -> ApiError {
+    ApiError::localized(
+        StatusCode::CONFLICT,
+        Message::new("collaboration.transition_invalid"),
+    )
+}
+
+pub async fn transition(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id)): Path<(String, Id)>,
+    Json(body): Json<TransitionBody>,
+) -> Result<Json<Value>> {
+    scope.require("collaboration.update")?;
+    let to = Status::from_input(body.to.trim()).ok_or_else(invalid)?;
+    let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    let row = find(&tx, scope.workspace_id, id).await?;
+    if !model::can_transition(Status::parse(&row.status), to) {
+        return Err(transition_invalid());
+    }
+    let next = apply_transition(&s, &tx, &row, to, i64::from(scope.user.id)).await?;
+    let value = view(&tx, scope.workspace_id, &next).await?;
+    tx.commit().await?;
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RankBody {
+    #[serde(default)]
+    before_id: Option<Id>,
+    #[serde(default)]
+    after_id: Option<Id>,
+}
+
+/// Places an item between the card above it (`before_id`) and the card below
+/// it (`after_id`) in its own column. Either may be omitted at a column edge.
+pub async fn rank(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id)): Path<(String, Id)>,
+    Json(body): Json<RankBody>,
+) -> Result<Json<Value>> {
+    scope.require("collaboration.update")?;
+    let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    let row = find(&tx, scope.workspace_id, id).await?;
+    let status = Status::parse(&row.status);
+    let neighbour = |other: Option<Id>| {
+        let tx = &tx;
+        let row = &row;
+        async move {
+            match other.filter(|o| i64::from(*o) != 0) {
+                None => Ok(None),
+                Some(other) if i64::from(other) == row.id => Err(invalid()),
+                Some(other) => {
+                    let n = find(tx, scope.workspace_id, other)
+                        .await
+                        .map_err(|_| invalid())?;
+                    if n.status != row.status {
+                        return Err(invalid());
+                    }
+                    Ok(Some(n.id))
+                }
+            }
+        }
+    };
+    let before = neighbour(body.before_id).await?;
+    let after = neighbour(body.after_id).await?;
+    let ranks = |rows: &[items::Model]| {
+        let get = |id: Option<i64>| {
+            id.and_then(|id| rows.iter().find(|r| r.id == id))
+                .map(|r| r.rank.clone())
+        };
+        (get(before), get(after))
+    };
+    let mut rows = super::rank::column(scope.workspace_id, status)
+        .all(&tx)
+        .await?;
+    let (mut low, mut high) = ranks(&rows);
+    let fits = |low: &Option<String>, high: &Option<String>| match (low, high) {
+        (Some(l), Some(h)) => l < h,
+        _ => true,
+    };
+    let mut key = super::rank::between(low.as_deref().unwrap_or(""), high.as_deref());
+    if !fits(&low, &high) || key.len() > super::rank::MAX_LEN || high.as_deref() == Some("") {
+        rows = super::rank::renumber(&tx, scope.workspace_id, status).await?;
+        (low, high) = ranks(&rows);
+        if !fits(&low, &high) {
+            return Err(invalid());
+        }
+        key = super::rank::between(low.as_deref().unwrap_or(""), high.as_deref());
+    }
+    let by = i64::from(scope.user.id);
+    let now = db::now();
+    items::Entity::update_many()
+        .col_expr(items::Column::Rank, Expr::value(key.clone()))
+        .col_expr(items::Column::UpdatedAt, Expr::value(now))
+        .col_expr(items::Column::UpdatedBy, Expr::value(by))
+        .filter(items::Column::Id.eq(row.id))
+        .filter(items::Column::WorkspaceId.eq(scope.workspace_id))
+        .exec(&tx)
+        .await?;
+    let mut next = row;
+    next.rank = key;
+    next.updated_at = now;
+    next.updated_by = by;
+    let value = view(&tx, scope.workspace_id, &next).await?;
+    tx.commit().await?;
+    Ok(Json(value))
+}
