@@ -7,6 +7,7 @@ async fn legacy_profile_without_email_verification_evidence_is_unverified() {
     let account = Account {
         user: crate::agents::tests::admin(1).user,
         session_id: Id::from(1),
+        token_workspace: None,
     };
     let Json(value) = profile(State(s), account).await.unwrap();
     assert_eq!(value["email_verified"], false);
@@ -18,6 +19,7 @@ async fn email_verification_requires_matching_evidence_and_email_change_clears_i
     let account = || Account {
         user: crate::agents::tests::admin(1).user,
         session_id: Id::from(1),
+        token_workspace: None,
     };
     users::Entity::update_many()
         .col_expr(
@@ -546,6 +548,7 @@ async fn platform_exposes_configurable_access_refresh_and_active_renewal_default
         crate::accounts::platform::Admin(Account {
             user: crate::agents::tests::admin(1).user,
             session_id: 0.into(),
+            token_workspace: None,
         }),
     )
     .await
@@ -725,4 +728,211 @@ async fn sessions_list_and_revoke() {
     assert!(cookie_account(&s, &c.token).await.is_err());
     assert!(cookie_account(&s, &a.token).await.is_ok());
     assert!(cookie_account(&s, &other.token).await.is_ok());
+}
+
+enum Credential<'a> {
+    Cookie(&'a str),
+    Bearer(&'a str),
+}
+
+async fn call(
+    s: &AppState,
+    method: &str,
+    uri: &str,
+    credential: Credential<'_>,
+    body: Option<Value>,
+) -> (axum::http::StatusCode, Value) {
+    use axum::routing::{delete, get};
+    use tower_service::Service;
+    let mut router = axum::Router::new()
+        .route(
+            "/api/profile/tokens",
+            get(crate::accounts::api_tokens::list).post(crate::accounts::api_tokens::create),
+        )
+        .route(
+            "/api/profile/tokens/{id}",
+            delete(crate::accounts::api_tokens::revoke),
+        )
+        .route("/api/me", get(me))
+        .nest("/api/workspaces", crate::workspace_routes())
+        .with_state(s.clone());
+    let mut request = axum::http::Request::builder().method(method).uri(uri);
+    request = match credential {
+        Credential::Cookie(token) => request.header(header::COOKIE, format!("{COOKIE}={token}")),
+        Credential::Bearer(token) => {
+            request.header(header::AUTHORIZATION, format!("Bearer {token}"))
+        }
+    };
+    let request = match body {
+        Some(body) => request
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(body.to_string())),
+        None => request.body(axum::body::Body::empty()),
+    }
+    .unwrap();
+    let response = router.call(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn api_token_lifecycle() {
+    use axum::http::StatusCode;
+    let (_dir, s) = crate::agents::tests::setup().await;
+    // The shared fixture has members but no roles; give workspace 1 a reader.
+    crate::entities::workspace_roles::Entity::insert(
+        crate::entities::workspace_roles::ActiveModel {
+            id: Set(1),
+            workspace_id: Set(1),
+            name: Set("Reader".into()),
+            permissions: Set(r#"["tags.read"]"#.into()),
+            builtin: Set(0),
+            created_at: Set(0),
+            updated_at: Set(0),
+            version: Set(1),
+        },
+    )
+    .exec(&s.db)
+    .await
+    .unwrap();
+    let session = start_session(&s, &Id::from(1), &s.db).await.unwrap();
+    let cookie = || Credential::Cookie(&session.token);
+    let create = |body: Value| call(&s, "POST", "/api/profile/tokens", cookie(), Some(body));
+    let (status, created) = create(json!({"name":"ci","workspace_id":"1"})).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let token = created["token"].as_str().unwrap().to_owned();
+    assert!(token.starts_with("fy_pat_"), "{token}");
+    assert_eq!(created["prefix"], token[..12]);
+    assert_eq!(created["expires_at"], 0);
+    let stored = crate::entities::api_tokens::Entity::find()
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.token_hash, crate::tokens::fingerprint(&token));
+    assert!(!format!("{stored:?}").contains(&token[12..]));
+    let bearer = || Credential::Bearer(&token);
+    assert_eq!(
+        call(&s, "GET", "/api/workspaces/1/tags", bearer(), None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let used = crate::entities::api_tokens::Entity::find()
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(used.last_used_at > 0);
+    assert_eq!(
+        call(&s, "GET", "/api/workspaces/2/tags", bearer(), None)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    for (method, uri) in [("GET", "/api/profile/tokens"), ("GET", "/api/me")] {
+        assert_eq!(
+            call(&s, method, uri, bearer(), None).await.0,
+            StatusCode::FORBIDDEN,
+            "{uri}"
+        );
+    }
+    let (status, listed) = call(&s, "GET", "/api/profile/tokens", cookie(), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    assert!(listed["items"][0].get("token").is_none());
+    assert_eq!(listed["items"][0]["prefix"], token[..12]);
+    let id = created["id"].as_str().unwrap();
+    assert_eq!(
+        call(
+            &s,
+            "DELETE",
+            &format!("/api/profile/tokens/{id}"),
+            cookie(),
+            None
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        call(&s, "GET", "/api/workspaces/1/tags", bearer(), None)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (_, listed) = call(&s, "GET", "/api/profile/tokens", cookie(), None).await;
+    assert!(listed["items"].as_array().unwrap().is_empty());
+    // Expired tokens stop working.
+    let (status, expiring) =
+        create(json!({"name":"short","workspace_id":"1","expires_in_days":1})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(expiring["expires_at"].as_i64().unwrap() > db::now());
+    crate::entities::api_tokens::Entity::update_many()
+        .col_expr(
+            crate::entities::api_tokens::Column::ExpiresAt,
+            Expr::value(db::now() - 1),
+        )
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let short = expiring["token"].as_str().unwrap();
+    assert_eq!(
+        call(
+            &s,
+            "GET",
+            "/api/workspaces/1/tags",
+            Credential::Bearer(short),
+            None
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    for body in [
+        json!({"name":"zero","workspace_id":"1","expires_in_days":0}),
+        json!({"name":"long","workspace_id":"1","expires_in_days":366}),
+        json!({"name":"  ","workspace_id":"1"}),
+        json!({"name":"x".repeat(81),"workspace_id":"1"}),
+    ] {
+        assert_eq!(
+            create(body.clone()).await.0,
+            StatusCode::BAD_REQUEST,
+            "{body}"
+        );
+    }
+    // Only workspaces the user is an active member of.
+    assert_eq!(
+        create(json!({"name":"other","workspace_id":"2"})).await.0,
+        StatusCode::NOT_FOUND
+    );
+    // A token of a user who loses membership stops working.
+    let (_, kept) = create(json!({"name":"member","workspace_id":"1"})).await;
+    crate::entities::workspace_members::Entity::update_many()
+        .col_expr(
+            crate::entities::workspace_members::Column::State,
+            Expr::value("removed"),
+        )
+        .filter(crate::entities::workspace_members::Column::UserId.eq(1))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        call(
+            &s,
+            "GET",
+            "/api/workspaces/1/tags",
+            Credential::Bearer(kept["token"].as_str().unwrap()),
+            None
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
 }

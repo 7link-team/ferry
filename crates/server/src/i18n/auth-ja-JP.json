@@ -182,5 +182,7 @@
   "mail.invitationSubject": "ワークスペースへの招待",
   "mail.invitationBody": "{workspace} への参加に招待されました。\n招待コード：{code}\nログインまたは登録してから、ワークスペースの作成・参加画面でこのコードを入力してください。",
   "workspace.error.timezone_invalid": "このワークスペースに有効な IANA タイムゾーンを選択してください。",
-  "auth.session_current": "これは現在使用中のセッションです。終了するにはログアウトしてください。"
+  "auth.session_current": "これは現在使用中のセッションです。終了するにはログアウトしてください。",
+  "auth.token_name_invalid": "トークン名を 1〜80 文字で入力してください。",
+  "auth.token_expiry_invalid": "有効期間は 1〜365 日、または無期限を選択してください。"
 }

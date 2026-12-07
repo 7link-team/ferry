@@ -130,19 +130,55 @@ pub struct User {
 /// endpoints that choose or create one. Workspace resources take `Scope`.
 pub struct Account {
     pub user: User,
+    /// `0` when the request authenticated with a personal API token.
     pub session_id: Id,
+    /// The only workspace a personal API token may act in; `None` for a
+    /// browser session.
+    pub token_workspace: Option<Id>,
 }
 
 impl FromRequestParts<AppState> for Account {
     type Rejection = ApiError;
 
+    /// Endpoints outside a workspace (profile, sessions, tokens, platform
+    /// administration, creating or joining workspaces) are session-only: a
+    /// personal API token is confined to its workspace's `Scope`.
     async fn from_request_parts(parts: &mut Parts, s: &AppState) -> Result<Self> {
+        let account = Self::resolve(parts, s).await?;
+        account.require_session()?;
+        Ok(account)
+    }
+}
+
+impl Account {
+    /// Rejects requests authenticated with a personal API token.
+    pub fn require_session(&self) -> Result<()> {
+        if self.token_workspace.is_some() {
+            return Err(ApiError::forbidden());
+        }
+        Ok(())
+    }
+
+    /// A browser session cookie, or else a personal API token bearer header.
+    pub(crate) async fn resolve(parts: &mut Parts, s: &AppState) -> Result<Self> {
         // The cookie is a random secret, never the row's primary key: a
         // snowflake carries its own creation time, so using it here would let
         // anyone who knows roughly when a user signed in enumerate the few
         // thousand candidates. Only its hash is stored, so a database leak
         // does not hand over live sessions either.
-        let token = cookie(&parts.headers, COOKIE).ok_or_else(ApiError::unauthorized)?;
+        let Some(token) = cookie(&parts.headers, COOKIE) else {
+            let account = super::api_tokens::authenticate(s, &parts.headers).await?;
+            if let Some(user) = parts
+                .extensions
+                .get::<crate::platform_monitor::RequestUser>()
+            {
+                user.0.store(
+                    i64::from(account.user.id),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+            }
+            return Ok(account);
+        };
         let hash = crate::tokens::fingerprint(&token);
         #[derive(FromQueryResult)]
         struct SessionUser {
@@ -219,6 +255,7 @@ impl FromRequestParts<AppState> for Account {
                 is_superadmin: row.is_superadmin != 0,
             },
             session_id,
+            token_workspace: None,
         })
     }
 }

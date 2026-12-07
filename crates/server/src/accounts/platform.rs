@@ -1032,6 +1032,7 @@ mod resource_policy_tests {
             Admin(auth::Account {
                 user: crate::agents::tests::admin(1).user,
                 session_id: 0.into(),
+                token_workspace: None,
             })
         };
         let before = get_settings(State(s.clone()), admin()).await.unwrap().0;

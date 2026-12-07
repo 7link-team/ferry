@@ -954,6 +954,7 @@ pub(crate) mod tests {
                 is_superadmin,
             },
             session_id: Id::from(1),
+            token_workspace: None,
         })
     }
     pub(crate) fn body(name: &str) -> PlatformBody {

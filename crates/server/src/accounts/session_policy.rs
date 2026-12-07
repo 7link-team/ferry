@@ -112,6 +112,7 @@ mod tests {
             super::super::platform::Admin(crate::accounts::auth::Account {
                 user: crate::agents::tests::admin(1).user,
                 session_id: 0.into(),
+                token_workspace: None,
             })
         };
         let before = super::super::platform::get_settings(State(s.clone()), admin())

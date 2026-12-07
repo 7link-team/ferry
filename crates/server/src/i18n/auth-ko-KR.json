@@ -182,5 +182,7 @@
   "mail.invitationSubject": "워크스페이스 초대",
   "mail.invitationBody": "{workspace}에 초대되었습니다.\n초대 코드: {code}\n로그인하거나 가입한 후 워크스페이스 만들기/참가에서 이 코드를 입력하세요.",
   "workspace.error.timezone_invalid": "이 작업 공간에 유효한 IANA 시간대를 선택하세요.",
-  "auth.session_current": "현재 사용 중인 세션입니다. 종료하려면 로그아웃하세요."
+  "auth.session_current": "현재 사용 중인 세션입니다. 종료하려면 로그아웃하세요.",
+  "auth.token_name_invalid": "토큰 이름을 1~80자로 입력하세요.",
+  "auth.token_expiry_invalid": "유효 기간은 1~365일 또는 만료 없음을 선택하세요."
 }

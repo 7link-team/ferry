@@ -416,6 +416,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/profile/otp/enrollment", post(accounts::otp::enroll))
         .route("/api/profile/otp/enrollment/confirm", post(accounts::otp::confirm))
         .route("/api/profile/otp/recovery-codes", post(accounts::otp::regenerate))
+        .route("/api/profile/tokens", get(accounts::api_tokens::list).post(accounts::api_tokens::create))
+        .route("/api/profile/tokens/{id}", delete(accounts::api_tokens::revoke))
         .route("/api/profile/sessions", get(accounts::sessions::list).delete(accounts::sessions::revoke_others))
         .route("/api/profile/sessions/{id}", delete(accounts::sessions::revoke))
         .route("/api/me", get(accounts::auth::me))

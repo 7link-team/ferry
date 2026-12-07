@@ -182,5 +182,7 @@
   "mail.invitationSubject": "工作空間邀請",
   "mail.invitationBody": "邀請你加入工作空間：{workspace}。\n邀請碼：{code}\n登入或註冊後，開啟「建立/加入工作空間」並輸入此邀請碼。",
   "workspace.error.timezone_invalid": "請選擇有效的工作空間 IANA 時區。",
-  "auth.session_current": "這是你目前正在使用的工作階段，請透過登出結束它。"
+  "auth.session_current": "這是你目前正在使用的工作階段，請透過登出結束它。",
+  "auth.token_name_invalid": "請輸入 1 到 80 個字元的權杖名稱。",
+  "auth.token_expiry_invalid": "有效期請選擇 1 到 365 天，或永不過期。"
 }

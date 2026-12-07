@@ -136,6 +136,7 @@ fn account(id: i64) -> Account {
             is_superadmin: false,
         },
         session_id: Id::from(id + 10),
+        token_workspace: None,
     }
 }
 async fn enabled(s: &AppState, value: bool) {

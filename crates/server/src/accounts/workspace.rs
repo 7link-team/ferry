@@ -998,7 +998,7 @@ impl FromRequestParts<AppState> for Scope {
             }
             return Ok(delegated.0);
         }
-        let account = Account::from_request_parts(parts, s).await?;
+        let account = Account::resolve(parts, s).await?;
         let Path(params) =
             Path::<std::collections::HashMap<String, String>>::from_request_parts(parts, s)
                 .await
@@ -1009,6 +1009,13 @@ impl FromRequestParts<AppState> for Scope {
             .and_then(|value| value.parse::<Id>().ok())
             .filter(|id| i64::from(*id) > 0)
             .ok_or_else(ApiError::missing)?;
+        // A personal API token acts only in the workspace it was issued for.
+        if account
+            .token_workspace
+            .is_some_and(|allowed| allowed != workspace)
+        {
+            return Err(ApiError::forbidden());
+        }
         Self::for_user(&s.db, workspace, account.user).await
     }
 }
