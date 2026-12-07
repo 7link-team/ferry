@@ -22,7 +22,8 @@ const item = (id: number, values: Partial<WorkItem> = {}): WorkItem => ({
 const goal = item(1, { kind: "goal", parent_id: "0", title: "Launch", progress: 40, due_date: "2026-12-12", start_date: "" });
 const overview = (items: WorkItem[] = [item(2), item(3, { blocked: { kind: "manual", reason: "waiting for keys" }, blocked_reason: "waiting for keys" })]): Overview => ({
   today: "2026-12-09", from: "2026-12-07", to: "2026-12-13",
-  stats: { done_percent: 40, total: 6, in_progress: 2, blocked: 1, overdue: 1, due_this_week: 3 },
+  stats: { done_percent: 40, total: 6, in_progress: 2, blocked: 1, overdue: 1, due_this_week: 3,
+    by_kind: { task: { total: 4, done: 1, in_progress: 2, blocked: 0, overdue: 1, due_this_week: 2 }, defect: { total: 2, done: 1, in_progress: 0, blocked: 1, overdue: 0, due_this_week: 1 } } },
   timeline: [{ goal, items }],
   unscheduled: [item(9, { start_date: "", due_date: "", title: "Someday" })],
   workload: [
@@ -48,14 +49,17 @@ it("asks for the range and filters and opens the list behind each key number", a
   phone(false);
   const { fetch, props } = await render(overview());
   expect(String(fetch.mock.calls[0]![0])).toContain("/work-items-overview?from=2026-12-07&to=2026-12-13&assignee_kind=user&assignee_id=1");
-  const tile = (key: string) => host.querySelector<HTMLButtonElement>(`[data-stat="${key}"]`)!;
-  expect(tile("done").textContent).toBe("完成40%");
-  await act(async () => tile("blocked").click());
-  expect(props.showList).toHaveBeenLastCalledWith({ focus: "blocked" });
-  await act(async () => tile("in_progress").click());
-  expect(props.showList).toHaveBeenLastCalledWith({ focus: "in_progress" });
-  await act(async () => tile("total").click());
-  expect(props.showList).toHaveBeenLastCalledWith({ focus: "total" });
+  const tile = (key: string) => host.querySelector<HTMLElement>(`[data-stat="${key}"]`)!;
+  const part = (key: string, kind: string) => tile(key).querySelector<HTMLButtonElement>(`[data-stat-kind="${kind}"]`)!;
+  expect(tile("done").textContent).toBe("完成40%任务 1缺陷 1");
+  // Each number splits by type, and each part opens that type's own list.
+  expect(part("blocked", "defect").textContent).toBe("缺陷 1");
+  await act(async () => part("blocked", "defect").click());
+  expect(props.showList).toHaveBeenLastCalledWith({ kind: "defect", focus: "blocked" });
+  await act(async () => part("in_progress", "task").click());
+  expect(props.showList).toHaveBeenLastCalledWith({ kind: "task", focus: "in_progress" });
+  await act(async () => part("total", "task").click());
+  expect(props.showList).toHaveBeenLastCalledWith({ kind: "task", focus: "total" });
 });
 
 it("draws bars from start to due, the today line, blocked reasons and unscheduled items", async () => {

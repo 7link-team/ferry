@@ -394,7 +394,7 @@ export function ResourceTable<T>({
                             ))}</div>; };
 
   return (
-    <div className={config.minDataHeight !== undefined ? "grid min-h-min min-w-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(min-content,1fr)] gap-3" : config.summary ? "grid min-h-min min-w-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(16rem,1fr)] gap-3" : "grid min-h-min min-w-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(min-content,1fr)] gap-3"}>
+    <div data-resource-list className={config.minDataHeight !== undefined ? "grid min-h-min min-w-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(min-content,1fr)] gap-3" : config.summary ? "grid min-h-min min-w-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(16rem,1fr)] gap-3" : "grid min-h-min min-w-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(min-content,1fr)] gap-3"}>
       {/* ---------------------------------------------------- 搜索过滤 + 工具栏 */}
       {pendingAction&&<ResourceActionDialog action={pendingAction.action} row={pendingAction.row} workspace={workspace} permissions={permissions} onClose={()=>setPendingAction(undefined)} onDone={()=>{setPendingAction(undefined);reload();}} />}
       {pendingDelete && <DeleteConfirmDialog action={configText(pendingDelete.action, pendingDelete.actionKey)} target={pendingDelete.target} onClose={() => setPendingDelete(undefined)} onConfirm={pendingDelete.run} />}

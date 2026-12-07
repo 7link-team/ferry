@@ -60,6 +60,8 @@ PRD/原型/UI 每个功能点逐项填写以下评审维度；“无”有效，
 
 禁止整页横向滚动；高密度表格/图表仅容器内滚动，保留关键列/标题及可发现的滚动反馈。文本须换行/截断/动态约束，字体放大后无重叠、裁切、按钮溢出。每页PRD填写“设备形态→布局重排→导航/操作→数据呈现→滚动→安全区/键盘”矩阵；高保真设计含三类代表尺寸，测试逐类截图并走通核心流程。
 
+列表页高度：通用列表（ResourceTable，`data-resource-list`）必须处在从 `<main>` 起每层都能撑高（flex-1 / 网格拉伸）的链上，页脚贴底，只滚动数据区；包装层不得只按内容高度收缩。`scripts/test-list-fill-ui.mjs` 从菜单（`[data-menu]`）自动遍历所有列表，在 1280×800 与 900×600 检查，已进 CI；新增菜单或改列表外壳后本地跑一次。
+
 Mandatory rules for AI-assisted work here: how tasks are understood, scoped, designed, delegated, implemented, verified, recovered, reviewed, and delivered.
 
 **Goal:** deliver exactly what was requested — correct, faithful to the requirement, in scope, verified for real, with state that survives context loss. Optimize for that, not for lines of code, agent count, or number of "improvements."

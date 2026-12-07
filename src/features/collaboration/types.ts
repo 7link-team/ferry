@@ -5,12 +5,20 @@ export const KINDS = ["goal", "task", "defect"] as const;
 export const STATUSES = ["todo", "in_progress", "review", "done", "closed"] as const;
 export const PRIORITIES = ["urgent", "high", "medium", "low"] as const;
 export const SEVERITIES = ["critical", "major", "minor"] as const;
-export const VIEWS = ["overview", "board", "calendar", "list"] as const;
+/** Menu entries: the overview, then one page per type. */
+export const SECTIONS = ["overview", "goal", "task", "defect"] as const;
+/** Each section's menu key, which is also its `?view=` value. */
+export const SECTION_KEYS = { overview: "overview", goal: "goals", task: "tasks", defect: "defects" } as const;
+/** How a type page shows its items; the list is the default. */
+export const DISPLAYS = ["list", "board", "calendar"] as const;
 
 export type Kind = typeof KINDS[number];
 export type Status = typeof STATUSES[number];
 export type Priority = typeof PRIORITIES[number];
-export type View = typeof VIEWS[number];
+export type Section = typeof SECTIONS[number];
+export type Display = typeof DISPLAYS[number];
+export const sectionOf = (key: string): Section =>
+  (Object.entries(SECTION_KEYS).find(([, value]) => value === key)?.[0] as Section | undefined) ?? "overview";
 
 /** Server transition table (design §4); the server stays the authority. */
 const FLOW: Record<Status, Status[]> = {
@@ -69,11 +77,13 @@ export interface WorkItemEvent {
   created_by_name: string | null;
 }
 
+export interface StatCounts { total: number; done?: number; in_progress: number; blocked: number; overdue: number; due_this_week: number }
+
 export interface Overview {
   today: string;
   from: string;
   to: string;
-  stats: { done_percent: number; total: number; in_progress: number; blocked: number; overdue: number; due_this_week: number };
+  stats: StatCounts & { done_percent: number; by_kind?: { task: StatCounts; defect: StatCounts } };
   timeline: { goal: WorkItem | null; items: WorkItem[] }[];
   unscheduled: WorkItem[];
   workload: { assignee: Assignee; days: { date: string; minutes: number }[]; unscheduled_count: number }[];
@@ -127,7 +137,7 @@ export interface ViewProps {
   today: string;
   refreshKey: number;
   open: (item: WorkItem) => void;
-  /** Jump to the list with these filters (key numbers). */
+  /** Jump to a type's list (`kind`: task or defect) with these filters (key numbers). */
   showList: (values: Record<string, string>) => void;
   changed: () => void;
 }

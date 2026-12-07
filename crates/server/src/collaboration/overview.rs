@@ -163,16 +163,26 @@ pub(crate) async fn overview_at(
 
     let status = |r: &items::Model| Status::parse(&r.status);
     let in_week = |due: &str| model::parse_date(due).is_some_and(|d| d >= monday && d <= sunday);
-    let stats = json!({
-        "done_percent": model::progress(
-            &leaves.iter().map(|r| (status(r), r.estimate_minutes)).collect::<Vec<_>>()
-        ),
-        "total": leaves.len(),
-        "in_progress": leaves.iter().filter(|r| status(r) == Status::InProgress).count(),
-        "blocked": leaves.iter().filter(|r| ctx.blocked(r).is_some()).count(),
-        "overdue": leaves.iter().filter(|r| model::overdue(status(r), &r.due_date, &ctx.today)).count(),
-        "due_this_week": leaves.iter().filter(|r| !status(r).finished() && in_week(&r.due_date)).count(),
-    });
+    // The same key numbers per type, so each one can open that type's own list.
+    let counts = |kind: Option<&str>| {
+        let rows: Vec<&&items::Model> = leaves
+            .iter()
+            .filter(|r| kind.is_none_or(|k| r.kind == k))
+            .collect();
+        json!({
+            "total": rows.len(),
+            "done": rows.iter().filter(|r| status(r) == Status::Done).count(),
+            "in_progress": rows.iter().filter(|r| status(r) == Status::InProgress).count(),
+            "blocked": rows.iter().filter(|r| ctx.blocked(r).is_some()).count(),
+            "overdue": rows.iter().filter(|r| model::overdue(status(r), &r.due_date, &ctx.today)).count(),
+            "due_this_week": rows.iter().filter(|r| !status(r).finished() && in_week(&r.due_date)).count(),
+        })
+    };
+    let mut stats = counts(None);
+    stats["done_percent"] = json!(model::progress(
+        &leaves.iter().map(|r| (status(r), r.estimate_minutes)).collect::<Vec<_>>()
+    ));
+    stats["by_kind"] = json!({ "task": counts(Some("task")), "defect": counts(Some("defect")) });
 
     // Timeline: each goal with its dated direct tasks/defects; ungrouped last.
     let dated = |r: &&items::Model| !r.start_date.is_empty() || !r.due_date.is_empty();

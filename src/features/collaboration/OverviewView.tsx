@@ -10,7 +10,7 @@ import { GoalCards, Timeline } from "./Timeline";
 import { ct, parseAssignee, type Overview, type ViewProps } from "./types";
 import { Workload } from "./Workload";
 
-/** Where each key number leads: the list narrowed to exactly the tasks/defects it counts. */
+/** Where each key number leads: a type's list narrowed to exactly the items it counts. */
 export const statTarget: Record<StatKey, Record<string, string>> = {
   done: { focus: "done" },
   in_progress: { focus: "in_progress" },
@@ -41,7 +41,7 @@ export function OverviewView({ workspace, filters, range, today, refreshKey, ope
   const empty = !data.stats.total && !data.timeline.some(g => g.goal);
   return <div className="flex min-w-0 flex-col gap-4">
     {error && <InlineAlert action={<RetryButton onClick={() => void load()} />}>{error}</InlineAlert>}
-    <StatTiles stats={data.stats} onPick={key => showList(statTarget[key])} />
+    <StatTiles stats={data.stats} onPick={(kind, key) => showList({ kind, ...statTarget[key] })} />
     {empty ? <div className="rounded-lg border border-dashed p-6 text-center">
       <p className="font-medium">{ct("empty")}</p>
       <p className="mt-1 text-sm text-muted-foreground">{ct("emptyHelp")}</p>

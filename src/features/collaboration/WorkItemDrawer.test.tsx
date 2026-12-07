@@ -46,9 +46,9 @@ it("puts collaboration between conversations and applications", () => {
   expect(group.label).toBe("协作");
   expect(group.items.map(i => [i.key, i.resource, i.params?.view, i.permission])).toEqual([
     ["overview", "work-items", "overview", "collaboration.read"],
-    ["board", "work-items", "board", "collaboration.read"],
-    ["calendar", "work-items", "calendar", "collaboration.read"],
-    ["list", "work-items", "list", "collaboration.read"],
+    ["goals", "work-items", "goals", "collaboration.read"],
+    ["tasks", "work-items", "tasks", "collaboration.read"],
+    ["defects", "work-items", "defects", "collaboration.read"],
   ]);
 });
 

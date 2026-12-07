@@ -14,7 +14,7 @@ import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { Dashboard } from "../features/dashboard/Dashboard";
 import { CollaborationPage } from "../features/collaboration/CollaborationPage";
-import { VIEWS, type View } from "../features/collaboration/types";
+import { SECTION_KEYS, sectionOf } from "../features/collaboration/types";
 import { Invitation } from "../features/workspaces/Invitation";
 import { api,errorText,type Identity } from "../shared/api/api";
 import { watchSessionActivity } from "../shared/api/session";
@@ -317,7 +317,7 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
   return (
     <div data-workspace-shell data-conversation-page={item.resource === "conversations" || undefined} data-conversation-open={(item.resource === "conversations" && !!route.id && route.mode === "view") || undefined} className="grid h-full min-h-0 min-w-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)_auto] max-md:overflow-hidden md:grid-rows-[auto_minmax(0,1fr)]">
       <AppHeader home={to(nav[0]!.key, nav[0]!.items[0]!.key)} navigation={
-        <nav className="hidden min-w-0 max-w-full gap-1 overflow-x-auto md:flex" aria-label={t("app.modules")}>
+        <nav data-menu className="hidden min-w-0 max-w-full gap-1 overflow-x-auto md:flex" aria-label={t("app.modules")}>
           {groups.map((g) => (
             <a
               key={g.key}
@@ -336,6 +336,7 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
 
       {item.resource === "conversations" ? <ConversationsWorkspace key={current.id} workspace={current.id} permissions={permissions} form={formConfig} session={conversationSession} appActions={<><ClientConnection />{appActions}</>} /> : <div className="grid min-h-0 min-w-0 grid-cols-1 md:grid-cols-[180px_minmax(0,1fr)]">
         <nav
+          data-menu
           className="hidden flex-col gap-0.5 overflow-y-auto border-r border-sidebar-border bg-sidebar text-sidebar-foreground p-3 md:flex"
           aria-label={group.label}
         >
@@ -424,9 +425,8 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
               key={current.id}
               workspace={current.id}
               permissions={permissions}
-              view={(VIEWS as readonly string[]).includes(item.key) ? item.key as View : "overview"}
-              viewHref={(view, query) => href({ workspace: current.id, group: "collaboration", item: view, mode: "list" }, { view, ...query })}
-              goTo={(view, query) => navigate({ workspace: current.id, group: "collaboration", item: view, mode: "list" }, { view, ...query })}
+              section={sectionOf(item.key)}
+              goTo={(section, query) => navigate({ workspace: current.id, group: "collaboration", item: SECTION_KEYS[section], mode: "list" }, { view: SECTION_KEYS[section], ...query })}
               conversationHref={id => href({ workspace: current.id, group: "conversations", item: "conversations", id, mode: "view" }, {})}
               table={(config, refreshKey) => <ResourceTable config={{ ...config, defaultPageSize: preferences?.default_page_size ?? 20 }} workspace={current.id} permissions={permissions} refreshKey={refreshKey} />}
             /> : listConfig ? (

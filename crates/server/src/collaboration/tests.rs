@@ -727,10 +727,26 @@ async fn overview_counts_timeline_and_workload_exactly() {
         .unwrap();
     assert_eq!(value["from"], "2026-12-07");
     assert_eq!(value["to"], "2026-12-13");
-    assert_eq!(
-        value["stats"],
-        json!({"done_percent":14,"total":6,"in_progress":2,"blocked":2,"overdue":1,"due_this_week":3})
-    );
+    let stats = &value["stats"];
+    for (key, expected) in [
+        ("done_percent", 14),
+        ("total", 6),
+        ("in_progress", 2),
+        ("blocked", 2),
+        ("overdue", 1),
+        ("due_this_week", 3),
+    ] {
+        assert_eq!(stats[key], expected, "{key}: {stats}");
+    }
+    // Each key number splits exactly into tasks and defects.
+    for key in ["total", "done", "in_progress", "blocked", "overdue", "due_this_week"] {
+        assert_eq!(
+            stats["by_kind"]["task"][key].as_u64().unwrap()
+                + stats["by_kind"]["defect"][key].as_u64().unwrap(),
+            stats[key].as_u64().unwrap(),
+            "{key}: {stats}"
+        );
+    }
     let titles = |v: &Value| -> Vec<String> {
         v.as_array()
             .unwrap()

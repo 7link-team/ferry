@@ -1,5 +1,10 @@
 {
   "nav": ["Collaboration", "协作", "協作", "コラボレーション", "협업", "Kolaborasi"],
+  "nav.goals": ["Goals", "目标", "目標", "目標", "목표", "Matlamat"],
+  "nav.tasks": ["Tasks", "任务", "任務", "タスク", "작업", "Tugas"],
+  "nav.defects": ["Defects", "缺陷", "缺陷", "不具合", "결함", "Kecacatan"],
+  "display": ["Display", "显示方式", "顯示方式", "表示方法", "표시 방식", "Paparan"],
+  "newDefect": ["New defect", "新建缺陷", "新建缺陷", "不具合を作成", "결함 만들기", "Kecacatan baharu"],
   "view.overview": ["Overview", "总览", "總覽", "概要", "개요", "Gambaran"],
   "view.board": ["Board", "看板", "看板", "ボード", "보드", "Papan"],
   "view.calendar": ["Calendar", "日历", "日曆", "カレンダー", "캘린더", "Kalendar"],

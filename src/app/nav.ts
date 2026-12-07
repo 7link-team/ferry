@@ -47,9 +47,10 @@ export const nav: NavGroup[] = [
   {
     key: "collaboration",
     get label() { return commonText("collaboration:nav"); },
-    items: (["overview", "board", "calendar", "list"] as const).map(view => ({
+    // The overview, then one list per type; boards and calendars are displays of a type's page.
+    items: (["overview", "goals", "tasks", "defects"] as const).map(view => ({
       key: view,
-      get label() { return commonText(`collaboration:view.${view}`); },
+      get label() { return commonText(view === "overview" ? "collaboration:view.overview" : `collaboration:nav.${view}`); },
       resource: "work-items",
       params: { view },
       permission: "collaboration.read",
