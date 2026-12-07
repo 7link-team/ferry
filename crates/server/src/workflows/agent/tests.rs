@@ -278,6 +278,7 @@ fn finished() -> AgentStep {
         usage: Some(Usage {
             input_tokens: 1,
             output_tokens: 1,
+            ..Default::default()
         }),
     })
 }

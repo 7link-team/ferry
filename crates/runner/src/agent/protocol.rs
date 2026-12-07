@@ -65,6 +65,8 @@ pub(super) struct Protocol {
     /// Steers that arrived before the CLI could take one, in order.
     held: Vec<String>,
     usage: Option<Usage>,
+    /// Prompt size of Claude's latest main-thread request.
+    claude_context: Option<u64>,
     /// A new invocation gets a distinct token namespace, even if native ids repeat.
     scope: String,
     next_request: u64,
@@ -90,6 +92,7 @@ impl Protocol {
             next_steer: STEER_IDS,
             held: Vec::new(),
             usage: None,
+            claude_context: None,
             scope,
             next_request: 0,
             acp_tools: HashMap::new(),
@@ -602,12 +605,16 @@ impl Protocol {
             }
             "thread/tokenUsage/updated" => {
                 let usage = &params["tokenUsage"]["last"];
+                // Codex counts cached prompt tokens inside inputTokens.
                 self.usage = usage["inputTokens"]
                     .as_u64()
                     .zip(usage["outputTokens"].as_u64())
                     .map(|(input_tokens, output_tokens)| Usage {
                         input_tokens,
                         output_tokens,
+                        cache_read_tokens: usage["cachedInputTokens"].as_u64(),
+                        cache_write_tokens: None,
+                        context_tokens: Some(input_tokens),
                     });
             }
             "turn/completed" => {
@@ -681,6 +688,18 @@ impl Protocol {
                     self.ready && self.session.is_some(),
                     "assistant output before initialization"
                 );
+                // Each assistant message is one model request; the last one
+                // shows how full the session is.
+                let usage = &value["message"]["usage"];
+                if parent_tool(&value).is_none()
+                    && let Some(input) = usage["input_tokens"].as_u64()
+                {
+                    self.claude_context = Some(
+                        input
+                            + usage["cache_read_input_tokens"].as_u64().unwrap_or(0)
+                            + usage["cache_creation_input_tokens"].as_u64().unwrap_or(0),
+                    );
+                }
                 let parent = parent_tool(&value);
                 if let Some(content) = value["message"]["content"].as_array() {
                     let id = value["message"]["id"].as_str().unwrap_or("assistant");
@@ -769,12 +788,16 @@ impl Protocol {
                     self.ready && self.session.is_some() && self.pending.is_empty(),
                     "Claude completed without valid session or with unresolved approval"
                 );
+                // Claude reports cached prompt tokens apart from input_tokens.
                 self.usage = value["usage"]["input_tokens"]
                     .as_u64()
                     .zip(value["usage"]["output_tokens"].as_u64())
                     .map(|(input_tokens, output_tokens)| Usage {
                         input_tokens,
                         output_tokens,
+                        cache_read_tokens: value["usage"]["cache_read_input_tokens"].as_u64(),
+                        cache_write_tokens: value["usage"]["cache_creation_input_tokens"].as_u64(),
+                        context_tokens: self.claude_context,
                     });
                 step.done = Some(
                     if value["subtype"] == "success" && value["is_error"] == false {

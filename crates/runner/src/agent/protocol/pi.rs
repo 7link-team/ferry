@@ -81,6 +81,9 @@ impl Protocol {
                     .map(|(input_tokens, output_tokens)| Usage {
                         input_tokens,
                         output_tokens,
+                        cache_read_tokens: message["usage"]["cacheRead"].as_u64(),
+                        cache_write_tokens: message["usage"]["cacheWrite"].as_u64(),
+                        ..Default::default()
                     });
             }
             Some("tool_execution_start" | "extension_ui_request") => {

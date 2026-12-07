@@ -1878,3 +1878,24 @@ async fn an_undeliverable_steer_does_not_end_the_turn() {
         .unwrap();
     assert_eq!(outcome, Outcome::Cancelled);
 }
+
+#[test]
+fn claude_usage_keeps_cache_and_the_last_main_request_size_apart() {
+    let (p, _) = claude_fixture();
+    let usage = p.usage().unwrap();
+    assert_eq!((usage.input_tokens, usage.output_tokens), (7, 960));
+    assert_eq!(usage.cache_read_tokens, Some(101_511));
+    assert_eq!(usage.cache_write_tokens, Some(35_014));
+    // The final main-thread request; sub-agent requests do not count.
+    assert_eq!(usage.context_tokens, Some(2 + 201 + 34_813));
+}
+
+#[test]
+fn codex_usage_reports_cached_input_and_context() {
+    let mut p = codex();
+    p.receive(json!({"method":"thread/tokenUsage/updated","params":{"threadId":"thread-a","tokenUsage":{"last":{"inputTokens":120,"cachedInputTokens":100,"outputTokens":4}}}})).unwrap();
+    let usage = p.usage().unwrap();
+    assert_eq!(usage.cache_read_tokens, Some(100));
+    assert_eq!(usage.cache_write_tokens, None, "unknown is not zero");
+    assert_eq!(usage.context_tokens, Some(120));
+}

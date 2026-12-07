@@ -733,6 +733,7 @@ mod tests {
                     usage: Some(agent::Usage {
                         input_tokens: 5,
                         output_tokens: 2,
+                        ..Default::default()
                     }),
                 },
             },

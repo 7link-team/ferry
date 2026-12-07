@@ -303,6 +303,18 @@ fn accumulate_usage(history: &mut History, usage: Option<&Value>) {
             output_tokens: previous
                 .map_or(0, |usage| usage.output_tokens)
                 .checked_add(output)?,
+            // OpenAI-compatible providers count cached tokens inside the
+            // prompt; an unreported figure stays unknown rather than zero.
+            cache_read_tokens: usage
+                .and_then(|usage| usage["prompt_tokens_details"]["cached_tokens"].as_u64())
+                .map(|cached| {
+                    previous
+                        .and_then(|usage| usage.cache_read_tokens)
+                        .unwrap_or(0)
+                        .saturating_add(cached)
+                }),
+            cache_write_tokens: None,
+            context_tokens: Some(input),
         })
     });
     // Missing/partial/overflowing telemetry never changes execution success.
@@ -1911,6 +1923,7 @@ mod tests {
         history.usage = Some(Usage {
             input_tokens: u64::MAX,
             output_tokens: 0,
+            ..Default::default()
         });
         accumulate_usage(
             &mut history,

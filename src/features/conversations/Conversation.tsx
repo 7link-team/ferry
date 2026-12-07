@@ -90,7 +90,7 @@ interface Turn {
   error: string;
   /** Identity of the error message, for the action that answers it. */
   error_key?: string | null;
-  usage: { input_tokens: number; output_tokens: number } | null;
+  usage: import("./TurnActivity").TokenUsage | null;
   decisions: Record<string, Decision>;
   created_at?: number;
   updated_at?: number;

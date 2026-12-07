@@ -7,6 +7,24 @@ import { LONG_TEXT_LIMIT, LongText } from "./LazyDetails";
 import { AutoField, AutoForm, FieldControl } from "../../shared/forms/auto-form";
 import { api, errorText } from "../../shared/api/api";
 
+export type TokenUsage = {
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
+  context_tokens?: number;
+};
+
+/** Cache and context figures, only those the runtime reported. */
+export function usageDetail(usage: TokenUsage) {
+  const parts = [
+    usage.cache_read_tokens !== undefined ? tv("usageCacheRead", { count: usage.cache_read_tokens }) : null,
+    usage.cache_write_tokens !== undefined ? tv("usageCacheWrite", { count: usage.cache_write_tokens }) : null,
+    usage.context_tokens !== undefined ? tv("usageContext", { count: usage.context_tokens }) : null,
+  ].filter(Boolean);
+  return parts.length ? parts.join(" · ") : null;
+}
+
 const tv = (key: string, values?: TextValues) => commonText(`conversations:${key}`, values);
 
 export interface Decision {
@@ -41,7 +59,7 @@ export interface ActivityEvent {
     command_target_id?: string;
   };
   outcome?: string;
-  usage?: { input_tokens: number; output_tokens: number } | null;
+  usage?: TokenUsage | null;
 }
 interface TurnLike {
   state: string;
@@ -438,7 +456,7 @@ export function ExecutionTimeline({
   events: readonly ActivityEvent[];
   decisions: Record<string, Decision>;
   turnState: string;
-  usage: { input_tokens: number; output_tokens: number } | null | undefined;
+  usage: TokenUsage | null | undefined;
   stateLabel: string;
   deciderName?: string;
   viewerId: string;
@@ -527,7 +545,7 @@ export function ExecutionTimeline({
       )}
       {usage && (
         <div className="py-1">
-          {view === "raw" ? <><p>{stateLabel} · {tv("usageLine", { input: usage.input_tokens, output: usage.output_tokens })}</p><LongText value={usage} className="mt-1 max-h-64" /></> : <RawToggle value={usage}><p>{stateLabel} · {tv("usageLine", { input: usage.input_tokens, output: usage.output_tokens })}</p></RawToggle>}
+          {view === "raw" ? <><p>{stateLabel} · {tv("usageLine", { input: usage.input_tokens, output: usage.output_tokens })}</p>{usageDetail(usage) && <p>{usageDetail(usage)}</p>}<LongText value={usage} className="mt-1 max-h-64" /></> : <RawToggle value={usage}><p>{stateLabel} · {tv("usageLine", { input: usage.input_tokens, output: usage.output_tokens })}</p>{usageDetail(usage) && <p>{usageDetail(usage)}</p>}</RawToggle>}
         </div>
       )}
     </div>
