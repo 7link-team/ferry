@@ -10,6 +10,7 @@ import { collaborationApi } from "./api";
 import { AssigneePicker } from "./AssigneePicker";
 import { monthRange, today, weekRange } from "./dates";
 import { BoardView } from "./BoardView";
+import { CalendarView } from "./CalendarView";
 import { OverviewView } from "./OverviewView";
 import { WorkItemDrawer } from "./WorkItemDrawer";
 import { workItemListConfig } from "./WorkItemList";
@@ -72,7 +73,7 @@ export function CollaborationPage({ workspace, permissions, view, viewHref, goTo
   const canCreate = permissions.has("collaboration.create");
   const listConfig = useMemo(() => workItemListConfig(conditions, open), [conditions, open]);
   const focusLabel: Record<string, string> = { blocked: ct("stat.blocked"), overdue: ct("stat.overdue"), due_this_week: ct("stat.dueThisWeek") };
-  const body: ReactNode = view === "overview" ? <OverviewView {...props} /> : view === "board" ? <BoardView {...props} /> : <div key={JSON.stringify(conditions)} className="flex min-h-min min-w-0 flex-col gap-2">
+  const body: ReactNode = view === "overview" ? <OverviewView {...props} /> : view === "board" ? <BoardView {...props} /> : view === "calendar" ? <CalendarView {...props} /> : <div key={JSON.stringify(conditions)} className="flex min-h-min min-w-0 flex-col gap-2">
     {focus && <div><button type="button" data-focus={focus} aria-label={`${focusLabel[focus] ?? focus} · ${ct("focus.clear")}`} onClick={() => setFocus("")} className="inline-flex min-h-11 items-center gap-1.5 rounded-full border bg-accent px-3 text-sm sm:min-h-8">{focusLabel[focus] ?? focus}<X className="size-3.5" /></button></div>}
     {table(listConfig, refreshKey)}
   </div>;

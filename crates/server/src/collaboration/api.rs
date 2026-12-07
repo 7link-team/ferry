@@ -328,8 +328,21 @@ pub async fn list(
     scope.require("collaboration.read")?;
     // `focus` is a key number from the overview (blocked/overdue/due this week).
     let focus = raw.remove("focus").filter(|f| !f.is_empty());
-    let query = ListQuery::parse(&SPEC, &raw)?;
     let mut base = items::Entity::find().filter(items::Column::DeletedAt.eq(0));
+    // Calendar months: due dates are `YYYY-MM-DD` labels, so text order is date order.
+    for (key, after) in [("due_from", true), ("due_to", false)] {
+        if let Some(day) = raw.remove(key).filter(|v| !v.is_empty()) {
+            if model::parse_date(&day).is_none() {
+                return Err(invalid());
+            }
+            base = base.filter(items::Column::DueDate.ne("")).filter(if after {
+                items::Column::DueDate.gte(day)
+            } else {
+                items::Column::DueDate.lte(day)
+            });
+        }
+    }
+    let query = ListQuery::parse(&SPEC, &raw)?;
     if let Some(focus) = focus {
         let ids =
             super::overview::focus_ids_at(&s.db, scope.workspace_id, &focus, db::now()).await?;

@@ -1115,3 +1115,52 @@ async fn assignees_list_members_and_enabled_agents_to_readers() {
     let Json(other) = assignee_options(State(s.clone()), admin(2)).await.unwrap();
     assert_eq!(other["items"].as_array().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn lists_items_due_within_a_calendar_range() {
+    let (_dir, s) = setup().await;
+    for (title, due) in [
+        ("a", "2026-11-30"),
+        ("b", "2026-12-01"),
+        ("c", "2026-12-31"),
+        ("d", "2027-01-01"),
+        ("e", ""),
+    ] {
+        create_item(
+            &s,
+            admin(1),
+            json!({"kind":"task","title":title,"due_date":due}),
+        )
+        .await;
+    }
+    let query = |pairs: &[(&str, &str)]| {
+        Query(
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect::<HashMap<_, _>>(),
+        )
+    };
+    let Json(month) = list(
+        State(s.clone()),
+        admin(1),
+        query(&[
+            ("due_from", "2026-12-01"),
+            ("due_to", "2026-12-31"),
+            ("sort", "due_date"),
+        ]),
+    )
+    .await
+    .unwrap();
+    let titles: Vec<&str> = month["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["b", "c"]);
+    let error = list(State(s.clone()), admin(1), query(&[("due_from", "12/01")]))
+        .await
+        .unwrap_err();
+    assert_eq!(error.0, 400);
+}

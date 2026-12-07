@@ -111,5 +111,8 @@
   "details": ["Work item", "工作项详情", "工作項詳情", "作業項目の詳細", "작업 항목 상세", "Butiran item kerja"],
   "saved": ["Saved.", "已保存。", "已儲存。", "保存しました。", "저장했습니다.", "Disimpan."],
   "number": ["No.", "编号", "編號", "番号", "번호", "No."],
+  "month.previous": ["Previous month", "上个月", "上個月", "前の月", "이전 달", "Bulan sebelumnya"],
+  "month.next": ["Next month", "下个月", "下個月", "次の月", "다음 달", "Bulan berikutnya"],
+  "month.current": ["This month", "本月", "本月", "今月", "이번 달", "Bulan ini"],
   "focus.clear": ["Clear this filter", "清除此筛选", "清除此篩選", "この絞り込みを解除", "이 필터 지우기", "Kosongkan penapis ini"]
 }
