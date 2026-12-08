@@ -10,10 +10,10 @@ export const SEVERITIES = ["critical", "major", "minor"] as const;
  * glance with quick actions; each type then has its own managed list.
  */
 export const VIEW_SECTIONS = ["overview", "board", "calendar"] as const;
-export const PLAN_SECTIONS = ["roadmap", "iterations", "milestones"] as const;
+export const PLAN_SECTIONS = ["milestones", "iterations"] as const;
 export const SECTIONS = [...VIEW_SECTIONS, ...PLAN_SECTIONS, ...KINDS, "knowledge", "files"] as const;
 /** Each section's menu key, which is also its `?view=` value. */
-export const SECTION_KEYS = { overview: "overview", board: "board", calendar: "calendar", goal: "goals", requirement: "requirements", task: "tasks", defect: "defects", knowledge: "knowledge", files: "files", roadmap: "roadmap", iterations: "iterations", milestones: "milestones" } as const;
+export const SECTION_KEYS = { overview: "overview", board: "board", calendar: "calendar", goal: "goals", requirement: "requirements", task: "tasks", defect: "defects", knowledge: "knowledge", files: "files", iterations: "iterations", milestones: "milestones" } as const;
 
 export type Kind = typeof KINDS[number];
 /** Goals and requirements hold other items; their progress comes from them. */
@@ -143,14 +143,6 @@ export interface Iteration {
   created_at: number;
   updated_at: number;
   stats: PlanStats;
-}
-
-export type RoadmapItem = Pick<WorkItem, "id" | "number" | "kind" | "title" | "status" | "progress" | "due_date" | "start_date" | "parent_id" | "overdue">;
-export interface Roadmap {
-  today: string;
-  milestones: (Milestone & { iterations: Iteration[]; items: RoadmapItem[] })[];
-  loose_iterations: Iteration[];
-  unscheduled: RoadmapItem[];
 }
 
 /** The iteration running today, else the next one, else the latest. */

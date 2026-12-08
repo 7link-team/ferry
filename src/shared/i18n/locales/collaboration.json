@@ -1,6 +1,5 @@
 {
   "section.planning": ["Planning", "计划", "計畫", "計画", "계획", "Perancangan"],
-  "nav.roadmap": ["Roadmap", "路线图", "路線圖", "ロードマップ", "로드맵", "Peta jalan"],
   "nav.iterations": ["Iterations", "迭代", "迭代", "イテレーション", "이터레이션", "Iterasi"],
   "nav.milestones": ["Milestones", "里程碑", "里程碑", "マイルストーン", "마일스톤", "Pencapaian"],
   "plan.milestone": ["Milestone", "里程碑", "里程碑", "マイルストーン", "마일스톤", "Pencapaian"],
@@ -42,11 +41,6 @@
   "plan.daysLeft": ["{{count}} days left", "剩 {{count}} 天", "剩 {{count}} 天", "残り {{count}} 日", "{{count}}일 남음", "{{count}} hari lagi"],
   "plan.ended": ["Ended", "已结束", "已結束", "終了", "종료됨", "Tamat"],
   "plan.notStarted": ["Starts {{date}}", "{{date}} 开始", "{{date}} 開始", "{{date}} 開始", "{{date}} 시작", "Mula {{date}}"],
-  "plan.unscheduled": ["No milestone", "未指定里程碑", "未指定里程碑", "マイルストーン未設定", "마일스톤 없음", "Tiada pencapaian"],
-  "plan.unscheduledHelp": ["Goals and requirements not yet due for any milestone.", "尚未指定交付里程碑的目标和需求。", "尚未指定交付里程碑的目標和需求。", "どのマイルストーンにも割り当てられていない目標と要件。", "아직 마일스톤이 지정되지 않은 목표와 요구사항.", "Matlamat dan keperluan tanpa pencapaian."],
-  "plan.scheduleTo": ["Due for milestone", "安排到里程碑", "安排到里程碑", "マイルストーンに割り当て", "마일스톤 지정", "Tetapkan pencapaian"],
-  "plan.looseIterations": ["Iterations without a milestone", "未归属里程碑的迭代", "未歸屬里程碑的迭代", "マイルストーンのないイテレーション", "마일스톤 없는 이터레이션", "Iterasi tanpa pencapaian"],
-  "plan.roadmapEmpty": ["Nothing planned yet. Create a milestone, plan iterations under it, and set goals and requirements to it.", "还没有计划。先新建里程碑，在下面安排迭代，再把目标和需求指定到里程碑。", "還沒有計畫。先新增里程碑，在下面安排迭代，再把目標和需求指定到里程碑。", "まだ計画がありません。マイルストーンを作り、その下にイテレーションを計画し、目標と要件を割り当てましょう。", "아직 계획이 없습니다. 마일스톤을 만들고 그 아래 이터레이션을 계획한 뒤 목표와 요구사항을 지정하세요.", "Belum ada rancangan. Cipta pencapaian, rancang iterasi di bawahnya, dan tetapkan matlamat serta keperluan kepadanya."],
   "plan.deliverables": ["Goals and requirements", "交付的目标和需求", "交付的目標和需求", "目標と要件", "목표와 요구사항", "Matlamat dan keperluan"],
   "plan.today": ["Today", "今天", "今天", "今日", "오늘", "Hari ini"],
   "plan.removeConfirm": ["Delete", "删除", "刪除", "削除", "삭제", "Padam"],

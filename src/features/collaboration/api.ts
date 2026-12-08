@@ -1,5 +1,5 @@
 import { api } from "../../shared/api/api";
-import type { Assignee, Iteration, Milestone, Overview, Roadmap, Status, WorkItem, WorkItemEvent } from "./types";
+import type { Assignee, Iteration, Milestone, Overview, Status, WorkItem, WorkItemEvent } from "./types";
 
 const base = (workspace: string) => `/workspaces/${encodeURIComponent(workspace)}`;
 const item = (workspace: string, id: string) => `${base(workspace)}/work-items/${encodeURIComponent(id)}`;
@@ -48,6 +48,5 @@ export const collaborationApi = {
     api<{ moved: number }>(`${base(workspace)}/iterations/${encodeURIComponent(id)}/carry-over`, post({ to_iteration_id: to })),
   burndown: (workspace: string, id: string) =>
     api<{ total: number; today: string; days: { day: string; remaining: number | null; ideal: number }[] }>(`${base(workspace)}/iterations/${encodeURIComponent(id)}/burndown`),
-  roadmap: (workspace: string) => api<Roadmap>(`${base(workspace)}/roadmap`),
   assignees: (workspace: string) => api<{ items: Assignee[] }>(`${base(workspace)}/work-items-assignees`),
 };

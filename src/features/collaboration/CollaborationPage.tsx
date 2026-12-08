@@ -11,7 +11,6 @@ import { FilesPage } from "../files/FilesPage";
 import { IterationsView } from "./IterationsView";
 import { milestoneListConfig } from "./MilestoneList";
 import { PlanDialog, type PlanKind, type PlanValue } from "./PlanDialog";
-import { RoadmapView } from "./RoadmapView";
 import { KindIcon } from "./StatusBadge";
 import { collaborationApi } from "./api";
 import { AssigneePicker } from "./AssigneePicker";
@@ -145,11 +144,6 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
 
   const plan = (kind: PlanKind, value: PlanValue) => setPlanning({ kind, value });
   const planDialog = planning && <PlanDialog workspace={workspace} kind={planning.kind} value={planning.value} milestones={milestones} permissions={permissions} onClose={() => setPlanning(null)} onSaved={changed} />;
-  if (section === "roadmap") return <>
-    {alert}
-    <RoadmapView workspace={workspace} permissions={permissions} refreshKey={refreshKey} changed={changed} plan={plan} showIteration={id => goTo("iterations", { iteration: id })} openItem={setOpened} />
-    {drawer}{planDialog}
-  </>;
   if (section === "iterations") return <>
     {alert}
     <IterationsView {...props} iterations={iterations} milestones={milestones} selected={iterationId} select={setIterationId} plan={plan} />

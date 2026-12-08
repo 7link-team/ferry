@@ -1,7 +1,8 @@
 /**
- * Delivery planning end to end: a milestone from the roadmap, iterations
- * under it with suggested dates, planning tasks from the pool, burndown,
- * carrying unfinished work over, scheduling a requirement, phone layout.
+ * Delivery planning end to end: a milestone from the milestones list,
+ * iterations under it with suggested dates, planning tasks from the pool,
+ * burndown, carrying unfinished work over, scheduling a requirement, phone
+ * layout.
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -67,16 +68,17 @@ try {
   const today = new Date().toISOString().slice(0, 10);
   const plus = days => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
 
-  // Roadmap starts empty and creates a milestone.
+  // The old roadmap link opens the milestones list, which starts empty.
   await page.goto(`${origin}${base}?view=roadmap`);
-  await page.getByText('还没有计划').waitFor();
+  await page.getByText('还没有里程碑', { exact: false }).waitFor();
+  assert.equal(await page.locator('a[href*="view=roadmap"]').count(), 0, 'no roadmap entry');
   await page.getByRole('button', { name: '新建里程碑' }).click();
   let dialog = page.locator('[data-plan-dialog="milestones"]');
   await dialog.getByLabel('名称').fill('v1.0 上线');
   await dialog.getByLabel('截止日期').fill(plus(40));
   await dialog.getByRole('button', { name: '创建' }).click();
   await dialog.waitFor({ state: 'detached' });
-  await page.locator('[data-roadmap-milestone]').first().waitFor();
+  await page.locator('[data-resource-list]').getByText('v1.0 上线').waitFor();
 
   // Iterations: create the first one with suggested dates under the milestone.
   await page.goto(`${origin}${base}?view=iterations`);
@@ -96,7 +98,7 @@ try {
   await dialog.getByRole('button', { name: '创建' }).click();
   await dialog.waitFor({ state: 'detached' });
 
-  // Work to plan: a requirement for the roadmap and tasks in the pool.
+  // Work to plan: a requirement for the milestone and tasks in the pool.
   const goal = await post(`${root}/work-items`, { kind: 'goal', title: '发布 1.0' });
   const requirement = await post(`${root}/work-items`, { kind: 'requirement', title: '登录改版', parent_id: goal.id });
   const a = await post(`${root}/work-items`, { kind: 'task', title: '登录页', parent_id: requirement.id, estimate_minutes: 120 });
@@ -127,39 +129,37 @@ try {
   detail = await get(`${root}/iterations/${first}`);
   assert.deepEqual([detail.stats.total, detail.stats.done, detail.stats.progress], [1, 1, 100]);
 
-  // The task drawer shows its iteration; a requirement gets a milestone from the roadmap.
+  // The task drawer shows its iteration; a requirement gets a milestone in its drawer.
   await page.goto(`${origin}${base}?view=tasks&item=${a.id}`);
   // The options load beside the item; wait for both.
   await page.waitForFunction(id => document.querySelector('#wi-iteration')?.value === id, first);
-  await page.goto(`${origin}${base}?view=roadmap`);
-  const unscheduled = page.locator('[data-unscheduled]');
-  await unscheduled.getByText('登录改版').waitFor();
-  await unscheduled.getByLabel(/安排到里程碑 · #\d+/).filter({ has: page.locator('option') }).nth(1).selectOption({ label: 'v1.0 上线' });
-  await page.locator('[data-roadmap-milestone] [data-deliverable]').filter({ hasText: '登录改版' }).waitFor();
-  assert.equal(await page.locator('[data-roadmap-iteration]').count(), 2);
-  await shot('roadmap');
+  await page.goto(`${origin}${base}?view=requirements&item=${requirement.id}`);
+  await page.locator('#wi-milestone option').filter({ hasText: 'v1.0 上线' }).waitFor({ state: 'attached' });
+  await page.locator('#wi-milestone').selectOption({ label: (await page.locator('#wi-milestone option').filter({ hasText: 'v1.0 上线' }).textContent()).trim() });
+  await page.getByRole('button', { name: '保存', exact: true }).click();
+  const milestone = (await get(`${root}/milestones`)).items[0].id;
+  for (let tries = 0; (await get(`${root}/work-items/${requirement.id}`)).milestone_id !== milestone; tries++) {
+    assert(tries < 50, 'requirement scheduled to the milestone');
+    await new Promise(done => setTimeout(done, 200));
+  }
 
-  // Milestones list: a tab of the roadmap, no longer its own menu entry.
-  assert.equal(await page.locator('nav a[href*="view=milestones"]').filter({ hasText: '里程碑' }).count(), 1, 'one milestones tab');
-  const tabs = page.getByRole('navigation', { name: /路线图/ });
-  assert.equal(await tabs.locator('a[aria-current="page"]').textContent(), '路线图');
-  await tabs.getByRole('link', { name: '里程碑' }).click();
+  // Milestones list shows the milestone with its iterations counted.
+  await page.goto(`${origin}${base}?view=milestones`);
   await page.locator('[data-resource-list]').getByText('v1.0 上线').waitFor();
-  assert.equal(await tabs.locator('a[aria-current="page"]').textContent(), '里程碑');
   await shot('milestones');
 
-  // Phone: roadmap and iteration fit.
+  // Phone: milestones and iteration fit.
   const phone = await browser.newContext({ locale: 'zh-CN', viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   await phone.addCookies(await context.cookies());
   const small = await phone.newPage();
-  for (const view of ['roadmap', 'iterations']) {
+  for (const view of ['milestones', 'iterations']) {
     await small.goto(`${origin}${base}?view=${view}`);
     await small.waitForLoadState('networkidle').catch(() => {});
     assert(await small.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), `${view} fits a phone`);
     await shot(`phone-${view}`, small);
   }
   await phone.close();
-  console.log('roadmap, milestones, iterations, pool, burndown and carry-over verified');
+  console.log('milestones, iterations, pool, burndown and carry-over verified');
 } finally {
   await browser?.close();
   await vite?.close();

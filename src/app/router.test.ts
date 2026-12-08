@@ -138,6 +138,8 @@ it("opens the collaboration section named in the link", () => {
     expect(parse(url.pathname, url.search)).toMatchObject({ group: "collaboration", item: view, mode: "list" });
   }
   expect(parse(`/en-US/workspaces/${workspace}/work-items`, "")).toMatchObject({ item: "overview" });
+  // The roadmap was folded into the milestones list; old links land there.
+  expect(parse(`/en-US/workspaces/${workspace}/work-items`, "?view=roadmap")).toMatchObject({ item: "milestones" });
 });
 
 it("round trips explicit locale deep links and account routes", () => {

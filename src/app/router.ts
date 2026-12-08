@@ -52,7 +52,8 @@ function parseRoute(pathname: string, search: string): Route {
     const candidates = nav.flatMap(group => group.items
       .filter(item => resourceName(item.resource) === resource)
       .map(item => ({ group, item })));
-    const view = new URLSearchParams(search).get("view");
+    // The roadmap view was folded into the milestones list.
+    const view = new URLSearchParams(search).get("view")?.replace(/^roadmap$/, "milestones");
     const selected = candidates.find(({item})=>workflowKind && item.params?.workflow_kind===workflowKind)
       ?? candidates.find(({ item }) => view && item.params?.view === view)
       ?? candidates.find(({ item }) => scope && item.params?.scope === scope)
