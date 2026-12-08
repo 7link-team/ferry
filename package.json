@@ -2,6 +2,7 @@
   "name": "ferry",
   "version": "0.16.7-alpha",
   "private": true,
+  "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "scripts": {
     "build:launcher": "vite build --config desktop/vite.config.ts",

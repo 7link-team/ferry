@@ -1,5 +1,7 @@
 # Ferry
 
+[English](README.md) · **简体中文** · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Bahasa Melayu](README.ms.md)
+
 **自托管的运维与工作流平台。** 在同一个工作空间中管理主机、仓库、构建、节点工作流和应用部署。
 
 [![Build](https://github.com/7link-team/ferry/actions/workflows/build.yml/badge.svg)](https://github.com/7link-team/ferry/actions/workflows/build.yml)
@@ -21,7 +23,8 @@
 | 仓库与代码洞察 | 外部代码平台授权、仓库事件与通知，提交统计、作者昵称映射和提交热力图 |
 | 应用部署 | Compose、Docker、systemd、Swarm，主机与主机组部署，差异预览、历史版本和回滚 |
 | 系统维护 | 定时任务、报警监控，字典与配置项，按类型编辑、模板和 CSV / XLSX 导入导出 |
-| 平台与协作 | 工作空间隔离、成员与角色、凭据，平台账号、邮件模板、登录防护与系统监控 |
+| AI 与协作 | Agent 会话（CLI / API 模型），工作项树与看板、路线图，Agent 跟踪工作并请求人工介入，知识库与语义检索，文件库 |
+| 平台管理 | 工作空间隔离、成员与角色、凭据，平台账号、邮件模板、登录防护与系统监控 |
 
 提供简体中文、繁体中文、英语、日语、韩语和马来语，以及多套主题、明暗模式和跟随系统设置。
 
@@ -139,6 +142,10 @@ npm test
 - [Runner 安装、运行与升级](docs/plans/t16-runner-lifecycle.md)
 - [桌面应用更新](docs/plans/t17-desktop-unattended-updates.md)
 - [阶段实现与验收记录](docs/archive/implementation/t12-product-completion.md)
+
+## 许可证
+
+Ferry 采用 [PolyForm Noncommercial License 1.0.0](LICENSE.md) 许可。可在非商业用途下使用、修改和分发：个人使用、学习研究，以及慈善机构、教育机构、公共研究机构和政府机构使用。任何商业用途需另行取得商业授权，请通过 [Issues](https://github.com/7link-team/ferry/issues) 联系维护者。
 
 ## 反馈与参与
 
