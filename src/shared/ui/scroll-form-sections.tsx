@@ -77,13 +77,13 @@ export function ScrollFormSections({ name, sections, footer }: { name: string; s
   return <div ref={root} className="relative min-w-0" data-scroll-form-sections>
     <ResourceHeading name={name} />
     <div className="flex min-w-0 flex-col gap-4 md:flex-row">
-      <nav data-section-navigation aria-label={commonText("form.categories")} className="sticky top-[var(--resource-heading-height,0px)] z-10 flex shrink-0 flex-wrap gap-1 border-b bg-background py-2 md:max-h-[65dvh] md:w-40 md:flex-col md:flex-nowrap md:self-start md:overflow-y-auto md:border-b-0">
+      <nav data-section-navigation aria-label={commonText("form.categories")} className="sticky top-[var(--resource-heading-height,0px)] z-10 flex shrink-0 flex-wrap gap-1 border-b bg-background py-2 md:max-h-[calc(100dvh-10rem)] md:w-40 md:flex-col md:flex-nowrap md:self-start md:overflow-y-auto md:border-b-0">
         {sections.map(section => {
           const params = new URLSearchParams(location.search); params.set("section", section.key); params.delete("at");
           return <a key={section.key} href={`${location.pathname}?${params}`} aria-current={active === section.key ? "location" : undefined} aria-controls={`${prefix}-${section.key}`} onClick={event => {
             if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
             event.preventDefault(); go(section.key);
-          }} className={`flex min-h-11 items-center rounded-md px-3 py-2 text-sm break-words focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${active === section.key ? "bg-accent font-medium text-accent-foreground" : "text-foreground hover:bg-accent"}`}>{section.label}</a>;
+          }} className={`flex min-h-11 items-center rounded-md px-3 py-2 text-sm break-words md:min-h-9 md:py-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${active === section.key ? "bg-accent font-medium text-accent-foreground" : "text-foreground hover:bg-accent"}`}>{section.label}</a>;
         })}
       </nav>
       <div className="min-w-0 flex-1 space-y-5 pt-3" data-form-content>
