@@ -219,6 +219,21 @@ try {
   await roots.getByRole('button', { name: /知识库文件/ }).click();
   await rows.filter({ hasText: '测试空间' }).locator('button[title="测试空间"]').last().dblclick();
   await rows.filter({ hasText: 'shot.png' }).waitFor();
+  // A document lists there as Markdown, with its history to look at.
+  const guide = rows.filter({ hasText: '验收指南.md' });
+  await guide.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '历史版本' }).click();
+  const history = page.locator('[data-file-versions]');
+  await history.locator('[data-version-current="true"]').waitFor();
+  assert((await history.locator('[data-version]').count()) >= 2, 'the document history shows');
+  await history.getByText('知识库文档请到知识库中恢复', { exact: false }).waitFor();
+  assert.equal(await history.getByRole('button', { name: '恢复为当前版本' }).count(), 0);
+  await history.locator('[data-version]').nth(1).getByRole('button', { name: '打开' }).click();
+  // History: restored text now, the edit before it, then the first text.
+  await page.getByText('新版内容', { exact: false }).last().waitFor();
+  await shot('library-versions');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
   // Attachments are read-only: they open and copy, but never move to the trash from here.
   await roots.getByRole('button', { name: /附件/ }).click();
   const used = rows.filter({ hasText: 'demo.mp4' });

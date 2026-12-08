@@ -504,3 +504,50 @@ async fn workspace_limits_override_the_platform_and_show_usage() {
     assert!(workspace_limits(&json!({"file_total_bytes": 0})).is_err());
     assert_eq!(workspace_limits(&json!({"file_total_bytes": null})).unwrap()["file_total_bytes"], Value::Null);
 }
+
+#[tokio::test]
+async fn versions_list_open_and_restore() {
+    let (_dir, s) = setup().await;
+    let root = roots(&s, admin(1)).await[0]["id"].as_str().unwrap().to_owned();
+    let a = id(&mkdir(&s, &root, "A").await);
+    let b = id(&mkdir(&s, &root, "B").await);
+    let first = id(&upload(&s, &b, "plan.txt", "first").await);
+    let second = id(&upload(&s, &a, "plan.txt", "second").await);
+    op(&s, json!({"action":"copy","destination_id":b,"sources":[second],"file_policy":"overwrite"})).await;
+    let list = call(&s, "GET", &format!("/files/{first}/versions"), Value::Null).await;
+    let items = list["data"]["items"].as_array().unwrap_or_else(|| panic!("{list}")).clone();
+    assert_eq!(items.len(), 2, "{list}");
+    assert_eq!(items[0]["number"], 2);
+    assert_eq!(items[0]["current"], true);
+    assert_eq!(list["data"]["restorable"], true);
+    let older = items[1]["id"].as_str().unwrap().to_owned();
+    let text = call(&s, "GET", &format!("/files/{first}/versions/{older}/content?disposition=inline"), Value::Null).await;
+    assert_eq!(text["data"]["text"], "first", "{text}");
+    // Restoring needs the revision the caller saw, and adds a version.
+    let revision = list["data"]["revision"].as_i64().unwrap();
+    let stale = call(&s, "POST", &format!("/files/{first}/versions/{older}/restore"), json!({"revision": revision - 1})).await;
+    assert_eq!(stale["data"]["code"], 102002, "{stale}");
+    let restored = call(&s, "POST", &format!("/files/{first}/versions/{older}/restore"), json!({"revision": revision})).await;
+    assert_eq!(restored["data"]["version"], 3, "{restored}");
+    let now = call(&s, "GET", &format!("/files/{first}/content?disposition=inline"), Value::Null).await;
+    assert_eq!(now["data"]["text"], "first");
+    assert_eq!(call(&s, "GET", &format!("/files/{first}/versions"), Value::Null).await["data"]["items"].as_array().unwrap().len(), 3);
+    // Someone who may not read it sees no versions.
+    let mine = roots(&s, admin(1)).await[1]["id"].as_str().unwrap().to_owned();
+    let private = id(&upload(&s, &mine, "own.txt", "x").await);
+    assert_ne!(call_as(&s, other_user(77), "GET", &format!("/files/{private}/versions"), Value::Null).await["status"], 200);
+
+    // A knowledge document lists its document history, read-only.
+    let doc = id(&call(&s, "POST", "/knowledge-docs", json!({"kind": "doc", "title": "说明", "body": "v1"})).await);
+    call(&s, "PATCH", &format!("/knowledge-docs/{doc}"), json!({"body": "v2"})).await;
+    let list = call(&s, "GET", &format!("/files/{doc}/versions"), Value::Null).await;
+    let items = list["data"]["items"].as_array().unwrap_or_else(|| panic!("{list}")).clone();
+    assert_eq!(items.len(), 2, "{list}");
+    assert_eq!(list["data"]["restorable"], false);
+    let older = items[1]["id"].as_str().unwrap().to_owned();
+    let text = call(&s, "GET", &format!("/files/{doc}/versions/{older}/content?disposition=inline"), Value::Null).await;
+    assert_eq!(text["data"]["text"], "v1", "{text}");
+    let current = call(&s, "GET", &format!("/files/{doc}/versions/{doc}/content?disposition=inline"), Value::Null).await;
+    assert_eq!(current["data"]["text"], "v2", "{current}");
+    assert_ne!(call(&s, "POST", &format!("/files/{doc}/versions/{older}/restore"), json!({"revision": 1})).await["status"], 200);
+}

@@ -8,11 +8,13 @@
 //! - `GET|PATCH|DELETE /files/{id}`: an entry; rename or restore; trash.
 //! - `GET /files/{id}/items`: a directory's place and children.
 //! - `GET /files/{id}/content`: the bytes (ranges supported).
+//! - `GET /files/{id}/versions`, version content and restore (see [`history`]).
 //! - `GET /files/{root}/-/{path}`: an entry by path.
 //! - `POST /file-operations`: copy or move (see [`ops`]).
 //!
 //! Failures that clients branch on carry a `code`: 102001 (restore name
 //! taken), 102002 (tree changed since read), 102003 (conflicts to decide).
+pub(crate) mod history;
 pub(crate) mod name;
 pub(crate) mod ops;
 pub(crate) mod sources;
@@ -434,14 +436,21 @@ pub struct Disposition {
     disposition: Option<String>,
 }
 
+impl Disposition {
+    /// Whether the bytes download rather than show.
+    pub(crate) fn attachment(&self) -> FResult<bool> {
+        match self.disposition.as_deref() {
+            None | Some("attachment") => Ok(true),
+            Some("inline") => Ok(false),
+            _ => Err(tree::invalid()),
+        }
+    }
+}
+
 /// The current content of a file (or a read-only file's bytes).
 pub async fn content(State(s): State<AppState>, scope: Scope, Path((_, id)): Path<(String, Id)>, Query(q): Query<Disposition>, headers: HeaderMap) -> FResult<Response> {
     let ws = i64::from(scope.workspace_id);
-    let attachment = match q.disposition.as_deref() {
-        None | Some("attachment") => true,
-        Some("inline") => false,
-        _ => return Err(tree::invalid()),
-    };
+    let attachment = q.attachment()?;
     let (name, asset, mime) = match tree::node(&s.db, ws, id.into()).await? {
         Some(_) => {
             let (row, _) = tree::authorized(&s.db, &scope, id.into(), Action::Read).await?;
@@ -510,7 +519,16 @@ async fn artifact_content(s: &AppState, ws: i64, id: i64) -> FResult<tempfile::N
     Ok(copy)
 }
 
-async fn respond(content: tempfile::NamedTempFile, name: &str, mime: &str, headers: &HeaderMap, attachment: bool) -> FResult<Response> {
+/// A read-only file's current bytes, wherever they are kept.
+pub(crate) async fn virtual_or_asset(s: &AppState, scope: &Scope, v: &sources::Virtual) -> FResult<tempfile::NamedTempFile> {
+    if v.source != sources::Source::Asset {
+        return virtual_content(s, scope, v).await;
+    }
+    let backend = ArtifactStore::for_state(s).await?;
+    Ok(store(s, &backend).read_file(&s.db, i64::from(scope.workspace_id), v.asset_id).await?)
+}
+
+pub(crate) async fn respond(content: tempfile::NamedTempFile, name: &str, mime: &str, headers: &HeaderMap, attachment: bool) -> FResult<Response> {
     let name = name.to_owned();
     let mut response = crate::workflows::media::media_file_response(content, mime, headers, attachment.then_some(name.as_str())).await?;
     response.headers_mut().insert(

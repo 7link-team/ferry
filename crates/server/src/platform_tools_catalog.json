@@ -3158,6 +3158,38 @@
     ]
   },
   {
+    "path": "/files/{id}/versions",
+    "method": "GET",
+    "handler": "files::history::list",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn list(State(s): State<AppState>, scope: Scope, Path((_, id)): Path<(String, Id)>) -> FResult<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [],
+    "documentation": "Versions of a file, newest first; `restorable` when the caller may restore one."
+  },
+  {
+    "path": "/files/{id}/versions/{version}/content",
+    "method": "GET",
+    "handler": "files::history::content",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn content(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id, version)): Path<(String, Id, Id)>,\n    Query(q): Query<Disposition>,\n    headers: HeaderMap,\n) -> FResult<Response>",
+    "definitions": [],
+    "permission_checks": [],
+    "documentation": "The bytes of one version."
+  },
+  {
+    "path": "/files/{id}/versions/{version}/restore",
+    "method": "POST",
+    "handler": "files::history::restore",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn restore(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id, version)): Path<(String, Id, Id)>,\n    Json(body): Json<Restore>,\n) -> FResult<Json<Value>>",
+    "definitions": [
+      "struct Restore {\n    revision: i64,\n}"
+    ],
+    "permission_checks": [],
+    "documentation": "Makes an earlier version's content the file's new current version; the\nversions in between stay."
+  },
+  {
     "path": "/health-checks",
     "method": "GET",
     "handler": "list",

@@ -29,6 +29,7 @@ import {
   FolderPlus,
   FolderOpen,
   Grid2X2,
+  History,
   Info,
   List,
   LoaderCircle,
@@ -97,6 +98,7 @@ import {
   fileBrowserViewState,
 } from "./file-browser-model"
 import { FilePreviewDialog } from "./file-preview"
+import { FileVersionsDialog, type FileVersionsApi } from "./file-versions"
 import { FileTypeIcon, FileVisual } from "./file-type-icon"
 
 export type FileBrowserProps = {
@@ -166,6 +168,8 @@ export type FileBrowserProps = {
   searchOnServer?: boolean | undefined
   /** Extra controls under the roots. */
   sidebarFooter?: ReactNode | undefined
+  /** A file's versions: look at, download and restore earlier ones. */
+  fileVersions?: FileVersionsApi | undefined
   /** File types the upload picker offers. */
   uploadAccept?: string | undefined
   /** More things to do with an entry, in its menus after rename. */
@@ -337,6 +341,7 @@ function FileBrowserBody({
   withoutRecycleBin,
   searchOnServer,
   sidebarFooter,
+  fileVersions,
   uploadAccept,
   nodeActions,
   selectionMode,
@@ -379,6 +384,7 @@ function FileBrowserBody({
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [anchor, setAnchor] = useState<string | null>(null)
   const [detailsID, setDetailsID] = useState<string | null>(null)
+  const [versionsNode, setVersionsNode] = useState<FileBrowserNode | null>(null)
   const [previewNode, setPreviewNode] = useState<FileBrowserNode | null>(
     () =>
       nodes.find(
@@ -1407,6 +1413,14 @@ function FileBrowserBody({
                                       {tf("copyLink")}
                                     </DropdownMenuItem>
                                   )}
+                                  {fileVersions && (
+                                    <DropdownMenuItem
+                                      onClick={() => setVersionsNode(node)}
+                                    >
+                                      <History className="mr-2 size-4" />
+                                      {tf("versions")}
+                                    </DropdownMenuItem>
+                                  )}
                                   </>
                                 )}
                                 {!recycleBin && (
@@ -1523,6 +1537,14 @@ function FileBrowserBody({
                                   >
                                     <Link2 className="mr-2 size-4" />
                                     {tf("copyLink")}
+                                  </ContextMenuItem>
+                                )}
+                                {fileVersions && (
+                                  <ContextMenuItem
+                                    onClick={() => setVersionsNode(node)}
+                                  >
+                                    <History className="mr-2 size-4" />
+                                    {tf("versions")}
                                   </ContextMenuItem>
                                 )}
                                 </>
@@ -1729,6 +1751,14 @@ function FileBrowserBody({
             {properties}
           </SheetContent>
         </Sheet>
+        {versionsNode && fileVersions && (
+          <FileVersionsDialog
+            node={versionsNode}
+            api={fileVersions}
+            onRestored={() => onRefresh?.()}
+            onClose={() => setVersionsNode(null)}
+          />
+        )}
         {previewNode && onPreview && (
           <FilePreviewDialog
             key={`${previewNode.id}:${previewNode.revision}`}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { toast } from "sonner"
 import { announce, snapshot, subscribe } from "../../shared/routing/url-state"
 import { fileMarkdown, treeFileURL } from "../collaboration/knowledge-api"
@@ -37,6 +37,7 @@ import {
   type FileUsage,
 } from "./api"
 import { StorageUsage } from "./storage-usage"
+import type { FileVersionsApi } from "./file-versions"
 import {
   confirmedFileOperation,
   executeFileOperation,
@@ -306,8 +307,8 @@ export function FilesPage({
     if (!sourceParentID || !nodes.length) return
     setClipboard({ action, nodes: [...nodes], sourceParentID, scopeKey })
   }
-  const download = async (node: FileBrowserNode) => {
-    const blob = await api.downloadFile(node.id)
+  const download = async (node: FileBrowserNode, version?: string) => {
+    const blob = version ? await api.downloadFileVersion(node.id, version) : await api.downloadFile(node.id)
     const url = URL.createObjectURL(blob)
     const anchor = document.createElement("a")
     anchor.href = url
@@ -315,6 +316,19 @@ export function FilesPage({
     anchor.click()
     URL.revokeObjectURL(url)
   }
+  const fileVersions = useMemo<FileVersionsApi>(
+    () => ({
+      list: (node) => filesApi(workspace).fileVersions(node.id),
+      load: (node, version, maxBytes, signal) => filesApi(workspace).previewFileVersion(node.id, version, maxBytes, signal),
+      download: (node, version) => download(node, version),
+      restore: async (node, version, revision) => {
+        await filesApi(workspace).restoreFileVersion(node.id, version, revision)
+        refresh()
+      },
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [workspace]
+  )
   const copyLink = async (node: FileBrowserNode) => {
     try {
       await navigator.clipboard.writeText(
@@ -565,6 +579,7 @@ export function FilesPage({
             : undefined
         }
         onCopyLink={!recycleBin && canRead ? copyLink : undefined}
+        fileVersions={!recycleBin && canRead ? fileVersions : undefined}
         onPreview={!recycleBin && canRead ? preview : undefined}
         onDownloadSelected={
           !recycleBin && canRead

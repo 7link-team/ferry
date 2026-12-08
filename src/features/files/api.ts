@@ -40,6 +40,18 @@ export type FileEntryView = {
   restore_path?: FilePathView[] | null | undefined;
   readonly?: boolean | undefined;
 };
+/** One saved content of a file. */
+export type FileVersion = {
+  id: string;
+  number: number;
+  current: boolean;
+  created_at: string;
+  created_by_name?: string | null | undefined;
+  size: number;
+  mime: string;
+};
+/** A file's versions, newest first; `restorable` when the caller may restore one. */
+export type FileVersions = { items: FileVersion[]; restorable: boolean; revision?: number | undefined };
 /** What a workspace's files take and its limits (null: unlimited). */
 export type FileUsage = { used_bytes: number; total_bytes: number | null; upload_bytes: number | null };
 export type FilePage = { items: FileEntryView[] | null; next_after?: string | undefined; usage?: FileUsage | undefined };
@@ -203,6 +215,8 @@ export function filesApi(workspace: string) {
     return text ? `?${text}` : "";
   };
   const content = (id: string, disposition?: "inline" | "attachment") => `${root}/files/${encodeURIComponent(id)}/content${disposition ? `?disposition=${disposition}` : ""}`;
+  const versionContent = (id: string, version: string, disposition?: "inline") =>
+    `${root}/files/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}/content${disposition ? `?disposition=${disposition}` : ""}`;
   return {
     files: (after = "", state: "active" | "trashed" = "active") =>
       request<FilePage>(`${root}/files${query({ state: state === "trashed" ? state : undefined, limit: 100, after })}`),
@@ -235,6 +249,12 @@ export function filesApi(workspace: string) {
     downloadFile: (id: string) => download(content(id)),
     fileContentURL: (id: string) => content(id, "inline"),
     previewFile: (id: string, maxBytes: number, signal?: AbortSignal) => download(content(id, "inline"), { maxBytes, signal }),
+    fileVersions: (id: string) => request<FileVersions>(`${root}/files/${encodeURIComponent(id)}/versions`),
+    previewFileVersion: (id: string, version: string, maxBytes: number, signal?: AbortSignal) =>
+      download(versionContent(id, version, "inline"), { maxBytes, signal }),
+    downloadFileVersion: (id: string, version: string) => download(versionContent(id, version)),
+    restoreFileVersion: (id: string, version: string, revision: number) =>
+      request<FileEntryView>(`${root}/files/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}/restore`, { method: "POST", body: JSON.stringify({ revision }) }),
     renameFileEntry: (id: string, revision: number, name: string) =>
       request<FileEntryView>(`${root}/files/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ name, revision }) }),
     restoreFileEntry: (id: string, revision: number, name?: string) =>
