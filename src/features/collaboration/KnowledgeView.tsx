@@ -386,10 +386,12 @@ function DocumentDialog({ workspace, id, permissions, people, folders, docHref, 
               {canEdit && <Button size="sm" className="min-h-11 sm:min-h-8" disabled={busy} onClick={() => void publish()}><CheckCircle2 className="size-4" />{ct("knowledge.publish")}</Button>}
             </div>}
             {history && <section aria-label={ct("knowledge.history")} data-history className="rounded-lg border">
-              {!history.length ? <p className="px-3 py-3 text-sm text-muted-foreground">{ct("knowledge.noHistory")}</p>
+              {history.length < 2 ? <p className="px-3 py-3 text-sm text-muted-foreground">{ct("knowledge.noHistory")}</p>
                 : <ul className="flex max-h-56 flex-col divide-y overflow-y-auto">{history.map(version => <li key={version.id}>
-                  <button type="button" aria-current={viewing?.id === version.id ? "true" : undefined} onClick={() => void run(async () => setViewing(await knowledgeApi.version(workspace, doc.id, version.id)))} className={cn("flex min-h-11 w-full min-w-0 items-center gap-2 px-3 text-left text-sm hover:bg-accent sm:min-h-9", viewing?.id === version.id && "bg-accent")}>
-                    <span className="min-w-0 flex-1 truncate">{version.title}</span>
+                  <button type="button" data-version-current={version.current ? "true" : undefined} aria-current={(version.current ? !viewing : viewing?.id === version.id) ? "true" : undefined}
+                    onClick={() => version.current ? setViewing(null) : void run(async () => setViewing(await knowledgeApi.version(workspace, doc.id, version.id)))}
+                    className={cn("flex min-h-11 w-full min-w-0 items-center gap-2 px-3 text-left text-sm hover:bg-accent sm:min-h-9", (version.current ? !viewing : viewing?.id === version.id) && "bg-accent")}>
+                    <span className="min-w-0 flex-1 truncate">{version.title}{version.current && <span className="ml-2 rounded-full border px-1.5 py-0.5 text-xs text-muted-foreground">{ct("knowledge.currentVersion")}</span>}</span>
                     <span className="shrink-0 text-xs text-muted-foreground">{ct("knowledge.versionBy", { name: version.created_by_name ?? version.created_by, time: formatDate(version.created_at, timezone) })}</span>
                   </button>
                 </li>)}</ul>}

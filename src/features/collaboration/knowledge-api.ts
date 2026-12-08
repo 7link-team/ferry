@@ -38,6 +38,8 @@ export interface KnowledgeVersion {
   created_by: string;
   created_by_name?: string | null;
   length: number;
+  /** The document as it is now (the list's first entry). */
+  current?: boolean;
   /** Only when one version is read. */
   body?: string;
 }

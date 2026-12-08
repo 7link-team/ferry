@@ -1930,10 +1930,13 @@ mod knowledge_base {
             .await
             .unwrap();
         let items = list["items"].as_array().unwrap();
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0]["created_by_name"], "Owner 1");
-        let newest: Id = serde_json::from_value(items[0]["id"].clone()).unwrap();
-        let oldest: Id = serde_json::from_value(items[1]["id"].clone()).unwrap();
+        // The document as it is now first, then each earlier text.
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0]["current"], true);
+        assert_eq!(items[0]["length"], "third".len());
+        assert_eq!(items[1]["created_by_name"], "Owner 1");
+        let newest: Id = serde_json::from_value(items[1]["id"].clone()).unwrap();
+        let oldest: Id = serde_json::from_value(items[2]["id"].clone()).unwrap();
         let Json(v) =
             knowledge::version(State(s.clone()), viewer(1), Path(("1".into(), id, newest)))
                 .await

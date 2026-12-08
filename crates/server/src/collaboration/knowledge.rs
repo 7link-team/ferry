@@ -575,20 +575,31 @@ pub async fn versions(
         .order_by_desc(versions::Column::CreatedAt)
         .order_by_desc(versions::Column::Id)
         .all(&s.db)
-        .await?;
+        .await?
+        .into_iter()
+        // The blank state a new document starts from is no version to go back to.
+        .filter(|v| !v.body.trim().is_empty())
+        .collect::<Vec<_>>();
     let people: std::collections::HashMap<i64, String> = users::Entity::find()
-        .filter(users::Column::Id.is_in(rows.iter().map(|v| v.created_by).collect::<Vec<_>>()))
+        .filter(users::Column::Id.is_in(rows.iter().map(|v| v.created_by).chain([d.updated_by]).collect::<Vec<_>>()))
         .all(&s.db)
         .await?
         .into_iter()
         .map(|u| (u.id, u.name))
         .collect();
+    // The document as it is now heads the list, so each entry is the text
+    // as it stood from that time on.
+    let current = json!({
+        "id": Id::from(d.id), "current": true, "title": d.title, "created_at": d.updated_at,
+        "created_by": Id::from(d.updated_by), "created_by_name": people.get(&d.updated_by),
+        "length": d.body.chars().count(),
+    });
     Ok(Json(json!({
-        "items": rows.iter().map(|v| json!({
+        "items": std::iter::once(current).chain(rows.iter().map(|v| json!({
             "id": Id::from(v.id), "title": v.title, "created_at": v.created_at,
             "created_by": Id::from(v.created_by), "created_by_name": people.get(&v.created_by),
             "length": v.body.chars().count(),
-        })).collect::<Vec<_>>(),
+        }))).collect::<Vec<_>>(),
     })))
 }
 

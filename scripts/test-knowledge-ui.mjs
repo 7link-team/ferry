@@ -160,9 +160,12 @@ try {
   await docDialog.getByRole('button', { name: '保存' }).click();
   await page.locator('article', { hasText: '新版内容' }).waitFor();
   await page.getByRole('button', { name: '历史版本' }).click();
+  // The current text heads the list; the blank start is no version.
   const versions = page.locator('[data-history] li button');
   await versions.first().waitFor();
-  await versions.first().click();
+  assert.equal(await versions.first().getAttribute('data-version-current'), 'true');
+  assert.equal(await versions.count(), 2);
+  await versions.nth(1).click();
   await page.getByText(/正在查看 .* 的版本/).waitFor();
   await page.locator('article strong', { hasText: '冒烟' }).waitFor();
   await shot('knowledge-history');
