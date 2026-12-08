@@ -7,7 +7,7 @@ import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
 import { usePhone } from "../../shared/ui/use-phone";
 import { collaborationApi } from "./api";
 import { dayLabel } from "./dates";
-import { AssigneeChip, BlockedBadge, KindIcon } from "./StatusBadge";
+import { AssigneeChip, AttentionBadge, BlockedBadge, KindIcon } from "./StatusBadge";
 import { canMove, ct, listConditions, nextStatuses, statusLabel, STATUSES, type Status, type ViewProps, type WorkItem } from "./types";
 
 const COARSE = "(pointer: coarse)";
@@ -53,6 +53,7 @@ function Card({ item, onOpen, draggable, onDragStart, onDragEnd, onDragOver, onD
       <AssigneeChip assignee={item.assignee} compact />
       {item.due_date && <span className={cn("text-xs", item.overdue ? "font-medium text-destructive" : "text-muted-foreground")}>{dayLabel(item.due_date)}</span>}
       <BlockedBadge blocked={item.blocked} />
+      <AttentionBadge item={item} />
     </div>
     {move && !!nextStatuses(item.status).length && <select aria-label={ct("moveTo")} className={cn("rounded-md border bg-background px-2", keyboardOnly ? "sr-only focus:not-sr-only focus:mt-2 focus:block focus:h-8 focus:w-full focus:text-sm" : "mt-2 min-h-11 w-full text-base")} value="" onChange={event => event.target.value && move(event.target.value as Status)}>
       <option value="">{ct("moveTo")}</option>

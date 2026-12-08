@@ -22,5 +22,7 @@
   "collaboration.prompt.first": "Please work on #{number} {title}.\n\n{description}\n\nDue: {due}\n\nWhen you finish, summarise what you changed and how you verified it.",
   "collaboration.prompt.continue": "Continue working on #{number}.{note}",
   "collaboration.prompt.none": "(none)",
-  "collaboration.prompt.references": "`doc:ID` links in the description are knowledge base documents: read one with the platform tool GET /knowledge-docs/<ID>, search with GET /knowledge-docs?q=words. `/api/workspaces/…/collaboration-files/<ID>` links are uploaded images, videos or attachments: download with GET /collaboration-files/<ID>."
+  "collaboration.prompt.references": "`doc:ID` links in the description are knowledge base documents: read one with the platform tool GET /knowledge-docs/<ID>, search with GET /knowledge-docs?q=words. `/api/workspaces/…/collaboration-files/<ID>` links are uploaded images, videos or attachments: download with GET /collaboration-files/<ID>.",
+  "collaboration.agent_status": "An Agent can set a tracked item to to do, in progress or in review; a person accepts or closes it.",
+  "collaboration.not_tracked_here": "That work item is not tracked in this conversation."
 }

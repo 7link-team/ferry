@@ -242,6 +242,11 @@ async fn platform_call_with_slots(
                 "method":"POST",
                 "body":{"title":"Reminder title","due_at":"RFC3339 date and time with UTC offset"},
                 "description":"Schedule a one-time reminder for the turn owner. Use the workspace business time zone to resolve a local time."
+            }, {
+                "path":format!("/conversations/{}/work-items", Id::from(current.conversation_id)),
+                "method":"POST",
+                "body":{"id":"omit to create; an item of this conversation to update","title":"What is being done","description":"Markdown","kind":"task|defect|requirement","status":"todo|in_progress|review","attention":"human or empty","attention_note":"what the person must decide or do","assignee_kind":"user|agent","assignee_id":"workspace member or Agent ID","parent_id":"work item ID","due_date":"YYYY-MM-DD"},
+                "description":"Track the task you are doing in this conversation as a work item, without approval. Create one when the user asks for real work (not a quick question), then keep it current: status in_progress while working, review when done (a person accepts it). When a person must decide, approve or act, set attention to human with attention_note, and assign that person if you know who; clear attention when resolved. Find this conversation's items with GET /work-items?origin_conversation_id=this conversation ID. Only items of this conversation can be changed here."
             }]);
             return Ok(Some(catalogue));
         }
@@ -250,6 +255,13 @@ async fn platform_call_with_slots(
         if call.method == "POST" && conversation_action(&call.path, "action-cards") {
             let card = super::actions::propose(&s, &current, &owner, &request_id, &call.path, call.body).await?;
             return Ok(Some(json!({"status":200,"ok":true,"data":card})));
+        }
+        if call.method == "POST" && conversation_action(&call.path, "work-items") {
+            if call.path != format!("/conversations/{}/work-items", Id::from(current.conversation_id)) {
+                return Err(ApiError::forbidden());
+            }
+            let item = Box::pin(crate::collaboration::agent::track(&s, scope, current.conversation_id.into(), agent.id.into(), call.body)).await?;
+            return Ok(Some(json!({"status":200,"ok":true,"data":item})));
         }
         if call.method == "POST" && conversation_action(&call.path, "reminders") {
             let reminder = super::reminders::propose(&s, &current, &owner, &request_id, &call.path, call.body).await?;
@@ -1023,6 +1035,16 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
             super::introductions::prompt(&s, &row, &c, &scope, &policy, &config).await?;
         let clock = clock_context(business_timezone, db::now())?;
         prompt = format!("{clock}{}{prompt}", host_context(&host));
+        // Work tracking needs the turn owner to be able to create work items.
+        if !post_only && scope.require("collaboration.create").is_ok() {
+            let tracking = Box::pin(crate::collaboration::agent::tracking_context(
+                &s.db,
+                scope.workspace_id,
+                c.id.into(),
+            ))
+            .await?;
+            prompt = format!("{tracking}{prompt}");
+        }
         let resources = crate::accounts::resource_policy::load(&s.db).await?;
         let prompt_limit = ferry_protocol::resources::byte_limit(resources.agent_prompt_bytes);
         if !ferry_protocol::resources::allows(resources.agent_prompt_bytes, prompt.len()) {

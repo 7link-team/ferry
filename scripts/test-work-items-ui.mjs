@@ -170,6 +170,27 @@ try {
     } else report.notes.push('Agent hand-off button not shown for the Agent task');
   }
 
+  // A request for a person: on the overview with quick actions and on the
+  // item itself; claiming it answers it everywhere.
+  await call(root + `/work-items/${t5.id}`, { attention: 'human', attention_note: '请确认发布窗口' }, 'PATCH');
+  await page.goto(view('overview'));
+  const waiting = page.locator(`[data-waiting] [data-attention="${t5.id}"]`);
+  await waiting.getByText('请确认发布窗口').waitFor();
+  await shot(page, 'attention-overview-1366');
+  await page.goto(view('board', `&item=${t5.id}`));
+  await page.locator(`[data-work-item-drawer] [data-attention="${t5.id}"]`).getByText('请确认发布窗口').waitFor();
+  await page.locator(`[data-card="${t5.id}"] [data-attention-badge]`).waitFor({ state: 'attached' });
+  await shot(page, 'attention-drawer-1366');
+  await page.keyboard.press('Escape');
+  await page.goto(view('overview'));
+  await waiting.getByRole('button', { name: '认领' }).click();
+  await waiting.waitFor({ state: 'detached' });
+  const claimed = await call(root + `/work-items/${t5.id}`);
+  assert.equal(claimed.attention, '');
+  assert.equal(claimed.assignee_id, me.user.id);
+  pass('a request for a person shows on the overview and the item, and claiming it answers it');
+  await call(root + `/work-items/${t2.id}`, { attention: 'human', attention_note: '需要产品确认交互细节，这段说明比较长，用来检查手机宽度下卡片不会撑出页面' }, 'PATCH');
+
   // Phone: status tabs and the move menu.
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(view('board'));
@@ -182,6 +203,12 @@ try {
   await noPageScroll(page, 'drawer 390');
   await shot(page, 'drawer-390');
   pass('phone board moves a card with the move menu and opens a full-screen drawer');
+  await page.keyboard.press('Escape');
+  await page.goto(view('overview'));
+  await page.locator(`[data-waiting] [data-attention="${t2.id}"]`).waitFor();
+  await noPageScroll(page, 'attention 390');
+  await shot(page, 'attention-overview-390');
+  pass('a request for a person fits a phone');
 
   assert.deepEqual(errors, []);
   pass('no page errors');

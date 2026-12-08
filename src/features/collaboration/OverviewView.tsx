@@ -10,6 +10,7 @@ import { GoalCards, Timeline } from "./Timeline";
 import { ct, parseAssignee, type Overview, type ViewProps } from "./types";
 import { Workload } from "./Workload";
 import { MyWork } from "./MyWork";
+import { WaitingForPeople } from "./WaitingForPeople";
 
 /** Where each key number leads: a type's list narrowed to exactly the items it counts. */
 export const statTarget: Record<StatKey, Record<string, string>> = {
@@ -21,7 +22,7 @@ export const statTarget: Record<StatKey, Record<string, string>> = {
   total: { focus: "total" },
 };
 
-export function OverviewView({ workspace, filters, range, today, refreshKey, open, showList, me }: ViewProps) {
+export function OverviewView({ workspace, permissions, filters, range, today, refreshKey, open, showList, changed, me, conversationHref }: ViewProps) {
   const phone = usePhone();
   const [data, setData] = useState<Overview | null>(null);
   const [error, setError] = useState("");
@@ -43,6 +44,7 @@ export function OverviewView({ workspace, filters, range, today, refreshKey, ope
   return <div className="flex min-w-0 flex-col gap-4">
     {error && <InlineAlert action={<RetryButton onClick={() => void load()} />}>{error}</InlineAlert>}
     <StatTiles stats={data.stats} onPick={(kind, key) => showList({ kind, ...statTarget[key] })} />
+    {me && <WaitingForPeople workspace={workspace} me={me} permissions={permissions} refreshKey={refreshKey} open={open} changed={changed} conversationHref={conversationHref} />}
     {me && <MyWork workspace={workspace} me={me} today={today} refreshKey={refreshKey} open={open} showAll={() => showList({ kind: "task", assignee: `user:${me}` })} />}
     {empty ? <div className="rounded-lg border border-dashed p-6 text-center">
       <p className="font-medium">{ct("empty")}</p>

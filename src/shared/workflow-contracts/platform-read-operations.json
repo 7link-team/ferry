@@ -2330,6 +2330,18 @@
       {
         "name": "milestone_id",
         "kind": "filter"
+      },
+      {
+        "name": "conversation_id",
+        "kind": "filter"
+      },
+      {
+        "name": "origin_conversation_id",
+        "kind": "filter"
+      },
+      {
+        "name": "attention",
+        "kind": "filter"
       }
     ]
   },

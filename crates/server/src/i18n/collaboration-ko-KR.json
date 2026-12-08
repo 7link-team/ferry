@@ -22,5 +22,7 @@
   "collaboration.prompt.first": "#{number} {title} 작업을 처리해 주세요.\n\n{description}\n\n마감일: {due}\n\n완료하면 변경 내용과 검증 결과를 요약해 주세요.",
   "collaboration.prompt.continue": "#{number} 작업을 계속 진행해 주세요.{note}",
   "collaboration.prompt.none": "(없음)",
-  "collaboration.prompt.references": "설명의 `doc:ID` 링크는 지식 베이스 문서입니다. 플랫폼 도구 GET /knowledge-docs/<ID>로 읽고 GET /knowledge-docs?q=키워드로 검색하세요. `/api/workspaces/…/collaboration-files/<ID>`는 업로드된 이미지, 동영상, 첨부 파일이며 GET /collaboration-files/<ID>로 내려받을 수 있습니다."
+  "collaboration.prompt.references": "설명의 `doc:ID` 링크는 지식 베이스 문서입니다. 플랫폼 도구 GET /knowledge-docs/<ID>로 읽고 GET /knowledge-docs?q=키워드로 검색하세요. `/api/workspaces/…/collaboration-files/<ID>`는 업로드된 이미지, 동영상, 첨부 파일이며 GET /collaboration-files/<ID>로 내려받을 수 있습니다.",
+  "collaboration.agent_status": "Agent는 추적 항목을 할 일, 진행 중, 검수 대기로만 설정할 수 있습니다. 완료나 닫기는 사람이 합니다.",
+  "collaboration.not_tracked_here": "이 작업 항목은 이 대화에서 추적되지 않습니다."
 }

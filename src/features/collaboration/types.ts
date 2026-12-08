@@ -61,6 +61,15 @@ export interface WorkItem {
   estimate_minutes: number;
   blocked_reason: string;
   blocked: { kind: "manual" | "approval" | "question" | "failed" | "stopped"; reason: string } | null;
+  /** `human` while the item waits for a person to step in. */
+  attention?: "" | "human" | undefined;
+  /** What the person must decide or do. */
+  attention_note?: string | undefined;
+  attention_at?: number | undefined;
+  /** The Agent that asked, when one did. */
+  attention_agent?: Assignee | null | undefined;
+  /** The conversation the work was tracked from ("0" for none). */
+  origin_conversation_id?: string | undefined;
   conversation_id: string;
   conversation_state: "active" | "archived" | "interrupted" | "deleted" | null;
   /** Detail only: whether the caller already reads the linked room. */
@@ -208,4 +217,6 @@ export interface ViewProps {
   me?: string | undefined;
   /** Opens a new item of this type (due on `due`); absent without permission. */
   create?: ((kind: Kind, due?: string) => void) | undefined;
+  /** Where a conversation opens. */
+  conversationHref?: ((id: string) => string) | undefined;
 }

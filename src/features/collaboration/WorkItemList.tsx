@@ -2,7 +2,7 @@ import { commonText } from "../../shared/i18n/i18n";
 import type { ListConfig } from "../../shared/resources/types";
 import { WorkspaceDate } from "../../shared/timezone";
 import { dayLabel } from "./dates";
-import { AssigneeChip, BlockedBadge, KindIcon, StatusBadge } from "./StatusBadge";
+import { AssigneeChip, AttentionBadge, BlockedBadge, KindIcon, StatusBadge } from "./StatusBadge";
 import { ct, KINDS, PRIORITIES, STATUSES, type WorkItem } from "./types";
 
 /**
@@ -25,7 +25,7 @@ export function workItemListConfig(conditions: Record<string, string>, onOpen: (
     ],
     columns: [
       { key: "number", label: ct("number"), width: 72, sortable: true, render: row => <span className="tabular-nums text-muted-foreground">#{row.number}</span> },
-      { key: "title", label: ct("title"), render: row => <span className="flex min-w-0 items-center gap-2" title={row.title}><KindIcon kind={row.kind} /><span className="min-w-0 truncate font-medium">{row.title}</span>{row.blocked && <BlockedBadge blocked={row.blocked} />}</span> },
+      { key: "title", label: ct("title"), render: row => <span className="flex min-w-0 items-center gap-2" title={row.title}><KindIcon kind={row.kind} /><span className="min-w-0 truncate font-medium">{row.title}</span>{row.blocked && <BlockedBadge blocked={row.blocked} />}<AttentionBadge item={row} /></span> },
       { key: "status", label: ct("status"), width: 120, render: row => <StatusBadge item={row} /> },
       { key: "priority", label: ct("priority"), width: 96, sortable: true, render: row => ct(`priority.${row.priority}`) },
       { key: "assignee", label: ct("assignee"), width: 160, render: row => <AssigneeChip assignee={row.assignee} /> },

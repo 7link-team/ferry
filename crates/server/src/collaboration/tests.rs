@@ -2490,3 +2490,193 @@ mod knowledge_library {
         assert_eq!(again["data"]["stats"]["ready"], 3);
     }
 }
+
+mod conversation_work {
+    use super::*;
+    use crate::collaboration::agent::{track, tracking_context};
+
+    async fn waiting(s: &AppState) -> Vec<Value> {
+        let Json(page) = list(
+            State(s.clone()),
+            admin(1),
+            Query(HashMap::from([("attention".into(), "human".into())])),
+        )
+        .await
+        .unwrap();
+        page["items"].as_array().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn an_agent_tracks_its_work_and_asks_for_a_person() {
+        let (dir, s) = setup().await;
+        let agent = test_agent(&s, dir.path()).await;
+        // A conversation with the Agent: the room of another item it works on.
+        let other = create_item(
+            &s,
+            admin(1),
+            json!({"kind":"task","title":"Warm up","assignee_kind":"agent","assignee_id":agent}),
+        )
+        .await;
+        let started = execute_as(&s, admin(1), id_of(&other), "").await.unwrap();
+        let room: Id = serde_json::from_value(started["conversation_id"].clone()).unwrap();
+
+        // Created from the conversation: the Agent's task, in progress, linked.
+        let item = track(
+            &s,
+            admin(1),
+            room,
+            agent,
+            json!({"title":"Fix login","description":"Users see 500"}),
+        )
+        .await
+        .unwrap();
+        let id = id_of(&item);
+        assert_eq!(item["kind"], "task");
+        assert_eq!(item["status"], "in_progress");
+        assert_eq!(item["assignee_kind"], "agent");
+        assert_eq!(item["assignee_id"], json!(agent));
+        assert_eq!(item["origin_conversation_id"], json!(room));
+        assert_eq!(item["conversation_id"], json!(room));
+        assert!(
+            events_of(&s, id)
+                .await
+                .iter()
+                .any(|e| e.action == "tracked")
+        );
+        let context = tracking_context(&s.db, 1.into(), room).await.unwrap();
+        assert!(context.contains(&format!(
+            "id {id} #{} [in_progress] Fix login",
+            item["number"]
+        )));
+
+        // Asking for a person names the Agent and keeps the item in progress
+        // when the turn ends; the other item still moves on to review.
+        let asked = track(
+            &s,
+            admin(1),
+            room,
+            agent,
+            json!({"id":id,"attention":"human","attention_note":"Approve the schema change"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(asked["attention"], "human");
+        assert_eq!(asked["attention_note"], "Approve the schema change");
+        assert_eq!(asked["attention_agent"]["name"], "Builder");
+        assert!(
+            tracking_context(&s.db, 1.into(), room)
+                .await
+                .unwrap()
+                .contains("(waiting for a person)")
+        );
+        end_latest(&s, i64::from(room), "completed").await;
+        assert_eq!(read(&s, id).await["status"], "in_progress");
+        assert_eq!(read(&s, id_of(&other)).await["status"], "review");
+        let listed = waiting(&s).await;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["id"], json!(id));
+
+        // Agents do not accept their own work, nor touch other conversations' items.
+        let done = track(&s, admin(1), room, agent, json!({"id":id,"status":"done"}))
+            .await
+            .unwrap_err();
+        assert_eq!(done.2.unwrap().key, "collaboration.agent_status");
+        let elsewhere = track(
+            &s,
+            admin(1),
+            Id::from(424242),
+            agent,
+            json!({"id":id,"title":"Hijack"}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(elsewhere.2.unwrap().key, "collaboration.not_tracked_here");
+
+        // Sending it back to the Agent answers the request and passes the note on.
+        execute_as(&s, admin(1), id, "Go with plan B")
+            .await
+            .unwrap();
+        let answered = read(&s, id).await;
+        assert_eq!(answered["attention"], "");
+        assert_eq!(answered["attention_agent"], Value::Null);
+        assert!(
+            turns_of(&s, i64::from(room))
+                .await
+                .last()
+                .unwrap()
+                .prompt
+                .contains("Go with plan B")
+        );
+
+        // Claiming answers it too; the item keeps where it came from.
+        track(
+            &s,
+            admin(1),
+            room,
+            agent,
+            json!({"id":id,"attention":"human","attention_note":"Take over"}),
+        )
+        .await
+        .unwrap();
+        let claimed = patch(
+            &s,
+            admin(1),
+            id,
+            json!({"assignee_kind":"user","assignee_id":"1"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(claimed["attention"], "");
+        assert_eq!(claimed["conversation_id"], "0");
+        assert_eq!(claimed["origin_conversation_id"], json!(room));
+        assert!(waiting(&s).await.is_empty());
+        let actions: Vec<String> = events_of(&s, id)
+            .await
+            .into_iter()
+            .map(|e| e.action)
+            .collect();
+        assert_eq!(actions.iter().filter(|a| *a == "attention").count(), 4);
+    }
+
+    #[tokio::test]
+    async fn people_flag_items_too_and_finishing_clears_the_request() {
+        let (_dir, s) = setup().await;
+        let item = create_item(&s, admin(1), json!({"kind":"task","title":"Sign off"})).await;
+        let id = id_of(&item);
+        for bad in [
+            json!({"attention_note":"no request"}),
+            json!({"attention":"robot"}),
+            json!({"attention":"human","attention_note":"x".repeat(501)}),
+        ] {
+            assert_eq!(patch(&s, admin(1), id, bad).await.unwrap_err().0, 400);
+        }
+        let flagged = patch(
+            &s,
+            admin(1),
+            id,
+            json!({"attention":"human","attention_note":"Legal must read it"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(flagged["attention"], "human");
+        assert_eq!(flagged["attention_agent"], Value::Null);
+        assert!(flagged["attention_at"].as_i64().unwrap() > 0);
+        // Assigning someone else keeps it waiting, for them now.
+        let member = second_member(&s).await;
+        let assigned = patch(
+            &s,
+            admin(1),
+            id,
+            json!({"assignee_kind":"user","assignee_id":member.user.id}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(assigned["attention"], "human");
+        move_to(&s, id, "in_progress").await.unwrap();
+        move_to(&s, id, "review").await.unwrap();
+        let done = move_to(&s, id, "done").await.unwrap();
+        assert_eq!(done["attention"], "");
+        assert_eq!(done["attention_note"], "");
+        assert!(waiting(&s).await.is_empty());
+    }
+}

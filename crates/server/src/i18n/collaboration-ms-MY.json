@@ -22,5 +22,7 @@
   "collaboration.prompt.first": "Sila usahakan #{number} {title}.\n\n{description}\n\nTarikh akhir: {due}\n\nApabila selesai, ringkaskan perubahan dan hasil pengesahan anda.",
   "collaboration.prompt.continue": "Teruskan mengusahakan #{number}.{note}",
   "collaboration.prompt.none": "(tiada)",
-  "collaboration.prompt.references": "Pautan `doc:ID` dalam penerangan ialah dokumen pangkalan pengetahuan: baca dengan alat platform GET /knowledge-docs/<ID>, cari dengan GET /knowledge-docs?q=kata. Pautan `/api/workspaces/…/collaboration-files/<ID>` ialah imej, video atau lampiran yang dimuat naik: muat turun dengan GET /collaboration-files/<ID>."
+  "collaboration.prompt.references": "Pautan `doc:ID` dalam penerangan ialah dokumen pangkalan pengetahuan: baca dengan alat platform GET /knowledge-docs/<ID>, cari dengan GET /knowledge-docs?q=kata. Pautan `/api/workspaces/…/collaboration-files/<ID>` ialah imej, video atau lampiran yang dimuat naik: muat turun dengan GET /collaboration-files/<ID>.",
+  "collaboration.agent_status": "Agent hanya boleh menetapkan item yang dijejak kepada untuk dibuat, sedang berjalan atau menunggu semakan; orang yang menerima atau menutupnya.",
+  "collaboration.not_tracked_here": "Item kerja itu tidak dijejak dalam perbualan ini."
 }

@@ -14,7 +14,7 @@ use crate::{
 };
 use axum::{extract::State, http::StatusCode};
 use sea_orm::{
-    ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter,
+    ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QuerySelect,
     sea_query::{Expr, ExprTrait},
 };
 use serde::Deserialize;
@@ -245,6 +245,30 @@ pub async fn execute(
     let still = (current.assignee_kind.as_str(), current.assignee_id)
         == (row.assignee_kind.as_str(), row.assignee_id)
         && current.conversation_id == i64::from(conversation);
+    // Sending it back to the Agent answers a request for a person.
+    if still && !current.attention.is_empty() {
+        items::Entity::update_many()
+            .col_expr(items::Column::Attention, Expr::value(""))
+            .col_expr(items::Column::AttentionNote, Expr::value(""))
+            .col_expr(items::Column::AttentionAt, Expr::value(0_i64))
+            .col_expr(items::Column::AttentionAgentId, Expr::value(0_i64))
+            .filter(items::Column::Id.eq(current.id))
+            .exec(&tx)
+            .await?;
+        api::record(
+            &s,
+            &tx,
+            &current,
+            "attention",
+            json!({"attention": "", "note": note, "agent_id": Id::from(0)}),
+            i64::from(scope.user.id),
+        )
+        .await?;
+        current.attention.clear();
+        current.attention_note.clear();
+        current.attention_at = 0;
+        current.attention_agent_id = 0;
+    }
     if still
         && matches!(
             Status::parse(&current.status),
@@ -296,8 +320,11 @@ pub(crate) async fn on_turn_finished(s: &AppState, conversation_id: Id, state: &
     for row in rows {
         let tx = crate::variables::transaction(s, row.workspace_id.into()).await?;
         let current = find(&tx, row.workspace_id.into(), row.id.into()).await?;
+        // Work handed to a person, or waiting for one, is not the Agent's to finish.
         if current.conversation_id != i64::from(conversation_id)
             || Status::parse(&current.status) != Status::InProgress
+            || current.assignee_kind == "user"
+            || !current.attention.is_empty()
         {
             continue;
         }
@@ -314,4 +341,184 @@ pub(crate) async fn on_turn_finished(s: &AppState, conversation_id: Id, state: &
         tx.commit().await?;
     }
     Ok(())
+}
+
+/// Statuses an Agent may set on the item it tracks. Accepting the work
+/// (done) and closing it stay with people.
+const TRACKED_STATUSES: [&str; 3] = ["todo", "in_progress", "review"];
+
+/// `POST /conversations/{id}/work-items` from a running Agent: the work item
+/// that stands for what it is doing in this conversation. Without `id` it
+/// creates one (a task assigned to the Agent unless the body says otherwise,
+/// in progress, linked to the conversation); with `id` it updates one linked
+/// to this conversation - fields as in `PATCH /work-items/{id}`, plus
+/// `status`. `attention: "human"` with `attention_note` asks a person to step
+/// in. Only items of this conversation can be touched, so no approval is
+/// asked; the turn owner's and the Agent's permissions still apply.
+pub(crate) async fn track(
+    s: &AppState,
+    scope: Scope,
+    conversation: Id,
+    agent: Id,
+    body: Value,
+) -> Result<Value> {
+    crate::platform_tools::as_agent(agent, track_inner(s, scope, conversation, agent, body)).await
+}
+
+async fn track_inner(
+    s: &AppState,
+    scope: Scope,
+    conversation: Id,
+    agent: Id,
+    body: Value,
+) -> Result<Value> {
+    let Value::Object(mut fields) = body else {
+        return Err(invalid());
+    };
+    let id = match fields.remove("id") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(serde_json::from_value::<Id>(v).map_err(|_| invalid())?),
+    };
+    let status = match fields.remove("status") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(v)) if TRACKED_STATUSES.contains(&v.trim()) => {
+            Some(Status::from_input(v.trim()).ok_or_else(invalid)?)
+        }
+        Some(_) => return Err(conflict("collaboration.agent_status")),
+    };
+    let created = id.is_none();
+    let id = match id {
+        Some(id) => {
+            let row = find(&s.db, scope.workspace_id, id).await?;
+            if row.origin_conversation_id != i64::from(conversation) {
+                return Err(conflict("collaboration.not_tracked_here"));
+            }
+            if !fields.is_empty() {
+                let body = serde_json::from_value(Value::Object(fields)).map_err(|_| invalid())?;
+                api::update(
+                    State(s.clone()),
+                    scope.clone(),
+                    Path((String::new(), id)),
+                    Json(body),
+                )
+                .await?;
+            }
+            id
+        }
+        None => {
+            fields
+                .entry("kind")
+                .or_insert_with(|| Value::String("task".into()));
+            if !fields.contains_key("assignee_kind") && !fields.contains_key("assignee_id") {
+                fields.insert("assignee_kind".into(), json!("agent"));
+                fields.insert("assignee_id".into(), json!(agent));
+            }
+            let body = serde_json::from_value(Value::Object(fields)).map_err(|_| invalid())?;
+            let (_, Json(created)) =
+                api::create(State(s.clone()), scope.clone(), Json(body)).await?;
+            let id: Id = serde_json::from_value(created["id"].clone()).map_err(|_| invalid())?;
+            let tx = crate::variables::transaction(s, scope.workspace_id).await?;
+            let row = find(&tx, scope.workspace_id, id).await?;
+            // The Agent's own item works in this room; someone else's is
+            // only traced back to it.
+            let mut link = items::Entity::update_many().col_expr(
+                items::Column::OriginConversationId,
+                Expr::value(i64::from(conversation)),
+            );
+            if (row.assignee_kind.as_str(), row.assignee_id) == ("agent", i64::from(agent)) {
+                link = link.col_expr(
+                    items::Column::ConversationId,
+                    Expr::value(i64::from(conversation)),
+                );
+            }
+            link.filter(items::Column::Id.eq(row.id)).exec(&tx).await?;
+            api::record(
+                s,
+                &tx,
+                &row,
+                "tracked",
+                json!({"conversation_id": conversation, "agent_id": agent}),
+                i64::from(scope.user.id),
+            )
+            .await?;
+            tx.commit().await?;
+            id
+        }
+    };
+    let tx = crate::variables::transaction(s, scope.workspace_id).await?;
+    let mut row = find(&tx, scope.workspace_id, id).await?;
+    let from = Status::parse(&row.status);
+    // New work starts in progress: the Agent is on it now.
+    let to = status.unwrap_or(if created && from == Status::Todo {
+        Status::InProgress
+    } else {
+        from
+    });
+    if to != from {
+        scope.require("collaboration.update")?;
+        if !super::model::can_transition(from, to) {
+            return Err(api::transition_invalid());
+        }
+        row = api::apply_transition(s, &tx, &row, to, i64::from(scope.user.id)).await?;
+    }
+    let value = view(&tx, scope.workspace_id, &row).await?;
+    tx.commit().await?;
+    Ok(value)
+}
+
+/// What a conversation turn is told about work tracking: the rule, and the
+/// items already standing for this conversation's work, so the Agent keeps
+/// them current instead of opening duplicates.
+pub(crate) async fn tracking_context(
+    conn: &impl sea_orm::ConnectionTrait,
+    workspace_id: Id,
+    conversation: Id,
+) -> Result<String> {
+    use sea_orm::QueryOrder;
+    let rows = items::Entity::find()
+        .filter(items::Column::WorkspaceId.eq(workspace_id))
+        .filter(items::Column::OriginConversationId.eq(conversation))
+        .filter(items::Column::DeletedAt.eq(0))
+        .order_by_desc(items::Column::Id)
+        .limit(20)
+        .all(conn)
+        .await?;
+    let mut out = format!(
+        "<work_tracking source=\"platform\">
+When the user asks for real work (not a quick question), track it as a work item: ferry_request POST /conversations/{conversation}/work-items (no approval; see ferry_discover conversation_actions). Keep it current as you go: status in_progress while working, review when finished for a person to accept. When a person must decide, approve or act, set attention to human with attention_note, and assign that person when you know who. One item per piece of work; update an existing one with its id.
+"
+    );
+    if !rows.is_empty() {
+        out.push_str(
+            "Items of this conversation:
+",
+        );
+        for r in &rows {
+            let title: String = r
+                .title
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(120)
+                .collect();
+            out.push_str(&format!(
+                "- id {} #{} [{}] {}{}
+",
+                Id::from(r.id),
+                r.number,
+                r.status,
+                title,
+                if r.attention.is_empty() {
+                    ""
+                } else {
+                    " (waiting for a person)"
+                }
+            ));
+        }
+    }
+    out.push_str(
+        "</work_tracking>
+
+",
+    );
+    Ok(out)
 }

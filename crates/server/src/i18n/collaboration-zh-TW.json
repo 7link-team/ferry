@@ -22,5 +22,7 @@
   "collaboration.prompt.first": "請處理 #{number} {title}。\n\n{description}\n\n截止日期：{due}\n\n完成後請總結改動與驗證結果。",
   "collaboration.prompt.continue": "繼續處理 #{number}。{note}",
   "collaboration.prompt.none": "（無）",
-  "collaboration.prompt.references": "描述中的 `doc:編號` 連結是知識庫文件，可用平台工具 GET /knowledge-docs/<編號> 讀取，GET /knowledge-docs?q=關鍵字 檢索；`/api/workspaces/…/collaboration-files/<編號>` 是上傳的圖片、影片或附件，可用 GET /collaboration-files/<編號> 下載。"
+  "collaboration.prompt.references": "描述中的 `doc:編號` 連結是知識庫文件，可用平台工具 GET /knowledge-docs/<編號> 讀取，GET /knowledge-docs?q=關鍵字 檢索；`/api/workspaces/…/collaboration-files/<編號>` 是上傳的圖片、影片或附件，可用 GET /collaboration-files/<編號> 下載。",
+  "collaboration.agent_status": "Agent 只能把追蹤的工作項設為待處理、進行中或待驗收；完成或關閉由人確認。",
+  "collaboration.not_tracked_here": "該工作項不屬於這個會話。"
 }

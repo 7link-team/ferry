@@ -12,7 +12,8 @@ import { InlineAlert } from "../../shared/ui/inline-alert";
 import { Input } from "../../shared/ui/input";
 import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
 import { collaborationApi } from "./api";
-import { AssigneeChip, BlockedBadge, KindIcon, StatusBadge } from "./StatusBadge";
+import { AttentionCard } from "./AttentionCard";
+import { AssigneeChip, AttentionBadge, BlockedBadge, KindIcon, StatusBadge } from "./StatusBadge";
 import { blankDraft, changes, draftOf, input, WorkItemForm, type Draft } from "./WorkItemForm";
 import { ct, nextStatuses, statusLabel, type Assignee, type Iteration, type Kind, type Milestone, type WorkItem, type WorkItemEvent } from "./types";
 
@@ -26,7 +27,7 @@ export const canExecute = (item: WorkItem, permissions: Set<string>) =>
 /** What a sub-item of `kind` may be (the breakdown tree's rules). */
 export const childKinds = (kind: Kind): Kind[] => kind === "goal" ? ["goal", "requirement", "task", "defect"] : kind === "requirement" ? ["requirement", "task", "defect"] : ["task", "defect"];
 
-export function WorkItemDrawer({ workspace, id, create, permissions, parents, milestones = [], iterations = [], assignees, conversationHref, docHref, onClose, onChanged, openItem, createChild }: {
+export function WorkItemDrawer({ workspace, id, create, permissions, parents, milestones = [], iterations = [], assignees, conversationHref, docHref, onClose, onChanged, openItem, createChild, me }: {
   workspace: string;
   /** Existing item, or null with `create` for a new one. */
   id: string | null;
@@ -46,6 +47,8 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
   openItem?: ((id: string) => void) | undefined;
   /** Start a new sub-item of `parent`. */
   createChild?: ((kind: Kind, parent: string) => void) | undefined;
+  /** The signed-in user, for claiming an item that waits for a person. */
+  me?: string | undefined;
 }) {
   const timezone = useWorkspaceTimezone();
   const [item, setItem] = useState<WorkItem | null>(null);
@@ -126,9 +129,12 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
             {item && <div className="mb-3 flex flex-wrap items-center gap-2">
               <StatusBadge item={item} />
               <BlockedBadge blocked={item.blocked} />
+              <AttentionBadge item={item} />
               {item.overdue && <span className="rounded-full border border-destructive/40 px-2 py-0.5 text-xs text-destructive">{ct("overdue")}</span>}
               {item.progress !== null && <span className="text-xs text-muted-foreground">{ct("progress")} {item.progress}%</span>}
             </div>}
+            {item && me && <AttentionCard className="mb-3" workspace={workspace} item={item} me={me} permissions={permissions} assignees={assignees} conversationHref={conversationHref} onChanged={next => { setItem(next); setDraft(draftOf(next)); onChanged(next); void load(); }} />}
+            {item && item.assignee_kind !== "agent" && linked === "active" && <p className="mb-3"><Button asChild variant="outline" size="sm" className="min-h-11 md:min-h-8"><a href={conversationHref(item.conversation_id)}><MessageSquare className="size-4" />{ct("openConversation")}</a></Button></p>}
             {item && editable && !!nextStatuses(item.status).length && <div role="group" aria-label={ct("status")} className="mb-3 flex flex-wrap gap-2">
               {nextStatuses(item.status).map(to => <Button key={to} variant="outline" size="sm" className="min-h-11 md:min-h-8" disabled={busy || dirty} onClick={() => void act(() => collaborationApi.transition(workspace, item.id, to))}>
                 {statusLabel({ status: to, kind: item.kind })}

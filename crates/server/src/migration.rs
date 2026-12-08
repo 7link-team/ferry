@@ -55,6 +55,7 @@ mod runner_timezones;
 mod scheduler;
 mod session_policy;
 mod shared_channels;
+mod work_item_attention;
 mod work_item_collaborators;
 mod work_items;
 mod worker_delegations;
@@ -255,6 +256,7 @@ impl MigratorTrait for Migrator {
             Box::new(knowledge_access::Migration),
             Box::new(work_item_collaborators::Migration),
             Box::new(knowledge_library::Migration),
+            Box::new(work_item_attention::Migration),
         ]
     }
 }

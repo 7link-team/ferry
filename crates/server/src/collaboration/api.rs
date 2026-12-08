@@ -25,6 +25,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
+/// What an item can be waiting for: nothing, or a person to step in.
+pub(crate) const ATTENTION: [&str; 2] = ["", "human"];
+
 pub(crate) const KINDS: [&str; 4] = ["goal", "requirement", "task", "defect"];
 
 /// Goals and requirements hold other items; their progress comes from them.
@@ -47,6 +50,9 @@ const SPEC: Spec = Spec {
         "parent_id",
         "iteration_id",
         "milestone_id",
+        "conversation_id",
+        "origin_conversation_id",
+        "attention",
     ],
     sortable: &[
         "number",
@@ -167,7 +173,16 @@ impl Ctx {
             children.entry(row.parent_id).or_default().push(row);
         }
         let collaborators = collaborators_of(conn, rows.iter().map(|r| r.id).collect()).await?;
-        let extra: Vec<(String, i64)> = collaborators.values().flatten().cloned().collect();
+        let extra: Vec<(String, i64)> = collaborators
+            .values()
+            .flatten()
+            .cloned()
+            .chain(
+                rows.iter()
+                    .filter(|r| r.attention_agent_id != 0)
+                    .map(|r| ("agent".to_owned(), r.attention_agent_id)),
+            )
+            .collect();
         let assignees = assignees(conn, workspace_id, rows, &extra).await?;
         Ok(Ctx {
             today,
@@ -240,6 +255,14 @@ impl Ctx {
             "estimate_minutes": row.estimate_minutes,
             "blocked_reason": row.blocked_reason,
             "blocked": blocked,
+            "attention": row.attention,
+            "attention_note": row.attention_note,
+            "attention_at": row.attention_at,
+            "attention_agent": (row.attention_agent_id != 0).then(|| {
+                self.assignee("agent", row.attention_agent_id)
+                    .unwrap_or_else(|| json!({"kind": "agent", "id": Id::from(row.attention_agent_id), "name": "", "avatar": null}))
+            }),
+            "origin_conversation_id": Id::from(row.origin_conversation_id),
             "conversation_id": Id::from(row.conversation_id),
             "conversation_state": (row.conversation_id != 0).then(|| {
                 self.rooms.get(&row.conversation_id).map_or("deleted", String::as_str)
@@ -546,6 +569,10 @@ pub struct Body {
     /// Replaces the collaborators: people (and Agents, below goals and
     /// requirements) working on it besides the assignee.
     collaborators: Option<Vec<Person>>,
+    /// `human` asks a person to step in (with `attention_note` saying what
+    /// for); empty clears it.
+    attention: Option<String>,
+    attention_note: Option<String>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -573,6 +600,8 @@ struct Fields {
     iteration_id: i64,
     milestone_id: i64,
     collaborators: Vec<(String, i64)>,
+    attention: String,
+    attention_note: String,
 }
 
 impl Fields {
@@ -593,6 +622,8 @@ impl Fields {
             iteration_id: row.iteration_id,
             milestone_id: row.milestone_id,
             collaborators,
+            attention: row.attention.clone(),
+            attention_note: row.attention_note.clone(),
         }
     }
 
@@ -613,6 +644,8 @@ impl Fields {
             iteration_id: 0,
             milestone_id: 0,
             collaborators: Vec::new(),
+            attention: String::new(),
+            attention_note: String::new(),
         }
     }
 
@@ -683,6 +716,15 @@ impl Fields {
         if let Some(v) = body.milestone_id {
             self.milestone_id = i64::from(v);
         }
+        if let Some(v) = body.attention {
+            self.attention = v.trim().to_owned();
+            if self.attention.is_empty() {
+                self.attention_note.clear();
+            }
+        }
+        if let Some(v) = body.attention_note {
+            self.attention_note = v.trim().to_owned();
+        }
         if let Some(list) = body.collaborators {
             self.collaborators = list
                 .into_iter()
@@ -717,6 +759,9 @@ impl Fields {
                 self.milestone_id == 0
             })
             && self.blocked_reason.chars().count() <= 500
+            && ATTENTION.contains(&self.attention.as_str())
+            && self.attention_note.chars().count() <= 500
+            && (!self.attention.is_empty() || self.attention_note.is_empty())
             && [&self.start_date, &self.due_date]
                 .iter()
                 .all(|d| d.is_empty() || model::parse_date(d).is_some())
@@ -962,6 +1007,15 @@ pub async fn create(
             estimate_minutes: f.estimate_minutes,
             blocked_reason: f.blocked_reason,
             conversation_id: 0,
+            attention: f.attention.clone(),
+            attention_note: f.attention_note.clone(),
+            attention_at: if f.attention.is_empty() { 0 } else { now },
+            attention_agent_id: if f.attention.is_empty() {
+                0
+            } else {
+                crate::platform_tools::current_agent().map_or(0, i64::from)
+            },
+            origin_conversation_id: 0,
             rank,
             iteration_id: f.iteration_id,
             milestone_id: f.milestone_id,
@@ -1035,7 +1089,18 @@ pub async fn update(
         .remove(&row.id)
         .unwrap_or_default();
     let before = Fields::of(&row, current);
-    let after = before.clone().apply(body);
+    let asked = body.attention.is_some();
+    let mut after = before.clone().apply(body);
+    // Claiming an item that waits for a person answers it.
+    let me = i64::from(scope.user.id);
+    if !asked
+        && !before.attention.is_empty()
+        && (after.assignee_kind.as_str(), after.assignee_id) == ("user", me)
+        && (before.assignee_kind.as_str(), before.assignee_id) != ("user", me)
+    {
+        after.attention.clear();
+        after.attention_note.clear();
+    }
     if after == before {
         let value = view(&tx, scope.workspace_id, &row).await?;
         return Ok(Json(value));
@@ -1078,6 +1143,20 @@ pub async fn update(
     next.blocked_reason = after.blocked_reason.clone();
     next.iteration_id = after.iteration_id;
     next.milestone_id = after.milestone_id;
+    let attention_changed =
+        (&before.attention, &before.attention_note) != (&after.attention, &after.attention_note);
+    if attention_changed {
+        next.attention = after.attention.clone();
+        next.attention_note = after.attention_note.clone();
+        (next.attention_at, next.attention_agent_id) = if after.attention.is_empty() {
+            (0, 0)
+        } else {
+            (
+                db::now(),
+                crate::platform_tools::current_agent().map_or(0, i64::from),
+            )
+        };
+    }
     if reassigned {
         next.conversation_id = 0;
     }
@@ -1170,6 +1249,17 @@ pub async fn update(
         )
         .await?;
     }
+    if attention_changed {
+        record(
+            &s,
+            &tx,
+            &next,
+            "attention",
+            json!({"attention": next.attention, "note": next.attention_note, "agent_id": Id::from(next.attention_agent_id)}),
+            by,
+        )
+        .await?;
+    }
     if before.blocked_reason != after.blocked_reason {
         let action = if after.blocked_reason.is_empty() {
             "unblocked"
@@ -1246,6 +1336,13 @@ pub(crate) async fn apply_transition(
     next.rank = super::rank::append(conn, workspace_id, to).await?;
     let now = db::now();
     (next.closed_at, next.closed_by) = if to.finished() { (now, by) } else { (0, 0) };
+    // Finished work no longer waits for anyone.
+    if to.finished() {
+        next.attention.clear();
+        next.attention_note.clear();
+        next.attention_at = 0;
+        next.attention_agent_id = 0;
+    }
     next.updated_at = now;
     next.updated_by = by;
     items::Entity::update_many()
@@ -1253,6 +1350,19 @@ pub(crate) async fn apply_transition(
         .col_expr(items::Column::Rank, Expr::value(next.rank.clone()))
         .col_expr(items::Column::ClosedAt, Expr::value(next.closed_at))
         .col_expr(items::Column::ClosedBy, Expr::value(next.closed_by))
+        .col_expr(
+            items::Column::Attention,
+            Expr::value(next.attention.clone()),
+        )
+        .col_expr(
+            items::Column::AttentionNote,
+            Expr::value(next.attention_note.clone()),
+        )
+        .col_expr(items::Column::AttentionAt, Expr::value(next.attention_at))
+        .col_expr(
+            items::Column::AttentionAgentId,
+            Expr::value(next.attention_agent_id),
+        )
         .col_expr(items::Column::UpdatedAt, Expr::value(now))
         .col_expr(items::Column::UpdatedBy, Expr::value(by))
         .filter(items::Column::Id.eq(row.id))

@@ -2853,6 +2853,14 @@ pub mod work_items {
         pub rank: String,
         pub iteration_id: i64,
         pub milestone_id: i64,
+        /// `human` while the item waits for a person; empty otherwise.
+        pub attention: String,
+        pub attention_note: String,
+        pub attention_at: i64,
+        /// The Agent that asked, 0 when a person flagged it.
+        pub attention_agent_id: i64,
+        /// The conversation the work was tracked from, 0 for none.
+        pub origin_conversation_id: i64,
         pub created_at: i64,
         pub created_by: i64,
         pub updated_at: i64,

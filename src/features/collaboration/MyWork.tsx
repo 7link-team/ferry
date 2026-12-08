@@ -5,7 +5,7 @@ import { useAutoRefresh } from "../../shared/api/use-auto-refresh";
 import { InlineAlert, RetryButton } from "../../shared/ui/inline-alert";
 import { collaborationApi } from "./api";
 import { addDays } from "./dates";
-import { KindIcon } from "./StatusBadge";
+import { AttentionBadge, KindIcon } from "./StatusBadge";
 import { ct, statusLabel, type WorkItem } from "./types";
 
 const SHOWN = 8;
@@ -60,6 +60,7 @@ export function MyWork({ workspace, me, today, refreshKey, open, showAll }: { wo
           <button type="button" data-item={item.id} onClick={() => open(item)} className="flex min-h-11 w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left text-sm hover:bg-accent">
             <KindIcon kind={item.kind} className="size-4 shrink-0" />
             <span className="min-w-0 flex-1 truncate">#{item.number} {item.title}</span>
+            <AttentionBadge item={item} />
             <span className="hidden shrink-0 text-xs text-muted-foreground sm:inline">{statusLabel(item)}</span>
             <span className={cn("shrink-0 text-xs", due.tone === "late" ? "font-medium text-destructive" : due.tone === "soon" ? "font-medium text-amber-600 dark:text-amber-400" : "text-muted-foreground")}>{due.text}</span>
           </button>

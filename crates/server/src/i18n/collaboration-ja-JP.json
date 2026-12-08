@@ -22,5 +22,7 @@
   "collaboration.prompt.first": "#{number} {title} を対応してください。\n\n{description}\n\n期限：{due}\n\n完了したら、変更内容と検証結果をまとめてください。",
   "collaboration.prompt.continue": "#{number} の対応を続けてください。{note}",
   "collaboration.prompt.none": "（なし）",
-  "collaboration.prompt.references": "説明内の `doc:ID` リンクはナレッジベースのドキュメントです。プラットフォームツール GET /knowledge-docs/<ID> で読み、GET /knowledge-docs?q=キーワード で検索できます。`/api/workspaces/…/collaboration-files/<ID>` はアップロードされた画像・動画・添付ファイルで、GET /collaboration-files/<ID> でダウンロードできます。"
+  "collaboration.prompt.references": "説明内の `doc:ID` リンクはナレッジベースのドキュメントです。プラットフォームツール GET /knowledge-docs/<ID> で読み、GET /knowledge-docs?q=キーワード で検索できます。`/api/workspaces/…/collaboration-files/<ID>` はアップロードされた画像・動画・添付ファイルで、GET /collaboration-files/<ID> でダウンロードできます。",
+  "collaboration.agent_status": "Agent が設定できるのは未着手・進行中・確認待ちのみです。完了やクローズは人が行います。",
+  "collaboration.not_tracked_here": "この作業項目はこの会話で追跡されていません。"
 }

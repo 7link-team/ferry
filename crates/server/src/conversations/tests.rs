@@ -4802,3 +4802,95 @@ async fn a_group_agent_can_have_its_own_approval_mode() {
     .unwrap();
     assert!(create(State(s), scope, Json(invalid)).await.is_err());
 }
+
+#[tokio::test]
+async fn a_running_agent_tracks_its_work_item_without_approval() {
+    let (_dir, s, room, owner, _member, turn, _) = running_caller_and_target().await;
+    // The calling Agent gets the platform role the turn owner holds.
+    let execution = groups::execution(&s.db, &turn, find(&s.db, &owner, room).await.unwrap())
+        .await
+        .unwrap();
+    let agent = crate::entities::ai_agents::Entity::find_by_id(execution.agent_id)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut revision = crate::entities::definition_revisions::Entity::find_by_id(agent.revision_id)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut definition: Value = serde_json::from_str(&revision.definition).unwrap();
+    definition["platform_role_id"] = json!("1");
+    revision.definition = definition.to_string();
+    revision
+        .into_active_model()
+        .reset_all()
+        .update(&s.db)
+        .await
+        .unwrap();
+    let call = |request: &str, body: Value| {
+        run::platform_call(
+            s.clone(),
+            turn.clone(),
+            turn.lease_owner.clone(),
+            request.into(),
+            "ferry_request".into(),
+            json!({"method":"POST","path":format!("/conversations/{room}/work-items"),"body":body}),
+            None,
+        )
+    };
+    let created = call("track-1", json!({"title":"Build the API"})).await.1;
+    assert_eq!(created["ok"], true, "{created}");
+    let item = &created["data"];
+    assert_eq!(item["status"], "in_progress");
+    assert_eq!(item["origin_conversation_id"], json!(room));
+    assert_eq!(item["created_by"], json!(owner.user.id));
+    // Nothing waited for approval: the turn is still running with no pending request.
+    let after = turns::Entity::find_by_id(i64::from(turn.id))
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.state, "running");
+    let asked = call(
+        "track-2",
+        json!({"id":item["id"],"attention":"human","attention_note":"Pick a database"}),
+    )
+    .await
+    .1;
+    assert_eq!(asked["data"]["attention"], "human");
+    // Another conversation's path is refused.
+    let foreign = run::platform_call(
+        s.clone(),
+        turn.clone(),
+        turn.lease_owner.clone(),
+        "track-3".into(),
+        "ferry_request".into(),
+        json!({"method":"POST","path":"/conversations/999/work-items","body":{"title":"x"}}),
+        None,
+    )
+    .await
+    .1;
+    assert_eq!(foreign["ok"], false);
+    assert_eq!(foreign["status"], 403);
+    // Discovery documents the action for this conversation.
+    let discovered = run::platform_call(
+        s.clone(),
+        turn.clone(),
+        turn.lease_owner.clone(),
+        "discover".into(),
+        "ferry_discover".into(),
+        json!({}),
+        None,
+    )
+    .await
+    .1;
+    assert!(
+        discovered["conversation_actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["path"] == format!("/conversations/{room}/work-items"))
+    );
+}

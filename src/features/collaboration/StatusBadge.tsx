@@ -1,4 +1,4 @@
-import { Bug, CircleAlert, Flag, SquareCheck, FileText } from "lucide-react";
+import { Bug, CircleAlert, Flag, SquareCheck, FileText, Hand } from "lucide-react";
 import { cn } from "cn";
 import { IdentityAvatar } from "../../shared/ui/identity-avatar";
 import { blockedLabel, ct, statusLabel, type Assignee, type Kind, type Status, type WorkItem } from "./types";
@@ -29,6 +29,14 @@ export function BlockedBadge({ blocked }: { blocked: WorkItem["blocked"] }) {
   const text = blockedLabel(blocked);
   return <span title={text} className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-full border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive">
     <CircleAlert className="size-3 shrink-0" aria-hidden="true" /><span className="truncate">{text}</span>
+  </span>;
+}
+
+/** The item waits for a person to step in. */
+export function AttentionBadge({ item }: { item: Pick<WorkItem, "attention" | "attention_note" | "status"> }) {
+  if (item.attention !== "human" || ["done", "closed"].includes(item.status)) return null;
+  return <span data-attention-badge title={item.attention_note || ct("attention.title")} className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/50 bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300">
+    <Hand className="size-3 shrink-0" aria-hidden="true" />{ct("attention.badge")}
   </span>;
 }
 

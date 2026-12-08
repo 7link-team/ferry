@@ -24,6 +24,11 @@ pub(crate) fn current_agent() -> Option<Id> {
     CURRENT_AGENT.try_with(|id| *id).ok()
 }
 
+/// Runs `future` as the given Agent's action, so records it writes name it.
+pub(crate) async fn as_agent<T>(agent_id: Id, future: impl std::future::Future<Output = T>) -> T {
+    CURRENT_AGENT.scope(agent_id, future).await
+}
+
 /// Restore the invoking Agent's ceiling when a durable operation resumes later.
 pub(crate) async fn delegated_future<T>(
     s: &AppState,

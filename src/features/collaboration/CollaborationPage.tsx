@@ -103,7 +103,7 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
   const [, newKind, newDue, newParent] = /^new:([a-z]+)(?::(\d{4}-\d{2}-\d{2}))?(?:@(\d+))?$/.exec(opened) ?? [];
   const creating = newKind && (KINDS as readonly string[]).includes(newKind) ? newKind as Kind : null;
   const create = canCreate ? (type: Kind, due?: string) => setOpened(`new:${type}${due ? `:${due}` : ""}`) : undefined;
-  const props: ViewProps = { workspace, permissions, filters, range, today: day, refreshKey, open, showList, changed, create, me };
+  const props: ViewProps = { workspace, permissions, filters, range, today: day, refreshKey, open, showList, changed, create, me, conversationHref };
   const docHref = useCallback((id: string) => sectionHref("knowledge", { doc: id }), [sectionHref]);
   const itemHref = useCallback((id: string) => sectionHref("task", { item: id }), [sectionHref]);
   const focusLabel: Record<string, string> = { total: ct("stat.total"), in_progress: ct("stat.inProgress"), done: ct("status.done"), blocked: ct("stat.blocked"), overdue: ct("stat.overdue"), due_this_week: ct("stat.dueThisWeek") };
@@ -130,6 +130,7 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
     onChanged={changed}
     openItem={setOpened}
     createChild={(kind, parent) => setOpened(`new:${kind}@${parent}`)}
+    me={me}
   />;
   const alert = error && <InlineAlert action={<RetryButton onClick={() => void loadOptions()} />}>{error}</InlineAlert>;
   const listConfig = useMemo<ListConfig<WorkItem>>(() => ({

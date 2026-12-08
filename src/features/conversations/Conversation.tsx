@@ -1,4 +1,5 @@
 import { useWorkspaceTimezone, formatDate, dayKey } from "../../shared/timezone";
+import { ConversationWork } from "../collaboration/ConversationWork";
 import { ConversationMembers, type ConversationMember } from "./ConversationMembers";
 import { normalizeRoom } from "./room-agents";
 import { HeldRelays, RoomControls } from "./room-controls";
@@ -1722,6 +1723,7 @@ export function Conversation({
         />
       )}
       <div className="shrink-0 px-3 pb-3 pt-2 sm:px-6 sm:pb-5">
+        <ConversationWork workspace={workspace} conversation={id} me={data.viewer_id} permissions={permissions} refreshKey={`${data.turns.length}:${data.turns.at(-1)?.state ?? ""}`} />
         {error && (
           <InlineAlert className="mb-2" onDismiss={() => setError("")}>
             {error}

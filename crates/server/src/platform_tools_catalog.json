@@ -6347,6 +6347,18 @@
       {
         "name": "milestone_id",
         "kind": "filter"
+      },
+      {
+        "name": "conversation_id",
+        "kind": "filter"
+      },
+      {
+        "name": "origin_conversation_id",
+        "kind": "filter"
+      },
+      {
+        "name": "attention",
+        "kind": "filter"
       }
     ]
   },
@@ -6357,7 +6369,7 @@
     "source": "crates/server/src/collaboration/mod.rs",
     "signature": "async fn create(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(body): Json<Body>,\n) -> Result<(StatusCode, Json<Value>)>",
     "definitions": [
-      "struct Body {\n    kind: Option<String>,\n    parent_id: Option<Id>,\n    title: Option<String>,\n    description: Option<String>,\n    priority: Option<String>,\n    severity: Option<String>,\n    assignee_kind: Option<String>,\n    assignee_id: Option<Id>,\n    start_date: Option<String>,\n    due_date: Option<String>,\n    estimate_minutes: Option<i32>,\n    blocked_reason: Option<String>,\n    /// Tasks and defects: the iteration they are planned in (\"0\" for none).\n    iteration_id: Option<Id>,\n    /// Goals and requirements: the milestone they are due for (\"0\" for none).\n    milestone_id: Option<Id>,\n    /// Replaces the collaborators: people (and Agents, below goals and\n    /// requirements) working on it besides the assignee.\n    collaborators: Option<Vec<Person>>,\n}",
+      "struct Body {\n    kind: Option<String>,\n    parent_id: Option<Id>,\n    title: Option<String>,\n    description: Option<String>,\n    priority: Option<String>,\n    severity: Option<String>,\n    assignee_kind: Option<String>,\n    assignee_id: Option<Id>,\n    start_date: Option<String>,\n    due_date: Option<String>,\n    estimate_minutes: Option<i32>,\n    blocked_reason: Option<String>,\n    /// Tasks and defects: the iteration they are planned in (\"0\" for none).\n    iteration_id: Option<Id>,\n    /// Goals and requirements: the milestone they are due for (\"0\" for none).\n    milestone_id: Option<Id>,\n    /// Replaces the collaborators: people (and Agents, below goals and\n    /// requirements) working on it besides the assignee.\n    collaborators: Option<Vec<Person>>,\n    /// `human` asks a person to step in (with `attention_note` saying what\n    /// for); empty clears it.\n    attention: Option<String>,\n    attention_note: Option<String>,\n}",
       "struct Person {\n    kind: String,\n    id: Id,\n}"
     ],
     "permission_checks": [
@@ -6445,7 +6457,7 @@
     "source": "crates/server/src/collaboration/mod.rs",
     "signature": "async fn update(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<Body>,\n) -> Result<Json<Value>>",
     "definitions": [
-      "struct Body {\n    kind: Option<String>,\n    parent_id: Option<Id>,\n    title: Option<String>,\n    description: Option<String>,\n    priority: Option<String>,\n    severity: Option<String>,\n    assignee_kind: Option<String>,\n    assignee_id: Option<Id>,\n    start_date: Option<String>,\n    due_date: Option<String>,\n    estimate_minutes: Option<i32>,\n    blocked_reason: Option<String>,\n    /// Tasks and defects: the iteration they are planned in (\"0\" for none).\n    iteration_id: Option<Id>,\n    /// Goals and requirements: the milestone they are due for (\"0\" for none).\n    milestone_id: Option<Id>,\n    /// Replaces the collaborators: people (and Agents, below goals and\n    /// requirements) working on it besides the assignee.\n    collaborators: Option<Vec<Person>>,\n}",
+      "struct Body {\n    kind: Option<String>,\n    parent_id: Option<Id>,\n    title: Option<String>,\n    description: Option<String>,\n    priority: Option<String>,\n    severity: Option<String>,\n    assignee_kind: Option<String>,\n    assignee_id: Option<Id>,\n    start_date: Option<String>,\n    due_date: Option<String>,\n    estimate_minutes: Option<i32>,\n    blocked_reason: Option<String>,\n    /// Tasks and defects: the iteration they are planned in (\"0\" for none).\n    iteration_id: Option<Id>,\n    /// Goals and requirements: the milestone they are due for (\"0\" for none).\n    milestone_id: Option<Id>,\n    /// Replaces the collaborators: people (and Agents, below goals and\n    /// requirements) working on it besides the assignee.\n    collaborators: Option<Vec<Person>>,\n    /// `human` asks a person to step in (with `attention_note` saying what\n    /// for); empty clears it.\n    attention: Option<String>,\n    attention_note: Option<String>,\n}",
       "struct Person {\n    kind: String,\n    id: Id,\n}"
     ],
     "permission_checks": [

@@ -22,5 +22,7 @@
   "collaboration.prompt.first": "请处理 #{number} {title}。\n\n{description}\n\n截止日期：{due}\n\n完成后请总结改动与验证结果。",
   "collaboration.prompt.continue": "继续处理 #{number}。{note}",
   "collaboration.prompt.none": "（无）",
-  "collaboration.prompt.references": "描述中的 `doc:编号` 链接是知识库文档，可用平台工具 GET /knowledge-docs/<编号> 读取，GET /knowledge-docs?q=关键词 检索；`/api/workspaces/…/collaboration-files/<编号>` 是上传的图片、视频或附件，可用 GET /collaboration-files/<编号> 下载。"
+  "collaboration.prompt.references": "描述中的 `doc:编号` 链接是知识库文档，可用平台工具 GET /knowledge-docs/<编号> 读取，GET /knowledge-docs?q=关键词 检索；`/api/workspaces/…/collaboration-files/<编号>` 是上传的图片、视频或附件，可用 GET /collaboration-files/<编号> 下载。",
+  "collaboration.agent_status": "Agent 只能把跟踪的工作项设为待处理、进行中或待验收；完成或关闭由人确认。",
+  "collaboration.not_tracked_here": "该工作项不属于这个会话。"
 }
