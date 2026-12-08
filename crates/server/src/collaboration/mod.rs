@@ -75,6 +75,10 @@ pub fn routes() -> Router<AppState> {
             get(knowledge::list).post(knowledge::create),
         )
         .route(
+            "/{workspace}/knowledge-docs/import",
+            post(knowledge::import).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        .route(
             "/{workspace}/knowledge-docs/{id}",
             get(knowledge::get)
                 .patch(knowledge::update)

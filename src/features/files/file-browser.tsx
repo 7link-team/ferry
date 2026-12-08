@@ -26,7 +26,6 @@ import {
   FileCode2,
   FilePlus2,
   FileText,
-  Folder,
   FolderPlus,
   FolderOpen,
   Grid2X2,
@@ -116,8 +115,6 @@ export type FileBrowserProps = {
   onPreviousPage?: (() => void) | undefined
   busy?: boolean | undefined
   actionError?: string | undefined
-  /** A note about the current location (for example, read-only files). */
-  notice?: string | undefined
   clipboard?: { action: "copy" | "move"; count: number } | undefined
   recycleBin?: boolean | undefined
   onOpenRecycleBin?: (() => void) | undefined
@@ -152,12 +149,32 @@ export type FileBrowserProps = {
     node: FileBrowserNode,
     name?: string | undefined
   ) => Promise<"restored" | "name-conflict" | "failed">) | undefined
+  /** Opens a file instead of previewing it (for example a document page). */
+  onOpenFile?: ((node: FileBrowserNode) => void) | undefined
+  /** Replaces the text and Markdown file choices with one kind of new file. */
+  createFileOption?: {
+    label: string
+    defaultName: string
+    extension: string
+    mimeType: string
+  } | undefined
+  /** Labels to use instead of the file library's (same keys as the `files` messages). */
+  messages?: Partial<Record<string, string>> | undefined
+  /** Deleting is final here: no recycle bin to open. */
+  withoutRecycleBin?: boolean | undefined
+  /** The nodes already match the search (searched elsewhere); do not filter them by name. */
+  searchOnServer?: boolean | undefined
+  /** Extra controls under the roots. */
+  sidebarFooter?: ReactNode | undefined
+  /** File types the upload picker offers. */
+  uploadAccept?: string | undefined
 }
 
 const rootScopeOrder: readonly FileBrowserRootScope[] = [
   "workspace",
   "personal",
   "attachments",
+  "knowledge",
   "conversations",
 ]
 
@@ -169,6 +186,8 @@ function rootScopeMessage(scope: FileBrowserRootScope) {
       return "rootScopePersonal"
     case "attachments":
       return "rootScopeAttachments"
+    case "knowledge":
+      return "rootScopeKnowledge"
     case "conversations":
       return "rootScopeConversations"
   }
@@ -182,6 +201,8 @@ function rootNameMessage(scope: FileBrowserRootScope) {
       return "rootNamePersonal"
     case "attachments":
       return "rootNameAttachments"
+    case "knowledge":
+      return "rootNameKnowledge"
     case "conversations":
       return "rootNameConversations"
   }
@@ -270,7 +291,6 @@ function FileBrowserBody({
   onPreviousPage,
   busy = false,
   actionError = "",
-  notice,
   clipboard,
   recycleBin = false,
   onOpenRecycleBin,
@@ -294,13 +314,26 @@ function FileBrowserBody({
   onOpenNewTab,
   onMoveTo,
   onRestore,
+  onOpenFile,
+  createFileOption,
+  messages,
+  withoutRecycleBin,
+  searchOnServer,
+  sidebarFooter,
+  uploadAccept,
   selectionMode,
   setSelectionMode,
 }: FileBrowserProps & {
   selectionMode: boolean
   setSelectionMode: Dispatch<SetStateAction<boolean>>
 }) {
-  const tf = useTranslations("files")
+  const baseText = useTranslations("files")
+  const tf = (key: string, values?: Record<string, string | number>) => {
+    const own = messages?.[key]
+    return own === undefined
+      ? baseText(key, values)
+      : own.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(values?.[name] ?? ""))
+  }
   const locale = useLocale()
   const wide = useSyncExternalStore(
     subscribeWide,
@@ -342,9 +375,9 @@ function FileBrowserBody({
     | {
         kind: "file"
         name: string
-        extension: ".txt" | ".md"
-        mimeType: "text/plain" | "text/markdown"
-        title: "createTextFile" | "createMarkdownFile"
+        extension: string
+        mimeType: string
+        title: "createTextFile" | "createMarkdownFile" | "createDocument"
       }
     | { kind: "rename"; node: FileBrowserNode; name: string }
     | {
@@ -370,7 +403,7 @@ function FileBrowserBody({
   const ready = status === "ready" && validPage
   const visiblePath = ready ? path : []
   const rows = ready
-    ? visibleFileNodes(nodes, query, kind, sort, descending, locale)
+    ? visibleFileNodes(nodes, searchOnServer ? "" : query, kind, sort, descending, locale)
     : []
   const visibleSelected = rows.filter((node) => selected.has(node.id))
   const selectedNodes = ready
@@ -386,9 +419,6 @@ function FileBrowserBody({
         return root ? rootLabel(root, tf) : segment.name
       })
       .join(" / ")
-  const directories = ready
-    ? nodes.filter((node) => node.kind === "directory")
-    : []
   const rootGroups = rootScopeOrder
     .map((scope) => ({
       scope,
@@ -404,6 +434,10 @@ function FileBrowserBody({
   const open = (node: FileBrowserNode) => {
     if (node.kind === "directory" && !recycleBin) {
       navigate(node.id)
+      return
+    }
+    if (node.kind === "file" && !recycleBin && onOpenFile) {
+      onOpenFile(node)
       return
     }
     if (node.kind === "file" && !recycleBin && onPreview) {
@@ -634,27 +668,9 @@ function FileBrowserBody({
         {ready && !recycleBin && !roots.length && (
           <p className="text-sm text-muted-foreground">{tf("noRoots")}</p>
         )}
-        {!recycleBin && directories.length > 0 && (
-          <>
-            <h2 className="text-xs font-semibold text-muted-foreground">
-              {tf("folders")}
-            </h2>
-            {directories.map((node) => (
-              <Button
-                key={node.id}
-                variant="ghost"
-                className="min-h-11 w-full justify-start"
-                disabled={!onNavigate}
-                onClick={() => navigate(node.id)}
-              >
-                <Folder className="shrink-0 text-amber-600" />
-                <span className="truncate">{node.name}</span>
-              </Button>
-            ))}
-          </>
-        )}
       </div>
-      {ready && (
+      {sidebarFooter && <div className="shrink-0 border-t pt-3">{sidebarFooter}</div>}
+      {ready && !withoutRecycleBin && (
         <div className="shrink-0 border-t pt-3">
           <Button
             variant={recycleBin ? "secondary" : "ghost"}
@@ -723,7 +739,7 @@ function FileBrowserBody({
   )
   return (
     <TooltipProvider>
-      <section aria-label={tf("title")} className="h-full min-h-0 min-w-0">
+      <section aria-label={tf("title")} className="flex h-full min-h-0 min-w-0 flex-col">
         {(actionError || dropError) && (
           <div
             role="alert"
@@ -732,13 +748,8 @@ function FileBrowserBody({
             {actionError || dropError}
           </div>
         )}
-        {notice && (
-          <div role="note" className="border-b bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
-            {notice}
-          </div>
-        )}
         <div
-          className={`relative flex h-full min-h-0 min-w-0 border-y ${dragActive ? "outline-2 -outline-offset-2 outline-primary" : ""}`}
+          className={`relative flex min-h-0 min-w-0 flex-1 border-y ${dragActive ? "outline-2 -outline-offset-2 outline-primary" : ""}`}
           onDragEnter={startDrag}
           onDragOver={continueDrag}
           onDragLeave={leaveDrag}
@@ -997,6 +1008,23 @@ function FileBrowserBody({
                 )}
                 {ready && writeLocation && (
                   <>
+                    {createFileOption && (
+                      <Tool
+                        label={createFileOption.label}
+                        disabled={busy || !onCreateFile}
+                        onClick={() =>
+                          setEditor({
+                            kind: "file",
+                            name: createFileOption.defaultName,
+                            extension: createFileOption.extension,
+                            mimeType: createFileOption.mimeType,
+                            title: "createDocument",
+                          })
+                        }
+                      >
+                        <FilePlus2 />
+                      </Tool>
+                    )}
                     <Tool
                       label={tf("createDirectory")}
                       disabled={busy || !onCreateDirectory}
@@ -1027,6 +1055,7 @@ function FileBrowserBody({
                       className="hidden"
                       type="file"
                       multiple
+                      accept={uploadAccept}
                       aria-label={tf("upload")}
                       onChange={(event) => {
                         const files = Array.from(event.target.files ?? [])
@@ -1528,6 +1557,24 @@ function FileBrowserBody({
                           {tf("createDirectory")}
                         </ContextMenuItem>
                         <ContextMenuSeparator />
+                        {createFileOption ? (
+                          <ContextMenuItem
+                            disabled={!onCreateFile}
+                            onClick={() =>
+                              setEditor({
+                                kind: "file",
+                                name: createFileOption.defaultName,
+                                extension: createFileOption.extension,
+                                mimeType: createFileOption.mimeType,
+                                title: "createDocument",
+                              })
+                            }
+                          >
+                            <FileText className="mr-2 size-4" />
+                            {createFileOption.label}
+                          </ContextMenuItem>
+                        ) : (
+                          <>
                         <ContextMenuItem
                           disabled={!onCreateFile}
                           onClick={() =>
@@ -1558,6 +1605,8 @@ function FileBrowserBody({
                           <FileCode2 className="mr-2 size-4" />
                           {tf("createMarkdownFile")}
                         </ContextMenuItem>
+                          </>
+                        )}
                       </ContextMenuContent>
                     </ContextMenuSub>
                     <ContextMenuItem

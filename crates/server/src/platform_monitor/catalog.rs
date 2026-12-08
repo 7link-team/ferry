@@ -25,7 +25,7 @@ pub async fn list(
         .and_then(|v| v.parse::<u32>().ok())
         .unwrap_or(20)
         .clamp(1, 100);
-    let union = "(SELECT a.id,a.workspace_id,w.name AS workspace,a.sha256 AS name,a.sha256,a.mime,a.size,a.created_at,'asset' AS kind,COALESCE((SELECT e.workflow_id FROM workflow_executions e WHERE e.id=a.execution_id AND e.workspace_id=a.workspace_id),(SELECT MIN(r.owner_id) FROM asset_refs r JOIN workflows f ON f.id=r.owner_id AND f.workspace_id=a.workspace_id WHERE r.asset_id=a.id AND r.owner_kind='workflow')) AS workflow_id,(SELECT e.id FROM workflow_executions e WHERE e.id=a.execution_id AND e.workspace_id=a.workspace_id) AS run_id FROM assets a JOIN workspaces w ON w.id=a.workspace_id UNION ALL SELECT a.id,a.workspace_id,w.name AS workspace,a.path AS name,a.sha256,'application/octet-stream' AS mime,a.size,a.created_at,'artifact' AS kind,a.pipeline_id AS workflow_id,a.run_id FROM pipeline_artifacts a JOIN workspaces w ON w.id=a.workspace_id) catalog";
+    let union = "(SELECT a.id,a.workspace_id,w.name AS workspace,COALESCE((SELECT MIN(c.name) FROM asset_refs r JOIN collab_files c ON c.id=r.owner_id WHERE r.asset_id=a.id AND r.owner_kind='collab_file'),(SELECT MIN(c.name) FROM asset_refs r JOIN ai_chat_files c ON c.id=r.owner_id WHERE r.asset_id=a.id AND r.owner_kind='conversation_file'),a.sha256) AS name,a.sha256,a.mime,a.size,a.created_at,'asset' AS kind,CASE WHEN EXISTS(SELECT 1 FROM asset_refs r WHERE r.asset_id=a.id AND r.owner_kind='collab_file') THEN 'collaboration' WHEN EXISTS(SELECT 1 FROM asset_refs r WHERE r.asset_id=a.id AND r.owner_kind='conversation_file') THEN 'conversation' ELSE 'workflow' END AS origin,(SELECT MIN(c.conversation_id) FROM asset_refs r JOIN ai_chat_files c ON c.id=r.owner_id WHERE r.asset_id=a.id AND r.owner_kind='conversation_file') AS conversation_id,COALESCE((SELECT e.workflow_id FROM workflow_executions e WHERE e.id=a.execution_id AND e.workspace_id=a.workspace_id),(SELECT MIN(r.owner_id) FROM asset_refs r JOIN workflows f ON f.id=r.owner_id AND f.workspace_id=a.workspace_id WHERE r.asset_id=a.id AND r.owner_kind='workflow')) AS workflow_id,(SELECT e.id FROM workflow_executions e WHERE e.id=a.execution_id AND e.workspace_id=a.workspace_id) AS run_id FROM assets a JOIN workspaces w ON w.id=a.workspace_id UNION ALL SELECT a.id,a.workspace_id,w.name AS workspace,a.path AS name,a.sha256,'application/octet-stream' AS mime,a.size,a.created_at,'artifact' AS kind,'artifact' AS origin,NULL AS conversation_id,a.pipeline_id AS workflow_id,a.run_id FROM pipeline_artifacts a JOIN workspaces w ON w.id=a.workspace_id) catalog";
     let predicate =
         "WHERE ($1 = 'all' OR kind = $2) AND (name LIKE $3 OR workspace LIKE $4 OR mime LIKE $5)";
     let pattern = format!("%{q}%");
@@ -44,7 +44,7 @@ pub async fn list(
     .await?;
     let mut items=query(&s.db,&format!("SELECT * FROM {union} {predicate} ORDER BY created_at DESC,id DESC LIMIT {size} OFFSET {}",(page-1)*size),values).await?;
     for item in &mut items {
-        for key in ["id", "workspace_id", "workflow_id", "run_id"] {
+        for key in ["id", "workspace_id", "workflow_id", "run_id", "conversation_id"] {
             if let Some(id) = item[key].as_i64() {
                 item[key] = json!(id.to_string());
             }

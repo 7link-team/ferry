@@ -803,6 +803,20 @@ pub async fn upload(
     if field.name() != Some("file") {
         return Err(invalid());
     }
+    let file = save_field(&s, &scope, field, if params.library { "library" } else { "" }).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(file_view(scope.workspace_id, &file)),
+    ))
+}
+
+/// Stores one multipart `file` field as an upload.
+async fn save_field(
+    s: &AppState,
+    scope: &Scope,
+    field: axum::extract::multipart::Field<'_>,
+    origin: &str,
+) -> Result<files::Model> {
     let name = field
         .file_name()
         .unwrap_or("file")
@@ -811,8 +825,8 @@ pub async fn upload(
         return Err(invalid());
     }
     let mime = file_mime(&name);
-    let backend = ArtifactStore::for_state(&s).await?;
-    let storage = store(&s, &backend);
+    let backend = ArtifactStore::for_state(s).await?;
+    let storage = store(s, &backend);
     use futures::TryStreamExt;
     let reader = Box::pin(field.map_err(|_| invalid()));
     let workspace = i64::from(scope.workspace_id);
@@ -827,7 +841,7 @@ pub async fn upload(
         )
         .await?;
     let prepared = storage.prepare(workspace, asset.id).await?;
-    let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    let tx = crate::variables::transaction(s, scope.workspace_id).await?;
     let file = files::Model {
         id: s.next_id()?.into(),
         workspace_id: workspace,
@@ -837,11 +851,7 @@ pub async fn upload(
         name,
         mime,
         created_at: db::now(),
-        origin: if params.library {
-            "library".into()
-        } else {
-            String::new()
-        },
+        origin: origin.into(),
     };
     prepared
         .attach(&storage, &tx, "collab_file", file.id)
@@ -850,10 +860,90 @@ pub async fn upload(
         .exec(&tx)
         .await?;
     tx.commit().await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(file_view(scope.workspace_id, &file)),
-    ))
+    Ok(file)
+}
+
+#[derive(Deserialize, Default)]
+pub struct ImportParams {
+    /// The folder the new document goes into (none: the top).
+    #[serde(default)]
+    parent_id: Option<Id>,
+}
+
+/// Documents bigger than this are kept as a linked file only.
+const IMPORT_TEXT_BYTES: i64 = 30 * 1024 * 1024;
+
+/// `POST /knowledge-docs/import` (multipart `file`): a document made from a
+/// file. Markdown and text become its body as they are; Word, PowerPoint,
+/// Excel and PDF files their text under a link to the original, which stays
+/// with the document; anything else just the link (images show inline).
+pub async fn import(
+    State(s): State<AppState>,
+    scope: Scope,
+    Query(params): Query<ImportParams>,
+    mut data: Multipart,
+) -> Result<(StatusCode, Json<Value>)> {
+    scope.require("collaboration.create")?;
+    let field = data
+        .next_field()
+        .await
+        .map_err(|_| invalid())?
+        .ok_or_else(invalid)?;
+    if field.name() != Some("file") {
+        return Err(invalid());
+    }
+    let file = save_field(&s, &scope, field, "").await?;
+    let format = super::extract::format(&file.name, &file.mime);
+    let text = match format {
+        Some(format) if file.size <= IMPORT_TEXT_BYTES => {
+            let backend = ArtifactStore::for_state(&s).await?;
+            let content = store(&s, &backend)
+                .read_file(&s.db, file.workspace_id, file.asset_id)
+                .await?;
+            tokio::task::spawn_blocking(move || {
+                std::fs::read(content.path())
+                    .ok()
+                    .and_then(|bytes| super::extract::text(format, &bytes))
+            })
+            .await
+            .map_err(|_| invalid())?
+        }
+        _ => None,
+    };
+    let url = format!("/api/workspaces/{}/collaboration-files/{}", scope.workspace_id, file.id);
+    let label = file.name.replace(['[', ']'], "");
+    let link = if file.mime.starts_with("image/") {
+        format!("![{label}]({url})")
+    } else {
+        format!("[{label}]({url})")
+    };
+    let body = match (format, text) {
+        (Some(super::extract::Format::Text), Some(text)) => text,
+        // Spreadsheet rows keep their columns in a block.
+        (Some(super::extract::Format::Xlsx), Some(text)) => format!("{link}
+
+```
+{text}
+```"),
+        // One paragraph per extracted line.
+        (_, Some(text)) => format!("{link}
+
+{}", text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("
+
+")),
+        (_, None) => link,
+    };
+    let body: String = body.chars().take(MAX_BODY).collect();
+    let stem = file.name.rsplit_once('.').map_or(file.name.as_str(), |(stem, _)| stem).trim();
+    let title: String = if stem.is_empty() { file.name.clone() } else { stem.to_owned() }.chars().take(200).collect();
+    let request: DocBody = serde_json::from_value(json!({
+        "kind": "doc",
+        "title": title,
+        "body": body,
+        "parent_id": params.parent_id.unwrap_or(Id::from(0)),
+    }))
+    .map_err(|_| invalid())?;
+    create(State(s), scope, Json(request)).await
 }
 
 #[derive(Deserialize)]

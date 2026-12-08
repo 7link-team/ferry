@@ -525,7 +525,6 @@ export function FilesPage({
         status={visibleState.status}
         busy={busy}
         actionError={actionError?.scope === scopeKey ? actionError.message : ""}
-        notice={currentRoot?.readonly && !recycleBin ? tf("readonlyLocation") : undefined}
         clipboard={
           clipboard?.scopeKey === scopeKey
             ? { action: clipboard.action, count: clipboard.nodes.length }

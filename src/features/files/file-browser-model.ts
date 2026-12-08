@@ -19,7 +19,7 @@ export type FileBrowserNode = {
 
 export type FileBrowserLocation = { id: string; name: string }
 export type FileBrowserRootScope =
-  "workspace" | "personal" | "attachments" | "conversations"
+  "workspace" | "personal" | "attachments" | "knowledge" | "conversations"
 export type FileBrowserRoot = FileBrowserLocation & {
   scope: FileBrowserRootScope
   ownerID: string
@@ -573,7 +573,7 @@ export function fileBrowserRoots(
   const items = page.items ?? []
   if (items.length > 100) throw new Error("invalid_response")
   const seen = new Set<string>()
-  const scopes = new Set(["workspace", "personal", "attachments", "conversations"])
+  const scopes = new Set(["workspace", "personal", "attachments", "knowledge", "conversations"])
   return items.map((item) => {
     if (
       !item.id ||

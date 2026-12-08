@@ -101,10 +101,8 @@ describe("FileBrowser", () => {
     })
     expect(html).toContain('aria-label="Paste 2 items"')
   })
-  it("says why read-only locations offer no writes", () => {
-    const html = render({ roots: [attachmentsRoot], path: [{ id: "1", name: "attachments" }], notice: en("readonlyLocation") })
-    expect(html).toContain('role="note"')
-    expect(html).toContain(en("readonlyLocation"))
+  it("offers no writes in read-only locations", () => {
+    const html = render({ roots: [attachmentsRoot], path: [{ id: "1", name: "attachments" }] })
     // As in the reference, write controls stay visible but disabled.
     const folder = html.match(/<button[^>]*aria-label="New folder"[^>]*>/)?.[0] ?? ""
     expect(folder).toContain('disabled=""')

@@ -74,7 +74,7 @@ async fn folders_files_names_versions_and_paths() {
     let (_dir, s) = setup().await;
     let all = roots(&s, admin(1)).await;
     let scopes: Vec<&str> = all.iter().map(|r| r["scope"].as_str().unwrap()).collect();
-    assert_eq!(scopes, ["workspace", "personal", "attachments"], "{all:?}");
+    assert_eq!(scopes, ["workspace", "personal", "attachments", "knowledge"], "{all:?}");
     let root = all[0]["id"].as_str().unwrap().to_owned();
     // Roots are created once.
     assert_eq!(roots(&s, admin(1)).await[0]["id"], all[0]["id"]);
@@ -307,3 +307,49 @@ async fn library_uploads_join_the_tree_and_search_follows_it() {
     let hits = call(&s, "GET", "/knowledge-search?q=rules", Value::Null).await;
     assert!(hits["data"]["items"].as_array().unwrap().is_empty(), "{hits}");
 }
+
+async fn import(s: &AppState, parent: &str, name: &str, bytes: &[u8]) -> Value {
+    let transfer = serde_json::from_value(json!({
+        "data_base64": base64::engine::general_purpose::STANDARD.encode(bytes),
+        "filename": name,
+    }))
+    .unwrap();
+    dispatch(
+        s,
+        admin(1),
+        Call { method: "POST".into(), path: format!("/knowledge-docs/import?parent_id={parent}"), transfer: Some(transfer), ..Default::default() },
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn knowledge_imports_files_and_shows_the_files_it_uses() {
+    let (_dir, s) = setup().await;
+    let folder = id(&call(&s, "POST", "/knowledge-docs", json!({"kind": "folder", "title": "手册"})).await);
+    // Markdown becomes the body as it is, titled by the file name.
+    let manual = import(&s, &folder, "部署.md", "# 部署
+先备份。".as_bytes()).await;
+    assert_eq!(manual["data"]["title"], "部署", "{manual}");
+    assert_eq!(manual["data"]["body"], "# 部署
+先备份。");
+    assert_eq!(manual["data"]["parent_id"], folder);
+    // Anything without text is linked (images inline), and the file stays with the document.
+    let shot = import(&s, &folder, "shot.png", b"not really a png").await;
+    let body = shot["data"]["body"].as_str().unwrap();
+    assert!(body.starts_with("![shot.png](/api/workspaces/") && body.contains("/collaboration-files/"), "{body}");
+    // The file library shows it under the knowledge base's folders, not among work item attachments.
+    let root = sources::KNOWLEDGE.to_string();
+    assert_eq!(names(&s, &root).await, ["手册"]);
+    assert_eq!(names(&s, &folder).await, ["shot.png"]);
+    let path = call(&s, "GET", &format!("/files/{folder}/items"), Value::Null).await["data"]["path"].clone();
+    assert_eq!(path.as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect::<Vec<_>>(), ["knowledge", "手册"]);
+    assert!(!names(&s, &sources::ATTACHMENTS.to_string()).await.contains(&"shot.png".to_owned()));
+    // Once a work item uses it too, it is an attachment as well.
+    call(&s, "POST", "/work-items", json!({"kind": "task", "title": "看图", "description": body})).await;
+    assert!(names(&s, &sources::ATTACHMENTS.to_string()).await.contains(&"shot.png".to_owned()));
+    // Its bytes open from the tree.
+    let file = item(&s, &folder, "shot.png").await;
+    assert_eq!(file["readonly"], true);
+}
+

@@ -10,6 +10,7 @@ import {
   type PreviewPlugin,
 } from "@open-file-viewer/core"
 import "@open-file-viewer/core/style.css"
+import "./presentation-preview.css"
 import { useMemo } from "react"
 import { FileViewer } from "@open-file-viewer/react"
 import pdfLegacyWorkerSrc from "pdfjs-dist/legacy/build/pdf.worker.mjs?url"
