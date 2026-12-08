@@ -670,6 +670,9 @@ async fn registered_read_operations_never_regain_invokers_full_role() {
         if path.ends_with("/native-sessions") {
             path.push_str("?agent_id=1");
         }
+        if path.ends_with("/knowledge-search") {
+            path.push_str("?q=x");
+        }
         let response = dispatch(
             &s,
             scope.clone(),

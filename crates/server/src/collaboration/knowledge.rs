@@ -74,13 +74,15 @@ fn summary(d: &docs::Model) -> Value {
         "access": if d.access.is_empty() { "workspace" } else { d.access.as_str() },
         "members": members_of(d).into_iter().map(Id::from).collect::<Vec<_>>(),
         "created_by": Id::from(d.created_by),
+        "status": if d.status.is_empty() { "published" } else { d.status.as_str() },
+        "source_item_id": Id::from(d.source_item_id),
     })
 }
 
 /// Who reads a node: a restricted node (and everything below it) is read by
 /// its listed members, its creator and workspace managers only. Each
 /// restricted folder on the way down must let the reader in.
-struct Access {
+pub(crate) struct Access {
     /// id → (parent, restricted, members, creator)
     nodes: std::collections::HashMap<i64, (i64, bool, Vec<i64>, i64)>,
     user: i64,
@@ -88,7 +90,7 @@ struct Access {
 }
 
 impl Access {
-    async fn load(conn: &impl ConnectionTrait, scope: &Scope) -> Result<Self> {
+    pub(crate) async fn load(conn: &impl ConnectionTrait, scope: &Scope) -> Result<Self> {
         let rows: Vec<(i64, i64, String, String, i64)> = live(scope.workspace_id)
             .select_only()
             .columns([
@@ -114,7 +116,7 @@ impl Access {
         })
     }
 
-    fn reads(&self, id: i64) -> bool {
+    pub(crate) fn reads(&self, id: i64) -> bool {
         if self.manager {
             return true;
         }
@@ -156,7 +158,7 @@ async fn readable(
 }
 
 /// A short piece of the body around the first match, for search results.
-fn snippet(body: &str, needle: &str) -> String {
+pub(crate) fn snippet(body: &str, needle: &str) -> String {
     let lower = body.to_lowercase();
     let chars: Vec<char> = body.chars().collect();
     let at = lower
@@ -181,6 +183,9 @@ pub struct ListParams {
     /// Words in a title or body; without it the whole tree comes back.
     #[serde(default)]
     q: String,
+    /// Only the drafts waiting to be reviewed (Agents' finished work).
+    #[serde(default)]
+    drafts: bool,
 }
 
 /// The folder/document tree (without bodies), or documents matching `q`
@@ -193,8 +198,21 @@ pub async fn list(
     scope.require("collaboration.read")?;
     let q = params.q.trim();
     let access = Access::load(&s.db, &scope).await?;
+    if params.drafts {
+        let mut rows = live(scope.workspace_id)
+            .filter(docs::Column::Status.eq("draft"))
+            .order_by_desc(docs::Column::CreatedAt)
+            .all(&s.db)
+            .await?;
+        rows.retain(|d| access.reads(d.id));
+        return Ok(Json(json!({
+            "items": rows.iter().map(summary).collect::<Vec<_>>(),
+            "total": rows.len(),
+        })));
+    }
     if q.is_empty() {
         let mut rows = live(scope.workspace_id)
+            .filter(docs::Column::Status.eq(""))
             .order_by_asc(docs::Column::Kind)
             .order_by_asc(docs::Column::Title)
             .all(&s.db)
@@ -219,6 +237,7 @@ pub async fn list(
     }
     let mut rows = live(scope.workspace_id)
         .filter(docs::Column::Kind.eq("doc"))
+        .filter(docs::Column::Status.eq(""))
         .filter(matches)
         .order_by_desc(docs::Column::UpdatedAt)
         .limit(SEARCH_SCAN)
@@ -312,6 +331,9 @@ pub struct DocBody {
     access: Option<String>,
     #[serde(default)]
     members: Option<Vec<Id>>,
+    /// `published` publishes a draft.
+    #[serde(default)]
+    status: Option<String>,
 }
 
 /// The stored `access` and `members` for a request, keeping `current` for
@@ -430,6 +452,8 @@ pub async fn create(
         deleted_by: 0,
         access,
         members,
+        status: String::new(),
+        source_item_id: 0,
     };
     docs::Entity::insert(row.clone().into_active_model())
         .exec(&tx)
@@ -483,6 +507,11 @@ pub async fn update(
     active.title = Set(title);
     active.body = Set(text);
     active.parent_id = Set(parent);
+    match body.status.as_deref() {
+        None => {}
+        Some("published") => active.status = Set(String::new()),
+        Some(_) => return Err(doc_invalid()),
+    }
     active.access = Set(new_access);
     active.members = Set(new_members);
     active.updated_at = Set(db::now());
@@ -610,13 +639,110 @@ pub async fn remove(
         .filter(docs::Column::Id.eq(row.id))
         .exec(&tx)
         .await?;
+    super::search::forget(&tx, row.workspace_id, "doc", row.id).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// A draft document from an item an Agent worked on and that was accepted:
+/// what was asked and the Agent's last answer, for someone to review and
+/// publish. One draft per item.
+pub(crate) async fn propose_from(
+    s: &AppState,
+    conn: &impl ConnectionTrait,
+    item: &items::Model,
+    by: i64,
+) -> Result<()> {
+    if docs::Entity::find()
+        .filter(docs::Column::WorkspaceId.eq(item.workspace_id))
+        .filter(docs::Column::SourceItemId.eq(item.id))
+        .count(conn)
+        .await?
+        > 0
+    {
+        return Ok(());
+    }
+    let answer = crate::entities::ai_chat_messages::Entity::find()
+        .filter(crate::entities::ai_chat_messages::Column::ConversationId.eq(item.conversation_id))
+        .filter(crate::entities::ai_chat_messages::Column::Role.eq("assistant"))
+        .filter(crate::entities::ai_chat_messages::Column::RetractedAt.is_null())
+        .order_by_desc(crate::entities::ai_chat_messages::Column::CreatedAt)
+        .one(conn)
+        .await?
+        .map(|m| m.prompt)
+        .unwrap_or_default();
+    let locale = crate::i18n::current_locale();
+    let text = |key: &str| crate::i18n::render(locale, &Message::new(key));
+    let clip = |t: &str, n: usize| -> String {
+        let t = t.trim();
+        if t.chars().count() > n {
+            format!("{}…", t.chars().take(n).collect::<String>())
+        } else {
+            t.to_owned()
+        }
+    };
+    let mut body = format!(
+        "> {} #{} {}
+
+## {}
+
+{}
+",
+        text("collaboration.draft.from"),
+        item.number,
+        item.title,
+        text("collaboration.draft.asked"),
+        if item.description.trim().is_empty() {
+            text("collaboration.prompt.none")
+        } else {
+            clip(&item.description, 20_000)
+        },
+    );
+    if !answer.trim().is_empty() {
+        body.push_str(&format!(
+            "
+## {}
+
+{}
+",
+            text("collaboration.draft.answer"),
+            clip(&answer, 100_000)
+        ));
+    }
+    let now = db::now();
+    let title: String = format!("#{} {}", item.number, item.title)
+        .chars()
+        .take(200)
+        .collect();
+    docs::Entity::insert(
+        docs::Model {
+            id: s.next_id()?.into(),
+            workspace_id: item.workspace_id,
+            parent_id: 0,
+            kind: "doc".into(),
+            title,
+            body,
+            created_at: now,
+            created_by: by,
+            updated_at: now,
+            updated_by: by,
+            deleted_at: 0,
+            deleted_by: 0,
+            access: String::new(),
+            members: "[]".into(),
+            status: "draft".into(),
+            source_item_id: item.id,
+        }
+        .into_active_model(),
+    )
+    .exec(conn)
+    .await?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------- files
 
-fn store<'a>(s: &'a AppState, backend: &'a ArtifactStore) -> Store<'a> {
+pub(crate) fn store<'a>(s: &'a AppState, backend: &'a ArtifactStore) -> Store<'a> {
     Store {
         db: &s.db,
         backend,
@@ -652,9 +778,18 @@ pub(crate) fn file_mime(name: &str) -> String {
 
 /// Uploads one image, video or attachment for a description or document.
 /// Send the file as the multipart field `file`.
+#[derive(Deserialize, Default)]
+pub struct UploadParams {
+    /// Straight to the file library: kept until deleted, not only while a
+    /// description or document uses it.
+    #[serde(default)]
+    library: bool,
+}
+
 pub async fn upload(
     State(s): State<AppState>,
     scope: Scope,
+    Query(params): Query<UploadParams>,
     mut data: Multipart,
 ) -> Result<(StatusCode, Json<Value>)> {
     if scope.require("collaboration.create").is_err() {
@@ -702,6 +837,11 @@ pub async fn upload(
         name,
         mime,
         created_at: db::now(),
+        origin: if params.library {
+            "library".into()
+        } else {
+            String::new()
+        },
     };
     prepared
         .attach(&storage, &tx, "collab_file", file.id)
@@ -750,6 +890,46 @@ pub async fn download(
     .await
 }
 
+/// Whether a live description, document or saved version embeds or links
+/// the file.
+pub(crate) async fn file_used(conn: &impl ConnectionTrait, f: &files::Model) -> Result<bool> {
+    let needle = format!("/collaboration-files/{}", f.id);
+    // `…/files/12` must not count as a use of `…/files/1`.
+    let uses = |text: &str| {
+        text.match_indices(&needle)
+            .any(|(at, _)| !text[at + needle.len()..].starts_with(|c: char| c.is_ascii_digit()))
+    };
+    if items::Entity::find()
+        .filter(items::Column::WorkspaceId.eq(f.workspace_id))
+        .filter(items::Column::DeletedAt.eq(0))
+        .filter(items::Column::Description.contains(needle.as_str()))
+        .all(conn)
+        .await?
+        .iter()
+        .any(|i| uses(&i.description))
+    {
+        return Ok(true);
+    }
+    if docs::Entity::find()
+        .filter(docs::Column::WorkspaceId.eq(f.workspace_id))
+        .filter(docs::Column::DeletedAt.eq(0))
+        .filter(docs::Column::Body.contains(needle.as_str()))
+        .all(conn)
+        .await?
+        .iter()
+        .any(|d| uses(&d.body))
+    {
+        return Ok(true);
+    }
+    Ok(versions::Entity::find()
+        .filter(versions::Column::WorkspaceId.eq(f.workspace_id))
+        .filter(versions::Column::Body.contains(needle.as_str()))
+        .all(conn)
+        .await?
+        .iter()
+        .any(|v| uses(&v.body)))
+}
+
 /// Removes uploads that no live description, document or saved version
 /// has used for a day (a step of `retention.prune`).
 pub(crate) async fn prune_unused_files(s: &AppState) -> Result<()> {
@@ -759,42 +939,13 @@ pub(crate) async fn prune_unused_files(s: &AppState) -> Result<()> {
 pub(crate) async fn prune_unused_files_at(s: &AppState, now: i64) -> Result<()> {
     let old = files::Entity::find()
         .filter(files::Column::CreatedAt.lt(now - UNUSED_FILE_MS))
+        .filter(files::Column::Origin.ne("library"))
         .order_by_asc(files::Column::CreatedAt)
         .limit(500)
         .all(&s.db)
         .await?;
     for f in old {
-        let needle = format!("/collaboration-files/{}", f.id);
-        // `…/files/12` must not count as a use of `…/files/1`.
-        let uses = |text: &str| {
-            text.match_indices(&needle)
-                .any(|(at, _)| !text[at + needle.len()..].starts_with(|c: char| c.is_ascii_digit()))
-        };
-        let in_items = items::Entity::find()
-            .filter(items::Column::WorkspaceId.eq(f.workspace_id))
-            .filter(items::Column::DeletedAt.eq(0))
-            .filter(items::Column::Description.contains(needle.as_str()))
-            .all(&s.db)
-            .await?
-            .iter()
-            .any(|i| uses(&i.description));
-        let in_docs = in_items
-            || docs::Entity::find()
-                .filter(docs::Column::WorkspaceId.eq(f.workspace_id))
-                .filter(docs::Column::DeletedAt.eq(0))
-                .filter(docs::Column::Body.contains(needle.as_str()))
-                .all(&s.db)
-                .await?
-                .iter()
-                .any(|d| uses(&d.body));
-        let used = in_docs
-            || versions::Entity::find()
-                .filter(versions::Column::WorkspaceId.eq(f.workspace_id))
-                .filter(versions::Column::Body.contains(needle.as_str()))
-                .all(&s.db)
-                .await?
-                .iter()
-                .any(|v| uses(&v.body));
+        let used = file_used(&s.db, &f).await?;
         if used {
             continue;
         }

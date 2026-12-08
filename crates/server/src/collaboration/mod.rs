@@ -3,10 +3,12 @@
 pub(crate) mod agent;
 pub(crate) mod api;
 pub(crate) mod knowledge;
+pub(crate) mod library;
 pub(crate) mod model;
 pub(crate) mod overview;
 pub(crate) mod planning;
 pub(crate) mod rank;
+pub(crate) mod search;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -90,6 +92,12 @@ pub fn routes() -> Router<AppState> {
         )
         .route(
             "/{workspace}/collaboration-files/{file}",
-            get(knowledge::download),
+            get(knowledge::download).delete(library::remove),
+        )
+        .route("/{workspace}/files", get(library::list))
+        .route("/{workspace}/knowledge-search", get(search::search))
+        .route(
+            "/{workspace}/knowledge-settings",
+            get(search::get_settings).put(search::put_settings),
         )
 }

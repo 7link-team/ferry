@@ -214,6 +214,20 @@ pub(crate) async fn audit_titles(
         .into_iter()
         .collect())
 }
+/// Conversations the caller reads (owner or member), for listing their files.
+pub(crate) async fn readable_ids(conn: &impl ConnectionTrait, scope: &Scope) -> Result<Vec<i64>> {
+    if scope.require("conversations.read").is_err() {
+        return Ok(Vec::new());
+    }
+    Ok(conversations::Entity::find()
+        .select_only()
+        .column(conversations::Column::Id)
+        .filter(conversations::Column::WorkspaceId.eq(scope.workspace_id))
+        .filter(groups::visible(scope))
+        .into_tuple::<i64>()
+        .all(conn)
+        .await?)
+}
 /// Whether the caller already reads this conversation (owner or member).
 pub(crate) async fn reads(conn: &impl ConnectionTrait, scope: &Scope, id: i64) -> Result<bool> {
     Ok(conversations::Entity::find_by_id(id)

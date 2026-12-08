@@ -1,4 +1,4 @@
-import { ArrowLeft, BookOpen, History, RotateCcw, ChevronDown, ChevronRight, Copy, FilePlus, Folder, FolderOpen, FolderPlus, Lock, Pencil, Search, Trash2 } from "lucide-react";
+import { ArrowLeft, BookOpen, CheckCircle2, History, RotateCcw, ChevronDown, ChevronRight, Copy, FilePlus, FileText, Folder, FolderOpen, FolderPlus, Inbox, Lock, Pencil, Search, Settings2, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { cn } from "cn";
 import { toast } from "sonner";
@@ -11,7 +11,7 @@ import { InlineAlert, RetryButton } from "../../shared/ui/inline-alert";
 import { Input } from "../../shared/ui/input";
 import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
 import { usePhone } from "../../shared/ui/use-phone";
-import { docLink, knowledgeApi, type KnowledgeDoc, type KnowledgeNode, type KnowledgeVersion } from "./knowledge-api";
+import { docLink, knowledgeApi, type KnowledgeDoc, type KnowledgeNode, type KnowledgeVersion, type SearchHit, type SearchSettings } from "./knowledge-api";
 import { MarkdownField } from "./MarkdownField";
 import { RichText } from "./RichText";
 import { KindIcon } from "./StatusBadge";
@@ -43,7 +43,11 @@ export function KnowledgeView({ workspace, permissions, selected, select, docHre
   const [nodes, setNodes] = useState<KnowledgeNode[] | null>(null);
   const [error, setError] = useState("");
   const [q, setQ] = useState("");
-  const [hits, setHits] = useState<KnowledgeNode[] | null>(null);
+  const [hits, setHits] = useState<{ mode: "hybrid" | "keyword"; items: SearchHit[] } | null>(null);
+  /** Documents Agents proposed from accepted work, waiting for someone to publish them. */
+  const [drafts, setDrafts] = useState<KnowledgeNode[]>([]);
+  const [showDrafts, setShowDrafts] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [doc, setDoc] = useState<KnowledgeDoc | null>(null);
   const [docError, setDocError] = useState("");
@@ -59,7 +63,10 @@ export function KnowledgeView({ workspace, permissions, selected, select, docHre
   const canDelete = permissions.has("collaboration.delete");
 
   const loadTree = useCallback(async () => {
-    try { setNodes((await knowledgeApi.tree(workspace)).items); setError(""); }
+    try {
+      const [tree, pending] = await Promise.all([knowledgeApi.tree(workspace), knowledgeApi.drafts(workspace)]);
+      setNodes(tree.items); setDrafts(pending.items); setError("");
+    }
     catch (failure) { setError(errorText(failure)); }
   }, [workspace]);
   useEffect(() => { void loadTree(); }, [loadTree]);
@@ -88,7 +95,7 @@ export function KnowledgeView({ workspace, permissions, selected, select, docHre
     if (!text) { setHits(null); return; }
     let active = true;
     const timer = setTimeout(() => {
-      knowledgeApi.search(workspace, text).then(result => { if (active) setHits(result.items); }).catch(failure => { if (active) setError(errorText(failure)); });
+      knowledgeApi.find(workspace, text).then(result => { if (active) setHits(result); }).catch(failure => { if (active) setError(errorText(failure)); });
     }, 250);
     return () => { active = false; clearTimeout(timer); };
   }, [workspace, q]);
@@ -137,6 +144,11 @@ export function KnowledgeView({ workspace, permissions, selected, select, docHre
     toast.success(ct("saved"));
     await Promise.all([loadTree(), loadDoc(saved.id)]);
   });
+  const publish = () => doc && run(async () => {
+    await knowledgeApi.update(workspace, doc.id, { status: "published" });
+    toast.success(ct("knowledge.published"));
+    await Promise.all([loadTree(), loadDoc(doc.id)]);
+  });
   const copyReference = async (node: KnowledgeDoc) => {
     try { await navigator.clipboard.writeText(`[${node.title.replace(/[[\]]/g, "")}](${docLink(node.id)})`); toast.success(ct("knowledge.copied")); }
     catch (failure) { setDocError(errorText(failure)); }
@@ -181,14 +193,35 @@ export function KnowledgeView({ workspace, permissions, selected, select, docHre
     </div>}
     {error && <InlineAlert action={<RetryButton onClick={() => void loadTree()} />}>{error}</InlineAlert>}
     <div className="min-h-0 flex-1 overflow-y-auto">
-      {!nodes ? <LoadingSkeleton /> : hits ? (
-        hits.length ? <ul className="flex flex-col gap-1">{hits.map(hit => <li key={hit.id}>
-          <button type="button" onClick={() => select(hit.id)} className={cn("flex w-full min-w-0 flex-col rounded-md px-2 py-1.5 text-left hover:bg-accent", selected === hit.id && "bg-accent")}>
-            <span className="truncate text-sm font-medium">{hit.title}</span>
+      {!nodes ? <LoadingSkeleton /> : hits ? <div data-search-mode={hits.mode}>
+        <p className="px-2 pb-1 text-xs text-muted-foreground">{ct(`knowledge.mode.${hits.mode}`)}</p>
+        {hits.items.length ? <ul className="flex flex-col gap-1">{hits.items.map(hit => {
+          const body = <>
+            <span className="flex min-w-0 items-center gap-1.5 text-sm font-medium">{hit.kind === "file" ? <FileText className="size-3.5 shrink-0 text-muted-foreground" /> : <BookOpen className="size-3.5 shrink-0 text-muted-foreground" />}<span className="truncate">{hit.title}</span></span>
             {hit.snippet && <span className="line-clamp-2 text-xs text-muted-foreground">{hit.snippet}</span>}
+            <span className="flex gap-1">{hit.matched.map(m => <span key={m} data-matched={m} className="rounded-full border px-1.5 text-[10px] text-muted-foreground">{ct(`knowledge.matched.${m}`)}</span>)}</span>
+          </>;
+          const style = cn("flex w-full min-w-0 flex-col gap-0.5 rounded-md px-2 py-1.5 text-left hover:bg-accent", hit.kind === "doc" && selected === hit.id && "bg-accent");
+          return <li key={`${hit.kind}:${hit.id}`} data-hit={hit.kind}>
+            {hit.kind === "file" && hit.url ? <a href={hit.url} target="_blank" rel="noreferrer" className={style}>{body}</a>
+              : <button type="button" onClick={() => select(hit.id)} className={style}>{body}</button>}
+          </li>;
+        })}</ul> : <p className="px-2 py-4 text-sm text-muted-foreground">{ct("knowledge.noResults")}</p>}
+      </div> : showDrafts ? <section aria-label={ct("knowledge.drafts")} data-drafts>
+        {drafts.length ? <ul className="flex flex-col gap-1">{drafts.map(draft => <li key={draft.id}>
+          <button type="button" data-node={draft.id} onClick={() => select(draft.id)} className={cn("flex min-h-11 w-full min-w-0 items-center gap-1.5 rounded-md px-2 text-left text-sm hover:bg-accent sm:min-h-8", selected === draft.id && "bg-accent")}>
+            <BookOpen className="size-4 shrink-0 text-muted-foreground" /><span className="truncate">{draft.title}</span>
           </button>
-        </li>)}</ul> : <p className="px-2 py-4 text-sm text-muted-foreground">{ct("knowledge.noResults")}</p>
-      ) : nodes.length ? <ul>{(children.get("0") ?? []).map(node => row(node, 0))}</ul> : <p className="px-2 py-4 text-sm text-muted-foreground">{ct("knowledge.empty")}</p>}
+        </li>)}</ul> : <p className="px-2 py-4 text-sm text-muted-foreground">{ct("knowledge.noDrafts")}</p>}
+      </section> : nodes.length ? <ul>{(children.get("0") ?? []).map(node => row(node, 0))}</ul> : <p className="px-2 py-4 text-sm text-muted-foreground">{ct("knowledge.empty")}</p>}
+    </div>
+    <div className="flex flex-wrap gap-1">
+      <Button variant={showDrafts ? "secondary" : "ghost"} size="sm" aria-pressed={showDrafts} data-drafts-toggle className="min-h-11 sm:min-h-8" onClick={() => { setShowDrafts(!showDrafts); setQ(""); }}>
+        <Inbox className="size-4" />{ct("knowledge.drafts")}{drafts.length > 0 && <span className="rounded-full bg-primary px-1.5 text-[10px] text-primary-foreground tabular-nums">{drafts.length}</span>}
+      </Button>
+      <Button variant={showSettings ? "secondary" : "ghost"} size="sm" aria-pressed={showSettings} data-settings-toggle className="min-h-11 sm:min-h-8" onClick={() => { setShowSettings(!showSettings); if (phone) select(""); }}>
+        <Settings2 className="size-4" />{ct("knowledge.settings")}
+      </Button>
     </div>
     <p className="text-xs text-muted-foreground">{ct("knowledge.agentsHelp")}</p>
   </nav>;
@@ -204,7 +237,7 @@ export function KnowledgeView({ workspace, permissions, selected, select, docHre
   const pane = <section aria-label={doc?.title ?? ct("nav.knowledge")} className="min-w-0">
     {phone && selected && <Button variant="ghost" size="sm" className="mb-2 min-h-11" onClick={() => select("")}><ArrowLeft className="size-4" />{ct("knowledge.tree")}</Button>}
     {docError && <InlineAlert className="mb-3" onDismiss={() => setDocError("")}>{docError}</InlineAlert>}
-    {!selected ? <p className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">{nodes?.length ? ct("knowledge.pick") : ct("knowledge.empty")}</p>
+    {showSettings ? <SettingsPanel workspace={workspace} onClose={() => setShowSettings(false)} /> : !selected ? <p className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">{nodes?.length ? ct("knowledge.pick") : ct("knowledge.empty")}</p>
       : !doc ? !docError && <LoadingSkeleton /> : <article className="flex min-w-0 flex-col gap-3">
         {doc.path.length > 0 && <ol className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground">
           {doc.path.map(p => <li key={p.id} className="flex items-center gap-1"><button type="button" className="hover:underline" onClick={() => select(p.id)}>{p.title}</button><ChevronRight className="size-3" /></li>)}
@@ -255,6 +288,11 @@ export function KnowledgeView({ workspace, permissions, selected, select, docHre
               {canDelete && <Button variant="outline" size="sm" className="min-h-11 text-destructive sm:min-h-8" onClick={() => setDeleting(true)}><Trash2 className="size-4" />{commonText("common.delete")}</Button>}
             </div>
           </header>
+          {doc.status === "draft" && <div role="status" data-draft className="flex flex-wrap items-center gap-2 rounded-md border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-sm">
+            <span className="min-w-0 flex-1">{ct("knowledge.draftHelp")}
+              {doc.source_item_id && doc.source_item_id !== "0" && <> <a href={itemHref(doc.source_item_id)} className="font-medium underline">{ct("knowledge.draftSource")}</a></>}</span>
+            {canEdit && <Button size="sm" className="min-h-11 sm:min-h-8" disabled={busy} onClick={() => void publish()}><CheckCircle2 className="size-4" />{ct("knowledge.publish")}</Button>}
+          </div>}
           {history && <section aria-label={ct("knowledge.history")} data-history className="rounded-lg border">
             {!history.length ? <p className="px-3 py-3 text-sm text-muted-foreground">{ct("knowledge.noHistory")}</p>
               : <ul className="flex max-h-56 flex-col divide-y overflow-y-auto">{history.map(version => <li key={version.id}>
@@ -292,4 +330,59 @@ export function KnowledgeView({ workspace, permissions, selected, select, docHre
     <div className="sticky top-0 flex max-h-[calc(100dvh-8rem)] min-h-0 flex-col border-r pr-3">{tree}</div>
     {pane}
   </div>;
+}
+
+/**
+ * Semantic search: an OpenAI-compatible embedding model indexes published
+ * documents and text files so search, and Agents, find them by meaning.
+ * Without one, search matches words.
+ */
+function SettingsPanel({ workspace, onClose }: { workspace: string; onClose: () => void }) {
+  const [settings, setSettings] = useState<SearchSettings | null>(null);
+  const [draft, setDraft] = useState({ provider_id: "", model: "" });
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async () => {
+    try { const loaded = await knowledgeApi.settings(workspace); setSettings(loaded); setDraft({ provider_id: loaded.provider_id, model: loaded.model }); setError(""); }
+    catch (failure) { setError(errorText(failure)); }
+  }, [workspace]);
+  useEffect(() => { void load(); }, [load]);
+  const save = async (body: { provider_id: string; model: string }) => {
+    setBusy(true);
+    try { const saved = await knowledgeApi.saveSettings(workspace, body); setSettings(saved); setDraft({ provider_id: saved.provider_id, model: saved.model }); setError(""); toast.success(ct("saved")); }
+    catch (failure) { setError(errorText(failure)); }
+    finally { setBusy(false); }
+  };
+  return <section aria-label={ct("knowledge.settings")} data-search-settings className="flex min-w-0 max-w-xl flex-col gap-3">
+    <header className="flex items-center gap-2">
+      <h2 className="min-w-0 flex-1 text-lg font-semibold">{ct("knowledge.settings")}</h2>
+      <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" onClick={onClose}>{commonText("common.close")}</Button>
+    </header>
+    <p className="text-sm text-muted-foreground">{ct("knowledge.settingsHelp")}</p>
+    {error && <InlineAlert onDismiss={() => setError("")}>{error}</InlineAlert>}
+    {!settings ? !error && <LoadingSkeleton /> : <>
+      <p data-search-enabled={settings.enabled} className="text-sm font-medium">{settings.enabled ? ct("knowledge.semanticOn") : ct("knowledge.semanticOff")}</p>
+      {settings.can_manage ? <div className="flex flex-col gap-3">
+        <div><label htmlFor="kb-provider" className="mb-1 block text-sm font-medium">{ct("knowledge.connection")}</label>
+          <select id="kb-provider" className="min-h-11 w-full min-w-0 rounded-md border bg-background px-2 text-base sm:min-h-9 sm:text-sm" value={draft.provider_id} onChange={event => setDraft({ ...draft, provider_id: event.target.value })}>
+            <option value="">{ct("knowledge.noConnection")}</option>
+            {settings.connections.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+          {!settings.connections.length && <p className="mt-1 text-xs text-muted-foreground">{ct("knowledge.noConnections")}</p>}</div>
+        <div><label htmlFor="kb-model" className="mb-1 block text-sm font-medium">{ct("knowledge.model")}</label>
+          <Input id="kb-model" maxLength={120} placeholder="text-embedding-3-small" className="min-h-11 sm:min-h-9" value={draft.model} onChange={event => setDraft({ ...draft, model: event.target.value })} /></div>
+        <div className="flex flex-wrap justify-end gap-2">
+          {settings.enabled && <Button type="button" variant="outline" className="min-h-11 sm:min-h-9" disabled={busy} onClick={() => void save({ provider_id: "", model: "" })}>{ct("knowledge.turnOff")}</Button>}
+          <Button type="button" className="min-h-11 sm:min-h-9" disabled={busy || !draft.provider_id || !draft.model.trim()} onClick={() => void save({ provider_id: draft.provider_id, model: draft.model.trim() })}>{commonText("common.save")}</Button>
+        </div>
+      </div> : <p className="text-xs text-muted-foreground">{ct("knowledge.settingsManagers")}</p>}
+      {settings.enabled && <dl className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4" data-index-stats>
+        {(["ready", "failed", "unsupported", "chunks"] as const).map(key => <div key={key} className="rounded-md border px-3 py-2">
+          <dt className="text-xs text-muted-foreground">{ct(`knowledge.stats.${key}`)}</dt>
+          <dd className="text-base font-semibold tabular-nums">{settings.stats[key]}</dd>
+        </div>)}
+      </dl>}
+      {settings.enabled && settings.stats.last_error && <InlineAlert>{settings.stats.last_error}</InlineAlert>}
+    </>}
+  </section>;
 }

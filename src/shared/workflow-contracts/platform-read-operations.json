@@ -1096,6 +1096,28 @@
     "path": "/external-agents"
   },
   {
+    "path": "/files",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "q",
+        "kind": "param"
+      },
+      {
+        "name": "source",
+        "kind": "param"
+      },
+      {
+        "name": "page",
+        "kind": "param"
+      },
+      {
+        "name": "page_size",
+        "kind": "param"
+      }
+    ]
+  },
+  {
     "path": "/health-checks",
     "permission": "alerts.read",
     "query": [
@@ -1275,6 +1297,10 @@
       {
         "name": "q",
         "kind": "param"
+      },
+      {
+        "name": "drafts",
+        "kind": "param"
       }
     ]
   },
@@ -1288,6 +1314,24 @@
   },
   {
     "path": "/knowledge-docs/{id}/versions/{version}",
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/knowledge-search",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "q",
+        "kind": "param"
+      },
+      {
+        "name": "limit",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/knowledge-settings",
     "permission": "collaboration.read"
   },
   {

@@ -1868,6 +1868,7 @@ mod knowledge_base {
             name: "a.png".into(),
             mime: "image/png".into(),
             created_at,
+            origin: String::new(),
         };
         let tx = crate::variables::transaction(s, 1.into()).await.unwrap();
         storage
@@ -2208,5 +2209,284 @@ mod planning_flow {
         // Another workspace sees none of it.
         let Json(other) = planning::roadmap(State(s.clone()), admin(2)).await.unwrap();
         assert_eq!(other["milestones"].as_array().unwrap().len(), 0);
+    }
+}
+
+mod knowledge_library {
+    use super::*;
+    use crate::collaboration::{knowledge, library, search};
+    use crate::platform_tools::{Call, dispatch};
+
+    async fn call(s: &AppState, method: &str, path: &str, body: Value) -> Value {
+        dispatch(
+            s,
+            admin(1),
+            Call {
+                method: method.into(),
+                path: path.into(),
+                body,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    /// A text file in the library (or, with `library = false`, in a description).
+    async fn text_file(
+        s: &AppState,
+        name: &str,
+        text: &str,
+        library: bool,
+        created_at: i64,
+    ) -> i64 {
+        use crate::content_assets::{DEFAULT_QUOTA, Store};
+        use sea_orm::IntoActiveModel;
+        let backend = crate::artifact_store::ArtifactStore::for_state(s)
+            .await
+            .unwrap();
+        let storage = Store {
+            db: &s.db,
+            backend: &backend,
+            vault: &s.vault,
+            ids: &s.ids,
+            quota: DEFAULT_QUOTA,
+        };
+        let asset = storage
+            .stage_bytes(1, text.as_bytes(), "text/plain", 0, "test", 1)
+            .await
+            .unwrap();
+        let file = crate::entities::collab_files::Model {
+            id: s.next_id().unwrap().into(),
+            workspace_id: 1,
+            owner_id: 1,
+            asset_id: asset.id,
+            size: text.len() as i64,
+            name: name.into(),
+            mime: knowledge::file_mime(name),
+            created_at,
+            origin: if library {
+                "library".into()
+            } else {
+                String::new()
+            },
+        };
+        let tx = crate::variables::transaction(s, 1.into()).await.unwrap();
+        storage
+            .attach(&tx, 1, asset.id, "collab_file", file.id)
+            .await
+            .unwrap();
+        crate::entities::collab_files::Entity::insert(file.clone().into_active_model())
+            .exec(&tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        file.id
+    }
+
+    #[tokio::test]
+    async fn the_library_lists_every_file_and_keeps_its_own() {
+        let (_dir, s) = setup().await;
+        let old = crate::db::now() - 3 * 24 * 60 * 60 * 1000;
+        let kept = text_file(&s, "handbook.md", "rules", true, old).await;
+        let loose = text_file(&s, "scratch.txt", "tmp", false, old).await;
+        let used = text_file(&s, "spec.txt", "spec", false, old).await;
+        create_item(
+            &s,
+            admin(1),
+            json!({"kind":"task","title":"Uses it","description":format!("[spec](/api/workspaces/1/collaboration-files/{used})")}),
+        )
+        .await;
+        let listed = call(&s, "GET", "/files", Value::Null).await;
+        assert_eq!(listed["status"], 200, "{listed}");
+        assert_eq!(listed["data"]["total"], 3);
+        let only = call(&s, "GET", "/files?source=library", Value::Null).await;
+        assert_eq!(only["data"]["items"][0]["name"], "handbook.md");
+        assert_eq!(only["data"]["items"][0]["source"], "library");
+        // Retention removes unused description uploads, never library files.
+        knowledge::prune_unused_files_at(&s, crate::db::now())
+            .await
+            .unwrap();
+        let names: Vec<String> = call(&s, "GET", "/files", Value::Null).await["data"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["name"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(
+            names.contains(&"handbook.md".to_owned()) && names.contains(&"spec.txt".to_owned())
+        );
+        assert!(!names.contains(&"scratch.txt".to_owned()), "{names:?}");
+        let _ = loose;
+        // A file still linked is not deleted; an unused one is.
+        let refused = library::remove(State(s.clone()), admin(1), Path(("1".into(), used.into())))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.0, 409);
+        library::remove(State(s.clone()), admin(1), Path(("1".into(), kept.into())))
+            .await
+            .unwrap();
+        assert_eq!(
+            call(&s, "GET", "/files", Value::Null).await["data"]["total"],
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn accepted_agent_work_becomes_a_draft_to_publish() {
+        let (_dir, s) = setup().await;
+        let item = create_item(
+            &s,
+            admin(1),
+            json!({"kind":"task","title":"Fix login","description":"The login page loops."}),
+        )
+        .await;
+        let id = id_of(&item);
+        work_items::Entity::update_many()
+            .col_expr(
+                work_items::Column::ConversationId,
+                sea_orm::sea_query::Expr::value(424242_i64),
+            )
+            .filter(work_items::Column::Id.eq(i64::from(id)))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        for to in ["in_progress", "review", "done"] {
+            move_to(&s, id, to).await.unwrap();
+        }
+        // Reopened and accepted again: still one draft.
+        for to in ["in_progress", "review", "done"] {
+            move_to(&s, id, to).await.unwrap();
+        }
+        let drafts = call(&s, "GET", "/knowledge-docs?drafts=true", Value::Null).await;
+        let items = drafts["data"]["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{drafts}");
+        assert_eq!(items[0]["status"], "draft");
+        assert_eq!(items[0]["source_item_id"], item["id"]);
+        let draft: Id = serde_json::from_value(items[0]["id"].clone()).unwrap();
+        let body = call(&s, "GET", &format!("/knowledge-docs/{draft}"), Value::Null).await;
+        assert!(
+            body["data"]["body"]
+                .as_str()
+                .unwrap()
+                .contains("The login page loops.")
+        );
+        // Drafts stay out of the tree and search until published.
+        let tree = call(&s, "GET", "/knowledge-docs", Value::Null).await;
+        assert_eq!(tree["data"]["total"], 0);
+        let found = call(&s, "GET", "/knowledge-search?q=login", Value::Null).await;
+        assert_eq!(found["data"]["items"], json!([]));
+        let published = call(
+            &s,
+            "PATCH",
+            &format!("/knowledge-docs/{draft}"),
+            json!({"status":"published"}),
+        )
+        .await;
+        assert_eq!(published["data"]["status"], "published", "{published}");
+        assert_eq!(
+            call(&s, "GET", "/knowledge-docs", Value::Null).await["data"]["total"],
+            1
+        );
+        let found = call(&s, "GET", "/knowledge-search?q=login", Value::Null).await;
+        assert_eq!(found["data"]["mode"], "keyword");
+        assert_eq!(found["data"]["items"][0]["kind"], "doc");
+    }
+
+    /// An embeddings endpoint whose vectors say which of cat/dog/boat a text is about.
+    async fn embeddings_server() -> String {
+        use axum::{Router, routing::post};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new().route(
+                    "/embeddings",
+                    post(|axum::Json(body): axum::Json<Value>| async move {
+                        let inputs = body["input"].as_array().cloned().unwrap_or_default();
+                        let data: Vec<Value> = inputs
+                            .iter()
+                            .enumerate()
+                            .map(|(i, text)| {
+                                let t = text.as_str().unwrap_or("").to_lowercase();
+                                let has = |w: &str| if t.contains(w) { 1.0 } else { 0.0 };
+                                json!({"index": i, "embedding": [
+                                    has("cat") + has("kitten"), has("dog") + has("puppy"), has("boat") + has("sail"), 0.05
+                                ]})
+                            })
+                            .collect();
+                        axum::Json(json!({"data": data}))
+                    }),
+                ),
+            )
+            .await
+            .unwrap();
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn semantic_search_finds_meaning_beyond_the_words() {
+        let (dir, s) = setup().await;
+        // The role platform calls run under, as in the other Agent tests.
+        test_agent(&s, dir.path()).await;
+        let url = embeddings_server().await;
+        let model = call(
+            &s,
+            "POST",
+            "/ai-models",
+            json!({"name":"Embedder","kind":"api","skip_check":true,"state":"enabled","default_model":"e",
+                   "connection":{"name":"Embeddings","api_key":"k","protocol":"openai","base_url":url,
+                                 "qps":1000,"concurrency":10,"monthly_limit_micros":0,"prices":[]}}),
+        )
+        .await;
+        assert_eq!(model["status"], 201, "{model}");
+        let provider = model["data"]["provider_id"].clone();
+        let saved = call(
+            &s,
+            "PUT",
+            "/knowledge-settings",
+            json!({"provider_id": provider, "model": "e"}),
+        )
+        .await;
+        assert_eq!(saved["data"]["enabled"], true, "{saved}");
+        for (title, body) in [
+            ("Pets", "Our office kitten sleeps by the window."),
+            ("Weekend", "We went to sail on the lake."),
+        ] {
+            call(
+                &s,
+                "POST",
+                "/knowledge-docs",
+                json!({"title": title, "body": body}),
+            )
+            .await;
+        }
+        text_file(
+            &s,
+            "kennel.txt",
+            "The puppy needs a walk at noon.",
+            true,
+            crate::db::now(),
+        )
+        .await;
+        text_file(&s, "photo.png", "binary", true, crate::db::now()).await;
+        search::index_pass(&s).await.unwrap();
+        let stats = call(&s, "GET", "/knowledge-settings", Value::Null).await;
+        assert_eq!(stats["data"]["stats"]["ready"], 3, "{stats}");
+        // The picture is recorded as unreadable, not embedded.
+        assert_eq!(stats["data"]["stats"]["unsupported"], 1);
+        // "cat" is in no text, yet the kitten document comes first.
+        let found = call(&s, "GET", "/knowledge-search?q=cat", Value::Null).await;
+        assert_eq!(found["data"]["mode"], "hybrid", "{found}");
+        assert_eq!(found["data"]["items"][0]["title"], "Pets", "{found}");
+        assert_eq!(found["data"]["items"][0]["matched"], json!(["meaning"]));
+        let found = call(&s, "GET", "/knowledge-search?q=dog", Value::Null).await;
+        assert_eq!(found["data"]["items"][0]["kind"], "file", "{found}");
+        // An edit is re-indexed; nothing changed is not.
+        search::index_pass(&s).await.unwrap();
+        let again = call(&s, "GET", "/knowledge-settings", Value::Null).await;
+        assert_eq!(again["data"]["stats"]["ready"], 3);
     }
 }

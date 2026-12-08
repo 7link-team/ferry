@@ -1268,6 +1268,10 @@ pub(crate) async fn apply_transition(
         by,
     )
     .await?;
+    // Accepted work an Agent did becomes a knowledge draft to review.
+    if to == Status::Done && from == Status::Review && next.conversation_id != 0 {
+        super::knowledge::propose_from(s, conn, &next, by).await?;
+    }
     Ok(next)
 }
 

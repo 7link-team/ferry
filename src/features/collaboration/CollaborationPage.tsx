@@ -7,6 +7,7 @@ import { Button } from "../../shared/ui/button";
 import { InlineAlert, RetryButton } from "../../shared/ui/inline-alert";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../shared/ui/dropdown-menu";
 import { KnowledgeView } from "./KnowledgeView";
+import { LibraryView } from "./LibraryView";
 import { IterationsView } from "./IterationsView";
 import { milestoneListConfig } from "./MilestoneList";
 import { PlanDialog, type PlanKind, type PlanValue } from "./PlanDialog";
@@ -158,6 +159,7 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
     {table({ ...milestoneListConfig(row => plan("milestones", row)), toolbar: { content: { render: () => permissions.has("collaboration.create") && <Button type="button" size="sm" className="min-h-11 sm:min-h-8" onClick={() => plan("milestones", {})}><Plus className="size-4" />{ct("plan.newMilestone")}</Button> } } }, refreshKey)}
     {planDialog}
   </div>;
+  if (section === "files") return <LibraryView workspace={workspace} permissions={permissions} conversationHref={conversationHref} />;
   if (section === "knowledge") return <KnowledgeView workspace={workspace} permissions={permissions} selected={docId} select={setDocId} docHref={docHref} itemHref={itemHref} people={assignees} />;
 
   // A type's list fills the page like every other resource list: this element

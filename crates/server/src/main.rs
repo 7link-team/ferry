@@ -328,6 +328,7 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     });
+    let knowledge_task = tokio::spawn(collaboration::search::indexer(s.clone(), drain_rx.clone()));
     let alerts_task = tokio::spawn(notifications::alerts::scheduler(s.clone(), drain_rx));
 
     let access_state = s.clone();
@@ -493,6 +494,7 @@ async fn main() -> anyhow::Result<()> {
     };
     let _ = drain.send(true);
     alerts_task.await?;
+    knowledge_task.await?;
     host_monitor_task.await?;
     health_monitor_task.await?;
     scheduler_task.await?;

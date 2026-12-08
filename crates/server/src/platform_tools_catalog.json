@@ -1315,13 +1315,33 @@
     "method": "POST",
     "handler": "knowledge::upload",
     "source": "crates/server/src/collaboration/mod.rs",
-    "signature": "async fn upload(\n    State(s): State<AppState>,\n    scope: Scope,\n    mut data: Multipart,\n) -> Result<(StatusCode, Json<Value>)>",
-    "definitions": [],
+    "signature": "async fn upload(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(params): Query<UploadParams>,\n    mut data: Multipart,\n) -> Result<(StatusCode, Json<Value>)>",
+    "definitions": [
+      "struct UploadParams {\n    /// Straight to the file library: kept until deleted, not only while a\n    /// description or document uses it.\n    #[serde(default)]\n    library: bool,\n}"
+    ],
     "permission_checks": [
       "collaboration.create",
       "collaboration.update"
     ],
-    "documentation": "Uploads one image, video or attachment for a description or document.\nSend the file as the multipart field `file`."
+    "query": [
+      {
+        "name": "library",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/collaboration-files/{file}",
+    "method": "DELETE",
+    "handler": "library::remove",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn remove(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, file)): Path<(String, Id)>,\n) -> Result<StatusCode>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.delete"
+    ],
+    "documentation": "Deletes a library or description file nothing uses any more. A file\nstill embedded or linked somewhere is refused, so no link breaks.",
+    "permission": "collaboration.delete"
   },
   {
     "path": "/collaboration-files/{file}",
@@ -2975,6 +2995,38 @@
     "permission_checks": []
   },
   {
+    "path": "/files",
+    "method": "GET",
+    "handler": "library::list",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn list(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(params): Query<Params>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct Params {\n    /// Part of the name.\n    #[serde(default)]\n    q: String,\n    /// `library`, `item` (descriptions and documents) or `conversation`.\n    #[serde(default)]\n    source: String,\n    #[serde(default)]\n    page: Option<u64>,\n    #[serde(default)]\n    page_size: Option<u64>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "q",
+        "kind": "param"
+      },
+      {
+        "name": "source",
+        "kind": "param"
+      },
+      {
+        "name": "page",
+        "kind": "param"
+      },
+      {
+        "name": "page_size",
+        "kind": "param"
+      }
+    ]
+  },
+  {
     "path": "/health-checks",
     "method": "GET",
     "handler": "list",
@@ -3403,7 +3455,7 @@
     "source": "crates/server/src/collaboration/mod.rs",
     "signature": "async fn list(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(params): Query<ListParams>,\n) -> Result<Json<Value>>",
     "definitions": [
-      "struct ListParams {\n    /// Words in a title or body; without it the whole tree comes back.\n    #[serde(default)]\n    q: String,\n}"
+      "struct ListParams {\n    /// Words in a title or body; without it the whole tree comes back.\n    #[serde(default)]\n    q: String,\n    /// Only the drafts waiting to be reviewed (Agents' finished work).\n    #[serde(default)]\n    drafts: bool,\n}"
     ],
     "permission_checks": [
       "collaboration.read",
@@ -3415,6 +3467,10 @@
       {
         "name": "q",
         "kind": "param"
+      },
+      {
+        "name": "drafts",
+        "kind": "param"
       }
     ]
   },
@@ -3425,7 +3481,7 @@
     "source": "crates/server/src/collaboration/mod.rs",
     "signature": "async fn create(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(body): Json<DocBody>,\n) -> Result<(StatusCode, Json<Value>)>",
     "definitions": [
-      "struct DocBody {\n    #[serde(default)]\n    kind: Option<String>,\n    #[serde(default)]\n    parent_id: Option<Id>,\n    #[serde(default)]\n    title: Option<String>,\n    #[serde(default)]\n    body: Option<String>,\n    /// `workspace` or `members`.\n    #[serde(default)]\n    access: Option<String>,\n    #[serde(default)]\n    members: Option<Vec<Id>>,\n}"
+      "struct DocBody {\n    #[serde(default)]\n    kind: Option<String>,\n    #[serde(default)]\n    parent_id: Option<Id>,\n    #[serde(default)]\n    title: Option<String>,\n    #[serde(default)]\n    body: Option<String>,\n    /// `workspace` or `members`.\n    #[serde(default)]\n    access: Option<String>,\n    #[serde(default)]\n    members: Option<Vec<Id>>,\n    /// `published` publishes a draft.\n    #[serde(default)]\n    status: Option<String>,\n}"
     ],
     "permission_checks": [
       "collaboration.create",
@@ -3465,7 +3521,7 @@
     "source": "crates/server/src/collaboration/mod.rs",
     "signature": "async fn update(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<DocBody>,\n) -> Result<Json<Value>>",
     "definitions": [
-      "struct DocBody {\n    #[serde(default)]\n    kind: Option<String>,\n    #[serde(default)]\n    parent_id: Option<Id>,\n    #[serde(default)]\n    title: Option<String>,\n    #[serde(default)]\n    body: Option<String>,\n    /// `workspace` or `members`.\n    #[serde(default)]\n    access: Option<String>,\n    #[serde(default)]\n    members: Option<Vec<Id>>,\n}"
+      "struct DocBody {\n    #[serde(default)]\n    kind: Option<String>,\n    #[serde(default)]\n    parent_id: Option<Id>,\n    #[serde(default)]\n    title: Option<String>,\n    #[serde(default)]\n    body: Option<String>,\n    /// `workspace` or `members`.\n    #[serde(default)]\n    access: Option<String>,\n    #[serde(default)]\n    members: Option<Vec<Id>>,\n    /// `published` publishes a draft.\n    #[serde(default)]\n    status: Option<String>,\n}"
     ],
     "permission_checks": [
       "collaboration.update"
@@ -3497,6 +3553,60 @@
     ],
     "documentation": "One earlier version with its body. Restoring is saving it as the document.",
     "permission": "collaboration.read"
+  },
+  {
+    "path": "/knowledge-search",
+    "method": "GET",
+    "handler": "search::search",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn search(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(params): Query<SearchParams>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct SearchParams {\n    q: String,\n    #[serde(default)]\n    limit: Option<usize>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "Documents and files matching `q`: by meaning when semantic search is on,\nand by the words in titles, bodies and file names. Restricted documents\nonly reach those who may read them; drafts are never returned.",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "q",
+        "kind": "param"
+      },
+      {
+        "name": "limit",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/knowledge-settings",
+    "method": "GET",
+    "handler": "search::get_settings",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn get_settings(State(s): State<AppState>, scope: Scope) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read",
+      "workspace.manage"
+    ],
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/knowledge-settings",
+    "method": "PUT",
+    "handler": "search::put_settings",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn put_settings(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(body): Json<SettingsBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct SettingsBody {\n    /// \"0\" turns semantic search off.\n    provider_id: Id,\n    #[serde(default)]\n    model: String,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.read",
+      "workspace.manage"
+    ],
+    "documentation": "Picks the embedding model; it is tried once before it is saved.",
+    "permission": "workspace.manage"
   },
   {
     "path": "/marketplace",

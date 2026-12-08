@@ -33,6 +33,7 @@ mod identity_avatars;
 pub(crate) mod introductions;
 mod knowledge;
 mod knowledge_access;
+mod knowledge_library;
 mod knowledge_versions;
 pub(crate) mod live_execution;
 mod login_guard;
@@ -253,6 +254,7 @@ impl MigratorTrait for Migrator {
             Box::new(planning::Migration),
             Box::new(knowledge_access::Migration),
             Box::new(work_item_collaborators::Migration),
+            Box::new(knowledge_library::Migration),
         ]
     }
 }

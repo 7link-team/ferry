@@ -100,8 +100,9 @@ try {
   await shot('knowledge-view');
 
   // Search by body text.
-  await page.getByLabel('搜索文档').fill('冒烟');
-  await page.getByText('运行 **冒烟** 用例').or(page.getByText(/冒烟/)).first().waitFor();
+  await page.getByLabel('搜索文档和文件').fill('冒烟');
+  await page.locator('[data-search-mode="keyword"]', { hasText: '按关键词匹配（未开启语义检索）' }).waitFor();
+  await page.locator('[data-hit="doc"]', { hasText: '验收指南' }).waitFor();
 
   // The board's New menu opens a task; its description links the document and attaches a video.
   await page.goto(`${origin}${base}?view=board`);
@@ -176,6 +177,40 @@ try {
   assert.equal(saved.members.length, 1);
   await shot('restricted-folder');
 
+  // Search settings: without a model connection search stays on words.
+  await page.goto(`${origin}${base}?view=knowledge`);
+  await page.locator('[data-settings-toggle]').click();
+  await page.locator('[data-search-enabled="false"]').waitFor();
+  await page.getByText('请先添加一个兼容 OpenAI 协议的模型连接。').waitFor();
+  assert(await page.locator('[data-search-settings] button', { hasText: '保存' }).isDisabled(), 'save needs a connection and a model');
+  await page.locator('[data-drafts-toggle]').click();
+  await page.getByText('没有待确认的文档。').waitFor();
+  await shot('knowledge-settings');
+
+  // The file library: uploads straight into it, and files from documents and tasks.
+  await page.goto(`${origin}${base}?view=files`);
+  await page.locator('[data-file]').first().waitFor();
+  await page.locator('[data-library-input]').setInputFiles({ name: '部署手册.md', mimeType: 'text/markdown', buffer: Buffer.from('# 部署 先备份数据库，再升级。') });
+  const manual = page.locator('[data-file]', { hasText: '部署手册.md' });
+  await manual.waitFor();
+  assert.match(await manual.textContent(), /文件库上传/);
+  assert.match(await page.locator('[data-file]', { hasText: 'shot.png' }).textContent(), /工作项与文档/);
+  await page.getByLabel('来源').selectOption('library');
+  await page.locator('[data-file]', { hasText: 'shot.png' }).waitFor({ state: 'detached' });
+  assert.equal(await page.locator('[data-file]').count(), 1);
+  await page.getByLabel('来源').selectOption('');
+  await page.getByLabel('搜索文件').fill('部署');
+  await page.locator('[data-file]', { hasText: 'demo.mp4' }).waitFor({ state: 'detached' });
+  await shot('library');
+  // In-use files cannot be deleted; library uploads can.
+  const listed = await (await fetch(`${backend}/api/workspaces/${workspace}/files`, { headers: { Cookie: cookie } })).json();
+  const used = listed.items.find(f => f.name === 'shot.png');
+  const inUse = await fetch(`${backend}/api/workspaces/${workspace}/collaboration-files/${used.id}`, { method: 'DELETE', headers: { Cookie: cookie, 'X-Ferry-Request': '1' } });
+  assert.equal(inUse.status, 409);
+  await manual.getByRole('button', { name: /删除/ }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '删除' }).click();
+  await manual.waitFor({ state: 'detached' });
+
   // My work on the overview: an overdue item assigned to me stands out.
   const meId = (await (await fetch(`${backend}/api/me`, { headers: { Cookie: cookie } })).json()).user.id;
   await post(`/workspaces/${workspace}/work-items`, { kind: 'task', title: '我的检查', assignee_kind: 'user', assignee_id: meId, due_date: '2020-01-02' });
@@ -199,8 +234,12 @@ try {
   await small.locator('[data-rich-editor] .tiptap').waitFor();
   assert(await fits(), 'editor fits a phone');
   if (shots) await small.screenshot({ path: join(shots, 'phone-editor.png') });
+  await small.goto(`${origin}${base}?view=files`);
+  await small.locator('[data-file]').first().waitFor();
+  assert(await fits(), 'file library fits a phone');
+  if (shots) await small.screenshot({ path: join(shots, 'phone-library.png') });
   await phone.close();
-  console.log('knowledge base, editor uploads, document links and quick create, history, restricted folders, my work and phone layout verified');
+  console.log('knowledge base, editor uploads, document links and quick create, history, restricted folders, search settings, the file library, my work and phone layout verified');
 } finally {
   await browser?.close();
   await vite?.close();
