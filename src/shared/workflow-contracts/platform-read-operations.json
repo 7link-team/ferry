@@ -1100,19 +1100,48 @@
     "permission": "collaboration.read",
     "query": [
       {
-        "name": "q",
+        "name": "state",
         "kind": "param"
       },
       {
-        "name": "source",
+        "name": "after",
         "kind": "param"
       },
       {
-        "name": "page",
+        "name": "limit",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/files/{id}"
+  },
+  {
+    "path": "/files/{id}/-/{*path}"
+  },
+  {
+    "path": "/files/{id}/content",
+    "query": [
+      {
+        "name": "disposition",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/files/{id}/items",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "state",
         "kind": "param"
       },
       {
-        "name": "page_size",
+        "name": "after",
+        "kind": "param"
+      },
+      {
+        "name": "limit",
         "kind": "param"
       }
     ]

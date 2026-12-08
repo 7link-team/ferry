@@ -187,29 +187,31 @@ try {
   await page.getByText('没有待确认的文档。').waitFor();
   await shot('knowledge-settings');
 
-  // The file library: uploads straight into it, and files from documents and tasks.
+  // The file library: a folder tree for uploads, with attachments from documents and tasks alongside.
   await page.goto(`${origin}${base}?view=files`);
-  await page.locator('[data-file]').first().waitFor();
-  await page.locator('[data-library-input]').setInputFiles({ name: '部署手册.md', mimeType: 'text/markdown', buffer: Buffer.from('# 部署 先备份数据库，再升级。') });
-  const manual = page.locator('[data-file]', { hasText: '部署手册.md' });
+  const rows = page.locator('[data-file-id]');
+  const roots = page.getByRole('navigation', { name: '文件根目录' });
+  await page.locator('input[type=file][aria-label="上传文件"]').setInputFiles({ name: '部署手册.md', mimeType: 'text/markdown', buffer: Buffer.from('# 部署 先备份数据库，再升级。') });
+  const manual = rows.filter({ hasText: '部署手册.md' });
   await manual.waitFor();
-  assert.match(await manual.textContent(), /文件库上传/);
-  assert.match(await page.locator('[data-file]', { hasText: 'shot.png' }).textContent(), /工作项与文档/);
-  await page.getByLabel('来源').selectOption('library');
-  await page.locator('[data-file]', { hasText: 'shot.png' }).waitFor({ state: 'detached' });
-  assert.equal(await page.locator('[data-file]').count(), 1);
-  await page.getByLabel('来源').selectOption('');
-  await page.getByLabel('搜索文件').fill('部署');
-  await page.locator('[data-file]', { hasText: 'demo.mp4' }).waitFor({ state: 'detached' });
+  await page.getByLabel('搜索当前页').fill('部署');
+  await manual.waitFor();
+  await page.getByLabel('搜索当前页').fill('');
   await shot('library');
-  // In-use files cannot be deleted; library uploads can.
-  const listed = await (await fetch(`${backend}/api/workspaces/${workspace}/files`, { headers: { Cookie: cookie } })).json();
-  const used = listed.items.find(f => f.name === 'shot.png');
-  const inUse = await fetch(`${backend}/api/workspaces/${workspace}/collaboration-files/${used.id}`, { method: 'DELETE', headers: { Cookie: cookie, 'X-Ferry-Request': '1' } });
-  assert.equal(inUse.status, 409);
-  await manual.getByRole('button', { name: /删除/ }).click();
-  await page.getByRole('dialog').getByRole('button', { name: '删除' }).click();
+  // Attachments are read-only: they open and copy, but never move to the trash from here.
+  await roots.getByRole('button', { name: /附件/ }).click();
+  const used = rows.filter({ hasText: 'shot.png' });
+  await used.waitFor();
+  await used.click({ button: 'right' });
+  assert(await page.getByRole('menuitem', { name: '移入回收站' }).isDisabled(), 'attachments stay put');
+  await page.keyboard.press('Escape');
+  await roots.getByRole('button', { name: /工作区/ }).click();
+  await manual.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '移入回收站' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '移入回收站' }).click();
   await manual.waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: '回收站' }).click();
+  await rows.filter({ hasText: '部署手册.md' }).waitFor();
 
   // My work on the overview: an overdue item assigned to me stands out.
   const meId = (await (await fetch(`${backend}/api/me`, { headers: { Cookie: cookie } })).json()).user.id;
@@ -235,7 +237,8 @@ try {
   assert(await fits(), 'editor fits a phone');
   if (shots) await small.screenshot({ path: join(shots, 'phone-editor.png') });
   await small.goto(`${origin}${base}?view=files`);
-  await small.locator('[data-file]').first().waitFor();
+  await small.locator('input[type=file][aria-label="上传文件"]').waitFor({ state: 'attached' });
+  await small.getByText('可见 0 项', { exact: false }).waitFor();
   assert(await fits(), 'file library fits a phone');
   if (shots) await small.screenshot({ path: join(shots, 'phone-library.png') });
   await phone.close();

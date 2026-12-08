@@ -24,5 +24,14 @@
   "collaboration.prompt.none": "（无）",
   "collaboration.prompt.references": "描述中的 `doc:编号` 链接是知识库文档，可用平台工具 GET /knowledge-docs/<编号> 读取，GET /knowledge-docs?q=关键词 检索；`/api/workspaces/…/collaboration-files/<编号>` 是上传的图片、视频或附件，可用 GET /collaboration-files/<编号> 下载。",
   "collaboration.agent_status": "Agent 只能把跟踪的工作项设为待处理、进行中或待验收；完成或关闭由人确认。",
-  "collaboration.not_tracked_here": "该工作项不属于这个会话。"
+  "collaboration.not_tracked_here": "该工作项不属于这个会话。",
+  "files.invalid": "文件请求无效。",
+  "files.name": "名称不能为空，不能以点或空格结尾，不能超过 255 字节，不能包含控制字符或 / \\ : * ? \" < > |，也不能是 CON 等保留设备名。",
+  "files.exists": "此位置已有同名项目。",
+  "files.changed": "文件在你查看后已变化，请刷新后重试。",
+  "files.restoreName": "原位置已有同名项目，请换一个名称。",
+  "files.conflicts": "目标位置已有同名项目，请逐个选择处理方式。",
+  "files.hierarchy": "文件夹不能放进自身，单次操作最多 1000 项、64 层。",
+  "files.readonly": "这些文件属于工作项或会话，可打开、下载或复制到文件夹，不能在此修改。",
+  "files.root": "根目录不能重命名、移动或删除。"
 }

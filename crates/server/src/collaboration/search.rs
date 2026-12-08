@@ -339,12 +339,17 @@ async fn stale(s: &AppState, config: &settings::Model) -> Result<Vec<Source>> {
         }
     }
     let backend = ArtifactStore::for_state(s).await?;
+    let stale = super::files::stale_library_files(&s.db, ws).await?;
     for f in files::Entity::find()
         .filter(files::Column::WorkspaceId.eq(ws))
         .order_by_desc(files::Column::CreatedAt)
         .all(&s.db)
         .await?
     {
+        // Old versions and files in the recycle bin are not searched.
+        if stale.contains(&f.id) {
+            continue;
+        }
         // A file's bytes never change: its asset identifies its text.
         let h = format!("asset:{}", f.asset_id);
         if !due("file", f.id, &h) {
@@ -611,7 +616,20 @@ pub async fn search(
             },
         );
     }
-    let mut named = files::Entity::find().filter(files::Column::WorkspaceId.eq(ws));
+    // Library files by their name in the tree; attachments by upload name.
+    for (id, name) in super::files::named(&s.db, &scope, &words).await? {
+        hits.insert(
+            ("file", id),
+            Hit {
+                title: name,
+                keyword: 0.3,
+                ..Default::default()
+            },
+        );
+    }
+    let mut named = files::Entity::find()
+        .filter(files::Column::WorkspaceId.eq(ws))
+        .filter(files::Column::Origin.ne("library"));
     for word in &words {
         named = named.filter(files::Column::Name.like(format!("%{word}%")));
     }
@@ -688,14 +706,17 @@ pub async fn search(
         .map(|d| (d.id, d.title))
         .collect();
     let file_ids: Vec<i64> = hits.keys().filter(|k| k.0 == "file").map(|k| k.1).collect();
-    let live_files: HashMap<i64, String> = files::Entity::find()
+    let mut live_files: HashMap<i64, String> = files::Entity::find()
         .filter(files::Column::WorkspaceId.eq(ws))
-        .filter(files::Column::Id.is_in(file_ids))
+        .filter(files::Column::Origin.ne("library"))
+        .filter(files::Column::Id.is_in(file_ids.clone()))
         .all(&s.db)
         .await?
         .into_iter()
         .map(|f| (f.id, f.name))
         .collect();
+    // Library files only while current in a folder the caller reads.
+    live_files.extend(super::files::live_names(&s.db, &scope, &file_ids).await?);
     let mut out: Vec<Value> = hits
         .into_iter()
         .filter_map(|((kind, id), hit)| {

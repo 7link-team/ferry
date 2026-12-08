@@ -2,7 +2,7 @@ import { Children, createContext, useContext, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { BookOpen, Paperclip } from "lucide-react";
-import { docIdOf, isFileLink, isVideoLink } from "./knowledge-api";
+import { docIdOf, fileDownloadHref, isFileLink, isVideoLink } from "./knowledge-api";
 
 /** Where a `doc:{id}` link goes; without it the link only shows its title. */
 const DocHref = createContext<((id: string) => string) | undefined>(undefined);
@@ -18,7 +18,7 @@ function Link({ href, children }: { href?: string | undefined; children?: ReactN
   }
   const name = text(children);
   if (isVideoLink(href, name)) return <video controls preload="metadata" src={href} aria-label={name} className="my-2 block max-h-96 max-w-full rounded-md border bg-black" />;
-  if (isFileLink(href)) return <a href={`${href}?download=true`} download={name} data-file-link className="inline-flex items-center gap-1 rounded border bg-muted/50 px-1.5 no-underline hover:bg-accent"><Paperclip className="size-3.5" />{children}</a>;
+  if (isFileLink(href)) return <a href={fileDownloadHref(href!)} download={name} data-file-link className="inline-flex items-center gap-1 rounded border bg-muted/50 px-1.5 no-underline hover:bg-accent"><Paperclip className="size-3.5" />{children}</a>;
   return <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
 }
 

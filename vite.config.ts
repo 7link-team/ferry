@@ -5,7 +5,11 @@ import { fileURLToPath } from "node:url";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
-  resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
+  resolve: { alias: {
+    "@": fileURLToPath(new URL("./src", import.meta.url)),
+    // pdf.js requires its Node canvas only outside browsers; keep the native binary out of the bundle.
+    "@napi-rs/canvas": fileURLToPath(new URL("./src/features/files/node-canvas-stub.ts", import.meta.url)),
+  } },
   // Discovering the YAML worker after the editor opens triggers a dependency
   // optimization reload, losing the active editor and pending diagnostics.
   optimizeDeps: { entries: ["index.html"], include: ["monaco-yaml/yaml.worker.js", "@monaco-editor/react", "monaco-editor", "monaco-yaml", "@wangeditor-next/editor", "react-markdown", "remark-gfm"] },

@@ -3,6 +3,7 @@
 pub(crate) mod agent;
 pub(crate) mod api;
 mod extract;
+pub(crate) mod files;
 pub(crate) mod knowledge;
 pub(crate) mod library;
 pub(crate) mod model;
@@ -95,7 +96,20 @@ pub fn routes() -> Router<AppState> {
             "/{workspace}/collaboration-files/{file}",
             get(knowledge::download).delete(library::remove),
         )
-        .route("/{workspace}/files", get(library::list))
+        .route(
+            "/{workspace}/files",
+            get(files::list)
+                .post(files::create)
+                .layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/{workspace}/files/{id}",
+            get(files::get).patch(files::update).delete(files::remove),
+        )
+        .route("/{workspace}/files/{id}/items", get(files::items))
+        .route("/{workspace}/files/{id}/content", get(files::content))
+        .route("/{workspace}/files/{id}/-/{*path}", get(files::by_path))
+        .route("/{workspace}/file-operations", post(files::operate))
         .route("/{workspace}/knowledge-search", get(search::search))
         .route(
             "/{workspace}/knowledge-settings",

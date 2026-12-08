@@ -24,5 +24,14 @@
   "collaboration.prompt.none": "(none)",
   "collaboration.prompt.references": "`doc:ID` links in the description are knowledge base documents: read one with the platform tool GET /knowledge-docs/<ID>, search with GET /knowledge-docs?q=words. `/api/workspaces/…/collaboration-files/<ID>` links are uploaded images, videos or attachments: download with GET /collaboration-files/<ID>.",
   "collaboration.agent_status": "An Agent can set a tracked item to to do, in progress or in review; a person accepts or closes it.",
-  "collaboration.not_tracked_here": "That work item is not tracked in this conversation."
+  "collaboration.not_tracked_here": "That work item is not tracked in this conversation.",
+  "files.invalid": "Invalid file request.",
+  "files.name": "Names can't be empty, end with a dot or space, exceed 255 bytes, contain control characters or / \\ : * ? \" < > |, or be a reserved device name such as CON.",
+  "files.exists": "An item with this name already exists here.",
+  "files.changed": "The files changed since you last looked. Refresh and try again.",
+  "files.restoreName": "The original location already has an item with this name. Choose another name.",
+  "files.conflicts": "Some items already exist at the destination. Choose what to do with each.",
+  "files.hierarchy": "A folder can't go into itself, and one change handles at most 1,000 items and 64 levels.",
+  "files.readonly": "These files belong to work items or conversations. Open, download or copy them into a folder; they can't be changed here.",
+  "files.root": "Root folders can't be renamed, moved or deleted."
 }

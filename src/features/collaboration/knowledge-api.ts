@@ -79,13 +79,6 @@ export const knowledgeApi = {
   settings: (workspace: string) => api<SearchSettings>(`${base(workspace)}/knowledge-settings`),
   saveSettings: (workspace: string, body: { provider_id: string; model: string }) =>
     api<SearchSettings>(`${base(workspace)}/knowledge-settings`, { method: "PUT", body: JSON.stringify(body) }),
-  files: (workspace: string, filters: { q?: string; source?: string; page?: number }) => {
-    const params = new URLSearchParams({ page_size: "50", page: String(filters.page ?? 1) });
-    if (filters.q) params.set("q", filters.q);
-    if (filters.source) params.set("source", filters.source);
-    return api<{ items: LibraryFile[]; total: number; page: number; page_size: number }>(`${base(workspace)}/files?${params}`);
-  },
-  removeFile: (workspace: string, id: string) => api<void>(`${base(workspace)}/collaboration-files/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
 
 export interface SearchHit {
@@ -108,22 +101,6 @@ export interface SearchSettings {
   stats: { ready: number; failed: number; unsupported: number; chunks: number; last_error: string | null };
 }
 
-export interface LibraryFile {
-  id: string;
-  source: "library" | "item" | "conversation";
-  name: string;
-  mime: string;
-  size: number;
-  created_at: number;
-  owner_id: string;
-  owner_name?: string | null;
-  url: string;
-  conversation_id: string;
-  conversation_title?: string | null;
-  /** Semantic search: ready, failed, unsupported, or null while waiting. */
-  index_state?: string | null;
-}
-
 /** `doc:{id}` links point at knowledge base documents. */
 export const docLink = (id: string) => `doc:${id}`;
 export const docIdOf = (href: string | undefined) => /^doc:(\d+)$/.exec(href ?? "")?.[1] ?? null;
@@ -135,7 +112,14 @@ export function fileMarkdown(file: Pick<UploadedFile, "name" | "mime" | "url">) 
   const name = file.name.replace(/[[\]]/g, "");
   return file.mime.startsWith("image/") && IMAGE.test(file.name) ? `![${name}](${file.url})` : `[${name}](${file.url})`;
 }
+const UPLOADED = /^\/api\/workspaces\/[^/]+\/collaboration-files\/\d+$/;
+const TREE_FILE = /^\/api\/workspaces\/[^/]+\/files\/\d+\/content$/;
 /** Links to uploaded videos play in place. */
 export const isVideoLink = (href: string | undefined, name: string) =>
-  !!href && /\/collaboration-files\/\d+$/.test(href) && VIDEO.test(name);
-export const isFileLink = (href: string | undefined) => !!href && /^\/api\/workspaces\/[^/]+\/collaboration-files\/\d+$/.test(href);
+  !!href && (/\/collaboration-files\/\d+$/.test(href) || TREE_FILE.test(href)) && VIDEO.test(name);
+/** An uploaded file or a file in the file library. */
+export const isFileLink = (href: string | undefined) => !!href && (UPLOADED.test(href) || TREE_FILE.test(href));
+/** Where a file link downloads from (file library contents download by default). */
+export const fileDownloadHref = (href: string) => TREE_FILE.test(href) ? href : `${href}?download=true`;
+/** A file library file as a link that keeps following its newest version. */
+export const treeFileURL = (workspace: string, id: string) => `/api/workspaces/${encodeURIComponent(workspace)}/files/${encodeURIComponent(id)}/content`;

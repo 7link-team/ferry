@@ -1,0 +1,309 @@
+use super::*;
+use crate::agents::tests::{admin, setup};
+use crate::platform_tools::{Call, dispatch};
+use base64::Engine;
+
+async fn call_as(s: &AppState, scope: Scope, method: &str, path: &str, body: Value) -> Value {
+    dispatch(s, scope, Call { method: method.into(), path: path.into(), body, ..Default::default() })
+        .await
+        .unwrap()
+}
+async fn call(s: &AppState, method: &str, path: &str, body: Value) -> Value {
+    call_as(s, admin(1), method, path, body).await
+}
+async fn upload_as(s: &AppState, scope: Scope, parent: &str, name: &str, text: &str) -> Value {
+    let transfer = serde_json::from_value(json!({
+        "data_base64": base64::engine::general_purpose::STANDARD.encode(text),
+        "filename": name,
+    }))
+    .unwrap();
+    dispatch(
+        s,
+        scope,
+        Call {
+            method: "POST".into(),
+            path: format!("/files?parent_id={parent}&kind=file"),
+            transfer: Some(transfer),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+}
+async fn upload(s: &AppState, parent: &str, name: &str, text: &str) -> Value {
+    upload_as(s, admin(1), parent, name, text).await
+}
+async fn mkdir(s: &AppState, parent: &str, name: &str) -> Value {
+    call(s, "POST", &format!("/files?parent_id={parent}&kind=directory&name={}", urlencoding(name)), Value::Null).await
+}
+fn urlencoding(text: &str) -> String {
+    percent_encoding::utf8_percent_encode(text, percent_encoding::NON_ALPHANUMERIC).to_string()
+}
+fn id(v: &Value) -> String {
+    v["data"]["id"].as_str().unwrap_or_else(|| panic!("{v}")).to_owned()
+}
+async fn roots(s: &AppState, scope: Scope) -> Vec<Value> {
+    call_as(s, scope, "GET", "/files", Value::Null).await["data"]["items"].as_array().unwrap().clone()
+}
+async fn names(s: &AppState, dir: &str) -> Vec<String> {
+    let page = call(s, "GET", &format!("/files/{dir}/items"), Value::Null).await;
+    let mut out: Vec<String> = page["data"]["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{page}"))
+        .iter()
+        .map(|i| i["name"].as_str().unwrap().to_owned())
+        .collect();
+    out.sort();
+    out
+}
+async fn item(s: &AppState, dir: &str, name: &str) -> Value {
+    let page = call(s, "GET", &format!("/files/{dir}/items"), Value::Null).await;
+    page["data"]["items"].as_array().unwrap().iter().find(|i| i["name"] == name).cloned().unwrap_or_else(|| panic!("{name} in {page}"))
+}
+async fn op(s: &AppState, body: Value) -> Value {
+    call(s, "POST", "/file-operations", body).await
+}
+fn other_user(id: i64) -> Scope {
+    let mut scope = admin(1);
+    scope.user.id = id.into();
+    scope
+}
+
+#[tokio::test]
+async fn folders_files_names_versions_and_paths() {
+    let (_dir, s) = setup().await;
+    let all = roots(&s, admin(1)).await;
+    let scopes: Vec<&str> = all.iter().map(|r| r["scope"].as_str().unwrap()).collect();
+    assert_eq!(scopes, ["workspace", "personal", "attachments"], "{all:?}");
+    let root = all[0]["id"].as_str().unwrap().to_owned();
+    // Roots are created once.
+    assert_eq!(roots(&s, admin(1)).await[0]["id"], all[0]["id"]);
+
+    let docs = mkdir(&s, &root, "Docs").await;
+    assert_eq!(docs["status"], 201, "{docs}");
+    let docs = id(&docs);
+    assert_eq!(mkdir(&s, &root, "DOCS").await["status"], 409);
+    for bad in ["a:b", "CON", "x.", ""] {
+        assert_eq!(mkdir(&s, &root, bad).await["status"], 422, "{bad}");
+    }
+    let file = upload(&s, &docs, "Plan.TXT", "hello").await;
+    assert_eq!(file["status"], 201, "{file}");
+    assert_eq!(file["data"]["extension"], "txt");
+    assert_eq!(file["data"]["version"], 1);
+    assert_eq!(file["data"]["size"], 5);
+    assert_eq!(upload(&s, &docs, "plan.txt", "again").await["status"], 409);
+    let file_id = id(&file);
+
+    let page = call(&s, "GET", &format!("/files/{docs}/items"), Value::Null).await;
+    assert_eq!(page["data"]["path"][0]["id"], root);
+    assert_eq!(page["data"]["path"][1]["name"], "Docs");
+    let content = call(&s, "GET", &format!("/files/{file_id}/content?disposition=inline"), Value::Null).await;
+    assert_eq!(content["data"]["text"], "hello", "{content}");
+    let found = call(&s, "GET", &format!("/files/{root}/-/docs/PLAN.txt"), Value::Null).await;
+    assert_eq!(found["data"]["id"], file_id, "{found}");
+    assert_eq!(call(&s, "GET", &format!("/files/{root}/-/docs/none"), Value::Null).await["status"], 404);
+
+    // Rename needs the revision the caller saw.
+    let stale = call(&s, "PATCH", &format!("/files/{file_id}"), json!({"name":"b.md","revision":7})).await;
+    assert_eq!(stale["status"], 409);
+    assert_eq!(stale["data"]["code"], 102002, "{stale}");
+    let renamed = call(&s, "PATCH", &format!("/files/{file_id}"), json!({"name":"b.md","revision":1})).await;
+    assert_eq!(renamed["data"]["extension"], "md", "{renamed}");
+    assert_eq!(renamed["data"]["revision"], 2);
+    assert_eq!(call(&s, "PATCH", &format!("/files/{root}"), json!({"name":"x","revision":1})).await["status"], 422);
+    assert_eq!(call(&s, "DELETE", &format!("/files/{root}?revision=1"), Value::Null).await["status"], 422);
+
+    // An empty new file has no content yet; paging keeps ids in order.
+    for n in 0..3 {
+        mkdir(&s, &docs, &format!("d{n}")).await;
+    }
+    let first = call(&s, "GET", &format!("/files/{docs}/items?limit=2"), Value::Null).await;
+    assert_eq!(first["data"]["items"].as_array().unwrap().len(), 2);
+    let next = first["data"]["next_after"].as_str().unwrap();
+    let second = call(&s, "GET", &format!("/files/{docs}/items?limit=2&after={next}"), Value::Null).await;
+    assert_eq!(second["data"]["items"].as_array().unwrap().len(), 2);
+    assert!(second["data"]["next_after"].is_null());
+}
+
+#[tokio::test]
+async fn trash_and_restore_whole_batches() {
+    let (_dir, s) = setup().await;
+    let root = roots(&s, admin(1)).await[0]["id"].as_str().unwrap().to_owned();
+    let docs = id(&mkdir(&s, &root, "Docs").await);
+    let inner = id(&mkdir(&s, &docs, "Inner").await);
+    upload(&s, &inner, "a.txt", "a").await;
+    let solo = id(&upload(&s, &docs, "solo.txt", "s").await);
+    // Trashed alone first: it keeps its own batch.
+    assert_eq!(call(&s, "DELETE", &format!("/files/{solo}?revision=1"), Value::Null).await["status"], 200);
+    let revision = item(&s, &root, "Docs").await["revision"].as_i64().unwrap();
+    assert_eq!(call(&s, "DELETE", &format!("/files/{docs}?revision={}", revision + 1), Value::Null).await["status"], 409);
+    let trashed = call(&s, "DELETE", &format!("/files/{docs}?revision={revision}"), Value::Null).await;
+    assert!(trashed["data"]["batch_id"].is_string(), "{trashed}");
+    assert!(names(&s, &root).await.is_empty());
+    assert_eq!(call(&s, "GET", &format!("/files/{inner}/items"), Value::Null).await["status"], 404);
+
+    let bin = call(&s, "GET", "/files?state=trashed", Value::Null).await;
+    let items = bin["data"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{bin}");
+    let docs_entry = items.iter().find(|i| i["name"] == "Docs").unwrap();
+    assert_eq!(docs_entry["restore_path"][0]["id"], root);
+    // solo.txt's place (Docs) is itself in the bin.
+    assert!(items.iter().find(|i| i["name"] == "solo.txt").unwrap()["restore_path"].is_null());
+
+    // The name is taken now: ask for another one.
+    mkdir(&s, &root, "docs").await;
+    let rev = docs_entry["revision"].as_i64().unwrap();
+    let taken = call(&s, "PATCH", &format!("/files/{docs}"), json!({"state":"active","revision":rev})).await;
+    assert_eq!(taken["data"]["code"], 102001, "{taken}");
+    let back = call(&s, "PATCH", &format!("/files/{docs}"), json!({"state":"active","revision":rev,"name":"Docs old"})).await;
+    assert_eq!(back["data"]["name"], "Docs old", "{back}");
+    assert_eq!(names(&s, &root).await, ["Docs old", "docs"]);
+    assert_eq!(names(&s, &inner).await, ["a.txt"]);
+    // The separately trashed file stayed in the bin and now restores into Docs.
+    assert!(names(&s, &docs).await == ["Inner"]);
+    let solo_entry = call(&s, "GET", "/files?state=trashed", Value::Null).await["data"]["items"][0].clone();
+    assert_eq!(solo_entry["restore_path"][1]["name"], "Docs old");
+    let restored = call(&s, "PATCH", &format!("/files/{solo}"), json!({"state":"active","revision":solo_entry["revision"]})).await;
+    assert_eq!(restored["status"], 200, "{restored}");
+    assert_eq!(names(&s, &docs).await, ["Inner", "solo.txt"]);
+}
+
+#[tokio::test]
+async fn copy_and_move_ask_about_conflicts() {
+    let (_dir, s) = setup().await;
+    let root = roots(&s, admin(1)).await[0]["id"].as_str().unwrap().to_owned();
+    let a = id(&mkdir(&s, &root, "A").await);
+    let b = id(&mkdir(&s, &root, "B").await);
+    let note = id(&upload(&s, &a, "note.txt", "one").await);
+    upload(&s, &a, "keep.txt", "k").await;
+
+    let copied = op(&s, json!({"action":"copy","destination_id":b,"sources":[note]})).await;
+    assert_eq!(copied["data"]["created"], 1, "{copied}");
+    // Same name again: conflicts come back, nothing changes.
+    let asked = op(&s, json!({"action":"copy","destination_id":b,"sources":[note]})).await;
+    assert_eq!(asked["status"], 409);
+    assert_eq!(asked["data"]["code"], 102003, "{asked}");
+    let conflict = &asked["data"]["data"]["conflicts"][0];
+    assert_eq!(conflict["kind"], "file");
+    assert_eq!(conflict["policies"], json!(["overwrite", "skip", "rename"]));
+    let key = conflict["key"].as_str().unwrap();
+    let revision = asked["data"]["data"]["space_revision"].as_i64().unwrap();
+    // A decision must come with the revision the caller saw.
+    let stale = op(&s, json!({"action":"copy","destination_id":b,"sources":[note],"observed_revision":revision - 1,"decisions":[{"conflict_key":key,"policy":"rename"}]})).await;
+    assert_eq!(stale["data"]["code"], 102002, "{stale}");
+    let renamed = op(&s, json!({"action":"copy","destination_id":b,"sources":[note],"observed_revision":revision,"decisions":[{"conflict_key":key,"policy":"rename"}]})).await;
+    assert_eq!(renamed["data"]["created"], 1, "{renamed}");
+    assert_eq!(names(&s, &b).await, ["note (1).txt", "note.txt"]);
+    // Overwrite by policy adds a version.
+    let over = op(&s, json!({"action":"copy","destination_id":b,"sources":[note],"file_policy":"overwrite"})).await;
+    assert_eq!(over["data"]["overwritten"], 1, "{over}");
+    assert_eq!(item(&s, &b, "note.txt").await["version"], 2);
+    // Copying into the same folder can only keep both.
+    let itself = op(&s, json!({"action":"copy","destination_id":a,"sources":[note]})).await;
+    assert_eq!(itself["data"]["data"]["conflicts"][0]["policies"], json!(["rename"]), "{itself}");
+    assert_eq!(op(&s, json!({"action":"copy","destination_id":a,"sources":[note],"file_policy":"rename"})).await["data"]["created"], 1);
+
+    // Directories: merge walks into the existing one, asking again inside.
+    let a_in_b = op(&s, json!({"action":"copy","destination_id":b,"sources":[a],"directory_policy":"merge","file_policy":"skip"})).await;
+    assert_eq!(a_in_b["data"]["created"], 4, "{a_in_b}");
+    let merged = op(&s, json!({"action":"copy","destination_id":b,"sources":[a],"directory_policy":"ask"})).await;
+    let conflict = &merged["data"]["data"]["conflicts"][0];
+    assert_eq!(conflict["kind"], "directory", "{merged}");
+    let key = conflict["key"].as_str().unwrap();
+    let revision = merged["data"]["data"]["space_revision"].as_i64().unwrap();
+    let deeper = op(&s, json!({"action":"copy","destination_id":b,"sources":[a],"observed_revision":revision,"decisions":[{"conflict_key":key,"policy":"merge"}]})).await;
+    assert_eq!(deeper["data"]["code"], 102003, "{deeper}");
+    assert_eq!(deeper["data"]["data"]["conflicts"].as_array().unwrap().len(), 3);
+
+    // A folder never goes into itself.
+    assert_eq!(op(&s, json!({"action":"move","destination_id":a,"sources":[a]})).await["status"], 422);
+    // Type clash: replace sends the target to the bin.
+    upload(&s, &b, "A", "file named A").await;
+    let replaced = op(&s, json!({"action":"move","destination_id":b,"sources":[a],"type_policy":"replace","directory_policy":"replace"})).await;
+    assert_eq!(replaced["status"], 200, "{replaced}");
+    assert!(replaced["data"]["recycled"].as_u64().unwrap() >= 1);
+    assert!(!names(&s, &root).await.contains(&"A".to_owned()));
+    let moved_a = item(&s, &b, "A").await;
+    assert_eq!(moved_a["kind"], "directory");
+    assert_eq!(names(&s, moved_a["id"].as_str().unwrap()).await, ["keep.txt", "note (1).txt", "note.txt"]);
+}
+
+#[tokio::test]
+async fn retries_replay_and_keys_are_tied_to_one_request() {
+    let (_dir, s) = setup().await;
+    let root = roots(&s, admin(1)).await[0]["id"].as_str().unwrap().to_owned();
+    let a = id(&mkdir(&s, &root, "A").await);
+    let b = id(&mkdir(&s, &root, "B").await);
+    let body = |dest: &str| serde_json::from_value::<ops::Request>(json!({"action":"copy","destination_id":dest,"sources":[a]})).unwrap();
+    let first = ops::run(&s, &admin(1), "key-1", body(&b)).await.unwrap();
+    let again = ops::run(&s, &admin(1), "key-1", body(&b)).await.unwrap();
+    assert_eq!(first, again);
+    assert_eq!(names(&s, &b).await, ["A"]);
+    assert!(ops::run(&s, &admin(1), "key-1", body(&root)).await.is_err());
+}
+
+#[tokio::test]
+async fn own_files_stay_private_and_roles_apply() {
+    let (_dir, s) = setup().await;
+    let mine = roots(&s, admin(1)).await[1].clone();
+    assert_eq!(mine["scope"], "personal");
+    let mine = mine["id"].as_str().unwrap().to_owned();
+    let secret = id(&upload(&s, &mine, "secret.txt", "mine").await);
+    let other = other_user(77);
+    let theirs = roots(&s, other.clone()).await;
+    assert!(theirs.iter().all(|r| r["id"] != mine));
+    assert_eq!(call_as(&s, other.clone(), "GET", &format!("/files/{mine}/items"), Value::Null).await["status"], 404);
+    assert_eq!(call_as(&s, other.clone(), "GET", &format!("/files/{secret}/content"), Value::Null).await["status"], 404);
+    // Their own root takes uploads even without workspace write roles.
+    let mut reader = other_user(78);
+    reader.permissions.retain(|p| p.ends_with(".read"));
+    let roots_of_reader = roots(&s, reader.clone()).await;
+    let workspace = roots_of_reader[0]["id"].as_str().unwrap().to_owned();
+    let own = roots_of_reader[1]["id"].as_str().unwrap().to_owned();
+    assert_eq!(upload_as(&s, reader.clone(), &workspace, "x.txt", "x").await["status"], 403);
+    assert_eq!(upload_as(&s, reader.clone(), &own, "x.txt", "x").await["status"], 201);
+    // Moving someone's private file out is not possible for others.
+    let moved = call_as(&s, other, "POST", "/file-operations", json!({"action":"move","destination_id":workspace,"sources":[secret]})).await;
+    assert_eq!(moved["status"], 404, "{moved}");
+}
+
+#[tokio::test]
+async fn attachments_are_read_only_and_copy_in() {
+    let (_dir, s) = setup().await;
+    let root = roots(&s, admin(1)).await[0]["id"].as_str().unwrap().to_owned();
+    let attachment = crate::collaboration::tests::knowledge_library::text_file(&s, "spec.txt", "attached", false, crate::db::now()).await;
+    let listed = call(&s, "GET", "/files/1/items", Value::Null).await;
+    assert_eq!(listed["data"]["items"][0]["name"], "spec.txt", "{listed}");
+    assert_eq!(listed["data"]["items"][0]["readonly"], true);
+    let attachment = attachment.to_string();
+    assert_eq!(call(&s, "GET", &format!("/files/{attachment}/content"), Value::Null).await["data"]["text"], "attached");
+    assert_eq!(call(&s, "DELETE", &format!("/files/{attachment}?revision=0"), Value::Null).await["status"], 403);
+    assert_eq!(op(&s, json!({"action":"move","destination_id":root,"sources":[attachment]})).await["status"], 403);
+    let copied = op(&s, json!({"action":"copy","destination_id":root,"sources":[attachment]})).await;
+    assert_eq!(copied["data"]["created"], 1, "{copied}");
+    let copy = item(&s, &root, "spec.txt").await;
+    assert_eq!(call(&s, "GET", &format!("/files/{}/content", copy["id"].as_str().unwrap()), Value::Null).await["data"]["text"], "attached");
+}
+
+#[tokio::test]
+async fn library_uploads_join_the_tree_and_search_follows_it() {
+    let (_dir, s) = setup().await;
+    let old = crate::collaboration::tests::knowledge_library::text_file(&s, "handbook.md", "rules", true, crate::db::now()).await;
+    let root = roots(&s, admin(1)).await[0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(names(&s, &root).await, ["handbook.md"]);
+    // Library files are managed in folders, not deleted underneath them.
+    let refused = crate::collaboration::library::remove(State(s.clone()), admin(1), Path(("1".into(), old.into())))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.0, 409);
+    let hits = call(&s, "GET", "/knowledge-search?q=handbook", Value::Null).await;
+    assert_eq!(hits["data"]["items"][0]["title"], "handbook.md", "{hits}");
+    let entry = item(&s, &root, "handbook.md").await;
+    call(&s, "PATCH", &format!("/files/{}", entry["id"].as_str().unwrap()), json!({"name":"rules.md","revision":entry["revision"]})).await;
+    let hits = call(&s, "GET", "/knowledge-search?q=rules", Value::Null).await;
+    assert_eq!(hits["data"]["items"][0]["title"], "rules.md", "{hits}");
+    let entry = item(&s, &root, "rules.md").await;
+    call(&s, "DELETE", &format!("/files/{}?revision={}", entry["id"].as_str().unwrap(), entry["revision"]), Value::Null).await;
+    let hits = call(&s, "GET", "/knowledge-search?q=rules", Value::Null).await;
+    assert!(hits["data"]["items"].as_array().unwrap().is_empty(), "{hits}");
+}

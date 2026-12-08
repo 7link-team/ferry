@@ -204,11 +204,13 @@ try {
   await page.locator('[data-search-settings]').getByRole('button', { name: '保存' }).click();
   await page.locator('[data-search-enabled="true"]').waitFor();
   await page.goto(`${origin}/zh-CN${root}/work-items?view=files`);
-  await page.locator('[data-library-input]').setInputFiles({ name: '故障预案.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: docx });
-  await page.locator('[data-file]', { hasText: '故障预案.docx' }).waitFor();
-  await until(async () => (await api(`${root}/files?source=library`)).items.some(f => f.name === '故障预案.docx' && f.index_state === 'ready'), 'Word file indexed', 240);
+  await page.locator('input[type=file][aria-label="上传文件"]').setInputFiles({ name: '故障预案.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: docx });
+  const plan = page.locator('[data-file-id]', { hasText: '故障预案.docx' });
+  await plan.waitFor();
+  const workspaceRoot = (await api(`${root}/files`)).items.find(f => f.scope === 'workspace');
+  await until(async () => (await api(`${root}/files/${workspaceRoot.id}/items`)).items.some(f => f.name === '故障预案.docx' && f.index_state === 'ready'), 'Word file indexed', 240);
   await page.reload();
-  await page.locator('[data-file]', { hasText: '故障预案.docx' }).locator('[data-index-state="ready"]').waitFor();
+  await page.locator('[data-file-id][data-index-state="ready"]', { hasText: '故障预案.docx' }).waitFor();
   await page.goto(`${origin}/zh-CN${root}/work-items?view=knowledge`);
   await page.getByLabel('搜索文档和文件').fill('怎么撤销');
   await page.locator('[data-search-mode="hybrid"]').waitFor();

@@ -877,6 +877,10 @@ pub async fn download(
         .one(&s.db)
         .await?
         .ok_or_else(ApiError::missing)?;
+    // A version in someone else's own files stays theirs.
+    if super::files::hidden_version(&s.db, &scope, f.id).await? == Some(true) {
+        return Err(ApiError::missing());
+    }
     let backend = ArtifactStore::for_state(&s).await?;
     let content = store(&s, &backend)
         .read_file(&s.db, f.workspace_id, f.asset_id)

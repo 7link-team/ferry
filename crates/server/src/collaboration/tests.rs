@@ -2212,7 +2212,7 @@ mod planning_flow {
     }
 }
 
-mod knowledge_library {
+pub(crate) mod knowledge_library {
     use super::*;
     use crate::collaboration::{knowledge, library, search};
     use crate::platform_tools::{Call, dispatch};
@@ -2233,7 +2233,7 @@ mod knowledge_library {
     }
 
     /// A text file in the library (or, with `library = false`, in a description).
-    async fn text_file(
+    pub(crate) async fn text_file(
         s: &AppState,
         name: &str,
         text: &str,
@@ -2285,10 +2285,10 @@ mod knowledge_library {
     }
 
     #[tokio::test]
-    async fn the_library_lists_every_file_and_keeps_its_own() {
+    async fn retention_keeps_library_files_and_used_attachments() {
         let (_dir, s) = setup().await;
         let old = crate::db::now() - 3 * 24 * 60 * 60 * 1000;
-        let kept = text_file(&s, "handbook.md", "rules", true, old).await;
+        text_file(&s, "handbook.md", "rules", true, old).await;
         let loose = text_file(&s, "scratch.txt", "tmp", false, old).await;
         let used = text_file(&s, "spec.txt", "spec", false, old).await;
         create_item(
@@ -2297,39 +2297,26 @@ mod knowledge_library {
             json!({"kind":"task","title":"Uses it","description":format!("[spec](/api/workspaces/1/collaboration-files/{used})")}),
         )
         .await;
-        let listed = call(&s, "GET", "/files", Value::Null).await;
-        assert_eq!(listed["status"], 200, "{listed}");
-        assert_eq!(listed["data"]["total"], 3);
-        let only = call(&s, "GET", "/files?source=library", Value::Null).await;
-        assert_eq!(only["data"]["items"][0]["name"], "handbook.md");
-        assert_eq!(only["data"]["items"][0]["source"], "library");
         // Retention removes unused description uploads, never library files.
         knowledge::prune_unused_files_at(&s, crate::db::now())
             .await
             .unwrap();
-        let names: Vec<String> = call(&s, "GET", "/files", Value::Null).await["data"]["items"]
+        let attachments: Vec<String> = call(&s, "GET", "/files/1/items", Value::Null).await["data"]["items"]
             .as_array()
             .unwrap()
             .iter()
             .map(|f| f["name"].as_str().unwrap().to_owned())
             .collect();
-        assert!(
-            names.contains(&"handbook.md".to_owned()) && names.contains(&"spec.txt".to_owned())
-        );
-        assert!(!names.contains(&"scratch.txt".to_owned()), "{names:?}");
+        assert_eq!(attachments, ["spec.txt"]);
+        let root = call(&s, "GET", "/files", Value::Null).await["data"]["items"][0]["id"].clone();
+        let library = call(&s, "GET", &format!("/files/{}/items", root.as_str().unwrap()), Value::Null).await;
+        assert_eq!(library["data"]["items"][0]["name"], "handbook.md", "{library}");
         let _ = loose;
-        // A file still linked is not deleted; an unused one is.
+        // A file still linked is not deleted.
         let refused = library::remove(State(s.clone()), admin(1), Path(("1".into(), used.into())))
             .await
             .unwrap_err();
         assert_eq!(refused.0, 409);
-        library::remove(State(s.clone()), admin(1), Path(("1".into(), kept.into())))
-            .await
-            .unwrap();
-        assert_eq!(
-            call(&s, "GET", "/files", Value::Null).await["data"]["total"],
-            1
-        );
     }
 
     #[tokio::test]

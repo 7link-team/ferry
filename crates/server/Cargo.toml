@@ -78,6 +78,8 @@ redis = { version = "0.32", default-features = false, features = ["tokio-rustls-
 totp-rs = { version = "5", features = ["otpauth"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 lopdf = { version = "0.48", default-features = false }
+unicode-normalization = "0.1"
+caseless = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_System_SystemInformation", "Win32_Security", "Win32_System_JobObjects"] }

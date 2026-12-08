@@ -3086,3 +3086,120 @@ pub mod iterations {
     pub enum Relation {}
     impl ActiveModelBehavior for ActiveModel {}
 }
+
+/// A directory or file in the workspace file tree. Roots have `parent_id = 0`
+/// and a `scope` (`workspace` or `personal`); every other node belongs to the
+/// root in `root_id`. `live_slot` is 1 while active and NULL in the recycle
+/// bin, so names are unique among live siblings only.
+pub mod file_nodes {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "file_nodes")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        pub parent_id: i64,
+        pub root_id: i64,
+        pub scope: String,
+        pub owner_id: i64,
+        pub kind: String,
+        pub name: String,
+        pub name_key: String,
+        pub ext: String,
+        pub current_version_id: i64,
+        pub size: i64,
+        pub mime: String,
+        pub revision: i64,
+        pub state: String,
+        pub live_slot: Option<i64>,
+        pub trash_batch_id: i64,
+        pub trash_root: i64,
+        pub created_by: i64,
+        pub created_at: i64,
+        pub updated_by: i64,
+        pub updated_at: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// One saved content of a file node; the bytes are the `collab_files` row.
+pub mod file_versions {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "file_versions")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        pub node_id: i64,
+        pub number: i64,
+        pub file_id: i64,
+        pub source_version_id: i64,
+        pub created_by: i64,
+        pub created_at: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// Nodes moved to the recycle bin together, restored together.
+pub mod file_trash_batches {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "file_trash_batches")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        pub root_id: i64,
+        pub reason: String,
+        pub state: String,
+        pub node_count: i64,
+        pub root_count: i64,
+        pub deleted_by: i64,
+        pub deleted_at: i64,
+        pub restored_at: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// A workspace's file tree revision, raised by every change.
+pub mod file_spaces {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "file_spaces")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub workspace_id: i64,
+        pub revision: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// A finished copy or move, replayed for a repeated idempotency key.
+pub mod file_operations {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "file_operations")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        pub user_id: i64,
+        pub idempotency_key: String,
+        pub request_hash: String,
+        pub result: String,
+        pub created_at: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}

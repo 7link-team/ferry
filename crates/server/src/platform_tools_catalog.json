@@ -2995,13 +2995,148 @@
     "permission_checks": []
   },
   {
+    "path": "/file-operations",
+    "method": "POST",
+    "handler": "files::operate",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn operate(State(s): State<AppState>, scope: Scope, headers: HeaderMap, Json(request): Json<ops::Request>) -> FResult<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "Copy or move; the `Idempotency-Key` header makes a retry replay the result.",
+    "permission": "collaboration.read"
+  },
+  {
     "path": "/files",
     "method": "GET",
-    "handler": "library::list",
+    "handler": "files::list",
     "source": "crates/server/src/collaboration/mod.rs",
-    "signature": "async fn list(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(params): Query<Params>,\n) -> Result<Json<Value>>",
+    "signature": "async fn list(State(s): State<AppState>, scope: Scope, Query(page): Query<Page>) -> FResult<Json<Value>>",
     "definitions": [
-      "struct Params {\n    /// Part of the name.\n    #[serde(default)]\n    q: String,\n    /// `library`, `item` (descriptions and documents) or `conversation`.\n    #[serde(default)]\n    source: String,\n    #[serde(default)]\n    page: Option<u64>,\n    #[serde(default)]\n    page_size: Option<u64>,\n}"
+      "struct Page {\n    #[serde(default)]\n    state: Option<String>,\n    #[serde(default)]\n    after: Option<Id>,\n    #[serde(default)]\n    limit: Option<u64>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "Roots (one page), or the recycle bin's entries under the caller's roots.",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "state",
+        "kind": "param"
+      },
+      {
+        "name": "after",
+        "kind": "param"
+      },
+      {
+        "name": "limit",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/files",
+    "method": "POST",
+    "handler": "files::create",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn create(State(s): State<AppState>, scope: Scope, Query(target): Query<Target>, request: axum::extract::Request) -> FResult<(StatusCode, Json<Value>)>",
+    "definitions": [
+      "struct Target {\n    /// The directory to create in (or the multipart `parent_id` field).\n    #[serde(default)]\n    parent_id: Option<Id>,\n    /// `directory` or `file` (or the multipart `kind` field).\n    #[serde(default)]\n    kind: Option<String>,\n    /// A new directory's name (or the multipart `name` field).\n    #[serde(default)]\n    name: Option<String>,\n}"
+    ],
+    "permission_checks": [],
+    "documentation": "A directory, or a file uploaded as the multipart `file` field. Agents can\nname the directory and kind in the query when they upload a single field.",
+    "query": [
+      {
+        "name": "parent_id",
+        "kind": "param"
+      },
+      {
+        "name": "kind",
+        "kind": "param"
+      },
+      {
+        "name": "name",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/files/{id}",
+    "method": "DELETE",
+    "handler": "files::remove",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn remove(State(s): State<AppState>, scope: Scope, Path((_, id)): Path<(String, Id)>, Query(q): Query<Revision>) -> FResult<Json<Value>>",
+    "definitions": [
+      "struct Revision {\n    revision: i64,\n}"
+    ],
+    "permission_checks": [],
+    "documentation": "Moves a node and what is under it to the recycle bin.",
+    "query": [
+      {
+        "name": "revision",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/files/{id}",
+    "method": "GET",
+    "handler": "files::get",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn get(State(s): State<AppState>, scope: Scope, Path((_, id)): Path<(String, Id)>) -> FResult<Json<Value>>",
+    "definitions": [],
+    "permission_checks": []
+  },
+  {
+    "path": "/files/{id}",
+    "method": "PATCH",
+    "handler": "files::update",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn update(State(s): State<AppState>, scope: Scope, Path((_, id)): Path<(String, Id)>, Json(body): Json<Patch>) -> FResult<Json<Value>>",
+    "definitions": [
+      "struct Patch {\n    revision: i64,\n    #[serde(default)]\n    name: Option<String>,\n    #[serde(default)]\n    state: Option<String>,\n}"
+    ],
+    "permission_checks": [],
+    "documentation": "Renames (`name`) or restores (`state: active`, optionally under `name`)."
+  },
+  {
+    "path": "/files/{id}/-/{*path}",
+    "method": "GET",
+    "handler": "files::by_path",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn by_path(State(s): State<AppState>, scope: Scope, Path((_, root, raw)): Path<(String, Id, String)>) -> FResult<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [],
+    "documentation": "An entry by path from a root (`a/b/c.txt`, names compared case-blind)."
+  },
+  {
+    "path": "/files/{id}/content",
+    "method": "GET",
+    "handler": "files::content",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn content(State(s): State<AppState>, scope: Scope, Path((_, id)): Path<(String, Id)>, Query(q): Query<Disposition>, headers: HeaderMap) -> FResult<Response>",
+    "definitions": [
+      "struct Disposition {\n    #[serde(default)]\n    disposition: Option<String>,\n}"
+    ],
+    "permission_checks": [],
+    "documentation": "The current content of a file (or a read-only file's bytes).",
+    "query": [
+      {
+        "name": "disposition",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/files/{id}/items",
+    "method": "GET",
+    "handler": "files::items",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn items(State(s): State<AppState>, scope: Scope, Path((_, id)): Path<(String, Id)>, Query(page): Query<Page>) -> FResult<Json<Value>>",
+    "definitions": [
+      "struct Page {\n    #[serde(default)]\n    state: Option<String>,\n    #[serde(default)]\n    after: Option<Id>,\n    #[serde(default)]\n    limit: Option<u64>,\n}"
     ],
     "permission_checks": [
       "collaboration.read"
@@ -3009,19 +3144,15 @@
     "permission": "collaboration.read",
     "query": [
       {
-        "name": "q",
+        "name": "state",
         "kind": "param"
       },
       {
-        "name": "source",
+        "name": "after",
         "kind": "param"
       },
       {
-        "name": "page",
-        "kind": "param"
-      },
-      {
-        "name": "page_size",
+        "name": "limit",
         "kind": "param"
       }
     ]

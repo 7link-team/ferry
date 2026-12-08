@@ -24,5 +24,14 @@
   "collaboration.prompt.none": "（無）",
   "collaboration.prompt.references": "描述中的 `doc:編號` 連結是知識庫文件，可用平台工具 GET /knowledge-docs/<編號> 讀取，GET /knowledge-docs?q=關鍵字 檢索；`/api/workspaces/…/collaboration-files/<編號>` 是上傳的圖片、影片或附件，可用 GET /collaboration-files/<編號> 下載。",
   "collaboration.agent_status": "Agent 只能把追蹤的工作項設為待處理、進行中或待驗收；完成或關閉由人確認。",
-  "collaboration.not_tracked_here": "該工作項不屬於這個會話。"
+  "collaboration.not_tracked_here": "該工作項不屬於這個會話。",
+  "files.invalid": "檔案請求無效。",
+  "files.name": "名稱不能為空，不能以句點或空格結尾，不能超過 255 位元組，不能包含控制字元或 / \\ : * ? \" < > |，也不能是 CON 等保留裝置名稱。",
+  "files.exists": "此位置已有同名項目。",
+  "files.changed": "檔案在你檢視後已變更，請重新整理後再試。",
+  "files.restoreName": "原位置已有同名項目，請換一個名稱。",
+  "files.conflicts": "目標位置已有同名項目，請逐一選擇處理方式。",
+  "files.hierarchy": "資料夾不能放進自身，單次操作最多 1000 項、64 層。",
+  "files.readonly": "這些檔案屬於工作項或會話，可開啟、下載或複製到資料夾，不能在此修改。",
+  "files.root": "根目錄不能重新命名、移動或刪除。"
 }

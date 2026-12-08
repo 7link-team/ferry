@@ -24,5 +24,14 @@
   "collaboration.prompt.none": "(tiada)",
   "collaboration.prompt.references": "Pautan `doc:ID` dalam penerangan ialah dokumen pangkalan pengetahuan: baca dengan alat platform GET /knowledge-docs/<ID>, cari dengan GET /knowledge-docs?q=kata. Pautan `/api/workspaces/…/collaboration-files/<ID>` ialah imej, video atau lampiran yang dimuat naik: muat turun dengan GET /collaboration-files/<ID>.",
   "collaboration.agent_status": "Agent hanya boleh menetapkan item yang dijejak kepada untuk dibuat, sedang berjalan atau menunggu semakan; orang yang menerima atau menutupnya.",
-  "collaboration.not_tracked_here": "Item kerja itu tidak dijejak dalam perbualan ini."
+  "collaboration.not_tracked_here": "Item kerja itu tidak dijejak dalam perbualan ini.",
+  "files.invalid": "Permintaan fail tidak sah.",
+  "files.name": "Nama tidak boleh kosong, berakhir dengan titik atau ruang, melebihi 255 bait, mengandungi aksara kawalan atau / \\ : * ? \" < > |, atau nama peranti terpelihara seperti CON.",
+  "files.exists": "Item dengan nama ini sudah wujud di sini.",
+  "files.changed": "Fail telah berubah sejak anda melihatnya. Muat semula dan cuba lagi.",
+  "files.restoreName": "Lokasi asal sudah mempunyai item dengan nama ini. Pilih nama lain.",
+  "files.conflicts": "Sesetengah item sudah wujud di destinasi. Pilih tindakan bagi setiap satu.",
+  "files.hierarchy": "Folder tidak boleh dimasukkan ke dalam dirinya, dan satu perubahan mengendalikan paling banyak 1,000 item dan 64 tahap.",
+  "files.readonly": "Fail ini milik item kerja atau perbualan. Buka, muat turun atau salin ke folder; ia tidak boleh diubah di sini.",
+  "files.root": "Folder akar tidak boleh dinamakan semula, dialihkan atau dipadam."
 }

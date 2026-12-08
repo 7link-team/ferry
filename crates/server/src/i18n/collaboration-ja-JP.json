@@ -24,5 +24,14 @@
   "collaboration.prompt.none": "（なし）",
   "collaboration.prompt.references": "説明内の `doc:ID` リンクはナレッジベースのドキュメントです。プラットフォームツール GET /knowledge-docs/<ID> で読み、GET /knowledge-docs?q=キーワード で検索できます。`/api/workspaces/…/collaboration-files/<ID>` はアップロードされた画像・動画・添付ファイルで、GET /collaboration-files/<ID> でダウンロードできます。",
   "collaboration.agent_status": "Agent が設定できるのは未着手・進行中・確認待ちのみです。完了やクローズは人が行います。",
-  "collaboration.not_tracked_here": "この作業項目はこの会話で追跡されていません。"
+  "collaboration.not_tracked_here": "この作業項目はこの会話で追跡されていません。",
+  "files.invalid": "ファイルのリクエストが無効です。",
+  "files.name": "名前は空にできず、ピリオドや空白で終わること、255 バイトを超えること、制御文字や / \\ : * ? \" < > | を含むこと、CON などの予約デバイス名にすることはできません。",
+  "files.exists": "この場所には同じ名前の項目が既にあります。",
+  "files.changed": "表示後にファイルが変更されました。更新してもう一度お試しください。",
+  "files.restoreName": "元の場所に同じ名前の項目があります。別の名前を選んでください。",
+  "files.conflicts": "移動先に同じ名前の項目があります。それぞれの扱いを選んでください。",
+  "files.hierarchy": "フォルダーを自身の中には入れられません。1 回の操作は最大 1,000 項目、64 階層までです。",
+  "files.readonly": "これらのファイルは作業項目または会話のものです。開く、ダウンロード、フォルダーへのコピーはできますが、ここでは変更できません。",
+  "files.root": "ルートフォルダーは名前の変更、移動、削除ができません。"
 }
