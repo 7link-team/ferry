@@ -39,10 +39,14 @@ describe("FileBrowser", () => {
   })
   it("names and orders the workspace, personal and read-only roots", () => {
     const html = render({ roots: [attachmentsRoot, personalRoot, workspaceRoot] })
-    for (const key of ["rootScopeWorkspace", "rootScopePersonal", "rootScopeAttachments", "rootNameWorkspace", "rootNamePersonal", "rootNameAttachments"] as const)
+    for (const key of ["rootGroupStored", "rootGroupSources", "rootNameWorkspace", "rootNamePersonal", "rootNameAttachments"] as const)
       expect(html).toContain(en(key))
-    expect(html.indexOf(en("rootScopeWorkspace"))).toBeLessThan(html.indexOf(en("rootScopePersonal")))
-    expect(html.indexOf(en("rootScopePersonal"))).toBeLessThan(html.indexOf(en("rootScopeAttachments")))
+    // Storage first (workspace, then personal), then the read-only sources.
+    expect(html.indexOf(en("rootGroupStored"))).toBeLessThan(html.indexOf(en("rootNameWorkspace")))
+    expect(html.indexOf(en("rootNameWorkspace"))).toBeLessThan(html.indexOf(en("rootNamePersonal")))
+    expect(html.indexOf(en("rootNamePersonal"))).toBeLessThan(html.indexOf(en("rootGroupSources")))
+    expect(html.indexOf(en("rootGroupSources"))).toBeLessThan(html.indexOf(en("rootNameAttachments")))
+    expect(html.match(/data-root-group=/g)).toHaveLength(2)
     // Raw scope names from the server are not shown.
     expect(html).not.toContain(">workspace<")
   })

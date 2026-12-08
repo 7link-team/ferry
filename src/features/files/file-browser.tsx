@@ -191,24 +191,11 @@ const rootScopeOrder: readonly FileBrowserRootScope[] = [
   "pipelines",
 ]
 
-function rootScopeMessage(scope: FileBrowserRootScope) {
-  switch (scope) {
-    case "workspace":
-      return "rootScopeWorkspace"
-    case "personal":
-      return "rootScopePersonal"
-    case "attachments":
-      return "rootScopeAttachments"
-    case "knowledge":
-      return "rootScopeKnowledge"
-    case "conversations":
-      return "rootScopeConversations"
-    case "workflows":
-      return "rootScopeWorkflows"
-    case "pipelines":
-      return "rootScopePipelines"
-  }
-}
+/**
+ * Two groups in the sidebar: roots people store files in, and read-only roots
+ * gathered from other features (attachments, knowledge, runs...).
+ */
+const storedScopes: readonly FileBrowserRootScope[] = ["workspace", "personal"]
 
 function rootNameMessage(scope: FileBrowserRootScope) {
   switch (scope) {
@@ -443,10 +430,15 @@ function FileBrowserBody({
         return root ? rootLabel(root, tf) : segment.name
       })
       .join(" / ")
-  const rootGroups = rootScopeOrder
-    .map((scope) => ({
-      scope,
-      roots: (ready ? roots : []).filter((root) => root.scope === scope),
+  const orderedRoots = rootScopeOrder.flatMap((scope) =>
+    (ready ? roots : []).filter((root) => root.scope === scope),
+  )
+  const rootGroups = (["stored", "sources"] as const)
+    .map((key) => ({
+      key,
+      roots: orderedRoots.filter(
+        (root) => storedScopes.includes(root.scope) === (key === "stored"),
+      ),
     }))
     .filter((group) => group.roots.length > 0)
   const navigate = (id: string) => {
@@ -664,16 +656,15 @@ function FileBrowserBody({
       className="flex h-full min-h-0 flex-col gap-4 p-3"
     >
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto">
-        <h2 className="text-xs font-semibold text-muted-foreground">
-          {tf("roots")}
-        </h2>
+        <h2 className="sr-only">{tf("roots")}</h2>
         {rootGroups.map((group) => (
-          <div key={group.scope} className="space-y-1">
-            {rootGroups.length > 1 && (
-              <h3 className="px-2 text-xs font-medium text-muted-foreground">
-                {tf(rootScopeMessage(group.scope))}
-              </h3>
-            )}
+          <div key={group.key} data-root-group={group.key} className="space-y-1">
+            <h3
+              className="px-2 text-xs font-medium text-muted-foreground"
+              title={group.key === "sources" ? tf("rootGroupSourcesHelp") : undefined}
+            >
+              {tf(group.key === "stored" ? "rootGroupStored" : "rootGroupSources")}
+            </h3>
             {group.roots.map((root) => (
               <Button
                 key={root.id}
