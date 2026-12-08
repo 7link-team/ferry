@@ -35,6 +35,61 @@ pub async fn load(conn: &impl ConnectionTrait) -> Result<ResourcePolicy> {
     read(row.resource_config.as_deref())
 }
 
+/// Limits a platform administrator may set per workspace.
+pub const WORKSPACE_KEYS: [&str; 2] = ["file_upload_bytes", "file_total_bytes"];
+
+/// A workspace's own limits: a missing key follows the platform, `null` is
+/// unlimited, a number is the workspace's limit.
+pub async fn workspace_overrides(conn: &impl ConnectionTrait, workspace: i64) -> Result<Map<String, Value>> {
+    use crate::entities::workspace_resource_limits as limits;
+    let Some(row) = limits::Entity::find_by_id(workspace).one(conn).await? else {
+        return Ok(Map::new());
+    };
+    Ok(serde_json::from_str::<Map<String, Value>>(&row.config)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(key, _)| WORKSPACE_KEYS.contains(&key.as_str()))
+        .collect())
+}
+
+/// Checks and normalizes a workspace's own limits.
+pub fn workspace_limits(value: &Value) -> Result<Map<String, Value>> {
+    let fields = value.as_object().ok_or_else(invalid)?;
+    let mut out = Map::new();
+    for (key, value) in fields {
+        if !WORKSPACE_KEYS.contains(&key.as_str()) {
+            return Err(invalid());
+        }
+        // The platform policy's own rules decide what a valid limit is.
+        let checked: ResourcePolicy =
+            serde_json::from_value(Value::Object(Map::from_iter([(key.clone(), value.clone())])))
+                .map_err(|_| invalid())?;
+        let limit = match key.as_str() {
+            "file_upload_bytes" => checked.file_upload_bytes,
+            _ => checked.file_total_bytes,
+        };
+        out.insert(key.clone(), serde_json::json!(limit));
+    }
+    Ok(out)
+}
+
+/// The platform policy with a workspace's own file limits applied.
+pub async fn for_workspace(conn: &impl ConnectionTrait, workspace: i64) -> Result<ResourcePolicy> {
+    let mut policy = load(conn).await?;
+    apply(&mut policy, &workspace_overrides(conn, workspace).await?);
+    Ok(policy)
+}
+
+pub fn apply(policy: &mut ResourcePolicy, overrides: &Map<String, Value>) {
+    let limit = |value: &Value| value.as_u64().filter(|n| *n > 0);
+    if let Some(value) = overrides.get("file_upload_bytes") {
+        policy.file_upload_bytes = limit(value);
+    }
+    if let Some(value) = overrides.get("file_total_bytes") {
+        policy.file_total_bytes = limit(value);
+    }
+}
+
 pub fn read(value: Option<&str>) -> Result<ResourcePolicy> {
     value
         .map(serde_json::from_str)

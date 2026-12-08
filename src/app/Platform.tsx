@@ -1,6 +1,7 @@
 import { detectedTimezone, formatDate } from "../shared/timezone";
 import { workspaceTimezoneField } from "../features/workspaces/resource-config";
 import { PlatformResourceLimits } from "./PlatformResourceLimits";
+import { PlatformWorkspaceLimits } from "./PlatformWorkspaceLimits";
 import { ChevronDown, LogIn } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../shared/ui/dropdown-menu";
 import { AppHeader } from "./AppHeader";
@@ -91,7 +92,7 @@ const forms: Record<string, FormConfig<Row>> = {
     workspaceTimezoneField(),
     { key: "name", label: "名称", labelKey: "common-domain:common.name", type: "text", required: true },
     { key: "slug", label: "标识", labelKey: "common-domain:auth.slug", type: "text", required: true, immutable: true, help: "2–40 位小写字母、数字、中划线；创建后不可修改。", helpKey: "resource-domain:platform.slugHelp" },
-  ] }, {title:"空间信息",titleKey:"resource-domain:platform.workspaceInfo",fields:[{key:"workspace_overview",label:"空间信息",labelKey:"resource-domain:platform.workspaceInfo",type:"custom",span:2,when:d=>!!d.id,render:({draft})=><WorkspaceOverview draft={draft}/>}]}] },
+  ] }, {title:"文件容量",titleKey:"resource-domain:platform.fileLimits.title",fields:[{key:"file_limits",label:"文件容量",labelKey:"resource-domain:platform.fileLimits.title",type:"custom",span:2,when:d=>!!d.id,render:({draft,readOnly,onPatch})=><PlatformWorkspaceLimits draft={draft as Record<string,unknown>} readOnly={readOnly} onPatch={onPatch} />}]}, {title:"空间信息",titleKey:"resource-domain:platform.workspaceInfo",fields:[{key:"workspace_overview",label:"空间信息",labelKey:"resource-domain:platform.workspaceInfo",type:"custom",span:2,when:d=>!!d.id,render:({draft})=><WorkspaceOverview draft={draft}/>}]}] },
   settings: { resource: "settings", endpoint: "/platform/settings", heading: () => commonText("resource-domain:platform.settings"), blank: {}, sections: [
 { title: "账号注册", titleKey: "resource-domain:platform.registration", group: "账号注册", groupKey: "resource-domain:platform.registration", tab:"registration", tabKey:"resource-domain:platform.registration", fields: [
     { key: "registration_enabled", label: "允许注册新账号", labelKey: "resource-domain:platform.allowRegistration", type: "switch", help: "关闭后已有账号仍可登录，公开注册入口将关闭。", helpKey: "resource-domain:platform.registrationHelp" },

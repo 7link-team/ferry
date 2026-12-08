@@ -3184,6 +3184,22 @@ pub mod file_spaces {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+/// A workspace's own file limits (missing key: the platform's; null: unlimited).
+pub mod workspace_resource_limits {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "workspace_resource_limits")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub workspace_id: i64,
+        pub config: String,
+        pub updated_at: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 /// A finished copy or move, replayed for a repeated idempotency key.
 pub mod file_operations {
     use sea_orm::entity::prelude::*;

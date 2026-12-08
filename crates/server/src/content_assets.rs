@@ -141,7 +141,7 @@ impl Store<'_> {
         node: &str,
         actor: i64,
     ) -> Result<assets::Model> {
-        let policy = crate::accounts::resource_policy::load(self.db).await?;
+        let policy = crate::accounts::resource_policy::for_workspace(self.db, workspace).await?;
         if policy
             .file_upload_bytes
             .is_some_and(|limit| size as u64 > limit)
@@ -508,6 +508,18 @@ mod tests;
 /// Drops one owner's reference to an asset and, when nothing else uses it,
 /// queues the bytes for cleanup. Database-only: removing references never
 /// needs the file storage itself, so deletes work while storage is down.
+/// Bytes a workspace's stored files take, as counted against its total limit.
+pub(crate) async fn used_bytes(db: &impl ConnectionTrait, workspace: i64) -> Result<i64> {
+    let sizes: Vec<i64> = assets::Entity::find()
+        .select_only()
+        .column(assets::Column::Size)
+        .filter(assets::Column::WorkspaceId.eq(workspace))
+        .into_tuple()
+        .all(db)
+        .await?;
+    Ok(sizes.into_iter().filter(|n| *n > 0).fold(0_i64, i64::saturating_add))
+}
+
 pub(crate) async fn detach_reference(
     tx: &DatabaseTransaction,
     workspace: i64,

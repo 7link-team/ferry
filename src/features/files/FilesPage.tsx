@@ -32,7 +32,9 @@ import {
   clientErrorMessage,
   filesApi,
   type FileOperationInput,
+  type FileUsage,
 } from "./api"
+import { StorageUsage } from "./storage-usage"
 import {
   confirmedFileOperation,
   executeFileOperation,
@@ -47,6 +49,7 @@ type BrowserState = {
   nodes: FileBrowserNode[]
   nextAfter: string
   status: FileBrowserProps["status"]
+  usage?: FileUsage | undefined
 }
 
 type FileClipboard = {
@@ -418,6 +421,7 @@ export function FilesPage({
           })
         }}
         roots={roots}
+        sidebarFooter={visibleState.usage && <StorageUsage usage={visibleState.usage} />}
         path={visibleState.path}
         nodes={visibleState.nodes}
         status={visibleState.status}

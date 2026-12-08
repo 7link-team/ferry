@@ -40,7 +40,9 @@ export type FileEntryView = {
   restore_path?: FilePathView[] | null | undefined;
   readonly?: boolean | undefined;
 };
-export type FilePage = { items: FileEntryView[] | null; next_after?: string | undefined };
+/** What a workspace's files take and its limits (null: unlimited). */
+export type FileUsage = { used_bytes: number; total_bytes: number | null; upload_bytes: number | null };
+export type FilePage = { items: FileEntryView[] | null; next_after?: string | undefined; usage?: FileUsage | undefined };
 export type FileChildrenPage = FilePage & { path: FilePathView[] | null };
 export type FileTrashResult = { batch_id: string | null };
 export type FileOperationResult = {

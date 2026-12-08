@@ -125,5 +125,6 @@
   "worker_delegations": "cd973b37acd687bbcaaf0158319c2cec8e234d536f1ba8fda26a3fd506be031f",
   "workflow_node_logs": "92f9924f731d4a9d20b87e9c0ce48f1ec88a198cd35abeb8fa465c6d9ff8997f",
   "workspace_avatar": "64567b1a68443cb816aec62369cbfdad1162833da08b458b72fcb5adecc7522a",
+  "workspace_limits": "7daa4f9bd1a6684fb5f0f70cd7e43fc62b2982d84cba36040299f61f012f9e36",
   "workspace_timezones": "e2d1b9c77ab75291b0b7b97a6b07ae72630e23b719091de97ad1187f89aadea7"
 }

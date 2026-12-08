@@ -168,7 +168,14 @@ pub async fn list(State(s): State<AppState>, scope: Scope, Query(page): Query<Pa
         "active" => {
             let mut items = tree::views(&s.db, &roots).await?;
             items.extend(sources::roots(&s, &scope).await?);
-            Ok(Json(json!({"items": items})))
+            let ws = i64::from(scope.workspace_id);
+            let policy = crate::accounts::resource_policy::for_workspace(&s.db, ws).await?;
+            let used = crate::content_assets::used_bytes(&s.db, ws).await?;
+            Ok(Json(json!({"items": items, "usage": {
+                "used_bytes": used,
+                "total_bytes": policy.file_total_bytes,
+                "upload_bytes": policy.file_upload_bytes,
+            }})))
         }
         "trashed" => {
             let ws = i64::from(scope.workspace_id);

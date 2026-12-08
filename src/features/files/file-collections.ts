@@ -1,4 +1,4 @@
-import type { FilePage, FilesApi } from "./api"
+import type { FilePage, FilesApi, FileUsage } from "./api"
 import {
   fileBrowserChildren,
   fileBrowserEntries,
@@ -25,12 +25,14 @@ export type FileBrowserView = {
   nextAfter: string
   // The directory listed, or null for the recycle bin and an empty view.
   directoryID: string | null
+  usage?: FileUsage | undefined
 }
 
 type FileCollectionAPI = Pick<FilesApi, "files" | "fileItems">
 
 type FileCollections = {
   roots: FileBrowserRoot[]
+  usage: FileUsage | undefined
   trashed: (after: string) => Promise<FilePage>
 }
 
@@ -52,6 +54,7 @@ async function loadFileCollections(
   } while (after)
   return {
     roots: pages.flatMap((page) => fileBrowserRoots(page)),
+    usage: pages[0]?.usage,
     trashed: (after) => api.files(after, "trashed"),
   }
 }
@@ -77,19 +80,21 @@ export function fileBrowserViewLoader(api: (workspace: string) => FileCollection
         if (cached?.load === load) cached = null
       })
     }
-    const { roots, trashed } = await entry.load
+    const { roots, usage, trashed } = await entry.load
     if (scope.recycleBin)
       return {
         roots,
+        usage,
         path: [],
         ...fileBrowserEntries(await trashed(after)),
         directoryID: null,
       }
     const selected = directoryID ?? roots[0]?.id ?? null
     if (!selected)
-      return { roots, path: [], nodes: [], nextAfter: "", directoryID: null }
+      return { roots, usage, path: [], nodes: [], nextAfter: "", directoryID: null }
     return {
       roots,
+      usage,
       ...fileBrowserChildren(await client.fileItems(selected, after)),
       directoryID: selected,
     }

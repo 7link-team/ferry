@@ -618,6 +618,16 @@ pub async fn get_workspace(
             .unwrap_or(json!(0)),
     );
     value["resource_counts"] = Value::Object(counts);
+    // Its own file limits beside the platform's, and what its files take.
+    let platform = super::resource_policy::load(&s.db).await?;
+    value["file_limits"] = Value::Object(
+        super::resource_policy::workspace_overrides(&s.db, i64::from(id)).await?,
+    );
+    value["platform_file_limits"] = json!({
+        "file_upload_bytes": platform.file_upload_bytes,
+        "file_total_bytes": platform.file_total_bytes,
+    });
+    value["file_used_bytes"] = json!(crate::content_assets::used_bytes(&s.db, i64::from(id)).await?);
     Ok(Json(value))
 }
 pub async fn create_workspace(
@@ -654,6 +664,9 @@ pub struct WorkspaceUpdate {
     version: i64,
     #[serde(default)]
     timezone: Option<String>,
+    /// Its own file limits; keys left out follow the platform.
+    #[serde(default)]
+    file_limits: Option<Value>,
 }
 pub async fn update_workspace(
     State(s): State<AppState>,
@@ -678,9 +691,28 @@ pub async fn update_workspace(
             crate::i18n::Message::new("platform.recordChangedOrDeleted"),
         ));
     }
+    let limits = body
+        .file_limits
+        .as_ref()
+        .map(super::resource_policy::workspace_limits)
+        .transpose()?;
     let saved =
         super::workspace::timezone::update_in(&tx, &row, name, body.timezone.as_deref()).await?;
     let version = saved.updated_at;
+    let previous_limits = super::resource_policy::workspace_overrides(&tx, row.id).await?;
+    if let Some(limits) = &limits {
+        use crate::entities::workspace_resource_limits as wl;
+        wl::Entity::delete_by_id(row.id).exec(&tx).await?;
+        if !limits.is_empty() {
+            wl::Entity::insert(wl::ActiveModel {
+                workspace_id: sea_orm::Set(row.id),
+                config: sea_orm::Set(Value::Object(limits.clone()).to_string()),
+                updated_at: sea_orm::Set(crate::db::now()),
+            })
+            .exec(&tx)
+            .await?;
+        }
+    }
     audit(
         &s,
         &tx,
@@ -688,7 +720,7 @@ pub async fn update_workspace(
         "update",
         "platform-workspaces",
         id,
-        json!({"name": name,"timezone":{"from":row.timezone,"to":saved.timezone}}),
+        json!({"name": name,"timezone":{"from":row.timezone,"to":saved.timezone},"file_limits":{"from":previous_limits,"to":limits}}),
     )
     .await?;
     tx.commit().await?;

@@ -990,7 +990,7 @@ impl Store<'_> {
         actor: i64,
     ) -> Result<assets::Model> {
         use futures::StreamExt;
-        let policy = crate::accounts::resource_policy::load(self.db).await?;
+        let policy = crate::accounts::resource_policy::for_workspace(self.db, workspace).await?;
         let plain = temporary()?;
         let mut output = tokio::fs::File::from_std(plain.reopen().map_err(storage)?);
         let mut hash = Sha256::new();

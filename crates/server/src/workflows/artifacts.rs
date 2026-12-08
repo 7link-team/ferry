@@ -88,7 +88,7 @@ pub(crate) async fn store(
     meta: Value,
     link_ttl_days: i64,
 ) -> Result<FileArtifact> {
-    let policy = crate::accounts::resource_policy::load(&s.db).await?;
+    let policy = crate::accounts::resource_policy::for_workspace(&s.db, origin.workspace).await?;
     if !ferry_protocol::resources::allows(policy.file_upload_bytes, bytes.len()) {
         return Err(too_large(ferry_protocol::resources::byte_limit(
             policy.file_upload_bytes,

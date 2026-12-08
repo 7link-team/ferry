@@ -353,3 +353,46 @@ async fn knowledge_imports_files_and_shows_the_files_it_uses() {
     assert_eq!(file["readonly"], true);
 }
 
+
+#[tokio::test]
+async fn workspace_limits_override_the_platform_and_show_usage() {
+    use crate::entities::{platform_state, workspace_resource_limits as wl};
+    use sea_orm::{ActiveModelTrait, EntityTrait, Set, sea_query::Expr};
+    let (_dir, s) = setup().await;
+    let ws = i64::from(admin(1).workspace_id);
+    let root = roots(&s, admin(1)).await[0]["id"].as_str().unwrap().to_owned();
+    let set = |config: &'static str| {
+        let db = s.db.clone();
+        async move {
+            wl::Entity::delete_by_id(ws).exec(&db).await.unwrap();
+            wl::ActiveModel { workspace_id: Set(ws), config: Set(config.into()), updated_at: Set(1) }.insert(&db).await.unwrap();
+        }
+    };
+    // The platform allows 4 bytes per file and 100 in all.
+    platform_state::Entity::update_many()
+        .col_expr(platform_state::Column::ResourceConfig, Expr::value(r#"{"file_upload_bytes":4,"file_total_bytes":100}"#))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(upload(&s, &root, "a.txt", "12345").await["status"], 413);
+    // Its own, larger limit wins.
+    set(r#"{"file_upload_bytes":8}"#).await;
+    assert_eq!(upload(&s, &root, "a.txt", "12345").await["status"], 201);
+    let usage = call(&s, "GET", "/files", Value::Null).await["data"]["usage"].clone();
+    assert_eq!(usage["upload_bytes"], 8, "{usage}");
+    assert_eq!(usage["total_bytes"], 100, "the total follows the platform");
+    assert_eq!(usage["used_bytes"], 5);
+    // A smaller total wins too; null is unlimited.
+    set(r#"{"file_total_bytes":6}"#).await;
+    assert_eq!(upload(&s, &root, "b.txt", "xyz").await["status"], 409);
+    set(r#"{"file_upload_bytes":null,"file_total_bytes":null}"#).await;
+    assert_eq!(upload(&s, &root, "b.txt", "123456789").await["status"], 201);
+    let usage = call(&s, "GET", "/files", Value::Null).await["data"]["usage"].clone();
+    assert_eq!(usage["total_bytes"], Value::Null);
+    assert_eq!(usage["upload_bytes"], Value::Null);
+    // Only file limits, as positive whole numbers or null.
+    use crate::accounts::resource_policy::workspace_limits;
+    assert!(workspace_limits(&json!({"file_count": 1})).is_err());
+    assert!(workspace_limits(&json!({"file_total_bytes": 0})).is_err());
+    assert_eq!(workspace_limits(&json!({"file_total_bytes": null})).unwrap()["file_total_bytes"], Value::Null);
+}
