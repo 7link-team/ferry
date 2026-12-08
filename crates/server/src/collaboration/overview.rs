@@ -5,7 +5,10 @@ use super::model::{self, Status};
 use crate::{
     accounts::workspace::Scope,
     db,
-    entities::{ai_turns as turns, work_items as items},
+    entities::{
+        ai_conversations as conversations, ai_turns as turns, work_item_events as events,
+        work_items as items,
+    },
     error::{Json, Query, Result},
     snowflake::Id,
     state::AppState,
@@ -147,6 +150,13 @@ pub(crate) async fn overview_at(
         let keep = subtree(&all, goal);
         scoped.retain(|r| keep.contains(&r.id));
     }
+    // Rooms are gathered before the assignee filter: an Agent's earlier work
+    // counts even on items now assigned to someone else.
+    let worked: Vec<(i64, i64)> = scoped
+        .iter()
+        .filter(|r| !super::api::container(&r.kind))
+        .map(|r| (r.id, r.conversation_id))
+        .collect();
     let assignee = params.assignee_id.map(i64::from).unwrap_or(0);
     if !params.assignee_kind.is_empty() {
         scoped.retain(|r| {
@@ -259,11 +269,48 @@ pub(crate) async fn overview_at(
             }
         }
     }
-    let agent_of: HashMap<i64, i64> = leaves
+    // Every room an item has had, not just the current one: time an Agent
+    // spent stays its own after the item is reassigned. The room's Agent is
+    // the one credited.
+    let mut rooms: HashSet<i64> = worked.iter().map(|w| w.1).filter(|&c| c != 0).collect();
+    let leaf_ids: Vec<i64> = worked.iter().map(|w| w.0).collect();
+    if !leaf_ids.is_empty() {
+        for e in events::Entity::find()
+            .filter(events::Column::WorkspaceId.eq(workspace_id))
+            .filter(events::Column::Action.eq("agent_started"))
+            .filter(events::Column::WorkItemId.is_in(leaf_ids))
+            .all(conn)
+            .await?
+        {
+            let detail: Value = serde_json::from_str(&e.detail).unwrap_or_default();
+            for key in ["conversation_id", "previous_conversation_id"] {
+                if let Some(c) = detail[key].as_str().and_then(|v| v.parse::<i64>().ok())
+                    && c != 0
+                {
+                    rooms.insert(c);
+                }
+            }
+        }
+    }
+    // The current Agent's room is its own; a room's recorded Agent decides
+    // the rest (and wins where both are known).
+    let mut agent_of: HashMap<i64, i64> = leaves
         .iter()
         .filter(|r| r.assignee_kind == "agent" && r.conversation_id != 0)
         .map(|r| (r.conversation_id, r.assignee_id))
         .collect();
+    if !rooms.is_empty() {
+        agent_of.extend(
+            conversations::Entity::find()
+                .filter(conversations::Column::WorkspaceId.eq(workspace_id))
+                .filter(conversations::Column::Id.is_in(rooms))
+                .filter(conversations::Column::AgentId.gt(0))
+                .all(conn)
+                .await?
+                .into_iter()
+                .map(|c| (c.id, c.agent_id)),
+        );
+    }
     if !agent_of.is_empty() {
         let first = text(from);
         let last = text(to);
@@ -289,6 +336,11 @@ pub(crate) async fn overview_at(
             *entry.0.entry(day).or_default() +=
                 ((turn.updated_at - turn.created_at).max(0) + 30_000) / 60_000;
         }
+    }
+    if !params.assignee_kind.is_empty() {
+        load.retain(|(kind, id), _| {
+            *kind == params.assignee_kind && (assignee == 0 || *id == assignee)
+        });
     }
     let workload: Vec<Value> = load
         .iter()

@@ -6,6 +6,7 @@
   "collaboration.transition_invalid": "不允许此状态流转，请刷新后从可选状态中选择。",
   "collaboration.goal_has_children": "该目标下仍有 {count} 个工作项，请先移走或删除。",
   "collaboration.doc_invalid": "文档无效。请检查标题（1–200 字符）、正文（不超过 20 万字符），父级必须是文件夹且不能成环（最多 6 层）。",
+  "collaboration.doc_access_owner": "只有文档创建者或工作区管理员可以修改访问范围。",
   "collaboration.folder_not_empty": "该文件夹下仍有 {count} 项，请先移走或删除。",
   "collaboration.plan_invalid": "里程碑或迭代无效。请检查名称（1–200 字符）、状态和日期（YYYY-MM-DD，开始不晚于截止；迭代必须有开始和结束日期），所选里程碑或迭代须存在；任务和缺陷只能放进迭代，目标和需求只能指定里程碑。",
   "collaboration.milestone_has_iterations": "该里程碑下仍有 {count} 个迭代，请先移走或删除。",

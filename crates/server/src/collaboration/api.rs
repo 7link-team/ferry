@@ -17,7 +17,7 @@ use crate::{
 };
 use axum::{extract::State, http::StatusCode};
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
+    ColumnTrait, Condition, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
     QuerySelect, Set, sea_query::Expr,
 };
 use serde::Deserialize;
@@ -381,7 +381,13 @@ pub async fn get(
 ) -> Result<Json<Value>> {
     scope.require("collaboration.read")?;
     let row = find(&s.db, scope.workspace_id, id).await?;
-    Ok(Json(view(&s.db, scope.workspace_id, &row).await?))
+    let mut value = view(&s.db, scope.workspace_id, &row).await?;
+    // Whether "join" has anything left to do for the caller.
+    if row.conversation_id != 0 {
+        value["joined"] =
+            json!(crate::conversations::reads(&s.db, &scope, row.conversation_id).await?);
+    }
+    Ok(Json(value))
 }
 
 pub async fn events(
@@ -653,7 +659,12 @@ async fn check_plan(conn: &impl ConnectionTrait, workspace_id: Id, f: &Fields) -
     Ok(())
 }
 
-async fn check_assignee(conn: &impl ConnectionTrait, workspace_id: Id, f: &Fields) -> Result<()> {
+async fn check_assignee(
+    conn: &impl ConnectionTrait,
+    workspace_id: Id,
+    user_id: i64,
+    f: &Fields,
+) -> Result<()> {
     let found = match f.assignee_kind.as_str() {
         "user" => {
             workspace_members::Entity::find()
@@ -669,6 +680,12 @@ async fn check_assignee(conn: &impl ConnectionTrait, workspace_id: Id, f: &Field
                 .filter(ai_agents::Column::WorkspaceId.eq(workspace_id))
                 .filter(ai_agents::Column::Id.eq(f.assignee_id))
                 .filter(ai_agents::Column::State.eq("enabled"))
+                // Another member's private Agent is not theirs to hand out.
+                .filter(
+                    Condition::any()
+                        .add(ai_agents::Column::Visibility.eq("workspace"))
+                        .add(ai_agents::Column::OwnerId.eq(user_id)),
+                )
                 .count(conn)
                 .await?
                 > 0
@@ -763,7 +780,7 @@ pub async fn create(
     loop {
         attempt += 1;
         let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
-        check_assignee(&tx, scope.workspace_id, &fields).await?;
+        check_assignee(&tx, scope.workspace_id, i64::from(scope.user.id), &fields).await?;
         check_tree(&tx, scope.workspace_id, None, &fields).await?;
         check_plan(&tx, scope.workspace_id, &fields).await?;
         let number: Option<i64> = items::Entity::find()
@@ -873,7 +890,7 @@ pub async fn update(
     if (after.assignee_kind.as_str(), after.assignee_id)
         != (before.assignee_kind.as_str(), before.assignee_id)
     {
-        check_assignee(&tx, scope.workspace_id, &after).await?;
+        check_assignee(&tx, scope.workspace_id, i64::from(scope.user.id), &after).await?;
     }
     if after.parent_id != before.parent_id || after.kind != before.kind {
         check_tree(&tx, scope.workspace_id, Some(row.id), &after).await?;

@@ -6,6 +6,7 @@
   "collaboration.transition_invalid": "This status change is not allowed. Refresh and choose one of the offered statuses.",
   "collaboration.goal_has_children": "This goal still has {count} work items. Move or delete them first.",
   "collaboration.doc_invalid": "Invalid document. Check the title (1–200 characters) and body (at most 200,000 characters); the parent must be a folder, without cycles, at most 6 levels deep.",
+  "collaboration.doc_access_owner": "Only the document's creator or a workspace manager can change who can read it.",
   "collaboration.folder_not_empty": "This folder still holds {count} items. Move or delete them first.",
   "collaboration.plan_invalid": "Invalid milestone or iteration. Check the name (1–200 characters), status and dates (YYYY-MM-DD, start not after end; an iteration needs both), and that the chosen milestone or iteration exists. Tasks and defects go into iterations; goals and requirements target milestones.",
   "collaboration.milestone_has_iterations": "This milestone still has {count} iterations. Move or delete them first.",

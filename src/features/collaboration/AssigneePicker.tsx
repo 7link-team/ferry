@@ -18,7 +18,7 @@ export function AssigneePicker({ id, value, options, membersOnly = false, includ
   const agents = membersOnly ? [] : options.filter(o => o.kind === "agent");
   return <select id={id} aria-label={label} className="min-h-11 w-full min-w-0 rounded-md border bg-background px-2 text-base sm:min-h-9 sm:text-sm" value={value} disabled={disabled} onChange={event => onChange(event.target.value)}>
     <option value="">{includeAll ? ct("filter.all") : ct("unassigned")}</option>
-    {!!people.length && <optgroup label={ct("owner")}>{people.map(o => <option key={`user:${o.id}`} value={`user:${o.id}`}>{o.name}</option>)}</optgroup>}
-    {!!agents.length && <optgroup label="Agent">{agents.map(o => <option key={`agent:${o.id}`} value={`agent:${o.id}`}>{o.name}</option>)}</optgroup>}
+    {!!people.length && <optgroup label={ct("assigneeGroup.people")}>{people.map(o => <option key={`user:${o.id}`} value={`user:${o.id}`}>{o.name}</option>)}</optgroup>}
+    {!!agents.length && <optgroup label={ct("assigneeGroup.agents")}>{agents.map(o => <option key={`agent:${o.id}`} value={`agent:${o.id}`}>{o.name}</option>)}</optgroup>}
   </select>;
 }

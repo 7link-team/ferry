@@ -7,6 +7,10 @@ export interface KnowledgeNode {
   title: string;
   updated_at: number;
   updated_by: string;
+  /** `members`: only the listed members (plus its creator and managers) read it and what it holds. */
+  access?: "workspace" | "members" | undefined;
+  members?: string[] | undefined;
+  created_by?: string | undefined;
   /** Search results only: where the words matched. */
   snippet?: string;
 }
@@ -18,6 +22,8 @@ export interface KnowledgeDoc extends KnowledgeNode {
   path: { id: string; title: string }[];
   children: KnowledgeNode[];
   referenced_by: { id: string; number: number; kind: string; title: string; status: string }[];
+  /** Whether the caller may change who reads it (its creator or a manager). */
+  can_govern?: boolean | undefined;
 }
 
 export interface KnowledgeVersion {
@@ -51,7 +57,7 @@ export const knowledgeApi = {
   get: (workspace: string, id: string) => api<KnowledgeDoc>(doc(workspace, id)),
   create: (workspace: string, body: { kind: "folder" | "doc"; parent_id: string; title: string; body?: string }) =>
     api<KnowledgeDoc>(`${base(workspace)}/knowledge-docs`, { method: "POST", body: JSON.stringify(body) }),
-  update: (workspace: string, id: string, body: { title?: string; body?: string; parent_id?: string }) =>
+  update: (workspace: string, id: string, body: { title?: string; body?: string; parent_id?: string; access?: "workspace" | "members"; members?: string[] }) =>
     api<KnowledgeDoc>(doc(workspace, id), { method: "PATCH", body: JSON.stringify(body) }),
   remove: (workspace: string, id: string) => api<void>(doc(workspace, id), { method: "DELETE" }),
   versions: (workspace: string, id: string) => api<{ items: KnowledgeVersion[] }>(`${doc(workspace, id)}/versions`),

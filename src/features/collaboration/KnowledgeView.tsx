@@ -1,4 +1,4 @@
-import { ArrowLeft, BookOpen, History, RotateCcw, ChevronDown, ChevronRight, Copy, FilePlus, Folder, FolderOpen, FolderPlus, Pencil, Search, Trash2 } from "lucide-react";
+import { ArrowLeft, BookOpen, History, RotateCcw, ChevronDown, ChevronRight, Copy, FilePlus, Folder, FolderOpen, FolderPlus, Lock, Pencil, Search, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { cn } from "cn";
 import { toast } from "sonner";
@@ -15,7 +15,7 @@ import { docLink, knowledgeApi, type KnowledgeDoc, type KnowledgeNode, type Know
 import { MarkdownField } from "./MarkdownField";
 import { RichText } from "./RichText";
 import { KindIcon } from "./StatusBadge";
-import { ct, type Kind } from "./types";
+import { ct, type Assignee, type Kind } from "./types";
 
 interface Props {
   workspace: string;
@@ -25,6 +25,8 @@ interface Props {
   select: (id: string) => void;
   docHref: (id: string) => string;
   itemHref: (id: string) => string;
+  /** Workspace members, for restricting a folder or document to some of them. */
+  people?: Assignee[] | undefined;
 }
 
 /** Folders first, then by title, as the server sorts them. */
@@ -35,7 +37,7 @@ const byName = (a: KnowledgeNode, b: KnowledgeNode) => a.kind === b.kind ? a.tit
  * videos and attachments. Work items link documents with `doc:` links;
  * Agents search and read them through their platform tools.
  */
-export function KnowledgeView({ workspace, permissions, selected, select, docHref, itemHref }: Props) {
+export function KnowledgeView({ workspace, permissions, selected, select, docHref, itemHref, people = [] }: Props) {
   const timezone = useWorkspaceTimezone();
   const phone = usePhone();
   const [nodes, setNodes] = useState<KnowledgeNode[] | null>(null);
@@ -45,7 +47,7 @@ export function KnowledgeView({ workspace, permissions, selected, select, docHre
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [doc, setDoc] = useState<KnowledgeDoc | null>(null);
   const [docError, setDocError] = useState("");
-  const [editing, setEditing] = useState<{ title: string; body: string; parent_id: string } | null>(null);
+  const [editing, setEditing] = useState<{ title: string; body: string; parent_id: string; access: "workspace" | "members"; members: string[] } | null>(null);
   const [naming, setNaming] = useState<{ kind: "folder" | "doc"; title: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -122,13 +124,14 @@ export function KnowledgeView({ workspace, permissions, selected, select, docHre
     setNaming(null);
     await loadTree();
     select(created.id);
-    if (created.kind === "doc") setTimeout(() => setEditing({ title: created.title, body: "", parent_id: created.parent_id }), 0);
+    if (created.kind === "doc") setTimeout(() => setEditing({ title: created.title, body: "", parent_id: created.parent_id, access: "workspace", members: [] }), 0);
   });
   const save = () => doc && editing && run(async () => {
     const saved = await knowledgeApi.update(workspace, doc.id, {
       title: editing.title,
       ...(doc.kind === "doc" ? { body: editing.body } : {}),
       ...(editing.parent_id !== doc.parent_id ? { parent_id: editing.parent_id } : {}),
+      ...(doc.can_govern ? { access: editing.access, members: editing.access === "members" ? editing.members : [] } : {}),
     });
     setEditing(null);
     toast.success(ct("saved"));
@@ -152,6 +155,7 @@ export function KnowledgeView({ workspace, permissions, selected, select, docHre
           className="flex min-h-11 min-w-0 flex-1 items-center gap-1.5 pr-2 text-left text-sm sm:min-h-8">
           {folder ? expanded ? <FolderOpen className="size-4 shrink-0 text-muted-foreground" /> : <Folder className="size-4 shrink-0 text-muted-foreground" /> : <BookOpen className="size-4 shrink-0 text-muted-foreground" />}
           <span className="truncate">{node.title}</span>
+          {node.access === "members" && <Lock aria-label={ct("knowledge.restricted")} className="size-3 shrink-0 text-muted-foreground" />}
         </button>
       </div>
       {folder && expanded && !!children.get(node.id)?.length && <ul>{children.get(node.id)!.map(child => row(child, depth + 1))}</ul>}
@@ -215,6 +219,23 @@ export function KnowledgeView({ workspace, permissions, selected, select, docHre
                 {moveOptions.map(f => <option key={f.id} value={f.id}>{f.title}</option>)}
               </select></div>
           </div>
+          {doc.can_govern && <fieldset className="flex min-w-0 flex-col gap-2 rounded-md border p-3" data-access>
+            <legend className="px-1 text-sm font-medium">{ct("knowledge.access")}</legend>
+            <div className="flex flex-wrap gap-4 text-sm">
+              {(["workspace", "members"] as const).map(value => <label key={value} className="flex min-h-11 items-center gap-2 sm:min-h-8">
+                <input type="radio" name="kb-access" value={value} checked={editing.access === value} onChange={() => setEditing({ ...editing, access: value })} />{ct(`knowledge.access.${value}`)}
+              </label>)}
+            </div>
+            {editing.access === "members" && <>
+              <p className="text-xs text-muted-foreground">{ct("knowledge.accessHelp")}</p>
+              <ul className="grid max-h-48 min-w-0 gap-1 overflow-y-auto sm:grid-cols-2">
+                {people.filter(p => p.kind === "user").map(person => <li key={person.id}><label className="flex min-h-11 min-w-0 items-center gap-2 text-sm sm:min-h-8">
+                  <input type="checkbox" checked={editing.members.includes(person.id)} onChange={event => setEditing({ ...editing, members: event.target.checked ? [...editing.members, person.id] : editing.members.filter(m => m !== person.id) })} />
+                  <span className="truncate">{person.name}</span>
+                </label></li>)}
+              </ul>
+            </>}
+          </fieldset>}
           {doc.kind === "doc" && <MarkdownField id="kb-body" workspace={workspace} label={doc.title} value={editing.body} readOnly={false} maxLength={200_000} minHeight="min-h-80" docHref={docHref} onChange={body => setEditing(current => current && { ...current, body })} />}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="outline" className="min-h-11 sm:min-h-9" disabled={busy} onClick={() => setEditing(null)}>{commonText("common.cancel")}</Button>
@@ -224,12 +245,13 @@ export function KnowledgeView({ workspace, permissions, selected, select, docHre
           <header className="flex min-w-0 flex-wrap items-start gap-2">
             <div className="min-w-0 flex-1">
               <h2 className="flex items-center gap-2 text-xl font-semibold break-words">{doc.kind === "folder" ? <Folder className="size-5 shrink-0 text-muted-foreground" /> : <BookOpen className="size-5 shrink-0 text-muted-foreground" />}{doc.title}</h2>
-              <p className="mt-0.5 text-xs text-muted-foreground">{ct("knowledge.updated", { time: formatDate(doc.updated_at, timezone) })}</p>
+              <p className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">{ct("knowledge.updated", { time: formatDate(doc.updated_at, timezone) })}
+                {doc.access === "members" && <span data-restricted className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5"><Lock className="size-3" />{ct("knowledge.restricted")}</span>}</p>
             </div>
             <div className="flex flex-wrap gap-2">
               {doc.kind === "doc" && <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" onClick={() => void copyReference(doc)}><Copy className="size-4" />{ct("knowledge.copyLink")}</Button>}
               {doc.kind === "doc" && <Button variant="outline" size="sm" aria-pressed={!!history} className="min-h-11 sm:min-h-8" disabled={busy} onClick={() => void openHistory()}><History className="size-4" />{ct("knowledge.history")}</Button>}
-              {canEdit && <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" onClick={() => setEditing({ title: doc.title, body: doc.body, parent_id: doc.parent_id })}><Pencil className="size-4" />{ct("knowledge.edit")}</Button>}
+              {canEdit && <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" onClick={() => setEditing({ title: doc.title, body: doc.body, parent_id: doc.parent_id, access: doc.access === "members" ? "members" : "workspace", members: doc.members ?? [] })}><Pencil className="size-4" />{ct("knowledge.edit")}</Button>}
               {canDelete && <Button variant="outline" size="sm" className="min-h-11 text-destructive sm:min-h-8" onClick={() => setDeleting(true)}><Trash2 className="size-4" />{commonText("common.delete")}</Button>}
             </div>
           </header>

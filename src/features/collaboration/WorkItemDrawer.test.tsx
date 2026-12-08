@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { nav } from "../../app/nav";
 import { i18n } from "../../shared/i18n/i18n";
-import { WorkItemDrawer } from "./WorkItemDrawer";
+import { canExecute, WorkItemDrawer } from "./WorkItemDrawer";
 import { switchKind, blankDraft } from "./WorkItemForm";
 import type { WorkItem } from "./types";
 
@@ -22,7 +22,7 @@ const item = (values: Partial<WorkItem> = {}): WorkItem => ({
   rank: "V", iteration_id: "0", milestone_id: "0", progress: null, overdue: false, created_at: 1, created_by: "1", updated_at: 1, closed_at: 0, ...values,
 });
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-const all = new Set(["collaboration.read", "collaboration.create", "collaboration.update", "collaboration.delete", "conversations.read", "conversations.run"]);
+const all = new Set(["collaboration.read", "collaboration.create", "collaboration.update", "collaboration.delete", "conversations.read", "conversations.run", "conversations.create"]);
 
 async function renderDrawer(current: WorkItem, execute?: () => Response) {
   const fetch = vi.fn(async (url: string, init?: RequestInit) => {
@@ -81,6 +81,17 @@ it("hands only Agent-assigned items to the Agent", async () => {
   await act(async () => root.render(<></>));
   await renderDrawer(item());
   expect(buttons().some(b => b.textContent?.includes("交给 Agent 执行"))).toBe(true);
+});
+
+it("needs conversation creation for a first run and hides join once in the room", async () => {
+  const runOnly = new Set([...all].filter(p => p !== "conversations.create"));
+  expect(canExecute(item(), runOnly)).toBe(false);
+  expect(canExecute(item({ conversation_id: "99", conversation_state: "active" }), runOnly)).toBe(true);
+  await renderDrawer(item({ status: "in_progress", conversation_id: "99", conversation_state: "active", joined: true }));
+  expect(buttons().some(b => b.textContent?.includes("加入会话"))).toBe(false);
+  await act(async () => root.render(<></>));
+  await renderDrawer(item({ status: "in_progress", conversation_id: "99", conversation_state: "active", joined: false }));
+  expect(buttons().some(b => b.textContent?.includes("加入会话"))).toBe(true);
 });
 
 it("shows the busy Agent message from the server", async () => {

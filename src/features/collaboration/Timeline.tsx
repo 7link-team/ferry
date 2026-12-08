@@ -78,7 +78,7 @@ export function Timeline({ overview, today, open }: { overview: Overview; today:
     {tooMany && <p role="status" className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">{ct("tooMany")}</p>}
     <div className="min-w-0 overflow-x-auto rounded-lg border">
       <div className="relative grid" style={{ gridTemplateColumns: `minmax(12rem, 16rem) repeat(${days.length}, minmax(2.25rem, 1fr))`, gridTemplateRows: `repeat(${row - 1}, minmax(2.25rem, auto))`, minWidth: `calc(14rem + ${days.length * 2.25}rem)` }}>
-        <div style={cell(1, "1")} className="sticky left-0 z-20 bg-background px-2 py-1.5 text-xs text-muted-foreground">{overview.from} – {overview.to}</div>
+        <div style={cell(1, "1")} className="sticky left-0 z-20 bg-background px-2 py-1.5 text-xs text-muted-foreground">{dayLabel(overview.from)} – {dayLabel(overview.to)}</div>
         {days.map((day, index) => <div key={day} style={cell(1, String(index + 2))} className={cn("px-0.5 py-1.5 text-center text-xs tabular-nums", day === today ? "font-semibold text-destructive" : "text-muted-foreground")}>{dayLabel(day, { day: "numeric" })}</div>)}
         {rows}
         {todayIndex >= 0 && <div data-today={todayIndex} aria-label={ct("today")} title={ct("today")} style={cell(1, String(todayIndex + 2), { gridRow: `1 / ${row}` })} className="pointer-events-none z-0 mx-auto w-0.5 bg-destructive/70" />}

@@ -19,7 +19,9 @@ import { ct, nextStatuses, statusLabel, type Assignee, type Iteration, type Kind
 /** Who may hand an item to its Agent, and when (design §10 状态操作). */
 export const canExecute = (item: WorkItem, permissions: Set<string>) =>
   item.kind !== "goal" && item.assignee_kind === "agent" && !["done", "closed"].includes(item.status)
-  && permissions.has("collaboration.update") && permissions.has("conversations.run");
+  && permissions.has("collaboration.update") && permissions.has("conversations.run")
+  // Without a live room, the first run creates one.
+  && (item.conversation_state === "active" || permissions.has("conversations.create"));
 
 export function WorkItemDrawer({ workspace, id, create, permissions, parents, milestones = [], iterations = [], assignees, conversationHref, docHref, onClose, onChanged }: {
   workspace: string;
@@ -114,7 +116,7 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
                 {statusLabel({ status: to, kind: item.kind })}
               </Button>)}
             </div>}
-            {item && item.assignee_kind === "agent" && item.kind !== "goal" && <section aria-label="Agent" className="mb-4 rounded-md border p-3">
+            {item && item.assignee_kind === "agent" && item.kind !== "goal" && <section aria-label={ct("assigneeGroup.agent")} className="mb-4 rounded-md border p-3">
               {linked === "deleted" && <p className="mb-2 text-sm text-muted-foreground">{ct("conversationDeleted")}</p>}
               {linked && !["active", "deleted"].includes(linked) && <p className="mb-2 text-sm text-muted-foreground">{ct("conversationArchived")}</p>}
               {item.assignee?.state && item.assignee.state !== "enabled" && <p className="mb-2 text-sm text-destructive">{ct("agentDisabled")}</p>}
@@ -126,7 +128,7 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
               </div>}
               {linked === "active" && <div className="mt-2 flex flex-wrap gap-2">
                 <Button asChild variant="outline" size="sm" className="min-h-11 md:min-h-8"><a href={conversationHref(item.conversation_id)}><MessageSquare className="size-4" />{ct("openConversation")}</a></Button>
-                {permissions.has("collaboration.update") && permissions.has("conversations.read") && <Button variant="outline" size="sm" className="min-h-11 md:min-h-8" disabled={busy} onClick={() => void act(async () => { await collaborationApi.join(workspace, item.id); }, ct("joined"))}><UserPlus className="size-4" />{ct("join")}</Button>}
+                {!item.joined && permissions.has("collaboration.update") && permissions.has("conversations.read") && <Button variant="outline" size="sm" className="min-h-11 md:min-h-8" disabled={busy} onClick={() => void act(async () => { await collaborationApi.join(workspace, item.id); }, ct("joined"))}><UserPlus className="size-4" />{ct("join")}</Button>}
               </div>}
             </section>}
             <WorkItemForm workspace={workspace} docHref={docHref} milestones={milestones} iterations={iterations} draft={draft} parents={parents.filter(g => g.id !== id)} assignees={assignees} readOnly={!editable} onChange={setDraft} />

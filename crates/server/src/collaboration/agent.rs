@@ -5,6 +5,7 @@ use super::api::{self, find, invalid, view};
 use super::model::Status;
 use crate::{
     accounts::workspace::Scope,
+    db,
     entities::{ai_conversations as conversations, ai_turns as turns, work_items as items},
     error::{ApiError, Json, Path, Result},
     i18n::Message,
@@ -12,7 +13,10 @@ use crate::{
     state::AppState,
 };
 use axum::{extract::State, http::StatusCode};
-use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, sea_query::Expr};
+use sea_orm::{
+    ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter,
+    sea_query::{Expr, ExprTrait},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -143,7 +147,19 @@ pub async fn execute(
                 != (row.assignee_kind.as_str(), row.assignee_id)
                 || current.conversation_id != row.conversation_id
             {
-                // Reassigned or linked by a concurrent click meanwhile.
+                // Reassigned or linked by a concurrent click meanwhile: the
+                // fresh room has no turns yet, so it is archived, not left over.
+                drop(tx);
+                conversations::Entity::update_many()
+                    .col_expr(conversations::Column::State, Expr::value("archived"))
+                    .col_expr(
+                        conversations::Column::Version,
+                        Expr::col(conversations::Column::Version).add(1),
+                    )
+                    .col_expr(conversations::Column::UpdatedAt, Expr::value(db::now()))
+                    .filter(conversations::Column::Id.eq(created))
+                    .exec(&s.db)
+                    .await?;
                 return Err(conflict("collaboration.agent_busy"));
             }
             items::Entity::update_many()
@@ -198,10 +214,17 @@ pub async fn execute(
     // 3. Sent: the item is being worked on (a review sent back is rework).
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
     let mut current = find(&tx, scope.workspace_id, id).await?;
-    if matches!(
-        Status::parse(&current.status),
-        Status::Todo | Status::Review
-    ) {
+    // Only while the item is still this Agent's, in this room: a reassignment
+    // racing the send must not be moved on the old assignee's behalf.
+    let still = (current.assignee_kind.as_str(), current.assignee_id)
+        == (row.assignee_kind.as_str(), row.assignee_id)
+        && current.conversation_id == i64::from(conversation);
+    if still
+        && matches!(
+            Status::parse(&current.status),
+            Status::Todo | Status::Review
+        )
+    {
         current = api::apply_transition(
             &s,
             &tx,

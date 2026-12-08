@@ -95,7 +95,7 @@ impl Tally {
         json!({
             "total": self.total, "done": self.done,
             "estimate_minutes": self.estimate, "done_estimate_minutes": self.done_estimate,
-            "progress": if self.total == 0 { 0 } else { (self.done * 100 / self.total) as i64 },
+            "progress": (self.done * 100).checked_div(self.total).unwrap_or(0) as i64,
         })
     }
 }

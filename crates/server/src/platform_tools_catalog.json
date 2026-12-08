@@ -3406,7 +3406,8 @@
       "struct ListParams {\n    /// Words in a title or body; without it the whole tree comes back.\n    #[serde(default)]\n    q: String,\n}"
     ],
     "permission_checks": [
-      "collaboration.read"
+      "collaboration.read",
+      "workspace.manage"
     ],
     "documentation": "The folder/document tree (without bodies), or documents matching `q`\nwith a snippet of where they match.",
     "permission": "collaboration.read",
@@ -3424,10 +3425,11 @@
     "source": "crates/server/src/collaboration/mod.rs",
     "signature": "async fn create(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(body): Json<DocBody>,\n) -> Result<(StatusCode, Json<Value>)>",
     "definitions": [
-      "struct DocBody {\n    #[serde(default)]\n    kind: Option<String>,\n    #[serde(default)]\n    parent_id: Option<Id>,\n    #[serde(default)]\n    title: Option<String>,\n    #[serde(default)]\n    body: Option<String>,\n}"
+      "struct DocBody {\n    #[serde(default)]\n    kind: Option<String>,\n    #[serde(default)]\n    parent_id: Option<Id>,\n    #[serde(default)]\n    title: Option<String>,\n    #[serde(default)]\n    body: Option<String>,\n    /// `workspace` or `members`.\n    #[serde(default)]\n    access: Option<String>,\n    #[serde(default)]\n    members: Option<Vec<Id>>,\n}"
     ],
     "permission_checks": [
-      "collaboration.create"
+      "collaboration.create",
+      "workspace.manage"
     ],
     "permission": "collaboration.create"
   },
@@ -3463,7 +3465,7 @@
     "source": "crates/server/src/collaboration/mod.rs",
     "signature": "async fn update(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<DocBody>,\n) -> Result<Json<Value>>",
     "definitions": [
-      "struct DocBody {\n    #[serde(default)]\n    kind: Option<String>,\n    #[serde(default)]\n    parent_id: Option<Id>,\n    #[serde(default)]\n    title: Option<String>,\n    #[serde(default)]\n    body: Option<String>,\n}"
+      "struct DocBody {\n    #[serde(default)]\n    kind: Option<String>,\n    #[serde(default)]\n    parent_id: Option<Id>,\n    #[serde(default)]\n    title: Option<String>,\n    #[serde(default)]\n    body: Option<String>,\n    /// `workspace` or `members`.\n    #[serde(default)]\n    access: Option<String>,\n    #[serde(default)]\n    members: Option<Vec<Id>>,\n}"
     ],
     "permission_checks": [
       "collaboration.update"

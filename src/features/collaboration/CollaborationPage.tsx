@@ -155,7 +155,7 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
     {table({ ...milestoneListConfig(row => plan("milestones", row)), toolbar: { content: { render: () => permissions.has("collaboration.create") && <Button type="button" size="sm" className="min-h-11 sm:min-h-8" onClick={() => plan("milestones", {})}><Plus className="size-4" />{ct("plan.newMilestone")}</Button> } } }, refreshKey)}
     {planDialog}
   </div>;
-  if (section === "knowledge") return <KnowledgeView workspace={workspace} permissions={permissions} selected={docId} select={setDocId} docHref={docHref} itemHref={itemHref} />;
+  if (section === "knowledge") return <KnowledgeView workspace={workspace} permissions={permissions} selected={docId} select={setDocId} docHref={docHref} itemHref={itemHref} people={assignees} />;
 
   // A type's list fills the page like every other resource list: this element
   // is the shell's stretched row, and the table inside it grows into it.
@@ -178,6 +178,7 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
           <input type="date" aria-label={ct("range.from")} className={selectClass} value={from} max={to || undefined} onChange={event => setFrom(event.target.value)} />
           <input type="date" aria-label={ct("range.to")} className={selectClass} value={to} min={from || undefined} onChange={event => setTo(event.target.value)} />
         </div>}
+        {filters.range === "custom" && !(from && to && from <= to) && <p role="status" data-range-invalid className="col-span-2 self-center text-sm text-amber-700 sm:col-span-3 lg:col-span-5 dark:text-amber-400">{ct("range.invalid")}</p>}
       </> : <>
         <select aria-label={ct("kind")} className={selectClass} value={kind} onChange={event => setKindFilter(event.target.value)}>
           <option value="">{ct("kind")}: {ct("filter.all")}</option>

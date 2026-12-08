@@ -15,15 +15,17 @@ const tone = { over: "bg-destructive/15 font-semibold text-destructive", normal:
 export function Workload({ workload, today, phone }: { workload: Overview["workload"]; today: string; phone: boolean }) {
   const days = workload[0]?.days.map(d => d.date) ?? [];
   if (phone) {
+    // The totals cover the chosen range (the overview already limits days to it).
     const week = weekRange(today);
+    const isWeek = days[0] === week.from && days[days.length - 1] === week.to;
+    const label = isWeek || !days.length ? ct("weekTotal") : ct("rangeTotal", { from: dayLabel(days[0]!), to: dayLabel(days[days.length - 1]!) });
     return <section aria-label={ct("workload")} className="flex min-w-0 flex-col gap-2">
-      <h2 className="text-sm font-semibold">{ct("workload")} · {ct("weekTotal")}</h2>
+      <h2 className="text-sm font-semibold">{ct("workload")} · {label}</h2>
       {!workload.length && <p className="text-sm text-muted-foreground">{ct("empty")}</p>}
       <ul className="flex min-w-0 flex-col divide-y rounded-lg border">
         {workload.map(row => {
-          const inWeek = row.days.filter(d => d.date >= week.from && d.date <= week.to);
-          const total = inWeek.reduce((sum, d) => sum + d.minutes, 0);
-          const over = inWeek.some(d => load(row, d.minutes) === "over");
+          const total = row.days.reduce((sum, d) => sum + d.minutes, 0);
+          const over = row.days.some(d => load(row, d.minutes) === "over");
           return <li key={`${row.assignee.kind}:${row.assignee.id}`} data-week-total={`${row.assignee.kind}:${row.assignee.id}`} className="flex min-h-11 min-w-0 items-center gap-2 px-3 py-2">
             <AssigneeChip assignee={row.assignee} />
             <span className="ml-auto flex shrink-0 flex-col items-end text-sm">

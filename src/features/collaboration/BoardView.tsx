@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type DragEvent } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore, type DragEvent } from "react";
 import { cn } from "cn";
 import { errorText } from "../../shared/api/api";
 import { useAutoRefresh } from "../../shared/api/use-auto-refresh";
@@ -10,7 +10,28 @@ import { dayLabel } from "./dates";
 import { AssigneeChip, BlockedBadge, KindIcon } from "./StatusBadge";
 import { canMove, ct, listConditions, nextStatuses, statusLabel, STATUSES, type Status, type ViewProps, type WorkItem } from "./types";
 
-function Card({ item, onOpen, draggable, onDragStart, onDragEnd, onDragOver, onDrop, move }: {
+const COARSE = "(pointer: coarse)";
+/** Touch screens cannot drag cards (no HTML drag events), so they get the move menu. */
+function useCoarsePointer(): boolean {
+  return useSyncExternalStore(
+    notify => {
+      if (typeof window.matchMedia !== "function") return () => {};
+      const query = window.matchMedia(COARSE);
+      query.addEventListener("change", notify);
+      return () => query.removeEventListener("change", notify);
+    },
+    () => typeof window.matchMedia === "function" && window.matchMedia(COARSE).matches,
+  );
+}
+
+/** Kinds a board shows: goals never sit on it, whatever the type filter says. */
+export const BOARD_KINDS = "requirement,task,defect";
+export function boardKind(kind: string | undefined): string {
+  const wanted = (kind ?? "").split(",").filter(k => BOARD_KINDS.split(",").includes(k));
+  return wanted.length ? wanted.join(",") : BOARD_KINDS;
+}
+
+function Card({ item, onOpen, draggable, onDragStart, onDragEnd, onDragOver, onDrop, move, keyboardOnly }: {
   item: WorkItem;
   onOpen: () => void;
   draggable: boolean;
@@ -19,6 +40,8 @@ function Card({ item, onOpen, draggable, onDragStart, onDragEnd, onDragOver, onD
   onDragOver?: (event: DragEvent) => void;
   onDrop?: (event: DragEvent) => void;
   move?: (to: Status) => void;
+  /** Mouse boards drag; the menu then appears only when reached by keyboard. */
+  keyboardOnly?: boolean;
 }) {
   return <li data-card={item.id} draggable={draggable} onDragStart={event => { event.dataTransfer?.setData("text/plain", item.id); onDragStart?.(); }} onDragEnd={onDragEnd} onDragOver={onDragOver} onDrop={onDrop}
     className={cn("min-w-0 rounded-md border bg-card p-2.5 shadow-xs", item.blocked && "border-destructive/50", draggable && "cursor-grab active:cursor-grabbing")}>
@@ -31,7 +54,7 @@ function Card({ item, onOpen, draggable, onDragStart, onDragEnd, onDragOver, onD
       {item.due_date && <span className={cn("text-xs", item.overdue ? "font-medium text-destructive" : "text-muted-foreground")}>{dayLabel(item.due_date)}</span>}
       <BlockedBadge blocked={item.blocked} />
     </div>
-    {move && !!nextStatuses(item.status).length && <select aria-label={ct("moveTo")} className="mt-2 min-h-11 w-full rounded-md border bg-background px-2 text-base" value="" onChange={event => event.target.value && move(event.target.value as Status)}>
+    {move && !!nextStatuses(item.status).length && <select aria-label={ct("moveTo")} className={cn("w-full rounded-md border bg-background px-2", keyboardOnly ? "sr-only focus:not-sr-only focus:mt-2 focus:block focus:h-8 focus:text-sm" : "mt-2 min-h-11 text-base")} value="" onChange={event => event.target.value && move(event.target.value as Status)}>
       <option value="">{ct("moveTo")}</option>
       {nextStatuses(item.status).map(to => <option key={to} value={to}>{statusLabel({ status: to, kind: item.kind })}</option>)}
     </select>}
@@ -40,6 +63,7 @@ function Card({ item, onOpen, draggable, onDragStart, onDragEnd, onDragOver, onD
 
 export function BoardView({ workspace, permissions, filters, refreshKey, open, changed }: ViewProps) {
   const phone = usePhone();
+  const coarse = useCoarsePointer();
   const [items, setItems] = useState<WorkItem[] | null>(null);
   const [error, setError] = useState("");
   const [dragging, setDragging] = useState<WorkItem | null>(null);
@@ -50,7 +74,7 @@ export function BoardView({ workspace, permissions, filters, refreshKey, open, c
   const load = useCallback(async () => {
     try {
       const conditions = listConditions(filters);
-      const data = await collaborationApi.list(workspace, { kind: "requirement,task,defect", ...conditions, sort: "rank", page_size: "200" });
+      const data = await collaborationApi.list(workspace, { ...conditions, kind: boardKind(conditions.kind), sort: "rank", page_size: "200" });
       setItems(data.items); setError("");
     } catch (failure) { setError(errorText(failure)); }
   }, [workspace, filters.goal, filters.assignee, filters.kind, filters.priority, filters.iteration]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -110,12 +134,13 @@ export function BoardView({ workspace, permissions, filters, refreshKey, open, c
             {refused && <p className="mb-2 px-1 text-xs text-muted-foreground">{ct("notAllowed")}</p>}
             <ol className="flex min-w-0 flex-col gap-2">
               {cards.map(item => <Card key={item.id} item={item} onOpen={() => open(item)}
-                draggable={editable && !phone}
+                draggable={editable && !phone && !coarse}
                 onDragStart={() => setDragging(item)}
                 onDragEnd={() => { setDragging(null); setOver(null); }}
                 onDragOver={dragOver(status, item.id)}
                 onDrop={drop(status, item.id)}
-                {...(phone && editable ? { move: (to: Status) => void place(item, to) } : {})} />)}
+                keyboardOnly={!phone && !coarse}
+                {...(editable ? { move: (to: Status) => void place(item, to) } : {})} />)}
             </ol>
           </section>;
         })}

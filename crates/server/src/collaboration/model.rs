@@ -205,6 +205,8 @@ pub fn workdays(start: &str, due: &str) -> Vec<String> {
 /// Even integer split of an estimate over the workdays; the remainder lands
 /// on the last day. A span without workdays puts everything on the due date.
 pub fn spread(estimate_minutes: i32, start: &str, due: &str) -> Vec<(String, i32)> {
+    // Only a start date: the work is planned for that day.
+    let due = if due.is_empty() { start } else { due };
     if estimate_minutes <= 0 || parse_date(due).is_none() {
         return Vec::new();
     }
@@ -368,6 +370,10 @@ mod tests {
             [("2026-12-06".to_string(), 60)]
         );
         assert!(spread(60, "", "").is_empty());
+        assert_eq!(
+            spread(45, "2026-12-07", ""),
+            [("2026-12-07".to_string(), 45)]
+        );
         assert!(spread(0, "2026-12-04", "2026-12-08").is_empty());
     }
 }

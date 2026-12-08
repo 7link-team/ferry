@@ -106,9 +106,11 @@ try {
   await page.goto(view('overview'));
   const blockedTile = page.locator('[data-stat="blocked"]');
   await blockedTile.waitFor();
-  const blockedCount = Number((await blockedTile.locator('span').nth(1).textContent()).trim());
-  await blockedTile.click();
-  await page.waitForURL(/view=list.*focus=blocked|focus=blocked.*view=list/);
+  // Each key number splits by type; the defect part opens the defect list.
+  const blockedPart = blockedTile.locator('[data-stat-kind="defect"]');
+  const blockedCount = Number((await blockedPart.locator('span').textContent()).trim());
+  await blockedPart.click();
+  await page.waitForURL(/focus=blocked/);
   await page.getByText('手机端日历溢出').first().waitFor();
   assert.equal(await page.getByText('实现看板拖拽与排序').count(), 0);
   assert(blockedCount >= 1);

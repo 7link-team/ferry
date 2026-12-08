@@ -237,5 +237,15 @@
   "month.previous": ["Previous month", "上个月", "上個月", "前の月", "이전 달", "Bulan sebelumnya"],
   "month.next": ["Next month", "下个月", "下個月", "次の月", "다음 달", "Bulan berikutnya"],
   "month.current": ["This month", "本月", "本月", "今月", "이번 달", "Bulan ini"],
-  "focus.clear": ["Clear this filter", "清除此筛选", "清除此篩選", "この絞り込みを解除", "이 필터 지우기", "Kosongkan penapis ini"]
+  "focus.clear": ["Clear this filter", "清除此筛选", "清除此篩選", "この絞り込みを解除", "이 필터 지우기", "Kosongkan penapis ini"],
+  "rangeTotal": ["{{from}} – {{to}} total", "{{from}} – {{to}} 合计", "{{from}} – {{to}} 合計", "{{from}} – {{to}} の合計", "{{from}} – {{to}} 합계", "Jumlah {{from}} – {{to}}"],
+  "range.invalid": ["Pick a start and an end date (start before end); showing this week meanwhile.", "请选择开始和结束日期（开始不晚于结束），暂按本周显示。", "請選擇開始和結束日期（開始不晚於結束），暫按本週顯示。", "開始日と終了日を選んでください（開始は終了以前）。それまでは今週を表示します。", "시작일과 종료일을 선택하세요(시작이 종료보다 늦지 않게). 그동안 이번 주를 표시합니다.", "Pilih tarikh mula dan tamat (mula tidak selepas tamat); minggu ini dipaparkan buat sementara."],
+  "assigneeGroup.people": ["Members", "成员", "成員", "メンバー", "멤버", "Ahli"],
+  "assigneeGroup.agents": ["Agents", "Agent", "Agent", "エージェント", "에이전트", "Ejen"],
+  "assigneeGroup.agent": ["Agent", "Agent", "Agent", "エージェント", "에이전트", "Ejen"],
+  "knowledge.access": ["Who can read", "访问范围", "存取範圍", "閲覧できる人", "열람 범위", "Siapa boleh membaca"],
+  "knowledge.access.workspace": ["Everyone in the workspace", "工作区全部成员", "工作區全部成員", "ワークスペースの全員", "워크스페이스 전체", "Semua dalam ruang kerja"],
+  "knowledge.access.members": ["Only chosen members", "仅指定成员", "僅指定成員", "選んだメンバーのみ", "지정한 멤버만", "Ahli terpilih sahaja"],
+  "knowledge.accessHelp": ["Applies to everything inside too. The creator and workspace managers can always read it.", "对其下所有内容同样生效；创建者和工作区管理员始终可见。", "對其下所有內容同樣生效；建立者和工作區管理員始終可見。", "中のすべてにも適用されます。作成者とワークスペース管理者は常に閲覧できます。", "하위 항목 전체에 적용됩니다. 작성자와 워크스페이스 관리자는 항상 볼 수 있습니다.", "Terpakai juga kepada semua di dalamnya. Pencipta dan pengurus ruang kerja sentiasa boleh membaca."],
+  "knowledge.restricted": ["Restricted", "仅指定成员可见", "僅指定成員可見", "限定公開", "제한됨", "Terhad"]
 }

@@ -63,11 +63,96 @@ async fn find(conn: &impl ConnectionTrait, workspace: Id, id: Id) -> Result<docs
         .ok_or_else(ApiError::missing)
 }
 
+fn members_of(d: &docs::Model) -> Vec<i64> {
+    serde_json::from_str(&d.members).unwrap_or_default()
+}
+
 fn summary(d: &docs::Model) -> Value {
     json!({
         "id": Id::from(d.id), "parent_id": Id::from(d.parent_id), "kind": d.kind,
         "title": d.title, "updated_at": d.updated_at, "updated_by": Id::from(d.updated_by),
+        "access": if d.access.is_empty() { "workspace" } else { d.access.as_str() },
+        "members": members_of(d).into_iter().map(Id::from).collect::<Vec<_>>(),
+        "created_by": Id::from(d.created_by),
     })
+}
+
+/// Who reads a node: a restricted node (and everything below it) is read by
+/// its listed members, its creator and workspace managers only. Each
+/// restricted folder on the way down must let the reader in.
+struct Access {
+    /// id → (parent, restricted, members, creator)
+    nodes: std::collections::HashMap<i64, (i64, bool, Vec<i64>, i64)>,
+    user: i64,
+    manager: bool,
+}
+
+impl Access {
+    async fn load(conn: &impl ConnectionTrait, scope: &Scope) -> Result<Self> {
+        let rows: Vec<(i64, i64, String, String, i64)> = live(scope.workspace_id)
+            .select_only()
+            .columns([
+                docs::Column::Id,
+                docs::Column::ParentId,
+                docs::Column::Access,
+                docs::Column::Members,
+                docs::Column::CreatedBy,
+            ])
+            .into_tuple()
+            .all(conn)
+            .await?;
+        Ok(Self {
+            nodes: rows
+                .into_iter()
+                .map(|(id, parent, access, members, creator)| {
+                    let list: Vec<i64> = serde_json::from_str(&members).unwrap_or_default();
+                    (id, (parent, access == "members", list, creator))
+                })
+                .collect(),
+            user: i64::from(scope.user.id),
+            manager: scope.require("workspace.manage").is_ok(),
+        })
+    }
+
+    fn reads(&self, id: i64) -> bool {
+        if self.manager {
+            return true;
+        }
+        let mut at = id;
+        for _ in 0..=MAX_DEPTH + 1 {
+            let Some((parent, restricted, members, creator)) = self.nodes.get(&at) else {
+                break;
+            };
+            if *restricted && *creator != self.user && !members.contains(&self.user) {
+                return false;
+            }
+            at = *parent;
+            if at == 0 {
+                break;
+            }
+        }
+        true
+    }
+
+    /// Changing who reads a node is for its creator and managers.
+    fn governs(&self, d: &docs::Model) -> bool {
+        self.manager || d.created_by == self.user
+    }
+}
+
+/// A node the caller may read, or "not found" (a restricted node's existence
+/// is not revealed).
+async fn readable(
+    conn: &impl ConnectionTrait,
+    scope: &Scope,
+    id: Id,
+) -> Result<(docs::Model, Access)> {
+    let d = find(conn, scope.workspace_id, id).await?;
+    let access = Access::load(conn, scope).await?;
+    if !access.reads(d.id) {
+        return Err(ApiError::missing());
+    }
+    Ok((d, access))
 }
 
 /// A short piece of the body around the first match, for search results.
@@ -107,12 +192,14 @@ pub async fn list(
 ) -> Result<Json<Value>> {
     scope.require("collaboration.read")?;
     let q = params.q.trim();
+    let access = Access::load(&s.db, &scope).await?;
     if q.is_empty() {
-        let rows = live(scope.workspace_id)
+        let mut rows = live(scope.workspace_id)
             .order_by_asc(docs::Column::Kind)
             .order_by_asc(docs::Column::Title)
             .all(&s.db)
             .await?;
+        rows.retain(|d| access.reads(d.id));
         return Ok(Json(json!({
             "items": rows.iter().map(summary).collect::<Vec<_>>(),
             "total": rows.len(),
@@ -137,6 +224,7 @@ pub async fn list(
         .limit(SEARCH_SCAN)
         .all(&s.db)
         .await?;
+    rows.retain(|d| access.reads(d.id));
     let words: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
     // More words in the title rank higher; ties keep the latest first.
     rows.sort_by_key(|d| {
@@ -163,7 +251,7 @@ pub async fn get(
     Path((_, id)): Path<(String, Id)>,
 ) -> Result<Json<Value>> {
     scope.require("collaboration.read")?;
-    let d = find(&s.db, scope.workspace_id, id).await?;
+    let (d, access) = readable(&s.db, &scope, id).await?;
     let mut path = Vec::new();
     let mut parent = d.parent_id;
     while parent != 0 && path.len() < MAX_DEPTH + 1 {
@@ -177,12 +265,13 @@ pub async fn get(
         parent = p.parent_id;
         path.insert(0, json!({"id": Id::from(p.id), "title": p.title}));
     }
-    let children = live(scope.workspace_id)
+    let mut children = live(scope.workspace_id)
         .filter(docs::Column::ParentId.eq(d.id))
         .order_by_asc(docs::Column::Kind)
         .order_by_asc(docs::Column::Title)
         .all(&s.db)
         .await?;
+    children.retain(|c| access.reads(c.id));
     let referenced = items::Entity::find()
         .filter(items::Column::WorkspaceId.eq(scope.workspace_id))
         .filter(items::Column::DeletedAt.eq(0))
@@ -196,6 +285,7 @@ pub async fn get(
     v["created_at"] = json!(d.created_at);
     v["created_by"] = json!(Id::from(d.created_by));
     v["path"] = json!(path);
+    v["can_govern"] = json!(access.governs(&d));
     v["children"] = json!(children.iter().map(summary).collect::<Vec<_>>());
     v["referenced_by"] = json!(
         referenced
@@ -217,6 +307,51 @@ pub struct DocBody {
     title: Option<String>,
     #[serde(default)]
     body: Option<String>,
+    /// `workspace` or `members`.
+    #[serde(default)]
+    access: Option<String>,
+    #[serde(default)]
+    members: Option<Vec<Id>>,
+}
+
+/// The stored `access` and `members` for a request, keeping `current` for
+/// what it leaves out. Members must be active members of the workspace.
+async fn access_of(
+    conn: &impl ConnectionTrait,
+    workspace: Id,
+    body: &DocBody,
+    current: (&str, &str),
+) -> Result<(String, String)> {
+    let access = match body.access.as_deref() {
+        None => current.0.to_owned(),
+        Some("workspace") | Some("") => String::new(),
+        Some("members") => "members".to_owned(),
+        Some(_) => return Err(doc_invalid()),
+    };
+    let Some(list) = &body.members else {
+        return Ok((access, current.1.to_owned()));
+    };
+    let mut ids: Vec<i64> = list.iter().map(|id| i64::from(*id)).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.len() > 200 {
+        return Err(doc_invalid());
+    }
+    if !ids.is_empty() {
+        let found = crate::entities::workspace_members::Entity::find()
+            .filter(crate::entities::workspace_members::Column::WorkspaceId.eq(workspace))
+            .filter(crate::entities::workspace_members::Column::UserId.is_in(ids.clone()))
+            .filter(crate::entities::workspace_members::Column::State.eq("active"))
+            .count(conn)
+            .await?;
+        if found != ids.len() as u64 {
+            return Err(doc_invalid());
+        }
+    }
+    Ok((
+        access,
+        serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into()),
+    ))
 }
 
 fn check_text(title: &str, body: &str) -> Result<()> {
@@ -260,13 +395,13 @@ pub async fn create(
     Json(body): Json<DocBody>,
 ) -> Result<(StatusCode, Json<Value>)> {
     scope.require("collaboration.create")?;
-    let kind = body.kind.unwrap_or_else(|| "doc".to_owned());
+    let kind = body.kind.clone().unwrap_or_else(|| "doc".to_owned());
     if !KINDS.contains(&kind.as_str()) {
         return Err(doc_invalid());
     }
-    let title = body.title.unwrap_or_default().trim().to_owned();
+    let title = body.title.clone().unwrap_or_default().trim().to_owned();
     let text = if kind == "doc" {
-        body.body.unwrap_or_default()
+        body.body.clone().unwrap_or_default()
     } else {
         String::new()
     };
@@ -274,6 +409,10 @@ pub async fn create(
     let parent = body.parent_id.map(i64::from).unwrap_or(0);
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
     check_parent(&tx, scope.workspace_id, None, parent).await?;
+    if parent != 0 && !Access::load(&tx, &scope).await?.reads(parent) {
+        return Err(doc_invalid());
+    }
+    let (access, members) = access_of(&tx, scope.workspace_id, &body, ("", "[]")).await?;
     let now = db::now();
     let by = i64::from(scope.user.id);
     let row = docs::Model {
@@ -289,6 +428,8 @@ pub async fn create(
         updated_by: by,
         deleted_at: 0,
         deleted_by: 0,
+        access,
+        members,
     };
     docs::Entity::insert(row.clone().into_active_model())
         .exec(&tx)
@@ -307,7 +448,16 @@ pub async fn update(
 ) -> Result<Json<Value>> {
     scope.require("collaboration.update")?;
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
-    let row = find(&tx, scope.workspace_id, id).await?;
+    let (row, access) = readable(&tx, &scope, id).await?;
+    let restricts = body.access.is_some() || body.members.is_some();
+    if restricts && !access.governs(&row) {
+        return Err(ApiError::localized(
+            StatusCode::FORBIDDEN,
+            Message::new("collaboration.doc_access_owner"),
+        ));
+    }
+    let (new_access, new_members) =
+        access_of(&tx, scope.workspace_id, &body, (&row.access, &row.members)).await?;
     if body.kind.as_ref().is_some_and(|k| *k != row.kind)
         || (row.kind == "folder" && body.body.as_ref().is_some_and(|b| !b.is_empty()))
     {
@@ -322,6 +472,9 @@ pub async fn update(
     let parent = body.parent_id.map(i64::from).unwrap_or(row.parent_id);
     if parent != row.parent_id {
         check_parent(&tx, scope.workspace_id, Some(row.id), parent).await?;
+        if parent != 0 && !access.reads(parent) {
+            return Err(doc_invalid());
+        }
     }
     if title != row.title || text != row.body {
         keep_version(&s, &tx, &row).await?;
@@ -330,6 +483,8 @@ pub async fn update(
     active.title = Set(title);
     active.body = Set(text);
     active.parent_id = Set(parent);
+    active.access = Set(new_access);
+    active.members = Set(new_members);
     active.updated_at = Set(db::now());
     active.updated_by = Set(i64::from(scope.user.id));
     let saved = docs::Entity::update(active).exec(&tx).await?;
@@ -384,7 +539,7 @@ pub async fn versions(
     Path((_, id)): Path<(String, Id)>,
 ) -> Result<Json<Value>> {
     scope.require("collaboration.read")?;
-    let d = find(&s.db, scope.workspace_id, id).await?;
+    let (d, _) = readable(&s.db, &scope, id).await?;
     let rows = versions::Entity::find()
         .filter(versions::Column::DocId.eq(d.id))
         .filter(versions::Column::WorkspaceId.eq(scope.workspace_id))
@@ -415,7 +570,7 @@ pub async fn version(
     Path((_, id, version)): Path<(String, Id, Id)>,
 ) -> Result<Json<Value>> {
     scope.require("collaboration.read")?;
-    let d = find(&s.db, scope.workspace_id, id).await?;
+    let (d, _) = readable(&s.db, &scope, id).await?;
     let v = versions::Entity::find_by_id(version)
         .filter(versions::Column::DocId.eq(d.id))
         .filter(versions::Column::WorkspaceId.eq(scope.workspace_id))
@@ -435,7 +590,7 @@ pub async fn remove(
 ) -> Result<StatusCode> {
     scope.require("collaboration.delete")?;
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
-    let row = find(&tx, scope.workspace_id, id).await?;
+    let (row, _) = readable(&tx, &scope, id).await?;
     let children = live(scope.workspace_id)
         .filter(docs::Column::ParentId.eq(row.id))
         .count(&tx)

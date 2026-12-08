@@ -214,6 +214,15 @@ pub(crate) async fn audit_titles(
         .into_iter()
         .collect())
 }
+/// Whether the caller already reads this conversation (owner or member).
+pub(crate) async fn reads(conn: &impl ConnectionTrait, scope: &Scope, id: i64) -> Result<bool> {
+    Ok(conversations::Entity::find_by_id(id)
+        .filter(conversations::Column::WorkspaceId.eq(scope.workspace_id))
+        .filter(groups::visible(scope))
+        .count(conn)
+        .await?
+        > 0)
+}
 pub(crate) async fn available(
     conn: &impl ConnectionTrait,
     scope: &Scope,

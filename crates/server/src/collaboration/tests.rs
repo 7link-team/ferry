@@ -1132,6 +1132,115 @@ async fn a_reassigned_item_ignores_its_old_room() {
 }
 
 #[tokio::test]
+async fn agent_time_stays_with_the_agent_after_reassignment() {
+    let (dir, s) = setup().await;
+    let agent = test_agent(&s, dir.path()).await;
+    let item = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"task","title":"Handed over","assignee_kind":"agent","assignee_id":agent}),
+    )
+    .await;
+    let id = id_of(&item);
+    let started = execute_as(&s, admin(1), id, "").await.unwrap();
+    let conversation: i64 = started["conversation_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    end_latest(&s, conversation, "completed").await;
+    insert_turn(&s, conversation, "completed", utc(8, 10, 0), utc(8, 10, 30)).await;
+    patch(
+        &s,
+        admin(1),
+        id,
+        json!({"assignee_kind":"user","assignee_id":"1"}),
+    )
+    .await
+    .unwrap();
+    // Only a start date: the estimate lands on that day.
+    create_item(
+        &s,
+        admin(1),
+        json!({"kind":"task","title":"Starts","assignee_kind":"user","assignee_id":"1","start_date":"2026-12-09","estimate_minutes":45}),
+    )
+    .await;
+    let now = utc(9, 4, 0);
+    let value = super::overview::overview_at(&s.db, 1.into(), Default::default(), now)
+        .await
+        .unwrap();
+    let minutes_of = |kind: &str| -> Vec<i64> {
+        value["workload"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["assignee"]["kind"] == kind)
+            .unwrap()["days"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["minutes"].as_i64().unwrap())
+            .collect()
+    };
+    assert_eq!(minutes_of("agent")[1], 30, "{value}");
+    assert_eq!(minutes_of("user")[2], 45, "{value}");
+    let person = value["workload"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["assignee"]["kind"] == "user")
+        .unwrap()
+        .clone();
+    assert_eq!(person["unscheduled_count"], 1);
+    // Filtered to the Agent, its earlier work still shows.
+    let params: super::overview::Params =
+        serde_json::from_value(json!({"assignee_kind":"agent","assignee_id": agent})).unwrap();
+    let only = super::overview::overview_at(&s.db, 1.into(), params, now)
+        .await
+        .unwrap();
+    let rows = only["workload"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{only}");
+    assert_eq!(rows[0]["days"][1]["minutes"], 30);
+}
+
+#[tokio::test]
+async fn another_members_private_agent_cannot_be_assigned() {
+    let (dir, s) = setup().await;
+    test_agent(&s, dir.path()).await;
+    let data = json!({"name":"Mine","runtime":"claude","model_profile_id":crate::agents::tests::test_cli_model(1,"claude").to_string(),"host_id":"1","owner_id":"1","cwd":dir.path().to_string_lossy(),"system_prompt":"Mine","permission":"on_request","visibility":"owner","state":"enabled"});
+    let (_, Json(private)) = crate::agents::create(
+        State(s.clone()),
+        admin(1),
+        Json(serde_json::from_value(data).unwrap()),
+    )
+    .await
+    .unwrap();
+    let other = second_member(&s).await;
+    let body = json!({"kind":"task","title":"Private","assignee_kind":"agent","assignee_id":private["id"]});
+    let refused = create(
+        State(s.clone()),
+        other.clone(),
+        Json(serde_json::from_value(body.clone()).unwrap()),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.0, 400);
+    let mine = create_item(&s, admin(1), body).await;
+    // Its owner may assign it; another member cannot reassign an item to it.
+    let plain = create_item(&s, other.clone(), json!({"kind":"task","title":"Plain"})).await;
+    let err = patch(
+        &s,
+        other,
+        id_of(&plain),
+        json!({"assignee_kind":"agent","assignee_id":private["id"]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.0, 400);
+    assert_eq!(mine["assignee_kind"], "agent");
+}
+
+#[tokio::test]
 async fn joining_lets_a_non_member_read_the_room() {
     let (dir, s) = setup().await;
     let agent = test_agent(&s, dir.path()).await;
@@ -1351,6 +1460,160 @@ mod knowledge_base {
         knowledge::get(State(s.clone()), scope, Path(("1".into(), id)))
             .await
             .map(|Json(v)| v)
+    }
+
+    async fn edit_doc(
+        s: &AppState,
+        scope: Scope,
+        id: Id,
+        body: Value,
+    ) -> crate::error::Result<Value> {
+        knowledge::update(
+            State(s.clone()),
+            scope,
+            Path(("1".into(), id)),
+            Json(serde_json::from_value(body).unwrap()),
+        )
+        .await
+        .map(|Json(v)| v)
+    }
+
+    #[tokio::test]
+    async fn restricted_folders_hide_what_they_hold_from_everyone_else() {
+        let (_dir, s) = setup().await;
+        let mut other = second_member(&s).await;
+        other.permissions.retain(|p| p != "workspace.manage");
+        let folder = doc(
+            &s,
+            admin(1),
+            json!({"kind":"folder","title":"HR","access":"members"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(folder["access"], "members");
+        let inside = doc(
+            &s,
+            admin(1),
+            json!({"title":"Salaries","body":"secret numbers","parent_id":folder["id"]}),
+        )
+        .await
+        .unwrap();
+        let open = doc(
+            &s,
+            admin(1),
+            json!({"title":"Handbook","body":"open numbers"}),
+        )
+        .await
+        .unwrap();
+        let tree = |scope: Scope| {
+            let s = s.clone();
+            async move {
+                let Json(v) = knowledge::list(
+                    State(s),
+                    scope,
+                    Query(serde_json::from_value(json!({})).unwrap()),
+                )
+                .await
+                .unwrap();
+                v["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|d| d["title"].as_str().unwrap().to_owned())
+                    .collect::<Vec<_>>()
+            }
+        };
+        // Not listed, not found, not searchable, not writable into.
+        assert_eq!(tree(other.clone()).await, ["Handbook"]);
+        assert_eq!(
+            read_doc(&s, other.clone(), id_of(&inside))
+                .await
+                .unwrap_err()
+                .0,
+            404
+        );
+        assert_eq!(
+            read_doc(&s, other.clone(), id_of(&folder))
+                .await
+                .unwrap_err()
+                .0,
+            404
+        );
+        let found = search(&s, other.clone(), "numbers").await;
+        assert_eq!(found["total"], 1, "{found}");
+        assert_eq!(
+            doc(
+                &s,
+                other.clone(),
+                json!({"title":"Sneak","parent_id":folder["id"]})
+            )
+            .await
+            .unwrap_err()
+            .0,
+            400
+        );
+        assert_eq!(
+            edit_doc(&s, other.clone(), id_of(&inside), json!({"body":"x"}))
+                .await
+                .unwrap_err()
+                .0,
+            404
+        );
+        // Moving an open document into the folder needs access too.
+        assert_eq!(
+            edit_doc(
+                &s,
+                other.clone(),
+                id_of(&open),
+                json!({"parent_id":folder["id"]})
+            )
+            .await
+            .unwrap_err()
+            .0,
+            400
+        );
+        // Members must belong to the workspace.
+        assert_eq!(
+            edit_doc(&s, admin(1), id_of(&folder), json!({"members":["999"]}))
+                .await
+                .unwrap_err()
+                .0,
+            400
+        );
+        // Listed: the folder and what it holds open up.
+        let shared = edit_doc(&s, admin(1), id_of(&folder), json!({"members":["2"]}))
+            .await
+            .unwrap();
+        assert_eq!(shared["members"], json!(["2"]));
+        assert_eq!(tree(other.clone()).await.len(), 3);
+        assert_eq!(
+            read_doc(&s, other.clone(), id_of(&inside)).await.unwrap()["body"],
+            "secret numbers"
+        );
+        // Only the creator or a manager changes who reads it.
+        assert_eq!(
+            edit_doc(
+                &s,
+                other.clone(),
+                id_of(&folder),
+                json!({"access":"workspace"})
+            )
+            .await
+            .unwrap_err()
+            .0,
+            403
+        );
+        // A manager reads everything.
+        let mut boss = admin(1);
+        boss.user.id = 3.into();
+        edit_doc(&s, admin(1), id_of(&folder), json!({"members":[]}))
+            .await
+            .unwrap();
+        assert!(read_doc(&s, boss, id_of(&inside)).await.is_ok());
+        assert_eq!(
+            read_doc(&s, other, id_of(&inside)).await.unwrap_err().0,
+            404
+        );
     }
 
     #[tokio::test]

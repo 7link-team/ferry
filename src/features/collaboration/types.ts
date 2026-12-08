@@ -63,6 +63,8 @@ export interface WorkItem {
   blocked: { kind: "manual" | "approval" | "question" | "failed" | "stopped"; reason: string } | null;
   conversation_id: string;
   conversation_state: "active" | "archived" | "interrupted" | "deleted" | null;
+  /** Detail only: whether the caller already reads the linked room. */
+  joined?: boolean | undefined;
   rank: string;
   /** Tasks and defects: their iteration; "0" when unplanned. */
   iteration_id: string;

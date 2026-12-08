@@ -2924,6 +2924,8 @@ pub mod knowledge_docs {
         pub updated_by: i64,
         pub deleted_at: i64,
         pub deleted_by: i64,
+        pub access: String,
+        pub members: String,
     }
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}

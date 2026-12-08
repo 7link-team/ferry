@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { i18n } from "../../shared/i18n/i18n";
-import { BoardView } from "./BoardView";
+import { BOARD_KINDS, BoardView, boardKind } from "./BoardView";
 import type { ViewProps, WorkItem } from "./types";
 
 let host: HTMLDivElement, root: Root;
@@ -80,4 +80,11 @@ it("uses status tabs and a move menu on phones", async () => {
   await act(async () => { select.value = "closed"; select.dispatchEvent(new Event("change", { bubbles: true })); });
   expect(posts(fetch)).toEqual([["1/transition", { to: "closed" }]]);
   expect(card("1").getAttribute("draggable")).toBe("false");
+});
+
+it("never puts goals on the board, whatever the type filter says", () => {
+  expect(boardKind("goal")).toBe(BOARD_KINDS);
+  expect(boardKind("")).toBe(BOARD_KINDS);
+  expect(boardKind("defect")).toBe("defect");
+  expect(boardKind("goal,task")).toBe("task");
 });

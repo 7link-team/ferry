@@ -160,6 +160,22 @@ try {
   await page.locator('article strong', { hasText: '冒烟' }).waitFor();
   assert.equal(await page.locator('article', { hasText: '新版内容' }).count(), 0);
 
+  // Restricting a folder: the creator picks who reads it; the tree marks it.
+  const tree = await (await fetch(`${backend}/api/workspaces/${workspace}/knowledge-docs`, { headers: { Cookie: cookie } })).json();
+  const space = tree.items.find(d => d.title === '测试空间');
+  await page.goto(`${origin}${base}?view=knowledge&doc=${space.id}`);
+  await page.locator('h2', { hasText: '测试空间' }).waitFor();
+  await page.getByRole('button', { name: '编辑' }).click();
+  await page.locator('[data-access]').getByLabel('仅指定成员').check();
+  await page.locator('[data-access]').getByLabel('KB Admin').check();
+  await page.getByRole('button', { name: '保存' }).click();
+  await page.locator('[data-restricted]').waitFor();
+  await page.locator(`[data-node="${space.id}"] svg[aria-label="仅指定成员可见"]`).waitFor();
+  const saved = await (await fetch(`${backend}/api/workspaces/${workspace}/knowledge-docs/${space.id}`, { headers: { Cookie: cookie } })).json();
+  assert.equal(saved.access, 'members');
+  assert.equal(saved.members.length, 1);
+  await shot('restricted-folder');
+
   // My work on the overview: an overdue item assigned to me stands out.
   const meId = (await (await fetch(`${backend}/api/me`, { headers: { Cookie: cookie } })).json()).user.id;
   await post(`/workspaces/${workspace}/work-items`, { kind: 'task', title: '我的检查', assignee_kind: 'user', assignee_id: meId, due_date: '2020-01-02' });
@@ -184,7 +200,7 @@ try {
   assert(await fits(), 'editor fits a phone');
   if (shots) await small.screenshot({ path: join(shots, 'phone-editor.png') });
   await phone.close();
-  console.log('knowledge base, editor uploads, document links and quick create, history, my work and phone layout verified');
+  console.log('knowledge base, editor uploads, document links and quick create, history, restricted folders, my work and phone layout verified');
 } finally {
   await browser?.close();
   await vite?.close();
