@@ -1,5 +1,5 @@
 import { Dialog } from "radix-ui";
-import { Bot, MessageSquare, UserPlus, X } from "lucide-react";
+import { Bot, MessageSquare, Plus, UserPlus, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { errorText } from "../../shared/api/api";
@@ -12,8 +12,8 @@ import { InlineAlert } from "../../shared/ui/inline-alert";
 import { Input } from "../../shared/ui/input";
 import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
 import { collaborationApi } from "./api";
-import { BlockedBadge, KindIcon, StatusBadge } from "./StatusBadge";
-import { blankDraft, changes, draftOf, WorkItemForm, type Draft } from "./WorkItemForm";
+import { AssigneeChip, BlockedBadge, KindIcon, StatusBadge } from "./StatusBadge";
+import { blankDraft, changes, draftOf, input, WorkItemForm, type Draft } from "./WorkItemForm";
 import { ct, nextStatuses, statusLabel, type Assignee, type Iteration, type Kind, type Milestone, type WorkItem, type WorkItemEvent } from "./types";
 
 /** Who may hand an item to its Agent, and when (design §10 状态操作). */
@@ -23,7 +23,10 @@ export const canExecute = (item: WorkItem, permissions: Set<string>) =>
   // Without a live room, the first run creates one.
   && (item.conversation_state === "active" || permissions.has("conversations.create"));
 
-export function WorkItemDrawer({ workspace, id, create, permissions, parents, milestones = [], iterations = [], assignees, conversationHref, docHref, onClose, onChanged }: {
+/** What a sub-item of `kind` may be (the breakdown tree's rules). */
+export const childKinds = (kind: Kind): Kind[] => kind === "goal" ? ["goal", "requirement", "task", "defect"] : kind === "requirement" ? ["requirement", "task", "defect"] : ["task", "defect"];
+
+export function WorkItemDrawer({ workspace, id, create, permissions, parents, milestones = [], iterations = [], assignees, conversationHref, docHref, onClose, onChanged, openItem, createChild }: {
   workspace: string;
   /** Existing item, or null with `create` for a new one. */
   id: string | null;
@@ -39,6 +42,10 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
   docHref?: ((id: string) => string) | undefined;
   onClose: () => void;
   onChanged: (item: WorkItem | null) => void;
+  /** Open another item (a sub-item or the parent) in place of this one. */
+  openItem?: ((id: string) => void) | undefined;
+  /** Start a new sub-item of `parent`. */
+  createChild?: ((kind: Kind, parent: string) => void) | undefined;
 }) {
   const timezone = useWorkspaceTimezone();
   const [item, setItem] = useState<WorkItem | null>(null);
@@ -48,6 +55,9 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const [deleting, setDeleting] = useState(false);
+  const [children, setChildren] = useState<WorkItem[]>([]);
+  // A task's parent may be another task, outside the goal/requirement list.
+  const [parentItem, setParentItem] = useState<WorkItem | null>(null);
   const editable = id ? permissions.has("collaboration.update") : permissions.has("collaboration.create");
 
   const load = useCallback(async () => {
@@ -60,10 +70,18 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
         return next;
       });
       setEvents(history.items);
+      setChildren(next.children_count ? (await collaborationApi.list(workspace, { parent_id: id, sort: "number", page_size: "200" })).items : []);
       setError("");
     } catch (failure) { setError(errorText(failure)); }
   }, [workspace, id]);
   useEffect(() => { void load(); }, [load]);
+  const parentId = draft.parent_id;
+  useEffect(() => {
+    if (parentId === "0" || parents.some(p => p.id === parentId)) { setParentItem(null); return; }
+    let live = true;
+    collaborationApi.get(workspace, parentId).then(found => { if (live) setParentItem(found); }, () => {});
+    return () => { live = false; };
+  }, [workspace, parentId, parents]);
   // While the Agent works the item, follow it closely.
   const agentRunning = !!item && item.assignee_kind === "agent" && item.status === "in_progress" && item.conversation_id !== "0";
   useAutoRefresh(agentRunning ? 5 : 0, load);
@@ -81,12 +99,12 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
 
   const save = () => act(async () => {
     if (!id) {
-      const created = await collaborationApi.create(workspace, draft);
+      const created = await collaborationApi.create(workspace, input(draft));
       onChanged(created);
       onClose();
       return null;
     }
-    const diff = item ? changes(draftOf(item), draft) : draft;
+    const diff = item ? changes(draftOf(item), draft) : input(draft);
     return Object.keys(diff).length ? collaborationApi.update(workspace, id, diff) : item;
   }, ct("saved"));
   const dirty = !item || JSON.stringify(draftOf(item)) !== JSON.stringify(draft);
@@ -131,7 +149,28 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
                 {!item.joined && permissions.has("collaboration.update") && permissions.has("conversations.read") && <Button variant="outline" size="sm" className="min-h-11 md:min-h-8" disabled={busy} onClick={() => void act(async () => { await collaborationApi.join(workspace, item.id); }, ct("joined"))}><UserPlus className="size-4" />{ct("join")}</Button>}
               </div>}
             </section>}
-            <WorkItemForm workspace={workspace} docHref={docHref} milestones={milestones} iterations={iterations} draft={draft} parents={parents.filter(g => g.id !== id)} assignees={assignees} readOnly={!editable} onChange={setDraft} />
+            {parentItem && openItem && <p className="mb-2 text-sm text-muted-foreground">{ct("parentItem")}: <button type="button" data-parent-link className="text-primary hover:underline" onClick={() => openItem(parentItem.id)}>#{parentItem.number} {parentItem.title}</button></p>}
+            <WorkItemForm workspace={workspace} docHref={docHref} milestones={milestones} iterations={iterations} draft={draft} parents={[...parents, ...(parentItem ? [parentItem] : [])].filter(g => g.id !== id)} assignees={assignees} readOnly={!editable} onChange={setDraft} />
+            {item && <section className="mt-6" aria-label={ct("subItems")} data-sub-items>
+              <div className="mb-2 flex min-w-0 flex-wrap items-center gap-2">
+                <h2 className="text-sm font-semibold">{ct("subItems")}{item.progress !== null && <span className="ml-2 font-normal text-muted-foreground tabular-nums">{item.progress}%</span>}</h2>
+                {createChild && permissions.has("collaboration.create") && <div className="ml-auto flex flex-wrap gap-1">
+                  {childKinds(item.kind).map(kind => <Button key={kind} type="button" variant="outline" size="sm" className="min-h-11 md:min-h-8" disabled={dirty} onClick={() => createChild(kind, item.id)}><Plus className="size-3.5" />{ct(`kind.${kind}`)}</Button>)}
+                </div>}
+              </div>
+              {!children.length ? <p className="text-sm text-muted-foreground">{ct("noSubItems")}</p> : <ul className="flex min-w-0 flex-col divide-y rounded-md border">
+                {children.map(child => <li key={child.id}>
+                  <button type="button" data-sub-item={child.id} disabled={!openItem} onClick={() => openItem?.(child.id)} className="flex min-h-11 w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left text-sm hover:bg-accent/60">
+                    <KindIcon kind={child.kind} className="size-3.5 shrink-0" />
+                    <span className="shrink-0 text-xs text-muted-foreground">#{child.number}</span>
+                    <span className="min-w-0 flex-1 truncate">{child.title}</span>
+                    {!!child.children_count && <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{child.progress ?? 0}%</span>}
+                    <AssigneeChip assignee={child.assignee} compact />
+                    <StatusBadge item={child} />
+                  </button>
+                </li>)}
+              </ul>}
+            </section>}
             {item && <section className="mt-6" aria-label={ct("history")}>
               <h2 className="mb-2 text-sm font-semibold">{ct("history")}</h2>
               {!events.length ? <p className="text-sm text-muted-foreground">{ct("noHistory")}</p> : <ol className="space-y-1.5 text-sm">

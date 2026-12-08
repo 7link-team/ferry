@@ -247,5 +247,14 @@
   "knowledge.access.workspace": ["Everyone in the workspace", "工作区全部成员", "工作區全部成員", "ワークスペースの全員", "워크스페이스 전체", "Semua dalam ruang kerja"],
   "knowledge.access.members": ["Only chosen members", "仅指定成员", "僅指定成員", "選んだメンバーのみ", "지정한 멤버만", "Ahli terpilih sahaja"],
   "knowledge.accessHelp": ["Applies to everything inside too. The creator and workspace managers can always read it.", "对其下所有内容同样生效；创建者和工作区管理员始终可见。", "對其下所有內容同樣生效；建立者和工作區管理員始終可見。", "中のすべてにも適用されます。作成者とワークスペース管理者は常に閲覧できます。", "하위 항목 전체에 적용됩니다. 작성자와 워크스페이스 관리자는 항상 볼 수 있습니다.", "Terpakai juga kepada semua di dalamnya. Pencipta dan pengurus ruang kerja sentiasa boleh membaca."],
-  "knowledge.restricted": ["Restricted", "仅指定成员可见", "僅指定成員可見", "限定公開", "제한됨", "Terhad"]
+  "knowledge.restricted": ["Restricted", "仅指定成员可见", "僅指定成員可見", "限定公開", "제한됨", "Terhad"],
+  "collaborators": ["Collaborators", "协作者", "協作者", "共同作業者", "협업자", "Rakan kerjasama"],
+  "collaboratorsHelp": ["People and Agents working on it besides the assignee, who stays answerable. Agents join the assignee's room when it is handed over.", "负责人之外一起做的人或 Agent，结果仍由负责人负责；交给 Agent 执行时，协作的 Agent 和人一起进群聊。", "負責人之外一起做的人或 Agent，結果仍由負責人負責；交給 Agent 執行時，協作的 Agent 和人一起進群聊。", "担当者以外に一緒に作業する人やエージェント。結果の責任は担当者にあります。エージェントに渡すと、共同作業者も同じグループチャットに入ります。", "담당자 외에 함께 작업하는 사람이나 에이전트입니다. 결과 책임은 담당자에게 있습니다. 에이전트에게 맡기면 협업자도 같은 그룹 채팅에 들어갑니다.", "Orang dan Ejen yang bekerja bersama selain penerima tugas, yang tetap bertanggungjawab. Apabila diserahkan kepada Ejen, rakan kerjasama turut menyertai bilik sembangnya."],
+  "addCollaborator": ["Add a collaborator", "添加协作者", "新增協作者", "共同作業者を追加", "협업자 추가", "Tambah rakan kerjasama"],
+  "removeCollaborator": ["Remove", "移除", "移除", "削除", "제거", "Buang"],
+  "subItems": ["Sub-items", "子项", "子項", "サブ項目", "하위 항목", "Sub-item"],
+  "addSubItem": ["Add sub-item", "添加子项", "新增子項", "サブ項目を追加", "하위 항목 추가", "Tambah sub-item"],
+  "noSubItems": ["Not broken down yet.", "还没有拆解子项。", "還沒有拆解子項。", "まだ分解されていません。", "아직 분해되지 않았습니다.", "Belum dipecahkan."],
+  "parentItem": ["Parent", "上级", "上級", "親項目", "상위 항목", "Induk"],
+  "event.collaborators": ["changed collaborators", "调整了协作者", "調整了協作者", "共同作業者を変更", "협업자 변경", "menukar rakan kerjasama"]
 }

@@ -709,20 +709,20 @@ async fn create(
 }
 
 /// A group room for a collaboration work item (design §5): the caller owns
-/// it, `member_ids` join it, and `agent_id` is its only Agent. Same checks as
-/// creating it through the API.
+/// it, `member_ids` join it, and `agent_ids` are its Agents (the first leads).
+/// Same checks as creating it through the API.
 pub(crate) async fn create_group_for(
     s: &AppState,
     scope: &Scope,
     title: String,
-    agent_id: Id,
+    agent_ids: Vec<Id>,
     member_ids: Vec<Id>,
 ) -> Result<Id> {
     scope.require("conversations.create")?;
     let body: Create = serde_json::from_value(json!({
         "kind": "group",
         "title": title,
-        "agent_ids": [agent_id],
+        "agent_ids": agent_ids,
         "member_ids": member_ids,
     }))
     .map_err(|_| invalid())?;

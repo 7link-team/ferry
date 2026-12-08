@@ -1,3 +1,4 @@
+import { X } from "lucide-react";
 import type { ReactNode } from "react";
 import { Input } from "../../shared/ui/input";
 import { MarkdownField } from "./MarkdownField";
@@ -5,18 +6,26 @@ import { AssigneePicker, assigneeValue, parseAssignee } from "./AssigneePicker";
 import type { WorkItemInput } from "./api";
 import { ct, hours, KINDS, PRIORITIES, SEVERITIES, type Assignee, type Iteration, type Kind, type Milestone, type WorkItem, isContainer } from "./types";
 
-export type Draft = Required<Pick<WorkItemInput, "kind" | "parent_id" | "title" | "description" | "priority" | "severity" | "assignee_kind" | "assignee_id" | "start_date" | "due_date" | "estimate_minutes" | "blocked_reason" | "iteration_id" | "milestone_id">>;
+export type Draft = Required<Pick<WorkItemInput, "kind" | "parent_id" | "title" | "description" | "priority" | "severity" | "assignee_kind" | "assignee_id" | "start_date" | "due_date" | "estimate_minutes" | "blocked_reason" | "iteration_id" | "milestone_id">> & {
+  /** `kind:id` values, sorted as the server keeps them. */
+  collaborators: string[];
+};
+const sortPeople = (values: string[]) => [...new Set(values)].sort((a, b) => {
+  const [ka, ia] = a.split(":"), [kb, ib] = b.split(":");
+  return ka! === kb! ? (BigInt(ia!) < BigInt(ib!) ? -1 : BigInt(ia!) > BigInt(ib!) ? 1 : 0) : ka! < kb! ? -1 : 1;
+});
 
 export const blankDraft = (kind: Kind = "task", parent_id = "0"): Draft => ({
   kind, parent_id, title: "", description: "", priority: "medium", severity: kind === "defect" ? "major" : "",
   assignee_kind: "", assignee_id: "0", start_date: "", due_date: "", estimate_minutes: 0, blocked_reason: "",
-  iteration_id: "0", milestone_id: "0",
+  iteration_id: "0", milestone_id: "0", collaborators: [],
 });
 export const draftOf = (item: WorkItem): Draft => ({
   kind: item.kind, parent_id: item.parent_id, title: item.title, description: item.description, priority: item.priority,
   severity: item.severity, assignee_kind: item.assignee_kind, assignee_id: item.assignee_id, start_date: item.start_date,
   due_date: item.due_date, estimate_minutes: item.estimate_minutes, blocked_reason: item.blocked_reason,
   iteration_id: item.iteration_id ?? "0", milestone_id: item.milestone_id ?? "0",
+  collaborators: sortPeople((item.collaborators ?? []).map(c => `${c.kind}:${c.id}`)),
 });
 
 /** Changing the type clears what the new type does not use (design §10 字段联动). */
@@ -28,14 +37,23 @@ export function switchKind(draft: Draft, kind: Kind): Draft {
   if (isContainer(kind)) {
     next.estimate_minutes = 0;
     if (next.assignee_kind === "agent") Object.assign(next, { assignee_kind: "", assignee_id: "0" });
+    next.collaborators = next.collaborators.filter(c => !c.startsWith("agent:"));
   }
   return next;
 }
 
 /** Only fields that differ, so a PATCH never overwrites someone else's edit. */
 export function changes(before: Draft, after: Draft): WorkItemInput {
-  return Object.fromEntries(Object.entries(after).filter(([key, value]) => before[key as keyof Draft] !== value)) as WorkItemInput;
+  const { collaborators, ...rest } = after;
+  const out = Object.fromEntries(Object.entries(rest).filter(([key, value]) => before[key as keyof Draft] !== value)) as WorkItemInput;
+  if (collaborators.join() !== before.collaborators.join()) out.collaborators = toPeople(collaborators);
+  return out;
 }
+/** The body for a new item. */
+export function input(draft: Draft): WorkItemInput {
+  return { ...draft, collaborators: toPeople(draft.collaborators) };
+}
+const toPeople = (values: string[]) => values.map(value => { const [kind, id] = value.split(":"); return { kind: kind!, id: id! }; });
 
 function Field({ id, label, children, wide = false, help }: { id: string; label: string; children: ReactNode; wide?: boolean; help?: string }) {
   return <div className={wide ? "sm:col-span-2" : undefined}>
@@ -61,8 +79,13 @@ export function WorkItemForm({ workspace, draft, parents, milestones = [], itera
 }) {
   const patch = (values: Partial<Draft>) => onChange({ ...draft, ...values });
   const goal = isContainer(draft.kind);
-  // Goals and requirements go under goals; tasks and defects under either.
-  const options = parents.filter(p => goal ? p.kind === "goal" : isContainer(p.kind));
+  // The breakdown tree: goals under goals, requirements under goals or
+  // requirements, tasks and defects under anything (sub-items are added from
+  // their parent, which is then listed here too).
+  const options = parents.filter(p => draft.kind === "goal" ? p.kind === "goal" : draft.kind === "requirement" ? isContainer(p.kind) : true);
+  const owner = assigneeValue(draft.assignee_kind, draft.assignee_id);
+  const name = (value: string) => assignees.find(a => `${a.kind}:${a.id}` === value)?.name ?? value;
+  const addable = assignees.filter(a => !(goal && a.kind === "agent") && `${a.kind}:${a.id}` !== owner && !draft.collaborators.includes(`${a.kind}:${a.id}`));
   return <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
     <Field id="wi-kind" label={ct("kind")}>
       <select id="wi-kind" className={control} value={draft.kind} disabled={readOnly} onChange={event => onChange(switchKind(draft, event.target.value as Kind))}>
@@ -94,6 +117,17 @@ export function WorkItemForm({ workspace, draft, parents, milestones = [], itera
     </Field>}
     <Field id="wi-assignee" label={goal ? ct("owner") : ct("assignee")}>
       <AssigneePicker id="wi-assignee" label={goal ? ct("owner") : ct("assignee")} value={assigneeValue(draft.assignee_kind, draft.assignee_id)} options={assignees} membersOnly={goal} disabled={readOnly} onChange={value => patch(parseAssignee(value))} />
+    </Field>
+    <Field id="wi-collaborators" label={ct("collaborators")} wide help={ct("collaboratorsHelp")}>
+      <div className="flex min-w-0 flex-col gap-2" data-collaborators>
+        {!!draft.collaborators.length && <ul className="flex min-w-0 flex-wrap gap-1.5">
+          {draft.collaborators.map(value => <li key={value} className="inline-flex min-h-8 max-w-full items-center gap-1 rounded-full border bg-muted/40 pl-2.5 text-sm">
+            <span className="truncate">{name(value)}{value.startsWith("agent:") ? " · Agent" : ""}</span>
+            {!readOnly && <button type="button" aria-label={`${ct("removeCollaborator")} ${name(value)}`} className="flex size-8 items-center justify-center rounded-full hover:bg-accent" onClick={() => patch({ collaborators: draft.collaborators.filter(c => c !== value) })}><X className="size-3.5" /></button>}
+          </li>)}
+        </ul>}
+        {!readOnly && !!addable.length && draft.collaborators.length < 20 && <AssigneePicker id="wi-collaborators" label={ct("addCollaborator")} placeholder={ct("addCollaborator")} value="" options={addable} membersOnly={goal} onChange={value => value && patch({ collaborators: sortPeople([...draft.collaborators, value]) })} />}
+      </div>
     </Field>
     {goal ? <Field id="wi-milestone" label={ct("plan.milestone")}>
       <select id="wi-milestone" className={control} value={draft.milestone_id} disabled={readOnly} onChange={event => patch({ milestone_id: event.target.value })}>

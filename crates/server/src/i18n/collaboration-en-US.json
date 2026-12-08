@@ -1,10 +1,10 @@
 {
   "permission.group.collaboration": "Collaboration",
   "collaboration.invalid": "Invalid work item. Check the title (1-200 characters), type, priority, severity (defects only), dates (YYYY-MM-DD, start not after due) and estimate (0-100000 minutes).",
-  "collaboration.parent_invalid": "Invalid parent. A requirement belongs to a goal; tasks and defects belong to a goal or a requirement; goals nest at most three levels, without cycles.",
+  "collaboration.parent_invalid": "Invalid parent. Goals sit under goals; requirements under goals or requirements; tasks and defects under any item, with only tasks and defects below them. An item cannot sit under itself or its own sub-items.",
   "collaboration.assignee_invalid": "Invalid assignee. Choose an active member of this workspace or an enabled Agent; goals can only be owned by a member.",
   "collaboration.transition_invalid": "This status change is not allowed. Refresh and choose one of the offered statuses.",
-  "collaboration.goal_has_children": "This goal still has {count} work items. Move or delete them first.",
+  "collaboration.goal_has_children": "This item still has {count} sub-items. Move or delete them first.",
   "collaboration.doc_invalid": "Invalid document. Check the title (1–200 characters) and body (at most 200,000 characters); the parent must be a folder, without cycles, at most 6 levels deep.",
   "collaboration.doc_access_owner": "Only the document's creator or a workspace manager can change who can read it.",
   "collaboration.folder_not_empty": "This folder still holds {count} items. Move or delete them first.",

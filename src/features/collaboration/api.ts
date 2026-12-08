@@ -11,7 +11,10 @@ const query = (values: Record<string, string | undefined>) => {
   return text ? `?${text}` : "";
 };
 
-export type WorkItemInput = Partial<Pick<WorkItem, "kind" | "parent_id" | "title" | "description" | "priority" | "severity" | "assignee_kind" | "assignee_id" | "start_date" | "due_date" | "estimate_minutes" | "blocked_reason" | "iteration_id" | "milestone_id">>;
+export type WorkItemInput = Partial<Pick<WorkItem, "kind" | "parent_id" | "title" | "description" | "priority" | "severity" | "assignee_kind" | "assignee_id" | "start_date" | "due_date" | "estimate_minutes" | "blocked_reason" | "iteration_id" | "milestone_id">> & {
+  /** Replaces the collaborators. */
+  collaborators?: { kind: string; id: string }[] | undefined;
+};
 export type PlanInput = Partial<Pick<Iteration, "name" | "description" | "start_date" | "due_date" | "milestone_id">> & { status?: string };
 
 export const collaborationApi = {

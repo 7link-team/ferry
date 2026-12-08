@@ -159,8 +159,23 @@ pub(crate) async fn overview_at(
         .collect();
     let assignee = params.assignee_id.map(i64::from).unwrap_or(0);
     if !params.assignee_kind.is_empty() {
+        // Items they help with count as theirs too.
+        let helping: HashSet<i64> = if assignee == 0 {
+            HashSet::new()
+        } else {
+            super::api::collaborators_of(conn, scoped.iter().map(|r| r.id).collect())
+                .await?
+                .into_iter()
+                .filter(|(_, list)| {
+                    list.iter()
+                        .any(|(kind, id)| *kind == params.assignee_kind && *id == assignee)
+                })
+                .map(|(item, _)| item)
+                .collect()
+        };
         scoped.retain(|r| {
             super::api::container(&r.kind)
+                || helping.contains(&r.id)
                 || (r.assignee_kind == params.assignee_kind
                     && (assignee == 0 || r.assignee_id == assignee))
         });

@@ -243,88 +243,135 @@ async fn concurrent_creates_get_consecutive_numbers() {
 }
 
 #[tokio::test]
-async fn hierarchy_rejects_cycles_depth_and_non_goal_parents() {
+async fn the_breakdown_tree_has_any_depth_but_no_cycles_or_misplaced_kinds() {
     let (_dir, s) = setup().await;
-    let a = create_item(&s, admin(1), json!({"kind":"goal","title":"A"})).await;
-    let b = create_item(
+    let try_create = |body: Value| {
+        let s = s.clone();
+        async move {
+            create(
+                State(s),
+                admin(1),
+                Json(serde_json::from_value(body).unwrap()),
+            )
+            .await
+            .map(|(_, Json(v))| v)
+        }
+    };
+    // Goals, requirements and tasks each nest as deep as the work needs.
+    let mut goal = create_item(&s, admin(1), json!({"kind":"goal","title":"G0"})).await;
+    let top = goal.clone();
+    for level in 1..6 {
+        goal = create_item(
+            &s,
+            admin(1),
+            json!({"kind":"goal","title":format!("G{level}"),"parent_id":goal["id"]}),
+        )
+        .await;
+    }
+    let need = create_item(
         &s,
         admin(1),
-        json!({"kind":"goal","title":"B","parent_id":a["id"]}),
+        json!({"kind":"requirement","title":"R","parent_id":goal["id"]}),
     )
     .await;
-    let c = create_item(
+    let sub_need = create_item(
         &s,
         admin(1),
-        json!({"kind":"goal","title":"C","parent_id":b["id"]}),
+        json!({"kind":"requirement","title":"R2","parent_id":need["id"]}),
     )
     .await;
-    // A fourth goal level.
-    let error = create(
-        State(s.clone()),
+    let mut task = create_item(
+        &s,
         admin(1),
-        Json(
-            serde_json::from_value(json!({"kind":"goal","title":"D","parent_id":c["id"]})).unwrap(),
-        ),
+        json!({"kind":"task","title":"T0","parent_id":sub_need["id"],"estimate_minutes":60}),
+    )
+    .await;
+    let first_task = task.clone();
+    let mut chain = vec![id_of(&task)];
+    for level in 1..8 {
+        task = create_item(
+            &s,
+            admin(1),
+            json!({"kind":"task","title":format!("T{level}"),"parent_id":task["id"]}),
+        )
+        .await;
+        chain.push(id_of(&task));
+    }
+    let bug = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"defect","title":"B","severity":"minor","parent_id":task["id"]}),
+    )
+    .await;
+    // Misplaced kinds: nothing but tasks and defects under a task or defect,
+    // requirements only under goals or requirements, goals only under goals.
+    for body in [
+        json!({"kind":"requirement","title":"x","parent_id":task["id"]}),
+        json!({"kind":"goal","title":"x","parent_id":need["id"]}),
+        json!({"kind":"goal","title":"x","parent_id":bug["id"]}),
+    ] {
+        assert_eq!(try_create(body.clone()).await.unwrap_err().0, 400, "{body}");
+    }
+    assert!(
+        try_create(json!({"kind":"task","title":"under a bug","parent_id":bug["id"]}))
+            .await
+            .is_ok()
+    );
+    // Never under itself or anything below it.
+    for (node, parent) in [
+        (id_of(&top), &goal),
+        (id_of(&top), &top),
+        (chain[0], &task),
+        (id_of(&need), &sub_need),
+    ] {
+        assert_eq!(
+            patch(&s, admin(1), node, json!({"parent_id":parent["id"]}))
+                .await
+                .unwrap_err()
+                .0,
+            400,
+            "{parent}"
+        );
+    }
+    // A goal holding a requirement cannot become a task; a task holding
+    // tasks can become a defect.
+    assert_eq!(
+        patch(&s, admin(1), id_of(&goal), json!({"kind":"task"}))
+            .await
+            .unwrap_err()
+            .0,
+        400
+    );
+    patch(
+        &s,
+        admin(1),
+        chain[1],
+        json!({"kind":"defect","severity":"major"}),
     )
     .await
-    .unwrap_err();
-    assert_eq!(error.0, 400);
-    // A under its own descendant.
-    assert_eq!(
-        patch(&s, admin(1), id_of(&a), json!({"parent_id":c["id"]}))
-            .await
-            .unwrap_err()
-            .0,
-        400
-    );
-    assert_eq!(
-        patch(&s, admin(1), id_of(&a), json!({"parent_id":a["id"]}))
-            .await
-            .unwrap_err()
-            .0,
-        400
-    );
-    // Moving a two-level subtree under C would make four levels.
-    let x = create_item(&s, admin(1), json!({"kind":"goal","title":"X"})).await;
-    create_item(
-        &s,
-        admin(1),
-        json!({"kind":"goal","title":"Y","parent_id":x["id"]}),
-    )
-    .await;
-    assert_eq!(
-        patch(&s, admin(1), id_of(&x), json!({"parent_id":b["id"]}))
-            .await
-            .unwrap_err()
-            .0,
-        400
-    );
-    // A task is never a parent.
-    let task = create_item(
-        &s,
-        admin(1),
-        json!({"kind":"task","title":"T","parent_id":c["id"]}),
-    )
-    .await;
-    let error = create(
-        State(s.clone()),
-        admin(1),
-        Json(
-            serde_json::from_value(json!({"kind":"task","title":"U","parent_id":task["id"]}))
-                .unwrap(),
-        ),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(error.0, 400);
-    // A goal with children cannot become a task.
-    assert_eq!(
-        patch(&s, admin(1), id_of(&c), json!({"kind":"task"}))
-            .await
-            .unwrap_err()
-            .0,
-        400
-    );
+    .unwrap();
+    // A broken-down task reports progress from what it was broken into.
+    let read = |id: Id| {
+        let s = s.clone();
+        async move {
+            let Json(v) = get(State(s), admin(1), Path(("1".into(), id)))
+                .await
+                .unwrap();
+            v
+        }
+    };
+    let parent = read(id_of(&first_task)).await;
+    assert_eq!(parent["children_count"], 1);
+    assert_eq!(parent["progress"], 0);
+    // The defect was broken down too (the task under it); a plain task has none.
+    assert_eq!(read(id_of(&bug)).await["progress"], 0);
+    let plain = create_item(&s, admin(1), json!({"kind":"task","title":"Plain"})).await;
+    assert_eq!(plain["progress"], Value::Null);
+    // Deleting needs the sub-items gone first.
+    let err = remove(State(s.clone()), admin(1), Path(("1".into(), chain[0])))
+        .await
+        .unwrap_err();
+    assert_eq!(err.0, 409);
 }
 
 #[tokio::test]
@@ -1132,6 +1179,103 @@ async fn a_reassigned_item_ignores_its_old_room() {
 }
 
 #[tokio::test]
+async fn collaborators_work_beside_the_assignee_and_share_its_room() {
+    let (dir, s) = setup().await;
+    let lead = test_agent(&s, dir.path()).await;
+    let data = json!({"name":"Tester","runtime":"claude","model_profile_id":crate::agents::tests::test_cli_model(1,"claude").to_string(),"host_id":"1","owner_id":"1","cwd":dir.path().to_string_lossy(),"system_prompt":"Test things","permission":"on_request","visibility":"workspace","state":"enabled"});
+    let (_, Json(helper)) = crate::agents::create(
+        State(s.clone()),
+        admin(1),
+        Json(serde_json::from_value(data).unwrap()),
+    )
+    .await
+    .unwrap();
+    second_member(&s).await;
+    let item = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"task","title":"Pair","assignee_kind":"agent","assignee_id":lead,
+               "collaborators":[{"kind":"user","id":"2"},{"kind":"agent","id":helper["id"]},{"kind":"agent","id":lead}]}),
+    )
+    .await;
+    // The assignee is not repeated as a collaborator.
+    let names: Vec<&str> = item["collaborators"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Tester", "Owner 2"]);
+    let id = id_of(&item);
+    // A collaborator finds it among their items.
+    let Json(theirs) = list(
+        State(s.clone()),
+        admin(1),
+        Query(HashMap::from([
+            ("assignee_kind".to_owned(), "user".to_owned()),
+            ("assignee_id".to_owned(), "2".to_owned()),
+        ])),
+    )
+    .await
+    .unwrap();
+    assert_eq!(theirs["total"], 1);
+    // Handing it to the Agent brings the collaborators into its room.
+    let started = execute_as(&s, admin(1), id, "").await.unwrap();
+    let room: i64 = started["conversation_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut agents: Vec<i64> = crate::entities::ai_chat_agents::Entity::find()
+        .filter(crate::entities::ai_chat_agents::Column::ConversationId.eq(room))
+        .all(&s.db)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|a| a.agent_id)
+        .collect();
+    agents.sort();
+    let mut expected = vec![
+        i64::from(lead),
+        helper["id"].as_str().unwrap().parse().unwrap(),
+    ];
+    expected.sort();
+    assert_eq!(agents, expected);
+    let members: Vec<i64> = crate::entities::ai_chat_members::Entity::find()
+        .filter(crate::entities::ai_chat_members::Column::ConversationId.eq(room))
+        .all(&s.db)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|m| m.user_id)
+        .collect();
+    assert!(members.contains(&2), "{members:?}");
+    // Changes are kept in the history; goals take people only.
+    patch(&s, admin(1), id, json!({"collaborators":[]}))
+        .await
+        .unwrap();
+    let event = events_of(&s, id)
+        .await
+        .into_iter()
+        .find(|e| e.action == "collaborators")
+        .unwrap();
+    let detail: Value = serde_json::from_str(&event.detail).unwrap();
+    assert_eq!(detail["before"].as_array().unwrap().len(), 2);
+    assert_eq!(detail["after"], json!([]));
+    let refused = create(
+        State(s.clone()),
+        admin(1),
+        Json(
+            serde_json::from_value(json!({"kind":"goal","title":"G","collaborators":[{"kind":"agent","id":helper["id"]}]}))
+                .unwrap(),
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.0, 400);
+}
+
+#[tokio::test]
 async fn agent_time_stays_with_the_agent_after_reassignment() {
     let (dir, s) = setup().await;
     let agent = test_agent(&s, dir.path()).await;
@@ -1378,12 +1522,11 @@ async fn requirements_sit_under_goals_and_hold_tasks_and_defects() {
         json!({"kind":"defect","title":"Typo","severity":"minor","parent_id":need["id"]}),
     )
     .await;
-    // Requirements go under goals only, and hold no goals or requirements.
+    // Requirements go under goals or requirements, never under tasks, and
+    // hold no goals.
     for body in [
-        json!({"kind":"requirement","title":"x","parent_id":need["id"]}),
         json!({"kind":"requirement","title":"x","parent_id":task["id"]}),
         json!({"kind":"goal","title":"x","parent_id":need["id"]}),
-        json!({"kind":"task","title":"x","parent_id":task["id"]}),
     ] {
         assert_eq!(try_create(body.clone()).await.unwrap_err().0, 400, "{body}");
     }
@@ -1395,9 +1538,9 @@ async fn requirements_sit_under_goals_and_hold_tasks_and_defects() {
             .0,
         400
     );
-    // A requirement with children cannot become a task.
+    // A goal holding a requirement cannot become a task.
     assert_eq!(
-        patch(&s, admin(1), id_of(&need), json!({"kind":"task"}))
+        patch(&s, admin(1), id_of(&goal), json!({"kind":"task"}))
             .await
             .unwrap_err()
             .0,

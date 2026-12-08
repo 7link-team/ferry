@@ -44,7 +44,7 @@ function Card({ item, onOpen, draggable, onDragStart, onDragEnd, onDragOver, onD
   keyboardOnly?: boolean;
 }) {
   return <li data-card={item.id} draggable={draggable} onDragStart={event => { event.dataTransfer?.setData("text/plain", item.id); onDragStart?.(); }} onDragEnd={onDragEnd} onDragOver={onDragOver} onDrop={onDrop}
-    className={cn("min-w-0 rounded-md border bg-card p-2.5 shadow-xs", item.blocked && "border-destructive/50", draggable && "cursor-grab active:cursor-grabbing")}>
+    className={cn("relative min-w-0 rounded-md border bg-card p-2.5 shadow-xs", item.blocked && "border-destructive/50", draggable && "cursor-grab active:cursor-grabbing")}>
     <button type="button" onClick={onOpen} className="block w-full min-w-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
       <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"><KindIcon kind={item.kind} className="size-3.5" />#{item.number}</span>
       <span className="mt-1 line-clamp-2 text-sm font-medium break-words" title={item.title}>{item.title}</span>
@@ -54,7 +54,7 @@ function Card({ item, onOpen, draggable, onDragStart, onDragEnd, onDragOver, onD
       {item.due_date && <span className={cn("text-xs", item.overdue ? "font-medium text-destructive" : "text-muted-foreground")}>{dayLabel(item.due_date)}</span>}
       <BlockedBadge blocked={item.blocked} />
     </div>
-    {move && !!nextStatuses(item.status).length && <select aria-label={ct("moveTo")} className={cn("w-full rounded-md border bg-background px-2", keyboardOnly ? "sr-only focus:not-sr-only focus:mt-2 focus:block focus:h-8 focus:text-sm" : "mt-2 min-h-11 text-base")} value="" onChange={event => event.target.value && move(event.target.value as Status)}>
+    {move && !!nextStatuses(item.status).length && <select aria-label={ct("moveTo")} className={cn("rounded-md border bg-background px-2", keyboardOnly ? "sr-only focus:not-sr-only focus:mt-2 focus:block focus:h-8 focus:w-full focus:text-sm" : "mt-2 min-h-11 w-full text-base")} value="" onChange={event => event.target.value && move(event.target.value as Status)}>
       <option value="">{ct("moveTo")}</option>
       {nextStatuses(item.status).map(to => <option key={to} value={to}>{statusLabel({ status: to, kind: item.kind })}</option>)}
     </select>}

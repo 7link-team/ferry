@@ -1,10 +1,10 @@
 {
   "permission.group.collaboration": "協作",
   "collaboration.invalid": "工作項無效。請檢查標題（1–200 字元）、類型、優先級、嚴重度（僅缺陷）、日期（YYYY-MM-DD，開始不晚於截止）和預估（0–100000 分鐘）。",
-  "collaboration.parent_invalid": "父項無效。需求只能屬於目標；任務和缺陷可以屬於目標或需求；目標最多巢狀三層，且不能成環。",
+  "collaboration.parent_invalid": "父項無效。目標只能掛在目標下；需求掛在目標或需求下；任務和缺陷可掛在任何工作項下，其下只能再拆任務或缺陷；不能掛到自己或自己的子項下。",
   "collaboration.assignee_invalid": "負責人無效。請選擇本工作區的有效成員或未停用的 Agent；目標只能由成員負責。",
   "collaboration.transition_invalid": "不允許此狀態流轉，請重新整理後從可選狀態中選擇。",
-  "collaboration.goal_has_children": "該目標下仍有 {count} 個工作項，請先移走或刪除。",
+  "collaboration.goal_has_children": "該工作項下仍有 {count} 個子項，請先移走或刪除。",
   "collaboration.doc_invalid": "文件無效。請檢查標題（1–200 字元）、內文（不超過 20 萬字元），上層必須是資料夾且不能成環（最多 6 層）。",
   "collaboration.doc_access_owner": "只有文件建立者或工作區管理員可以修改存取範圍。",
   "collaboration.folder_not_empty": "該資料夾下仍有 {count} 項，請先移走或刪除。",

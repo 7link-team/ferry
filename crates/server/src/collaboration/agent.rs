@@ -131,16 +131,42 @@ pub async fn execute(
     let conversation = match usable_conversation(&s, &row).await? {
         Some(c) => Id::from(c.id),
         None => {
-            let mut members = vec![];
-            if row.created_by != i64::from(scope.user.id) && row.created_by != 0 {
-                members.push(Id::from(row.created_by));
-            }
+            // Collaborators share the room: people as members, Agents beside
+            // the assignee (who leads and receives the hand-off).
+            let helpers = api::collaborators_of(&s.db, vec![row.id])
+                .await?
+                .remove(&row.id)
+                .unwrap_or_default();
+            let me = i64::from(scope.user.id);
+            let mut members: Vec<Id> = vec![];
+            let mut people: Vec<i64> = helpers
+                .iter()
+                .filter(|(kind, _)| kind == "user")
+                .map(|(_, id)| *id)
+                .collect();
+            people.push(row.created_by);
+            people.sort_unstable();
+            people.dedup();
+            members.extend(
+                people
+                    .into_iter()
+                    .filter(|id| *id != me && *id != 0)
+                    .map(Id::from),
+            );
+            let mut agents = vec![agent];
+            agents.extend(
+                helpers
+                    .iter()
+                    .filter(|(kind, id)| kind == "agent" && *id != i64::from(agent))
+                    .map(|(_, id)| Id::from(*id))
+                    .take(7),
+            );
             let title: String = format!("#{} {}", row.number, row.title)
                 .chars()
                 .take(128)
                 .collect();
             let created =
-                crate::conversations::create_group_for(&s, &scope, title, agent, members).await?;
+                crate::conversations::create_group_for(&s, &scope, title, agents, members).await?;
             let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
             let current = find(&tx, scope.workspace_id, id).await?;
             if (current.assignee_kind.as_str(), current.assignee_id)

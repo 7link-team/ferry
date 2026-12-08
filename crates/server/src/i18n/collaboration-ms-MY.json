@@ -1,10 +1,10 @@
 {
   "permission.group.collaboration": "Kolaborasi",
   "collaboration.invalid": "Item kerja tidak sah. Semak tajuk (1-200 aksara), jenis, keutamaan, keterukan (kecacatan sahaja), tarikh (YYYY-MM-DD, mula tidak selepas tarikh akhir) dan anggaran (0-100000 minit).",
-  "collaboration.parent_invalid": "Induk tidak sah. Keperluan milik matlamat; tugas dan kecacatan milik matlamat atau keperluan; matlamat bersarang paling banyak tiga aras, tanpa kitaran.",
+  "collaboration.parent_invalid": "Induk tidak sah. Matlamat di bawah matlamat; keperluan di bawah matlamat atau keperluan; tugas dan kecacatan di bawah mana-mana item, dengan hanya tugas dan kecacatan di bawahnya. Item tidak boleh berada di bawah dirinya atau sub-itemnya sendiri.",
   "collaboration.assignee_invalid": "Penerima tugasan tidak sah. Pilih ahli aktif ruang kerja ini atau Agent yang didayakan; matlamat hanya boleh dimiliki oleh ahli.",
   "collaboration.transition_invalid": "Perubahan status ini tidak dibenarkan. Muat semula dan pilih salah satu status yang ditawarkan.",
-  "collaboration.goal_has_children": "Matlamat ini masih mempunyai {count} item kerja. Alihkan atau padamkannya dahulu.",
+  "collaboration.goal_has_children": "Item ini masih mempunyai {count} sub-item. Alihkan atau padamkannya dahulu.",
   "collaboration.doc_invalid": "Dokumen tidak sah. Semak tajuk (1–200 aksara) dan kandungan (paling banyak 200,000 aksara); induk mesti folder, tanpa kitaran, paling dalam 6 aras.",
   "collaboration.doc_access_owner": "Hanya pencipta dokumen atau pengurus ruang kerja boleh menukar siapa yang boleh membacanya.",
   "collaboration.folder_not_empty": "Folder ini masih mengandungi {count} item. Alihkan atau padamkannya dahulu.",

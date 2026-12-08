@@ -1,10 +1,10 @@
 {
   "permission.group.collaboration": "协作",
   "collaboration.invalid": "工作项无效。请检查标题（1–200 字符）、类型、优先级、严重度（仅缺陷）、日期（YYYY-MM-DD，开始不晚于截止）和预估（0–100000 分钟）。",
-  "collaboration.parent_invalid": "父项无效。需求只能属于目标；任务和缺陷可以属于目标或需求；目标最多嵌套三层，且不能成环。",
+  "collaboration.parent_invalid": "父项无效。目标只能挂在目标下；需求挂在目标或需求下；任务和缺陷可挂在任何工作项下，其下只能再拆任务或缺陷；不能挂到自己或自己的子项下。",
   "collaboration.assignee_invalid": "负责人无效。请选择本工作区的有效成员或未停用的 Agent；目标只能由成员负责。",
   "collaboration.transition_invalid": "不允许此状态流转，请刷新后从可选状态中选择。",
-  "collaboration.goal_has_children": "该目标下仍有 {count} 个工作项，请先移走或删除。",
+  "collaboration.goal_has_children": "该工作项下仍有 {count} 个子项，请先移走或删除。",
   "collaboration.doc_invalid": "文档无效。请检查标题（1–200 字符）、正文（不超过 20 万字符），父级必须是文件夹且不能成环（最多 6 层）。",
   "collaboration.doc_access_owner": "只有文档创建者或工作区管理员可以修改访问范围。",
   "collaboration.folder_not_empty": "该文件夹下仍有 {count} 项，请先移走或删除。",

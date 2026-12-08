@@ -6,8 +6,9 @@ use crate::{
     accounts::workspace::Scope,
     db,
     entities::{
-        ai_agents, ai_conversations, ai_turns as turns, users, work_item_events as events,
-        work_items as items, workspace_members, workspaces,
+        ai_agents, ai_conversations, ai_turns as turns, users,
+        work_item_collaborators as collaborators, work_item_events as events, work_items as items,
+        workspace_members, workspaces,
     },
     error::{ApiError, Json, Path, Query, Result},
     i18n::Message,
@@ -32,7 +33,8 @@ pub(crate) fn container(kind: &str) -> bool {
 }
 const PRIORITIES: [&str; 4] = ["urgent", "high", "medium", "low"];
 const SEVERITIES: [&str; 3] = ["critical", "major", "minor"];
-const MAX_GOAL_DEPTH: usize = 3;
+/// Collaborators per item, besides its assignee.
+const MAX_COLLABORATORS: usize = 20;
 
 const SPEC: Spec = Spec {
     search: &["title"],
@@ -87,8 +89,33 @@ pub(crate) struct Ctx {
     /// conversation id → state; a linked id missing here was deleted.
     rooms: HashMap<i64, String>,
     assignees: HashMap<(String, i64), Value>,
-    /// parent id → live children (for goal progress).
+    /// parent id → live children (for progress through the tree).
     children: HashMap<i64, Vec<items::Model>>,
+    /// item id → its collaborators (kind, id), in a stable order.
+    collaborators: HashMap<i64, Vec<(String, i64)>>,
+}
+
+/// Collaborators of these items, by item.
+pub(crate) async fn collaborators_of(
+    conn: &impl ConnectionTrait,
+    ids: Vec<i64>,
+) -> Result<HashMap<i64, Vec<(String, i64)>>> {
+    let mut out: HashMap<i64, Vec<(String, i64)>> = HashMap::new();
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    for c in collaborators::Entity::find()
+        .filter(collaborators::Column::WorkItemId.is_in(ids))
+        .order_by_asc(collaborators::Column::Kind)
+        .order_by_asc(collaborators::Column::MemberId)
+        .all(conn)
+        .await?
+    {
+        out.entry(c.work_item_id)
+            .or_default()
+            .push((c.kind, c.member_id));
+    }
+    Ok(out)
 }
 
 impl Ctx {
@@ -130,13 +157,18 @@ impl Ctx {
                 .collect()
         };
         let turns = latest_turns(conn, linked).await?;
+        // Any item may have been broken down, so its progress needs the tree.
         let mut children: HashMap<i64, Vec<items::Model>> = HashMap::new();
-        if rows.iter().any(|r| container(&r.kind)) {
-            for row in live(workspace_id).all(conn).await? {
-                children.entry(row.parent_id).or_default().push(row);
-            }
+        for row in live(workspace_id)
+            .filter(items::Column::ParentId.ne(0))
+            .all(conn)
+            .await?
+        {
+            children.entry(row.parent_id).or_default().push(row);
         }
-        let assignees = assignees(conn, workspace_id, rows).await?;
+        let collaborators = collaborators_of(conn, rows.iter().map(|r| r.id).collect()).await?;
+        let extra: Vec<(String, i64)> = collaborators.values().flatten().cloned().collect();
+        let assignees = assignees(conn, workspace_id, rows, &extra).await?;
         Ok(Ctx {
             today,
             timezone,
@@ -144,7 +176,13 @@ impl Ctx {
             rooms,
             assignees,
             children,
+            collaborators,
         })
+    }
+
+    /// Whether an item has been broken down into live children.
+    pub(crate) fn has_children(&self, id: i64) -> bool {
+        self.children.get(&id).is_some_and(|c| !c.is_empty())
     }
 
     fn progress(&self, goal: i64) -> u8 {
@@ -156,7 +194,8 @@ impl Ctx {
                 continue;
             }
             for child in self.children.get(&parent).into_iter().flatten() {
-                if container(&child.kind) {
+                // A broken-down item counts through what it was broken into.
+                if container(&child.kind) || self.has_children(child.id) {
                     stack.push(child.id);
                 } else {
                     leaves.push((Status::parse(&child.status), child.estimate_minutes));
@@ -208,7 +247,11 @@ impl Ctx {
             "rank": row.rank,
             "iteration_id": Id::from(row.iteration_id),
             "milestone_id": Id::from(row.milestone_id),
-            "progress": container(&row.kind).then(|| self.progress(row.id)),
+            "progress": (container(&row.kind) || self.has_children(row.id)).then(|| self.progress(row.id)),
+            "children_count": self.children.get(&row.id).map_or(0, Vec::len),
+            "collaborators": self.collaborators.get(&row.id).into_iter().flatten().map(|(kind, id)| {
+                self.assignee(kind, *id).unwrap_or_else(|| json!({"kind": kind, "id": Id::from(*id), "name": "", "avatar": null}))
+            }).collect::<Vec<_>>(),
             "overdue": model::overdue(status, &row.due_date, &self.today),
             "created_at": row.created_at,
             "created_by": Id::from(row.created_by),
@@ -259,12 +302,18 @@ async fn assignees(
     conn: &impl ConnectionTrait,
     workspace_id: Id,
     rows: &[items::Model],
+    extra: &[(String, i64)],
 ) -> Result<HashMap<(String, i64), Value>> {
     let ids = |kind: &str| -> Vec<i64> {
-        rows.iter()
+        let mut out: Vec<i64> = rows
+            .iter()
             .filter(|r| r.assignee_kind == kind && r.assignee_id != 0)
             .map(|r| r.assignee_id)
-            .collect()
+            .chain(extra.iter().filter(|(k, _)| k == kind).map(|(_, id)| *id))
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
     };
     let mut out = HashMap::new();
     let people = ids("user");
@@ -358,6 +407,31 @@ pub async fn list(
         let mut ids = super::overview::subtree(&all, goal);
         ids.remove(&goal);
         base = base.filter(items::Column::Id.is_in(ids));
+    }
+    // Someone's items: those they are answerable for and those they help with.
+    if let (Some(kind), Some(member)) = (
+        raw.get("assignee_kind").filter(|k| !k.is_empty()).cloned(),
+        raw.get("assignee_id").filter(|v| !v.is_empty()).cloned(),
+    ) {
+        let member: i64 = member.parse().map_err(|_| invalid())?;
+        raw.remove("assignee_kind");
+        raw.remove("assignee_id");
+        let helping = sea_orm::sea_query::Query::select()
+            .column(collaborators::Column::WorkItemId)
+            .from(collaborators::Entity)
+            .and_where(collaborators::Column::WorkspaceId.eq(scope.workspace_id))
+            .and_where(collaborators::Column::Kind.eq(kind.clone()))
+            .and_where(collaborators::Column::MemberId.eq(member))
+            .to_owned();
+        base = base.filter(
+            Condition::any()
+                .add(
+                    Condition::all()
+                        .add(items::Column::AssigneeKind.eq(kind))
+                        .add(items::Column::AssigneeId.eq(member)),
+                )
+                .add(items::Column::Id.in_subquery(helping)),
+        );
     }
     let query = ListQuery::parse(&SPEC, &raw)?;
     if let Some(focus) = focus {
@@ -469,6 +543,16 @@ pub struct Body {
     iteration_id: Option<Id>,
     /// Goals and requirements: the milestone they are due for ("0" for none).
     milestone_id: Option<Id>,
+    /// Replaces the collaborators: people (and Agents, below goals and
+    /// requirements) working on it besides the assignee.
+    collaborators: Option<Vec<Person>>,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Person {
+    kind: String,
+    id: Id,
 }
 
 /// The editable fields of a work item, validated together.
@@ -488,10 +572,11 @@ struct Fields {
     blocked_reason: String,
     iteration_id: i64,
     milestone_id: i64,
+    collaborators: Vec<(String, i64)>,
 }
 
 impl Fields {
-    fn of(row: &items::Model) -> Fields {
+    fn of(row: &items::Model, collaborators: Vec<(String, i64)>) -> Fields {
         Fields {
             kind: row.kind.clone(),
             parent_id: row.parent_id,
@@ -507,6 +592,7 @@ impl Fields {
             blocked_reason: row.blocked_reason.clone(),
             iteration_id: row.iteration_id,
             milestone_id: row.milestone_id,
+            collaborators,
         }
     }
 
@@ -526,6 +612,7 @@ impl Fields {
             blocked_reason: String::new(),
             iteration_id: 0,
             milestone_id: 0,
+            collaborators: Vec::new(),
         }
     }
 
@@ -551,6 +638,7 @@ impl Fields {
                     self.assignee_kind.clear();
                     self.assignee_id = 0;
                 }
+                self.collaborators.retain(|(kind, _)| kind != "agent");
             }
         }
         if let Some(v) = body.parent_id {
@@ -595,6 +683,17 @@ impl Fields {
         if let Some(v) = body.milestone_id {
             self.milestone_id = i64::from(v);
         }
+        if let Some(list) = body.collaborators {
+            self.collaborators = list
+                .into_iter()
+                .map(|p| (p.kind.trim().to_owned(), i64::from(p.id)))
+                .collect();
+        }
+        // The assignee is not also a collaborator.
+        let owner = (self.assignee_kind.clone(), self.assignee_id);
+        self.collaborators.retain(|c| *c != owner);
+        self.collaborators.sort();
+        self.collaborators.dedup();
         self
     }
 
@@ -633,7 +732,12 @@ impl Fields {
             "agent" => self.assignee_id != 0 && !goal,
             _ => false,
         };
-        if !assignee_ok {
+        let collaborators_ok = self.collaborators.len() <= MAX_COLLABORATORS
+            && self
+                .collaborators
+                .iter()
+                .all(|(kind, id)| *id != 0 && (kind == "user" || (kind == "agent" && !goal)));
+        if !assignee_ok || !collaborators_ok {
             return Err(assignee_invalid());
         }
         Ok(())
@@ -665,11 +769,35 @@ async fn check_assignee(
     user_id: i64,
     f: &Fields,
 ) -> Result<()> {
-    let found = match f.assignee_kind.as_str() {
+    check_member(conn, workspace_id, user_id, &f.assignee_kind, f.assignee_id).await
+}
+
+/// Collaborators added by this change must be assignable too.
+async fn check_collaborators(
+    conn: &impl ConnectionTrait,
+    workspace_id: Id,
+    user_id: i64,
+    before: &[(String, i64)],
+    after: &[(String, i64)],
+) -> Result<()> {
+    for (kind, id) in after.iter().filter(|c| !before.contains(c)) {
+        check_member(conn, workspace_id, user_id, kind, *id).await?;
+    }
+    Ok(())
+}
+
+async fn check_member(
+    conn: &impl ConnectionTrait,
+    workspace_id: Id,
+    user_id: i64,
+    kind: &str,
+    member: i64,
+) -> Result<()> {
+    let found = match kind {
         "user" => {
             workspace_members::Entity::find()
                 .filter(workspace_members::Column::WorkspaceId.eq(workspace_id))
-                .filter(workspace_members::Column::UserId.eq(f.assignee_id))
+                .filter(workspace_members::Column::UserId.eq(member))
                 .filter(workspace_members::Column::State.eq("active"))
                 .count(conn)
                 .await?
@@ -678,7 +806,7 @@ async fn check_assignee(
         "agent" => {
             ai_agents::Entity::find()
                 .filter(ai_agents::Column::WorkspaceId.eq(workspace_id))
-                .filter(ai_agents::Column::Id.eq(f.assignee_id))
+                .filter(ai_agents::Column::Id.eq(member))
                 .filter(ai_agents::Column::State.eq("enabled"))
                 // Another member's private Agent is not theirs to hand out.
                 .filter(
@@ -699,9 +827,17 @@ async fn check_assignee(
     }
 }
 
-/// Parent rules: tasks/defects under a goal or requirement; requirements
-/// under a goal; goals under goals, at most three levels, never under
-/// themselves. Tasks/defects have no children, requirements only tasks/defects.
+/// The work breakdown tree, at any depth: goals under goals; requirements
+/// under goals or requirements; tasks and defects under any item, but only
+/// tasks and defects under them. Never under itself or its own descendants.
+fn fits_under(kind: &str, parent: &str) -> bool {
+    match kind {
+        "goal" => parent == "goal",
+        "requirement" => container(parent),
+        _ => true,
+    }
+}
+
 async fn check_tree(
     conn: &impl ConnectionTrait,
     workspace_id: Id,
@@ -710,62 +846,67 @@ async fn check_tree(
 ) -> Result<()> {
     let all = live(workspace_id).all(conn).await?;
     let by_id: HashMap<i64, &items::Model> = all.iter().map(|r| (r.id, r)).collect();
-    if let Some(id) = id {
-        let mut children = all.iter().filter(|r| r.parent_id == id);
-        let allowed = match f.kind.as_str() {
-            "goal" => true,
-            "requirement" => children.all(|r| !container(&r.kind)),
-            _ => children.next().is_none(),
-        };
-        if !allowed {
-            return Err(parent_invalid());
-        }
+    if let Some(id) = id
+        && !all
+            .iter()
+            .filter(|r| r.parent_id == id)
+            .all(|r| fits_under(&r.kind, &f.kind))
+    {
+        return Err(parent_invalid());
     }
     if f.parent_id == 0 {
         return Ok(());
     }
     let parent = by_id.get(&f.parent_id).ok_or_else(parent_invalid)?;
-    let fits = match f.kind.as_str() {
-        "goal" | "requirement" => parent.kind == "goal",
-        _ => container(&parent.kind),
-    };
-    if !fits {
+    if !fits_under(&f.kind, &parent.kind) {
         return Err(parent_invalid());
     }
-    if f.kind != "goal" {
-        return Ok(());
-    }
-    // Depth of the parent (1 = top-level goal), refusing cycles through `id`.
-    let mut depth = 0;
-    let mut cursor = Some(f.parent_id);
-    while let Some(current) = cursor {
-        if Some(current) == id || depth > MAX_GOAL_DEPTH {
+    // Walk up from the new parent: reaching this item would make a cycle.
+    let mut seen = HashSet::new();
+    let mut cursor = f.parent_id;
+    while cursor != 0 {
+        if Some(cursor) == id || !seen.insert(cursor) {
             return Err(parent_invalid());
         }
-        depth += 1;
-        cursor = by_id.get(&current).map(|r| r.parent_id).filter(|p| *p != 0);
-    }
-    // Height of this goal's own goal subtree (1 = no child goals).
-    let mut height = 1;
-    if let Some(id) = id {
-        let mut level = vec![id];
-        loop {
-            let next: Vec<i64> = all
-                .iter()
-                .filter(|r| r.kind == "goal" && level.contains(&r.parent_id))
-                .map(|r| r.id)
-                .collect();
-            if next.is_empty() || height > MAX_GOAL_DEPTH {
-                break;
-            }
-            height += 1;
-            level = next;
-        }
-    }
-    if depth + height > MAX_GOAL_DEPTH {
-        return Err(parent_invalid());
+        cursor = by_id.get(&cursor).map_or(0, |r| r.parent_id);
     }
     Ok(())
+}
+
+/// Replaces an item's collaborators.
+async fn save_collaborators(
+    s: &AppState,
+    conn: &impl ConnectionTrait,
+    row: &items::Model,
+    list: &[(String, i64)],
+    by: i64,
+) -> Result<()> {
+    collaborators::Entity::delete_many()
+        .filter(collaborators::Column::WorkItemId.eq(row.id))
+        .exec(conn)
+        .await?;
+    for (kind, member) in list {
+        collaborators::Entity::insert(collaborators::ActiveModel {
+            id: Set(i64::from(s.next_id()?)),
+            workspace_id: Set(row.workspace_id),
+            work_item_id: Set(row.id),
+            kind: Set(kind.clone()),
+            member_id: Set(*member),
+            created_at: Set(db::now()),
+            created_by: Set(by),
+        })
+        .exec(conn)
+        .await?;
+    }
+    Ok(())
+}
+
+fn people(list: &[(String, i64)]) -> Value {
+    json!(
+        list.iter()
+            .map(|(kind, id)| json!({"kind": kind, "id": Id::from(*id)}))
+            .collect::<Vec<_>>()
+    )
 }
 
 pub async fn create(
@@ -781,6 +922,14 @@ pub async fn create(
         attempt += 1;
         let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
         check_assignee(&tx, scope.workspace_id, i64::from(scope.user.id), &fields).await?;
+        check_collaborators(
+            &tx,
+            scope.workspace_id,
+            i64::from(scope.user.id),
+            &[],
+            &fields.collaborators,
+        )
+        .await?;
         check_tree(&tx, scope.workspace_id, None, &fields).await?;
         check_plan(&tx, scope.workspace_id, &fields).await?;
         let number: Option<i64> = items::Entity::find()
@@ -854,6 +1003,7 @@ pub async fn create(
             by,
         )
         .await?;
+        save_collaborators(&s, &tx, &row, &fields.collaborators, by).await?;
         let value = view(&tx, scope.workspace_id, &row).await?;
         tx.commit().await?;
         return Ok((StatusCode::CREATED, Json(value)));
@@ -880,7 +1030,11 @@ pub async fn update(
     scope.require("collaboration.update")?;
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
     let row = find(&tx, scope.workspace_id, id).await?;
-    let before = Fields::of(&row);
+    let current = collaborators_of(&tx, vec![row.id])
+        .await?
+        .remove(&row.id)
+        .unwrap_or_default();
+    let before = Fields::of(&row, current);
     let after = before.clone().apply(body);
     if after == before {
         let value = view(&tx, scope.workspace_id, &row).await?;
@@ -892,6 +1046,14 @@ pub async fn update(
     {
         check_assignee(&tx, scope.workspace_id, i64::from(scope.user.id), &after).await?;
     }
+    check_collaborators(
+        &tx,
+        scope.workspace_id,
+        i64::from(scope.user.id),
+        &before.collaborators,
+        &after.collaborators,
+    )
+    .await?;
     if after.parent_id != before.parent_id || after.kind != before.kind {
         check_tree(&tx, scope.workspace_id, Some(row.id), &after).await?;
     }
@@ -995,6 +1157,18 @@ pub async fn update(
             json!(Id::from(row.conversation_id)),
         );
         record(&s, &tx, &next, "assigned", Value::Object(detail), by).await?;
+    }
+    if before.collaborators != after.collaborators {
+        save_collaborators(&s, &tx, &next, &after.collaborators, by).await?;
+        record(
+            &s,
+            &tx,
+            &next,
+            "collaborators",
+            json!({"before": people(&before.collaborators), "after": people(&after.collaborators)}),
+            by,
+        )
+        .await?;
     }
     if before.blocked_reason != after.blocked_reason {
         let action = if after.blocked_reason.is_empty() {

@@ -71,6 +71,10 @@ export interface WorkItem {
   /** Goals and requirements: their milestone; "0" when unscheduled. */
   milestone_id: string;
   progress: number | null;
+  /** Live sub-items it was broken down into. */
+  children_count?: number | undefined;
+  /** People and Agents working on it besides the assignee. */
+  collaborators?: Assignee[] | undefined;
   overdue: boolean;
   created_at: number;
   created_by: string;

@@ -98,7 +98,8 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
   };
   const canCreate = permissions.has("collaboration.create");
   // `new:{kind}` or `new:{kind}:{due date}` opens the drawer for a new item.
-  const [, newKind, newDue] = /^new:([a-z]+)(?::(\d{4}-\d{2}-\d{2}))?$/.exec(opened) ?? [];
+  // `@{parent}` starts a sub-item from its parent's drawer.
+  const [, newKind, newDue, newParent] = /^new:([a-z]+)(?::(\d{4}-\d{2}-\d{2}))?(?:@(\d+))?$/.exec(opened) ?? [];
   const creating = newKind && (KINDS as readonly string[]).includes(newKind) ? newKind as Kind : null;
   const create = canCreate ? (type: Kind, due?: string) => setOpened(`new:${type}${due ? `:${due}` : ""}`) : undefined;
   const props: ViewProps = { workspace, permissions, filters, range, today: day, refreshKey, open, showList, changed, create, me };
@@ -116,7 +117,7 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
     key={opened}
     workspace={workspace}
     id={creating ? null : opened}
-    {...(creating ? { create: { kind: creating, ...(goal && creating !== "goal" ? { parent_id: goal } : {}), ...(newDue ? { due_date: newDue } : {}) } } : {})}
+    {...(creating ? { create: { kind: creating, ...(newParent ? { parent_id: newParent } : goal && creating !== "goal" ? { parent_id: goal } : {}), ...(newDue ? { due_date: newDue } : {}) } } : {})}
     docHref={docHref}
     permissions={permissions}
     parents={parents}
@@ -126,6 +127,8 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
     conversationHref={conversationHref}
     onClose={() => setOpened("")}
     onChanged={changed}
+    openItem={setOpened}
+    createChild={(kind, parent) => setOpened(`new:${kind}@${parent}`)}
   />;
   const alert = error && <InlineAlert action={<RetryButton onClick={() => void loadOptions()} />}>{error}</InlineAlert>;
   const listConfig = useMemo<ListConfig<WorkItem>>(() => ({

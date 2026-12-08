@@ -3,8 +3,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { nav } from "../../app/nav";
 import { i18n } from "../../shared/i18n/i18n";
-import { canExecute, WorkItemDrawer } from "./WorkItemDrawer";
-import { switchKind, blankDraft } from "./WorkItemForm";
+import { canExecute, childKinds, WorkItemDrawer } from "./WorkItemDrawer";
+import { switchKind, blankDraft, changes, input } from "./WorkItemForm";
 import type { WorkItem } from "./types";
 
 let host: HTMLDivElement, root: Root;
@@ -100,4 +100,20 @@ it("shows the busy Agent message from the server", async () => {
   await act(async () => run.click());
   expect(fetch.mock.calls.some(([url, init]) => String(url).endsWith("/work-items/11/execute") && init?.method === "POST")).toBe(true);
   expect(document.body.querySelector('[data-work-item-drawer] [role="alert"]')?.textContent).toContain("Agent 正在处理，可进入会话查看。");
+});
+
+it("sends collaborators only when they change, and as people", () => {
+  const before = { ...blankDraft("task"), collaborators: ["agent:9", "user:2"] };
+  expect(changes(before, { ...before, title: "x" })).toEqual({ title: "x" });
+  expect(changes(before, { ...before, collaborators: ["user:2"] })).toEqual({ collaborators: [{ kind: "user", id: "2" }] });
+  expect(input({ ...blankDraft("task"), title: "t", collaborators: ["user:3"] }).collaborators).toEqual([{ kind: "user", id: "3" }]);
+  // A goal keeps people only.
+  expect(switchKind(before, "goal").collaborators).toEqual(["user:2"]);
+});
+
+it("breaks items down by the tree's rules", () => {
+  expect(childKinds("goal")).toEqual(["goal", "requirement", "task", "defect"]);
+  expect(childKinds("requirement")).toEqual(["requirement", "task", "defect"]);
+  expect(childKinds("task")).toEqual(["task", "defect"]);
+  expect(childKinds("defect")).toEqual(["task", "defect"]);
 });

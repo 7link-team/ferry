@@ -1,10 +1,10 @@
 {
   "permission.group.collaboration": "コラボレーション",
   "collaboration.invalid": "作業項目が無効です。タイトル（1〜200 文字）、種類、優先度、重大度（不具合のみ）、日付（YYYY-MM-DD、開始は期限以前）、見積もり（0〜100000 分）を確認してください。",
-  "collaboration.parent_invalid": "親が無効です。要件は目標に属します。タスクと不具合は目標または要件に属します。目標の入れ子は最大 3 階層で、循環は不可です。",
+  "collaboration.parent_invalid": "親が無効です。目標は目標の下、要件は目標か要件の下に置けます。タスクと不具合はどの作業項目の下にも置けますが、その下にはタスクと不具合だけを置けます。自分自身や自分のサブ項目の下には置けません。",
   "collaboration.assignee_invalid": "担当者が無効です。このワークスペースの有効なメンバーか有効な Agent を選択してください。目標はメンバーのみ担当できます。",
   "collaboration.transition_invalid": "このステータス変更は許可されていません。更新して、表示された選択肢から選んでください。",
-  "collaboration.goal_has_children": "この目標にはまだ {count} 件の作業項目があります。先に移動または削除してください。",
+  "collaboration.goal_has_children": "この作業項目にはまだ {count} 件のサブ項目があります。先に移動または削除してください。",
   "collaboration.doc_invalid": "ドキュメントが無効です。タイトル（1～200 文字）と本文（最大 20 万文字）を確認してください。親はフォルダーである必要があり、循環は不可、最大 6 階層です。",
   "collaboration.doc_access_owner": "閲覧できる人を変更できるのは、ドキュメントの作成者かワークスペース管理者だけです。",
   "collaboration.folder_not_empty": "このフォルダーにはまだ {count} 件あります。先に移動または削除してください。",

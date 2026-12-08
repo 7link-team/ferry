@@ -132,6 +132,29 @@ try {
   await page.locator('[data-work-item-drawer]').waitFor();
   await shot(page, 'drawer-1366');
   await page.keyboard.press('Escape');
+
+  // Breaking a task down: a sub-task from its drawer, with a collaborator.
+  await page.goto(view('board', `&item=${t1.id}`));
+  const subs = page.locator('[data-work-item-drawer] [data-sub-items]');
+  await subs.getByText('还没有拆解子项').waitFor();
+  await subs.getByRole('button', { name: '任务', exact: true }).click();
+  await page.locator('[data-work-item-drawer] h2, [data-work-item-drawer] [role="heading"]').filter({ hasText: '新建任务' }).first().waitFor();
+  assert.equal(await page.locator('#wi-parent').inputValue(), t1.id);
+  await page.locator('#wi-title').fill('拆出的子任务');
+  await page.locator('#wi-collaborators').selectOption({ index: 1 });
+  await page.locator('[data-collaborators] li').first().waitFor();
+  await page.locator('[data-work-item-drawer]').getByRole('button', { name: '保存' }).click();
+  let child;
+  await wait(async () => { child = (await call(root + `/work-items?parent_id=${t1.id}`)).items[0]; return !!child; }, 40);
+  assert.equal(child.title, '拆出的子任务');
+  assert.equal(child.collaborators.length, 1);
+  await page.goto(view('board', `&item=${t1.id}`));
+  await page.locator(`[data-sub-item="${child.id}"]`).click();
+  await page.locator('[data-parent-link]').click();
+  await page.locator(`[data-work-item-drawer] [data-sub-item="${child.id}"]`).waitFor();
+  await shot(page, 'drawer-breakdown-1366');
+  await page.keyboard.press('Escape');
+  pass('a task is broken down into a sub-task with a collaborator, and parent and child link to each other');
   if (t4) {
     await page.goto(view('board', `&item=${t4.id}`));
     await page.locator('[data-work-item-drawer]').waitFor();

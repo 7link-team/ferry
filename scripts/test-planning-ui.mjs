@@ -105,8 +105,12 @@ try {
   await page.goto(`${origin}${base}?view=iterations&iteration=${first}`);
   const pool = page.locator('[data-pool]');
   await pool.getByText('登录页').waitFor();
-  await pool.getByRole('button', { name: /加入迭代 · #\d+/ }).first().click();
-  await pool.getByRole('button', { name: /加入迭代 · #\d+/ }).first().click();
+  // Add both, one at a time: each add refreshes the pool.
+  const adds = pool.getByRole('button', { name: /加入迭代 · #\d+/ });
+  for (let left = await adds.count(); left > 0; left--) {
+    await adds.first().click();
+    await page.waitForFunction(([n]) => document.querySelectorAll('[data-pool] button[aria-label^="加入迭代"]').length < n, [left]);
+  }
   await page.locator('[data-card]').filter({ hasText: '登录页' }).first().waitFor();
   await pool.getByText('所有未完成事项都已排期').waitFor();
   let detail = await get(`${root}/iterations/${first}`);
@@ -125,7 +129,8 @@ try {
 
   // The task drawer shows its iteration; a requirement gets a milestone from the roadmap.
   await page.goto(`${origin}${base}?view=tasks&item=${a.id}`);
-  assert.equal(await page.locator('#wi-iteration').inputValue(), first);
+  // The options load beside the item; wait for both.
+  await page.waitForFunction(id => document.querySelector('#wi-iteration')?.value === id, first);
   await page.goto(`${origin}${base}?view=roadmap`);
   const unscheduled = page.locator('[data-unscheduled]');
   await unscheduled.getByText('登录改版').waitFor();
