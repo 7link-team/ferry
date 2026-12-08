@@ -321,5 +321,11 @@
   "attention.cleared": ["Marked as handled.", "已标记为处理完。", "已標記為處理完。", "対応済みにしました。", "처리됨으로 표시했습니다.", "Ditanda sebagai selesai."],
   "conversationWork.title": ["Work items", "本会话工作项", "本會話工作項", "作業項目", "작업 항목", "Item kerja"],
   "event.attention": ["changed a request for a person", "更新了人工介入请求", "更新了人工介入請求", "人の対応依頼を変更", "사람 확인 요청 변경", "menukar permintaan untuk seseorang"],
-  "event.tracked": ["started tracking it in a conversation", "在会话中开始跟踪", "在會話中開始追蹤", "会話で追跡を開始", "대화에서 추적 시작", "mula menjejak dalam perbualan"]
+  "event.tracked": ["started tracking it in a conversation", "在会话中开始跟踪", "在會話中開始追蹤", "会話で追跡を開始", "대화에서 추적 시작", "mula menjejak dalam perbualan"],
+  "attention.arrived": ["Waiting for you: {{title}}", "等你处理：{{title}}", "等你處理：{{title}}", "対応待ち：{{title}}", "확인 대기: {{title}}", "Menunggu anda: {{title}}"],
+  "attention.waitingYou": ["{{count}} waiting for you", "{{count}} 项等你处理", "{{count}} 項等你處理", "{{count}} 件が対応待ち", "{{count}}개 확인 대기", "{{count}} menunggu anda"],
+  "runs.title": ["Workflows and pipelines", "相关工作流与流水线", "相關工作流與流水線", "ワークフローとパイプライン", "워크플로와 파이프라인", "Aliran kerja dan saluran paip"],
+  "runs.created": ["created", "已创建", "已建立", "作成済み", "생성됨", "dicipta"],
+  "runs.deleted": ["Deleted", "已删除", "已刪除", "削除済み", "삭제됨", "Dipadam"],
+  "event.run": ["linked a workflow or pipeline", "关联了工作流/流水线", "關聯了工作流/流水線", "ワークフロー/パイプラインを関連付け", "워크플로/파이프라인 연결", "memautkan aliran kerja atau saluran paip"]
 }

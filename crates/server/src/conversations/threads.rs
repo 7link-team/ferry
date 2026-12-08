@@ -72,6 +72,23 @@ pub(super) async fn record(
     let Some(recorded) = classify(method, path, &result["data"]) else {
         return;
     };
+    // The conversation's work item keeps what its Agent built and ran.
+    let (kind, resource, run) = match &recorded {
+        Recorded::Created(kind, resource) => (*kind, *resource, None),
+        Recorded::Started(kind, resource, run) => (*kind, *resource, Some(*run)),
+    };
+    if let Err(error) = Box::pin(crate::collaboration::agent::note_run(
+        s,
+        turn.workspace_id,
+        turn.conversation_id,
+        kind,
+        resource,
+        run,
+    ))
+    .await
+    {
+        tracing::warn!(%error, turn = turn.id, "Could not link a run to its work item");
+    }
     if let Err(error) = record_in(s, turn, recorded).await {
         tracing::warn!(%error, turn = turn.id, "Could not link a room thread");
     }

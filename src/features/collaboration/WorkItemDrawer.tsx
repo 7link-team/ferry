@@ -1,5 +1,7 @@
 import { Dialog } from "radix-ui";
-import { Bot, MessageSquare, Plus, UserPlus, X } from "lucide-react";
+import { Bot, GitBranch, MessageSquare, Plus, UserPlus, Workflow, X } from "lucide-react";
+import { cn } from "cn";
+import { currentLocale, localizedPath } from "../../shared/i18n/locale";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { errorText } from "../../shared/api/api";
@@ -23,6 +25,14 @@ export const canExecute = (item: WorkItem, permissions: Set<string>) =>
   && permissions.has("collaboration.update") && permissions.has("conversations.run")
   // Without a live room, the first run creates one.
   && (item.conversation_state === "active" || permissions.has("conversations.create"));
+
+/** Where a workflow or pipeline the item's Agent created or ran opens. */
+export function runHref(workspace: string, run: NonNullable<WorkItem["runs"]>[number]) {
+  const ws = encodeURIComponent(workspace);
+  if (run.kind === "pipeline") return localizedPath(run.run_id ? `/workspaces/${ws}/pipeline-runs/${run.run_id}` : `/workspaces/${ws}/pipelines/${run.resource_id}`, currentLocale());
+  const path = localizedPath(`/workspaces/${ws}/workflows/${run.resource_id}`, currentLocale());
+  return run.run_id ? `${path}?execution=${run.run_id}` : path;
+}
 
 /** What a sub-item of `kind` may be (the breakdown tree's rules). */
 export const childKinds = (kind: Kind): Kind[] => kind === "goal" ? ["goal", "requirement", "task", "defect"] : kind === "requirement" ? ["requirement", "task", "defect"] : ["task", "defect"];
@@ -154,6 +164,16 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
                 <Button asChild variant="outline" size="sm" className="min-h-11 md:min-h-8"><a href={conversationHref(item.conversation_id)}><MessageSquare className="size-4" />{ct("openConversation")}</a></Button>
                 {!item.joined && permissions.has("collaboration.update") && permissions.has("conversations.read") && <Button variant="outline" size="sm" className="min-h-11 md:min-h-8" disabled={busy} onClick={() => void act(async () => { await collaborationApi.join(workspace, item.id); }, ct("joined"))}><UserPlus className="size-4" />{ct("join")}</Button>}
               </div>}
+            </section>}
+            {item && !!item.runs?.length && <section aria-label={ct("runs.title")} data-runs className="mb-4 rounded-md border">
+              <h2 className="border-b px-3 py-2 text-sm font-semibold">{ct("runs.title")}</h2>
+              <ul className="flex flex-col divide-y">{item.runs.map(run => <li key={`${run.kind}:${run.resource_id}:${run.run_id ?? ""}`}>
+                <a href={runHref(workspace, run)} data-run={run.run_id ?? run.resource_id} className={cn("flex min-h-11 min-w-0 items-center gap-2 px-3 text-sm hover:bg-accent sm:min-h-9", run.deleted && "pointer-events-none text-muted-foreground")}>
+                  {run.kind === "pipeline" ? <GitBranch className="size-4 shrink-0" aria-hidden /> : <Workflow className="size-4 shrink-0" aria-hidden />}
+                  <span className="min-w-0 flex-1 truncate">{run.deleted ? ct("runs.deleted") : run.name}{run.run_id && <span className="text-muted-foreground"> · #{run.run_id}</span>}</span>
+                  <span className="shrink-0 rounded-full bg-muted px-2 text-xs text-muted-foreground">{run.run_id ? run.state ?? "" : ct("runs.created")}</span>
+                </a>
+              </li>)}</ul>
             </section>}
             {parentItem && openItem && <p className="mb-2 text-sm text-muted-foreground">{ct("parentItem")}: <button type="button" data-parent-link className="text-primary hover:underline" onClick={() => openItem(parentItem.id)}>#{parentItem.number} {parentItem.title}</button></p>}
             <WorkItemForm workspace={workspace} docHref={docHref} milestones={milestones} iterations={iterations} draft={draft} parents={[...parents, ...(parentItem ? [parentItem] : [])].filter(g => g.id !== id)} assignees={assignees} readOnly={!editable} onChange={setDraft} />

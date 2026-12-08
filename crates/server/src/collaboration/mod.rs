@@ -2,6 +2,7 @@
 //! 在群聊会话里执行，Agent 的执行状态回写到工作项上。
 pub(crate) mod agent;
 pub(crate) mod api;
+mod extract;
 pub(crate) mod knowledge;
 pub(crate) mod library;
 pub(crate) mod model;

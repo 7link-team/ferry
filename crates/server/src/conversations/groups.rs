@@ -728,6 +728,27 @@ pub(crate) async fn post_to_agent(
     prompt: String,
     client_id: String,
 ) -> Result<()> {
+    // A one-to-one conversation (work tracked where it was asked) has no room
+    // rows: the message goes to its own Agent as an ordinary turn.
+    if !is_group(&s.db, conversation_id).await? {
+        let c = find(&s.db, scope, conversation_id).await?;
+        if c.agent_id != i64::from(agent_id) {
+            return Err(ApiError::missing());
+        }
+        Box::pin(super::send(
+            State(s.clone()),
+            scope.clone(),
+            Path((scope.workspace_id.to_string(), conversation_id)),
+            Json(super::Send {
+                prompt,
+                client_id,
+                attachments: vec![],
+                reply_to: None,
+            }),
+        ))
+        .await?;
+        return Ok(());
+    }
     let room_agent = agents::Entity::find()
         .filter(agents::Column::ConversationId.eq(conversation_id))
         .filter(agents::Column::AgentId.eq(agent_id))

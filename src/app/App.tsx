@@ -1,4 +1,6 @@
 import { WorkspaceTimezoneContext } from "../shared/timezone";
+import { useWaiting } from "../features/collaboration/use-waiting";
+import { ct as collaborationText } from "../features/collaboration/types";
 import { IdentityAvatar } from "../shared/ui/identity-avatar";
 import { installIntegrationCatalog, type IntegrationManifest } from "../features/workflows/integrations";
 import { TypedValueList } from "./pages/TypedValueList";
@@ -228,6 +230,8 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
   // Keep form configs stable so renewal cannot reset unsaved workspace drafts.
   const permissionKey = JSON.stringify(current?.permissions ?? []);
   const permissions = useMemo(() => new Set<string>(JSON.parse(permissionKey)), [permissionKey]);
+  // Work items waiting for this user: a badge on Collaboration and a toast as they arrive.
+  const waiting = useWaiting(workspaceId, identity.user.id, permissions, item => navigate({ workspace: workspaceId, group: "collaboration", item: "overview", mode: "list" }, { view: "overview", item: item.id }));
   const lists = useMemo(() => listConfigs(workspaceId, permissions, reload, undefined, preferences?.dictionaries), [workspaceId, permissions, reload, preferences]);
   const forms = useMemo(() => formConfigs(workspaceId, permissions), [workspaceId, permissions, nodeCatalogWorkspace]);
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
@@ -329,6 +333,7 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
               )}
             >
               {g.label}
+              {g.key === "collaboration" && waiting > 0 && <WaitingBadge count={waiting} />}
             </a>
           ))}
         </nav>
@@ -355,6 +360,7 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
                 )}
               >
                 {i.label}
+                {group.key === "collaboration" && i.key === "overview" && waiting > 0 && <WaitingBadge count={waiting} />}
               </a>
             ))}
             </div>
@@ -582,4 +588,10 @@ function WorkspaceSwitcher({ identity, current, onRefresh, onWorkspaces }: { ide
           </DropdownMenuContent>
         </DropdownMenu>
   );
+}
+
+/** How many work items wait for the user, next to a navigation entry. */
+function WaitingBadge({ count }: { count: number }) {
+  const label = collaborationText("attention.waitingYou", { count });
+  return <span data-waiting-badge title={label} aria-label={label} className="ml-1.5 inline-flex min-w-5 items-center justify-center rounded-full bg-amber-500 px-1.5 text-[11px] font-semibold leading-5 text-white tabular-nums">{count > 99 ? "99+" : count}</span>;
 }

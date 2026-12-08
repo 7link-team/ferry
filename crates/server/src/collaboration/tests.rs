@@ -2639,6 +2639,82 @@ mod conversation_work {
     }
 
     #[tokio::test]
+    async fn sending_back_work_tracked_in_a_direct_conversation_continues_there() {
+        let (dir, s) = setup().await;
+        let agent = test_agent(&s, dir.path()).await;
+        let room = crate::conversations::create_private_for(&s, &admin(1), agent)
+            .await
+            .unwrap();
+        let item = track(&s, admin(1), room, agent, json!({"title":"Fix login"}))
+            .await
+            .unwrap();
+        let id = id_of(&item);
+        track(
+            &s,
+            admin(1),
+            room,
+            agent,
+            json!({"id":id,"attention":"human","attention_note":"Restart the pool?"}),
+        )
+        .await
+        .unwrap();
+        // Answered from the card: a turn in the same conversation, not a new room.
+        let sent = super::execute_as(&s, admin(1), id, "Yes, plan B")
+            .await
+            .unwrap();
+        assert_eq!(sent["conversation_id"], json!(room));
+        assert_eq!(sent["attention"], "");
+        let turns = super::turns_of(&s, i64::from(room)).await;
+        assert_eq!(turns.len(), 1);
+        assert!(
+            turns[0].prompt.contains("Yes, plan B"),
+            "{}",
+            turns[0].prompt
+        );
+    }
+
+    #[tokio::test]
+    async fn runs_started_in_a_conversation_land_on_its_open_item() {
+        let (dir, s) = setup().await;
+        let agent = test_agent(&s, dir.path()).await;
+        let room = Id::from(9001);
+        let older = track(&s, admin(1), room, agent, json!({"title":"Older"}))
+            .await
+            .unwrap();
+        move_to(&s, id_of(&older), "review").await.unwrap();
+        move_to(&s, id_of(&older), "done").await.unwrap();
+        let open = track(&s, admin(1), room, agent, json!({"title":"Deploy"}))
+            .await
+            .unwrap();
+        crate::collaboration::agent::note_run(&s, 1, 9001, "workflow", 77, Some(78))
+            .await
+            .unwrap();
+        crate::collaboration::agent::note_run(&s, 1, 9001, "pipeline", 55, None)
+            .await
+            .unwrap();
+        // Another conversation's runs stay away.
+        crate::collaboration::agent::note_run(&s, 1, 9002, "pipeline", 56, None)
+            .await
+            .unwrap();
+        let detail = read(&s, id_of(&open)).await;
+        let runs = detail["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0]["kind"], "pipeline");
+        assert_eq!(runs[0]["run_id"], Value::Null);
+        assert_eq!(runs[1]["kind"], "workflow");
+        assert_eq!(runs[1]["resource_id"], "77");
+        assert_eq!(runs[1]["run_id"], "78");
+        // Neither exists here, so both show as deleted rather than failing.
+        assert_eq!(runs[1]["deleted"], true);
+        assert!(
+            read(&s, id_of(&older)).await["runs"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
     async fn people_flag_items_too_and_finishing_clears_the_request() {
         let (_dir, s) = setup().await;
         let item = create_item(&s, admin(1), json!({"kind":"task","title":"Sign off"})).await;

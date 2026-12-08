@@ -479,6 +479,7 @@ pub async fn get(
     scope.require("collaboration.read")?;
     let row = find(&s.db, scope.workspace_id, id).await?;
     let mut value = view(&s.db, scope.workspace_id, &row).await?;
+    value["runs"] = json!(super::agent::runs_of(&s.db, scope.workspace_id, row.id).await?);
     // Whether "join" has anything left to do for the caller.
     if row.conversation_id != 0 {
         value["joined"] =

@@ -1035,8 +1035,12 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
             super::introductions::prompt(&s, &row, &c, &scope, &policy, &config).await?;
         let clock = clock_context(business_timezone, db::now())?;
         prompt = format!("{clock}{}{prompt}", host_context(&host));
-        // Work tracking needs the turn owner to be able to create work items.
-        if !post_only && scope.require("collaboration.create").is_ok() {
+        // Work tracking needs the turn owner to be able to create work items;
+        // an introduction is not work.
+        if !post_only
+            && row.purpose != "introduction"
+            && scope.require("collaboration.create").is_ok()
+        {
             let tracking = Box::pin(crate::collaboration::agent::tracking_context(
                 &s.db,
                 scope.workspace_id,

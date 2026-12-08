@@ -38,6 +38,8 @@ const BATCH: usize = 16;
 const PER_PASS: usize = 8;
 /// Text files larger than this are not read.
 const MAX_FILE: i64 = 1024 * 1024;
+/// Office documents and PDFs larger than this are not read.
+const MAX_DOCUMENT: i64 = 30 * 1024 * 1024;
 /// A failed source is tried again after an hour.
 const RETRY_MS: i64 = 60 * 60 * 1000;
 /// Chunks scanned per page when ranking.
@@ -96,23 +98,6 @@ pub(crate) fn split(text: &str) -> Vec<String> {
     flush(&mut current, &mut out);
     out.retain(|c| !c.is_empty());
     out
-}
-
-const TEXT_EXTENSIONS: [&str; 30] = [
-    "md", "markdown", "txt", "csv", "tsv", "json", "yaml", "yml", "toml", "xml", "log", "ini",
-    "conf", "sql", "sh", "ps1", "py", "rs", "go", "java", "kt", "js", "ts", "tsx", "jsx", "c",
-    "cpp", "h", "html", "css",
-];
-
-/// Files read as text for search: plain-text types by name or type.
-pub(crate) fn readable_text(name: &str, mime: &str) -> bool {
-    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
-    mime.starts_with("text/")
-        || matches!(
-            mime,
-            "application/json" | "application/xml" | "application/toml"
-        )
-        || ext.is_some_and(|e| TEXT_EXTENSIONS.contains(&e.as_str()))
 }
 
 fn hash(text: &str) -> String {
@@ -365,15 +350,31 @@ async fn stale(s: &AppState, config: &settings::Model) -> Result<Vec<Source>> {
         if !due("file", f.id, &h) {
             continue;
         }
-        let text = if readable_text(&f.name, &f.mime) && f.size <= MAX_FILE {
-            match store(s, &backend).read_file(&s.db, ws, f.asset_id).await {
-                Ok(file) => std::fs::read(file.path())
-                    .ok()
-                    .map(|bytes| format!("{}\n\n{}", f.name, String::from_utf8_lossy(&bytes))),
-                Err(_) => None,
-            }
+        let format = super::extract::format(&f.name, &f.mime);
+        let limit = if format == Some(super::extract::Format::Text) {
+            MAX_FILE
         } else {
-            None
+            MAX_DOCUMENT
+        };
+        let text = match format {
+            Some(format) if f.size <= limit => {
+                match store(s, &backend).read_file(&s.db, ws, f.asset_id).await {
+                    Ok(file) => {
+                        // Parsing documents is CPU work; keep it off the runtime.
+                        tokio::task::spawn_blocking(move || {
+                            std::fs::read(file.path())
+                                .ok()
+                                .and_then(|bytes| super::extract::text(format, &bytes))
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|text| format!("{}\n\n{text}", f.name))
+                    }
+                    Err(_) => None,
+                }
+            }
+            _ => None,
         };
         out.push(Source {
             kind: "file",
@@ -759,9 +760,11 @@ mod tests {
 
     #[test]
     fn reads_text_files_only() {
-        assert!(readable_text("notes.md", "application/octet-stream"));
-        assert!(readable_text("a.bin", "text/plain"));
-        assert!(!readable_text("photo.png", "image/png"));
-        assert!(!readable_text("report.pdf", "application/pdf"));
+        let readable = |name, mime| super::super::extract::format(name, mime).is_some();
+        assert!(readable("notes.md", "application/octet-stream"));
+        assert!(readable("a.bin", "text/plain"));
+        assert!(!readable("photo.png", "image/png"));
+        assert!(readable("report.pdf", "application/pdf"));
+        assert!(!readable("old.doc", "application/msword"));
     }
 }

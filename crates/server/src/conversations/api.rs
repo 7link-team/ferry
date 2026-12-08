@@ -438,6 +438,22 @@ async fn work(
         let clock =
             super::run::workspace_clock_context(&s.db, scope.workspace_id, db::now()).await?;
         prompt = format!("{clock}{prompt}");
+        // Work tracking, as for CLI Agents; a report-only Worker tracks nothing.
+        let post_only = super::relay::delegation(&s.db, row.id)
+            .await?
+            .is_some_and(|grant| grant.mode == "post_only");
+        if !post_only
+            && row.purpose != "introduction"
+            && scope.require("collaboration.create").is_ok()
+        {
+            let tracking = Box::pin(crate::collaboration::agent::tracking_context(
+                &s.db,
+                scope.workspace_id,
+                c.id.into(),
+            ))
+            .await?;
+            prompt = format!("{tracking}{prompt}");
+        }
         let quote = messages::reply_context(&s.db, row, usize::MAX).await?;
         if !quote.is_empty() {
             prompt = format!("{quote}{prompt}");

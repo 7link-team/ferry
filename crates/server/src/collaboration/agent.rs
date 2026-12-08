@@ -522,3 +522,115 @@ When the user asks for real work (not a quick question), track it as a work item
     );
     Ok(out)
 }
+
+/// A workflow or pipeline an Agent created (`run` none) or started in a
+/// conversation goes onto the item standing for the work there: the latest
+/// unfinished one tracked from, or worked in, that conversation.
+pub(crate) async fn note_run(
+    s: &AppState,
+    workspace_id: i64,
+    conversation: i64,
+    kind: &str,
+    resource: i64,
+    run: Option<i64>,
+) -> Result<()> {
+    use sea_orm::{Condition, QueryOrder};
+    let Some(row) = items::Entity::find()
+        .filter(items::Column::WorkspaceId.eq(workspace_id))
+        .filter(items::Column::DeletedAt.eq(0))
+        .filter(items::Column::Status.is_not_in(["done", "closed"]))
+        .filter(
+            Condition::any()
+                .add(items::Column::OriginConversationId.eq(conversation))
+                .add(items::Column::ConversationId.eq(conversation)),
+        )
+        .order_by_desc(items::Column::UpdatedAt)
+        .order_by_desc(items::Column::Id)
+        .one(&s.db)
+        .await?
+    else {
+        return Ok(());
+    };
+    let tx = crate::variables::transaction(s, workspace_id.into()).await?;
+    api::record(
+        s,
+        &tx,
+        &row,
+        "run",
+        json!({"kind": kind, "resource_id": Id::from(resource), "run_id": run.map(Id::from), "conversation_id": Id::from(conversation)}),
+        0,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// The workflows and pipelines recorded on an item, newest first, with
+/// their names and the state of the run when one was started.
+pub(crate) async fn runs_of(
+    conn: &impl sea_orm::ConnectionTrait,
+    workspace_id: Id,
+    item: i64,
+) -> Result<Vec<Value>> {
+    use crate::entities::{
+        pipeline_runs, pipelines, work_item_events as events, workflow_executions, workflows,
+    };
+    use sea_orm::QueryOrder;
+    let mut out = Vec::new();
+    for event in events::Entity::find()
+        .filter(events::Column::WorkItemId.eq(item))
+        .filter(events::Column::Action.eq("run"))
+        .order_by_desc(events::Column::Id)
+        .limit(20)
+        .all(conn)
+        .await?
+    {
+        let detail: Value = serde_json::from_str(&event.detail).unwrap_or_default();
+        let Some(resource) = detail["resource_id"]
+            .as_str()
+            .and_then(|v| v.parse::<i64>().ok())
+        else {
+            continue;
+        };
+        let run = detail["run_id"]
+            .as_str()
+            .and_then(|v| v.parse::<i64>().ok());
+        let pipeline = detail["kind"] == "pipeline";
+        let name = if pipeline {
+            pipelines::Entity::find_by_id(resource)
+                .filter(pipelines::Column::WorkspaceId.eq(workspace_id))
+                .one(conn)
+                .await?
+                .map(|p| p.name)
+        } else {
+            workflows::Entity::find_by_id(resource)
+                .filter(workflows::Column::WorkspaceId.eq(workspace_id))
+                .one(conn)
+                .await?
+                .map(|w| w.name)
+        };
+        let state = match run {
+            None => None,
+            Some(run) if pipeline => pipeline_runs::Entity::find_by_id(run)
+                .filter(pipeline_runs::Column::WorkspaceId.eq(workspace_id))
+                .one(conn)
+                .await?
+                .map(|r| r.state),
+            Some(run) => workflow_executions::Entity::find_by_id(run)
+                .filter(workflow_executions::Column::WorkspaceId.eq(workspace_id))
+                .one(conn)
+                .await?
+                .map(|r| r.state),
+        };
+        out.push(json!({
+            "kind": if pipeline { "pipeline" } else { "workflow" },
+            "resource_id": Id::from(resource),
+            "run_id": run.map(Id::from),
+            "name": name,
+            "deleted": name.is_none(),
+            "state": state,
+            "created_at": event.created_at,
+        }));
+    }
+    Ok(out)
+}

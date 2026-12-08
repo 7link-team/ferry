@@ -744,6 +744,17 @@ pub(crate) async fn create_group_for(
     serde_json::from_value(created["id"].clone()).map_err(|_| invalid())
 }
 
+/// A one-to-one conversation with an Agent, for tests elsewhere.
+#[cfg(test)]
+pub(crate) async fn create_private_for(s: &AppState, scope: &Scope, agent: Id) -> Result<Id> {
+    let body: Create = serde_json::from_value(
+        json!({"kind": "private", "agent_id": agent.to_string(), "title": "Direct"}),
+    )
+    .map_err(|_| invalid())?;
+    let (_, Json(created)) = create_conversation(s.clone(), scope.clone(), body, None).await?;
+    serde_json::from_value(created["id"].clone()).map_err(|_| invalid())
+}
+
 async fn create_conversation(
     s: AppState,
     scope: Scope,

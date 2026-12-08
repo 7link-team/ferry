@@ -77,6 +77,7 @@ sysinfo = { version = "0.39", default-features = false, features = ["system", "d
 redis = { version = "0.32", default-features = false, features = ["tokio-rustls-comp", "tls-rustls-webpki-roots"] }
 totp-rs = { version = "5", features = ["otpauth"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+lopdf = { version = "0.48", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_System_SystemInformation", "Win32_Security", "Win32_System_JobObjects"] }

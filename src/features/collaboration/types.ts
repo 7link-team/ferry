@@ -72,6 +72,8 @@ export interface WorkItem {
   origin_conversation_id?: string | undefined;
   conversation_id: string;
   conversation_state: "active" | "archived" | "interrupted" | "deleted" | null;
+  /** Detail only: workflows and pipelines its Agent created or ran, newest first. */
+  runs?: { kind: "workflow" | "pipeline"; resource_id: string; run_id: string | null; name: string | null; deleted: boolean; state: string | null; created_at: number }[] | undefined;
   /** Detail only: whether the caller already reads the linked room. */
   joined?: boolean | undefined;
   rank: string;
