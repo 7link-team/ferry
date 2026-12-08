@@ -1,4 +1,5 @@
 import { api } from "../../shared/api/api";
+import { send } from "../files/api";
 
 export interface KnowledgeNode {
   id: string;
@@ -71,6 +72,12 @@ export const knowledgeApi = {
     const body = new FormData();
     body.append("file", file);
     return api<UploadedFile>(`${base(workspace)}/collaboration-files${library ? "?library=true" : ""}`, { method: "POST", body });
+  },
+  /** A document made from a file (Markdown and text as they are, Office and PDF from their text). */
+  importFile: (workspace: string, parentID: string, file: File, onProgress?: (loaded: number) => void, signal?: AbortSignal) => {
+    const body = new FormData();
+    body.append("file", file);
+    return send<KnowledgeDoc>(`/api${base(workspace)}/knowledge-docs/import?parent_id=${encodeURIComponent(parentID)}`, body, onProgress, signal);
   },
   drafts: (workspace: string) => api<{ items: KnowledgeNode[] }>(`${base(workspace)}/knowledge-docs?drafts=true`),
   /** Documents and files by meaning (when semantic search is on) and by words. */

@@ -187,15 +187,18 @@ try {
   await drawer.getByRole('group', { name: '状态' }).getByRole('button', { name: '已完成' }).click();
   await until(async () => (await api(`${root}/work-items/${tracked[0].id}`)).status === 'done', 'item done');
   await page.goto(`${origin}/zh-CN${root}/work-items?view=knowledge`);
-  await page.locator('[data-drafts-toggle]').click();
-  const draft = page.locator('[data-drafts] [data-node]').first();
-  await draft.getByText('修复登录接口 500').waitFor();
-  await draft.click();
-  await page.locator('[data-draft]').waitFor();
-  assert.match(await page.locator('article').textContent(), /方案 B/);
+  await page.locator('[data-root-id="drafts"]').click();
+  const draft = page.locator('[data-file-id]', { hasText: '修复登录接口 500' });
+  await draft.waitFor();
+  await draft.locator('button[title]').last().click();
+  const draftDialog = page.locator('[data-doc-dialog]');
+  await draftDialog.locator('[data-draft]').waitFor();
+  assert.match(await draftDialog.locator('article').textContent(), /方案 B/);
   await page.screenshot({ path: join(shots, 'knowledge-draft-1366.png') });
-  await page.locator('[data-draft]').getByRole('button', { name: '发布' }).click();
-  await page.locator('[data-draft]').waitFor({ state: 'detached' });
+  await draftDialog.locator('[data-draft]').getByRole('button', { name: '发布' }).click();
+  await draftDialog.locator('[data-draft]').waitFor({ state: 'detached' });
+  await draftDialog.getByRole('button', { name: '关闭' }).click();
+  await draftDialog.waitFor({ state: 'detached' });
 
   // 4. Semantic search with the fixture's embedding model finds a Word file by meaning.
   await page.locator('[data-settings-toggle]').click();
@@ -214,10 +217,10 @@ try {
   await page.goto(`${origin}/zh-CN${root}/work-items?view=knowledge`);
   await page.getByLabel('搜索文档和文件').fill('怎么撤销');
   await page.locator('[data-search-mode="hybrid"]').waitFor();
-  const hit = page.locator('[data-hit="file"]', { hasText: '故障预案.docx' });
-  await hit.waitFor();
-  assert.equal(await hit.locator('[data-matched="meaning"]').count(), 1);
-  assert.equal(await hit.locator('[data-matched="words"]').count(), 0);
+  await page.locator('[data-file-id^="file:"]', { hasText: '故障预案.docx' }).waitFor();
+  const found = (await api(`${root}/knowledge-search?limit=20&q=${encodeURIComponent('怎么撤销')}`)).items.find(h => h.kind === 'file' && h.title === '故障预案.docx');
+  assert(found, 'the Word file is a hit');
+  assert(found.matched.includes('meaning') && !found.matched.includes('words'), `matched by meaning only: ${found.matched}`);
   await page.screenshot({ path: join(shots, 'semantic-search-1366.png') });
 
   // 5. Phone: the conversation card fits.

@@ -63,16 +63,22 @@ try {
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
   const base = `/zh-CN/workspaces/${workspace}/work-items`;
 
-  // Knowledge base: a folder as a space, a document with formatting and an image.
+  // Knowledge base, browsed like the file library: a folder as a space, a document with formatting and an image.
+  const items = page.locator('[data-file-id]');
+  const docDialog = page.locator('[data-doc-dialog]');
+  const nameField = page.locator('#file-editor-name');
   await page.goto(`${origin}${base}?view=knowledge`);
   await page.getByText('还没有文档').first().waitFor();
-  await page.getByRole('button', { name: '新建文件夹' }).click();
-  await page.getByLabel('文件夹名称').fill('测试空间');
-  await page.getByLabel('文件夹名称').press('Enter');
-  await page.locator('h2', { hasText: '测试空间' }).waitFor();
-  await page.getByRole('button', { name: '新建文档' }).click();
-  await page.getByRole('textbox', { name: '标题' }).first().fill('验收指南');
-  await page.getByRole('textbox', { name: '标题' }).first().press('Enter');
+  await page.getByRole('button', { name: '新建文件夹', exact: true }).click();
+  await nameField.fill('测试空间');
+  await nameField.press('Enter');
+  const spaceRow = items.filter({ hasText: '测试空间' });
+  await spaceRow.waitFor();
+  await spaceRow.locator('button[title="测试空间"]').last().dblclick();
+  await page.getByRole('navigation', { name: '当前位置' }).getByText('测试空间').waitFor();
+  await page.getByRole('button', { name: '新建文档', exact: true }).click();
+  await nameField.fill('验收指南');
+  await nameField.press('Enter');
   const editor = page.locator('[data-rich-editor] .tiptap');
   await editor.waitFor();
   await editor.click();
@@ -89,9 +95,9 @@ try {
   assert.match(source, /!\[shot\.png\]\(\/api\/workspaces\/\d+\/collaboration-files\/\d+\)/);
   await page.getByRole('tab', { name: '富文本' }).click();
   await shot('knowledge-edit');
-  await page.getByRole('button', { name: '保存' }).click();
-  await page.locator('article strong', { hasText: '冒烟' }).waitFor();
-  const image = page.locator('article img');
+  await docDialog.getByRole('button', { name: '保存' }).click();
+  await docDialog.locator('article strong', { hasText: '冒烟' }).waitFor();
+  const image = docDialog.locator('article img');
   await image.waitFor();
   assert(await image.evaluate(img => img.complete && img.naturalWidth > 0), 'uploaded image loads');
   const docUrl = new URL(page.url());
@@ -99,10 +105,14 @@ try {
   assert(docId, 'document id in the URL');
   await shot('knowledge-view');
 
-  // Search by body text.
+  // Search by body text; a hit opens the document again.
+  await docDialog.getByRole('button', { name: '关闭' }).click();
+  await docDialog.waitFor({ state: 'detached' });
+  await items.filter({ hasText: '验收指南' }).waitFor();
   await page.getByLabel('搜索文档和文件').fill('冒烟');
   await page.locator('[data-search-mode="keyword"]', { hasText: '按关键词匹配（未开启语义检索）' }).waitFor();
-  await page.locator('[data-hit="doc"]', { hasText: '验收指南' }).waitFor();
+  await items.filter({ hasText: '验收指南' }).locator('button[title="验收指南"]').last().click();
+  await docDialog.locator('article strong', { hasText: '冒烟' }).waitFor();
 
   // The board's New menu opens a task; its description links the document and attaches a video.
   await page.goto(`${origin}${base}?view=board`);
@@ -142,12 +152,12 @@ try {
 
   // History: an edit keeps the previous text, which can be viewed and restored.
   await page.goto(`${origin}${base}?view=knowledge&doc=${docId}`);
-  await page.getByRole('button', { name: '编辑' }).click();
-  const body = page.locator('[data-rich-editor] .tiptap');
+  await docDialog.getByRole('button', { name: '编辑' }).click();
+  const body = docDialog.locator('[data-rich-editor] .tiptap');
   await body.click();
   await page.keyboard.press('Control+A');
   await page.keyboard.type('新版内容');
-  await page.getByRole('button', { name: '保存' }).click();
+  await docDialog.getByRole('button', { name: '保存' }).click();
   await page.locator('article', { hasText: '新版内容' }).waitFor();
   await page.getByRole('button', { name: '历史版本' }).click();
   const versions = page.locator('[data-history] li button');
@@ -161,21 +171,24 @@ try {
   await page.locator('article strong', { hasText: '冒烟' }).waitFor();
   assert.equal(await page.locator('article', { hasText: '新版内容' }).count(), 0);
 
-  // Restricting a folder: the creator picks who reads it; the tree marks it.
+  // Restricting a folder: the creator picks who reads it from the folder's settings.
   const tree = await (await fetch(`${backend}/api/workspaces/${workspace}/knowledge-docs`, { headers: { Cookie: cookie } })).json();
   const space = tree.items.find(d => d.title === '测试空间');
-  await page.goto(`${origin}${base}?view=knowledge&doc=${space.id}`);
-  await page.locator('h2', { hasText: '测试空间' }).waitFor();
-  await page.getByRole('button', { name: '编辑' }).click();
+  await page.goto(`${origin}${base}?view=knowledge`);
+  await spaceRow.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '文件夹设置' }).click();
   await page.locator('[data-access]').getByLabel('仅指定成员').check();
   await page.locator('[data-access]').getByLabel('KB Admin').check();
-  await page.getByRole('button', { name: '保存' }).click();
-  await page.locator('[data-restricted]').waitFor();
-  await page.locator(`[data-node="${space.id}"] svg[aria-label="仅指定成员可见"]`).waitFor();
+  await docDialog.getByRole('button', { name: '保存' }).click();
+  await docDialog.waitFor({ state: 'detached' });
+  await spaceRow.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '文件夹设置' }).click();
+  await docDialog.locator('[data-restricted]').waitFor();
+  await shot('restricted-folder');
+  await docDialog.getByRole('button', { name: '关闭' }).click();
   const saved = await (await fetch(`${backend}/api/workspaces/${workspace}/knowledge-docs/${space.id}`, { headers: { Cookie: cookie } })).json();
   assert.equal(saved.access, 'members');
   assert.equal(saved.members.length, 1);
-  await shot('restricted-folder');
 
   // Search settings: without a model connection search stays on words.
   await page.goto(`${origin}${base}?view=knowledge`);
@@ -183,9 +196,10 @@ try {
   await page.locator('[data-search-enabled="false"]').waitFor();
   await page.getByText('请先添加一个兼容 OpenAI 协议的模型连接。').waitFor();
   assert(await page.locator('[data-search-settings] button', { hasText: '保存' }).isDisabled(), 'save needs a connection and a model');
-  await page.locator('[data-drafts-toggle]').click();
-  await page.getByText('没有待确认的文档。').waitFor();
   await shot('knowledge-settings');
+  await page.getByRole('dialog').getByRole('button', { name: '关闭' }).click();
+  await page.locator('[data-root-id="drafts"]').click();
+  await page.getByText('没有待确认的文档。').waitFor();
 
   // The file library: a folder tree for uploads, with attachments from documents and tasks alongside.
   await page.goto(`${origin}${base}?view=files`);
@@ -198,9 +212,13 @@ try {
   await manual.waitFor();
   await page.getByLabel('搜索当前页').fill('');
   await shot('library');
+  // Files a document uses sit under the knowledge root, in the document's folder.
+  await roots.getByRole('button', { name: /知识库文件/ }).click();
+  await rows.filter({ hasText: '测试空间' }).locator('button[title="测试空间"]').last().dblclick();
+  await rows.filter({ hasText: 'shot.png' }).waitFor();
   // Attachments are read-only: they open and copy, but never move to the trash from here.
   await roots.getByRole('button', { name: /附件/ }).click();
-  const used = rows.filter({ hasText: 'shot.png' });
+  const used = rows.filter({ hasText: 'demo.mp4' });
   await used.waitFor();
   await used.click({ button: 'right' });
   assert(await page.getByRole('menuitem', { name: '移入回收站' }).isDisabled(), 'attachments stay put');
@@ -228,11 +246,11 @@ try {
   await phone.addCookies(await context.cookies());
   const small = await phone.newPage();
   await small.goto(`${origin}${base}?view=knowledge&doc=${docId}`);
-  await small.locator('article strong', { hasText: '冒烟' }).waitFor();
+  await small.locator('[data-doc-dialog] article strong', { hasText: '冒烟' }).waitFor();
   const fits = () => small.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
   assert(await fits(), 'knowledge page fits a phone');
   if (shots) await small.screenshot({ path: join(shots, 'phone-knowledge.png') });
-  await small.getByRole('button', { name: '编辑' }).click();
+  await small.locator('[data-doc-dialog]').getByRole('button', { name: '编辑' }).click();
   await small.locator('[data-rich-editor] .tiptap').waitFor();
   assert(await fits(), 'editor fits a phone');
   if (shots) await small.screenshot({ path: join(shots, 'phone-editor.png') });

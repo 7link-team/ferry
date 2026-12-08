@@ -8,6 +8,7 @@ import {
   X,
   XCircle,
 } from "lucide-react"
+import { useEffect, useRef, useState } from "react"
 import { fileSizeLabel } from "./file-browser-model"
 import { useLocale, useTranslations } from "./compat"
 
@@ -24,6 +25,146 @@ export type UploadTask = {
 
 export const uploadActive = (task: UploadTask) =>
   task.state === "queued" || task.state === "uploading"
+
+type Upload = (
+  parentID: string,
+  file: File,
+  onProgress: (loaded: number) => void,
+  signal: AbortSignal
+) => Promise<unknown>
+
+/**
+ * Background uploads, three at a time, for the upload panel: each file's
+ * progress and outcome, cancel and retry. While any is going, leaving the
+ * page (closing the tab or following an in-app link) asks first; leaving
+ * anyway stops them.
+ */
+export function useUploadQueue(
+  upload: Upload,
+  onUploaded: () => void,
+  errorMessage: (cause: unknown) => string
+) {
+  const tf = useTranslations("files")
+  const [tasks, setTasks] = useState<UploadTask[]>([])
+  const [collapsed, setCollapsed] = useState(false)
+  const jobs = useRef(
+    new Map<string, { file: File; parentID: string; controller?: AbortController }>()
+  )
+  const latest = useRef({ upload, onUploaded, errorMessage })
+  latest.current = { upload, onUploaded, errorMessage }
+  const patch = (id: string, change: Partial<UploadTask>) =>
+    setTasks((current) =>
+      current.map((task) => (task.id === id ? { ...task, ...change } : task))
+    )
+  const enqueue = (parentID: string, file: File) => {
+    const id = crypto.randomUUID()
+    jobs.current.set(id, { file, parentID })
+    setTasks((current) => [
+      ...current,
+      { id, name: file.name, size: file.size, loaded: 0, state: "queued" },
+    ])
+    setCollapsed(false)
+  }
+  useEffect(() => {
+    const running = tasks.filter((task) => task.state === "uploading").length
+    const next = tasks
+      .filter((task) => task.state === "queued")
+      .slice(0, Math.max(0, 3 - running))
+    for (const task of next) {
+      const job = jobs.current.get(task.id)
+      if (!job || job.controller) continue
+      const controller = new AbortController()
+      job.controller = controller
+      patch(task.id, { state: "uploading", loaded: 0, error: undefined })
+      let reported = 0
+      latest.current
+        .upload(
+          job.parentID,
+          job.file,
+          (loaded) => {
+            // Re-render at most every 1% so large uploads stay smooth.
+            if (loaded - reported < task.size / 100 && loaded < task.size) return
+            reported = loaded
+            patch(task.id, { loaded: Math.min(loaded, task.size) })
+          },
+          controller.signal
+        )
+        .then(() => {
+          patch(task.id, { state: "done", loaded: task.size })
+          latest.current.onUploaded()
+        })
+        .catch((cause: unknown) => {
+          if (cause instanceof DOMException && cause.name === "AbortError")
+            patch(task.id, { state: "cancelled" })
+          else patch(task.id, { state: "failed", error: latest.current.errorMessage(cause) })
+        })
+    }
+  }, [tasks])
+  const cancel = (id: string) => {
+    const job = jobs.current.get(id)
+    if (job?.controller) job.controller.abort()
+    else patch(id, { state: "cancelled" })
+  }
+  const retry = (id: string) => {
+    const job = jobs.current.get(id)
+    if (job) delete job.controller
+    patch(id, { state: "queued", loaded: 0, error: undefined })
+  }
+  const uploading = tasks.some(uploadActive)
+  useEffect(() => {
+    if (!uploading) return
+    const unload = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = ""
+    }
+    const click = (event: MouseEvent) => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+      const anchor =
+        event.target instanceof Element
+          ? event.target.closest<HTMLAnchorElement>("a[href]")
+          : null
+      if (!anchor || anchor.hasAttribute("download") || (anchor.target && anchor.target !== "_self")) return
+      const url = new URL(anchor.href, location.href)
+      if (url.origin !== location.origin) return
+      const stays =
+        url.pathname === location.pathname &&
+        new URLSearchParams(url.search).get("view") ===
+          new URLSearchParams(location.search).get("view")
+      if (stays) return
+      if (window.confirm(tf("leaveWhileUploading"))) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }
+    window.addEventListener("beforeunload", unload)
+    document.addEventListener("click", click, true)
+    return () => {
+      window.removeEventListener("beforeunload", unload)
+      document.removeEventListener("click", click, true)
+    }
+  }, [uploading, tf])
+  useEffect(
+    () => () => {
+      jobs.current.forEach((job) => job.controller?.abort())
+    },
+    []
+  )
+  return {
+    enqueue,
+    uploading,
+    panel: {
+      tasks,
+      collapsed,
+      onToggle: () => setCollapsed((value) => !value),
+      onCancel: cancel,
+      onRetry: retry,
+      onCancelAll: () => tasks.filter(uploadActive).forEach((task) => cancel(task.id)),
+      onClose: () => {
+        jobs.current.clear()
+        setTasks([])
+      },
+    },
+  }
+}
 
 /** Every file being uploaded, in the bottom-right corner, with its progress and outcome. */
 export function UploadPanel({

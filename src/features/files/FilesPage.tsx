@@ -25,7 +25,7 @@ import {
   type FileBrowserRoot,
 } from "./file-browser-model"
 import { fileBrowserViewLoader } from "./file-collections"
-import { UploadPanel, uploadActive, type UploadTask } from "./upload-panel"
+import { UploadPanel, useUploadQueue } from "./upload-panel"
 import {
   ApiError,
   businessCode,
@@ -228,115 +228,13 @@ export function FilesPage({
   }, [urlView]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Uploads run in the background, three at a time, listed in the upload panel.
-  const [uploads, setUploads] = useState<UploadTask[]>([])
-  const [uploadsCollapsed, setUploadsCollapsed] = useState(false)
-  const uploadJobs = useRef(
-    new Map<string, { file: File; parentID: string; controller?: AbortController }>()
+  const uploads = useUploadQueue(
+    (parentID, file, onProgress, signal) =>
+      filesApi(workspace).uploadFileWithProgress(parentID, file, onProgress, signal),
+    refresh,
+    actionMessage
   )
-  const patchUpload = (id: string, patch: Partial<UploadTask>) =>
-    setUploads((current) =>
-      current.map((task) => (task.id === id ? { ...task, ...patch } : task))
-    )
-  const enqueueUpload = (parentID: string, file: File) => {
-    const id = crypto.randomUUID()
-    uploadJobs.current.set(id, { file, parentID })
-    setUploads((current) => [
-      ...current,
-      { id, name: file.name, size: file.size, loaded: 0, state: "queued" },
-    ])
-    setUploadsCollapsed(false)
-  }
-  const uploading = uploads.some(uploadActive)
-  useEffect(() => {
-    const running = uploads.filter((task) => task.state === "uploading").length
-    const next = uploads
-      .filter((task) => task.state === "queued")
-      .slice(0, Math.max(0, 3 - running))
-    for (const task of next) {
-      const job = uploadJobs.current.get(task.id)
-      if (!job || job.controller) continue
-      const controller = new AbortController()
-      job.controller = controller
-      patchUpload(task.id, { state: "uploading", loaded: 0, error: undefined })
-      let reported = 0
-      filesApi(workspace)
-        .uploadFileWithProgress(
-          job.parentID,
-          job.file,
-          (loaded) => {
-            // Re-render at most every 1% so large uploads stay smooth.
-            if (loaded - reported < task.size / 100 && loaded < task.size) return
-            reported = loaded
-            patchUpload(task.id, { loaded: Math.min(loaded, task.size) })
-          },
-          controller.signal
-        )
-        .then(() => {
-          patchUpload(task.id, { state: "done", loaded: task.size })
-          refresh()
-        })
-        .catch((cause: unknown) => {
-          if (cause instanceof DOMException && cause.name === "AbortError")
-            patchUpload(task.id, { state: "cancelled" })
-          else patchUpload(task.id, { state: "failed", error: actionMessage(cause) })
-        })
-    }
-  }, [uploads, workspace]) // eslint-disable-line react-hooks/exhaustive-deps
-  const cancelUpload = (id: string) => {
-    const job = uploadJobs.current.get(id)
-    if (job?.controller) job.controller.abort()
-    else patchUpload(id, { state: "cancelled" })
-  }
-  const cancelAllUploads = () =>
-    uploads.filter(uploadActive).forEach((task) => cancelUpload(task.id))
-  const retryUpload = (id: string) => {
-    const job = uploadJobs.current.get(id)
-    if (job) delete job.controller
-    patchUpload(id, { state: "queued", loaded: 0, error: undefined })
-  }
-  const closeUploads = () => {
-    uploadJobs.current.clear()
-    setUploads([])
-  }
-  // Leaving the page would drop the uploads: ask first, for tab closes and in-app links.
-  useEffect(() => {
-    if (!uploading) return
-    const unload = (event: BeforeUnloadEvent) => {
-      event.preventDefault()
-      event.returnValue = ""
-    }
-    const click = (event: MouseEvent) => {
-      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-      const anchor =
-        event.target instanceof Element
-          ? event.target.closest<HTMLAnchorElement>("a[href]")
-          : null
-      if (!anchor || anchor.hasAttribute("download") || (anchor.target && anchor.target !== "_self")) return
-      const url = new URL(anchor.href, location.href)
-      if (url.origin !== location.origin) return
-      const stays =
-        url.pathname === location.pathname &&
-        new URLSearchParams(url.search).get("view") ===
-          new URLSearchParams(location.search).get("view")
-      if (stays) return
-      if (window.confirm(tf("leaveWhileUploading"))) return
-      event.preventDefault()
-      event.stopImmediatePropagation()
-    }
-    window.addEventListener("beforeunload", unload)
-    document.addEventListener("click", click, true)
-    return () => {
-      window.removeEventListener("beforeunload", unload)
-      document.removeEventListener("click", click, true)
-    }
-  }, [uploading, tf])
-  // Unmounting (after confirming to leave) stops whatever is still going.
-  useEffect(
-    () => () => {
-      uploadJobs.current.forEach((job) => job.controller?.abort())
-    },
-    []
-  )
+  const enqueueUpload = uploads.enqueue
   const setDirectoryLocation = (id: string | null, replace = false) =>
     setSearchParams(
       (current) => {
@@ -855,15 +753,7 @@ export function FilesPage({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      <UploadPanel
-        tasks={uploads}
-        collapsed={uploadsCollapsed}
-        onToggle={() => setUploadsCollapsed((value) => !value)}
-        onCancel={cancelUpload}
-        onRetry={retryUpload}
-        onCancelAll={cancelAllUploads}
-        onClose={closeUploads}
-      />
+      <UploadPanel {...uploads.panel} />
     </>
   )
 }

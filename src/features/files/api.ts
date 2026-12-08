@@ -148,7 +148,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 /** Uploads with progress (fetch cannot report how much of a body went out). */
-function send<T>(path: string, body: FormData, onProgress?: (loaded: number) => void, signal?: AbortSignal): Promise<T> {
+export function send<T>(path: string, body: FormData, onProgress?: (loaded: number) => void, signal?: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     if (signal?.aborted) return reject(new DOMException("Aborted", "AbortError"));
     const xhr = new XMLHttpRequest();

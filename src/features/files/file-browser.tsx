@@ -168,6 +168,13 @@ export type FileBrowserProps = {
   sidebarFooter?: ReactNode | undefined
   /** File types the upload picker offers. */
   uploadAccept?: string | undefined
+  /** More things to do with an entry, in its menus after rename. */
+  nodeActions?: ((node: FileBrowserNode) => readonly {
+    key: string
+    label: string
+    icon: ReactNode
+    onSelect: () => void
+  }[]) | undefined
 }
 
 const rootScopeOrder: readonly FileBrowserRootScope[] = [
@@ -321,6 +328,7 @@ function FileBrowserBody({
   searchOnServer,
   sidebarFooter,
   uploadAccept,
+  nodeActions,
   selectionMode,
   setSelectionMode,
 }: FileBrowserProps & {
@@ -645,9 +653,11 @@ function FileBrowserBody({
         </h2>
         {rootGroups.map((group) => (
           <div key={group.scope} className="space-y-1">
-            <h3 className="px-2 text-xs font-medium text-muted-foreground">
-              {tf(rootScopeMessage(group.scope))}
-            </h3>
+            {rootGroups.length > 1 && (
+              <h3 className="px-2 text-xs font-medium text-muted-foreground">
+                {tf(rootScopeMessage(group.scope))}
+              </h3>
+            )}
             {group.roots.map((root) => (
               <Button
                 key={root.id}
@@ -831,9 +841,7 @@ function FileBrowserBody({
                                 const root = roots.find(
                                   (candidate) => candidate.id === item.id
                                 )
-                                return root
-                                  ? tf(rootNameMessage(root.scope))
-                                  : item.name
+                                return root ? rootLabel(root, tf) : item.name
                               })()
                             : item.name}
                         </span>
@@ -1406,6 +1414,15 @@ function FileBrowserBody({
                                       <Pencil className="mr-2 size-4" />
                                       {tf("rename")}
                                     </DropdownMenuItem>
+                                    {nodeActions?.(node).map((action) => (
+                                      <DropdownMenuItem
+                                        key={action.key}
+                                        onClick={action.onSelect}
+                                      >
+                                        {action.icon}
+                                        {action.label}
+                                      </DropdownMenuItem>
+                                    ))}
                                     <DropdownMenuSeparator />
                                     <DropdownMenuItem
                                       disabled={!onTrash}
@@ -1513,6 +1530,15 @@ function FileBrowserBody({
                                 <Pencil className="mr-2 size-4" />
                                 {tf("rename")}
                               </ContextMenuItem>
+                              {nodeActions?.(node).map((action) => (
+                                <ContextMenuItem
+                                  key={action.key}
+                                  onClick={action.onSelect}
+                                >
+                                  {action.icon}
+                                  {action.label}
+                                </ContextMenuItem>
+                              ))}
                               <ContextMenuSeparator />
                               <ContextMenuItem
                                 disabled={!onTrash}
