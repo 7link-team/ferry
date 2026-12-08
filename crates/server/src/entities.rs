@@ -2851,6 +2851,8 @@ pub mod work_items {
         pub blocked_reason: String,
         pub conversation_id: i64,
         pub rank: String,
+        pub iteration_id: i64,
+        pub milestone_id: i64,
         pub created_at: i64,
         pub created_by: i64,
         pub updated_at: i64,
@@ -2941,6 +2943,57 @@ pub mod knowledge_doc_versions {
         pub body: String,
         pub created_at: i64,
         pub created_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod milestones {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "milestones")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        pub name: String,
+        pub description: String,
+        pub status: String,
+        pub start_date: String,
+        pub due_date: String,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+        pub deleted_at: i64,
+        pub deleted_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod iterations {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "iterations")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        pub name: String,
+        pub description: String,
+        pub status: String,
+        pub start_date: String,
+        pub due_date: String,
+        pub milestone_id: i64,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+        pub deleted_at: i64,
+        pub deleted_by: i64,
     }
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}

@@ -7,6 +7,10 @@ import { Button } from "../../shared/ui/button";
 import { InlineAlert, RetryButton } from "../../shared/ui/inline-alert";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../shared/ui/dropdown-menu";
 import { KnowledgeView } from "./KnowledgeView";
+import { IterationsView } from "./IterationsView";
+import { milestoneListConfig } from "./MilestoneList";
+import { PlanDialog, type PlanKind, type PlanValue } from "./PlanDialog";
+import { RoadmapView } from "./RoadmapView";
 import { KindIcon } from "./StatusBadge";
 import { collaborationApi } from "./api";
 import { AssigneePicker } from "./AssigneePicker";
@@ -17,7 +21,7 @@ import { OverviewView } from "./OverviewView";
 import { WorkItemDrawer } from "./WorkItemDrawer";
 import { workItemListConfig } from "./WorkItemList";
 import type { ListConfig } from "../../shared/resources/types";
-import { ct, KINDS, listConditions, PRIORITIES, type Assignee, type Filters, type Kind, type Section, type ViewProps, type WorkItem } from "./types";
+import { ct, KINDS, listConditions, PRIORITIES, type Assignee, type Filters, type Kind, type Iteration, type Milestone, type Section, type ViewProps, type WorkItem } from "./types";
 
 const selectClass = "min-h-11 w-full min-w-0 rounded-md border bg-background px-2 text-base sm:min-h-9 sm:text-sm";
 const toolbarSelect = "min-h-11 min-w-0 max-w-full rounded-md border bg-background px-2 text-base sm:min-h-8 sm:w-44 sm:text-sm";
@@ -40,7 +44,7 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
   /** A link to a section with these query values. */
   sectionHref: (section: Section, query: Record<string, string>) => string;
   /** Renders the shared resource table for a type's list. */
-  table: (config: ListConfig<WorkItem>, refreshKey: number) => ReactNode;
+  table: <T,>(config: ListConfig<T>, refreshKey: number) => ReactNode;
 }) {
   const timezone = useWorkspaceTimezone();
   const [goal, setGoal] = useQueryValue("goal", "");
@@ -54,6 +58,10 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
   /** A key number from the overview (blocked/overdue/due this week) narrowing the list. */
   const [focus, setFocus] = useQueryValue("focus", "");
   const [docId, setDocId] = useQueryValue("doc", "");
+  const [iterationId, setIterationId] = useQueryValue("iteration", "");
+  const [milestones, setMilestones] = useState<Milestone[]>([]);
+  const [iterations, setIterations] = useState<Iteration[]>([]);
+  const [planning, setPlanning] = useState<{ kind: PlanKind; value: PlanValue } | null>(null);
   const [parents, setParents] = useState<WorkItem[]>([]);
   const [assignees, setAssignees] = useState<Assignee[]>([]);
   const [error, setError] = useState("");
@@ -61,12 +69,15 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
 
   const loadOptions = useCallback(async () => {
     try {
-      const [goals, requirements, people] = await Promise.all([
+      const [goals, requirements, people, plannedMilestones, plannedIterations] = await Promise.all([
         collaborationApi.list(workspace, { kind: "goal", page_size: "200", sort: "number" }),
         collaborationApi.list(workspace, { kind: "requirement", page_size: "200", sort: "number" }),
         collaborationApi.assignees(workspace),
+        collaborationApi.milestones(workspace),
+        collaborationApi.iterations(workspace),
       ]);
-      setParents([...goals.items, ...requirements.items]); setAssignees(people.items); setError("");
+      setParents([...goals.items, ...requirements.items]); setAssignees(people.items);
+      setMilestones(plannedMilestones.items); setIterations(plannedIterations.items); setError("");
     } catch (failure) { setError(errorText(failure)); }
   }, [workspace]);
   useEffect(() => { void loadOptions(); }, [loadOptions]);
@@ -109,6 +120,8 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
     docHref={docHref}
     permissions={permissions}
     parents={parents}
+    milestones={milestones}
+    iterations={iterations}
     assignees={assignees}
     conversationHref={conversationHref}
     onClose={() => setOpened("")}
@@ -125,6 +138,23 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
   // The toolbar reads the latest filters and options through this render.
   }), [conditions, open, goals, assignees, canCreate, kind]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const plan = (kind: PlanKind, value: PlanValue) => setPlanning({ kind, value });
+  const planDialog = planning && <PlanDialog workspace={workspace} kind={planning.kind} value={planning.value} milestones={milestones} permissions={permissions} onClose={() => setPlanning(null)} onSaved={changed} />;
+  if (section === "roadmap") return <>
+    {alert}
+    <RoadmapView workspace={workspace} permissions={permissions} refreshKey={refreshKey} changed={changed} plan={plan} showIteration={id => goTo("iterations", { iteration: id })} openItem={setOpened} />
+    {drawer}{planDialog}
+  </>;
+  if (section === "iterations") return <>
+    {alert}
+    <IterationsView {...props} iterations={iterations} milestones={milestones} selected={iterationId} select={setIterationId} plan={plan} />
+    {drawer}{planDialog}
+  </>;
+  if (section === "milestones") return <div className="flex min-h-min min-w-0 flex-col gap-2">
+    {alert}
+    {table({ ...milestoneListConfig(row => plan("milestones", row)), toolbar: { content: { render: () => permissions.has("collaboration.create") && <Button type="button" size="sm" className="min-h-11 sm:min-h-8" onClick={() => plan("milestones", {})}><Plus className="size-4" />{ct("plan.newMilestone")}</Button> } } }, refreshKey)}
+    {planDialog}
+  </div>;
   if (section === "knowledge") return <KnowledgeView workspace={workspace} permissions={permissions} selected={docId} select={setDocId} docHref={docHref} itemHref={itemHref} />;
 
   // A type's list fills the page like every other resource list: this element

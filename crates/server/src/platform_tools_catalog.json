@@ -3265,6 +3265,138 @@
     "permission": "holes.update"
   },
   {
+    "path": "/iterations",
+    "method": "GET",
+    "handler": "planning::list_iterations",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn list_iterations(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(raw): Query<HashMap<String, String>>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "Iterations, by start date; `milestone_id` narrows to one milestone.",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "q",
+        "kind": "search"
+      },
+      {
+        "name": "page",
+        "kind": "page"
+      },
+      {
+        "name": "page_size",
+        "kind": "page_size"
+      },
+      {
+        "name": "sort",
+        "kind": "sort",
+        "options": [
+          "start_date",
+          "-start_date",
+          "due_date",
+          "-due_date",
+          "name",
+          "-name",
+          "created_at",
+          "-created_at",
+          "updated_at",
+          "-updated_at"
+        ]
+      },
+      {
+        "name": "status",
+        "kind": "filter"
+      },
+      {
+        "name": "milestone_id",
+        "kind": "filter"
+      }
+    ]
+  },
+  {
+    "path": "/iterations",
+    "method": "POST",
+    "handler": "planning::create_iteration",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn create_iteration(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(body): Json<PlanBody>,\n) -> Result<(StatusCode, Json<Value>)>",
+    "definitions": [
+      "struct PlanBody {\n    name: Option<String>,\n    description: Option<String>,\n    status: Option<String>,\n    start_date: Option<String>,\n    due_date: Option<String>,\n    /// Iterations only: the milestone they belong to.\n    milestone_id: Option<Id>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.create"
+    ],
+    "permission": "collaboration.create"
+  },
+  {
+    "path": "/iterations/{id}",
+    "method": "DELETE",
+    "handler": "planning::remove_iteration",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn remove_iteration(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<StatusCode>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.delete"
+    ],
+    "documentation": "Deleting an iteration returns its items to the unplanned pool.",
+    "permission": "collaboration.delete"
+  },
+  {
+    "path": "/iterations/{id}",
+    "method": "GET",
+    "handler": "planning::get_iteration",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn get_iteration(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/iterations/{id}",
+    "method": "PATCH",
+    "handler": "planning::update_iteration",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn update_iteration(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<PlanBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct PlanBody {\n    name: Option<String>,\n    description: Option<String>,\n    status: Option<String>,\n    start_date: Option<String>,\n    due_date: Option<String>,\n    /// Iterations only: the milestone they belong to.\n    milestone_id: Option<Id>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.update"
+    ],
+    "permission": "collaboration.update"
+  },
+  {
+    "path": "/iterations/{id}/burndown",
+    "method": "GET",
+    "handler": "planning::burndown",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn burndown(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "Remaining tasks and defects at the end of each day of the iteration, with\nthe ideal straight line. Days after today have no remaining count.",
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/iterations/{id}/carry-over",
+    "method": "POST",
+    "handler": "planning::carry_over",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn carry_over(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<CarryBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct CarryBody {\n    /// Where unfinished items go; \"0\" returns them to the unplanned pool.\n    to_iteration_id: Id,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.update"
+    ],
+    "documentation": "Moves the iteration's unfinished tasks and defects to another iteration\n(or the unplanned pool), recording the move on each item.",
+    "permission": "collaboration.update"
+  },
+  {
     "path": "/knowledge-docs",
     "method": "GET",
     "handler": "knowledge::list",
@@ -3676,6 +3808,105 @@
     "permission_checks": [
       "members.update"
     ]
+  },
+  {
+    "path": "/milestones",
+    "method": "GET",
+    "handler": "planning::list_milestones",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn list_milestones(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(raw): Query<HashMap<String, String>>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "q",
+        "kind": "search"
+      },
+      {
+        "name": "page",
+        "kind": "page"
+      },
+      {
+        "name": "page_size",
+        "kind": "page_size"
+      },
+      {
+        "name": "sort",
+        "kind": "sort",
+        "options": [
+          "due_date",
+          "-due_date",
+          "start_date",
+          "-start_date",
+          "name",
+          "-name",
+          "created_at",
+          "-created_at",
+          "updated_at",
+          "-updated_at"
+        ]
+      },
+      {
+        "name": "status",
+        "kind": "filter"
+      }
+    ]
+  },
+  {
+    "path": "/milestones",
+    "method": "POST",
+    "handler": "planning::create_milestone",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn create_milestone(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(body): Json<PlanBody>,\n) -> Result<(StatusCode, Json<Value>)>",
+    "definitions": [
+      "struct PlanBody {\n    name: Option<String>,\n    description: Option<String>,\n    status: Option<String>,\n    start_date: Option<String>,\n    due_date: Option<String>,\n    /// Iterations only: the milestone they belong to.\n    milestone_id: Option<Id>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.create"
+    ],
+    "permission": "collaboration.create"
+  },
+  {
+    "path": "/milestones/{id}",
+    "method": "DELETE",
+    "handler": "planning::remove_milestone",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn remove_milestone(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<StatusCode>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.delete"
+    ],
+    "documentation": "A milestone with iterations stays; goals and requirements that targeted\nit become unscheduled.",
+    "permission": "collaboration.delete"
+  },
+  {
+    "path": "/milestones/{id}",
+    "method": "GET",
+    "handler": "planning::get_milestone",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn get_milestone(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/milestones/{id}",
+    "method": "PATCH",
+    "handler": "planning::update_milestone",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn update_milestone(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<PlanBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct PlanBody {\n    name: Option<String>,\n    description: Option<String>,\n    status: Option<String>,\n    start_date: Option<String>,\n    due_date: Option<String>,\n    /// Iterations only: the milestone they belong to.\n    milestone_id: Option<Id>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.update"
+    ],
+    "permission": "collaboration.update"
   },
   {
     "path": "/native-sessions",
@@ -5384,6 +5615,19 @@
     "permission": "conversations.read"
   },
   {
+    "path": "/roadmap",
+    "method": "GET",
+    "handler": "planning::roadmap",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn roadmap(State(s): State<AppState>, scope: Scope) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "Milestones by date with their iterations and the goals and requirements\ndue for them; goals and requirements with no milestone come last.",
+    "permission": "collaboration.read"
+  },
+  {
     "path": "/roles",
     "method": "GET",
     "handler": "accounts::workspace_admin::roles",
@@ -5983,6 +6227,14 @@
       {
         "name": "parent_id",
         "kind": "filter"
+      },
+      {
+        "name": "iteration_id",
+        "kind": "filter"
+      },
+      {
+        "name": "milestone_id",
+        "kind": "filter"
       }
     ]
   },
@@ -5993,7 +6245,7 @@
     "source": "crates/server/src/collaboration/mod.rs",
     "signature": "async fn create(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(body): Json<Body>,\n) -> Result<(StatusCode, Json<Value>)>",
     "definitions": [
-      "struct Body {\n    kind: Option<String>,\n    parent_id: Option<Id>,\n    title: Option<String>,\n    description: Option<String>,\n    priority: Option<String>,\n    severity: Option<String>,\n    assignee_kind: Option<String>,\n    assignee_id: Option<Id>,\n    start_date: Option<String>,\n    due_date: Option<String>,\n    estimate_minutes: Option<i32>,\n    blocked_reason: Option<String>,\n}"
+      "struct Body {\n    kind: Option<String>,\n    parent_id: Option<Id>,\n    title: Option<String>,\n    description: Option<String>,\n    priority: Option<String>,\n    severity: Option<String>,\n    assignee_kind: Option<String>,\n    assignee_id: Option<Id>,\n    start_date: Option<String>,\n    due_date: Option<String>,\n    estimate_minutes: Option<i32>,\n    blocked_reason: Option<String>,\n    /// Tasks and defects: the iteration they are planned in (\"0\" for none).\n    iteration_id: Option<Id>,\n    /// Goals and requirements: the milestone they are due for (\"0\" for none).\n    milestone_id: Option<Id>,\n}"
     ],
     "permission_checks": [
       "collaboration.create"
@@ -6080,7 +6332,7 @@
     "source": "crates/server/src/collaboration/mod.rs",
     "signature": "async fn update(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<Body>,\n) -> Result<Json<Value>>",
     "definitions": [
-      "struct Body {\n    kind: Option<String>,\n    parent_id: Option<Id>,\n    title: Option<String>,\n    description: Option<String>,\n    priority: Option<String>,\n    severity: Option<String>,\n    assignee_kind: Option<String>,\n    assignee_id: Option<Id>,\n    start_date: Option<String>,\n    due_date: Option<String>,\n    estimate_minutes: Option<i32>,\n    blocked_reason: Option<String>,\n}"
+      "struct Body {\n    kind: Option<String>,\n    parent_id: Option<Id>,\n    title: Option<String>,\n    description: Option<String>,\n    priority: Option<String>,\n    severity: Option<String>,\n    assignee_kind: Option<String>,\n    assignee_id: Option<Id>,\n    start_date: Option<String>,\n    due_date: Option<String>,\n    estimate_minutes: Option<i32>,\n    blocked_reason: Option<String>,\n    /// Tasks and defects: the iteration they are planned in (\"0\" for none).\n    iteration_id: Option<Id>,\n    /// Goals and requirements: the milestone they are due for (\"0\" for none).\n    milestone_id: Option<Id>,\n}"
     ],
     "permission_checks": [
       "collaboration.update"

@@ -17,7 +17,7 @@ afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi
 const item = (id: string, status: WorkItem["status"], rank: string): WorkItem => ({
   id, number: Number(id), kind: "task", parent_id: "0", title: `Card ${id}`, description: "", status, priority: "medium", severity: "",
   assignee_kind: "", assignee_id: "0", assignee: null, start_date: "", due_date: "", estimate_minutes: 0, blocked_reason: "", blocked: null,
-  conversation_id: "0", conversation_state: null, rank, progress: null, overdue: false, created_at: 1, created_by: "1", updated_at: 1, closed_at: 0,
+  conversation_id: "0", conversation_state: null, rank, iteration_id: "0", milestone_id: "0", progress: null, overdue: false, created_at: 1, created_by: "1", updated_at: 1, closed_at: 0,
 });
 const items = [item("1", "todo", "a"), item("2", "todo", "b"), item("3", "in_progress", "a"), item("4", "done", "a")];
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });

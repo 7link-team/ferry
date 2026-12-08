@@ -14,14 +14,14 @@ import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
 import { collaborationApi } from "./api";
 import { BlockedBadge, KindIcon, StatusBadge } from "./StatusBadge";
 import { blankDraft, changes, draftOf, WorkItemForm, type Draft } from "./WorkItemForm";
-import { ct, nextStatuses, statusLabel, type Assignee, type Kind, type WorkItem, type WorkItemEvent } from "./types";
+import { ct, nextStatuses, statusLabel, type Assignee, type Iteration, type Kind, type Milestone, type WorkItem, type WorkItemEvent } from "./types";
 
 /** Who may hand an item to its Agent, and when (design §10 状态操作). */
 export const canExecute = (item: WorkItem, permissions: Set<string>) =>
   item.kind !== "goal" && item.assignee_kind === "agent" && !["done", "closed"].includes(item.status)
   && permissions.has("collaboration.update") && permissions.has("conversations.run");
 
-export function WorkItemDrawer({ workspace, id, create, permissions, parents, assignees, conversationHref, docHref, onClose, onChanged }: {
+export function WorkItemDrawer({ workspace, id, create, permissions, parents, milestones = [], iterations = [], assignees, conversationHref, docHref, onClose, onChanged }: {
   workspace: string;
   /** Existing item, or null with `create` for a new one. */
   id: string | null;
@@ -29,6 +29,8 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, as
   permissions: Set<string>;
   /** Goals and requirements, for the parent field. */
   parents: WorkItem[];
+  milestones?: Milestone[] | undefined;
+  iterations?: Iteration[] | undefined;
   assignees: Assignee[];
   conversationHref: (id: string) => string;
   /** Where a `doc:` link opens (the knowledge base). */
@@ -127,7 +129,7 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, as
                 {permissions.has("collaboration.update") && permissions.has("conversations.read") && <Button variant="outline" size="sm" className="min-h-11 md:min-h-8" disabled={busy} onClick={() => void act(async () => { await collaborationApi.join(workspace, item.id); }, ct("joined"))}><UserPlus className="size-4" />{ct("join")}</Button>}
               </div>}
             </section>}
-            <WorkItemForm workspace={workspace} docHref={docHref} draft={draft} parents={parents.filter(g => g.id !== id)} assignees={assignees} readOnly={!editable} onChange={setDraft} />
+            <WorkItemForm workspace={workspace} docHref={docHref} milestones={milestones} iterations={iterations} draft={draft} parents={parents.filter(g => g.id !== id)} assignees={assignees} readOnly={!editable} onChange={setDraft} />
             {item && <section className="mt-6" aria-label={ct("history")}>
               <h2 className="mb-2 text-sm font-semibold">{ct("history")}</h2>
               {!events.length ? <p className="text-sm text-muted-foreground">{ct("noHistory")}</p> : <ol className="space-y-1.5 text-sm">

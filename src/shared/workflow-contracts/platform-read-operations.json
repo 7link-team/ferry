@@ -1219,6 +1219,56 @@
     "path": "/holes/{id}"
   },
   {
+    "path": "/iterations",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "q",
+        "kind": "search"
+      },
+      {
+        "name": "page",
+        "kind": "page"
+      },
+      {
+        "name": "page_size",
+        "kind": "page_size"
+      },
+      {
+        "name": "sort",
+        "kind": "sort",
+        "options": [
+          "start_date",
+          "-start_date",
+          "due_date",
+          "-due_date",
+          "name",
+          "-name",
+          "created_at",
+          "-created_at",
+          "updated_at",
+          "-updated_at"
+        ]
+      },
+      {
+        "name": "status",
+        "kind": "filter"
+      },
+      {
+        "name": "milestone_id",
+        "kind": "filter"
+      }
+    ]
+  },
+  {
+    "path": "/iterations/{id}",
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/iterations/{id}/burndown",
+    "permission": "collaboration.read"
+  },
+  {
     "path": "/knowledge-docs",
     "permission": "collaboration.read",
     "query": [
@@ -1365,6 +1415,48 @@
   {
     "path": "/members/{id}",
     "permission": "members.read"
+  },
+  {
+    "path": "/milestones",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "q",
+        "kind": "search"
+      },
+      {
+        "name": "page",
+        "kind": "page"
+      },
+      {
+        "name": "page_size",
+        "kind": "page_size"
+      },
+      {
+        "name": "sort",
+        "kind": "sort",
+        "options": [
+          "due_date",
+          "-due_date",
+          "start_date",
+          "-start_date",
+          "name",
+          "-name",
+          "created_at",
+          "-created_at",
+          "updated_at",
+          "-updated_at"
+        ]
+      },
+      {
+        "name": "status",
+        "kind": "filter"
+      }
+    ]
+  },
+  {
+    "path": "/milestones/{id}",
+    "permission": "collaboration.read"
   },
   {
     "path": "/native-sessions",
@@ -1951,6 +2043,10 @@
     "permission": "conversations.read"
   },
   {
+    "path": "/roadmap",
+    "permission": "collaboration.read"
+  },
+  {
     "path": "/roles",
     "permission": "roles.read",
     "query": [
@@ -2181,6 +2277,14 @@
       },
       {
         "name": "parent_id",
+        "kind": "filter"
+      },
+      {
+        "name": "iteration_id",
+        "kind": "filter"
+      },
+      {
+        "name": "milestone_id",
         "kind": "filter"
       }
     ]

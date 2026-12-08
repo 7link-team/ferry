@@ -544,6 +544,7 @@ jobs:
           python3 .github/scripts/annotate-failures.py --run node scripts/test-list-fill-ui.mjs
           python3 .github/scripts/annotate-failures.py --run node scripts/test-knowledge-ui.mjs
           python3 .github/scripts/annotate-failures.py --run node scripts/test-new-conversation-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node scripts/test-planning-ui.mjs
           python3 .github/scripts/annotate-failures.py --run node scripts/test-resource-details-ui.mjs
           python3 .github/scripts/annotate-failures.py --run node scripts/test-pipeline-run-detail-ui.mjs
           python3 .github/scripts/annotate-failures.py --run node scripts/test-select-refresh-ui.mjs

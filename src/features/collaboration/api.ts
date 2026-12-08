@@ -1,5 +1,5 @@
 import { api } from "../../shared/api/api";
-import type { Assignee, Overview, Status, WorkItem, WorkItemEvent } from "./types";
+import type { Assignee, Iteration, Milestone, Overview, Roadmap, Status, WorkItem, WorkItemEvent } from "./types";
 
 const base = (workspace: string) => `/workspaces/${encodeURIComponent(workspace)}`;
 const item = (workspace: string, id: string) => `${base(workspace)}/work-items/${encodeURIComponent(id)}`;
@@ -11,7 +11,8 @@ const query = (values: Record<string, string | undefined>) => {
   return text ? `?${text}` : "";
 };
 
-export type WorkItemInput = Partial<Pick<WorkItem, "kind" | "parent_id" | "title" | "description" | "priority" | "severity" | "assignee_kind" | "assignee_id" | "start_date" | "due_date" | "estimate_minutes" | "blocked_reason">>;
+export type WorkItemInput = Partial<Pick<WorkItem, "kind" | "parent_id" | "title" | "description" | "priority" | "severity" | "assignee_kind" | "assignee_id" | "start_date" | "due_date" | "estimate_minutes" | "blocked_reason" | "iteration_id" | "milestone_id">>;
+export type PlanInput = Partial<Pick<Iteration, "name" | "description" | "start_date" | "due_date" | "milestone_id">> & { status?: string };
 
 export const collaborationApi = {
   list: (workspace: string, filters: Record<string, string | undefined>) =>
@@ -29,5 +30,18 @@ export const collaborationApi = {
   events: (workspace: string, id: string) => api<{ items: WorkItemEvent[] }>(`${item(workspace, id)}/events`),
   overview: (workspace: string, filters: Record<string, string | undefined>) =>
     api<Overview>(`${base(workspace)}/work-items-overview${query(filters)}`),
+  milestones: (workspace: string) => api<{ items: Milestone[] }>(`${base(workspace)}/milestones?page_size=200`),
+  iterations: (workspace: string, milestone?: string) =>
+    api<{ items: Iteration[] }>(`${base(workspace)}/iterations${query({ page_size: "200", milestone_id: milestone })}`),
+  savePlan: (workspace: string, kind: "milestones" | "iterations", id: string | null, body: PlanInput) =>
+    id ? api<Milestone & Iteration>(`${base(workspace)}/${kind}/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) })
+      : api<Milestone & Iteration>(`${base(workspace)}/${kind}`, post(body)),
+  removePlan: (workspace: string, kind: "milestones" | "iterations", id: string) =>
+    api<void>(`${base(workspace)}/${kind}/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  carryOver: (workspace: string, id: string, to: string) =>
+    api<{ moved: number }>(`${base(workspace)}/iterations/${encodeURIComponent(id)}/carry-over`, post({ to_iteration_id: to })),
+  burndown: (workspace: string, id: string) =>
+    api<{ total: number; today: string; days: { day: string; remaining: number | null; ideal: number }[] }>(`${base(workspace)}/iterations/${encodeURIComponent(id)}/burndown`),
+  roadmap: (workspace: string) => api<Roadmap>(`${base(workspace)}/roadmap`),
   assignees: (workspace: string) => api<{ items: Assignee[] }>(`${base(workspace)}/work-items-assignees`),
 };

@@ -10,9 +10,10 @@ export const SEVERITIES = ["critical", "major", "minor"] as const;
  * glance with quick actions; each type then has its own managed list.
  */
 export const VIEW_SECTIONS = ["overview", "board", "calendar"] as const;
-export const SECTIONS = [...VIEW_SECTIONS, ...KINDS, "knowledge"] as const;
+export const PLAN_SECTIONS = ["roadmap", "iterations", "milestones"] as const;
+export const SECTIONS = [...VIEW_SECTIONS, ...PLAN_SECTIONS, ...KINDS, "knowledge"] as const;
 /** Each section's menu key, which is also its `?view=` value. */
-export const SECTION_KEYS = { overview: "overview", board: "board", calendar: "calendar", goal: "goals", requirement: "requirements", task: "tasks", defect: "defects", knowledge: "knowledge" } as const;
+export const SECTION_KEYS = { overview: "overview", board: "board", calendar: "calendar", goal: "goals", requirement: "requirements", task: "tasks", defect: "defects", knowledge: "knowledge", roadmap: "roadmap", iterations: "iterations", milestones: "milestones" } as const;
 
 export type Kind = typeof KINDS[number];
 /** Goals and requirements hold other items; their progress comes from them. */
@@ -63,6 +64,10 @@ export interface WorkItem {
   conversation_id: string;
   conversation_state: "active" | "archived" | "interrupted" | "deleted" | null;
   rank: string;
+  /** Tasks and defects: their iteration; "0" when unplanned. */
+  iteration_id: string;
+  /** Goals and requirements: their milestone; "0" when unscheduled. */
+  milestone_id: string;
   progress: number | null;
   overdue: boolean;
   created_at: number;
@@ -92,6 +97,53 @@ export interface Overview {
   workload: { assignee: Assignee; days: { date: string; minutes: number }[]; unscheduled_count: number }[];
 }
 
+export interface PlanStats { total: number; done: number; estimate_minutes: number; done_estimate_minutes: number; progress: number }
+export const MILESTONE_STATUSES = ["planned", "active", "done", "cancelled"] as const;
+export const ITERATION_STATUSES = ["planned", "active", "done"] as const;
+
+export interface Milestone {
+  id: string;
+  name: string;
+  description: string;
+  status: typeof MILESTONE_STATUSES[number];
+  start_date: string;
+  due_date: string;
+  created_at: number;
+  updated_at: number;
+  iteration_count?: number;
+  stats?: PlanStats;
+}
+
+export interface Iteration {
+  id: string;
+  milestone_id: string;
+  milestone_name: string | null;
+  name: string;
+  description: string;
+  status: typeof ITERATION_STATUSES[number];
+  start_date: string;
+  due_date: string;
+  created_at: number;
+  updated_at: number;
+  stats: PlanStats;
+}
+
+export type RoadmapItem = Pick<WorkItem, "id" | "number" | "kind" | "title" | "status" | "progress" | "due_date" | "start_date" | "parent_id" | "overdue">;
+export interface Roadmap {
+  today: string;
+  milestones: (Milestone & { iterations: Iteration[]; items: RoadmapItem[] })[];
+  loose_iterations: Iteration[];
+  unscheduled: RoadmapItem[];
+}
+
+/** The iteration running today, else the next one, else the latest. */
+export function currentIteration(iterations: Iteration[], today: string): Iteration | undefined {
+  const sorted = [...iterations].sort((a, b) => a.start_date.localeCompare(b.start_date));
+  return sorted.find(i => i.start_date <= today && today <= i.due_date)
+    ?? sorted.find(i => i.start_date > today)
+    ?? sorted[sorted.length - 1];
+}
+
 /** Collaboration messages live in their own catalog namespace. */
 export const ct = (key: string, values?: TextValues) => commonText(`collaboration:${key}`, values);
 
@@ -117,11 +169,14 @@ export interface Filters {
   range: "week" | "month" | "custom";
   from: string;
   to: string;
+  /** One iteration's items only. */
+  iteration?: string | undefined;
 }
 
 /** List-endpoint conditions for the page filters. */
-export function listConditions(filters: Pick<Filters, "goal" | "assignee" | "kind" | "priority">): Record<string, string> {
+export function listConditions(filters: Pick<Filters, "goal" | "assignee" | "kind" | "priority" | "iteration">): Record<string, string> {
   const out: Record<string, string> = {};
+  if (filters.iteration) out.iteration_id = filters.iteration;
   // The goal's whole subtree, as the overview counts it.
   if (filters.goal) out.goal = filters.goal;
   if (filters.kind) out.kind = filters.kind;

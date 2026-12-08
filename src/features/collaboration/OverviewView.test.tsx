@@ -17,7 +17,7 @@ afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi
 const item = (id: number, values: Partial<WorkItem> = {}): WorkItem => ({
   id: String(id), number: id, kind: "task", parent_id: "1", title: `Item ${id}`, description: "", status: "in_progress", priority: "medium", severity: "",
   assignee_kind: "", assignee_id: "0", assignee: null, start_date: "2026-12-08", due_date: "2026-12-10", estimate_minutes: 0, blocked_reason: "", blocked: null,
-  conversation_id: "0", conversation_state: null, rank: "V", progress: null, overdue: false, created_at: 1, created_by: "1", updated_at: 1, closed_at: 0, ...values,
+  conversation_id: "0", conversation_state: null, rank: "V", iteration_id: "0", milestone_id: "0", progress: null, overdue: false, created_at: 1, created_by: "1", updated_at: 1, closed_at: 0, ...values,
 });
 const goal = item(1, { kind: "goal", parent_id: "0", title: "Launch", progress: 40, due_date: "2026-12-12", start_date: "" });
 const overview = (items: WorkItem[] = [item(2), item(3, { blocked: { kind: "manual", reason: "waiting for keys" }, blocked_reason: "waiting for keys" })]): Overview => ({

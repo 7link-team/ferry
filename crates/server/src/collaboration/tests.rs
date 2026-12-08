@@ -1595,3 +1595,212 @@ mod knowledge_base {
         assert!(!left.contains(&unused));
     }
 }
+
+mod planning_flow {
+    use super::*;
+    use crate::collaboration::planning;
+
+    async fn plan(
+        s: &AppState,
+        scope: Scope,
+        path: &str,
+        body: Value,
+    ) -> crate::error::Result<Value> {
+        let body = serde_json::from_value(body).unwrap();
+        let result = if path == "milestones" {
+            planning::create_milestone(State(s.clone()), scope, Json(body)).await
+        } else {
+            planning::create_iteration(State(s.clone()), scope, Json(body)).await
+        };
+        result.map(|(_, Json(v))| v)
+    }
+
+    #[tokio::test]
+    async fn milestones_hold_iterations_that_hold_tasks() {
+        let (_dir, s) = setup().await;
+        let v1 = plan(
+            &s,
+            admin(1),
+            "milestones",
+            json!({"name":"v1.0","due_date":"2026-12-31"}),
+        )
+        .await
+        .unwrap();
+        // An iteration needs both dates and a live milestone.
+        assert!(
+            plan(
+                &s,
+                admin(1),
+                "iterations",
+                json!({"name":"S1","milestone_id":v1["id"],"start_date":"2026-12-01"})
+            )
+            .await
+            .is_err()
+        );
+        assert!(plan(&s, admin(1), "iterations", json!({"name":"S1","milestone_id":"999","start_date":"2026-12-01","due_date":"2026-12-14"})).await.is_err());
+        let s1 = plan(&s, admin(1), "iterations", json!({"name":"S1","milestone_id":v1["id"],"start_date":"2026-12-01","due_date":"2026-12-14"})).await.unwrap();
+        let s2 = plan(&s, admin(1), "iterations", json!({"name":"S2","milestone_id":v1["id"],"start_date":"2026-12-15","due_date":"2026-12-28"})).await.unwrap();
+        assert!(
+            plan(&s, viewer(1), "milestones", json!({"name":"x"}))
+                .await
+                .is_err()
+        );
+
+        let goal = create_item(
+            &s,
+            admin(1),
+            json!({"kind":"goal","title":"Launch","milestone_id":v1["id"]}),
+        )
+        .await;
+        let req = create_item(&s, admin(1), json!({"kind":"requirement","title":"Login","parent_id":goal["id"],"milestone_id":v1["id"]})).await;
+        let a = create_item(&s, admin(1), json!({"kind":"task","title":"A","parent_id":req["id"],"iteration_id":s1["id"],"estimate_minutes":60})).await;
+        let b = create_item(
+            &s,
+            admin(1),
+            json!({"kind":"defect","title":"B","severity":"major","iteration_id":s1["id"]}),
+        )
+        .await;
+        assert_eq!(a["iteration_id"], s1["id"]);
+        // Tasks do not target milestones directly, and goals do not go into iterations.
+        assert!(
+            create(
+                State(s.clone()),
+                admin(1),
+                Json(
+                    serde_json::from_value(
+                        json!({"kind":"task","title":"x","milestone_id":v1["id"]})
+                    )
+                    .unwrap()
+                )
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            create(
+                State(s.clone()),
+                admin(1),
+                Json(
+                    serde_json::from_value(
+                        json!({"kind":"goal","title":"x","iteration_id":s1["id"]})
+                    )
+                    .unwrap()
+                )
+            )
+            .await
+            .is_err()
+        );
+        // Turning a task into a requirement drops its iteration.
+        let switched = patch(
+            &s,
+            admin(1),
+            id_of(&b),
+            json!({"kind":"requirement","severity":""}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(switched["iteration_id"], "0");
+        patch(
+            &s,
+            admin(1),
+            id_of(&b),
+            json!({"kind":"defect","severity":"major","iteration_id":s1["id"]}),
+        )
+        .await
+        .unwrap();
+
+        // Finish A, then carry the rest into S2.
+        move_to(&s, id_of(&a), "in_progress").await.unwrap();
+        move_to(&s, id_of(&a), "review").await.unwrap();
+        move_to(&s, id_of(&a), "done").await.unwrap();
+        let Json(read) =
+            planning::get_iteration(State(s.clone()), viewer(1), Path(("1".into(), id_of(&s1))))
+                .await
+                .unwrap();
+        assert_eq!(
+            (
+                read["stats"]["total"].as_u64(),
+                read["stats"]["done"].as_u64(),
+                read["stats"]["progress"].as_i64()
+            ),
+            (Some(2), Some(1), Some(50))
+        );
+        assert_eq!(read["milestone_name"], "v1.0");
+        let Json(moved) = planning::carry_over(
+            State(s.clone()),
+            admin(1),
+            Path(("1".into(), id_of(&s1))),
+            Json(serde_json::from_value(json!({"to_iteration_id": s2["id"]})).unwrap()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(moved["moved"], 1);
+        let Json(b_now) = get(State(s.clone()), admin(1), Path(("1".into(), id_of(&b))))
+            .await
+            .unwrap();
+        assert_eq!(b_now["iteration_id"], s2["id"]);
+        assert!(
+            events_of(&s, id_of(&b))
+                .await
+                .iter()
+                .any(|e| e.detail.contains("iteration_id"))
+        );
+        let Json(listed) = list(
+            State(s.clone()),
+            admin(1),
+            Query(HashMap::from([(
+                "iteration_id".into(),
+                s2["id"].as_str().unwrap().to_owned(),
+            )])),
+        )
+        .await
+        .unwrap();
+        assert_eq!(listed["total"], 1);
+
+        // Burndown: one item per day line, remaining counted only up to today.
+        let Json(burn) =
+            planning::burndown(State(s.clone()), viewer(1), Path(("1".into(), id_of(&s1))))
+                .await
+                .unwrap();
+        assert_eq!(burn["days"].as_array().unwrap().len(), 14);
+        assert_eq!(burn["total"], 1);
+        assert_eq!(burn["days"][0]["ideal"], 1.0);
+
+        // Roadmap: the milestone with both iterations and its goal and requirement.
+        let Json(map) = planning::roadmap(State(s.clone()), viewer(1))
+            .await
+            .unwrap();
+        let m = &map["milestones"][0];
+        assert_eq!(m["name"], "v1.0");
+        assert_eq!(m["iterations"].as_array().unwrap().len(), 2);
+        assert_eq!(m["items"].as_array().unwrap().len(), 2);
+        assert_eq!(map["unscheduled"].as_array().unwrap().len(), 0);
+
+        // A milestone with iterations stays; deleting an iteration frees its items.
+        assert!(
+            planning::remove_milestone(State(s.clone()), admin(1), Path(("1".into(), id_of(&v1))))
+                .await
+                .is_err()
+        );
+        planning::remove_iteration(State(s.clone()), admin(1), Path(("1".into(), id_of(&s2))))
+            .await
+            .unwrap();
+        let Json(b_now) = get(State(s.clone()), admin(1), Path(("1".into(), id_of(&b))))
+            .await
+            .unwrap();
+        assert_eq!(b_now["iteration_id"], "0");
+        planning::remove_iteration(State(s.clone()), admin(1), Path(("1".into(), id_of(&s1))))
+            .await
+            .unwrap();
+        planning::remove_milestone(State(s.clone()), admin(1), Path(("1".into(), id_of(&v1))))
+            .await
+            .unwrap();
+        let Json(g) = get(State(s.clone()), admin(1), Path(("1".into(), id_of(&goal))))
+            .await
+            .unwrap();
+        assert_eq!(g["milestone_id"], "0");
+        // Another workspace sees none of it.
+        let Json(other) = planning::roadmap(State(s.clone()), admin(2)).await.unwrap();
+        assert_eq!(other["milestones"].as_array().unwrap().len(), 0);
+    }
+}

@@ -7,6 +7,8 @@
   "collaboration.goal_has_children": "該目標下仍有 {count} 個工作項，請先移走或刪除。",
   "collaboration.doc_invalid": "文件無效。請檢查標題（1–200 字元）、內文（不超過 20 萬字元），上層必須是資料夾且不能成環（最多 6 層）。",
   "collaboration.folder_not_empty": "該資料夾下仍有 {count} 項，請先移走或刪除。",
+  "collaboration.plan_invalid": "里程碑或迭代無效。請檢查名稱（1–200 字元）、狀態和日期（YYYY-MM-DD，開始不晚於截止；迭代必須有開始和結束日期），所選里程碑或迭代須存在；任務和缺陷只能放進迭代，目標和需求只能指定里程碑。",
+  "collaboration.milestone_has_iterations": "該里程碑下仍有 {count} 個迭代，請先移走或刪除。",
   "collaboration.number_conflict": "編號被其他工作項佔用，請重試。",
   "collaboration.not_executable": "只有指派給 Agent 且未完成、未關閉的任務或缺陷才能交給 Agent 執行。",
   "collaboration.agent_busy": "Agent 正在處理，可進入會話查看。",

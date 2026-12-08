@@ -19,7 +19,7 @@ const item = (values: Partial<WorkItem> = {}): WorkItem => ({
   id: "11", number: 7, kind: "task", parent_id: "0", title: "Write docs", description: "", status: "todo", priority: "medium",
   severity: "", assignee_kind: "agent", assignee_id: "5", assignee: { kind: "agent", id: "5", name: "Builder", state: "enabled" },
   start_date: "", due_date: "", estimate_minutes: 0, blocked_reason: "", blocked: null, conversation_id: "0", conversation_state: null,
-  rank: "V", progress: null, overdue: false, created_at: 1, created_by: "1", updated_at: 1, closed_at: 0, ...values,
+  rank: "V", iteration_id: "0", milestone_id: "0", progress: null, overdue: false, created_at: 1, created_by: "1", updated_at: 1, closed_at: 0, ...values,
 });
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const all = new Set(["collaboration.read", "collaboration.create", "collaboration.update", "collaboration.delete", "conversations.read", "conversations.run"]);
@@ -48,6 +48,9 @@ it("puts collaboration between conversations and applications", () => {
     ["overview", "work-items", "overview", "collaboration.read"],
     ["board", "work-items", "board", "collaboration.read"],
     ["calendar", "work-items", "calendar", "collaboration.read"],
+    ["roadmap", "work-items", "roadmap", "collaboration.read"],
+    ["iterations", "work-items", "iterations", "collaboration.read"],
+    ["milestones", "work-items", "milestones", "collaboration.read"],
     ["goals", "work-items", "goals", "collaboration.read"],
     ["requirements", "work-items", "requirements", "collaboration.read"],
     ["tasks", "work-items", "tasks", "collaboration.read"],

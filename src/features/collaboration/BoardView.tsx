@@ -53,7 +53,7 @@ export function BoardView({ workspace, permissions, filters, refreshKey, open, c
       const data = await collaborationApi.list(workspace, { kind: "requirement,task,defect", ...conditions, sort: "rank", page_size: "200" });
       setItems(data.items); setError("");
     } catch (failure) { setError(errorText(failure)); }
-  }, [workspace, filters.goal, filters.assignee, filters.kind, filters.priority]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [workspace, filters.goal, filters.assignee, filters.kind, filters.priority, filters.iteration]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { void load(); }, [load, refreshKey]);
   useAutoRefresh(30, load);
 

@@ -7,6 +7,8 @@
   "collaboration.goal_has_children": "Matlamat ini masih mempunyai {count} item kerja. Alihkan atau padamkannya dahulu.",
   "collaboration.doc_invalid": "Dokumen tidak sah. Semak tajuk (1–200 aksara) dan kandungan (paling banyak 200,000 aksara); induk mesti folder, tanpa kitaran, paling dalam 6 aras.",
   "collaboration.folder_not_empty": "Folder ini masih mengandungi {count} item. Alihkan atau padamkannya dahulu.",
+  "collaboration.plan_invalid": "Pencapaian atau iterasi tidak sah. Semak nama (1–200 aksara), status dan tarikh (YYYY-MM-DD, mula tidak selepas tamat; iterasi perlukan kedua-duanya), dan pencapaian atau iterasi yang dipilih wujud. Tugas dan kecacatan masuk ke iterasi; matlamat dan keperluan menyasarkan pencapaian.",
+  "collaboration.milestone_has_iterations": "Pencapaian ini masih mempunyai {count} iterasi. Alihkan atau padamkannya dahulu.",
   "collaboration.number_conflict": "Item kerja lain mengambil nombor yang sama. Cuba lagi.",
   "collaboration.not_executable": "Hanya tugas atau kecacatan yang ditugaskan kepada Agent dan belum selesai atau ditutup boleh diserahkan kepada Agent.",
   "collaboration.agent_busy": "Agent sedang mengusahakannya. Buka perbualan untuk mengikuti.",

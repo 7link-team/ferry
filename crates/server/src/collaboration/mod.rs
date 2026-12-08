@@ -5,6 +5,7 @@ pub(crate) mod api;
 pub(crate) mod knowledge;
 pub(crate) mod model;
 pub(crate) mod overview;
+pub(crate) mod planning;
 pub(crate) mod rank;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -36,6 +37,35 @@ pub fn routes() -> Router<AppState> {
             "/{workspace}/work-items-assignees",
             get(api::assignee_options),
         )
+        .route(
+            "/{workspace}/milestones",
+            get(planning::list_milestones).post(planning::create_milestone),
+        )
+        .route(
+            "/{workspace}/milestones/{id}",
+            get(planning::get_milestone)
+                .patch(planning::update_milestone)
+                .delete(planning::remove_milestone),
+        )
+        .route(
+            "/{workspace}/iterations",
+            get(planning::list_iterations).post(planning::create_iteration),
+        )
+        .route(
+            "/{workspace}/iterations/{id}",
+            get(planning::get_iteration)
+                .patch(planning::update_iteration)
+                .delete(planning::remove_iteration),
+        )
+        .route(
+            "/{workspace}/iterations/{id}/carry-over",
+            post(planning::carry_over),
+        )
+        .route(
+            "/{workspace}/iterations/{id}/burndown",
+            get(planning::burndown),
+        )
+        .route("/{workspace}/roadmap", get(planning::roadmap))
         .route(
             "/{workspace}/knowledge-docs",
             get(knowledge::list).post(knowledge::create),

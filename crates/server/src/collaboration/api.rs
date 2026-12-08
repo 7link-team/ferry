@@ -43,6 +43,8 @@ const SPEC: Spec = Spec {
         "assignee_kind",
         "assignee_id",
         "parent_id",
+        "iteration_id",
+        "milestone_id",
     ],
     sortable: &[
         "number",
@@ -204,6 +206,8 @@ impl Ctx {
                 self.rooms.get(&row.conversation_id).map_or("deleted", String::as_str)
             }),
             "rank": row.rank,
+            "iteration_id": Id::from(row.iteration_id),
+            "milestone_id": Id::from(row.milestone_id),
             "progress": container(&row.kind).then(|| self.progress(row.id)),
             "overdue": model::overdue(status, &row.due_date, &self.today),
             "created_at": row.created_at,
@@ -455,6 +459,10 @@ pub struct Body {
     due_date: Option<String>,
     estimate_minutes: Option<i32>,
     blocked_reason: Option<String>,
+    /// Tasks and defects: the iteration they are planned in ("0" for none).
+    iteration_id: Option<Id>,
+    /// Goals and requirements: the milestone they are due for ("0" for none).
+    milestone_id: Option<Id>,
 }
 
 /// The editable fields of a work item, validated together.
@@ -472,6 +480,8 @@ struct Fields {
     due_date: String,
     estimate_minutes: i32,
     blocked_reason: String,
+    iteration_id: i64,
+    milestone_id: i64,
 }
 
 impl Fields {
@@ -489,6 +499,8 @@ impl Fields {
             due_date: row.due_date.clone(),
             estimate_minutes: row.estimate_minutes,
             blocked_reason: row.blocked_reason.clone(),
+            iteration_id: row.iteration_id,
+            milestone_id: row.milestone_id,
         }
     }
 
@@ -506,6 +518,8 @@ impl Fields {
             due_date: String::new(),
             estimate_minutes: 0,
             blocked_reason: String::new(),
+            iteration_id: 0,
+            milestone_id: 0,
         }
     }
 
@@ -518,6 +532,12 @@ impl Fields {
         if kind_changed {
             if self.kind != "defect" {
                 self.severity.clear();
+            }
+            // Containers target a milestone; tasks and defects sit in an iteration.
+            if container(&self.kind) {
+                self.iteration_id = 0;
+            } else {
+                self.milestone_id = 0;
             }
             if container(&self.kind) {
                 self.estimate_minutes = 0;
@@ -563,6 +583,12 @@ impl Fields {
         if let Some(v) = body.blocked_reason {
             self.blocked_reason = v.trim().to_owned();
         }
+        if let Some(v) = body.iteration_id {
+            self.iteration_id = i64::from(v);
+        }
+        if let Some(v) = body.milestone_id {
+            self.milestone_id = i64::from(v);
+        }
         self
     }
 
@@ -580,6 +606,11 @@ impl Fields {
             }
             && (0..=100_000).contains(&self.estimate_minutes)
             && (!goal || self.estimate_minutes == 0)
+            && (if goal {
+                self.iteration_id == 0
+            } else {
+                self.milestone_id == 0
+            })
             && self.blocked_reason.chars().count() <= 500
             && [&self.start_date, &self.due_date]
                 .iter()
@@ -601,6 +632,25 @@ impl Fields {
         }
         Ok(())
     }
+}
+
+/// A planned iteration or milestone must exist in this workspace.
+async fn check_plan(conn: &impl ConnectionTrait, workspace_id: Id, f: &Fields) -> Result<()> {
+    if f.iteration_id != 0
+        && super::planning::live_iteration(conn, workspace_id, f.iteration_id)
+            .await?
+            .is_none()
+    {
+        return Err(super::planning::plan_invalid());
+    }
+    if f.milestone_id != 0
+        && super::planning::live_milestone(conn, workspace_id, f.milestone_id)
+            .await?
+            .is_none()
+    {
+        return Err(super::planning::plan_invalid());
+    }
+    Ok(())
 }
 
 async fn check_assignee(conn: &impl ConnectionTrait, workspace_id: Id, f: &Fields) -> Result<()> {
@@ -715,6 +765,7 @@ pub async fn create(
         let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
         check_assignee(&tx, scope.workspace_id, &fields).await?;
         check_tree(&tx, scope.workspace_id, None, &fields).await?;
+        check_plan(&tx, scope.workspace_id, &fields).await?;
         let number: Option<i64> = items::Entity::find()
             .select_only()
             .column_as(items::Column::Number.max(), "number")
@@ -746,6 +797,8 @@ pub async fn create(
             blocked_reason: f.blocked_reason,
             conversation_id: 0,
             rank,
+            iteration_id: f.iteration_id,
+            milestone_id: f.milestone_id,
             created_at: now,
             created_by: by,
             updated_at: now,
@@ -825,6 +878,9 @@ pub async fn update(
     if after.parent_id != before.parent_id || after.kind != before.kind {
         check_tree(&tx, scope.workspace_id, Some(row.id), &after).await?;
     }
+    if (after.iteration_id, after.milestone_id) != (before.iteration_id, before.milestone_id) {
+        check_plan(&tx, scope.workspace_id, &after).await?;
+    }
     let by = i64::from(scope.user.id);
     let reassigned = (after.assignee_kind.as_str(), after.assignee_id)
         != (before.assignee_kind.as_str(), before.assignee_id);
@@ -841,6 +897,8 @@ pub async fn update(
     next.due_date = after.due_date.clone();
     next.estimate_minutes = after.estimate_minutes;
     next.blocked_reason = after.blocked_reason.clone();
+    next.iteration_id = after.iteration_id;
+    next.milestone_id = after.milestone_id;
     if reassigned {
         next.conversation_id = 0;
     }
@@ -880,6 +938,18 @@ pub async fn update(
         &after.start_date,
     );
     change(&mut updated, "due_date", &before.due_date, &after.due_date);
+    change(
+        &mut updated,
+        "iteration_id",
+        &Id::from(before.iteration_id),
+        &Id::from(after.iteration_id),
+    );
+    change(
+        &mut updated,
+        "milestone_id",
+        &Id::from(before.milestone_id),
+        &Id::from(after.milestone_id),
+    );
     change(
         &mut updated,
         "estimate_minutes",

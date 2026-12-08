@@ -3,18 +3,20 @@ import { Input } from "../../shared/ui/input";
 import { MarkdownField } from "./MarkdownField";
 import { AssigneePicker, assigneeValue, parseAssignee } from "./AssigneePicker";
 import type { WorkItemInput } from "./api";
-import { ct, hours, KINDS, PRIORITIES, SEVERITIES, type Assignee, type Kind, type WorkItem, isContainer } from "./types";
+import { ct, hours, KINDS, PRIORITIES, SEVERITIES, type Assignee, type Iteration, type Kind, type Milestone, type WorkItem, isContainer } from "./types";
 
-export type Draft = Required<Pick<WorkItemInput, "kind" | "parent_id" | "title" | "description" | "priority" | "severity" | "assignee_kind" | "assignee_id" | "start_date" | "due_date" | "estimate_minutes" | "blocked_reason">>;
+export type Draft = Required<Pick<WorkItemInput, "kind" | "parent_id" | "title" | "description" | "priority" | "severity" | "assignee_kind" | "assignee_id" | "start_date" | "due_date" | "estimate_minutes" | "blocked_reason" | "iteration_id" | "milestone_id">>;
 
 export const blankDraft = (kind: Kind = "task", parent_id = "0"): Draft => ({
   kind, parent_id, title: "", description: "", priority: "medium", severity: kind === "defect" ? "major" : "",
   assignee_kind: "", assignee_id: "0", start_date: "", due_date: "", estimate_minutes: 0, blocked_reason: "",
+  iteration_id: "0", milestone_id: "0",
 });
 export const draftOf = (item: WorkItem): Draft => ({
   kind: item.kind, parent_id: item.parent_id, title: item.title, description: item.description, priority: item.priority,
   severity: item.severity, assignee_kind: item.assignee_kind, assignee_id: item.assignee_id, start_date: item.start_date,
   due_date: item.due_date, estimate_minutes: item.estimate_minutes, blocked_reason: item.blocked_reason,
+  iteration_id: item.iteration_id ?? "0", milestone_id: item.milestone_id ?? "0",
 });
 
 /** Changing the type clears what the new type does not use (design §10 字段联动). */
@@ -22,6 +24,7 @@ export function switchKind(draft: Draft, kind: Kind): Draft {
   const next = { ...draft, kind };
   if (kind !== "defect") next.severity = "";
   else if (!next.severity) next.severity = "major";
+  if (isContainer(kind)) next.iteration_id = "0"; else next.milestone_id = "0";
   if (isContainer(kind)) {
     next.estimate_minutes = 0;
     if (next.assignee_kind === "agent") Object.assign(next, { assignee_kind: "", assignee_id: "0" });
@@ -43,13 +46,15 @@ function Field({ id, label, children, wide = false, help }: { id: string; label:
 }
 const control = "min-h-11 w-full min-w-0 rounded-md border bg-background px-2 text-base sm:min-h-9 sm:text-sm";
 
-export function WorkItemForm({ workspace, draft, parents, assignees, readOnly, docHref, onChange }: {
+export function WorkItemForm({ workspace, draft, parents, milestones = [], iterations = [], assignees, readOnly, docHref, onChange }: {
   workspace: string;
   draft: Draft;
   /** Where a `doc:` link in the description opens. */
   docHref?: ((id: string) => string) | undefined;
   /** Goals and requirements this item may sit under (the item itself excluded by the caller). */
   parents: WorkItem[];
+  milestones?: Milestone[] | undefined;
+  iterations?: Iteration[] | undefined;
   assignees: Assignee[];
   readOnly: boolean;
   onChange: (draft: Draft) => void;
@@ -90,6 +95,17 @@ export function WorkItemForm({ workspace, draft, parents, assignees, readOnly, d
     <Field id="wi-assignee" label={goal ? ct("owner") : ct("assignee")}>
       <AssigneePicker id="wi-assignee" label={goal ? ct("owner") : ct("assignee")} value={assigneeValue(draft.assignee_kind, draft.assignee_id)} options={assignees} membersOnly={goal} disabled={readOnly} onChange={value => patch(parseAssignee(value))} />
     </Field>
+    {goal ? <Field id="wi-milestone" label={ct("plan.milestone")}>
+      <select id="wi-milestone" className={control} value={draft.milestone_id} disabled={readOnly} onChange={event => patch({ milestone_id: event.target.value })}>
+        <option value="0">{ct("plan.none")}</option>
+        {milestones.filter(m => (m.status !== "done" && m.status !== "cancelled") || m.id === draft.milestone_id).map(m => <option key={m.id} value={m.id}>{m.name}{m.due_date ? ` · ${m.due_date}` : ""}</option>)}
+      </select>
+    </Field> : <Field id="wi-iteration" label={ct("plan.iteration")}>
+      <select id="wi-iteration" className={control} value={draft.iteration_id} disabled={readOnly} onChange={event => patch({ iteration_id: event.target.value })}>
+        <option value="0">{ct("plan.unplanned")}</option>
+        {iterations.filter(i => i.status !== "done" || i.id === draft.iteration_id).map(i => <option key={i.id} value={i.id}>{i.milestone_name ? `${i.milestone_name} / ` : ""}{i.name} · {i.start_date.slice(5)}–{i.due_date.slice(5)}</option>)}
+      </select>
+    </Field>}
     <Field id="wi-start" label={ct("start")}>
       <Input id="wi-start" type="date" className="min-h-11 sm:min-h-9" value={draft.start_date} max={draft.due_date || undefined} readOnly={readOnly} onChange={event => patch({ start_date: event.target.value })} />
     </Field>

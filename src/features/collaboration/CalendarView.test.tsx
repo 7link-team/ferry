@@ -17,7 +17,7 @@ afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi
 const item = (id: number, due: string, values: Partial<WorkItem> = {}): WorkItem => ({
   id: String(id), number: id, kind: "task", parent_id: "0", title: `Item ${id}`, description: "", status: "todo", priority: "medium", severity: "",
   assignee_kind: "", assignee_id: "0", assignee: null, start_date: "", due_date: due, estimate_minutes: 0, blocked_reason: "", blocked: null,
-  conversation_id: "0", conversation_state: null, rank: "V", progress: null, overdue: false, created_at: 1, created_by: "1", updated_at: 1, closed_at: 0, ...values,
+  conversation_id: "0", conversation_state: null, rank: "V", iteration_id: "0", milestone_id: "0", progress: null, overdue: false, created_at: 1, created_by: "1", updated_at: 1, closed_at: 0, ...values,
 });
 const items = [item(1, "2026-12-09"), item(2, "2026-12-01", { overdue: true }), ...[3, 4, 5, 6, 7].map(id => item(id, "2026-12-15"))];
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });

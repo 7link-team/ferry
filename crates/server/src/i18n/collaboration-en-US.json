@@ -7,6 +7,8 @@
   "collaboration.goal_has_children": "This goal still has {count} work items. Move or delete them first.",
   "collaboration.doc_invalid": "Invalid document. Check the title (1–200 characters) and body (at most 200,000 characters); the parent must be a folder, without cycles, at most 6 levels deep.",
   "collaboration.folder_not_empty": "This folder still holds {count} items. Move or delete them first.",
+  "collaboration.plan_invalid": "Invalid milestone or iteration. Check the name (1–200 characters), status and dates (YYYY-MM-DD, start not after end; an iteration needs both), and that the chosen milestone or iteration exists. Tasks and defects go into iterations; goals and requirements target milestones.",
+  "collaboration.milestone_has_iterations": "This milestone still has {count} iterations. Move or delete them first.",
   "collaboration.number_conflict": "Another work item took the same number. Try again.",
   "collaboration.not_executable": "Only a task or defect assigned to an Agent, and not done or closed, can be handed to the Agent.",
   "collaboration.agent_busy": "The Agent is already working on it. Open the conversation to follow along.",

@@ -7,6 +7,8 @@
   "collaboration.goal_has_children": "この目標にはまだ {count} 件の作業項目があります。先に移動または削除してください。",
   "collaboration.doc_invalid": "ドキュメントが無効です。タイトル（1～200 文字）と本文（最大 20 万文字）を確認してください。親はフォルダーである必要があり、循環は不可、最大 6 階層です。",
   "collaboration.folder_not_empty": "このフォルダーにはまだ {count} 件あります。先に移動または削除してください。",
+  "collaboration.plan_invalid": "マイルストーンまたはイテレーションが無効です。名前（1～200 文字）、状態、日付（YYYY-MM-DD、開始は終了以前。イテレーションは両方必須）と、選んだマイルストーン／イテレーションが存在するかを確認してください。タスクと不具合はイテレーションに、目標と要件はマイルストーンに入れます。",
+  "collaboration.milestone_has_iterations": "このマイルストーンにはまだ {count} 件のイテレーションがあります。先に移動または削除してください。",
   "collaboration.number_conflict": "同じ番号が別の作業項目に使われました。もう一度お試しください。",
   "collaboration.not_executable": "Agent に割り当てられ、完了・クローズしていないタスクまたは不具合のみ Agent に実行させられます。",
   "collaboration.agent_busy": "Agent が処理中です。会話を開いて確認できます。",
