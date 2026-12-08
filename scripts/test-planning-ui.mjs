@@ -139,9 +139,13 @@ try {
   assert.equal(await page.locator('[data-roadmap-iteration]').count(), 2);
   await shot('roadmap');
 
-  // Milestones list in the shared table.
-  await page.goto(`${origin}${base}?view=milestones`);
+  // Milestones list: a tab of the roadmap, no longer its own menu entry.
+  assert.equal(await page.locator('nav a[href*="view=milestones"]').filter({ hasText: '里程碑' }).count(), 1, 'one milestones tab');
+  const tabs = page.getByRole('navigation', { name: /路线图/ });
+  assert.equal(await tabs.locator('a[aria-current="page"]').textContent(), '路线图');
+  await tabs.getByRole('link', { name: '里程碑' }).click();
   await page.locator('[data-resource-list]').getByText('v1.0 上线').waitFor();
+  assert.equal(await tabs.locator('a[aria-current="page"]').textContent(), '里程碑');
   await shot('milestones');
 
   // Phone: roadmap and iteration fit.

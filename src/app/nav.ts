@@ -55,6 +55,8 @@ export const nav: NavGroup[] = [
       params: { view },
       permission: "collaboration.read",
       section: ["overview", "board", "calendar"].includes(view) ? "collaboration:section.views" : ["roadmap", "iterations", "milestones"].includes(view) ? "collaboration:section.planning" : view === "knowledge" || view === "files" ? "collaboration:section.knowledge" : "collaboration:section.items",
+      // The milestone list is a tab of the roadmap, not its own menu entry.
+      ...(view === "milestones" ? { hidden: true, parent: "roadmap" } : {}),
     })),
   },
   {
