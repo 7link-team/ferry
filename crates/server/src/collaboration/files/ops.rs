@@ -561,6 +561,21 @@ pub(crate) async fn run(
         return replay(done);
     }
     let backend = crate::artifact_store::ArtifactStore::for_state(s).await?;
+    // Pipeline artifacts and documents are not assets: they become one before the
+    // operation's transaction (an unused one is collected later).
+    let mut staged: HashMap<i64, Virtual> = HashMap::new();
+    if request.action == "copy" {
+        for id in request.sources.iter().map(|id| i64::from(*id)) {
+            if tree::node(&s.db, ws, id).await?.is_none()
+                && let Some(v) = sources::virtual_file(s, scope, id).await?
+                && v.source != sources::Source::Asset
+            {
+                let content = super::virtual_content(s, scope, &v).await?;
+                let asset = store(s, &backend).stage_file(ws, content.path(), &v.mime, 0, "", user).await?;
+                staged.insert(id, Virtual { asset_id: asset.id, size: asset.size, source: sources::Source::Asset, ..v });
+            }
+        }
+    }
     let tx = crate::variables::transaction(s, scope.workspace_id).await?;
     if let Some(done) = find().one(&tx).await? {
         return replay(done);
@@ -598,7 +613,13 @@ pub(crate) async fn run(
             count += size;
             sources.push(Src::Node(row));
         } else {
-            let v = sources::virtual_file_in(&tx, scope, *id).await?.ok_or_else(|| Failure::from(ApiError::missing()))?;
+            let v = match staged.remove(id) {
+                Some(v) => v,
+                None => sources::virtual_file_in(&tx, scope, *id).await?.ok_or_else(|| Failure::from(ApiError::missing()))?,
+            };
+            if v.source != sources::Source::Asset {
+                return Err(super::readonly());
+            }
             count += 1;
             sources.push(Src::Virtual(v));
         }

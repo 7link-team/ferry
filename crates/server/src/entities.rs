@@ -3200,6 +3200,29 @@ pub mod workspace_resource_limits {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+/// A file a workflow run produced, by the name the node gave it.
+pub mod workflow_files {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "workflow_files")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        pub workflow_id: i64,
+        pub execution_id: i64,
+        pub node_id: String,
+        pub asset_id: i64,
+        pub name: String,
+        pub mime: String,
+        pub size: i64,
+        pub created_at: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 /// A finished copy or move, replayed for a repeated idempotency key.
 pub mod file_operations {
     use sea_orm::entity::prelude::*;

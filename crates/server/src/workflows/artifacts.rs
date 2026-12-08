@@ -147,6 +147,25 @@ async fn describe(
     prepared
         .attach(storage, &tx, "workflow", origin.workflow)
         .await?;
+    // The file library lists the run's files by this name.
+    if origin.execution > 0 {
+        use crate::entities::workflow_files as wf;
+        use sea_orm::{ActiveModelTrait, Set};
+        wf::ActiveModel {
+            id: Set(s.next_id()?.into()),
+            workspace_id: Set(origin.workspace),
+            workflow_id: Set(origin.workflow),
+            execution_id: Set(origin.execution),
+            node_id: Set(origin.node.chars().take(200).collect()),
+            asset_id: Set(asset.id),
+            name: Set(name.chars().take(400).collect()),
+            mime: Set(asset.mime.chars().take(200).collect()),
+            size: Set(asset.size),
+            created_at: Set(crate::db::now()),
+        }
+        .insert(&tx)
+        .await?;
+    }
     tx.commit().await?;
     let link = crate::file_links::sign(
         s,

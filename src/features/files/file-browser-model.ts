@@ -19,7 +19,13 @@ export type FileBrowserNode = {
 
 export type FileBrowserLocation = { id: string; name: string }
 export type FileBrowserRootScope =
-  "workspace" | "personal" | "attachments" | "knowledge" | "conversations"
+  | "workspace"
+  | "personal"
+  | "attachments"
+  | "knowledge"
+  | "conversations"
+  | "workflows"
+  | "pipelines"
 export type FileBrowserRoot = FileBrowserLocation & {
   scope: FileBrowserRootScope
   ownerID: string
@@ -573,7 +579,7 @@ export function fileBrowserRoots(
   const items = page.items ?? []
   if (items.length > 100) throw new Error("invalid_response")
   const seen = new Set<string>()
-  const scopes = new Set(["workspace", "personal", "attachments", "knowledge", "conversations"])
+  const scopes = new Set(["workspace", "personal", "attachments", "knowledge", "conversations", "workflows", "pipelines"])
   return items.map((item) => {
     if (
       !item.id ||
@@ -773,4 +779,25 @@ export function mergeFileCollectionPages(pages: readonly FilePage[]): FilePage {
   const items = entries.slice(0, 100)
   const next = entries.length > 100 ? items.at(-1)?.id : boundary?.toString()
   return { items, ...(next ? { next_after: next } : {}) }
+}
+
+// The read-only roots have fixed ids; the URL names them instead.
+const virtualRootNames: Readonly<Record<string, string>> = {
+  "1": "attachments",
+  "2": "conversations",
+  "3": "knowledge",
+  "4": "workflows",
+  "5": "pipelines",
+}
+
+/** The `directory` URL value for a directory id: a name for a read-only root. */
+export function directoryParam(id: string): string {
+  return virtualRootNames[id] ?? id
+}
+
+/** The directory id a `directory` URL value names (an id or a root's name). */
+export function directoryFromParam(value: string | null): string | null {
+  if (!value) return null
+  const named = Object.entries(virtualRootNames).find(([, name]) => name === value)
+  return named ? named[0] : value
 }

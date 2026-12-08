@@ -74,7 +74,7 @@ async fn folders_files_names_versions_and_paths() {
     let (_dir, s) = setup().await;
     let all = roots(&s, admin(1)).await;
     let scopes: Vec<&str> = all.iter().map(|r| r["scope"].as_str().unwrap()).collect();
-    assert_eq!(scopes, ["workspace", "personal", "attachments", "knowledge"], "{all:?}");
+    assert_eq!(scopes, ["workspace", "personal", "attachments", "knowledge", "workflows", "pipelines"], "{all:?}");
     let root = all[0]["id"].as_str().unwrap().to_owned();
     // Roots are created once.
     assert_eq!(roots(&s, admin(1)).await[0]["id"], all[0]["id"]);
@@ -341,7 +341,7 @@ async fn knowledge_imports_files_and_shows_the_files_it_uses() {
     // The file library shows it under the knowledge base's folders, not among work item attachments.
     let root = sources::KNOWLEDGE.to_string();
     assert_eq!(names(&s, &root).await, ["手册"]);
-    assert_eq!(names(&s, &folder).await, ["shot.png"]);
+    assert_eq!(names(&s, &folder).await, ["shot.md", "shot.png", "部署.md"]);
     let path = call(&s, "GET", &format!("/files/{folder}/items"), Value::Null).await["data"]["path"].clone();
     assert_eq!(path.as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect::<Vec<_>>(), ["knowledge", "手册"]);
     assert!(!names(&s, &sources::ATTACHMENTS.to_string()).await.contains(&"shot.png".to_owned()));
@@ -351,6 +351,114 @@ async fn knowledge_imports_files_and_shows_the_files_it_uses() {
     // Its bytes open from the tree.
     let file = item(&s, &folder, "shot.png").await;
     assert_eq!(file["readonly"], true);
+    // A document opens as its Markdown and copies into a folder as a file.
+    let doc = item(&s, &folder, "部署.md").await;
+    assert_eq!(doc["readonly"], true);
+    assert_eq!(doc["detected_type"], "text/markdown");
+    let doc_id = doc["id"].as_str().unwrap().to_owned();
+    let content = call(&s, "GET", &format!("/files/{doc_id}/content?disposition=inline"), Value::Null).await;
+    assert_eq!(content["data"]["text"], "# 部署
+先备份。", "{content}");
+    let mine = roots(&s, admin(1)).await[0]["id"].as_str().unwrap().to_owned();
+    let copied = op(&s, json!({"action": "copy", "sources": [doc_id], "destination_id": mine, "observed_revision": 0})).await;
+    assert_eq!(copied["status"], 200, "{copied}");
+    assert!(names(&s, &mine).await.contains(&"部署.md".to_owned()));
+    let moved = op(&s, json!({"action": "move", "sources": [doc_id], "destination_id": mine, "observed_revision": 0})).await;
+    assert_ne!(moved["status"], 200, "{moved}");
+    // A draft waiting to be confirmed stays out.
+    let draft = id(&call(&s, "POST", "/knowledge-docs", json!({"kind": "doc", "title": "草稿", "parent_id": folder, "body": "x"})).await);
+    crate::entities::knowledge_docs::Entity::update_many()
+        .col_expr(crate::entities::knowledge_docs::Column::Status, sea_orm::sea_query::Expr::value("draft"))
+        .filter(crate::entities::knowledge_docs::Column::Id.eq(draft.parse::<i64>().unwrap()))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    assert!(!names(&s, &folder).await.contains(&"草稿.md".to_owned()));
+}
+
+#[tokio::test]
+async fn workflow_run_files_and_pipeline_artifacts_show_by_run() {
+    use crate::entities::{pipeline_artifacts, pipeline_runs, pipelines, workflow_executions, workflow_files as wf, workflows};
+    use sea_orm::{EntityTrait, IntoActiveModel};
+    let (_dir, s) = setup().await;
+    let ws = i64::from(admin(1).workspace_id);
+    let mine = roots(&s, admin(1)).await[0]["id"].as_str().unwrap().to_owned();
+    // A run file is an asset the run stored, named by its node.
+    let uploaded = upload(&s, &mine, "seed.txt", "report body").await;
+    let asset = crate::entities::collab_files::Entity::find()
+        .all(&s.db)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|f| f.name == "seed.txt")
+        .unwrap()
+        .asset_id;
+    assert_eq!(uploaded["status"], 201);
+    let mut flow = crate::migration::workflow_tests::definition(700);
+    flow.workspace_id = ws;
+    flow.name = "日报".into();
+    flow.owner_id = Some(i64::from(admin(1).user.id));
+    workflows::Entity::insert(flow.into_active_model()).exec(&s.db).await.unwrap();
+    let mut run = crate::migration::workflow_tests::execution(701);
+    run.workspace_id = ws;
+    run.workflow_id = 700;
+    run.number = 3;
+    workflow_executions::Entity::insert(run.into_active_model()).exec(&s.db).await.unwrap();
+    wf::Entity::insert(
+        wf::Model { id: 702, workspace_id: ws, workflow_id: 700, execution_id: 701, node_id: "write".into(), asset_id: asset, name: "report.txt".into(), mime: "text/plain".into(), size: 11, created_at: 5 }
+            .into_active_model(),
+    )
+    .exec(&s.db)
+    .await
+    .unwrap();
+    let all = roots(&s, admin(1)).await;
+    let scopes: Vec<&str> = all.iter().map(|r| r["scope"].as_str().unwrap()).collect();
+    assert!(scopes.contains(&"workflows") && scopes.contains(&"pipelines"), "{scopes:?}");
+    assert_eq!(names(&s, &sources::WORKFLOWS.to_string()).await, ["日报"]);
+    assert_eq!(names(&s, "700").await, ["#3"]);
+    assert_eq!(names(&s, "701").await, ["report.txt"]);
+    let content = call(&s, "GET", "/files/702/content?disposition=inline", Value::Null).await;
+    assert_eq!(content["data"]["text"], "report body", "{content}");
+    let path = call(&s, "GET", "/files/701/items", Value::Null).await["data"]["path"].clone();
+    assert_eq!(path.as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect::<Vec<_>>(), ["workflows", "日报", "#3"]);
+    // Pipeline artifacts, by pipeline and run; expired ones are gone.
+    pipelines::Entity::insert(
+        pipelines::Model {
+            id: 800, workspace_id: ws, owner_id: Some(i64::from(admin(1).user.id)), name: "构建".into(), group_id: 0, application_id: 0, repository_id: 0,
+            definition: "{}".into(), target_kind: String::new(), target_ref: 0, description: String::new(), created_at: 1, updated_at: 1, version: 1,
+        }
+        .into_active_model(),
+    )
+    .exec(&s.db)
+    .await
+    .unwrap();
+    let mut build = crate::pipelines::runs::lease_tests::run(801);
+    build.workspace_id = ws;
+    build.pipeline_id = 800;
+    build.number = 9;
+    pipeline_runs::Entity::insert(build.into_active_model()).exec(&s.db).await.unwrap();
+    for (id, path, expires) in [(802, "dist/app.zip", 0), (803, "old.zip", 1)] {
+        pipeline_artifacts::Entity::insert(
+            pipeline_artifacts::Model { id, workspace_id: ws, pipeline_id: 800, run_id: 801, path: path.into(), sha256: String::new(), size: 4, mode: 0, created_at: 1, expires_at: expires }
+                .into_active_model(),
+        )
+        .exec(&s.db)
+        .await
+        .unwrap();
+    }
+    assert_eq!(names(&s, &sources::PIPELINES.to_string()).await, ["构建"]);
+    assert_eq!(names(&s, "800").await, ["#9"]);
+    assert_eq!(names(&s, "801").await, ["app.zip"]);
+    let artifact = item(&s, "801", "app.zip").await;
+    assert_eq!(artifact["readonly"], true);
+    assert_eq!(artifact["detected_type"], "application/zip");
+    // Someone who may not view the workflow or pipeline sees neither.
+    let other = other_user(99);
+    assert!(call_as(&s, other.clone(), "GET", "/files/701/items", Value::Null).await["status"] != 200);
+    assert!(call_as(&s, other, "GET", "/files/802/content", Value::Null).await["status"] != 200);
+    // Neither moves out of its run.
+    let moved = op(&s, json!({"action": "move", "sources": ["702"], "destination_id": mine, "observed_revision": 0})).await;
+    assert_ne!(moved["status"], 200, "{moved}");
 }
 
 

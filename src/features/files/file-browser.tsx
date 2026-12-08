@@ -183,6 +183,8 @@ const rootScopeOrder: readonly FileBrowserRootScope[] = [
   "attachments",
   "knowledge",
   "conversations",
+  "workflows",
+  "pipelines",
 ]
 
 function rootScopeMessage(scope: FileBrowserRootScope) {
@@ -197,6 +199,10 @@ function rootScopeMessage(scope: FileBrowserRootScope) {
       return "rootScopeKnowledge"
     case "conversations":
       return "rootScopeConversations"
+    case "workflows":
+      return "rootScopeWorkflows"
+    case "pipelines":
+      return "rootScopePipelines"
   }
 }
 
@@ -212,6 +218,10 @@ function rootNameMessage(scope: FileBrowserRootScope) {
       return "rootNameKnowledge"
     case "conversations":
       return "rootNameConversations"
+    case "workflows":
+      return "rootNameWorkflows"
+    case "pipelines":
+      return "rootNamePipelines"
   }
 }
 

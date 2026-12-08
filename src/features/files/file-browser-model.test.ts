@@ -39,6 +39,8 @@ it("restores file filters and presentation from URL without changing the address
   })
 })
 import {
+  directoryFromParam,
+  directoryParam,
   classifyFilePresentation,
   fileBrowserChildren,
   fileBrowserEntries,
@@ -666,4 +668,16 @@ it("falls back to the layout and order stored in this browser", async () => {
   const stored = { view: "small" as const, sort: "size" as const, descending: true }
   expect(fileBrowserViewState(new URLSearchParams(""), stored)).toMatchObject(stored)
   expect(fileBrowserViewState(new URLSearchParams("layout=large&descending=0"), stored)).toMatchObject({ view: "large", sort: "size", descending: false })
+})
+
+describe("read-only roots in the URL", () => {
+  it("names them, and still reads their ids", () => {
+    expect(directoryParam("3")).toBe("knowledge")
+    expect(directoryParam("5")).toBe("pipelines")
+    expect(directoryParam("123711850725511168")).toBe("123711850725511168")
+    expect(directoryFromParam("knowledge")).toBe("3")
+    expect(directoryFromParam("workflows")).toBe("4")
+    expect(directoryFromParam("3")).toBe("3")
+    expect(directoryFromParam(null)).toBe(null)
+  })
 })

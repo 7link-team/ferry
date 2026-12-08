@@ -472,12 +472,47 @@ pub async fn content(State(s): State<AppState>, scope: Scope, Path((_, id)): Pat
         }
         None => {
             let v = sources::virtual_file(&s, &scope, id.into()).await?.ok_or_else(|| Failure::from(ApiError::missing()))?;
+            if v.source != sources::Source::Asset {
+                let content = virtual_content(&s, &scope, &v).await?;
+                return respond(content, &v.name, &v.mime, &headers, attachment).await;
+            }
             (v.name, v.asset_id, v.mime)
         }
     };
     let backend = ArtifactStore::for_state(&s).await?;
     let content = store(&s, &backend).read_file(&s.db, ws, asset).await?;
-    let mut response = crate::workflows::media::media_file_response(content, &mime, &headers, attachment.then_some(name.as_str())).await?;
+    respond(content, &name, &mime, &headers, attachment).await
+}
+
+/// The bytes of a read-only file not kept as an asset: a pipeline
+/// artifact out of the artifact store, or a document's Markdown.
+pub(crate) async fn virtual_content(s: &AppState, scope: &Scope, v: &sources::Virtual) -> FResult<tempfile::NamedTempFile> {
+    let ws = i64::from(scope.workspace_id);
+    if v.source == sources::Source::Doc {
+        let doc = sources::knowledge_doc(&s.db, scope, v.id).await?.ok_or_else(|| Failure::from(ApiError::missing()))?;
+        let copy = tempfile::NamedTempFile::new().map_err(|_| Failure::from(ApiError::missing()))?;
+        tokio::fs::write(copy.path(), doc.body.as_bytes()).await.map_err(|_| Failure::from(ApiError::missing()))?;
+        return Ok(copy);
+    }
+    artifact_content(s, ws, v.id).await
+}
+
+async fn artifact_content(s: &AppState, ws: i64, id: i64) -> FResult<tempfile::NamedTempFile> {
+    use crate::entities::pipeline_artifacts as artifacts;
+    let row = artifacts::Entity::find_by_id(id)
+        .filter(artifacts::Column::WorkspaceId.eq(ws))
+        .one(&s.db)
+        .await?
+        .ok_or_else(|| Failure::from(ApiError::missing()))?;
+    let path = crate::pipelines::artifacts::available_path(s, &row).await?;
+    let copy = tempfile::NamedTempFile::new().map_err(|_| Failure::from(ApiError::missing()))?;
+    tokio::fs::copy(&path, copy.path()).await.map_err(|_| Failure::from(ApiError::missing()))?;
+    Ok(copy)
+}
+
+async fn respond(content: tempfile::NamedTempFile, name: &str, mime: &str, headers: &HeaderMap, attachment: bool) -> FResult<Response> {
+    let name = name.to_owned();
+    let mut response = crate::workflows::media::media_file_response(content, mime, headers, attachment.then_some(name.as_str())).await?;
     response.headers_mut().insert(
         axum::http::header::X_CONTENT_TYPE_OPTIONS,
         axum::http::HeaderValue::from_static("nosniff"),

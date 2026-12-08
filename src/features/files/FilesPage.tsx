@@ -14,6 +14,8 @@ import {
 } from "./compat"
 import { FileBrowser, type FileBrowserProps } from "./file-browser"
 import {
+  directoryFromParam,
+  directoryParam,
   materializeDroppedEntries,
   parentFileBrowserDirectoryID,
   fileBrowserViewState,
@@ -148,7 +150,7 @@ export function FilesPage({
   } | null>(null)
   const scopeKey = workspace
   const queryID = /^[1-9][0-9]{0,18}$/u
-  const requestedDirectoryID = searchParams.get("directory")
+  const requestedDirectoryID = directoryFromParam(searchParams.get("directory"))
   const requestedPreviewID = searchParams.get("preview")
   const selectedNodeID =
     locationScope === scopeKey &&
@@ -242,7 +244,7 @@ export function FilesPage({
     setSearchParams(
       (current) => {
         const next = new URLSearchParams(current)
-        if (id) next.set("directory", id)
+        if (id) next.set("directory", directoryParam(id))
         else next.delete("directory")
         next.delete("preview")
         next.delete("after")
@@ -449,7 +451,7 @@ export function FilesPage({
                 if (node.kind === "directory") {
                   const target = new URL(window.location.href)
                   target.searchParams.delete("preview")
-                  target.searchParams.set("directory", node.id)
+                  target.searchParams.set("directory", directoryParam(node.id))
                   target.searchParams.delete("after")
                   window.open(target, "_blank", "noopener,noreferrer")
                   return
