@@ -3621,6 +3621,27 @@
     "permission": "collaboration.create"
   },
   {
+    "path": "/knowledge-docs/import",
+    "method": "POST",
+    "handler": "knowledge::import",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn import(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(params): Query<ImportParams>,\n    mut data: Multipart,\n) -> Result<(StatusCode, Json<Value>)>",
+    "definitions": [
+      "struct ImportParams {\n    /// The folder the new document goes into (none: the top).\n    #[serde(default)]\n    parent_id: Option<Id>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.create"
+    ],
+    "documentation": "`POST /knowledge-docs/import` (multipart `file`): a document made from a\nfile. Markdown and text become its body as they are; Word, PowerPoint,\nExcel and PDF files their text under a link to the original, which stays\nwith the document; anything else just the link (images show inline).",
+    "permission": "collaboration.create",
+    "query": [
+      {
+        "name": "parent_id",
+        "kind": "param"
+      }
+    ]
+  },
+  {
     "path": "/knowledge-docs/{id}",
     "method": "DELETE",
     "handler": "knowledge::remove",
