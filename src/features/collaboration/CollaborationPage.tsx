@@ -9,6 +9,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { KnowledgeView } from "./KnowledgeView";
 import { FilesPage } from "../files/FilesPage";
 import { IterationsView } from "./IterationsView";
+import { iterationListConfig, nextIteration } from "./IterationList";
 import { milestoneListConfig } from "./MilestoneList";
 import { PlanDialog, type PlanKind, type PlanValue } from "./PlanDialog";
 import { KindIcon } from "./StatusBadge";
@@ -144,14 +145,20 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
 
   const plan = (kind: PlanKind, value: PlanValue) => setPlanning({ kind, value });
   const planDialog = planning && <PlanDialog workspace={workspace} kind={planning.kind} value={planning.value} milestones={milestones} permissions={permissions} onClose={() => setPlanning(null)} onSaved={changed} />;
+  // Iterations are a list like milestones; a row opens that iteration's board.
+  if (section === "iterations" && !iterationId) return <div className="flex min-h-min min-w-0 flex-col gap-2">
+    {alert}
+    {table({ ...iterationListConfig(milestones, row => setIterationId(row.id)), toolbar: { content: { render: () => canCreate && <Button type="button" size="sm" className="min-h-11 sm:min-h-8" onClick={() => plan("iterations", nextIteration(iterations, milestones, day))}><Plus className="size-4" />{ct("plan.newIteration")}</Button> } } }, refreshKey)}
+    {planDialog}
+  </div>;
   if (section === "iterations") return <>
     {alert}
-    <IterationsView {...props} iterations={iterations} milestones={milestones} selected={iterationId} select={setIterationId} plan={plan} />
+    <IterationsView {...props} iterations={iterations} milestones={milestones} selected={iterationId} select={setIterationId} back={() => setIterationId("")} plan={plan} />
     {drawer}{planDialog}
   </>;
   if (section === "milestones") return <div className="flex min-h-min min-w-0 flex-col gap-2">
     {alert}
-    {table({ ...milestoneListConfig(row => plan("milestones", row)), toolbar: { content: { render: () => permissions.has("collaboration.create") && <Button type="button" size="sm" className="min-h-11 sm:min-h-8" onClick={() => plan("milestones", {})}><Plus className="size-4" />{ct("plan.newMilestone")}</Button> } } }, refreshKey)}
+    {table({ ...milestoneListConfig(row => plan("milestones", row)), toolbar: { content: { render: () => canCreate && <Button type="button" size="sm" className="min-h-11 sm:min-h-8" onClick={() => plan("milestones", {})}><Plus className="size-4" />{ct("plan.newMilestone")}</Button> } } }, refreshKey)}
     {planDialog}
   </div>;
   if (section === "files") return <div className="mb-3 flex min-h-96 min-w-0 flex-col overflow-hidden rounded-md border bg-background"><FilesPage workspace={workspace} permissions={permissions} /></div>;

@@ -26,6 +26,7 @@
   "plan.status.cancelled": ["Cancelled", "已取消", "已取消", "中止", "취소됨", "Dibatalkan"],
   "plan.noMilestones": ["No milestones yet. A milestone is a delivery point with a date; plan iterations under it.", "还没有里程碑。里程碑是带日期的交付节点，在它下面安排迭代。", "還沒有里程碑。里程碑是帶日期的交付節點，在它下面安排迭代。", "マイルストーンはまだありません。マイルストーンは日付のある納品ポイントで、その下にイテレーションを計画します。", "아직 마일스톤이 없습니다. 마일스톤은 날짜가 있는 전달 지점이며 그 아래에 이터레이션을 계획합니다.", "Belum ada pencapaian. Pencapaian ialah titik penghantaran bertarikh; rancang iterasi di bawahnya."],
   "plan.noIterations": ["No iterations yet. Create one with a start and end date, then plan tasks and defects into it.", "还没有迭代。新建一个带开始和结束日期的迭代，再把任务和缺陷排进去。", "還沒有迭代。新增一個帶開始和結束日期的迭代，再把任務和缺陷排進去。", "イテレーションはまだありません。開始日と終了日を決めて作成し、タスクと不具合を入れましょう。", "아직 이터레이션이 없습니다. 시작일과 종료일로 만든 뒤 작업과 결함을 넣으세요.", "Belum ada iterasi. Cipta satu dengan tarikh mula dan tamat, kemudian rancang tugas dan kecacatan ke dalamnya."],
+  "plan.allIterations": ["All iterations", "全部迭代", "全部迭代", "すべてのイテレーション", "모든 이터레이션", "Semua iterasi"],
   "plan.pick": ["Iteration", "选择迭代", "選擇迭代", "イテレーションを選択", "이터레이션 선택", "Pilih iterasi"],
   "plan.pool": ["Not planned", "未排期池", "未排期池", "未計画", "미계획 항목", "Belum dirancang"],
   "plan.poolHelp": ["Open tasks and defects in no iteration.", "尚未放进任何迭代的未完成任务和缺陷。", "尚未放進任何迭代的未完成任務和缺陷。", "どのイテレーションにも入っていない未完了のタスクと不具合。", "어느 이터레이션에도 없는 미완료 작업과 결함.", "Tugas dan kecacatan terbuka tanpa iterasi."],

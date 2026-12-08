@@ -1,0 +1,38 @@
+import type { ListConfig } from "../../shared/resources/types";
+import { dayLabel } from "./dates";
+import { ProgressBar, type PlanValue } from "./PlanDialog";
+import { ct, ITERATION_STATUSES, type Iteration, type Milestone } from "./types";
+
+const day = (value: string) => dayLabel(value, { year: "numeric", month: "short", day: "numeric" });
+
+/** Iterations in the shared resource table, like milestones; a row opens the iteration. */
+export function iterationListConfig(milestones: Milestone[], onOpen: (row: Iteration) => void): ListConfig<Iteration> {
+  return {
+    resource: "iterations",
+    queryPrefix: "iterations",
+    rowKey: row => row.id,
+    onRowClick: onOpen,
+    filters: [
+      { key: "q", label: ct("plan.name"), type: "text" },
+      { key: "status", label: ct("plan.status"), type: "select", options: ITERATION_STATUSES.map(value => ({ value, label: ct(`plan.status.${value}`) })) },
+      { key: "milestone_id", label: ct("plan.milestone"), type: "select", options: milestones.map(m => ({ value: m.id, label: m.name })) },
+    ],
+    columns: [
+      { key: "name", label: ct("plan.name"), render: row => <span className="min-w-0 truncate font-medium" title={row.name}>{row.name}</span> },
+      { key: "milestone", label: ct("plan.milestone"), width: 160, render: row => <span className="min-w-0 truncate" title={row.milestone_name ?? ""}>{row.milestone_name ?? "—"}</span> },
+      { key: "status", label: ct("plan.status"), width: 110, render: row => ct(`plan.status.${row.status}`) },
+      { key: "start_date", label: ct("plan.start"), width: 120, sortable: true, render: row => day(row.start_date) },
+      { key: "due_date", label: ct("plan.due"), width: 120, sortable: true, render: row => day(row.due_date) },
+      { key: "progress", label: ct("plan.progress"), width: 180, render: row => <span className="flex min-w-0 items-center gap-2"><ProgressBar value={row.stats?.progress ?? 0} label={row.name} className="flex-1" /><span className="w-16 shrink-0 text-xs tabular-nums text-muted-foreground">{ct("plan.items", { done: row.stats?.done ?? 0, total: row.stats?.total ?? 0 })}</span></span> },
+    ],
+    empty: ct("plan.noIterations"),
+  };
+}
+
+/** A new iteration's suggested values: two weeks right after the latest one, under the same milestone. */
+export function nextIteration(iterations: Iteration[], milestones: Milestone[], today: string): PlanValue {
+  const last = [...iterations].sort((a, b) => b.due_date.localeCompare(a.due_date))[0];
+  const start = last ? new Date(Date.parse(`${last.due_date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10) : today;
+  const end = new Date(Date.parse(`${start}T00:00:00Z`) + 13 * 86_400_000).toISOString().slice(0, 10);
+  return { start_date: start, due_date: end, milestone_id: last?.milestone_id ?? milestones.find(m => m.status !== "done" && m.status !== "cancelled")?.id ?? "0", name: `${ct("plan.iteration")} ${iterations.length + 1}` };
+}

@@ -89,14 +89,23 @@ try {
   assert.match(await dialog.locator('#plan-milestone option:checked').textContent(), /v1\.0 上线/);
   await dialog.getByRole('button', { name: '创建' }).click();
   await dialog.waitFor({ state: 'detached' });
-  await page.locator('[data-iteration]').waitFor();
-  const first = await page.locator('[data-iteration]').getAttribute('data-iteration');
+  // Iterations are a shared list like milestones.
+  const list = page.locator('[data-resource-list]');
+  await list.getByText('迭代 1').waitFor();
   // A second iteration follows the first.
   await page.getByRole('button', { name: '新建迭代' }).click();
   assert.equal(await dialog.getByLabel('开始日期').inputValue(), plus(14));
   await dialog.getByLabel('名称').fill('迭代 2');
   await dialog.getByRole('button', { name: '创建' }).click();
   await dialog.waitFor({ state: 'detached' });
+  await list.getByText('迭代 2').waitFor();
+  await shot('iterations');
+  // A row opens that iteration; the back button returns to the list.
+  await list.getByText('迭代 1').click();
+  await page.locator('[data-iteration]').waitFor();
+  const first = await page.locator('[data-iteration]').getAttribute('data-iteration');
+  await page.getByRole('button', { name: '全部迭代' }).click();
+  await list.getByText('迭代 2').waitFor();
 
   // Work to plan: a requirement for the milestone and tasks in the pool.
   const goal = await post(`${root}/work-items`, { kind: 'goal', title: '发布 1.0' });

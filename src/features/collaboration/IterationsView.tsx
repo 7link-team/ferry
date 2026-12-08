@@ -1,4 +1,4 @@
-import { ArrowRightLeft, Pencil, Plus } from "lucide-react";
+import { ArrowRightLeft, ChevronLeft, Pencil, Plus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { errorText } from "../../shared/api/api";
@@ -9,6 +9,7 @@ import { InlineAlert, RetryButton } from "../../shared/ui/inline-alert";
 import { collaborationApi } from "./api";
 import { BoardView } from "./BoardView";
 import { dayLabel } from "./dates";
+import { nextIteration } from "./IterationList";
 import { ProgressBar, type PlanKind, type PlanValue } from "./PlanDialog";
 import { KindIcon } from "./StatusBadge";
 import { ct, currentIteration, hours, type Iteration, type Milestone, type ViewProps, type WorkItem } from "./types";
@@ -78,15 +79,18 @@ function Pool({ workspace, iteration, refreshKey, canPlan, open, changed }: { wo
 }
 
 /**
- * One iteration at a time: its dates and progress with a burndown, a board of
- * its tasks and defects, and the unplanned pool to plan more into it.
+ * One iteration opened from the iteration list: its dates and progress with a
+ * burndown, a board of its tasks and defects, and the unplanned pool to plan
+ * more into it.
  */
-export function IterationsView({ iterations, milestones, selected, select, plan, ...props }: ViewProps & {
+export function IterationsView({ iterations, milestones, selected, select, back, plan, ...props }: ViewProps & {
   iterations: Iteration[];
   milestones: Milestone[];
   /** `?iteration=`; "" picks the current one. */
   selected: string;
   select: (id: string) => void;
+  /** Back to the iteration list. */
+  back: () => void;
   plan: (kind: PlanKind, value: PlanValue) => void;
 }) {
   const { workspace, permissions, today, refreshKey, changed } = props;
@@ -122,12 +126,7 @@ export function IterationsView({ iterations, milestones, selected, select, plan,
       setCarrying(null); changed();
     } catch (failure) { setError(errorText(failure)); }
   };
-  const newIteration = () => {
-    const last = [...iterations].sort((a, b) => b.due_date.localeCompare(a.due_date))[0];
-    const start = last ? new Date(Date.parse(`${last.due_date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10) : today;
-    const end = new Date(Date.parse(`${start}T00:00:00Z`) + 13 * 86_400_000).toISOString().slice(0, 10);
-    plan("iterations", { start_date: start, due_date: end, milestone_id: last?.milestone_id ?? milestones.find(m => m.status !== "done" && m.status !== "cancelled")?.id ?? "0", name: `${ct("plan.iteration")} ${iterations.length + 1}` });
-  };
+  const newIteration = () => plan("iterations", nextIteration(iterations, milestones, today));
 
   if (!iterations.length) return <div className="flex flex-col items-start gap-3 rounded-lg border border-dashed p-6">
     <p className="text-sm text-muted-foreground">{ct("plan.noIterations")}</p>
@@ -140,6 +139,7 @@ export function IterationsView({ iterations, milestones, selected, select, plan,
     : left < 0 ? ct("plan.ended") : ct("plan.daysLeft", { count: left + 1 });
   return <div className="flex min-w-0 flex-col gap-3 pb-4" data-iteration={iteration.id}>
     <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <Button variant="ghost" size="sm" className="min-h-11 sm:min-h-8" onClick={back}><ChevronLeft className="size-4" />{ct("plan.allIterations")}</Button>
       <select aria-label={ct("plan.pick")} className="min-h-11 min-w-0 max-w-full flex-1 rounded-md border bg-background px-2 text-base sm:min-h-9 sm:max-w-80 sm:text-sm" value={iteration.id} onChange={event => select(event.target.value)}>
         {grouped.map(group => <optgroup key={group.id} label={group.name}>
           {group.list.map(i => <option key={i.id} value={i.id}>{i.name} · {i.start_date.slice(5)}–{i.due_date.slice(5)}</option>)}
