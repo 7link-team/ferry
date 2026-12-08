@@ -20,6 +20,17 @@ export interface KnowledgeDoc extends KnowledgeNode {
   referenced_by: { id: string; number: number; kind: string; title: string; status: string }[];
 }
 
+export interface KnowledgeVersion {
+  id: string;
+  title: string;
+  created_at: number;
+  created_by: string;
+  created_by_name?: string | null;
+  length: number;
+  /** Only when one version is read. */
+  body?: string;
+}
+
 /** An uploaded image, video or attachment, embedded by its URL. */
 export interface UploadedFile {
   file_id: string;
@@ -43,6 +54,9 @@ export const knowledgeApi = {
   update: (workspace: string, id: string, body: { title?: string; body?: string; parent_id?: string }) =>
     api<KnowledgeDoc>(doc(workspace, id), { method: "PATCH", body: JSON.stringify(body) }),
   remove: (workspace: string, id: string) => api<void>(doc(workspace, id), { method: "DELETE" }),
+  versions: (workspace: string, id: string) => api<{ items: KnowledgeVersion[] }>(`${doc(workspace, id)}/versions`),
+  version: (workspace: string, id: string, version: string) =>
+    api<KnowledgeVersion & { body: string }>(`${doc(workspace, id)}/versions/${encodeURIComponent(version)}`),
   upload: (workspace: string, file: File) => {
     const body = new FormData();
     body.append("file", file);

@@ -426,6 +426,7 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
               workspace={current.id}
               permissions={permissions}
               section={sectionOf(item.key)}
+              me={identity?.user.id}
               goTo={(section, query) => navigate({ workspace: current.id, group: "collaboration", item: SECTION_KEYS[section], mode: "list" }, { view: SECTION_KEYS[section], ...query })}
               conversationHref={id => href({ workspace: current.id, group: "conversations", item: "conversations", id, mode: "view" }, {})}
               sectionHref={(section, query) => href({ workspace: current.id, group: "collaboration", item: SECTION_KEYS[section], mode: "list" }, { view: SECTION_KEYS[section], ...query })}

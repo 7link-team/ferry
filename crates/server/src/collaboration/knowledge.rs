@@ -10,7 +10,10 @@ use crate::{
     artifact_store::ArtifactStore,
     content_assets::{DEFAULT_QUOTA, Store},
     db,
-    entities::{collab_files as files, knowledge_docs as docs, work_items as items},
+    entities::{
+        collab_files as files, knowledge_doc_versions as versions, knowledge_docs as docs, users,
+        work_items as items,
+    },
     error::{ApiError, Json, Path, Query, Result},
     i18n::Message,
     snowflake::Id,
@@ -31,7 +34,13 @@ use serde_json::{Value, json};
 const KINDS: [&str; 2] = ["folder", "doc"];
 const MAX_BODY: usize = 200_000;
 const MAX_DEPTH: usize = 6;
-const SEARCH_LIMIT: u64 = 50;
+const SEARCH_LIMIT: usize = 50;
+/// Matches considered before ranking; titles that match come first.
+const SEARCH_SCAN: u64 = 200;
+/// Earlier versions kept per document.
+const MAX_VERSIONS: usize = 50;
+/// An upload no description or document has used for a day is removed.
+const UNUSED_FILE_MS: i64 = 24 * 60 * 60 * 1000;
 
 fn doc_invalid() -> ApiError {
     ApiError::localized(
@@ -121,13 +130,20 @@ pub async fn list(
                 .add(docs::Column::Body.like(pattern)),
         );
     }
-    let rows = live(scope.workspace_id)
+    let mut rows = live(scope.workspace_id)
         .filter(docs::Column::Kind.eq("doc"))
         .filter(matches)
         .order_by_desc(docs::Column::UpdatedAt)
-        .limit(SEARCH_LIMIT)
+        .limit(SEARCH_SCAN)
         .all(&s.db)
         .await?;
+    let words: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
+    // More words in the title rank higher; ties keep the latest first.
+    rows.sort_by_key(|d| {
+        let title = d.title.to_lowercase();
+        std::cmp::Reverse(words.iter().filter(|w| title.contains(w.as_str())).count())
+    });
+    rows.truncate(SEARCH_LIMIT);
     let first = q.split_whitespace().next().unwrap_or(q);
     Ok(Json(json!({
         "items": rows.iter().map(|d| {
@@ -307,6 +323,9 @@ pub async fn update(
     if parent != row.parent_id {
         check_parent(&tx, scope.workspace_id, Some(row.id), parent).await?;
     }
+    if title != row.title || text != row.body {
+        keep_version(&s, &tx, &row).await?;
+    }
     let mut active = row.clone().into_active_model();
     active.title = Set(title);
     active.body = Set(text);
@@ -318,6 +337,95 @@ pub async fn update(
     let mut v = summary(&saved);
     v["body"] = json!(saved.body);
     Ok(Json(v))
+}
+
+/// Saves the document as it was before a change, keeping the latest
+/// `MAX_VERSIONS`.
+async fn keep_version(s: &AppState, conn: &impl ConnectionTrait, row: &docs::Model) -> Result<()> {
+    versions::Entity::insert(
+        versions::Model {
+            id: i64::from(s.next_id()?),
+            workspace_id: row.workspace_id,
+            doc_id: row.id,
+            title: row.title.clone(),
+            body: row.body.clone(),
+            created_at: row.updated_at,
+            created_by: row.updated_by,
+        }
+        .into_active_model(),
+    )
+    .exec(conn)
+    .await?;
+    let old: Vec<i64> = versions::Entity::find()
+        .select_only()
+        .column(versions::Column::Id)
+        .filter(versions::Column::DocId.eq(row.id))
+        .order_by_desc(versions::Column::CreatedAt)
+        .order_by_desc(versions::Column::Id)
+        .into_tuple::<i64>()
+        .all(conn)
+        .await?
+        .into_iter()
+        .skip(MAX_VERSIONS)
+        .collect();
+    if !old.is_empty() {
+        versions::Entity::delete_many()
+            .filter(versions::Column::Id.is_in(old))
+            .exec(conn)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Earlier versions of a document, newest first, without their bodies.
+pub async fn versions(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id)): Path<(String, Id)>,
+) -> Result<Json<Value>> {
+    scope.require("collaboration.read")?;
+    let d = find(&s.db, scope.workspace_id, id).await?;
+    let rows = versions::Entity::find()
+        .filter(versions::Column::DocId.eq(d.id))
+        .filter(versions::Column::WorkspaceId.eq(scope.workspace_id))
+        .order_by_desc(versions::Column::CreatedAt)
+        .order_by_desc(versions::Column::Id)
+        .all(&s.db)
+        .await?;
+    let people: std::collections::HashMap<i64, String> = users::Entity::find()
+        .filter(users::Column::Id.is_in(rows.iter().map(|v| v.created_by).collect::<Vec<_>>()))
+        .all(&s.db)
+        .await?
+        .into_iter()
+        .map(|u| (u.id, u.name))
+        .collect();
+    Ok(Json(json!({
+        "items": rows.iter().map(|v| json!({
+            "id": Id::from(v.id), "title": v.title, "created_at": v.created_at,
+            "created_by": Id::from(v.created_by), "created_by_name": people.get(&v.created_by),
+            "length": v.body.chars().count(),
+        })).collect::<Vec<_>>(),
+    })))
+}
+
+/// One earlier version with its body. Restoring is saving it as the document.
+pub async fn version(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id, version)): Path<(String, Id, Id)>,
+) -> Result<Json<Value>> {
+    scope.require("collaboration.read")?;
+    let d = find(&s.db, scope.workspace_id, id).await?;
+    let v = versions::Entity::find_by_id(version)
+        .filter(versions::Column::DocId.eq(d.id))
+        .filter(versions::Column::WorkspaceId.eq(scope.workspace_id))
+        .one(&s.db)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    Ok(Json(json!({
+        "id": Id::from(v.id), "title": v.title, "body": v.body,
+        "created_at": v.created_at, "created_by": Id::from(v.created_by),
+    })))
 }
 
 pub async fn remove(
@@ -485,6 +593,69 @@ pub async fn download(
         query.download.then_some(f.name.as_str()),
     )
     .await
+}
+
+/// Removes uploads that no live description, document or saved version
+/// has used for a day (a step of `retention.prune`).
+pub(crate) async fn prune_unused_files(s: &AppState) -> Result<()> {
+    prune_unused_files_at(s, db::now()).await
+}
+
+pub(crate) async fn prune_unused_files_at(s: &AppState, now: i64) -> Result<()> {
+    let old = files::Entity::find()
+        .filter(files::Column::CreatedAt.lt(now - UNUSED_FILE_MS))
+        .order_by_asc(files::Column::CreatedAt)
+        .limit(500)
+        .all(&s.db)
+        .await?;
+    for f in old {
+        let needle = format!("/collaboration-files/{}", f.id);
+        // `…/files/12` must not count as a use of `…/files/1`.
+        let uses = |text: &str| {
+            text.match_indices(&needle)
+                .any(|(at, _)| !text[at + needle.len()..].starts_with(|c: char| c.is_ascii_digit()))
+        };
+        let in_items = items::Entity::find()
+            .filter(items::Column::WorkspaceId.eq(f.workspace_id))
+            .filter(items::Column::DeletedAt.eq(0))
+            .filter(items::Column::Description.contains(needle.as_str()))
+            .all(&s.db)
+            .await?
+            .iter()
+            .any(|i| uses(&i.description));
+        let in_docs = in_items
+            || docs::Entity::find()
+                .filter(docs::Column::WorkspaceId.eq(f.workspace_id))
+                .filter(docs::Column::DeletedAt.eq(0))
+                .filter(docs::Column::Body.contains(needle.as_str()))
+                .all(&s.db)
+                .await?
+                .iter()
+                .any(|d| uses(&d.body));
+        let used = in_docs
+            || versions::Entity::find()
+                .filter(versions::Column::WorkspaceId.eq(f.workspace_id))
+                .filter(versions::Column::Body.contains(needle.as_str()))
+                .all(&s.db)
+                .await?
+                .iter()
+                .any(|v| uses(&v.body));
+        if used {
+            continue;
+        }
+        let tx = crate::variables::transaction(s, f.workspace_id.into()).await?;
+        crate::content_assets::detach_reference(
+            &tx,
+            f.workspace_id,
+            f.asset_id,
+            "collab_file",
+            f.id,
+        )
+        .await?;
+        files::Entity::delete_by_id(f.id).exec(&tx).await?;
+        tx.commit().await?;
+    }
+    Ok(())
 }
 
 /// Ids of documents a text links to with `doc:{id}`.

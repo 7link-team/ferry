@@ -150,7 +150,7 @@ export default function RichTextEditor({ id, workspace, value, onChange, label, 
 
   const visual = !source;
   return <div className="min-w-0 rounded-md border bg-background focus-within:ring-2 focus-within:ring-ring/40" data-rich-editor>
-    <div role="toolbar" aria-label={ct("editor.toolbar")} className="flex min-w-0 flex-wrap items-center gap-0.5 border-b px-1 py-1">
+    <div role="toolbar" aria-label={ct("editor.toolbar")} className="flex min-w-0 items-center gap-0.5 overflow-x-auto border-b px-1 py-1 sm:flex-wrap sm:overflow-visible">
       {visual && editor && <>
         <Tool label={ct("editor.bold")} active={state?.bold} onClick={() => chain().toggleBold().run()}><Bold className="size-4" /></Tool>
         <Tool label={ct("editor.italic")} active={state?.italic} onClick={() => chain().toggleItalic().run()}><Italic className="size-4" /></Tool>

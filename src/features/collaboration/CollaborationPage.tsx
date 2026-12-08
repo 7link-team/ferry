@@ -28,13 +28,15 @@ const newLabel: Record<Kind, string> = { goal: "newGoal", requirement: "newRequi
  * actions (open, move, assign). Goals, requirements, tasks and defects each
  * have their own page: the shared resource list, sized like any other list.
  */
-export function CollaborationPage({ workspace, permissions, section, goTo, conversationHref, sectionHref, table }: {
+export function CollaborationPage({ workspace, permissions, section, me, goTo, conversationHref, sectionHref, table }: {
   workspace: string;
   permissions: Set<string>;
   section: Section;
   /** Opens another section with these query values. */
   goTo: (section: Section, query: Record<string, string>) => void;
   conversationHref: (id: string) => string;
+  /** The signed-in user's id. */
+  me?: string | undefined;
   /** A link to a section with these query values. */
   sectionHref: (section: Section, query: Record<string, string>) => string;
   /** Renders the shared resource table for a type's list. */
@@ -88,7 +90,7 @@ export function CollaborationPage({ workspace, permissions, section, goTo, conve
   const [, newKind, newDue] = /^new:([a-z]+)(?::(\d{4}-\d{2}-\d{2}))?$/.exec(opened) ?? [];
   const creating = newKind && (KINDS as readonly string[]).includes(newKind) ? newKind as Kind : null;
   const create = canCreate ? (type: Kind, due?: string) => setOpened(`new:${type}${due ? `:${due}` : ""}`) : undefined;
-  const props: ViewProps = { workspace, permissions, filters, range, today: day, refreshKey, open, showList, changed, create };
+  const props: ViewProps = { workspace, permissions, filters, range, today: day, refreshKey, open, showList, changed, create, me };
   const docHref = useCallback((id: string) => sectionHref("knowledge", { doc: id }), [sectionHref]);
   const itemHref = useCallback((id: string) => sectionHref("task", { item: id }), [sectionHref]);
   const focusLabel: Record<string, string> = { total: ct("stat.total"), in_progress: ct("stat.inProgress"), done: ct("status.done"), blocked: ct("stat.blocked"), overdue: ct("stat.overdue"), due_this_week: ct("stat.dueThisWeek") };

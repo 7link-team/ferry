@@ -143,6 +143,8 @@ export interface ViewProps {
   /** Jump to a type's list (`kind`: task or defect) with these filters (key numbers). */
   showList: (values: Record<string, string>) => void;
   changed: () => void;
+  /** The signed-in user's id, for "my work". */
+  me?: string | undefined;
   /** Opens a new item of this type (due on `due`); absent without permission. */
   create?: ((kind: Kind, due?: string) => void) | undefined;
 }

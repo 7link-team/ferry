@@ -3339,6 +3339,32 @@
     "permission": "collaboration.update"
   },
   {
+    "path": "/knowledge-docs/{id}/versions",
+    "method": "GET",
+    "handler": "knowledge::versions",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn versions(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "Earlier versions of a document, newest first, without their bodies.",
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/knowledge-docs/{id}/versions/{version}",
+    "method": "GET",
+    "handler": "knowledge::version",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn version(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id, version)): Path<(String, Id, Id)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "One earlier version with its body. Restoring is saving it as the document.",
+    "permission": "collaboration.read"
+  },
+  {
     "path": "/marketplace",
     "method": "GET",
     "handler": "marketplace::list",

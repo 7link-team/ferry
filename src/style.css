@@ -10,6 +10,13 @@
   .rich-text.tiptap p.is-editor-empty:first-child::before { @apply pointer-events-none float-left h-0 text-muted-foreground; content: attr(data-placeholder); }
   .rich-text.tiptap img.ProseMirror-selectednode { @apply ring-2 ring-ring; }
   .rich-text.tiptap a { @apply cursor-text; }
+  /* Document links read as references in the editor too. */
+  .rich-text.tiptap a[href^="doc:"] { @apply rounded bg-primary/10 px-1 text-primary no-underline; }
+  .rich-text.tiptap a[href^="doc:"]::before {
+    content: ""; display: inline-block; width: 0.875rem; height: 0.875rem; margin-right: 0.125rem; vertical-align: -2px;
+    background-color: currentColor; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 7v14'/%3E%3Cpath d='M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z'/%3E%3C/svg%3E") center / contain no-repeat;
+  }
+  .rich-text a[data-doc-link] { @apply rounded bg-primary/10 px-1 text-primary no-underline; }
   .conversation-markdown { @apply min-w-0 text-foreground; }
   .conversation-markdown p { @apply my-2; }
   .conversation-markdown > :first-child { margin-top: 0; }

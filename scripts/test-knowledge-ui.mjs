@@ -137,7 +137,54 @@ try {
   await page.locator(`[data-day="${day}"] button[aria-label^="新建截止于"]`).click();
   assert.equal(await page.locator('[data-work-item-drawer] #wi-due').inputValue(), day);
   await shot('calendar-add');
-  console.log('knowledge base, editor uploads, document links and quick create verified');
+  await page.keyboard.press('Escape');
+
+  // History: an edit keeps the previous text, which can be viewed and restored.
+  await page.goto(`${origin}${base}?view=knowledge&doc=${docId}`);
+  await page.getByRole('button', { name: '编辑' }).click();
+  const body = page.locator('[data-rich-editor] .tiptap');
+  await body.click();
+  await page.keyboard.press('Control+A');
+  await page.keyboard.type('新版内容');
+  await page.getByRole('button', { name: '保存' }).click();
+  await page.locator('article', { hasText: '新版内容' }).waitFor();
+  await page.getByRole('button', { name: '历史版本' }).click();
+  const versions = page.locator('[data-history] li button');
+  await versions.first().waitFor();
+  await versions.first().click();
+  await page.getByText(/正在查看 .* 的版本/).waitFor();
+  await page.locator('article strong', { hasText: '冒烟' }).waitFor();
+  await shot('knowledge-history');
+  await page.getByRole('button', { name: '恢复此版本' }).click();
+  await page.getByText(/正在查看/).waitFor({ state: 'detached' });
+  await page.locator('article strong', { hasText: '冒烟' }).waitFor();
+  assert.equal(await page.locator('article', { hasText: '新版内容' }).count(), 0);
+
+  // My work on the overview: an overdue item assigned to me stands out.
+  const meId = (await (await fetch(`${backend}/api/me`, { headers: { Cookie: cookie } })).json()).user.id;
+  await post(`/workspaces/${workspace}/work-items`, { kind: 'task', title: '我的检查', assignee_kind: 'user', assignee_id: meId, due_date: '2020-01-02' });
+  await page.goto(`${origin}${base}?view=overview`);
+  const mine = page.locator('[data-my-work]');
+  await mine.getByText('我的检查').waitFor();
+  assert.match(await mine.textContent(), /逾期 \d+ 天/);
+  assert.match(await mine.textContent(), /1 项临期或逾期/);
+  await shot('overview-mine');
+
+  // Phone width: the knowledge page and the editor fit without sideways scrolling.
+  const phone = await browser.newContext({ locale: 'zh-CN', viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  await phone.addCookies(await context.cookies());
+  const small = await phone.newPage();
+  await small.goto(`${origin}${base}?view=knowledge&doc=${docId}`);
+  await small.locator('article strong', { hasText: '冒烟' }).waitFor();
+  const fits = () => small.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
+  assert(await fits(), 'knowledge page fits a phone');
+  if (shots) await small.screenshot({ path: join(shots, 'phone-knowledge.png') });
+  await small.getByRole('button', { name: '编辑' }).click();
+  await small.locator('[data-rich-editor] .tiptap').waitFor();
+  assert(await fits(), 'editor fits a phone');
+  if (shots) await small.screenshot({ path: join(shots, 'phone-editor.png') });
+  await phone.close();
+  console.log('knowledge base, editor uploads, document links and quick create, history, my work and phone layout verified');
 } finally {
   await browser?.close();
   await vite?.close();

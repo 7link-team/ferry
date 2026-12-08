@@ -1,4 +1,4 @@
-import { ArrowLeft, BookOpen, ChevronDown, ChevronRight, Copy, FilePlus, Folder, FolderOpen, FolderPlus, Pencil, Search, Trash2 } from "lucide-react";
+import { ArrowLeft, BookOpen, History, RotateCcw, ChevronDown, ChevronRight, Copy, FilePlus, Folder, FolderOpen, FolderPlus, Pencil, Search, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { cn } from "cn";
 import { toast } from "sonner";
@@ -11,7 +11,7 @@ import { InlineAlert, RetryButton } from "../../shared/ui/inline-alert";
 import { Input } from "../../shared/ui/input";
 import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
 import { usePhone } from "../../shared/ui/use-phone";
-import { docLink, knowledgeApi, type KnowledgeDoc, type KnowledgeNode } from "./knowledge-api";
+import { docLink, knowledgeApi, type KnowledgeDoc, type KnowledgeNode, type KnowledgeVersion } from "./knowledge-api";
 import { MarkdownField } from "./MarkdownField";
 import { RichText } from "./RichText";
 import { KindIcon } from "./StatusBadge";
@@ -49,6 +49,9 @@ export function KnowledgeView({ workspace, permissions, selected, select, docHre
   const [naming, setNaming] = useState<{ kind: "folder" | "doc"; title: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  /** The version list while open, and the version being looked at. */
+  const [history, setHistory] = useState<KnowledgeVersion[] | null>(null);
+  const [viewing, setViewing] = useState<(KnowledgeVersion & { body: string }) | null>(null);
   const canCreate = permissions.has("collaboration.create");
   const canEdit = permissions.has("collaboration.update");
   const canDelete = permissions.has("collaboration.delete");
@@ -64,7 +67,19 @@ export function KnowledgeView({ workspace, permissions, selected, select, docHre
     try { setDoc(await knowledgeApi.get(workspace, id)); setDocError(""); }
     catch (failure) { setDoc(null); setDocError(errorText(failure)); }
   }, [workspace]);
-  useEffect(() => { setEditing(null); void loadDoc(selected); }, [selected, loadDoc]);
+  useEffect(() => { setEditing(null); setHistory(null); setViewing(null); void loadDoc(selected); }, [selected, loadDoc]);
+  const openHistory = () => doc && run(async () => {
+    if (history) { setHistory(null); setViewing(null); return; }
+    setHistory((await knowledgeApi.versions(workspace, doc.id)).items);
+  });
+  const view = (version: KnowledgeVersion) => doc && run(async () => setViewing(await knowledgeApi.version(workspace, doc.id, version.id)));
+  const restore = () => doc && viewing && run(async () => {
+    await knowledgeApi.update(workspace, doc.id, { title: viewing.title, body: viewing.body });
+    toast.success(ct("knowledge.restored"));
+    setViewing(null);
+    setHistory((await knowledgeApi.versions(workspace, doc.id)).items);
+    await Promise.all([loadTree(), loadDoc(doc.id)]);
+  });
 
   useEffect(() => {
     const text = q.trim();
@@ -213,11 +228,26 @@ export function KnowledgeView({ workspace, permissions, selected, select, docHre
             </div>
             <div className="flex flex-wrap gap-2">
               {doc.kind === "doc" && <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" onClick={() => void copyReference(doc)}><Copy className="size-4" />{ct("knowledge.copyLink")}</Button>}
+              {doc.kind === "doc" && <Button variant="outline" size="sm" aria-pressed={!!history} className="min-h-11 sm:min-h-8" disabled={busy} onClick={() => void openHistory()}><History className="size-4" />{ct("knowledge.history")}</Button>}
               {canEdit && <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" onClick={() => setEditing({ title: doc.title, body: doc.body, parent_id: doc.parent_id })}><Pencil className="size-4" />{ct("knowledge.edit")}</Button>}
               {canDelete && <Button variant="outline" size="sm" className="min-h-11 text-destructive sm:min-h-8" onClick={() => setDeleting(true)}><Trash2 className="size-4" />{commonText("common.delete")}</Button>}
             </div>
           </header>
-          {doc.kind === "doc" ? doc.body.trim() ? <RichText docHref={docHref}>{doc.body}</RichText> : <p className="text-sm text-muted-foreground">{ct("editor.empty")}</p>
+          {history && <section aria-label={ct("knowledge.history")} data-history className="rounded-lg border">
+            {!history.length ? <p className="px-3 py-3 text-sm text-muted-foreground">{ct("knowledge.noHistory")}</p>
+              : <ul className="flex max-h-56 flex-col divide-y overflow-y-auto">{history.map(version => <li key={version.id}>
+                <button type="button" aria-current={viewing?.id === version.id ? "true" : undefined} onClick={() => void view(version)} className={cn("flex min-h-11 w-full min-w-0 items-center gap-2 px-3 text-left text-sm hover:bg-accent sm:min-h-9", viewing?.id === version.id && "bg-accent")}>
+                  <span className="min-w-0 flex-1 truncate">{version.title}</span>
+                  <span className="shrink-0 text-xs text-muted-foreground">{ct("knowledge.versionBy", { name: version.created_by_name ?? version.created_by, time: formatDate(version.created_at, timezone) })}</span>
+                </button>
+              </li>)}</ul>}
+          </section>}
+          {viewing && <div role="status" className="flex flex-wrap items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
+            <span className="min-w-0 flex-1">{ct("knowledge.viewing", { time: formatDate(viewing.created_at, timezone) })}</span>
+            {canEdit && <Button size="sm" className="min-h-11 sm:min-h-8" disabled={busy} onClick={() => void restore()}><RotateCcw className="size-4" />{ct("knowledge.restore")}</Button>}
+            <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" onClick={() => setViewing(null)}>{ct("knowledge.current")}</Button>
+          </div>}
+          {viewing ? <RichText docHref={docHref}>{viewing.body}</RichText> : doc.kind === "doc" ? doc.body.trim() ? <RichText docHref={docHref}>{doc.body}</RichText> : <p className="text-sm text-muted-foreground">{ct("editor.empty")}</p>
             : doc.children.length ? <ul className="flex flex-col divide-y rounded-lg border">{doc.children.map(child => <li key={child.id}>
               <button type="button" onClick={() => select(child.id)} className="flex min-h-11 w-full min-w-0 items-center gap-2 px-3 text-left text-sm hover:bg-accent">
                 {child.kind === "folder" ? <Folder className="size-4 shrink-0 text-muted-foreground" /> : <BookOpen className="size-4 shrink-0 text-muted-foreground" />}

@@ -47,6 +47,14 @@ pub fn routes() -> Router<AppState> {
                 .delete(knowledge::remove),
         )
         .route(
+            "/{workspace}/knowledge-docs/{id}/versions",
+            get(knowledge::versions),
+        )
+        .route(
+            "/{workspace}/knowledge-docs/{id}/versions/{version}",
+            get(knowledge::version),
+        )
+        .route(
             "/{workspace}/collaboration-files",
             post(knowledge::upload).layer(DefaultBodyLimit::disable()),
         )

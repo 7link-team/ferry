@@ -1233,6 +1233,14 @@
     "permission": "collaboration.read"
   },
   {
+    "path": "/knowledge-docs/{id}/versions",
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/knowledge-docs/{id}/versions/{version}",
+    "permission": "collaboration.read"
+  },
+  {
     "path": "/marketplace",
     "permission": "marketplace.read",
     "query": [

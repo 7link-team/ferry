@@ -26,6 +26,10 @@ pub async fn prune(s: &AppState) -> Result<()> {
             Box::pin(crate::maintenance::prune_history(s, true)),
         ),
         ("cron runs", Box::pin(crate::cron_jobs::prune(s))),
+        (
+            "collaboration files",
+            Box::pin(crate::collaboration::knowledge::prune_unused_files(s)),
+        ),
         ("scheduler runs", Box::pin(prune_scheduler_runs(s))),
         (
             "alert events",

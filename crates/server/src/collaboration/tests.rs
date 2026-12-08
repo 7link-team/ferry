@@ -1434,4 +1434,164 @@ mod knowledge_base {
             .unwrap();
         assert_eq!(search(&s, admin(1), "").await["total"], 0);
     }
+
+    async fn stored_file(s: &AppState, created_at: i64) -> i64 {
+        use crate::content_assets::{DEFAULT_QUOTA, Store};
+        use crate::entities::collab_files;
+        use sea_orm::IntoActiveModel;
+        let backend = crate::artifact_store::ArtifactStore::for_state(s)
+            .await
+            .unwrap();
+        let storage = Store {
+            db: &s.db,
+            backend: &backend,
+            vault: &s.vault,
+            ids: &s.ids,
+            quota: DEFAULT_QUOTA,
+        };
+        let asset = storage
+            .stage_bytes(1, b"png", "image/png", 0, "test", 1)
+            .await
+            .unwrap();
+        let file = collab_files::Model {
+            id: s.next_id().unwrap().into(),
+            workspace_id: 1,
+            owner_id: 1,
+            asset_id: asset.id,
+            size: 3,
+            name: "a.png".into(),
+            mime: "image/png".into(),
+            created_at,
+        };
+        let tx = crate::variables::transaction(s, 1.into()).await.unwrap();
+        storage
+            .attach(&tx, 1, asset.id, "collab_file", file.id)
+            .await
+            .unwrap();
+        collab_files::Entity::insert(file.clone().into_active_model())
+            .exec(&tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        file.id
+    }
+
+    #[tokio::test]
+    async fn edits_keep_versions_titles_rank_first_and_unused_uploads_go() {
+        use crate::entities::collab_files;
+        let (_dir, s) = setup().await;
+        let notes = doc(
+            &s,
+            admin(1),
+            json!({"title":"Notes","body":"release checklist inside"}),
+        )
+        .await
+        .unwrap();
+        doc(
+            &s,
+            admin(1),
+            json!({"title":"Release checklist","body":"steps"}),
+        )
+        .await
+        .unwrap();
+        // The title match ranks first although the other document is older.
+        let hits = search(&s, admin(1), "checklist").await;
+        assert_eq!(hits["items"][0]["title"], "Release checklist");
+        assert_eq!(hits["total"], 2);
+
+        let id = id_of(&notes);
+        for body in ["second", "third"] {
+            knowledge::update(
+                State(s.clone()),
+                admin(1),
+                Path(("1".into(), id)),
+                Json(serde_json::from_value(json!({"body": body})).unwrap()),
+            )
+            .await
+            .unwrap();
+        }
+        // Saving the same text again does not add a version.
+        knowledge::update(
+            State(s.clone()),
+            admin(1),
+            Path(("1".into(), id)),
+            Json(serde_json::from_value(json!({"body": "third"})).unwrap()),
+        )
+        .await
+        .unwrap();
+        let Json(list) = knowledge::versions(State(s.clone()), viewer(1), Path(("1".into(), id)))
+            .await
+            .unwrap();
+        let items = list["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["created_by_name"], "Owner 1");
+        let newest: Id = serde_json::from_value(items[0]["id"].clone()).unwrap();
+        let oldest: Id = serde_json::from_value(items[1]["id"].clone()).unwrap();
+        let Json(v) =
+            knowledge::version(State(s.clone()), viewer(1), Path(("1".into(), id, newest)))
+                .await
+                .unwrap();
+        assert_eq!(v["body"], "second");
+        let Json(v) =
+            knowledge::version(State(s.clone()), viewer(1), Path(("1".into(), id, oldest)))
+                .await
+                .unwrap();
+        assert_eq!(v["body"], "release checklist inside");
+        assert!(
+            knowledge::version(State(s.clone()), admin(2), Path(("1".into(), id, oldest)))
+                .await
+                .is_err()
+        );
+
+        // Uploads: used in a description, used only by a saved version, unused, and too new to judge.
+        let day = 24 * 60 * 60 * 1000;
+        let now = crate::db::now();
+        let in_item = stored_file(&s, now - 2 * day).await;
+        let in_version = stored_file(&s, now - 2 * day).await;
+        let unused = stored_file(&s, now - 2 * day).await;
+        let fresh = stored_file(&s, now).await;
+        let url = |f: i64| format!("/api/workspaces/1/collaboration-files/{f}");
+        create_item(
+            &s,
+            admin(1),
+            json!({"kind":"task","title":"Uses","description":format!("![a]({})", url(in_item))}),
+        )
+        .await;
+        knowledge::update(
+            State(s.clone()),
+            admin(1),
+            Path(("1".into(), id)),
+            Json(
+                serde_json::from_value(json!({"body": format!("![b]({})", url(in_version))}))
+                    .unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+        knowledge::update(
+            State(s.clone()),
+            admin(1),
+            Path(("1".into(), id)),
+            Json(serde_json::from_value(json!({"body": "dropped the image"})).unwrap()),
+        )
+        .await
+        .unwrap();
+        // `…/files/{unused}0` style prefixes must not keep `unused` alive.
+        create_item(
+            &s,
+            admin(1),
+            json!({"kind":"task","title":"Near miss","description":format!("{}0", url(unused))}),
+        )
+        .await;
+        knowledge::prune_unused_files_at(&s, now).await.unwrap();
+        let left: Vec<i64> = collab_files::Entity::find()
+            .all(&s.db)
+            .await
+            .unwrap()
+            .iter()
+            .map(|f| f.id)
+            .collect();
+        assert!(left.contains(&in_item) && left.contains(&in_version) && left.contains(&fresh));
+        assert!(!left.contains(&unused));
+    }
 }

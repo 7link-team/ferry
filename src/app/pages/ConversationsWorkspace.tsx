@@ -494,7 +494,7 @@ export function ConversationsWorkspace({
           <Dialog.Overlay className="fixed inset-0 z-40 bg-black/40" />
           <Dialog.Content
             aria-describedby={undefined}
-            className="dialog-shell fixed left-1/2 top-1/2 z-50 max-h-[90dvh] w-[min(36rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border bg-background p-5 shadow-lg"
+            className="dialog-shell fixed left-1/2 top-1/2 z-50 max-h-[90dvh] w-[min(36rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border bg-background px-5 pt-5 pb-0 shadow-lg"
           >
             <Dialog.Title className="mb-4 text-lg font-medium">
               {t(route.mode === "new" ? "newConversation" : "editConversation")}
