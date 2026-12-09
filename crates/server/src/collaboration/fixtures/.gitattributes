@@ -1,0 +1,2 @@
+# Byte-exact export samples (BOM, CRLF, GBK).
+*.csv -text

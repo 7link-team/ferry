@@ -60,5 +60,7 @@
   "collaboration.report.iteration.summary": "{name} ({start} – {end}): {completed} of {planned} items completed ({percent}%); {committed} planned at the start, {added} added during it, {removed} removed, {carried} not finished, {defects} defects found.",
   "collaboration.rule_invalid": "Invalid rule. Give it a name (1-64 characters), a trigger, valid conditions and 1-10 actions. Statuses, priorities, members, Agents, iterations and channels must exist, and you must be allowed to use them: handing work to an Agent needs permission to run conversations, notifying needs permission to send notifications. Each workspace can have up to 100 rules.",
   "collaboration.rule_loop": "Skipped: this rule already ran on this item earlier in the same chain of rule runs, so running it again could loop.",
-  "collaboration.rule_too_deep": "Skipped: this change came from 5 rule runs in a row, the most one change may lead to."
+  "collaboration.rule_too_deep": "Skipped: this change came from 5 rule runs in a row, the most one change may lead to.",
+  "collaboration.import_unreadable": "Could not read this file. Upload a CSV (UTF-8 or GBK), an Excel workbook (.xlsx) or a Jira JSON export whose first row names the columns.",
+  "collaboration.import_invalid": "Invalid import. Up to {max} rows; choose the source (jira, pingcode or csv), map fields to columns that exist in the file, and map values to a valid type, status, priority, severity, workspace member and estimate unit."
 }

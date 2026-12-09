@@ -8,6 +8,7 @@ mod automation_tests;
 mod extract;
 pub(crate) mod files;
 pub(crate) mod filter_text;
+pub(crate) mod import;
 pub(crate) mod knowledge;
 pub(crate) mod library;
 pub(crate) mod links;
@@ -100,6 +101,14 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/{workspace}/work-item-rule-runs", get(automation::runs))
         .route("/{workspace}/work-item-rules-draft", get(automation::draft))
+        .route(
+            "/{workspace}/work-items-import",
+            post(import::import).layer(DefaultBodyLimit::max(import::MAX_FILE_BYTES * 2)),
+        )
+        .route(
+            "/{workspace}/work-items-import/preview",
+            post(import::preview).layer(DefaultBodyLimit::max(import::MAX_FILE_BYTES + 64 * 1024)),
+        )
         .route("/{workspace}/work-items/{id}/execute", post(agent::execute))
         .route("/{workspace}/work-items/{id}/join", post(agent::join))
         .route("/{workspace}/work-items-overview", get(overview::overview))

@@ -34,8 +34,8 @@ pub(crate) const KINDS: [&str; 4] = ["goal", "requirement", "task", "defect"];
 pub(crate) fn container(kind: &str) -> bool {
     matches!(kind, "goal" | "requirement")
 }
-const PRIORITIES: [&str; 4] = ["urgent", "high", "medium", "low"];
-const SEVERITIES: [&str; 3] = ["critical", "major", "minor"];
+pub(crate) const PRIORITIES: [&str; 4] = ["urgent", "high", "medium", "low"];
+pub(crate) const SEVERITIES: [&str; 3] = ["critical", "major", "minor"];
 /// Collaborators per item, besides its assignee.
 const MAX_COLLABORATORS: usize = 20;
 
@@ -927,7 +927,7 @@ pub(crate) async fn check_member(
 /// The work breakdown tree, at any depth: goals under goals; requirements
 /// under goals or requirements; tasks and defects under any item, but only
 /// tasks and defects under them. Never under itself or its own descendants.
-fn fits_under(kind: &str, parent: &str) -> bool {
+pub(crate) fn fits_under(kind: &str, parent: &str) -> bool {
     match kind {
         "goal" => parent == "goal",
         "requirement" => container(parent),

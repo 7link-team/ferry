@@ -60,5 +60,7 @@
   "collaboration.report.iteration.summary": "{name}（{start} – {end}）：{planned} 項中完成 {completed} 項（{percent}%）；開始時計畫 {committed} 項，中途加入 {added} 項，移出 {removed} 項，未完成 {carried} 項，發現缺陷 {defects} 個。",
   "collaboration.rule_invalid": "規則無效。請填寫名稱（1-64 個字元）、觸發條件、有效的篩選條件和 1-10 個動作。狀態、優先級、成員、Agent、迭代和通知管道必須存在且你有權使用：交給 Agent 需要執行會話的權限，發送通知需要發送通知的權限。每個工作區最多 100 條規則。",
   "collaboration.rule_loop": "已略過：同一串規則執行中，本規則已對此工作項執行過，再次執行可能形成循環。",
-  "collaboration.rule_too_deep": "已略過：此變更已由連續 5 次規則執行引起，達到單次變更可觸發的上限。"
+  "collaboration.rule_too_deep": "已略過：此變更已由連續 5 次規則執行引起，達到單次變更可觸發的上限。",
+  "collaboration.import_unreadable": "無法讀取此檔案。請上傳首列為欄名的 CSV（UTF-8 或 GBK）、Excel 活頁簿（.xlsx）或 Jira JSON 匯出檔。",
+  "collaboration.import_invalid": "匯入無效。最多 {max} 列；請選擇來源（jira、pingcode 或 csv），將欄位對應到檔案中存在的欄，並將取值對應到有效的類型、狀態、優先級、嚴重程度、工作區成員和工時單位。"
 }

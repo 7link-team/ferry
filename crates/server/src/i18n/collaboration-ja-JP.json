@@ -60,5 +60,7 @@
   "collaboration.report.iteration.summary": "{name}（{start} – {end}）：{planned} 件中 {completed} 件完了（{percent}%）。開始時の計画 {committed} 件、途中追加 {added} 件、除外 {removed} 件、未完了 {carried} 件、見つかった不具合 {defects} 件。",
   "collaboration.rule_invalid": "ルールが無効です。名前（1〜64 文字）、トリガー、有効な条件、1〜10 個のアクションを指定してください。状態、優先度、メンバー、Agent、イテレーション、通知チャネルは存在し、あなたが使えるものである必要があります。Agent に任せるには会話を実行する権限、通知には通知を送信する権限が必要です。ワークスペースあたり最大 100 件のルールを持てます。",
   "collaboration.rule_loop": "スキップ：同じ一連のルール実行の中で、このルールはこの項目に対して既に実行されています。再実行するとループする可能性があります。",
-  "collaboration.rule_too_deep": "スキップ：この変更は 5 回連続したルール実行から生じており、1 つの変更が引き起こせる上限に達しました。"
+  "collaboration.rule_too_deep": "スキップ：この変更は 5 回連続したルール実行から生じており、1 つの変更が引き起こせる上限に達しました。",
+  "collaboration.import_unreadable": "このファイルを読み取れません。1 行目に列名がある CSV（UTF-8 または GBK）、Excel ブック（.xlsx）、または Jira の JSON エクスポートをアップロードしてください。",
+  "collaboration.import_invalid": "インポートが無効です。最大 {max} 行。ソース（jira、pingcode、csv）を選び、項目をファイル内の列に対応付け、値を有効な種類・ステータス・優先度・重大度・ワークスペースメンバー・見積単位に対応付けてください。"
 }

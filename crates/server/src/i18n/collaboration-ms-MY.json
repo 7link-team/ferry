@@ -60,5 +60,7 @@
   "collaboration.report.iteration.summary": "{name} ({start} – {end}): {completed} daripada {planned} item selesai ({percent}%); {committed} dirancang pada permulaan, {added} ditambah semasa, {removed} dikeluarkan, {carried} belum selesai, {defects} kecacatan ditemui.",
   "collaboration.rule_invalid": "Peraturan tidak sah. Beri nama (1-64 aksara), pencetus, syarat yang sah dan 1-10 tindakan. Status, keutamaan, ahli, Agent, lelaran dan saluran mesti wujud dan anda mesti dibenarkan menggunakannya: menyerahkan kerja kepada Agent memerlukan kebenaran menjalankan perbualan, pemberitahuan memerlukan kebenaran menghantar pemberitahuan. Setiap ruang kerja boleh mempunyai sehingga 100 peraturan.",
   "collaboration.rule_loop": "Dilangkau: peraturan ini telah dijalankan pada item ini dalam rantaian larian peraturan yang sama, jadi menjalankannya semula boleh berulang tanpa henti.",
-  "collaboration.rule_too_deep": "Dilangkau: perubahan ini datang daripada 5 larian peraturan berturut-turut, had yang boleh dicetuskan oleh satu perubahan."
+  "collaboration.rule_too_deep": "Dilangkau: perubahan ini datang daripada 5 larian peraturan berturut-turut, had yang boleh dicetuskan oleh satu perubahan.",
+  "collaboration.import_unreadable": "Fail ini tidak dapat dibaca. Muat naik CSV (UTF-8 atau GBK), buku kerja Excel (.xlsx) atau eksport JSON Jira yang baris pertamanya menamakan lajur.",
+  "collaboration.import_invalid": "Import tidak sah. Sehingga {max} baris; pilih sumber (jira, pingcode atau csv), padankan medan dengan lajur yang wujud dalam fail, dan padankan nilai dengan jenis, status, keutamaan, keterukan, ahli ruang kerja dan unit anggaran yang sah."
 }

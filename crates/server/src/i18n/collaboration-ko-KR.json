@@ -60,5 +60,7 @@
   "collaboration.report.iteration.summary": "{name}({start} – {end}): {planned}개 중 {completed}개 완료({percent}%); 시작 시 계획 {committed}개, 중간 추가 {added}개, 제외 {removed}개, 미완료 {carried}개, 발견된 결함 {defects}개.",
   "collaboration.rule_invalid": "잘못된 규칙입니다. 이름(1-64자), 트리거, 올바른 조건과 1-10개의 동작을 지정하세요. 상태, 우선순위, 구성원, Agent, 이터레이션, 알림 채널은 존재해야 하며 사용할 권한이 있어야 합니다. Agent에게 맡기려면 대화 실행 권한, 알림을 보내려면 알림 전송 권한이 필요합니다. 작업 공간당 규칙은 최대 100개입니다.",
   "collaboration.rule_loop": "건너뜀: 같은 규칙 실행 흐름에서 이 규칙이 이미 이 항목에 실행되었으므로 다시 실행하면 반복될 수 있습니다.",
-  "collaboration.rule_too_deep": "건너뜀: 이 변경은 연속 5번의 규칙 실행에서 비롯되어 하나의 변경이 일으킬 수 있는 한도에 도달했습니다."
+  "collaboration.rule_too_deep": "건너뜀: 이 변경은 연속 5번의 규칙 실행에서 비롯되어 하나의 변경이 일으킬 수 있는 한도에 도달했습니다.",
+  "collaboration.import_unreadable": "이 파일을 읽을 수 없습니다. 첫 행에 열 이름이 있는 CSV(UTF-8 또는 GBK), Excel 통합 문서(.xlsx) 또는 Jira JSON 내보내기를 업로드하세요.",
+  "collaboration.import_invalid": "가져오기가 올바르지 않습니다. 최대 {max}행이며, 소스(jira, pingcode, csv)를 선택하고 필드를 파일에 있는 열에 연결한 뒤 값을 올바른 유형, 상태, 우선순위, 심각도, 워크스페이스 멤버, 예상 시간 단위에 연결하세요."
 }

@@ -2002,6 +2002,7 @@ dependencies = [
  "croner",
  "csv",
  "data-encoding",
+ "encoding_rs",
  "ferry-protocol",
  "fs2",
  "futures",

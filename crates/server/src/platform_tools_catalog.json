@@ -6831,6 +6831,36 @@
     ]
   },
   {
+    "path": "/work-items-import",
+    "method": "POST",
+    "handler": "import::import",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn import(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(body): Json<ImportBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct ImportBody {\n    /// `jira`, `pingcode` or `csv`: whose keys these are.\n    source: String,\n    headers: Vec<String>,\n    rows: Vec<Vec<String>>,\n    /// Field → column name; omitted to use the guess, \"\" leaves a field out.\n    #[serde(default)]\n    mapping: Option<BTreeMap<String, String>>,\n    /// Corrections of the guessed values.\n    #[serde(default)]\n    values: ValueMaps,\n    /// What a bare estimate number counts: seconds, minutes, hours or days.\n    #[serde(default)]\n    estimate_unit: Option<String>,\n    /// Creates iterations and milestones that do not exist yet, by name.\n    #[serde(default)]\n    create_plans: bool,\n    /// Reports what would happen without writing anything.\n    #[serde(default)]\n    dry_run: bool,\n}",
+      "struct ValueMaps {\n    #[serde(default)]\n    kind: HashMap<String, String>,\n    #[serde(default)]\n    status: HashMap<String, String>,\n    #[serde(default)]\n    priority: HashMap<String, String>,\n    #[serde(default)]\n    severity: HashMap<String, String>,\n    /// Source name → member user id, \"\" for unassigned.\n    #[serde(default)]\n    assignee: HashMap<String, String>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.create",
+      "collaboration.update"
+    ],
+    "documentation": "`POST /work-items-import`: imports parsed rows (from the preview, or any\ntable) in one transaction: creates items, updates those imported before\nunder the same key, keeps the parent/child tree and blocks/relates/\nduplicates links, and reports each row as created, updated or skipped."
+  },
+  {
+    "path": "/work-items-import/preview",
+    "method": "POST",
+    "handler": "import::preview",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn preview(\n    State(s): State<AppState>,\n    scope: Scope,\n    mut data: Multipart,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.create",
+      "collaboration.update"
+    ],
+    "documentation": "`POST /work-items-import/preview` (multipart `file`): reads a Jira or\nPingCode export and returns its rows, the guessed mapping and what\nimporting it would do. Nothing is written.",
+    "permission": "collaboration.create"
+  },
+  {
     "path": "/work-items-overview",
     "method": "GET",
     "handler": "overview::overview",
