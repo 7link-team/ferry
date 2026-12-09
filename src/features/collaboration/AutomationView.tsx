@@ -332,6 +332,7 @@ export function AutomationView({ workspace, permissions, assignees, iterations, 
         <Button type="button" variant="outline" className="min-h-11 sm:min-h-9" disabled={asking || !agent || !sentence.trim()} onClick={() => void askAgent()}><Bot className="size-4" />{at("agentDraft")}</Button>
         <p className="basis-full text-xs text-muted-foreground">{at("agentHelp")}</p>
       </div>}
+      {canAskAgent && agents.length === 0 && <p data-rule-agent-none className="border-t pt-2 text-xs text-muted-foreground">{at("agentNone")}</p>}
     </section>}
 
     <section aria-label={at("rules")} className="flex min-w-0 flex-col gap-2">
