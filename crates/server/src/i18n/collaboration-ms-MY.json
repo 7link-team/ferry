@@ -35,5 +35,6 @@
   "files.readonly": "Fail ini milik item kerja atau perbualan. Buka, muat turun atau salin ke folder; ia tidak boleh diubah di sini.",
   "files.root": "Folder akar tidak boleh dinamakan semula, dialihkan atau dipadam.",
   "collaboration.link_invalid": "Pautan tidak sah. Pilih jenis pautan (menyekat, berkaitan, pendua) dan item kerja lain yang belum dipautkan begitu.",
-  "collaboration.link_cycle": "Ini akan membentuk gelung sekatan: item lain sudah menunggu item ini."
+  "collaboration.link_cycle": "Ini akan membentuk gelung sekatan: item lain sudah menunggu item ini.",
+  "collaboration.view_invalid": "Paparan tidak sah. Beri nama (1-64 aksara) dan gunakan hanya penapis yang dikenali (jenis, status, keutamaan, penerima tugasan, matlamat, lelaran, pencapaian, tarikh akhir, kata kunci hingga 200 aksara). Setiap ahli boleh memiliki sehingga 100 paparan."
 }

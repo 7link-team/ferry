@@ -4,6 +4,7 @@ pub(crate) mod agent;
 pub(crate) mod api;
 mod extract;
 pub(crate) mod files;
+pub(crate) mod filter_text;
 pub(crate) mod knowledge;
 pub(crate) mod library;
 pub(crate) mod links;
@@ -14,6 +15,9 @@ pub(crate) mod rank;
 pub(crate) mod search;
 #[cfg(test)]
 pub(crate) mod tests;
+pub(crate) mod views;
+#[cfg(test)]
+mod views_tests;
 
 use crate::state::AppState;
 use axum::{
@@ -44,6 +48,19 @@ pub fn routes() -> Router<AppState> {
             axum::routing::delete(links::remove),
         )
         .route("/{workspace}/work-items-similar", get(links::similar))
+        .route(
+            "/{workspace}/work-item-views",
+            get(views::list).post(views::create),
+        )
+        .route(
+            "/{workspace}/work-item-views/{id}",
+            axum::routing::patch(views::update).delete(views::remove),
+        )
+        .route(
+            "/{workspace}/work-item-view-default",
+            axum::routing::put(views::set_default),
+        )
+        .route("/{workspace}/work-items-filter", get(views::interpret))
         .route("/{workspace}/work-items/{id}/execute", post(agent::execute))
         .route("/{workspace}/work-items/{id}/join", post(agent::join))
         .route("/{workspace}/work-items-overview", get(overview::overview))

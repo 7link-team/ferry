@@ -2999,7 +2999,7 @@
     "method": "POST",
     "handler": "files::operate",
     "source": "crates/server/src/collaboration/mod.rs",
-    "signature": "async fn operate(State(s): State<AppState>, scope: Scope, headers: HeaderMap, Json(request): Json<ops::Request>) -> FResult<Json<Value>>",
+    "signature": "async fn operate(\n    State(s): State<AppState>,\n    scope: Scope,\n    headers: HeaderMap,\n    Json(request): Json<ops::Request>,\n) -> FResult<Json<Value>>",
     "definitions": [],
     "permission_checks": [
       "collaboration.read"
@@ -3012,7 +3012,7 @@
     "method": "GET",
     "handler": "files::list",
     "source": "crates/server/src/collaboration/mod.rs",
-    "signature": "async fn list(State(s): State<AppState>, scope: Scope, Query(page): Query<Page>) -> FResult<Json<Value>>",
+    "signature": "async fn list(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(page): Query<Page>,\n) -> FResult<Json<Value>>",
     "definitions": [
       "struct Page {\n    #[serde(default)]\n    state: Option<String>,\n    #[serde(default)]\n    after: Option<Id>,\n    #[serde(default)]\n    limit: Option<u64>,\n}"
     ],
@@ -3041,7 +3041,7 @@
     "method": "POST",
     "handler": "files::create",
     "source": "crates/server/src/collaboration/mod.rs",
-    "signature": "async fn create(State(s): State<AppState>, scope: Scope, Query(target): Query<Target>, request: axum::extract::Request) -> FResult<(StatusCode, Json<Value>)>",
+    "signature": "async fn create(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(target): Query<Target>,\n    request: axum::extract::Request,\n) -> FResult<(StatusCode, Json<Value>)>",
     "definitions": [
       "struct Target {\n    /// The directory to create in (or the multipart `parent_id` field).\n    #[serde(default)]\n    parent_id: Option<Id>,\n    /// `directory` or `file` (or the multipart `kind` field).\n    #[serde(default)]\n    kind: Option<String>,\n    /// A new directory's name (or the multipart `name` field).\n    #[serde(default)]\n    name: Option<String>,\n}"
     ],
@@ -3067,7 +3067,7 @@
     "method": "DELETE",
     "handler": "files::remove",
     "source": "crates/server/src/collaboration/mod.rs",
-    "signature": "async fn remove(State(s): State<AppState>, scope: Scope, Path((_, id)): Path<(String, Id)>, Query(q): Query<Revision>) -> FResult<Json<Value>>",
+    "signature": "async fn remove(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Query(q): Query<Revision>,\n) -> FResult<Json<Value>>",
     "definitions": [
       "struct Revision {\n    revision: i64,\n}"
     ],
@@ -3085,7 +3085,7 @@
     "method": "GET",
     "handler": "files::get",
     "source": "crates/server/src/collaboration/mod.rs",
-    "signature": "async fn get(State(s): State<AppState>, scope: Scope, Path((_, id)): Path<(String, Id)>) -> FResult<Json<Value>>",
+    "signature": "async fn get(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> FResult<Json<Value>>",
     "definitions": [],
     "permission_checks": []
   },
@@ -3094,7 +3094,7 @@
     "method": "PATCH",
     "handler": "files::update",
     "source": "crates/server/src/collaboration/mod.rs",
-    "signature": "async fn update(State(s): State<AppState>, scope: Scope, Path((_, id)): Path<(String, Id)>, Json(body): Json<Patch>) -> FResult<Json<Value>>",
+    "signature": "async fn update(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<Patch>,\n) -> FResult<Json<Value>>",
     "definitions": [
       "struct Patch {\n    revision: i64,\n    #[serde(default)]\n    name: Option<String>,\n    #[serde(default)]\n    state: Option<String>,\n}"
     ],
@@ -3106,7 +3106,7 @@
     "method": "GET",
     "handler": "files::by_path",
     "source": "crates/server/src/collaboration/mod.rs",
-    "signature": "async fn by_path(State(s): State<AppState>, scope: Scope, Path((_, root, raw)): Path<(String, Id, String)>) -> FResult<Json<Value>>",
+    "signature": "async fn by_path(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, root, raw)): Path<(String, Id, String)>,\n) -> FResult<Json<Value>>",
     "definitions": [],
     "permission_checks": [],
     "documentation": "An entry by path from a root (`a/b/c.txt`, names compared case-blind)."
@@ -3116,7 +3116,7 @@
     "method": "GET",
     "handler": "files::content",
     "source": "crates/server/src/collaboration/mod.rs",
-    "signature": "async fn content(State(s): State<AppState>, scope: Scope, Path((_, id)): Path<(String, Id)>, Query(q): Query<Disposition>, headers: HeaderMap) -> FResult<Response>",
+    "signature": "async fn content(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Query(q): Query<Disposition>,\n    headers: HeaderMap,\n) -> FResult<Response>",
     "definitions": [
       "struct Disposition {\n    #[serde(default)]\n    disposition: Option<String>,\n}"
     ],
@@ -3134,7 +3134,7 @@
     "method": "GET",
     "handler": "files::items",
     "source": "crates/server/src/collaboration/mod.rs",
-    "signature": "async fn items(State(s): State<AppState>, scope: Scope, Path((_, id)): Path<(String, Id)>, Query(page): Query<Page>) -> FResult<Json<Value>>",
+    "signature": "async fn items(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Query(page): Query<Page>,\n) -> FResult<Json<Value>>",
     "definitions": [
       "struct Page {\n    #[serde(default)]\n    state: Option<String>,\n    #[serde(default)]\n    after: Option<Id>,\n    #[serde(default)]\n    limit: Option<u64>,\n}"
     ],
@@ -3162,7 +3162,7 @@
     "method": "GET",
     "handler": "files::history::list",
     "source": "crates/server/src/collaboration/mod.rs",
-    "signature": "async fn list(State(s): State<AppState>, scope: Scope, Path((_, id)): Path<(String, Id)>) -> FResult<Json<Value>>",
+    "signature": "async fn list(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> FResult<Json<Value>>",
     "definitions": [],
     "permission_checks": [],
     "documentation": "Versions of a file, newest first; `restorable` when the caller may restore one."
@@ -6456,6 +6456,76 @@
     "permission": "variables.reveal"
   },
   {
+    "path": "/work-item-view-default",
+    "method": "PUT",
+    "handler": "views::set_default",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn set_default(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(body): Json<DefaultBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct DefaultBody {\n    /// A visible view, or `null` / \"0\" for no default.\n    #[serde(default)]\n    view_id: Option<Id>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "Sets or clears the caller's own default view.",
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/work-item-views",
+    "method": "GET",
+    "handler": "views::list",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn list(State(s): State<AppState>, scope: Scope) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/work-item-views",
+    "method": "POST",
+    "handler": "views::create",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn create(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(body): Json<CreateBody>,\n) -> Result<(StatusCode, Json<Value>)>",
+    "definitions": [
+      "struct CreateBody {\n    name: String,\n    #[serde(default)]\n    shared: bool,\n    #[serde(default)]\n    filters: BTreeMap<String, String>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.read",
+      "collaboration.update"
+    ],
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/work-item-views/{id}",
+    "method": "DELETE",
+    "handler": "views::remove",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn remove(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<StatusCode>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read",
+      "collaboration.update"
+    ],
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/work-item-views/{id}",
+    "method": "PATCH",
+    "handler": "views::update",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn update(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<UpdateBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct UpdateBody {\n    #[serde(default)]\n    name: Option<String>,\n    #[serde(default)]\n    shared: Option<bool>,\n    #[serde(default)]\n    filters: Option<BTreeMap<String, String>>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.read",
+      "collaboration.update"
+    ],
+    "permission": "collaboration.read"
+  },
+  {
     "path": "/work-items",
     "method": "GET",
     "handler": "api::list",
@@ -6577,6 +6647,27 @@
     ],
     "documentation": "Who a work item can be assigned to: active members and enabled Agents the\ncaller can see. Served here so assigning needs no member/Agent admin rights.",
     "permission": "collaboration.read"
+  },
+  {
+    "path": "/work-items-filter",
+    "method": "GET",
+    "handler": "views::interpret",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn interpret(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(query): Query<InterpretQuery>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct InterpretQuery {\n    #[serde(default)]\n    text: String,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "`GET work-items-filter?text=…`: the filters a sentence asks for, the\nphrases that set them, and what was left over (the keyword).",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "text",
+        "kind": "param"
+      }
+    ]
   },
   {
     "path": "/work-items-overview",

@@ -424,6 +424,19 @@ pub async fn list(
             });
         }
     }
+    // `due` names a range relative to today in the workspace timezone, so a
+    // saved view keeps meaning "this week"; `overdue` also means unfinished.
+    if let Some(due) = raw.remove("due").filter(|v| !v.is_empty()) {
+        let (from, to) = due_range(&s.db, scope.workspace_id, &due).await?;
+        base = base.filter(items::Column::DueDate.ne(""));
+        if let Some(from) = from {
+            base = base.filter(items::Column::DueDate.gte(from));
+        }
+        base = base.filter(items::Column::DueDate.lte(to));
+        if due == "overdue" {
+            base = base.filter(items::Column::Status.is_not_in(["done", "closed"]));
+        }
+    }
     // `goal` is a goal's whole subtree (the overview's scope), unlike `parent_id`.
     if let Some(goal) = raw.remove("goal").filter(|g| !g.is_empty()) {
         let goal: i64 = goal.parse().map_err(|_| invalid())?;
@@ -470,6 +483,33 @@ pub async fn list(
         "items": rows.iter().map(|r| ctx.json(r)).collect::<Vec<_>>(),
         "total": total, "page": query.page, "page_size": query.page_size,
     })))
+}
+
+/// The due dates (inclusive, `YYYY-MM-DD`) a `due` filter names.
+pub(crate) async fn due_range(
+    conn: &impl ConnectionTrait,
+    workspace_id: Id,
+    due: &str,
+) -> Result<(Option<String>, String)> {
+    use chrono::{Datelike, Duration};
+    let timezone = workspaces::Entity::find_by_id(i64::from(workspace_id))
+        .one(conn)
+        .await?
+        .and_then(|w| w.timezone)
+        .unwrap_or_else(|| "UTC".to_owned());
+    let today = model::date_in(&timezone, db::now());
+    let monday = today - Duration::days(i64::from(today.weekday().num_days_from_monday()));
+    let text = |d: chrono::NaiveDate| d.format("%Y-%m-%d").to_string();
+    Ok(match due {
+        "today" => (Some(text(today)), text(today)),
+        "this_week" => (Some(text(monday)), text(monday + Duration::days(6))),
+        "next_week" => (
+            Some(text(monday + Duration::days(7))),
+            text(monday + Duration::days(13)),
+        ),
+        "overdue" => (None, text(today - Duration::days(1))),
+        _ => return Err(invalid()),
+    })
 }
 
 pub async fn get(
