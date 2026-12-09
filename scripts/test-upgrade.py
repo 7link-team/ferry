@@ -167,6 +167,8 @@ with tempfile.TemporaryDirectory(prefix='server-upgrade-') as directory:
                     allowed |= AI_MANAGER_PERMISSIONS
                     # accounts/workspace.rs grants notification CRUD/send only to owners/admins.
                     allowed |= {'notifications.'+verb for verb in ['read','create','update','delete','send']}
+                    # Collaboration (work items, plans, knowledge) is granted to existing owners on upgrade.
+                    allowed |= {'collaboration.'+verb for verb in ['read','create','update','delete']}
                     old_spaces={w['id']:w for w in before[path]['workspaces']}
                     for migrated in after['workspaces']:
                         original=old_spaces[migrated['id']]
@@ -285,6 +287,8 @@ with tempfile.TemporaryDirectory(prefix='server-upgrade-') as directory:
                 elif role['name'] == '只读':
                     expected |= AI_VIEWER_PERMISSIONS
                 expected |= {'notifications.'+verb for verb in (['read','create','update','delete','send'] if role['name'] in ['拥有者','管理员'] else ['read'] if role['name']=='只读' else [])}
+                # Collaboration: full for every working role, read for viewers (accounts/workspace.rs).
+                expected |= {'collaboration.'+verb for verb in (['read','create','update','delete'] if role['name'] in ['拥有者','管理员','开发','运维'] else ['read'] if role['name']=='只读' else [])}
                 expected -= set(role['permissions'])
                 assert added==expected and set(role['permissions'])<=set(migrated['permissions']), (role['name'], sorted(added), sorted(expected))
                 assert migrated['version'] == role.get('version', 1)+bool(added)

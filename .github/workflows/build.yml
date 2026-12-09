@@ -337,6 +337,9 @@ jobs:
           - { harness: deployments, round: "3" }
           - { harness: deployments-stack, round: "2" }
           - { harness: deployments-stack, round: "3" }
+          # Each runner round also runs the whole unit suite (13+ minutes), so three in a row outgrow the job limit.
+          - { harness: runner, round: "2" }
+          - { harness: runner, round: "3" }
     env:
       FERRY_REQUIRE_ALL: "1"
       # Keep a tag so previews exercise registry digest resolution without Docker Hub's anonymous quota
@@ -561,7 +564,7 @@ jobs:
         run: |
           rounds="1 2 3"
           if [ "$ROUND" != all ]; then rounds="$ROUND"
-          elif [ "$HARNESS" = deployments ] || [ "$HARNESS" = deployments-stack ]; then rounds=1; fi
+          elif [ "$HARNESS" = deployments ] || [ "$HARNESS" = deployments-stack ] || [ "$HARNESS" = runner ]; then rounds=1; fi
           # SSH's strict flag is presence-based, even "0" would enable it.
           # Other jobs do not supply sshd coordinates to workspace unit tests.
           if [ "$HARNESS" = ssh ]; then export FERRY_REQUIRE_LIVE=1; fi
