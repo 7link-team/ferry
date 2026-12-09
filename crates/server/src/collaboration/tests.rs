@@ -3056,3 +3056,287 @@ mod links_flow {
         assert_eq!(map["dependencies"][0]["conflict"], false);
     }
 }
+
+async fn put_scheme(
+    s: &AppState,
+    scope: Scope,
+    kind: &str,
+    body: Value,
+) -> crate::error::Result<Value> {
+    super::schemes::put(
+        State(s.clone()),
+        scope,
+        Path(("1".into(), kind.into())),
+        Json(serde_json::from_value(body).unwrap()),
+    )
+    .await
+    .map(|Json(v)| v)
+}
+
+async fn refused_key(s: &AppState, body: Value) -> String {
+    create(
+        State(s.clone()),
+        admin(1),
+        Json(serde_json::from_value(body).unwrap()),
+    )
+    .await
+    .unwrap_err()
+    .2
+    .unwrap()
+    .key
+    .to_string()
+}
+
+#[tokio::test]
+async fn custom_fields_are_validated_stored_and_shown_per_kind() {
+    let (_dir, s) = setup().await;
+    let fields = json!({"fields": [
+        {"key":"customer","name":"Customer","type":"text","required":true,"max_length":10},
+        {"key":"budget","name":"Budget","type":"number"},
+        {"key":"region","name":"Region","type":"select","options":["APAC","EMEA"]},
+        {"key":"tags","name":"Tags","type":"multi_select","options":["ui","api"]},
+        {"key":"reviewer","name":"Reviewer","type":"user"},
+        {"key":"launch","name":"Launch","type":"date"}
+    ]});
+    // Changing the scheme is a workspace manager's call.
+    let mut member = admin(1);
+    member.permissions.retain(|p| p != "workspace.manage");
+    assert_eq!(
+        put_scheme(&s, member, "task", fields.clone())
+            .await
+            .unwrap_err()
+            .0,
+        403
+    );
+    let saved = put_scheme(&s, admin(1), "task", fields).await.unwrap();
+    assert_eq!(saved["fields"][0]["max_length"], 10);
+    let Json(listed) = super::schemes::list(State(s.clone()), viewer(1))
+        .await
+        .unwrap();
+    assert_eq!(listed["items"].as_array().unwrap().len(), 4);
+    assert_eq!(listed["items"][2]["fields"].as_array().unwrap().len(), 6);
+    assert_eq!(listed["can_manage"], false);
+
+    for (body, key) in [
+        (
+            json!({"kind":"task","title":"No customer"}),
+            "collaboration.field_required",
+        ),
+        (
+            json!({"kind":"task","title":"Long","custom_fields":{"customer":"x".repeat(11)}}),
+            "collaboration.field_too_long",
+        ),
+        (
+            json!({"kind":"task","title":"Bad","custom_fields":{"customer":"A","region":"LATAM"}}),
+            "collaboration.field_invalid",
+        ),
+        (
+            json!({"kind":"task","title":"Bad","custom_fields":{"customer":"A","budget":"12"}}),
+            "collaboration.field_invalid",
+        ),
+        (
+            json!({"kind":"task","title":"Bad","custom_fields":{"customer":"A","reviewer":"999"}}),
+            "collaboration.field_invalid",
+        ),
+        (
+            json!({"kind":"task","title":"Bad","custom_fields":{"customer":"A","nope":1}}),
+            "collaboration.field_unknown",
+        ),
+    ] {
+        assert_eq!(refused_key(&s, body).await, key);
+    }
+    // Other kinds have no fields, so nothing is required of them.
+    create_item(
+        &s,
+        admin(1),
+        json!({"kind":"defect","title":"Free","severity":"minor"}),
+    )
+    .await;
+
+    let task = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"task","title":"Deal","custom_fields":{"customer":" Acme ","budget":12.5,"tags":["api","ui","api"],"reviewer":"1","launch":"2026-12-24"}}),
+    )
+    .await;
+    assert_eq!(
+        task["custom_fields"],
+        json!({"customer":"Acme","budget":12.5,"tags":["ui","api"],"reviewer":"1","launch":"2026-12-24"})
+    );
+    let id = id_of(&task);
+    // Editing other fields does not demand values; clearing a required one is refused.
+    patch(&s, admin(1), id, json!({"title":"Deal 2"}))
+        .await
+        .unwrap();
+    let cleared = patch(&s, admin(1), id, json!({"custom_fields":{"customer":null}}))
+        .await
+        .unwrap_err();
+    assert_eq!(cleared.2.unwrap().key, "collaboration.field_required");
+    let updated = patch(
+        &s,
+        admin(1),
+        id,
+        json!({"custom_fields":{"region":"EMEA","budget":null}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated["custom_fields"]["region"], "EMEA");
+    assert!(updated["custom_fields"].get("budget").is_none());
+    let detail: Value =
+        serde_json::from_str(&events_of(&s, id).await.last().unwrap().detail).unwrap();
+    assert_eq!(detail["custom_fields.region"]["after"], "EMEA");
+    assert_eq!(detail["custom_fields.budget"]["before"], 12.5);
+    // A removed field hides its values; they are kept.
+    put_scheme(
+        &s,
+        admin(1),
+        "task",
+        json!({"fields": [{"key":"region","name":"Region","type":"select","options":["APAC","EMEA"]}]}),
+    )
+    .await
+    .unwrap();
+    let Json(read) = get(State(s.clone()), admin(1), Path(("1".into(), id)))
+        .await
+        .unwrap();
+    assert_eq!(read["custom_fields"], json!({"region":"EMEA"}));
+    // Invalid schemes are refused.
+    for bad in [
+        json!({"fields":[{"key":"Bad Key","name":"x","type":"text"}]}),
+        json!({"fields":[{"key":"a","name":"x","type":"select"}]}),
+        json!({"fields":[{"key":"a","name":"x","type":"colour"}]}),
+        json!({"workflow":{"statuses":[{"key":"a","name":"A","category":"done"},{"key":"b","name":"B","category":"todo"}],"transitions":[]}}),
+    ] {
+        let error = put_scheme(&s, admin(1), "task", bad).await.unwrap_err();
+        assert_eq!(error.2.unwrap().key, "collaboration.scheme_invalid");
+    }
+}
+
+#[tokio::test]
+async fn a_kind_workflow_decides_moves_and_keeps_built_in_categories() {
+    let (_dir, s) = setup().await;
+    let untouched = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"defect","title":"Built in","severity":"minor"}),
+    )
+    .await;
+    put_scheme(
+        &s,
+        admin(1),
+        "task",
+        json!({"workflow":{
+        "statuses":[
+            {"key":"backlog","name":"Backlog","category":"todo"},
+            {"key":"dev","name":"Developing","category":"in_progress"},
+            {"key":"code_review","name":"Code review","category":"in_progress"},
+            {"key":"qa","name":"QA","category":"review"},
+            {"key":"shipped","name":"Shipped","category":"done"}
+        ],
+        "transitions":[
+            {"from":"backlog","to":"dev"},{"from":"dev","to":"code_review"},
+            {"from":"code_review","to":"qa"},{"from":"qa","to":"dev"},{"from":"qa","to":"shipped"}
+        ]}}),
+    )
+    .await
+    .unwrap();
+    let task = create_item(&s, admin(1), json!({"kind":"task","title":"Flow"})).await;
+    assert_eq!(task["status"], "todo");
+    assert_eq!(task["stage"]["key"], "backlog");
+    assert_eq!(
+        task["next"],
+        json!([{"key":"dev","name":"Developing","category":"in_progress"}])
+    );
+    let id = id_of(&task);
+    // Not allowed by the workflow, though the built-in flow would allow it.
+    let refused = move_to(&s, id, "closed").await.unwrap_err();
+    assert_eq!(refused.2.unwrap().key, "collaboration.transition_invalid");
+    let refused = move_to(&s, id, "qa").await.unwrap_err();
+    assert_eq!(refused.0, 409);
+    assert_eq!(refused.2.unwrap().key, "collaboration.workflow_refused");
+    assert_eq!(move_to(&s, id, "nowhere").await.unwrap_err().0, 400);
+    // A built-in status picks the first allowed workflow status of it.
+    let dev = move_to(&s, id, "in_progress").await.unwrap();
+    assert_eq!(
+        (dev["status"].as_str(), dev["stage"]["key"].as_str()),
+        (Some("in_progress"), Some("dev"))
+    );
+    // A move inside one category keeps the built-in status.
+    let review = move_to(&s, id, "code_review").await.unwrap();
+    assert_eq!(
+        (review["status"].as_str(), review["stage"]["name"].as_str()),
+        (Some("in_progress"), Some("Code review"))
+    );
+    move_to(&s, id, "qa").await.unwrap();
+    let shipped = move_to(&s, id, "shipped").await.unwrap();
+    assert_eq!(shipped["status"], "done");
+    assert!(shipped["closed_at"].as_i64().unwrap() > 0);
+    assert_eq!(shipped["next"], json!([]));
+    let status = events_of(&s, id)
+        .await
+        .into_iter()
+        .rfind(|e| e.action == "status")
+        .unwrap();
+    let detail: Value = serde_json::from_str(&status.detail).unwrap();
+    assert_eq!(
+        (detail["after"].as_str(), detail["stage_after"].as_str()),
+        (Some("done"), Some("Shipped"))
+    );
+    // Other kinds keep the built-in flow.
+    let defect = id_of(&untouched);
+    assert_eq!(untouched["stage"], Value::Null);
+    assert_eq!(untouched["next"][0]["key"], "in_progress");
+    assert!(move_to(&s, defect, "review").await.is_err());
+    assert_eq!(
+        move_to(&s, defect, "in_progress").await.unwrap()["status"],
+        "in_progress"
+    );
+    // A system move (an Agent finishing) lands on the category's first status.
+    let tx = crate::variables::transaction(&s, Id::from(1))
+        .await
+        .unwrap();
+    let row = find(&tx, Id::from(1), id).await.unwrap();
+    let moved = apply_transition(&s, &tx, &row, super::model::Status::Review, 0)
+        .await
+        .unwrap();
+    assert_eq!(moved.stage, "qa");
+    drop(tx);
+    // Removing the workflow returns the kind to the built-in flow.
+    put_scheme(&s, admin(1), "task", json!({"workflow": null}))
+        .await
+        .unwrap();
+    let Json(read) = get(State(s.clone()), admin(1), Path(("1".into(), id)))
+        .await
+        .unwrap();
+    assert_eq!(read["stage"], Value::Null);
+    assert_eq!(read["status"], "done");
+    assert_eq!(
+        read["next"],
+        json!([{"key":"in_progress","name":"","category":"in_progress"}])
+    );
+}
+
+#[tokio::test]
+async fn schemes_are_drafted_from_a_sentence_without_saving() {
+    let (_dir, s) = setup().await;
+    let draft = |target: &str, text: &str| {
+        super::schemes::draft(
+            admin(1),
+            Json(serde_json::from_value(json!({"target": target, "text": text})).unwrap()),
+        )
+    };
+    let Json(fields) = draft("fields", "Customer (text, required), Region: APAC/EMEA")
+        .await
+        .unwrap();
+    assert_eq!(fields["fields"][0]["required"], true);
+    assert_eq!(fields["fields"][1]["options"], json!(["APAC", "EMEA"]));
+    let Json(flow) = draft("workflow", "Backlog -> Dev -> Done; any -> Cancelled")
+        .await
+        .unwrap();
+    assert_eq!(flow["workflow"]["statuses"].as_array().unwrap().len(), 4);
+    let error = draft("workflow", "nothing here").await.unwrap_err();
+    assert_eq!(error.2.unwrap().key, "collaboration.draft_unrecognized");
+    let Json(listed) = super::schemes::list(State(s.clone()), admin(1))
+        .await
+        .unwrap();
+    assert_eq!(listed["items"][2]["workflow"], Value::Null);
+}

@@ -35,5 +35,12 @@
   "files.readonly": "这些文件属于工作项或会话，可打开、下载或复制到文件夹，不能在此修改。",
   "files.root": "根目录不能重命名、移动或删除。",
   "collaboration.link_invalid": "关联无效。请选择关联类型（阻塞、相关、重复）和另一个尚未以此方式关联的工作项。",
-  "collaboration.link_cycle": "会形成阻塞循环：对方已经在等待这个工作项。"
+  "collaboration.link_cycle": "会形成阻塞循环：对方已经在等待这个工作项。",
+  "collaboration.scheme_invalid": "字段或工作流无效（{detail}）。字段需要唯一的键（小写字母、数字、_）、唯一的名称（1-60 个字符）和类型，单选/多选需要选项，文本最多 2000 个字符；工作流需要 2-20 个名称不重复的状态，第一个须为待办类，并定义状态之间的流转。",
+  "collaboration.workflow_refused": "工作流不允许从“{from}”变更为“{to}”。请选择提供的状态之一。",
+  "collaboration.field_required": "{name}为必填项。",
+  "collaboration.field_invalid": "{name}的值无效。请检查类型、选项或人员。",
+  "collaboration.field_too_long": "{name}最多 {max} 个字符。",
+  "collaboration.field_unknown": "{name}不是此类工作项的字段。请刷新后重试。",
+  "collaboration.draft_unrecognized": "无法从这句话生成草稿。字段可写“客户（文本，必填），预算（数字），区域：华东/华北”；工作流可写“待办 → 开发中 → 测试 → 完成；任意 → 已取消”。"
 }

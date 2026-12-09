@@ -2861,6 +2861,8 @@ pub mod work_items {
         pub attention_agent_id: i64,
         /// The conversation the work was tracked from, 0 for none.
         pub origin_conversation_id: i64,
+        /// The workflow status key; "" when the kind has no workflow.
+        pub stage: String,
         pub created_at: i64,
         pub created_by: i64,
         pub updated_at: i64,
@@ -2964,6 +2966,45 @@ pub mod work_item_links {
         pub kind: String,
         pub created_at: i64,
         pub created_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+pub mod work_item_schemes {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "work_item_schemes")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        pub kind: String,
+        /// JSON array of field definitions.
+        pub fields: String,
+        /// JSON workflow, "" for the built-in flow.
+        pub workflow: String,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+pub mod work_item_field_values {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "work_item_field_values")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub work_item_id: i64,
+        pub workspace_id: i64,
+        /// JSON object: field key -> value.
+        pub data: String,
+        pub updated_at: i64,
+        pub updated_by: i64,
     }
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}

@@ -6456,6 +6456,54 @@
     "permission": "variables.reveal"
   },
   {
+    "path": "/work-item-schemes",
+    "method": "GET",
+    "handler": "schemes::list",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn list(State(s): State<AppState>, scope: Scope) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read",
+      "workspace.manage"
+    ],
+    "documentation": "Every kind's fields and workflow (a kind without one is listed empty).",
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/work-item-schemes-draft",
+    "method": "POST",
+    "handler": "schemes::draft",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn draft(scope: Scope, Json(body): Json<DraftBody>) -> Result<Json<Value>>",
+    "definitions": [
+      "struct DraftBody {\n    /// `fields` or `workflow`.\n    target: String,\n    text: String,\n}"
+    ],
+    "permission_checks": [
+      "workspace.manage"
+    ],
+    "documentation": "Drafts a field set or workflow from one sentence. Nothing is saved: the\nperson reviews the draft and saves it with `PUT`. The draft passes the\nsame checks a save does.",
+    "permission": "workspace.manage"
+  },
+  {
+    "path": "/work-item-schemes/{kind}",
+    "method": "PUT",
+    "handler": "schemes::put",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn put(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, kind)): Path<(String, String)>,\n    Json(mut body): Json<SchemeBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct SchemeBody {\n    #[serde(default)]\n    fields: Vec<FieldDef>,\n    /// Null (or absent) keeps the built-in flow.\n    #[serde(default)]\n    workflow: Option<Workflow>,\n}",
+      "struct FieldDef {\n    pub key: String,\n    pub name: String,\n    #[serde(rename = \"type\")]\n    pub kind: String,\n    #[serde(default)]\n    pub required: bool,\n    /// Text only: the most characters a value may have.\n    #[serde(default)]\n    pub max_length: u32,\n    /// Single and multi select: the choices, in order.\n    #[serde(default)]\n    pub options: Vec<String>,\n}",
+      "struct Workflow {\n    /// The first status is where new items start.\n    pub statuses: Vec<Stage>,\n    pub transitions: Vec<Transition>,\n}",
+      "struct Stage {\n    pub key: String,\n    pub name: String,\n    /// The built-in status this one counts as.\n    pub category: String,\n}",
+      "struct Transition {\n    pub from: String,\n    pub to: String,\n}"
+    ],
+    "permission_checks": [
+      "workspace.manage"
+    ],
+    "documentation": "Replaces a kind's fields and workflow. Removing a field keeps the values\nitems hold; they show again if a field with that key comes back.",
+    "permission": "workspace.manage"
+  },
+  {
     "path": "/work-items",
     "method": "GET",
     "handler": "api::list",
@@ -6557,7 +6605,7 @@
     "source": "crates/server/src/collaboration/mod.rs",
     "signature": "async fn create(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(body): Json<Body>,\n) -> Result<(StatusCode, Json<Value>)>",
     "definitions": [
-      "struct Body {\n    kind: Option<String>,\n    parent_id: Option<Id>,\n    title: Option<String>,\n    description: Option<String>,\n    priority: Option<String>,\n    severity: Option<String>,\n    assignee_kind: Option<String>,\n    assignee_id: Option<Id>,\n    start_date: Option<String>,\n    due_date: Option<String>,\n    estimate_minutes: Option<i32>,\n    blocked_reason: Option<String>,\n    /// Tasks and defects: the iteration they are planned in (\"0\" for none).\n    iteration_id: Option<Id>,\n    /// Goals and requirements: the milestone they are due for (\"0\" for none).\n    milestone_id: Option<Id>,\n    /// Replaces the collaborators: people (and Agents, below goals and\n    /// requirements) working on it besides the assignee.\n    collaborators: Option<Vec<Person>>,\n    /// `human` asks a person to step in (with `attention_note` saying what\n    /// for); empty clears it.\n    attention: Option<String>,\n    attention_note: Option<String>,\n}",
+      "struct Body {\n    kind: Option<String>,\n    parent_id: Option<Id>,\n    title: Option<String>,\n    description: Option<String>,\n    priority: Option<String>,\n    severity: Option<String>,\n    assignee_kind: Option<String>,\n    assignee_id: Option<Id>,\n    start_date: Option<String>,\n    due_date: Option<String>,\n    estimate_minutes: Option<i32>,\n    blocked_reason: Option<String>,\n    /// Tasks and defects: the iteration they are planned in (\"0\" for none).\n    iteration_id: Option<Id>,\n    /// Goals and requirements: the milestone they are due for (\"0\" for none).\n    milestone_id: Option<Id>,\n    /// Replaces the collaborators: people (and Agents, below goals and\n    /// requirements) working on it besides the assignee.\n    collaborators: Option<Vec<Person>>,\n    /// `human` asks a person to step in (with `attention_note` saying what\n    /// for); empty clears it.\n    attention: Option<String>,\n    attention_note: Option<String>,\n    /// Custom field values by field key, merged into the item's; null or\n    /// empty clears one.\n    custom_fields: Option<serde_json::Map<String, Value>>,\n}",
       "struct Person {\n    kind: String,\n    id: Id,\n}"
     ],
     "permission_checks": [
@@ -6670,11 +6718,12 @@
     "source": "crates/server/src/collaboration/mod.rs",
     "signature": "async fn update(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<Body>,\n) -> Result<Json<Value>>",
     "definitions": [
-      "struct Body {\n    kind: Option<String>,\n    parent_id: Option<Id>,\n    title: Option<String>,\n    description: Option<String>,\n    priority: Option<String>,\n    severity: Option<String>,\n    assignee_kind: Option<String>,\n    assignee_id: Option<Id>,\n    start_date: Option<String>,\n    due_date: Option<String>,\n    estimate_minutes: Option<i32>,\n    blocked_reason: Option<String>,\n    /// Tasks and defects: the iteration they are planned in (\"0\" for none).\n    iteration_id: Option<Id>,\n    /// Goals and requirements: the milestone they are due for (\"0\" for none).\n    milestone_id: Option<Id>,\n    /// Replaces the collaborators: people (and Agents, below goals and\n    /// requirements) working on it besides the assignee.\n    collaborators: Option<Vec<Person>>,\n    /// `human` asks a person to step in (with `attention_note` saying what\n    /// for); empty clears it.\n    attention: Option<String>,\n    attention_note: Option<String>,\n}",
+      "struct Body {\n    kind: Option<String>,\n    parent_id: Option<Id>,\n    title: Option<String>,\n    description: Option<String>,\n    priority: Option<String>,\n    severity: Option<String>,\n    assignee_kind: Option<String>,\n    assignee_id: Option<Id>,\n    start_date: Option<String>,\n    due_date: Option<String>,\n    estimate_minutes: Option<i32>,\n    blocked_reason: Option<String>,\n    /// Tasks and defects: the iteration they are planned in (\"0\" for none).\n    iteration_id: Option<Id>,\n    /// Goals and requirements: the milestone they are due for (\"0\" for none).\n    milestone_id: Option<Id>,\n    /// Replaces the collaborators: people (and Agents, below goals and\n    /// requirements) working on it besides the assignee.\n    collaborators: Option<Vec<Person>>,\n    /// `human` asks a person to step in (with `attention_note` saying what\n    /// for); empty clears it.\n    attention: Option<String>,\n    attention_note: Option<String>,\n    /// Custom field values by field key, merged into the item's; null or\n    /// empty clears one.\n    custom_fields: Option<serde_json::Map<String, Value>>,\n}",
       "struct Person {\n    kind: String,\n    id: Id,\n}"
     ],
     "permission_checks": [
       "collaboration.delete",
+      "collaboration.read",
       "collaboration.update"
     ],
     "permission": "collaboration.update"

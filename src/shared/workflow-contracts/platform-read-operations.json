@@ -2299,6 +2299,10 @@
     "permission": "variables.read"
   },
   {
+    "path": "/work-item-schemes",
+    "permission": "collaboration.read"
+  },
+  {
     "path": "/work-items",
     "permission": "collaboration.read",
     "query": [

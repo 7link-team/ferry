@@ -20,8 +20,9 @@ export const statusBar: Record<Status, string> = {
   closed: "bg-muted-foreground/25",
 };
 
-export function StatusBadge({ item, className }: { item: Pick<WorkItem, "status" | "kind">; className?: string }) {
-  return <span className={cn("inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap", statusTone[item.status] ?? statusTone.todo, className)}>{statusLabel(item)}</span>;
+/** The workflow status name when the item's type has a workflow, toned by its category. */
+export function StatusBadge({ item, className }: { item: Pick<WorkItem, "status" | "kind"> & { stage?: WorkItem["stage"] }; className?: string }) {
+  return <span className={cn("inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap", statusTone[item.status] ?? statusTone.todo, className)}>{item.stage?.name || statusLabel(item)}</span>;
 }
 
 export function BlockedBadge({ blocked }: { blocked: WorkItem["blocked"] }) {

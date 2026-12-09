@@ -35,5 +35,12 @@
   "files.readonly": "Fail ini milik item kerja atau perbualan. Buka, muat turun atau salin ke folder; ia tidak boleh diubah di sini.",
   "files.root": "Folder akar tidak boleh dinamakan semula, dialihkan atau dipadam.",
   "collaboration.link_invalid": "Pautan tidak sah. Pilih jenis pautan (menyekat, berkaitan, pendua) dan item kerja lain yang belum dipautkan begitu.",
-  "collaboration.link_cycle": "Ini akan membentuk gelung sekatan: item lain sudah menunggu item ini."
+  "collaboration.link_cycle": "Ini akan membentuk gelung sekatan: item lain sudah menunggu item ini.",
+  "collaboration.scheme_invalid": "Medan atau aliran kerja tidak sah ({detail}). Medan memerlukan kunci unik (huruf kecil, digit, _), nama unik (1-60 aksara), jenis, pilihan untuk medan pilihan dan paling banyak 2000 aksara untuk teks; aliran kerja memerlukan 2-20 status bernama unik, bermula dengan status untuk dibuat, dan peralihan antaranya.",
+  "collaboration.workflow_refused": "Aliran kerja tidak membenarkan peralihan dari {from} ke {to}. Pilih salah satu status yang ditawarkan.",
+  "collaboration.field_required": "{name} wajib diisi.",
+  "collaboration.field_invalid": "{name} mempunyai nilai tidak sah. Semak jenis, pilihan atau orangnya.",
+  "collaboration.field_too_long": "{name} boleh mempunyai paling banyak {max} aksara.",
+  "collaboration.field_unknown": "{name} bukan medan bagi jenis item kerja ini. Muat semula dan cuba lagi.",
+  "collaboration.draft_unrecognized": "Tiada draf dapat dibuat daripada ayat itu. Untuk medan, cuba \"Customer (text, required), Budget (number), Region: APAC/EMEA\"; untuk aliran kerja, \"Backlog -> Dev -> QA -> Done; any -> Cancelled\"."
 }

@@ -16,9 +16,9 @@ import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
 import { collaborationApi } from "./api";
 import { AttentionCard } from "./AttentionCard";
 import { AssigneeChip, AttentionBadge, BlockedBadge, KindIcon, StatusBadge } from "./StatusBadge";
-import { blankDraft, changes, draftOf, input, WorkItemForm, type Draft } from "./WorkItemForm";
+import { blankDraft, changes, draftOf, input, missingField, WorkItemForm, type Draft } from "./WorkItemForm";
 import { DuplicateHint, relationOf, WorkItemLinks } from "./WorkItemLinks";
-import { ct, nextStatuses, statusLabel, type Assignee, type Iteration, type Kind, type Milestone, type WorkItem, type WorkItemEvent } from "./types";
+import { ct, movesOf, statusLabel, type Assignee, type Iteration, type Kind, type Milestone, type Scheme, type WorkItem, type WorkItemEvent } from "./types";
 
 /** Who may hand an item to its Agent, and when (design §10 状态操作). */
 export const canExecute = (item: WorkItem, permissions: Set<string>) =>
@@ -38,7 +38,7 @@ export function runHref(workspace: string, run: NonNullable<WorkItem["runs"]>[nu
 /** What a sub-item of `kind` may be (the breakdown tree's rules). */
 export const childKinds = (kind: Kind): Kind[] => kind === "goal" ? ["goal", "requirement", "task", "defect"] : kind === "requirement" ? ["requirement", "task", "defect"] : ["task", "defect"];
 
-export function WorkItemDrawer({ workspace, id, create, permissions, parents, milestones = [], iterations = [], assignees, conversationHref, docHref, onClose, onChanged, openItem, createChild, me }: {
+export function WorkItemDrawer({ workspace, id, create, permissions, parents, milestones = [], iterations = [], assignees, schemes = [], conversationHref, docHref, onClose, onChanged, openItem, createChild, me }: {
   workspace: string;
   /** Existing item, or null with `create` for a new one. */
   id: string | null;
@@ -49,6 +49,8 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
   milestones?: Milestone[] | undefined;
   iterations?: Iteration[] | undefined;
   assignees: Assignee[];
+  /** Each type's custom fields and workflow. */
+  schemes?: Scheme[] | undefined;
   conversationHref: (id: string) => string;
   /** Where a `doc:` link opens (the knowledge base). */
   docHref?: ((id: string) => string) | undefined;
@@ -122,6 +124,10 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
     return Object.keys(diff).length ? collaborationApi.update(workspace, id, diff) : item;
   }, ct("saved"));
   const dirty = !item || JSON.stringify(draftOf(item)) !== JSON.stringify(draft);
+  const fields = schemes.find(s => s.kind === draft.kind)?.fields ?? [];
+  // Required custom fields are enforced when creating or editing values.
+  const missing = !item || JSON.stringify(draftOf(item).custom_fields) !== JSON.stringify(draft.custom_fields) ? missingField(fields, draft) : undefined;
+  const moves = item ? movesOf(item) : [];
 
   const title = id ? item ? `#${item.number} ${item.title}` : ct("details") : ct(create ? ({ goal: "newGoal", requirement: "newRequirement", task: "newTask", defect: "newDefect" } as const)[create.kind] : "new");
   const linked = item && item.conversation_id !== "0" ? item.conversation_state : null;
@@ -146,9 +152,9 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
             </div>}
             {item && me && <AttentionCard className="mb-3" workspace={workspace} item={item} me={me} permissions={permissions} assignees={assignees} conversationHref={conversationHref} onChanged={next => { setItem(next); setDraft(draftOf(next)); onChanged(next); void load(); }} />}
             {item && item.assignee_kind !== "agent" && linked === "active" && <p className="mb-3"><Button asChild variant="outline" size="sm" className="min-h-11 md:min-h-8"><a href={conversationHref(item.conversation_id)}><MessageSquare className="size-4" />{ct("openConversation")}</a></Button></p>}
-            {item && editable && !!nextStatuses(item.status).length && <div role="group" aria-label={ct("status")} className="mb-3 flex flex-wrap gap-2">
-              {nextStatuses(item.status).map(to => <Button key={to} variant="outline" size="sm" className="min-h-11 md:min-h-8" disabled={busy || dirty} onClick={() => void act(() => collaborationApi.transition(workspace, item.id, to))}>
-                {statusLabel({ status: to, kind: item.kind })}
+            {item && editable && !!moves.length && <div role="group" aria-label={ct("status")} className="mb-3 flex flex-wrap gap-2">
+              {moves.map(to => <Button key={to.key} variant="outline" size="sm" className="min-h-11 md:min-h-8" data-move={to.key} disabled={busy || dirty} onClick={() => void act(() => collaborationApi.transition(workspace, item.id, to.key))}>
+                {to.label}
               </Button>)}
             </div>}
             {item && item.assignee_kind === "agent" && item.kind !== "goal" && <section aria-label={ct("assigneeGroup.agent")} className="mb-4 rounded-md border p-3">
@@ -177,7 +183,7 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
               </li>)}</ul>
             </section>}
             {parentItem && openItem && <p className="mb-2 text-sm text-muted-foreground">{ct("parentItem")}: <button type="button" data-parent-link className="text-primary hover:underline" onClick={() => openItem(parentItem.id)}>#{parentItem.number} {parentItem.title}</button></p>}
-            <WorkItemForm workspace={workspace} docHref={docHref} milestones={milestones} iterations={iterations} draft={draft} parents={[...parents, ...(parentItem ? [parentItem] : [])].filter(g => g.id !== id)} assignees={assignees} readOnly={!editable} onChange={setDraft} />
+            <WorkItemForm workspace={workspace} docHref={docHref} fields={fields} milestones={milestones} iterations={iterations} draft={draft} parents={[...parents, ...(parentItem ? [parentItem] : [])].filter(g => g.id !== id)} assignees={assignees} readOnly={!editable} onChange={setDraft} />
             {!id && <div className="mt-3"><DuplicateHint workspace={workspace} title={draft.title} open={openItem} /></div>}
             {item && <section className="mt-6" aria-label={ct("subItems")} data-sub-items>
               <div className="mb-2 flex min-w-0 flex-wrap items-center gap-2">
@@ -206,7 +212,7 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
                 {events.map(event => <li key={event.id} className="flex min-w-0 flex-wrap gap-x-2 text-muted-foreground">
                   <span className="text-foreground">{event.created_by === "0" ? ct("system") : event.created_by_name ?? event.created_by}</span>
                   <span>{ct(`event.${event.action}`)}</span>
-                  {event.action === "status" && typeof event.detail === "object" && event.detail && "after" in event.detail && <span>→ {statusLabel({ status: (event.detail as { after: WorkItem["status"] }).after, kind: item.kind })}</span>}
+                  {event.action === "status" && typeof event.detail === "object" && event.detail && "after" in event.detail && <span>→ {(event.detail as { stage_after?: string | null }).stage_after || statusLabel({ status: (event.detail as { after: WorkItem["status"] }).after, kind: item.kind })}</span>}
                   {(event.action === "linked" || event.action === "unlinked") && typeof event.detail === "object" && event.detail && <span>{(() => {
                     const d = event.detail as { kind: "blocks" | "relates" | "duplicates"; direction?: "outgoing" | "incoming"; number: number; title: string };
                     return `${d.direction ? `${ct(`links.${relationOf({ kind: d.kind, direction: d.direction })}`)} ` : ""}#${d.number} ${d.title}`;
@@ -220,7 +226,8 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
         {editable && <div className="flex flex-wrap justify-end gap-2 border-t px-4 py-3 pb-[max(.75rem,env(safe-area-inset-bottom))]">
           {item && permissions.has("collaboration.delete") && <Button variant="outline" className="mr-auto min-h-11 text-destructive md:min-h-9" disabled={busy} onClick={() => setDeleting(true)}>{commonText("common.delete")}</Button>}
           <Button variant="outline" className="min-h-11 md:min-h-9" disabled={busy} onClick={onClose}>{commonText("common.cancel")}</Button>
-          <Button className="min-h-11 md:min-h-9" disabled={busy || !draft.title.trim() || (!!item && !dirty)} onClick={() => void save()}>{commonText("common.save")}</Button>
+          {missing && <p role="status" data-missing-field className="mr-auto self-center text-sm text-destructive">{ct("fieldRequired", { name: missing.name })}</p>}
+          <Button className="min-h-11 md:min-h-9" disabled={busy || !draft.title.trim() || !!missing || (!!item && !dirty)} onClick={() => void save()}>{commonText("common.save")}</Button>
         </div>}
         {deleting && item && <DeleteConfirmDialog target={`#${item.number} ${item.title}`} onClose={() => setDeleting(false)} onConfirm={async () => { await collaborationApi.remove(workspace, item.id); onChanged(null); onClose(); }} />}
       </Dialog.Content>
