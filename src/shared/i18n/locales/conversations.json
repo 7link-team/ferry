@@ -258,6 +258,14 @@
   "?? ?... ??? ?? ?????.",
   "Merakam... Klik tamat untuk melampirkan."
 ],
+  "uploadingFiles": [
+    "Uploading {{names}}… keep typing; you can send once it is in.",
+    "正在上传 {{names}}…可以继续输入，上传完成后即可发送。",
+    "正在上傳 {{names}}…可以繼續輸入，上傳完成後即可傳送。",
+    "{{names}} をアップロード中…入力を続けられます。完了後に送信できます。",
+    "{{names}} 업로드 중… 계속 입력할 수 있으며 완료되면 보낼 수 있습니다.",
+    "Memuat naik {{names}}… teruskan menaip; anda boleh hantar selepas siap."
+  ],
   "uploading": [
     "Uploading attachments…",
     "正在上传附件…",

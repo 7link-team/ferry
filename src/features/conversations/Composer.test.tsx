@@ -348,3 +348,43 @@ it("uploads beyond legacy attachment count and size ceilings through the authori
  await act(async()=>{input.dispatchEvent(new Event("change",{bubbles:true}));});
  expect(uploads).toHaveBeenCalledTimes(1);expect(latest.attachments).toHaveLength(11);expect(host.querySelector('[role="alert"]')).toBeNull();
 });
+
+it("keeps typing while files upload, adds each as it lands and sends only when all are in", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const finish: Array<(name: string) => void> = [];
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(resolve => finish.push(name =>
+    resolve(new Response(JSON.stringify({ file_id: name, name, mime: "text/plain", size: 1 }), { headers: { "content-type": "application/json" } }))))));
+  const send = vi.fn(async () => {});
+  let latest: ComposerDraft = { prompt: "", attachments: [] };
+  function Harness() {
+    const [draft, setDraft] = useState(latest);
+    return <Composer endpoint="/workspaces/1/conversations/2" draft={draft} onChange={next => { latest = next; setDraft(next); }} onSend={send} disabled={false} busy={false} onStop={() => {}} group={false} agents={[]} />;
+  }
+  await act(async () => root.render(<Harness />));
+  const files = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  Object.defineProperty(files, "files", { configurable: true, value: [new File(["a"], "a.txt"), new File(["b"], "b.txt")] });
+  await act(async () => { files.dispatchEvent(new Event("change", { bubbles: true })); });
+  const input = host.querySelector("textarea")!;
+  const submit = () => host.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  // Uploading: the box, the attach button and the file input stay usable; sending waits.
+  expect(input.disabled).toBe(false);
+  expect(files.disabled).toBe(false);
+  expect(host.querySelector('[role="status"]')?.textContent).toContain("a.txt");
+  await write(input, "看看这两个文件");
+  expect(latest.prompt).toBe("看看这两个文件");
+  expect(submit().disabled).toBe(true);
+  await key(input, "Enter");
+  expect(send).not.toHaveBeenCalled();
+  // The first file lands and joins the draft without losing what was typed.
+  await act(async () => { finish.shift()!("a.txt"); });
+  await vi.waitFor(() => expect(latest.attachments.map(a => a.name)).toEqual(["a.txt"]));
+  expect(latest.prompt).toBe("看看这两个文件");
+  expect(submit().disabled).toBe(true);
+  await vi.waitFor(() => expect(finish).toHaveLength(1));
+  await act(async () => { finish.shift()!("b.txt"); });
+  await vi.waitFor(() => expect(latest.attachments.map(a => a.name)).toEqual(["a.txt", "b.txt"]));
+  expect(host.querySelector('[role="status"]')).toBeNull();
+  expect(submit().disabled).toBe(false);
+  await key(input, "Enter");
+  expect(send).toHaveBeenCalledTimes(1);
+});

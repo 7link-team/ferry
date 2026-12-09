@@ -20,6 +20,7 @@ import {
   Clock,
 } from "lucide-react";
 import { api, errorText } from "../../shared/api/api";
+import { commonText } from "../../shared/i18n/i18n";
 import { AutoForm } from "../../shared/forms/auto-form";
 import { Button } from "../../shared/ui/button";
 import {
@@ -101,7 +102,10 @@ export function Composer({
 }) {
   const phone = usePhone();
   const [error, setError] = useState("");
-  const [uploading, setUploading] = useState(false);
+  /** Files still uploading, by a key per file; each joins the draft as soon as it is in. */
+  const [uploads, setUploads] = useState<{ key: number; name: string }[]>([]);
+  const uploadKey = useRef(0);
+  const uploading = uploads.length > 0;
   const [mode, setMode] = useState(() => saved("ui.chat.sendKey", "enter"));
   const [height, setHeight] = useState(() =>
     Math.min(
@@ -161,36 +165,40 @@ export function Composer({
       r?.stream.getTracks().forEach((track) => track.stop());
     };
   }, []);
-  // Typing, attaching and mentioning stay available while an agent replies;
-  // a private message sent meanwhile is queued by the conversation.
-  const locked = disabled || busy || uploading;
+  // Typing, attaching and mentioning stay available while an agent replies
+  // and while files upload; a private message sent meanwhile is queued by
+  // the conversation. Only sending waits for the uploads to finish.
+  const locked = disabled || busy;
+  const sendLocked = locked || uploading;
   const queues = !group && !!current;
   async function attach(files: File[]) {
     if (!files.length || locked || recording) return;
     setError("");
-    setUploading(true);
-    const uploaded: Attachment[] = [];
+    const keys = files.map((file) => track(file.name));
+    for (const [index, file] of files.entries()) await upload(file, keys[index]!);
+  }
+  /** Shows a file as uploading until `upload` finishes it. */
+  function track(name: string) {
+    const key = ++uploadKey.current;
+    setUploads((current) => [...current, { key, name }]);
+    return key;
+  }
+  /** Uploads one file and adds it to the draft as soon as it is in. */
+  async function upload(file: File, key = track(file.name)) {
     try {
-      for (const file of files) {
-        const body = new FormData();
-        body.append("file", file);
-        const a = await api<Attachment>(endpoint + "/files", {
-          method: "POST",
-          body,
+      const body = new FormData();
+      body.append("file", file);
+      const a = await api<Attachment>(endpoint + "/files", { method: "POST", body });
+      // Read the latest draft: the person kept typing meanwhile.
+      if (!disposed.current)
+        onChange({
+          ...latest.current,
+          attachments: [...latest.current.attachments, a],
         });
-        uploaded.push(a);
-      }
     } catch (cause) {
       if (!disposed.current) setError(errorText(cause));
     } finally {
-      if (!disposed.current) {
-        if (uploaded.length)
-          onChange({
-            ...latest.current,
-            attachments: [...latest.current.attachments, ...uploaded],
-          });
-        setUploading(false);
-      }
+      if (!disposed.current) setUploads((current) => current.filter((u) => u.key !== key));
     }
   }
   async function remove(index: number) {
@@ -261,23 +269,7 @@ export function Composer({
               : "webm";
         const file = new File(chunks, `voice-${Date.now()}.${ext}`, { type });
         // Recording has stopped; upload through the same policy-controlled file endpoint.
-        const body = new FormData();
-        body.append("file", file);
-        setUploading(true);
-        void api<Attachment>(endpoint + "/files", { method: "POST", body })
-          .then((a) => {
-            if (!disposed.current)
-              onChange({
-                ...latest.current,
-                attachments: [...latest.current.attachments, a],
-              });
-          })
-          .catch((cause) => {
-            if (!disposed.current) setError(errorText(cause));
-          })
-          .finally(() => {
-            if (!disposed.current) setUploading(false);
-          });
+        void upload(file);
       };
       r.onerror = () => {
         failed = true;
@@ -502,7 +494,7 @@ export function Composer({
     if (send) {
       e.preventDefault();
       if (
-        !locked &&
+        !sendLocked &&
         !recording &&
         (draft.prompt.trim() || draft.attachments.length)
       )
@@ -530,7 +522,7 @@ export function Composer({
     <AutoForm
       onSubmit={(e) => {
         e.preventDefault();
-        if (!locked && !recording) void onSend();
+        if (!sendLocked && !recording) void onSend();
       }}
       className="mx-auto w-full max-w-4xl shrink-0 space-y-2"
     >
@@ -816,7 +808,7 @@ export function Composer({
                 title={t(mode === "enter" ? "enterSends" : "ctrlEnterSends")}
                 aria-label={queues ? t(mode === "enter" ? "queueWithEnter" : "queueWithCtrlEnter") : t(mode === "enter" ? "sendWithEnter" : "sendWithCtrlEnter")}
                 disabled={
-                  locked ||
+                  sendLocked ||
                   recording ||
                   (!draft.prompt.trim() && !draft.attachments.length)
                 }
@@ -878,7 +870,7 @@ export function Composer({
             {t(queue.state === "waiting" ? "queuedWaiting" : "queuedPaused")}
           </span>
           {queue.state === "paused" && (
-            <Button type="button" size="sm" variant="outline" disabled={locked} onClick={queue.onSendNow}>
+            <Button type="button" size="sm" variant="outline" disabled={sendLocked} onClick={queue.onSendNow}>
               {t("queuedSendNow")}
             </Button>
           )}
@@ -892,7 +884,7 @@ export function Composer({
           role={error ? "alert" : "status"}
           className={`text-xs ${error ? "text-destructive" : "text-muted-foreground"}`}
         >
-          {error || t(recording ? "recording" : "uploading")}
+          {error || (recording ? t("recording") : commonText("conversations:uploadingFiles", { names: uploads.map((u) => u.name).join(", ") }))}
         </p>
       )}
     </AutoForm>
