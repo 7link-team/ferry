@@ -54,7 +54,7 @@ with tempfile.TemporaryDirectory(prefix='platform-test-') as directory:
     try:
         status = request(anonymous, '/setup')
         check(status == {'required': True, 'has_users': False, 'registration_enabled': False,
-                         'email_verification_required': False}, 'fresh install requires initialization')
+                         'email_verification_required': False, 'password_reset': False}, 'fresh install requires initialization')
         token = (data / 'setup-token').read_text().strip()
         check(len(token) >= 32, 'operator proof has random secret length')
         if os.name != 'nt': check((data / 'setup-token').stat().st_mode & 0o777 == 0o600, 'operator proof file is private')
@@ -150,8 +150,12 @@ with tempfile.TemporaryDirectory(prefix='platform-test-') as directory:
         check(request(again, '/me')['user']['id'] == owner_id, 'only the new email with the new password signs in')
         check(request(admin, '/platform/users/'+owner_id)['email'] == 'new-owner@example.invalid', 'administrators see the changed email')
         back = request(owner, '/profile/1')
-        request(owner, '/profile/1', {**back, 'name':'Owner', 'email':'owner@example.invalid', 'new_password':password, 'current_password':new_password}, 'PATCH')
-        check(request(owner, '/me')['user']['email'] == 'owner@example.invalid', 'the original email and password can be restored')
+        # Recent passwords cannot be reused, so restoring the email takes a fresh password.
+        restored = password + '-restored'
+        request(owner, '/profile/1', {**back, 'name':'Owner', 'email':'owner@example.invalid', 'new_password':password, 'current_password':new_password}, 'PATCH', expected=422)
+        request(owner, '/profile/1', {**back, 'name':'Owner', 'email':'owner@example.invalid', 'new_password':restored, 'current_password':new_password}, 'PATCH')
+        password = restored
+        check(request(owner, '/me')['user']['email'] == 'owner@example.invalid', 'the original email can be restored but a recent password cannot be reused')
         created = request(admin, '/platform/workspaces', {'name':'New workspace','slug':'platform'})
         workspace_platform = created['id']
         check(created['slug'] == 'platform', 'legacy-valid platform workspace slug remains available')
