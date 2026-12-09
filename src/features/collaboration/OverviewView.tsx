@@ -11,6 +11,7 @@ import { ct, parseAssignee, type Overview, type ViewProps } from "./types";
 import { Workload } from "./Workload";
 import { MyWork } from "./MyWork";
 import { WaitingForPeople } from "./WaitingForPeople";
+import { DefectTriage } from "./Assist";
 
 /** Where each key number leads: a type's list narrowed to exactly the items it counts. */
 export const statTarget: Record<StatKey, Record<string, string>> = {
@@ -45,6 +46,7 @@ export function OverviewView({ workspace, permissions, filters, range, today, re
     {error && <InlineAlert action={<RetryButton onClick={() => void load()} />}>{error}</InlineAlert>}
     <StatTiles stats={data.stats} onPick={(kind, key) => showList({ kind, ...statTarget[key] })} />
     {me && <WaitingForPeople workspace={workspace} me={me} permissions={permissions} refreshKey={refreshKey} open={open} changed={changed} conversationHref={conversationHref} />}
+    {permissions.has("collaboration.update") && <DefectTriage workspace={workspace} permissions={permissions} refreshKey={refreshKey} open={open} changed={changed} conversationHref={conversationHref} />}
     {me && <MyWork workspace={workspace} me={me} today={today} refreshKey={refreshKey} open={open} showAll={() => showList({ kind: "task", assignee: `user:${me}` })} />}
     {empty ? <div className="rounded-lg border border-dashed p-6 text-center">
       <p className="font-medium">{ct("empty")}</p>
