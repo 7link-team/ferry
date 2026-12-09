@@ -161,7 +161,7 @@ it("logs time with hours and a note", async () => {
   const form = timeSection().querySelector("[data-worklog-form]")!;
   const [hoursInput, , noteInput] = [...form.querySelectorAll("input")];
   await act(async () => { type(hoursInput!, "1.5"); type(noteInput!, "联调"); });
-  await act(async () => form.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+  await act(async () => form.querySelector<HTMLButtonElement>("button")!.click());
   const call = fetch.mock.calls.find(([url, init]) => String(url).endsWith("/work-items/11/worklogs") && init?.method === "POST");
   expect(JSON.parse(String(call?.[1]?.body))).toEqual({ hours: 1.5, note: "联调" });
 });

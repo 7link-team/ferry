@@ -28,13 +28,15 @@ export function TimeBar({ logged, estimate }: { logged: number; estimate: number
 function EntryForm({ value, onChange, onSubmit, onCancel, busy }: { value: Entry; onChange: (next: Entry) => void; onSubmit: () => void; onCancel: () => void; busy: boolean }) {
   const amount = Number(value.hours);
   const valid = value.hours.trim() !== "" && amount > 0 && amount <= 24;
-  return <form data-worklog-form className="flex min-w-0 flex-wrap gap-2 rounded-md border p-2" onSubmit={event => { event.preventDefault(); if (valid) onSubmit(); }}>
+  const submit = () => { if (valid && !busy) onSubmit(); };
+  // Enter in any field saves, as a form would.
+  return <div role="group" data-worklog-form className="flex min-w-0 flex-wrap gap-2 rounded-md border p-2" onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); submit(); } }}>
     <Input autoFocus type="number" min={0.1} max={24} step={0.1} inputMode="decimal" aria-label={ct("time.hours")} placeholder={ct("time.hours")} className="min-h-11 w-24 sm:min-h-9" value={value.hours} onChange={event => onChange({ ...value, hours: event.target.value })} />
     <Input type="date" aria-label={ct("time.date")} title={ct("time.date")} className="min-h-11 w-40 sm:min-h-9" value={value.date} onChange={event => onChange({ ...value, date: event.target.value })} />
     <Input aria-label={ct("time.note")} placeholder={ct("time.note")} maxLength={2000} className="min-h-11 min-w-0 flex-1 basis-40 sm:min-h-9" value={value.note} onChange={event => onChange({ ...value, note: event.target.value })} />
-    <Button type="submit" size="sm" className="min-h-11 sm:min-h-9" disabled={busy || !valid}>{ct("time.save")}</Button>
+    <Button type="button" size="sm" className="min-h-11 sm:min-h-9" disabled={busy || !valid} onClick={submit}>{ct("time.save")}</Button>
     <Button type="button" variant="ghost" size="sm" className="min-h-11 sm:min-h-9" onClick={onCancel}>{ct("time.cancel")}</Button>
-  </form>;
+  </div>;
 }
 
 /**

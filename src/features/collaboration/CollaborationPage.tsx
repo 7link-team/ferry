@@ -22,6 +22,8 @@ import { CalendarView } from "./CalendarView";
 import { OverviewView } from "./OverviewView";
 import { WorkItemDrawer } from "./WorkItemDrawer";
 import { firstChildKind, workItemListConfig } from "./WorkItemList";
+import { SavedViews } from "./SavedViews";
+import { extraConditions, readViewFilters, resolveAssignee, sectionFor, viewQuery, writeViewFilters, type ViewFilters } from "./saved-views";
 import type { ListConfig } from "../../shared/resources/types";
 import { ct, KINDS, listConditions, PRIORITIES, type Assignee, type Filters, type Kind, type Iteration, type Milestone, type Section, type ViewProps, type WorkItem } from "./types";
 
@@ -61,6 +63,14 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
   const [focus, setFocus] = useQueryValue("focus", "");
   const [docId, setDocId] = useQueryValue("doc", "");
   const [iterationId, setIterationId] = useQueryValue("iteration", "");
+  /** The saved view the list's filters came from. */
+  const [saved] = useQueryValue("saved", "");
+  const viewFilters = readViewFilters();
+  const viewFiltersKey = JSON.stringify(viewFilters);
+  // A list opened without any filter starts from the member's default view.
+  const [unfiltered] = useState(() => !saved && !Object.keys(viewFilters).length && ![...new URLSearchParams(location.search).keys()].some(key => key.startsWith("list.") || key === "focus"));
+  const [viewKey, setViewKey] = useState(0);
+  const assigneeValue = resolveAssignee(assignee, me);
   const [milestones, setMilestones] = useState<Milestone[]>([]);
   const [iterations, setIterations] = useState<Iteration[]>([]);
   const [planning, setPlanning] = useState<{ kind: PlanKind; value: PlanValue } | null>(null);
@@ -89,8 +99,14 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
   const goals = useMemo(() => parents.filter(p => p.kind === "goal"), [parents]);
   const day = today(timezone);
   const range = rangeKind === "month" ? monthRange(day) : rangeKind === "custom" && from && to && from <= to ? { from, to } : weekRange(day);
-  const filters: Filters = { goal, assignee, kind, priority, range: rangeKind === "month" || rangeKind === "custom" ? rangeKind : "week", from, to };
-  const conditions = useMemo(() => ({ ...listConditions({ goal, assignee, kind, priority: "" }), ...(focus ? { focus } : {}) }), [goal, assignee, kind, focus]);
+  const filters: Filters = { goal, assignee: assigneeValue, kind, priority, range: rangeKind === "month" || rangeKind === "custom" ? rangeKind : "week", from, to };
+  const conditions = useMemo(() => ({ ...listConditions({ goal, assignee: assigneeValue, kind, priority: "" }), ...(typed ? extraConditions(JSON.parse(viewFiltersKey) as ViewFilters) : {}), ...(focus ? { focus } : {}) }), [goal, assigneeValue, kind, focus, typed, viewFiltersKey]);
+  /** Applies a view's (or the plain-language box's) filters; a view of another type opens that type's list. */
+  const applyView = useCallback((next: ViewFilters, view: string) => {
+    const target = typed ? sectionFor(next, section as Kind) : section;
+    if (target !== section) { goTo(target, viewQuery(next, view)); return; }
+    writeViewFilters(next, view); setViewKey(key => key + 1);
+  }, [typed, section, goTo]);
   const changed = useCallback(() => { setRefreshKey(key => key + 1); void loadOptions(); }, [loadOptions]);
   const open = useCallback((item: WorkItem) => setOpened(item.id), [setOpened]);
   /** From a key number: that type's list, in the overview's scope, narrowed to what the number counts. */
@@ -113,7 +129,7 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
     <option value="">{ct("filter.goal")}: {ct("filter.all")}</option>
     {goals.map(g => <option key={g.id} value={g.id}>#{g.number} {g.title}</option>)}
   </select>;
-  const assigneeSelect = <AssigneePicker id="collaboration-assignee" label={ct("assignee")} includeAll value={assignee} options={assignees} onChange={setAssignee} />;
+  const assigneeSelect = <AssigneePicker id="collaboration-assignee" label={ct("assignee")} includeAll value={assigneeValue} options={assignees} onChange={setAssignee} />;
   const createButton = (type: Kind) => canCreate && <Button type="button" size="sm" className="min-h-11 sm:min-h-8" onClick={() => setOpened(`new:${type}`)}><Plus className="size-4" />{ct(newLabel[type])}</Button>;
   const drawer = opened && (creating || !opened.startsWith("new:")) && <WorkItemDrawer
     key={opened}
@@ -174,8 +190,9 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
   // is the shell's stretched row, and the table inside it grows into it.
   if (typed) return <div className="flex min-h-min min-w-0 flex-col gap-2">
     {alert}
+    <SavedViews workspace={workspace} permissions={permissions} filters={viewFilters} saved={saved} names={{ assignees, iterations, milestones, goals }} apply={applyView} applyDefault={unfiltered && (next => sectionFor(next, section as Kind) === section)} />
     {focus && <div><button type="button" data-focus={focus} aria-label={`${focusLabel[focus] ?? focus} · ${ct("focus.clear")}`} onClick={() => setFocus("")} className="inline-flex min-h-11 items-center gap-1.5 rounded-full border bg-accent px-3 text-sm sm:min-h-8">{focusLabel[focus] ?? focus}<X className="size-3.5" /></button></div>}
-    <Fragment key={JSON.stringify(conditions)}>{table(listConfig, refreshKey)}</Fragment>
+    <Fragment key={`${JSON.stringify(conditions)}:${viewKey}`}>{table(listConfig, refreshKey)}</Fragment>
     {drawer}
   </div>;
 

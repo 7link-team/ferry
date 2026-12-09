@@ -36,5 +36,6 @@
   "files.root": "Folder akar tidak boleh dinamakan semula, dialihkan atau dipadam.",
   "collaboration.link_invalid": "Pautan tidak sah. Pilih jenis pautan (menyekat, berkaitan, pendua) dan item kerja lain yang belum dipautkan begitu.",
   "collaboration.link_cycle": "Ini akan membentuk gelung sekatan: item lain sudah menunggu item ini.",
-  "collaboration.worklog_invalid": "Catatan masa tidak sah. Log lebih daripada 0 dan paling banyak 24 jam pada tarikh yang sah, dengan nota paling banyak 2000 aksara. Masa matlamat dan keperluan dilog pada tugasnya."
+  "collaboration.worklog_invalid": "Catatan masa tidak sah. Log lebih daripada 0 dan paling banyak 24 jam pada tarikh yang sah, dengan nota paling banyak 2000 aksara. Masa matlamat dan keperluan dilog pada tugasnya.",
+  "collaboration.view_invalid": "Paparan tidak sah. Beri nama (1-64 aksara) dan gunakan hanya penapis yang dikenali (jenis, status, keutamaan, penerima tugasan, matlamat, lelaran, pencapaian, tarikh akhir, kata kunci hingga 200 aksara). Setiap ahli boleh memiliki sehingga 100 paparan."
 }

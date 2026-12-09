@@ -60,6 +60,7 @@ mod shared_channels;
 mod work_item_attention;
 mod work_item_collaborators;
 mod work_item_links;
+mod work_item_views;
 mod work_item_worklogs;
 mod work_items;
 mod worker_delegations;
@@ -269,6 +270,7 @@ impl MigratorTrait for Migrator {
             Box::new(plan_versions::Migration),
             Box::new(work_item_links::Migration),
             Box::new(work_item_worklogs::Migration),
+            Box::new(work_item_views::Migration),
         ]
     }
 }

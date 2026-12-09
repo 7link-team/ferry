@@ -6456,6 +6456,76 @@
     "permission": "variables.reveal"
   },
   {
+    "path": "/work-item-view-default",
+    "method": "PUT",
+    "handler": "views::set_default",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn set_default(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(body): Json<DefaultBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct DefaultBody {\n    /// A visible view, or `null` / \"0\" for no default.\n    #[serde(default)]\n    view_id: Option<Id>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "Sets or clears the caller's own default view.",
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/work-item-views",
+    "method": "GET",
+    "handler": "views::list",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn list(State(s): State<AppState>, scope: Scope) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/work-item-views",
+    "method": "POST",
+    "handler": "views::create",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn create(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(body): Json<CreateBody>,\n) -> Result<(StatusCode, Json<Value>)>",
+    "definitions": [
+      "struct CreateBody {\n    name: String,\n    #[serde(default)]\n    shared: bool,\n    #[serde(default)]\n    filters: BTreeMap<String, String>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.read",
+      "collaboration.update"
+    ],
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/work-item-views/{id}",
+    "method": "DELETE",
+    "handler": "views::remove",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn remove(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<StatusCode>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read",
+      "collaboration.update"
+    ],
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/work-item-views/{id}",
+    "method": "PATCH",
+    "handler": "views::update",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn update(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<UpdateBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct UpdateBody {\n    #[serde(default)]\n    name: Option<String>,\n    #[serde(default)]\n    shared: Option<bool>,\n    #[serde(default)]\n    filters: Option<BTreeMap<String, String>>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.read",
+      "collaboration.update"
+    ],
+    "permission": "collaboration.read"
+  },
+  {
     "path": "/work-items",
     "method": "GET",
     "handler": "api::list",
@@ -6577,6 +6647,27 @@
     ],
     "documentation": "Who a work item can be assigned to: active members and enabled Agents the\ncaller can see. Served here so assigning needs no member/Agent admin rights.",
     "permission": "collaboration.read"
+  },
+  {
+    "path": "/work-items-filter",
+    "method": "GET",
+    "handler": "views::interpret",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn interpret(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(query): Query<InterpretQuery>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct InterpretQuery {\n    #[serde(default)]\n    text: String,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "`GET work-items-filter?text=…`: the filters a sentence asks for, the\nphrases that set them, and what was left over (the keyword).",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "text",
+        "kind": "param"
+      }
+    ]
   },
   {
     "path": "/work-items-overview",

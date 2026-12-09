@@ -2996,6 +2996,48 @@ pub mod work_item_worklogs {
     pub enum Relation {}
     impl ActiveModelBehavior for ActiveModel {}
 }
+pub mod work_item_views {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "work_item_views")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        /// The member who saved it; only they see it unless `shared`.
+        pub owner_id: i64,
+        /// 1: every member sees it; changed with `collaboration.update`.
+        pub shared: i32,
+        pub name: String,
+        /// JSON object of list filters (`collaboration::views::FIELDS`).
+        pub filters: String,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+pub mod work_item_view_defaults {
+    use sea_orm::entity::prelude::*;
+    /// A member's default view in a workspace; one row per member.
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "work_item_view_defaults")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        pub user_id: i64,
+        pub view_id: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
 pub mod work_item_events {
     use sea_orm::entity::prelude::*;
     #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
