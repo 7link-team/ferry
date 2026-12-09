@@ -1,6 +1,6 @@
 {
   "name": "ferry",
-  "version": "0.16.7-alpha",
+  "version": "0.17.0-alpha",
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
