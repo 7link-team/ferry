@@ -1329,7 +1329,18 @@ async fn heartbeat_waiting_for_sqlite_never_starves_the_transaction_owner() {
         let tx = s.db.begin().await?;
         tokio::time::sleep(std::time::Duration::from_millis(75)).await;
         tx.commit().await?;
-        tokio::time::sleep(std::time::Duration::from_millis(75)).await;
+        // Keep working until a renewal lands, rather than for a fixed time a
+        // loaded machine may not give the renewal; the timeout below bounds it.
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            let now = jobs::Entity::find_by_id(7)
+                .one(&s.db)
+                .await?
+                .ok_or_else(crate::error::ApiError::missing)?;
+            if now.lease_until > previous {
+                break;
+            }
+        }
         Ok(())
     };
     // A starved owner hangs forever; the bound only detects that, so it is
