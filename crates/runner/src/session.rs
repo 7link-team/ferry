@@ -265,22 +265,55 @@ async fn agent(
     pump_agent(socket, execution, receiver, inputs, stop).await
 }
 
+/// How often an Agent session proves the connection is alive. The traffic
+/// also keeps proxies from closing a quiet WebSocket.
+const AGENT_PING: Duration = Duration::from_secs(20);
+/// With nothing heard for this long the connection is gone, even if no close
+/// frame ever arrived: stop the CLI instead of leaving it running unseen.
+const AGENT_LOST: Duration = Duration::from_secs(75);
+
 async fn pump_agent(
+    socket: &mut Socket,
+    execution: impl std::future::Future<Output = anyhow::Result<wire::agent::Outcome>>,
+    receiver: tokio::sync::mpsc::Receiver<wire::agent::Event>,
+    inputs: tokio::sync::mpsc::Sender<wire::agent::Input>,
+    stop: tokio::sync::watch::Sender<bool>,
+) -> anyhow::Result<()> {
+    pump_agent_with(
+        socket, execution, receiver, inputs, stop, AGENT_PING, AGENT_LOST,
+    )
+    .await
+}
+
+async fn pump_agent_with(
     socket: &mut Socket,
     execution: impl std::future::Future<Output = anyhow::Result<wire::agent::Outcome>>,
     mut receiver: tokio::sync::mpsc::Receiver<wire::agent::Event>,
     inputs: tokio::sync::mpsc::Sender<wire::agent::Input>,
     stop: tokio::sync::watch::Sender<bool>,
+    ping: Duration,
+    lost: Duration,
 ) -> anyhow::Result<()> {
     let (mut sink, mut source) = socket.split();
     let (outbound, mut messages) = tokio::sync::mpsc::channel::<wire::Session>(1);
     let writing = async move {
-        while let Some(frame) = messages.recv().await {
-            sink.send(Message::Text(serde_json::to_string(&frame)?.into()))
-                .await?;
+        let mut beat = tokio::time::interval(ping);
+        beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        beat.tick().await;
+        loop {
+            tokio::select! {
+                frame = messages.recv() => match frame {
+                    Some(frame) => sink.send(Message::Text(serde_json::to_string(&frame)?.into())).await?,
+                    None => break,
+                },
+                _ = beat.tick() => sink.send(Message::Ping(Vec::new().into())).await?,
+            }
         }
         Ok::<(), anyhow::Error>(())
     };
+    let mut heard = tokio::time::Instant::now();
+    let mut watchdog = tokio::time::interval(ping.min(lost) / 2);
+    watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     tokio::pin!(writing, execution);
     let mut pending = std::collections::VecDeque::new();
     let mut output = None;
@@ -314,7 +347,10 @@ async fn pump_agent(
             event = receiver.recv(), if output.is_none() => if let Some(event) = event {
                 output = Some(wire::Session::AgentEvent { event });
             },
-            frame = source.next() => match frame {
+            _ = watchdog.tick() => if heard.elapsed() >= lost {
+                break Err(anyhow::anyhow!("Agent session connection lost"));
+            },
+            frame = source.next() => match { heard = tokio::time::Instant::now(); frame } {
                 Some(Ok(Message::Text(text))) => match serde_json::from_str::<wire::Session>(&text) {
                     Ok(wire::Session::AgentInput { input: wire::agent::Input::Cancel }) => { let _ = stop.send(true); }
                     Ok(wire::Session::AgentInput { input }) => { pending.push_back(input); }
@@ -1113,6 +1149,72 @@ setTimeout(()=>process.exit(0),2500);
             !child_marker.exists(),
             "descendant survived socket cancellation"
         );
+    }
+
+    #[tokio::test]
+    async fn a_silent_agent_connection_stops_the_cli_but_a_live_one_keeps_it() {
+        async fn serve(answer: bool) -> (bool, anyhow::Result<()>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let stream = tokio_tungstenite::MaybeTlsStream::Plain(stream);
+                let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let (_events, receiver) = tokio::sync::mpsc::channel(1);
+                let (inputs, _commands) = tokio::sync::mpsc::channel(1);
+                let (stop, mut cancelled) = tokio::sync::watch::channel(false);
+                let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let seen = stopped.clone();
+                let execution = async move {
+                    // Runs until cancelled, or "completes" after a while.
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(900),
+                        cancelled.wait_for(|v| *v),
+                    )
+                    .await;
+                    seen.store(*cancelled.borrow(), std::sync::atomic::Ordering::SeqCst);
+                    Ok(wire::agent::Outcome::Completed)
+                };
+                let result = pump_agent_with(
+                    &mut socket,
+                    execution,
+                    receiver,
+                    inputs,
+                    stop,
+                    Duration::from_millis(50),
+                    Duration::from_millis(300),
+                )
+                .await;
+                (stopped.load(std::sync::atomic::Ordering::SeqCst), result)
+            });
+            let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+                .await
+                .unwrap();
+            // Reading answers the pings; a silent peer never does.
+            let client = tokio::spawn(async move {
+                if answer {
+                    while let Some(Ok(_)) = socket.next().await {}
+                } else {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    drop(socket);
+                }
+            });
+            let out = tokio::time::timeout(Duration::from_secs(5), server)
+                .await
+                .unwrap()
+                .unwrap();
+            client.abort();
+            out
+        }
+        let (stopped, result) = serve(false).await;
+        assert!(
+            stopped,
+            "the CLI must be stopped when the connection goes silent"
+        );
+        assert!(result.unwrap_err().to_string().contains("connection lost"));
+        let (stopped, result) = serve(true).await;
+        assert!(!stopped, "a live connection keeps the CLI running");
+        result.unwrap();
     }
 
     #[tokio::test]
