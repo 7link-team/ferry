@@ -72,39 +72,51 @@ pub(crate) async fn live_iteration(
         .await?)
 }
 
-/// Done/total counts and estimates of tasks and defects.
+/// Done/total counts, estimates and logged time of tasks and defects.
+/// Progress is the done count; hours are secondary information only.
 #[derive(Default, Clone, Copy)]
 struct Tally {
     total: u64,
     done: u64,
     estimate: i64,
     done_estimate: i64,
+    logged: i64,
 }
 
 impl Tally {
-    fn add(&mut self, row: &items::Model) {
+    fn add(&mut self, row: &items::Model, logged: i64) {
         let finished = Status::parse(&row.status).finished();
         self.total += 1;
         self.estimate += i64::from(row.estimate_minutes);
+        self.logged += logged;
         if finished {
             self.done += 1;
             self.done_estimate += i64::from(row.estimate_minutes);
         }
     }
+    fn merge(&mut self, other: Tally) {
+        self.total += other.total;
+        self.done += other.done;
+        self.estimate += other.estimate;
+        self.done_estimate += other.done_estimate;
+        self.logged += other.logged;
+    }
     fn json(&self) -> Value {
         json!({
             "total": self.total, "done": self.done,
             "estimate_minutes": self.estimate, "done_estimate_minutes": self.done_estimate,
+            "logged_minutes": self.logged,
             "progress": (self.done * 100).checked_div(self.total).unwrap_or(0) as i64,
         })
     }
 }
 
-/// Tallies of every iteration's tasks and defects, in one query.
+/// Tallies of every iteration's tasks and defects, in two queries.
 async fn iteration_tallies(
     conn: &impl ConnectionTrait,
     workspace: Id,
 ) -> Result<HashMap<i64, Tally>> {
+    let logged = super::worklog::logged(conn, workspace, None).await?;
     let mut out: HashMap<i64, Tally> = HashMap::new();
     for row in live(workspace)
         .filter(items::Column::IterationId.ne(0))
@@ -112,7 +124,9 @@ async fn iteration_tallies(
         .await?
     {
         if !container(&row.kind) {
-            out.entry(row.iteration_id).or_default().add(&row);
+            out.entry(row.iteration_id)
+                .or_default()
+                .add(&row, logged.get(&row.id).copied().unwrap_or(0));
         }
     }
     Ok(out)
@@ -227,11 +241,7 @@ pub async fn list_milestones(
             let mut count = 0;
             for i in all_iterations.iter().filter(|i| i.milestone_id == m.id) {
                 count += 1;
-                let t = tallies.get(&i.id).copied().unwrap_or_default();
-                tally.total += t.total;
-                tally.done += t.done;
-                tally.estimate += t.estimate;
-                tally.done_estimate += t.done_estimate;
+                tally.merge(tallies.get(&i.id).copied().unwrap_or_default());
             }
             let mut v = milestone_json(m);
             v["iteration_count"] = json!(count);

@@ -14,6 +14,7 @@ pub(crate) mod rank;
 pub(crate) mod search;
 #[cfg(test)]
 pub(crate) mod tests;
+pub(crate) mod worklog;
 
 use crate::state::AppState;
 use axum::{
@@ -44,6 +45,14 @@ pub fn routes() -> Router<AppState> {
             axum::routing::delete(links::remove),
         )
         .route("/{workspace}/work-items-similar", get(links::similar))
+        .route(
+            "/{workspace}/work-items/{id}/worklogs",
+            get(worklog::list).post(worklog::create),
+        )
+        .route(
+            "/{workspace}/work-items/{id}/worklogs/{log}",
+            axum::routing::patch(worklog::update).delete(worklog::remove),
+        )
         .route("/{workspace}/work-items/{id}/execute", post(agent::execute))
         .route("/{workspace}/work-items/{id}/join", post(agent::join))
         .route("/{workspace}/work-items-overview", get(overview::overview))

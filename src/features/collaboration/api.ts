@@ -1,5 +1,5 @@
 import { api } from "../../shared/api/api";
-import type { Assignee, Iteration, LinkedItem, LinkKind, Milestone, Overview, Roadmap, Status, WorkItem, WorkItemEvent, WorkItemLink } from "./types";
+import type { Assignee, Iteration, LinkedItem, LinkKind, Milestone, Overview, Roadmap, Status, WorkItem, WorkItemEvent, WorkItemLink, Worklog, WorklogSummary } from "./types";
 
 const base = (workspace: string) => `/workspaces/${encodeURIComponent(workspace)}`;
 const item = (workspace: string, id: string) => `${base(workspace)}/work-items/${encodeURIComponent(id)}`;
@@ -18,7 +18,9 @@ export type WorkItemInput = Partial<Pick<WorkItem, "kind" | "parent_id" | "title
   attention?: "" | "human" | undefined;
   attention_note?: string | undefined;
 };
-export type PlanInput = Partial<Pick<Iteration, "name" | "version" | "description" | "start_date" | "due_date" | "milestone_id">> & { status?: string };
+/** Hours (more than 0, at most 24) on a `YYYY-MM-DD` day; today when left out. */
+export interface WorklogInput { hours: number; date?: string | undefined; note?: string | undefined }
+export type PlanInput =Partial<Pick<Iteration, "name" | "version" | "description" | "start_date" | "due_date" | "milestone_id">> & { status?: string };
 
 export const collaborationApi = {
   list: (workspace: string, filters: Record<string, string | undefined>) =>
@@ -40,6 +42,12 @@ export const collaborationApi = {
     api<WorkItemLink>(`${item(workspace, id)}/links`, post({ kind, target_id: target, ...(incoming ? { incoming } : {}) })),
   unlink: (workspace: string, id: string, link: string) =>
     api<void>(`${item(workspace, id)}/links/${encodeURIComponent(link)}`, { method: "DELETE" }),
+  worklogs: (workspace: string, id: string) => api<WorklogSummary>(`${item(workspace, id)}/worklogs`),
+  logTime: (workspace: string, id: string, body: WorklogInput) => api<Worklog>(`${item(workspace, id)}/worklogs`, post(body)),
+  updateWorklog: (workspace: string, id: string, log: string, body: Partial<WorklogInput>) =>
+    api<Worklog>(`${item(workspace, id)}/worklogs/${encodeURIComponent(log)}`, { method: "PATCH", body: JSON.stringify(body) }),
+  removeWorklog: (workspace: string, id: string, log: string) =>
+    api<void>(`${item(workspace, id)}/worklogs/${encodeURIComponent(log)}`, { method: "DELETE" }),
   /** Open items with a similar title: likely duplicates. */
   similar: (workspace: string, q: string, exclude?: string, signal?: AbortSignal) =>
     api<{ items: LinkedItem[] }>(`${base(workspace)}/work-items-similar${query({ q, exclude })}`, signal ? { signal } : {}),

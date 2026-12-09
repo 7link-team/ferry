@@ -724,6 +724,7 @@ pub(super) async fn execute(
         && let Err(error) = crate::collaboration::agent::on_turn_finished(
             &s,
             row.conversation_id.into(),
+            row.id,
             "completed",
         )
         .await

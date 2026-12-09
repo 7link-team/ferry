@@ -918,7 +918,7 @@ pub(super) async fn finish(
     }
     c.updated_at = db::now();
     c.version += 1;
-    let (conversation, state) = (c.id, current.state.clone());
+    let (conversation, turn, state) = (c.id, current.id, current.state.clone());
     let reflected = current.purpose != "introduction";
     current.into_active_model().reset_all().update(&tx).await?;
     c.into_active_model().reset_all().update(&tx).await?;
@@ -926,7 +926,8 @@ pub(super) async fn finish(
     // Work items handed to this room mirror its outcome; never fail the turn for it.
     if reflected
         && let Err(error) =
-            crate::collaboration::agent::on_turn_finished(s, conversation.into(), &state).await
+            crate::collaboration::agent::on_turn_finished(s, conversation.into(), turn, &state)
+                .await
     {
         tracing::warn!(conversation, %error, "work item did not reflect the finished turn");
     }

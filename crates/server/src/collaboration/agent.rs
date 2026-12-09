@@ -305,10 +305,20 @@ pub async fn join(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Called after a room's turn has ended. Only a completed turn moves an item
-/// (in progress → review); failures and stops show as blocked while they are
-/// the latest turn. Items reassigned away no longer carry this conversation.
-pub(crate) async fn on_turn_finished(s: &AppState, conversation_id: Id, state: &str) -> Result<()> {
+/// Called after a room's turn has ended. Its time is logged on the item it
+/// worked on, as the Agent's, whatever the outcome. Only a completed turn
+/// moves an item (in progress → review); failures and stops show as blocked
+/// while they are the latest turn. Items reassigned away no longer carry
+/// this conversation.
+pub(crate) async fn on_turn_finished(
+    s: &AppState,
+    conversation_id: Id,
+    turn_id: i64,
+    state: &str,
+) -> Result<()> {
+    if let Err(error) = super::worklog::log_turn(s, turn_id).await {
+        tracing::warn!(turn = turn_id, %error, "the Agent's turn was not logged on its work item");
+    }
     if state != "completed" {
         return Ok(());
     }
@@ -523,19 +533,15 @@ When the user asks for real work (not a quick question), track it as a work item
     Ok(out)
 }
 
-/// A workflow or pipeline an Agent created (`run` none) or started in a
-/// conversation goes onto the item standing for the work there: the latest
-/// unfinished one tracked from, or worked in, that conversation.
-pub(crate) async fn note_run(
+/// The item standing for the work in a conversation: the latest unfinished
+/// one tracked from, or worked in, that conversation.
+pub(crate) async fn item_of(
     s: &AppState,
     workspace_id: i64,
     conversation: i64,
-    kind: &str,
-    resource: i64,
-    run: Option<i64>,
-) -> Result<()> {
+) -> Result<Option<items::Model>> {
     use sea_orm::{Condition, QueryOrder};
-    let Some(row) = items::Entity::find()
+    Ok(items::Entity::find()
         .filter(items::Column::WorkspaceId.eq(workspace_id))
         .filter(items::Column::DeletedAt.eq(0))
         .filter(items::Column::Status.is_not_in(["done", "closed"]))
@@ -547,8 +553,21 @@ pub(crate) async fn note_run(
         .order_by_desc(items::Column::UpdatedAt)
         .order_by_desc(items::Column::Id)
         .one(&s.db)
-        .await?
-    else {
+        .await?)
+}
+
+/// A workflow or pipeline an Agent created (`run` none) or started in a
+/// conversation goes onto the item standing for the work there: the latest
+/// unfinished one tracked from, or worked in, that conversation.
+pub(crate) async fn note_run(
+    s: &AppState,
+    workspace_id: i64,
+    conversation: i64,
+    kind: &str,
+    resource: i64,
+    run: Option<i64>,
+) -> Result<()> {
+    let Some(row) = item_of(s, workspace_id, conversation).await? else {
         return Ok(());
     };
     let tx = crate::variables::transaction(s, workspace_id.into()).await?;

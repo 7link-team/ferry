@@ -1,6 +1,7 @@
 import type { ListConfig } from "../../shared/resources/types";
 import { dayLabel } from "./dates";
 import { WorkProgress } from "./PlanDialog";
+import { timeText } from "./WorkItemTime";
 import { ct, MILESTONE_STATUSES, type Milestone } from "./types";
 
 /** Milestones in the shared resource table, by due date. */
@@ -22,6 +23,7 @@ export function milestoneListConfig(onOpen: (row: Milestone) => void): ListConfi
       { key: "due_date", label: ct("plan.due"), width: 120, sortable: true, render: row => row.due_date ? dayLabel(row.due_date, { year: "numeric", month: "short", day: "numeric" }) : "—" },
       { key: "iteration_count", label: ct("plan.iterationCount"), width: 96, render: row => row.iteration_count ?? 0 },
       { key: "progress", label: ct("plan.progress"), width: 180, render: row => <WorkProgress stats={row.stats} label={row.name} /> },
+      { key: "time", label: ct("time.title"), width: 130, render: row => <span className="text-xs tabular-nums text-muted-foreground">{timeText(row.stats) || "—"}</span> },
     ],
     empty: ct("plan.noMilestones"),
   };

@@ -59,6 +59,8 @@ export interface WorkItem {
   start_date: string;
   due_date: string;
   estimate_minutes: number;
+  /** Time logged on it by people and Agents. */
+  logged_minutes?: number | undefined;
   blocked_reason: string;
   blocked: { kind: "manual" | "approval" | "question" | "failed" | "stopped"; reason: string } | null;
   /** `human` while the item waits for a person to step in. */
@@ -99,6 +101,30 @@ export type LinkKind = typeof LINK_KINDS[number];
 export interface LinkedItem { id: string; number: number; kind: Kind; title: string; status: Status; iteration_id: string; score?: number }
 /** A link seen from one item: `outgoing` when this item blocks / duplicates the other. */
 export interface WorkItemLink { id: string; kind: LinkKind; direction: "outgoing" | "incoming"; item: LinkedItem }
+/** Time a person or an Agent logged on an item; an Agent's turn logs itself (`turn_id`). */
+export interface Worklog {
+  id: string;
+  author_kind: "user" | "agent";
+  author_id: string;
+  author: Assignee;
+  minutes: number;
+  /** `YYYY-MM-DD` in the workspace calendar. */
+  date: string;
+  note: string;
+  turn_id: string | null;
+  created_at: number;
+  updated_at: number;
+  /** Whether the caller may change it: their own, or as a workspace manager. */
+  editable: boolean;
+}
+export interface WorklogSummary {
+  items: Worklog[];
+  logged_minutes: number;
+  estimate_minutes: number;
+  remaining_minutes: number;
+  /** Goals and requirements take time on their tasks. */
+  loggable: boolean;
+}
 /** Iterations whose open items block open items in a later one; `conflict` when planned out of order. */
 export interface IterationDependency { from: string; to: string; count: number; conflict: boolean }
 
@@ -123,7 +149,7 @@ export interface Overview {
   workload: { assignee: Assignee; days: { date: string; minutes: number }[]; unscheduled_count: number }[];
 }
 
-export interface PlanStats { total: number; done: number; estimate_minutes: number; done_estimate_minutes: number; progress: number }
+export interface PlanStats { total: number; done: number; estimate_minutes: number; done_estimate_minutes: number; logged_minutes?: number | undefined; progress: number }
 export const MILESTONE_STATUSES = ["planned", "active", "done", "cancelled"] as const;
 export const ITERATION_STATUSES = ["planned", "active", "done"] as const;
 
