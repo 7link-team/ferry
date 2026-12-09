@@ -15,6 +15,7 @@ import { Input } from "../../shared/ui/input";
 import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
 import { collaborationApi } from "./api";
 import { AttentionCard } from "./AttentionCard";
+import { Breakdown, canHandOver } from "./Assist";
 import { AssigneeChip, AttentionBadge, BlockedBadge, KindIcon, StatusBadge } from "./StatusBadge";
 import { blankDraft, changes, draftOf, input, WorkItemForm, type Draft } from "./WorkItemForm";
 import { DuplicateHint, relationOf, WorkItemLinks } from "./WorkItemLinks";
@@ -193,6 +194,7 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
                   {childKinds(item.kind).map(kind => <Button key={kind} type="button" variant="outline" size="sm" className="min-h-11 md:min-h-8" disabled={dirty} onClick={() => createChild(kind, item.id)}><Plus className="size-3.5" />{ct(`kind.${kind}`)}</Button>)}
                 </div>}
               </div>
+              {(item.kind === "goal" || item.kind === "requirement") && permissions.has("collaboration.create") && !dirty && <div className="mb-2"><Breakdown key={item.id} workspace={workspace} item={item} assignees={assignees} canRun={canHandOver(permissions)} conversationHref={conversationHref} openItem={openItem} onCreated={() => void load()} /></div>}
               {!children.length ? <p className="text-sm text-muted-foreground">{ct("noSubItems")}</p> : <ul className="flex min-w-0 flex-col divide-y rounded-md border">
                 {children.map(child => <li key={child.id}>
                   <button type="button" data-sub-item={child.id} disabled={!openItem} onClick={() => openItem?.(child.id)} className="flex min-h-11 w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left text-sm hover:bg-accent/60">

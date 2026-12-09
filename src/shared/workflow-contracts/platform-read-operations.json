@@ -883,6 +883,10 @@
     "permission": "dashboard.read"
   },
   {
+    "path": "/defect-triage",
+    "permission": "collaboration.read"
+  },
+  {
     "path": "/deployment-revisions",
     "permission": "deployments.read",
     "query": [
@@ -2501,7 +2505,29 @@
     ]
   },
   {
+    "path": "/work-items-standup",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "iteration_id",
+        "kind": "param"
+      },
+      {
+        "name": "days",
+        "kind": "param"
+      },
+      {
+        "name": "stale_days",
+        "kind": "param"
+      }
+    ]
+  },
+  {
     "path": "/work-items/{id}",
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/work-items/{id}/breakdown",
     "permission": "collaboration.read"
   },
   {

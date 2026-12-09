@@ -2,6 +2,9 @@
 //! 在群聊会话里执行，Agent 的执行状态回写到工作项上。
 pub(crate) mod agent;
 pub(crate) mod api;
+pub(crate) mod assist;
+#[cfg(test)]
+mod assist_tests;
 pub(crate) mod automation;
 #[cfg(test)]
 mod automation_tests;
@@ -100,6 +103,24 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/{workspace}/work-item-rule-runs", get(automation::runs))
         .route("/{workspace}/work-item-rules-draft", get(automation::draft))
+        .route(
+            "/{workspace}/work-items/{id}/breakdown",
+            get(assist::breakdown_draft).post(assist::break_down),
+        )
+        .route(
+            "/{workspace}/work-items/{id}/breakdown/agent",
+            post(assist::breakdown_by_agent),
+        )
+        .route("/{workspace}/defect-triage", get(assist::triage))
+        .route(
+            "/{workspace}/defect-triage/agent",
+            post(assist::triage_by_agent),
+        )
+        .route("/{workspace}/work-items-standup", get(assist::standup))
+        .route(
+            "/{workspace}/work-items-standup/agent",
+            post(assist::standup_by_agent),
+        )
         .route("/{workspace}/work-items/{id}/execute", post(agent::execute))
         .route("/{workspace}/work-items/{id}/join", post(agent::join))
         .route("/{workspace}/work-items-overview", get(overview::overview))

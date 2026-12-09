@@ -8,6 +8,7 @@ import { InlineAlert, RetryButton } from "../../shared/ui/inline-alert";
 import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
 import { collaborationApi } from "./api";
 import { AssigneePicker } from "./AssigneePicker";
+import { Standup } from "./Assist";
 import { addDays, daysBetween } from "./dates";
 import { BurndownChart } from "./IterationsView";
 import { interpretBrief, reportsApi, type CycleKind, type FlowDay, type IterationReport, type Report, type ReportItem, type SprintPart, type VelocityRow } from "./reports-api";
@@ -305,5 +306,6 @@ export function ReportsView({ workspace, permissions, today, iterations, assigne
       <Card title={ct("report.cycleTime")} help={ct("report.cycleHelp", { count: data.cycle_time[cycleKind].count })}><CycleChart data={data.cycle_time[cycleKind]} buckets={data.cycle_time.bucket_days} /></Card>
     </>}
     <IterationSection workspace={workspace} iterations={iterations} today={today} openItem={openItem} onLoaded={setSprint} />
+    <Standup workspace={workspace} permissions={permissions} iterations={iterations} today={today} assignees={assignees} conversationHref={conversationHref} openItem={openItem} />
   </div>;
 }

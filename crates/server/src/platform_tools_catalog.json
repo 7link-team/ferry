@@ -2453,6 +2453,35 @@
     "permission": "dashboard.read"
   },
   {
+    "path": "/defect-triage",
+    "method": "GET",
+    "handler": "assist::triage",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn triage(State(s): State<AppState>, scope: Scope) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "`GET /{ws}/defect-triage` — open defects without an assignee, severity or\npriority (oldest first, at most 100), each with a suggested severity and\npriority from its words, a likely duplicate among open defects, and who\nshould take it.",
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/defect-triage/agent",
+    "method": "POST",
+    "handler": "assist::triage_by_agent",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn triage_by_agent(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path(workspace): Path<String>,\n    Json(body): Json<AgentBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct AgentBody {\n    agent_id: Id,\n    #[serde(default)]\n    note: String,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.create",
+      "collaboration.update",
+      "conversations.run"
+    ],
+    "documentation": "`POST /{ws}/defect-triage/agent` — the queue, with its suggestions, as a\ntask for an Agent to triage through the API."
+  },
+  {
     "path": "/deployment-capabilities",
     "method": "POST",
     "handler": "deployments::capabilities",
@@ -6925,6 +6954,51 @@
     ]
   },
   {
+    "path": "/work-items-standup",
+    "method": "GET",
+    "handler": "assist::standup",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn standup(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(params): Query<StandupParams>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct StandupParams {\n    /// One iteration's work; the whole workspace when left out.\n    #[serde(default)]\n    iteration_id: Option<Id>,\n    /// Finished work counts from the start of this many days ago (1–14, default 1: since yesterday).\n    #[serde(default)]\n    days: Option<i64>,\n    /// Work in progress is stale after this many days without an update (1–30, default 3).\n    #[serde(default)]\n    stale_days: Option<i64>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "`GET /{ws}/work-items-standup` — the standup digest of tasks and defects\n(one iteration's, or all): done since yesterday (or `days` ago), in\nprogress, stale, blocked with reasons and overdue, as Markdown.",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "iteration_id",
+        "kind": "param"
+      },
+      {
+        "name": "days",
+        "kind": "param"
+      },
+      {
+        "name": "stale_days",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/work-items-standup/agent",
+    "method": "POST",
+    "handler": "assist::standup_by_agent",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn standup_by_agent(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path(workspace): Path<String>,\n    Json(body): Json<StandupAgentBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct StandupAgentBody {\n    agent_id: Id,\n    #[serde(default)]\n    note: String,\n    #[serde(default)]\n    iteration_id: Option<Id>,\n    #[serde(default)]\n    days: Option<i64>,\n    #[serde(default)]\n    stale_days: Option<i64>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.create",
+      "collaboration.update",
+      "conversations.run"
+    ],
+    "documentation": "`POST /{ws}/work-items-standup/agent` — a task for an Agent to write the\nstandup as a short narrative from the digest."
+  },
+  {
     "path": "/work-items/{id}",
     "method": "DELETE",
     "handler": "api::remove",
@@ -6963,6 +7037,51 @@
       "collaboration.update"
     ],
     "permission": "collaboration.update"
+  },
+  {
+    "path": "/work-items/{id}/breakdown",
+    "method": "GET",
+    "handler": "assist::breakdown_draft",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn breakdown_draft(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "`GET /{ws}/work-items/{id}/breakdown` — children proposed from a goal's or\nrequirement's description; those titled like an existing child are marked.",
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/work-items/{id}/breakdown",
+    "method": "POST",
+    "handler": "assist::break_down",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn break_down(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<BreakdownBody>,\n) -> Result<(StatusCode, Json<Value>)>",
+    "definitions": [
+      "struct BreakdownBody {\n    items: Vec<ChildInput>,\n}",
+      "struct ChildInput {\n    title: String,\n    #[serde(default)]\n    description: String,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.create"
+    ],
+    "documentation": "`POST /{ws}/work-items/{id}/breakdown` — creates the chosen children\n(1–50, titles 1–200 characters) under the item, in order: requirements\nunder a goal, tasks under a requirement.",
+    "permission": "collaboration.create"
+  },
+  {
+    "path": "/work-items/{id}/breakdown/agent",
+    "method": "POST",
+    "handler": "assist::breakdown_by_agent",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn breakdown_by_agent(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((workspace, id)): Path<(String, Id)>,\n    Json(body): Json<AgentBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct AgentBody {\n    agent_id: Id,\n    #[serde(default)]\n    note: String,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.create",
+      "collaboration.update",
+      "conversations.run"
+    ],
+    "documentation": "`POST /{ws}/work-items/{id}/breakdown/agent` — a task for an Agent to\nbreak the item down itself, creating the children through the API."
   },
   {
     "path": "/work-items/{id}/events",
