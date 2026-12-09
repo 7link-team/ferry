@@ -18,9 +18,9 @@ pub(crate) mod history;
 pub(crate) mod name;
 pub(crate) mod ops;
 pub(crate) mod sources;
-pub(crate) mod tree;
 #[cfg(test)]
 mod tests;
+pub(crate) mod tree;
 
 use crate::{
     accounts::workspace::Scope,
@@ -45,7 +45,12 @@ use tree::Action;
 /// An API error, or one with a business code and data clients act on.
 pub(crate) enum Failure {
     Api(ApiError),
-    Coded { status: StatusCode, code: u32, message: Message, data: Option<Value> },
+    Coded {
+        status: StatusCode,
+        code: u32,
+        message: Message,
+        data: Option<Value>,
+    },
 }
 pub(crate) type FResult<T> = std::result::Result<T, Failure>;
 
@@ -72,14 +77,19 @@ impl From<Failure> for ApiError {
     fn from(failure: Failure) -> Self {
         match failure {
             Failure::Api(error) => error,
-            Failure::Coded { status, message, .. } => ApiError::localized(status, message),
+            Failure::Coded {
+                status, message, ..
+            } => ApiError::localized(status, message),
         }
     }
 }
 
 /// Library `collab_files` ids that are an old version or in the recycle bin
 /// (not searched). Uploads not in the tree yet still are.
-pub(crate) async fn stale_library_files(conn: &impl sea_orm::ConnectionTrait, ws: i64) -> FResult<std::collections::HashSet<i64>> {
+pub(crate) async fn stale_library_files(
+    conn: &impl sea_orm::ConnectionTrait,
+    ws: i64,
+) -> FResult<std::collections::HashSet<i64>> {
     let current = current_library_files(conn, ws).await?;
     let all: Vec<i64> = versions::Entity::find()
         .filter(versions::Column::WorkspaceId.eq(ws))
@@ -92,7 +102,10 @@ pub(crate) async fn stale_library_files(conn: &impl sea_orm::ConnectionTrait, ws
 }
 
 /// `collab_files` ids that are the current version of a live node.
-pub(crate) async fn current_library_files(conn: &impl sea_orm::ConnectionTrait, ws: i64) -> FResult<std::collections::HashSet<i64>> {
+pub(crate) async fn current_library_files(
+    conn: &impl sea_orm::ConnectionTrait,
+    ws: i64,
+) -> FResult<std::collections::HashSet<i64>> {
     let current: Vec<i64> = nodes::Entity::find()
         .filter(nodes::Column::WorkspaceId.eq(ws))
         .filter(nodes::Column::State.eq("active"))
@@ -117,8 +130,18 @@ pub(crate) async fn current_library_files(conn: &impl sea_orm::ConnectionTrait, 
     Ok(out)
 }
 
-pub(crate) fn code(status: StatusCode, code: u32, key: &'static str, data: Option<Value>) -> Failure {
-    Failure::Coded { status, code, message: Message::new(key), data }
+pub(crate) fn code(
+    status: StatusCode,
+    code: u32,
+    key: &'static str,
+    data: Option<Value>,
+) -> Failure {
+    Failure::Coded {
+        status,
+        code,
+        message: Message::new(key),
+        data,
+    }
 }
 
 pub(crate) fn readonly() -> Failure {
@@ -129,7 +152,12 @@ impl IntoResponse for Failure {
     fn into_response(self) -> Response {
         match self {
             Self::Api(error) => error.into_response(),
-            Self::Coded { status, code, message, data } => {
+            Self::Coded {
+                status,
+                code,
+                message,
+                data,
+            } => {
                 let text = crate::i18n::render(crate::i18n::current_locale(), &message);
                 let mut body = json!({"error": text, "code": code});
                 if let Some(data) = data {
@@ -161,7 +189,11 @@ fn limit(page: &Page) -> FResult<u64> {
 }
 
 /// Roots (one page), or the recycle bin's entries under the caller's roots.
-pub async fn list(State(s): State<AppState>, scope: Scope, Query(page): Query<Page>) -> FResult<Json<Value>> {
+pub async fn list(
+    State(s): State<AppState>,
+    scope: Scope,
+    Query(page): Query<Page>,
+) -> FResult<Json<Value>> {
     scope.require("collaboration.read")?;
     let size = limit(&page)?;
     let after = page.after.map_or(0, i64::from);
@@ -199,7 +231,11 @@ pub async fn list(State(s): State<AppState>, scope: Scope, Query(page): Query<Pa
                 if let Ok(path) = tree::path(&s.db, ws, row.parent_id).await
                     && path.iter().all(|n| n.state == "active")
                 {
-                    view["restore_path"] = json!(path.iter().map(|n| json!({"id": Id::from(n.id), "name": tree::display_name(n)})).collect::<Vec<_>>());
+                    view["restore_path"] = json!(
+                        path.iter()
+                            .map(|n| json!({"id": Id::from(n.id), "name": tree::display_name(n)}))
+                            .collect::<Vec<_>>()
+                    );
                 }
             }
             let mut body = json!({"items": items});
@@ -228,7 +264,12 @@ pub struct Target {
 
 /// A directory, or a file uploaded as the multipart `file` field. Agents can
 /// name the directory and kind in the query when they upload a single field.
-pub async fn create(State(s): State<AppState>, scope: Scope, Query(target): Query<Target>, request: axum::extract::Request) -> FResult<(StatusCode, Json<Value>)> {
+pub async fn create(
+    State(s): State<AppState>,
+    scope: Scope,
+    Query(target): Query<Target>,
+    request: axum::extract::Request,
+) -> FResult<(StatusCode, Json<Value>)> {
     let (mut parent, mut kind, mut name) = (
         target.parent_id.map(i64::from),
         target.kind.unwrap_or_default(),
@@ -241,7 +282,11 @@ pub async fn create(State(s): State<AppState>, scope: Scope, Query(target): Quer
         .is_some_and(|v| v.starts_with("multipart/form-data"));
     let mut data = if multipart {
         use axum::extract::FromRequest;
-        Some(Multipart::from_request(request, &s).await.map_err(|_| tree::invalid())?)
+        Some(
+            Multipart::from_request(request, &s)
+                .await
+                .map_err(|_| tree::invalid())?,
+        )
     } else {
         None
     };
@@ -262,7 +307,10 @@ pub async fn create(State(s): State<AppState>, scope: Scope, Query(target): Quer
                 if row.kind != "directory" || row.state != "active" || root.id == 0 {
                     return Err(ApiError::missing().into());
                 }
-                if tree::live_named(&s.db, row.workspace_id, row.id, &key).await?.is_some() {
+                if tree::live_named(&s.db, row.workspace_id, row.id, &key)
+                    .await?
+                    .is_some()
+                {
                     return Err(tree::exists());
                 }
                 let mime = file_mime(&display);
@@ -272,10 +320,14 @@ pub async fn create(State(s): State<AppState>, scope: Scope, Query(target): Quer
                 let reader = Box::pin(field.map_err(|_| ApiError::from(tree::invalid())));
                 let ws = i64::from(scope.workspace_id);
                 let user = i64::from(scope.user.id);
-                let asset = storage.stage_stream(ws, reader, &mime, 0, "collaboration-upload", user).await?;
+                let asset = storage
+                    .stage_stream(ws, reader, &mime, 0, "collaboration-upload", user)
+                    .await?;
                 let prepared = storage.prepare(ws, asset.id).await?;
                 let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
-                let parent_row = tree::node(&tx, ws, parent).await?.ok_or_else(|| Failure::from(ApiError::missing()))?;
+                let parent_row = tree::node(&tx, ws, parent)
+                    .await?
+                    .ok_or_else(|| Failure::from(ApiError::missing()))?;
                 let created = tree::create(&s, &tx, &parent_row, "file", &display, user).await?;
                 let file = files::Model {
                     id: s.next_id()?.into(),
@@ -288,8 +340,12 @@ pub async fn create(State(s): State<AppState>, scope: Scope, Query(target): Quer
                     created_at: crate::db::now(),
                     origin: "library".into(),
                 };
-                prepared.attach(&storage, &tx, "collab_file", file.id).await?;
-                files::Entity::insert(file.clone().into_active_model()).exec(&tx).await?;
+                prepared
+                    .attach(&storage, &tx, "collab_file", file.id)
+                    .await?;
+                files::Entity::insert(file.clone().into_active_model())
+                    .exec(&tx)
+                    .await?;
                 let created = tree::add_version(&s, &tx, &created, &file, 0, user).await?;
                 tx.commit().await?;
                 let view = tree::views(&s.db, &[created]).await?.remove(0);
@@ -323,7 +379,11 @@ async fn entry_view(s: &AppState, scope: &Scope, id: i64) -> FResult<Value> {
     }
 }
 
-pub async fn get(State(s): State<AppState>, scope: Scope, Path((_, id)): Path<(String, Id)>) -> FResult<Json<Value>> {
+pub async fn get(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id)): Path<(String, Id)>,
+) -> FResult<Json<Value>> {
     Ok(Json(entry_view(&s, &scope, id.into()).await?))
 }
 
@@ -338,7 +398,12 @@ pub struct Patch {
 }
 
 /// Renames (`name`) or restores (`state: active`, optionally under `name`).
-pub async fn update(State(s): State<AppState>, scope: Scope, Path((_, id)): Path<(String, Id)>, Json(body): Json<Patch>) -> FResult<Json<Value>> {
+pub async fn update(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id)): Path<(String, Id)>,
+    Json(body): Json<Patch>,
+) -> FResult<Json<Value>> {
     let ws = i64::from(scope.workspace_id);
     if tree::node(&s.db, ws, id.into()).await?.is_none() {
         sources::entry(&s, &scope, id.into()).await?;
@@ -349,7 +414,9 @@ pub async fn update(State(s): State<AppState>, scope: Scope, Path((_, id)): Path
         Some("active") => {
             tree::authorized(&s.db, &scope, id.into(), Action::Delete).await?;
             let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
-            let row = tree::node(&tx, ws, id.into()).await?.ok_or_else(tree::changed)?;
+            let row = tree::node(&tx, ws, id.into())
+                .await?
+                .ok_or_else(tree::changed)?;
             let row = tree::restore(&tx, &row, body.revision, body.name.as_deref(), user).await?;
             tx.commit().await?;
             row
@@ -358,7 +425,9 @@ pub async fn update(State(s): State<AppState>, scope: Scope, Path((_, id)): Path
             let name = body.name.as_deref().ok_or_else(tree::invalid)?;
             tree::authorized(&s.db, &scope, id.into(), Action::Update).await?;
             let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
-            let row = tree::node(&tx, ws, id.into()).await?.ok_or_else(tree::changed)?;
+            let row = tree::node(&tx, ws, id.into())
+                .await?
+                .ok_or_else(tree::changed)?;
             let row = tree::rename(&tx, &row, body.revision, name, user).await?;
             tx.commit().await?;
             row
@@ -375,7 +444,12 @@ pub struct Revision {
 }
 
 /// Moves a node and what is under it to the recycle bin.
-pub async fn remove(State(s): State<AppState>, scope: Scope, Path((_, id)): Path<(String, Id)>, Query(q): Query<Revision>) -> FResult<Json<Value>> {
+pub async fn remove(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id)): Path<(String, Id)>,
+    Query(q): Query<Revision>,
+) -> FResult<Json<Value>> {
     let ws = i64::from(scope.workspace_id);
     if tree::node(&s.db, ws, id.into()).await?.is_none() {
         sources::entry(&s, &scope, id.into()).await?;
@@ -383,7 +457,9 @@ pub async fn remove(State(s): State<AppState>, scope: Scope, Path((_, id)): Path
     }
     tree::authorized(&s.db, &scope, id.into(), Action::Delete).await?;
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
-    let row = tree::node(&tx, ws, id.into()).await?.ok_or_else(tree::changed)?;
+    let row = tree::node(&tx, ws, id.into())
+        .await?
+        .ok_or_else(tree::changed)?;
     if row.parent_id == 0 {
         return Err(tree::root_fixed());
     }
@@ -395,7 +471,12 @@ pub async fn remove(State(s): State<AppState>, scope: Scope, Path((_, id)): Path
     Ok(Json(json!({"batch_id": Id::from(batch)})))
 }
 
-pub async fn items(State(s): State<AppState>, scope: Scope, Path((_, id)): Path<(String, Id)>, Query(page): Query<Page>) -> FResult<Json<Value>> {
+pub async fn items(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id)): Path<(String, Id)>,
+    Query(page): Query<Page>,
+) -> FResult<Json<Value>> {
     scope.require("collaboration.read")?;
     let size = limit(&page)?;
     let after = page.after.map_or(0, i64::from);
@@ -448,7 +529,13 @@ impl Disposition {
 }
 
 /// The current content of a file (or a read-only file's bytes).
-pub async fn content(State(s): State<AppState>, scope: Scope, Path((_, id)): Path<(String, Id)>, Query(q): Query<Disposition>, headers: HeaderMap) -> FResult<Response> {
+pub async fn content(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id)): Path<(String, Id)>,
+    Query(q): Query<Disposition>,
+    headers: HeaderMap,
+) -> FResult<Response> {
     let ws = i64::from(scope.workspace_id);
     let attachment = q.attachment()?;
     let (name, asset, mime) = match tree::node(&s.db, ws, id.into()).await? {
@@ -457,7 +544,9 @@ pub async fn content(State(s): State<AppState>, scope: Scope, Path((_, id)): Pat
             if row.kind != "file" || row.state != "active" {
                 return Err(ApiError::missing().into());
             }
-            let version = versions::Entity::find_by_id(row.current_version_id).one(&s.db).await?;
+            let version = versions::Entity::find_by_id(row.current_version_id)
+                .one(&s.db)
+                .await?;
             let file = match version {
                 Some(v) => files::Entity::find_by_id(v.file_id).one(&s.db).await?,
                 None => None,
@@ -468,10 +557,19 @@ pub async fn content(State(s): State<AppState>, scope: Scope, Path((_, id)): Pat
                 None => {
                     return Ok((
                         [
-                            (axum::http::header::CONTENT_TYPE, "application/octet-stream".to_owned()),
+                            (
+                                axum::http::header::CONTENT_TYPE,
+                                "application/octet-stream".to_owned(),
+                            ),
                             (axum::http::header::CONTENT_LENGTH, "0".to_owned()),
-                            (axum::http::header::CONTENT_DISPOSITION, disposition(attachment, &row.name)),
-                            (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+                            (
+                                axum::http::header::CONTENT_DISPOSITION,
+                                disposition(attachment, &row.name),
+                            ),
+                            (
+                                axum::http::header::X_CONTENT_TYPE_OPTIONS,
+                                "nosniff".to_owned(),
+                            ),
                         ],
                         Vec::<u8>::new(),
                     )
@@ -480,7 +578,9 @@ pub async fn content(State(s): State<AppState>, scope: Scope, Path((_, id)): Pat
             }
         }
         None => {
-            let v = sources::virtual_file(&s, &scope, id.into()).await?.ok_or_else(|| Failure::from(ApiError::missing()))?;
+            let v = sources::virtual_file(&s, &scope, id.into())
+                .await?
+                .ok_or_else(|| Failure::from(ApiError::missing()))?;
             if v.source != sources::Source::Asset {
                 let content = virtual_content(&s, &scope, &v).await?;
                 return respond(content, &v.name, &v.mime, &headers, attachment).await;
@@ -495,12 +595,21 @@ pub async fn content(State(s): State<AppState>, scope: Scope, Path((_, id)): Pat
 
 /// The bytes of a read-only file not kept as an asset: a pipeline
 /// artifact out of the artifact store, or a document's Markdown.
-pub(crate) async fn virtual_content(s: &AppState, scope: &Scope, v: &sources::Virtual) -> FResult<tempfile::NamedTempFile> {
+pub(crate) async fn virtual_content(
+    s: &AppState,
+    scope: &Scope,
+    v: &sources::Virtual,
+) -> FResult<tempfile::NamedTempFile> {
     let ws = i64::from(scope.workspace_id);
     if v.source == sources::Source::Doc {
-        let doc = sources::knowledge_doc(&s.db, scope, v.id).await?.ok_or_else(|| Failure::from(ApiError::missing()))?;
-        let copy = tempfile::NamedTempFile::new().map_err(|_| Failure::from(ApiError::missing()))?;
-        tokio::fs::write(copy.path(), doc.body.as_bytes()).await.map_err(|_| Failure::from(ApiError::missing()))?;
+        let doc = sources::knowledge_doc(&s.db, scope, v.id)
+            .await?
+            .ok_or_else(|| Failure::from(ApiError::missing()))?;
+        let copy =
+            tempfile::NamedTempFile::new().map_err(|_| Failure::from(ApiError::missing()))?;
+        tokio::fs::write(copy.path(), doc.body.as_bytes())
+            .await
+            .map_err(|_| Failure::from(ApiError::missing()))?;
         return Ok(copy);
     }
     artifact_content(s, ws, v.id).await
@@ -515,28 +624,50 @@ async fn artifact_content(s: &AppState, ws: i64, id: i64) -> FResult<tempfile::N
         .ok_or_else(|| Failure::from(ApiError::missing()))?;
     let path = crate::pipelines::artifacts::available_path(s, &row).await?;
     let copy = tempfile::NamedTempFile::new().map_err(|_| Failure::from(ApiError::missing()))?;
-    tokio::fs::copy(&path, copy.path()).await.map_err(|_| Failure::from(ApiError::missing()))?;
+    tokio::fs::copy(&path, copy.path())
+        .await
+        .map_err(|_| Failure::from(ApiError::missing()))?;
     Ok(copy)
 }
 
 /// A read-only file's current bytes, wherever they are kept.
-pub(crate) async fn virtual_or_asset(s: &AppState, scope: &Scope, v: &sources::Virtual) -> FResult<tempfile::NamedTempFile> {
+pub(crate) async fn virtual_or_asset(
+    s: &AppState,
+    scope: &Scope,
+    v: &sources::Virtual,
+) -> FResult<tempfile::NamedTempFile> {
     if v.source != sources::Source::Asset {
         return virtual_content(s, scope, v).await;
     }
     let backend = ArtifactStore::for_state(s).await?;
-    Ok(store(s, &backend).read_file(&s.db, i64::from(scope.workspace_id), v.asset_id).await?)
+    Ok(store(s, &backend)
+        .read_file(&s.db, i64::from(scope.workspace_id), v.asset_id)
+        .await?)
 }
 
-pub(crate) async fn respond(content: tempfile::NamedTempFile, name: &str, mime: &str, headers: &HeaderMap, attachment: bool) -> FResult<Response> {
+pub(crate) async fn respond(
+    content: tempfile::NamedTempFile,
+    name: &str,
+    mime: &str,
+    headers: &HeaderMap,
+    attachment: bool,
+) -> FResult<Response> {
     let name = name.to_owned();
-    let mut response = crate::workflows::media::media_file_response(content, mime, headers, attachment.then_some(name.as_str())).await?;
+    let mut response = crate::workflows::media::media_file_response(
+        content,
+        mime,
+        headers,
+        attachment.then_some(name.as_str()),
+    )
+    .await?;
     response.headers_mut().insert(
         axum::http::header::X_CONTENT_TYPE_OPTIONS,
         axum::http::HeaderValue::from_static("nosniff"),
     );
     if !attachment && let Ok(value) = disposition(false, &name).parse() {
-        response.headers_mut().insert(axum::http::header::CONTENT_DISPOSITION, value);
+        response
+            .headers_mut()
+            .insert(axum::http::header::CONTENT_DISPOSITION, value);
     }
     Ok(response)
 }
@@ -549,7 +680,16 @@ fn disposition(attachment: bool, name: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect();
-    let ascii: String = name.chars().map(|c| if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' { c } else { '_' }).collect();
+    let ascii: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
     format!(
         "{}; filename=\"{ascii}\"; filename*=UTF-8''{encoded}",
         if attachment { "attachment" } else { "inline" }
@@ -557,14 +697,23 @@ fn disposition(attachment: bool, name: &str) -> String {
 }
 
 /// An entry by path from a root (`a/b/c.txt`, names compared case-blind).
-pub async fn by_path(State(s): State<AppState>, scope: Scope, Path((_, root, raw)): Path<(String, Id, String)>) -> FResult<Json<Value>> {
+pub async fn by_path(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, root, raw)): Path<(String, Id, String)>,
+) -> FResult<Json<Value>> {
     let ws = i64::from(scope.workspace_id);
     let (mut row, _) = tree::authorized(&s.db, &scope, root.into(), Action::Read).await?;
     if row.state != "active" {
         return Err(ApiError::missing().into());
     }
     if !raw.is_empty() {
-        if row.kind != "directory" || row.parent_id != 0 || raw.starts_with('/') || raw.ends_with('/') || raw.contains('\\') {
+        if row.kind != "directory"
+            || row.parent_id != 0
+            || raw.starts_with('/')
+            || raw.ends_with('/')
+            || raw.contains('\\')
+        {
             return Err(tree::invalid());
         }
         let parts: Vec<&str> = raw.split('/').collect();
@@ -576,14 +725,21 @@ pub async fn by_path(State(s): State<AppState>, scope: Scope, Path((_, root, raw
             if row.kind != "directory" {
                 return Err(ApiError::missing().into());
             }
-            row = tree::live_named(&s.db, ws, row.id, &key).await?.ok_or_else(|| Failure::from(ApiError::missing()))?;
+            row = tree::live_named(&s.db, ws, row.id, &key)
+                .await?
+                .ok_or_else(|| Failure::from(ApiError::missing()))?;
         }
     }
     Ok(Json(tree::views(&s.db, &[row]).await?.remove(0)))
 }
 
 /// Copy or move; the `Idempotency-Key` header makes a retry replay the result.
-pub async fn operate(State(s): State<AppState>, scope: Scope, headers: HeaderMap, Json(request): Json<ops::Request>) -> FResult<Json<Value>> {
+pub async fn operate(
+    State(s): State<AppState>,
+    scope: Scope,
+    headers: HeaderMap,
+    Json(request): Json<ops::Request>,
+) -> FResult<Json<Value>> {
     scope.require("collaboration.read")?;
     let key = headers
         .get("idempotency-key")
@@ -596,7 +752,11 @@ pub async fn operate(State(s): State<AppState>, scope: Scope, headers: HeaderMap
 
 /// Whether a `collab_files` row is a version in the tree the caller may not
 /// read (another member's own files, or no longer current and live).
-pub(crate) async fn hidden_version(conn: &impl sea_orm::ConnectionTrait, scope: &Scope, file: i64) -> FResult<Option<bool>> {
+pub(crate) async fn hidden_version(
+    conn: &impl sea_orm::ConnectionTrait,
+    scope: &Scope,
+    file: i64,
+) -> FResult<Option<bool>> {
     let Some(version) = versions::Entity::find()
         .filter(versions::Column::FileId.eq(file))
         .one(conn)
@@ -613,7 +773,11 @@ pub(crate) async fn hidden_version(conn: &impl sea_orm::ConnectionTrait, scope: 
 
 /// Names of library files that are the current version of a live node the
 /// caller reads, by `collab_files` id (for search hits).
-pub(crate) async fn live_names(conn: &impl sea_orm::ConnectionTrait, scope: &Scope, ids: &[i64]) -> FResult<std::collections::HashMap<i64, String>> {
+pub(crate) async fn live_names(
+    conn: &impl sea_orm::ConnectionTrait,
+    scope: &Scope,
+    ids: &[i64],
+) -> FResult<std::collections::HashMap<i64, String>> {
     let mut out = std::collections::HashMap::new();
     if ids.is_empty() {
         return Ok(out);
@@ -628,7 +792,14 @@ pub(crate) async fn live_names(conn: &impl sea_orm::ConnectionTrait, scope: &Sco
         for f in files::Entity::find()
             .filter(files::Column::WorkspaceId.eq(i64::from(scope.workspace_id)))
             .filter(files::Column::Origin.eq("library"))
-            .filter(files::Column::Id.is_in(ids.iter().copied().filter(|id| !versioned.contains(id)).collect::<Vec<_>>()))
+            .filter(
+                files::Column::Id.is_in(
+                    ids.iter()
+                        .copied()
+                        .filter(|id| !versioned.contains(id))
+                        .collect::<Vec<_>>(),
+                ),
+            )
             .all(conn)
             .await?
         {
@@ -651,7 +822,11 @@ pub(crate) async fn live_names(conn: &impl sea_orm::ConnectionTrait, scope: &Sco
 }
 
 /// Live library node names matching every word, as `collab_files` ids.
-pub(crate) async fn named(conn: &impl sea_orm::ConnectionTrait, scope: &Scope, words: &[String]) -> FResult<std::collections::HashMap<i64, String>> {
+pub(crate) async fn named(
+    conn: &impl sea_orm::ConnectionTrait,
+    scope: &Scope,
+    words: &[String],
+) -> FResult<std::collections::HashMap<i64, String>> {
     let mut found = nodes::Entity::find()
         .filter(nodes::Column::WorkspaceId.eq(i64::from(scope.workspace_id)))
         .filter(nodes::Column::State.eq("active"))

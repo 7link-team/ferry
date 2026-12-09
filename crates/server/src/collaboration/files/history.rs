@@ -11,7 +11,10 @@ use crate::{
     accounts::workspace::Scope,
     artifact_store::ArtifactStore,
     collaboration::knowledge::store,
-    entities::{collab_files as files, file_versions as versions, knowledge_doc_versions as doc_versions, users},
+    entities::{
+        collab_files as files, file_versions as versions, knowledge_doc_versions as doc_versions,
+        users,
+    },
     error::{ApiError, Json, Path, Query},
     snowflake::Id,
     state::AppState,
@@ -34,7 +37,11 @@ async fn names(db: &impl sea_orm::ConnectionTrait, ids: Vec<i64>) -> FResult<Has
 }
 
 /// Versions of a file, newest first; `restorable` when the caller may restore one.
-pub async fn list(State(s): State<AppState>, scope: Scope, Path((_, id)): Path<(String, Id)>) -> FResult<Json<Value>> {
+pub async fn list(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id)): Path<(String, Id)>,
+) -> FResult<Json<Value>> {
     let ws = i64::from(scope.workspace_id);
     let id = i64::from(id);
     if tree::node(&s.db, ws, id).await?.is_some() {
@@ -56,7 +63,9 @@ pub async fn list(State(s): State<AppState>, scope: Scope, Path((_, id)): Path<(
             .map(|f| (f.id, (f.size, f.mime)))
             .collect();
         let people = names(&s.db, rows.iter().map(|v| v.created_by).collect()).await?;
-        let restorable = tree::authorized(&s.db, &scope, id, Action::Update).await.is_ok();
+        let restorable = tree::authorized(&s.db, &scope, id, Action::Update)
+            .await
+            .is_ok();
         let items: Vec<Value> = rows
             .iter()
             .map(|v| {
@@ -68,9 +77,13 @@ pub async fn list(State(s): State<AppState>, scope: Scope, Path((_, id)): Path<(
                 })
             })
             .collect();
-        return Ok(Json(json!({"items": items, "restorable": restorable, "revision": row.revision})));
+        return Ok(Json(
+            json!({"items": items, "restorable": restorable, "revision": row.revision}),
+        ));
     }
-    let file = sources::virtual_file(&s, &scope, id).await?.ok_or_else(|| Failure::from(ApiError::missing()))?;
+    let file = sources::virtual_file(&s, &scope, id)
+        .await?
+        .ok_or_else(|| Failure::from(ApiError::missing()))?;
     if file.source != sources::Source::Doc {
         // Read-only files elsewhere keep only what they are now.
         return Ok(Json(json!({"items": [{
@@ -78,7 +91,9 @@ pub async fn list(State(s): State<AppState>, scope: Scope, Path((_, id)): Path<(
             "size": file.size, "mime": file.mime,
         }], "restorable": false})));
     }
-    let doc = sources::knowledge_doc(&s.db, &scope, id).await?.ok_or_else(|| Failure::from(ApiError::missing()))?;
+    let doc = sources::knowledge_doc(&s.db, &scope, id)
+        .await?
+        .ok_or_else(|| Failure::from(ApiError::missing()))?;
     let rows: Vec<doc_versions::Model> = doc_versions::Entity::find()
         .filter(doc_versions::Column::WorkspaceId.eq(ws))
         .filter(doc_versions::Column::DocId.eq(doc.id))
@@ -89,7 +104,14 @@ pub async fn list(State(s): State<AppState>, scope: Scope, Path((_, id)): Path<(
         .into_iter()
         .filter(|v| !v.body.trim().is_empty())
         .collect();
-    let people = names(&s.db, rows.iter().map(|v| v.created_by).chain([doc.updated_by]).collect()).await?;
+    let people = names(
+        &s.db,
+        rows.iter()
+            .map(|v| v.created_by)
+            .chain([doc.updated_by])
+            .collect(),
+    )
+    .await?;
     let count = rows.len() as i64 + 1;
     let mut items = vec![json!({
         "id": Id::from(doc.id), "number": count, "current": true, "created_at": tree::iso(doc.updated_at),
@@ -121,12 +143,17 @@ pub async fn content(
             .one(&s.db)
             .await?
             .ok_or_else(|| Failure::from(ApiError::missing()))?;
-        let f = files::Entity::find_by_id(v.file_id).one(&s.db).await?.ok_or_else(|| Failure::from(ApiError::missing()))?;
+        let f = files::Entity::find_by_id(v.file_id)
+            .one(&s.db)
+            .await?
+            .ok_or_else(|| Failure::from(ApiError::missing()))?;
         let backend = ArtifactStore::for_state(&s).await?;
         let bytes = store(&s, &backend).read_file(&s.db, ws, f.asset_id).await?;
         return respond(bytes, &row.name, &f.mime, &headers, attachment).await;
     }
-    let file = sources::virtual_file(&s, &scope, id).await?.ok_or_else(|| Failure::from(ApiError::missing()))?;
+    let file = sources::virtual_file(&s, &scope, id)
+        .await?
+        .ok_or_else(|| Failure::from(ApiError::missing()))?;
     if version == file.id {
         let bytes = super::virtual_or_asset(&s, &scope, &file).await?;
         return respond(bytes, &file.name, &file.mime, &headers, attachment).await;
@@ -141,7 +168,9 @@ pub async fn content(
         .await?
         .ok_or_else(|| Failure::from(ApiError::missing()))?;
     let copy = tempfile::NamedTempFile::new().map_err(|_| Failure::from(ApiError::missing()))?;
-    tokio::fs::write(copy.path(), v.body.as_bytes()).await.map_err(|_| Failure::from(ApiError::missing()))?;
+    tokio::fs::write(copy.path(), v.body.as_bytes())
+        .await
+        .map_err(|_| Failure::from(ApiError::missing()))?;
     respond(copy, &file.name, "text/markdown", &headers, attachment).await
 }
 
@@ -182,7 +211,10 @@ pub async fn restore(
         tx.commit().await?;
         return Ok(Json(tree::views(&s.db, &[row]).await?.remove(0)));
     }
-    let old = files::Entity::find_by_id(v.file_id).one(&tx).await?.ok_or_else(tree::changed)?;
+    let old = files::Entity::find_by_id(v.file_id)
+        .one(&tx)
+        .await?
+        .ok_or_else(tree::changed)?;
     let user = i64::from(scope.user.id);
     let file = files::Model {
         id: s.next_id()?.into(),
@@ -195,8 +227,12 @@ pub async fn restore(
         created_at: crate::db::now(),
         origin: "library".into(),
     };
-    store(&s, &backend).attach(&tx, ws, old.asset_id, "collab_file", file.id).await?;
-    files::Entity::insert(file.clone().into_active_model()).exec(&tx).await?;
+    store(&s, &backend)
+        .attach(&tx, ws, old.asset_id, "collab_file", file.id)
+        .await?;
+    files::Entity::insert(file.clone().into_active_model())
+        .exec(&tx)
+        .await?;
     let row = tree::add_version(&s, &tx, &row, &file, v.id, user).await?;
     tx.commit().await?;
     Ok(Json(tree::views(&s.db, &[row]).await?.remove(0)))

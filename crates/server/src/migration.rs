@@ -25,6 +25,7 @@ mod chat_reminders;
 mod conversations;
 mod deploy_specs;
 mod deployment_failover;
+mod file_tree;
 mod hole_targets;
 mod hole_tls;
 mod holes;
@@ -42,6 +43,7 @@ mod model_host_mode;
 mod model_hosts;
 mod monitoring;
 mod notification_center;
+mod plan_versions;
 mod planning;
 mod platform_conversation;
 mod platform_monitor;
@@ -57,16 +59,14 @@ mod session_policy;
 mod shared_channels;
 mod work_item_attention;
 mod work_item_collaborators;
-mod file_tree;
+mod work_item_links;
 mod work_items;
 mod worker_delegations;
+mod workflow_files;
 mod workflow_node_logs;
 mod workspace_avatar;
-mod workspace_timezones;
 mod workspace_limits;
-mod workflow_files;
-mod plan_versions;
-mod work_item_links;
+mod workspace_timezones;
 
 // Keep names alongside builders for existence checks; no SQL parsing is needed.
 enum SchemaStatement {

@@ -44,7 +44,13 @@ pub async fn list(
     .await?;
     let mut items=query(&s.db,&format!("SELECT * FROM {union} {predicate} ORDER BY created_at DESC,id DESC LIMIT {size} OFFSET {}",(page-1)*size),values).await?;
     for item in &mut items {
-        for key in ["id", "workspace_id", "workflow_id", "run_id", "conversation_id"] {
+        for key in [
+            "id",
+            "workspace_id",
+            "workflow_id",
+            "run_id",
+            "conversation_id",
+        ] {
             if let Some(id) = item[key].as_i64() {
                 item[key] = json!(id.to_string());
             }

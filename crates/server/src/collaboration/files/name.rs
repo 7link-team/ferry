@@ -111,9 +111,9 @@ mod tests {
     #[test]
     fn portable_names() {
         for bad in [
-            "", ".", "..", "a.", "a ", "a/b", r"a\b", "a:b", "a*b", "a?b", "a\"b", "a<b",
-            "a>b", "a|b", "a\u{1}b", "CON", "con.txt", "Nul ", "COM1", "lpt9.log", "COM²",
-            "CLOCK$", "conin$.x",
+            "", ".", "..", "a.", "a ", "a/b", r"a\b", "a:b", "a*b", "a?b", "a\"b", "a<b", "a>b",
+            "a|b", "a\u{1}b", "CON", "con.txt", "Nul ", "COM1", "lpt9.log", "COM²", "CLOCK$",
+            "conin$.x",
         ] {
             assert!(portable(bad).is_none(), "{bad:?}");
         }

@@ -581,7 +581,14 @@ pub async fn versions(
         .filter(|v| !v.body.trim().is_empty())
         .collect::<Vec<_>>();
     let people: std::collections::HashMap<i64, String> = users::Entity::find()
-        .filter(users::Column::Id.is_in(rows.iter().map(|v| v.created_by).chain([d.updated_by]).collect::<Vec<_>>()))
+        .filter(
+            users::Column::Id.is_in(
+                rows.iter()
+                    .map(|v| v.created_by)
+                    .chain([d.updated_by])
+                    .collect::<Vec<_>>(),
+            ),
+        )
         .all(&s.db)
         .await?
         .into_iter()
@@ -814,7 +821,13 @@ pub async fn upload(
     if field.name() != Some("file") {
         return Err(invalid());
     }
-    let file = save_field(&s, &scope, field, if params.library { "library" } else { "" }).await?;
+    let file = save_field(
+        &s,
+        &scope,
+        field,
+        if params.library { "library" } else { "" },
+    )
+    .await?;
     Ok((
         StatusCode::CREATED,
         Json(file_view(scope.workspace_id, &file)),
@@ -921,7 +934,10 @@ pub async fn import(
         }
         _ => None,
     };
-    let url = format!("/api/workspaces/{}/collaboration-files/{}", scope.workspace_id, file.id);
+    let url = format!(
+        "/api/workspaces/{}/collaboration-files/{}",
+        scope.workspace_id, file.id
+    );
     let label = file.name.replace(['[', ']'], "");
     let link = if file.mime.starts_with("image/") {
         format!("![{label}]({url})")
@@ -931,22 +947,44 @@ pub async fn import(
     let body = match (format, text) {
         (Some(super::extract::Format::Text), Some(text)) => text,
         // Spreadsheet rows keep their columns in a block.
-        (Some(super::extract::Format::Xlsx), Some(text)) => format!("{link}
+        (Some(super::extract::Format::Xlsx), Some(text)) => format!(
+            "{link}
 
 ```
 {text}
-```"),
+```"
+        ),
         // One paragraph per extracted line.
-        (_, Some(text)) => format!("{link}
+        (_, Some(text)) => format!(
+            "{link}
 
-{}", text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("
+{}",
+            text.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+                .join(
+                    "
 
-")),
+"
+                )
+        ),
         (_, None) => link,
     };
     let body: String = body.chars().take(MAX_BODY).collect();
-    let stem = file.name.rsplit_once('.').map_or(file.name.as_str(), |(stem, _)| stem).trim();
-    let title: String = if stem.is_empty() { file.name.clone() } else { stem.to_owned() }.chars().take(200).collect();
+    let stem = file
+        .name
+        .rsplit_once('.')
+        .map_or(file.name.as_str(), |(stem, _)| stem)
+        .trim();
+    let title: String = if stem.is_empty() {
+        file.name.clone()
+    } else {
+        stem.to_owned()
+    }
+    .chars()
+    .take(200)
+    .collect();
     let request: DocBody = serde_json::from_value(json!({
         "kind": "doc",
         "title": title,

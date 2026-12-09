@@ -620,14 +620,14 @@ pub async fn get_workspace(
     value["resource_counts"] = Value::Object(counts);
     // Its own file limits beside the platform's, and what its files take.
     let platform = super::resource_policy::load(&s.db).await?;
-    value["file_limits"] = Value::Object(
-        super::resource_policy::workspace_overrides(&s.db, i64::from(id)).await?,
-    );
+    value["file_limits"] =
+        Value::Object(super::resource_policy::workspace_overrides(&s.db, i64::from(id)).await?);
     value["platform_file_limits"] = json!({
         "file_upload_bytes": platform.file_upload_bytes,
         "file_total_bytes": platform.file_total_bytes,
     });
-    value["file_used_bytes"] = json!(crate::content_assets::used_bytes(&s.db, i64::from(id)).await?);
+    value["file_used_bytes"] =
+        json!(crate::content_assets::used_bytes(&s.db, i64::from(id)).await?);
     Ok(Json(value))
 }
 pub async fn create_workspace(

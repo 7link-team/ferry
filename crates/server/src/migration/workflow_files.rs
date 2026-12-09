@@ -9,11 +9,28 @@ pub struct Migration;
 #[async_trait::async_trait]
 impl MigrationTrait for Migration {
     async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
-        let big = |field: &str| ColumnDef::new(Alias::new(field)).big_integer().not_null().default(0_i64).to_owned();
-        let text = |field: &str, len: u32| ColumnDef::new(Alias::new(field)).string_len(len).not_null().default("").to_owned();
+        let big = |field: &str| {
+            ColumnDef::new(Alias::new(field))
+                .big_integer()
+                .not_null()
+                .default(0_i64)
+                .to_owned()
+        };
+        let text = |field: &str, len: u32| {
+            ColumnDef::new(Alias::new(field))
+                .string_len(len)
+                .not_null()
+                .default("")
+                .to_owned()
+        };
         let mut table = super::create_table("workflow_files", m.get_database_backend());
         table
-            .col(ColumnDef::new(Alias::new("id")).big_integer().not_null().primary_key())
+            .col(
+                ColumnDef::new(Alias::new("id"))
+                    .big_integer()
+                    .not_null()
+                    .primary_key(),
+            )
             .col(big("workspace_id"))
             .col(big("workflow_id"))
             .col(big("execution_id"))

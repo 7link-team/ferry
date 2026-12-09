@@ -517,7 +517,10 @@ pub(crate) async fn used_bytes(db: &impl ConnectionTrait, workspace: i64) -> Res
         .into_tuple()
         .all(db)
         .await?;
-    Ok(sizes.into_iter().filter(|n| *n > 0).fold(0_i64, i64::saturating_add))
+    Ok(sizes
+        .into_iter()
+        .filter(|n| *n > 0)
+        .fold(0_i64, i64::saturating_add))
 }
 
 pub(crate) async fn detach_reference(

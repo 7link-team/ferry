@@ -26,7 +26,11 @@ pub async fn remove(
         .await?
         .ok_or_else(ApiError::missing)?;
     // Files in folders are trashed there, never deleted underneath them.
-    if super::files::hidden_version(&s.db, &scope, f.id).await?.is_some() || file_used(&s.db, &f).await? {
+    if super::files::hidden_version(&s.db, &scope, f.id)
+        .await?
+        .is_some()
+        || file_used(&s.db, &f).await?
+    {
         return Err(ApiError::localized(
             StatusCode::CONFLICT,
             Message::new("collaboration.file_in_use"),

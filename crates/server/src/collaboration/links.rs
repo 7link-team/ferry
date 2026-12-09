@@ -68,7 +68,13 @@ pub async fn list(
     let rows = touching(&s.db, scope.workspace_id, &[row.id]).await?;
     let others: Vec<i64> = rows
         .iter()
-        .map(|l| if l.source_id == row.id { l.target_id } else { l.source_id })
+        .map(|l| {
+            if l.source_id == row.id {
+                l.target_id
+            } else {
+                l.source_id
+            }
+        })
         .collect();
     let items: HashMap<i64, items::Model> = live(scope.workspace_id)
         .filter(items::Column::Id.is_in(others))
@@ -104,7 +110,12 @@ pub struct LinkBody {
 }
 
 /// Whether `from` already (transitively) blocks `to`.
-async fn blocks_path(conn: &impl ConnectionTrait, workspace: Id, from: i64, to: i64) -> Result<bool> {
+async fn blocks_path(
+    conn: &impl ConnectionTrait,
+    workspace: Id,
+    from: i64,
+    to: i64,
+) -> Result<bool> {
     let all = links::Entity::find()
         .filter(links::Column::WorkspaceId.eq(workspace))
         .filter(links::Column::Kind.eq("blocks"))
@@ -216,10 +227,30 @@ pub async fn remove(
         .ok_or_else(ApiError::missing)?;
     links::Entity::delete_by_id(found.id).exec(&tx).await?;
     let by = i64::from(scope.user.id);
-    let other_id = if found.source_id == row.id { found.target_id } else { found.source_id };
+    let other_id = if found.source_id == row.id {
+        found.target_id
+    } else {
+        found.source_id
+    };
     if let Ok(other) = find(&tx, scope.workspace_id, Id::from(other_id)).await {
-        record(&s, &tx, &row, "unlinked", json!({"kind": found.kind, "number": other.number, "title": other.title}), by).await?;
-        record(&s, &tx, &other, "unlinked", json!({"kind": found.kind, "number": row.number, "title": row.title}), by).await?;
+        record(
+            &s,
+            &tx,
+            &row,
+            "unlinked",
+            json!({"kind": found.kind, "number": other.number, "title": other.title}),
+            by,
+        )
+        .await?;
+        record(
+            &s,
+            &tx,
+            &other,
+            "unlinked",
+            json!({"kind": found.kind, "number": row.number, "title": row.title}),
+            by,
+        )
+        .await?;
     }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
@@ -311,7 +342,10 @@ pub(crate) async fn iteration_dependencies(
     if blocks.is_empty() {
         return Ok(Vec::new());
     }
-    let ids: Vec<i64> = blocks.iter().flat_map(|l| [l.source_id, l.target_id]).collect();
+    let ids: Vec<i64> = blocks
+        .iter()
+        .flat_map(|l| [l.source_id, l.target_id])
+        .collect();
     let rows: HashMap<i64, items::Model> = live(workspace)
         .filter(items::Column::Id.is_in(ids))
         .all(conn)
@@ -330,7 +364,10 @@ pub(crate) async fn iteration_dependencies(
         if Status::parse(&b.status).finished() {
             continue;
         }
-        let (Some(from), Some(to)) = (iterations.get(&a.iteration_id), iterations.get(&b.iteration_id)) else {
+        let (Some(from), Some(to)) = (
+            iterations.get(&a.iteration_id),
+            iterations.get(&b.iteration_id),
+        ) else {
             continue;
         };
         let open = !Status::parse(&a.status).finished();

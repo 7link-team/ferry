@@ -724,7 +724,8 @@ pub(super) async fn append(
                     item["approval_mode"] = json!("yolo");
                     item["decided_by"] = json!(Id::from(row.owner_id));
                     let scope =
-                        Scope::for_actor_in(&tx, row.workspace_id.into(), row.owner_id.into()).await?;
+                        Scope::for_actor_in(&tx, row.workspace_id.into(), row.owner_id.into())
+                            .await?;
                     crate::hosts::activity_in(s,&tx,&scope,"decision","conversations",&Id::from(row.conversation_id),
                         json!({"turn_id":Id::from(row.id),"request_id":request_id,"allow":true,"automatic":true,"approval_mode":"yolo"})).await?;
                 }

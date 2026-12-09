@@ -40,7 +40,10 @@ pub const WORKSPACE_KEYS: [&str; 2] = ["file_upload_bytes", "file_total_bytes"];
 
 /// A workspace's own limits: a missing key follows the platform, `null` is
 /// unlimited, a number is the workspace's limit.
-pub async fn workspace_overrides(conn: &impl ConnectionTrait, workspace: i64) -> Result<Map<String, Value>> {
+pub async fn workspace_overrides(
+    conn: &impl ConnectionTrait,
+    workspace: i64,
+) -> Result<Map<String, Value>> {
     use crate::entities::workspace_resource_limits as limits;
     let Some(row) = limits::Entity::find_by_id(workspace).one(conn).await? else {
         return Ok(Map::new());
@@ -61,9 +64,11 @@ pub fn workspace_limits(value: &Value) -> Result<Map<String, Value>> {
             return Err(invalid());
         }
         // The platform policy's own rules decide what a valid limit is.
-        let checked: ResourcePolicy =
-            serde_json::from_value(Value::Object(Map::from_iter([(key.clone(), value.clone())])))
-                .map_err(|_| invalid())?;
+        let checked: ResourcePolicy = serde_json::from_value(Value::Object(Map::from_iter([(
+            key.clone(),
+            value.clone(),
+        )])))
+        .map_err(|_| invalid())?;
         let limit = match key.as_str() {
             "file_upload_bytes" => checked.file_upload_bytes,
             _ => checked.file_total_bytes,

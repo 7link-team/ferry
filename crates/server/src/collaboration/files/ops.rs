@@ -10,12 +10,15 @@
 //! names, revisions and contents — so a decision never applies to something
 //! that changed since.
 use super::sources::{self, Virtual};
-use super::tree::{self, Action, NODE_BUDGET, MAX_DEPTH, hierarchy, invalid};
-use super::{Failure, FResult, code};
+use super::tree::{self, Action, MAX_DEPTH, NODE_BUDGET, hierarchy, invalid};
+use super::{FResult, Failure, code};
 use crate::{
     accounts::workspace::Scope,
     collaboration::knowledge::store,
-    entities::{collab_files as files, file_nodes as nodes, file_operations as operations, file_versions as versions},
+    entities::{
+        collab_files as files, file_nodes as nodes, file_operations as operations,
+        file_versions as versions,
+    },
     error::ApiError,
     snowflake::Id,
     state::AppState,
@@ -76,18 +79,26 @@ pub(crate) fn canonical(mut request: Request) -> FResult<(Request, String)> {
     ids.sort_unstable();
     ids.dedup();
     request.sources = ids.into_iter().map(Id::from).collect();
-    request.decisions.sort_by(|a, b| a.conflict_key.cmp(&b.conflict_key));
-    let valid_decisions = request.decisions.windows(2).all(|w| w[0].conflict_key != w[1].conflict_key)
+    request
+        .decisions
+        .sort_by(|a, b| a.conflict_key.cmp(&b.conflict_key));
+    let valid_decisions = request
+        .decisions
+        .windows(2)
+        .all(|w| w[0].conflict_key != w[1].conflict_key)
         && request.decisions.iter().all(|d| {
             d.conflict_key.len() == 64
-                && d.conflict_key.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+                && d.conflict_key
+                    .chars()
+                    .all(|c| matches!(c, '0'..='9' | 'a'..='f'))
                 && POLICIES.contains(&d.policy.as_str())
         });
     if !["copy", "move"].contains(&request.action.as_str())
         || request.sources.is_empty()
         || request.sources.len() > NODE_BUDGET
         || !["ask", "overwrite", "skip", "rename"].contains(&request.file_policy.as_str())
-        || !["ask", "merge", "replace", "skip", "rename"].contains(&request.directory_policy.as_str())
+        || !["ask", "merge", "replace", "skip", "rename"]
+            .contains(&request.directory_policy.as_str())
         || !["ask", "replace", "skip", "rename"].contains(&request.type_policy.as_str())
         || request.observed_revision < 0
         || request.decisions.len() > NODE_BUDGET
@@ -171,7 +182,11 @@ impl Exec<'_> {
     }
 
     async fn root(&mut self, row: &nodes::Model) -> FResult<nodes::Model> {
-        let id = if row.parent_id == 0 { row.id } else { row.root_id };
+        let id = if row.parent_id == 0 {
+            row.id
+        } else {
+            row.root_id
+        };
         if let Some(root) = self.roots.get(&id) {
             return Ok(root.clone());
         }
@@ -192,7 +207,9 @@ impl Exec<'_> {
     }
 
     async fn fresh(&self, id: i64) -> FResult<nodes::Model> {
-        tree::node(self.tx, self.ws, id).await?.ok_or_else(|| ApiError::missing().into())
+        tree::node(self.tx, self.ws, id)
+            .await?
+            .ok_or_else(|| ApiError::missing().into())
     }
 
     fn identity(&self, id: i64) -> Value {
@@ -210,7 +227,9 @@ impl Exec<'_> {
             Src::Node(n) => {
                 view["revision"] = json!(n.revision);
                 if n.kind == "file" {
-                    let version = versions::Entity::find_by_id(n.current_version_id).one(self.tx).await?;
+                    let version = versions::Entity::find_by_id(n.current_version_id)
+                        .one(self.tx)
+                        .await?;
                     view["content_version_id"] = json!(Id::from(n.current_version_id));
                     view["size"] = json!(n.size);
                     view["content_created_at"] = json!(version.map_or(0, |v| v.created_at));
@@ -229,8 +248,17 @@ impl Exec<'_> {
     }
 
     /// The decision for a clash, or a skip while the conflict is collected.
-    async fn resolve(&mut self, source: &Src, target: &nodes::Model, parent: i64) -> FResult<String> {
-        let kind = if source.kind() == target.kind { source.kind().to_owned() } else { "type".to_owned() };
+    async fn resolve(
+        &mut self,
+        source: &Src,
+        target: &nodes::Model,
+        parent: i64,
+    ) -> FResult<String> {
+        let kind = if source.kind() == target.kind {
+            source.kind().to_owned()
+        } else {
+            "type".to_owned()
+        };
         let allowed: Vec<&str> = if source.id() == target.id && !self.moving() {
             vec!["rename"]
         } else {
@@ -243,7 +271,9 @@ impl Exec<'_> {
             "parent": self.identity(parent),
             "policies": allowed,
         });
-        let key = hex::encode(Sha256::digest(serde_json::to_vec(&conflict).map_err(|_| invalid())?));
+        let key = hex::encode(Sha256::digest(
+            serde_json::to_vec(&conflict).map_err(|_| invalid())?,
+        ));
         if let Some(policy) = self.decisions.get(&key).cloned() {
             if !allowed.contains(&policy.as_str()) {
                 return Err(invalid());
@@ -270,7 +300,11 @@ impl Exec<'_> {
             if self.adopted.contains(root) {
                 continue;
             }
-            if tree::path(self.tx, self.ws, *root).await?.iter().any(|n| n.id == id) {
+            if tree::path(self.tx, self.ws, *root)
+                .await?
+                .iter()
+                .any(|n| n.id == id)
+            {
                 return Ok(true);
             }
         }
@@ -364,7 +398,11 @@ impl Exec<'_> {
                     return Err(invalid());
                 }
                 Box::pin(self.walk(n.id, target.id)).await?;
-                if self.moving() && tree::children(self.tx, self.ws, n.id, 0, 1).await?.is_empty() {
+                if self.moving()
+                    && tree::children(self.tx, self.ws, n.id, 0, 1)
+                        .await?
+                        .is_empty()
+                {
                     let n = self.fresh(n.id).await?;
                     self.recycle(&n, false).await?;
                 }
@@ -404,7 +442,12 @@ impl Exec<'_> {
     }
 
     /// Moves a node (and what is under it) to `parent` as `name`.
-    async fn relocate(&mut self, source: &nodes::Model, parent: &nodes::Model, name: &str) -> FResult<i64> {
+    async fn relocate(
+        &mut self,
+        source: &nodes::Model,
+        parent: &nodes::Model,
+        name: &str,
+    ) -> FResult<i64> {
         let rows = tree::subtree(self.tx, self.ws, source, false, NODE_BUDGET).await?;
         let active = rows.iter().filter(|r| r.state == "active").count();
         self.consume(active.saturating_sub(1))?;
@@ -416,7 +459,11 @@ impl Exec<'_> {
             return Err(hierarchy());
         }
         let (name, key) = super::name::portable(name).ok_or_else(tree::bad_name)?;
-        let root_id = if parent.parent_id == 0 { parent.id } else { parent.root_id };
+        let root_id = if parent.parent_id == 0 {
+            parent.id
+        } else {
+            parent.root_id
+        };
         if root_id != source.root_id {
             self.allow(parent, Action::Create).await?;
             let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
@@ -456,7 +503,10 @@ impl Exec<'_> {
                     .one(self.tx)
                     .await?
                     .ok_or_else(tree::changed)?;
-                let f = files::Entity::find_by_id(v.file_id).one(self.tx).await?.ok_or_else(tree::changed)?;
+                let f = files::Entity::find_by_id(v.file_id)
+                    .one(self.tx)
+                    .await?
+                    .ok_or_else(tree::changed)?;
                 (f.asset_id, f.size, f.mime, v.id)
             }
             Src::Virtual(v) => (v.asset_id, v.size, v.mime.clone(), 0),
@@ -475,7 +525,9 @@ impl Exec<'_> {
         store(self.s, &self.backend)
             .attach(self.tx, self.ws, asset, "collab_file", file.id)
             .await?;
-        files::Entity::insert(file.clone().into_active_model()).exec(self.tx).await?;
+        files::Entity::insert(file.clone().into_active_model())
+            .exec(self.tx)
+            .await?;
         tree::add_version(self.s, self.tx, &target, &file, version, self.user).await?;
         Ok(())
     }
@@ -493,7 +545,14 @@ impl Exec<'_> {
         if replacement {
             self.consume(rows.len())?;
         }
-        let (_, count) = tree::trash(self.s, self.tx, std::slice::from_ref(row), if replacement { "replace" } else { "move" }, self.user).await?;
+        let (_, count) = tree::trash(
+            self.s,
+            self.tx,
+            std::slice::from_ref(row),
+            if replacement { "replace" } else { "move" },
+            self.user,
+        )
+        .await?;
         self.out.recycled += count;
         if !replacement {
             self.adopted.insert(row.id);
@@ -506,7 +565,10 @@ impl Exec<'_> {
         for n in 1..=NODE_BUDGET {
             let candidate = super::name::numbered(&name, source.kind() == "file", n);
             let (candidate, key) = super::name::portable(&candidate).ok_or_else(tree::bad_name)?;
-            if tree::live_named(self.tx, self.ws, parent.id, &key).await?.is_none() {
+            if tree::live_named(self.tx, self.ws, parent.id, &key)
+                .await?
+                .is_none()
+            {
                 return Ok(candidate);
             }
         }
@@ -571,8 +633,18 @@ pub(crate) async fn run(
                 && v.source != sources::Source::Asset
             {
                 let content = super::virtual_content(s, scope, &v).await?;
-                let asset = store(s, &backend).stage_file(ws, content.path(), &v.mime, 0, "", user).await?;
-                staged.insert(id, Virtual { asset_id: asset.id, size: asset.size, source: sources::Source::Asset, ..v });
+                let asset = store(s, &backend)
+                    .stage_file(ws, content.path(), &v.mime, 0, "", user)
+                    .await?;
+                staged.insert(
+                    id,
+                    Virtual {
+                        asset_id: asset.id,
+                        size: asset.size,
+                        source: sources::Source::Asset,
+                        ..v
+                    },
+                );
             }
         }
     }
@@ -604,7 +676,10 @@ pub(crate) async fn run(
             if path.len() < 2 {
                 return Err(tree::root_fixed());
             }
-            if path[..path.len() - 1].iter().any(|n| selected.contains(&n.id)) {
+            if path[..path.len() - 1]
+                .iter()
+                .any(|n| selected.contains(&n.id))
+            {
                 continue;
             }
             let size = tree::subtree(&tx, ws, &row, request.action == "copy", NODE_BUDGET - count)
@@ -615,7 +690,9 @@ pub(crate) async fn run(
         } else {
             let v = match staged.remove(id) {
                 Some(v) => v,
-                None => sources::virtual_file_in(&tx, scope, *id).await?.ok_or_else(|| Failure::from(ApiError::missing()))?,
+                None => sources::virtual_file_in(&tx, scope, *id)
+                    .await?
+                    .ok_or_else(|| Failure::from(ApiError::missing()))?,
             };
             if v.source != sources::Source::Asset {
                 return Err(super::readonly());
@@ -659,7 +736,12 @@ pub(crate) async fn run(
         let body = json!({"space_revision": revision, "conflicts": exec.conflicts});
         drop(exec);
         tx.rollback().await?;
-        return Err(code(StatusCode::CONFLICT, 102003, "files.conflicts", Some(body)));
+        return Err(code(
+            StatusCode::CONFLICT,
+            102003,
+            "files.conflicts",
+            Some(body),
+        ));
     }
     if exec.seen.len() != exec.decisions.len() {
         drop(exec);

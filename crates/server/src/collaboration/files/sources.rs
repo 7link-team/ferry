@@ -9,7 +9,9 @@
 use super::FResult;
 use crate::{
     accounts::workspace::Scope,
-    entities::{ai_chat_files as chat_files, ai_conversations as conversations, collab_files as files},
+    entities::{
+        ai_chat_files as chat_files, ai_conversations as conversations, collab_files as files,
+    },
     error::ApiError,
     snowflake::Id,
     state::AppState,
@@ -29,7 +31,10 @@ pub(crate) fn linked_files(text: &str) -> Vec<i64> {
     const NEEDLE: &str = "/collaboration-files/";
     text.match_indices(NEEDLE)
         .filter_map(|(at, _)| {
-            let digits: String = text[at + NEEDLE.len()..].chars().take_while(char::is_ascii_digit).collect();
+            let digits: String = text[at + NEEDLE.len()..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
             digits.parse().ok()
         })
         .collect()
@@ -48,36 +53,56 @@ struct KnowledgeNode {
     updated_at: i64,
 }
 
-async fn knowledge_nodes(db: &impl sea_orm::ConnectionTrait, ws: i64) -> FResult<Vec<KnowledgeNode>> {
+async fn knowledge_nodes(
+    db: &impl sea_orm::ConnectionTrait,
+    ws: i64,
+) -> FResult<Vec<KnowledgeNode>> {
     use crate::entities::knowledge_docs as docs;
     let rows: Vec<(i64, i64, String, String, String, String, i64)> = docs::Entity::find()
         .filter(docs::Column::WorkspaceId.eq(ws))
         .filter(docs::Column::DeletedAt.eq(0))
         .select_only()
-        .columns([docs::Column::Id, docs::Column::ParentId, docs::Column::Kind, docs::Column::Title, docs::Column::Body, docs::Column::Status, docs::Column::UpdatedAt])
+        .columns([
+            docs::Column::Id,
+            docs::Column::ParentId,
+            docs::Column::Kind,
+            docs::Column::Title,
+            docs::Column::Body,
+            docs::Column::Status,
+            docs::Column::UpdatedAt,
+        ])
         .into_tuple()
         .all(db)
         .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, parent, kind, title, body, status, updated_at)| KnowledgeNode {
-            id,
-            parent,
-            folder: kind == "folder",
-            title,
-            files: linked_files(&body),
-            published: status != "draft",
-            size: body.len() as i64,
-            updated_at,
-        })
+        .map(
+            |(id, parent, kind, title, body, status, updated_at)| KnowledgeNode {
+                id,
+                parent,
+                folder: kind == "folder",
+                title,
+                files: linked_files(&body),
+                published: status != "draft",
+                size: body.len() as i64,
+                updated_at,
+            },
+        )
         .collect())
 }
 
 /// Files that only knowledge base documents use: they show under the
 /// knowledge base, not among work item attachments.
-async fn knowledge_only_files(db: &impl sea_orm::ConnectionTrait, ws: i64) -> FResult<HashSet<i64>> {
+async fn knowledge_only_files(
+    db: &impl sea_orm::ConnectionTrait,
+    ws: i64,
+) -> FResult<HashSet<i64>> {
     use crate::entities::work_items as items;
-    let mut used: HashSet<i64> = knowledge_nodes(db, ws).await?.into_iter().flat_map(|n| n.files).collect();
+    let mut used: HashSet<i64> = knowledge_nodes(db, ws)
+        .await?
+        .into_iter()
+        .flat_map(|n| n.files)
+        .collect();
     if used.is_empty() {
         return Ok(used);
     }
@@ -121,12 +146,28 @@ pub(crate) enum Source {
 
 impl From<files::Model> for Virtual {
     fn from(f: files::Model) -> Self {
-        Self { id: f.id, name: f.name, asset_id: f.asset_id, size: f.size, mime: f.mime, created_at: f.created_at, source: Source::Asset }
+        Self {
+            id: f.id,
+            name: f.name,
+            asset_id: f.asset_id,
+            size: f.size,
+            mime: f.mime,
+            created_at: f.created_at,
+            source: Source::Asset,
+        }
     }
 }
 impl From<chat_files::Model> for Virtual {
     fn from(f: chat_files::Model) -> Self {
-        Self { id: f.id, name: f.name, asset_id: f.asset_id, size: f.size, mime: f.mime, created_at: f.created_at, source: Source::Asset }
+        Self {
+            id: f.id,
+            name: f.name,
+            asset_id: f.asset_id,
+            size: f.size,
+            mime: f.mime,
+            created_at: f.created_at,
+            source: Source::Asset,
+        }
     }
 }
 
@@ -147,8 +188,16 @@ pub(crate) async fn roots(s: &AppState, scope: &Scope) -> FResult<Vec<Value>> {
             out.push(directory(PIPELINES, "pipelines", Some("pipelines")));
         }
     }
-    if read(scope) && !crate::conversations::readable_ids(&s.db, scope).await?.is_empty() {
-        out.push(directory(CONVERSATIONS, "conversations", Some("conversations")));
+    if read(scope)
+        && !crate::conversations::readable_ids(&s.db, scope)
+            .await?
+            .is_empty()
+    {
+        out.push(directory(
+            CONVERSATIONS,
+            "conversations",
+            Some("conversations"),
+        ));
     }
     Ok(out)
 }
@@ -217,14 +266,23 @@ pub(crate) async fn children(
                 .map(|f| (f.id, file(&f.into())))
                 .collect(),
         );
-        return Ok(Some((vec![crumb(ATTACHMENTS, "attachments".into())], items, next)));
+        return Ok(Some((
+            vec![crumb(ATTACHMENTS, "attachments".into())],
+            items,
+            next,
+        )));
     }
     if let Some((path, rows)) = run_folder(&s.db, scope, id, after, limit).await? {
         let (items, next) = page(rows);
         return Ok(Some((path, items, next)));
     }
     if let Some((path, rows)) = knowledge_folder(s, scope, id).await? {
-        let (items, next) = page(rows.into_iter().filter(|r| r.0 > after).take(limit as usize + 1).collect());
+        let (items, next) = page(
+            rows.into_iter()
+                .filter(|r| r.0 > after)
+                .take(limit as usize + 1)
+                .collect(),
+        );
         return Ok(Some((path, items, next)));
     }
     let rooms = crate::conversations::readable_ids(&s.db, scope).await?;
@@ -257,7 +315,11 @@ pub(crate) async fn children(
                 })
                 .collect(),
         );
-        return Ok(Some((vec![crumb(CONVERSATIONS, "conversations".into())], items, next)));
+        return Ok(Some((
+            vec![crumb(CONVERSATIONS, "conversations".into())],
+            items,
+            next,
+        )));
     }
     if !rooms.contains(&id) {
         return Ok(None);
@@ -275,7 +337,10 @@ pub(crate) async fn children(
         .await?;
     let (items, next) = page(rows.into_iter().map(|f| (f.id, file(&f.into()))).collect());
     Ok(Some((
-        vec![crumb(CONVERSATIONS, "conversations".into()), crumb(room.id, title(&room))],
+        vec![
+            crumb(CONVERSATIONS, "conversations".into()),
+            crumb(room.id, title(&room)),
+        ],
         items,
         next,
     )))
@@ -283,11 +348,19 @@ pub(crate) async fn children(
 
 /// The knowledge base root (or one of its folders the caller reads): its
 /// path and its entries, subfolders and the files its documents use, by id.
-async fn knowledge_folder(s: &AppState, scope: &Scope, id: i64) -> FResult<Option<(Vec<Value>, Vec<(i64, Value)>)>> {
+async fn knowledge_folder(
+    s: &AppState,
+    scope: &Scope,
+    id: i64,
+) -> FResult<Option<(Vec<Value>, Vec<(i64, Value)>)>> {
     let ws = i64::from(scope.workspace_id);
     let nodes = knowledge_nodes(&s.db, ws).await?;
     let access = super::super::knowledge::Access::load(&s.db, scope).await?;
-    let folder = |id: i64| nodes.iter().find(|n| n.id == id && n.folder && access.reads(n.id));
+    let folder = |id: i64| {
+        nodes
+            .iter()
+            .find(|n| n.id == id && n.folder && access.reads(n.id))
+    };
     if id != KNOWLEDGE && folder(id).is_none() {
         return Ok(None);
     }
@@ -344,7 +417,11 @@ pub(crate) async fn virtual_file(s: &AppState, scope: &Scope, id: i64) -> FResul
 }
 
 /// [`virtual_file`] inside a transaction.
-pub(crate) async fn virtual_file_in(db: &impl sea_orm::ConnectionTrait, scope: &Scope, id: i64) -> FResult<Option<Virtual>> {
+pub(crate) async fn virtual_file_in(
+    db: &impl sea_orm::ConnectionTrait,
+    scope: &Scope,
+    id: i64,
+) -> FResult<Option<Virtual>> {
     if !read(scope) {
         return Ok(None);
     }
@@ -358,7 +435,12 @@ pub(crate) async fn virtual_file_in(db: &impl sea_orm::ConnectionTrait, scope: &
         return Ok(Some(f.into()));
     }
     if let Some(doc) = knowledge_doc(db, scope, id).await? {
-        return Ok(Some(doc_file(doc.id, &doc.title, doc.body.len() as i64, doc.updated_at)));
+        return Ok(Some(doc_file(
+            doc.id,
+            &doc.title,
+            doc.body.len() as i64,
+            doc.updated_at,
+        )));
     }
     let Some(f) = chat_files::Entity::find_by_id(id)
         .filter(chat_files::Column::WorkspaceId.eq(ws))
@@ -367,7 +449,10 @@ pub(crate) async fn virtual_file_in(db: &impl sea_orm::ConnectionTrait, scope: &
     else {
         return run_file(db, scope, id).await;
     };
-    if !crate::conversations::readable_ids(db, scope).await?.contains(&f.conversation_id) {
+    if !crate::conversations::readable_ids(db, scope)
+        .await?
+        .contains(&f.conversation_id)
+    {
         return Ok(None);
     }
     Ok(Some(f.into()))
@@ -378,23 +463,37 @@ pub(crate) async fn entry(s: &AppState, scope: &Scope, id: i64) -> FResult<Value
     if let Some(v) = virtual_file(s, scope, id).await? {
         return Ok(file(&v));
     }
-    if let Some(root) = roots(s, scope).await?.into_iter().find(|r| r["id"] == json!(Id::from(id))) {
+    if let Some(root) = roots(s, scope)
+        .await?
+        .into_iter()
+        .find(|r| r["id"] == json!(Id::from(id)))
+    {
         return Ok(root);
     }
     if read(scope)
         && let Some((path, _)) = knowledge_folder(s, scope, id).await?
         && let Some(last) = path.last()
     {
-        return Ok(directory(id, last["name"].as_str().unwrap_or_default(), None));
+        return Ok(directory(
+            id,
+            last["name"].as_str().unwrap_or_default(),
+            None,
+        ));
     }
     if read(scope)
         && let Some((path, _)) = run_folder(&s.db, scope, id, 0, 1).await?
         && let Some(last) = path.last()
     {
-        return Ok(directory(id, last["name"].as_str().unwrap_or_default(), None));
+        return Ok(directory(
+            id,
+            last["name"].as_str().unwrap_or_default(),
+            None,
+        ));
     }
     if read(scope)
-        && crate::conversations::readable_ids(&s.db, scope).await?.contains(&id)
+        && crate::conversations::readable_ids(&s.db, scope)
+            .await?
+            .contains(&id)
         && let Some(c) = conversations::Entity::find_by_id(id).one(&s.db).await?
     {
         return Ok(directory(c.id, &title(&c), None));
@@ -406,13 +505,20 @@ fn workflow_access(scope: &Scope) -> Option<sea_orm::Condition> {
     crate::definitions::access::visible(scope, crate::definitions::access::Operation::View).ok()
 }
 fn pipeline_access(scope: &Scope) -> Option<sea_orm::Condition> {
-    crate::definitions::access::pipeline_visible(scope, crate::definitions::access::Operation::View).ok()
+    crate::definitions::access::pipeline_visible(scope, crate::definitions::access::Operation::View)
+        .ok()
 }
 
 /// A workflow the caller may view.
-async fn workflow(db: &impl sea_orm::ConnectionTrait, scope: &Scope, id: i64) -> FResult<Option<crate::entities::workflows::Model>> {
+async fn workflow(
+    db: &impl sea_orm::ConnectionTrait,
+    scope: &Scope,
+    id: i64,
+) -> FResult<Option<crate::entities::workflows::Model>> {
     use crate::entities::workflows;
-    let Some(visible) = workflow_access(scope) else { return Ok(None) };
+    let Some(visible) = workflow_access(scope) else {
+        return Ok(None);
+    };
     Ok(workflows::Entity::find_by_id(id)
         .filter(workflows::Column::WorkspaceId.eq(i64::from(scope.workspace_id)))
         .filter(visible)
@@ -421,9 +527,15 @@ async fn workflow(db: &impl sea_orm::ConnectionTrait, scope: &Scope, id: i64) ->
 }
 
 /// A pipeline the caller may view.
-async fn pipeline(db: &impl sea_orm::ConnectionTrait, scope: &Scope, id: i64) -> FResult<Option<crate::entities::pipelines::Model>> {
+async fn pipeline(
+    db: &impl sea_orm::ConnectionTrait,
+    scope: &Scope,
+    id: i64,
+) -> FResult<Option<crate::entities::pipelines::Model>> {
     use crate::entities::pipelines;
-    let Some(visible) = pipeline_access(scope) else { return Ok(None) };
+    let Some(visible) = pipeline_access(scope) else {
+        return Ok(None);
+    };
     Ok(pipelines::Entity::find_by_id(id)
         .filter(pipelines::Column::WorkspaceId.eq(i64::from(scope.workspace_id)))
         .filter(visible)
@@ -437,11 +549,30 @@ fn run_name(number: i64) -> String {
 
 /// A live pipeline artifact as a read-only file: its last path part names it.
 fn artifact_file(a: crate::entities::pipeline_artifacts::Model) -> Virtual {
-    let last = a.path.rsplit('/').find(|p| !p.is_empty()).unwrap_or_default();
+    let last = a
+        .path
+        .rsplit('/')
+        .find(|p| !p.is_empty())
+        .unwrap_or_default();
     let name = super::name::sanitized(last);
-    let name = if name.is_empty() { format!("{}", a.id) } else { name };
-    let mime = mime_guess::from_path(&name).first_or_octet_stream().essence_str().to_owned();
-    Virtual { id: a.id, name, asset_id: 0, size: a.size, mime, created_at: a.created_at, source: Source::Artifact }
+    let name = if name.is_empty() {
+        format!("{}", a.id)
+    } else {
+        name
+    };
+    let mime = mime_guess::from_path(&name)
+        .first_or_octet_stream()
+        .essence_str()
+        .to_owned();
+    Virtual {
+        id: a.id,
+        name,
+        asset_id: 0,
+        size: a.size,
+        mime,
+        created_at: a.created_at,
+        source: Source::Artifact,
+    }
 }
 
 fn live_artifact() -> sea_orm::Condition {
@@ -460,7 +591,10 @@ async fn run_folder(
     after: i64,
     limit: u64,
 ) -> FResult<Option<(Vec<Value>, Vec<(i64, Value)>)>> {
-    use crate::entities::{pipeline_artifacts as artifacts, pipeline_runs as runs, pipelines, workflow_executions as executions, workflow_files as wf, workflows};
+    use crate::entities::{
+        pipeline_artifacts as artifacts, pipeline_runs as runs, pipelines,
+        workflow_executions as executions, workflow_files as wf, workflows,
+    };
     let ws = i64::from(scope.workspace_id);
     let crumb = |id: i64, name: &str| json!({"id": Id::from(id), "name": name});
     let dir = |id: i64, name: &str, at: i64| {
@@ -469,7 +603,9 @@ async fn run_folder(
         (id, view)
     };
     if id == WORKFLOWS {
-        let Some(visible) = workflow_access(scope) else { return Ok(None) };
+        let Some(visible) = workflow_access(scope) else {
+            return Ok(None);
+        };
         let with_files: Vec<i64> = wf::Entity::find()
             .filter(wf::Column::WorkspaceId.eq(ws))
             .select_only()
@@ -487,11 +623,16 @@ async fn run_folder(
             .limit(limit + 1)
             .all(db)
             .await?;
-        let items = rows.iter().map(|w| dir(w.id, &folder_name(&w.name, w.id), 0)).collect();
+        let items = rows
+            .iter()
+            .map(|w| dir(w.id, &folder_name(&w.name, w.id), 0))
+            .collect();
         return Ok(Some((vec![crumb(WORKFLOWS, "workflows")], items)));
     }
     if id == PIPELINES {
-        let Some(visible) = pipeline_access(scope) else { return Ok(None) };
+        let Some(visible) = pipeline_access(scope) else {
+            return Ok(None);
+        };
         let with_files: Vec<i64> = artifacts::Entity::find()
             .filter(artifacts::Column::WorkspaceId.eq(ws))
             .filter(live_artifact())
@@ -510,7 +651,10 @@ async fn run_folder(
             .limit(limit + 1)
             .all(db)
             .await?;
-        let items = rows.iter().map(|p| dir(p.id, &folder_name(&p.name, p.id), 0)).collect();
+        let items = rows
+            .iter()
+            .map(|p| dir(p.id, &folder_name(&p.name, p.id), 0))
+            .collect();
         return Ok(Some((vec![crumb(PIPELINES, "pipelines")], items)));
     }
     if let Some(w) = workflow(db, scope, id).await? {
@@ -531,8 +675,17 @@ async fn run_folder(
             .limit(limit + 1)
             .all(db)
             .await?;
-        let items = rows.iter().map(|e| dir(e.id, &run_name(e.number), e.created_at)).collect();
-        return Ok(Some((vec![crumb(WORKFLOWS, "workflows"), crumb(w.id, &folder_name(&w.name, w.id))], items)));
+        let items = rows
+            .iter()
+            .map(|e| dir(e.id, &run_name(e.number), e.created_at))
+            .collect();
+        return Ok(Some((
+            vec![
+                crumb(WORKFLOWS, "workflows"),
+                crumb(w.id, &folder_name(&w.name, w.id)),
+            ],
+            items,
+        )));
     }
     if let Some(p) = pipeline(db, scope, id).await? {
         let with_files: Vec<i64> = artifacts::Entity::find()
@@ -553,10 +706,22 @@ async fn run_folder(
             .limit(limit + 1)
             .all(db)
             .await?;
-        let items = rows.iter().map(|r| dir(r.id, &run_name(r.number), r.created_at)).collect();
-        return Ok(Some((vec![crumb(PIPELINES, "pipelines"), crumb(p.id, &folder_name(&p.name, p.id))], items)));
+        let items = rows
+            .iter()
+            .map(|r| dir(r.id, &run_name(r.number), r.created_at))
+            .collect();
+        return Ok(Some((
+            vec![
+                crumb(PIPELINES, "pipelines"),
+                crumb(p.id, &folder_name(&p.name, p.id)),
+            ],
+            items,
+        )));
     }
-    if let Some(e) = executions::Entity::find_by_id(id).filter(executions::Column::WorkspaceId.eq(ws)).one(db).await?
+    if let Some(e) = executions::Entity::find_by_id(id)
+        .filter(executions::Column::WorkspaceId.eq(ws))
+        .one(db)
+        .await?
         && let Some(w) = workflow(db, scope, e.workflow_id).await?
     {
         let rows = wf::Entity::find()
@@ -567,11 +732,21 @@ async fn run_folder(
             .limit(limit + 1)
             .all(db)
             .await?;
-        let items = rows.into_iter().map(|f| (f.id, file(&workflow_file(f)))).collect();
-        let path = vec![crumb(WORKFLOWS, "workflows"), crumb(w.id, &folder_name(&w.name, w.id)), crumb(e.id, &run_name(e.number))];
+        let items = rows
+            .into_iter()
+            .map(|f| (f.id, file(&workflow_file(f))))
+            .collect();
+        let path = vec![
+            crumb(WORKFLOWS, "workflows"),
+            crumb(w.id, &folder_name(&w.name, w.id)),
+            crumb(e.id, &run_name(e.number)),
+        ];
         return Ok(Some((path, items)));
     }
-    if let Some(r) = runs::Entity::find_by_id(id).filter(runs::Column::WorkspaceId.eq(ws)).one(db).await?
+    if let Some(r) = runs::Entity::find_by_id(id)
+        .filter(runs::Column::WorkspaceId.eq(ws))
+        .one(db)
+        .await?
         && let Some(p) = pipeline(db, scope, r.pipeline_id).await?
     {
         let rows = artifacts::Entity::find()
@@ -583,8 +758,15 @@ async fn run_folder(
             .limit(limit + 1)
             .all(db)
             .await?;
-        let items = rows.into_iter().map(|a| (a.id, file(&artifact_file(a)))).collect();
-        let path = vec![crumb(PIPELINES, "pipelines"), crumb(p.id, &folder_name(&p.name, p.id)), crumb(r.id, &run_name(r.number))];
+        let items = rows
+            .into_iter()
+            .map(|a| (a.id, file(&artifact_file(a))))
+            .collect();
+        let path = vec![
+            crumb(PIPELINES, "pipelines"),
+            crumb(p.id, &folder_name(&p.name, p.id)),
+            crumb(r.id, &run_name(r.number)),
+        ];
         return Ok(Some((path, items)));
     }
     Ok(None)
@@ -592,16 +774,38 @@ async fn run_folder(
 
 fn workflow_file(f: crate::entities::workflow_files::Model) -> Virtual {
     let name = super::name::sanitized(f.name.trim());
-    let name = if name.is_empty() { format!("{}", f.id) } else { name };
-    Virtual { id: f.id, name, asset_id: f.asset_id, size: f.size, mime: f.mime, created_at: f.created_at, source: Source::Asset }
+    let name = if name.is_empty() {
+        format!("{}", f.id)
+    } else {
+        name
+    };
+    Virtual {
+        id: f.id,
+        name,
+        asset_id: f.asset_id,
+        size: f.size,
+        mime: f.mime,
+        created_at: f.created_at,
+        source: Source::Asset,
+    }
 }
 
 /// A workflow run file or a live pipeline artifact the caller may open.
-async fn run_file(db: &impl sea_orm::ConnectionTrait, scope: &Scope, id: i64) -> FResult<Option<Virtual>> {
+async fn run_file(
+    db: &impl sea_orm::ConnectionTrait,
+    scope: &Scope,
+    id: i64,
+) -> FResult<Option<Virtual>> {
     use crate::entities::{pipeline_artifacts as artifacts, workflow_files as wf};
     let ws = i64::from(scope.workspace_id);
-    if let Some(f) = wf::Entity::find_by_id(id).filter(wf::Column::WorkspaceId.eq(ws)).one(db).await? {
-        return Ok(workflow(db, scope, f.workflow_id).await?.map(|_| workflow_file(f)));
+    if let Some(f) = wf::Entity::find_by_id(id)
+        .filter(wf::Column::WorkspaceId.eq(ws))
+        .one(db)
+        .await?
+    {
+        return Ok(workflow(db, scope, f.workflow_id)
+            .await?
+            .map(|_| workflow_file(f)));
     }
     if let Some(a) = artifacts::Entity::find_by_id(id)
         .filter(artifacts::Column::WorkspaceId.eq(ws))
@@ -609,7 +813,9 @@ async fn run_file(db: &impl sea_orm::ConnectionTrait, scope: &Scope, id: i64) ->
         .one(db)
         .await?
     {
-        return Ok(pipeline(db, scope, a.pipeline_id).await?.map(|_| artifact_file(a)));
+        return Ok(pipeline(db, scope, a.pipeline_id)
+            .await?
+            .map(|_| artifact_file(a)));
     }
     Ok(None)
 }
@@ -617,8 +823,20 @@ async fn run_file(db: &impl sea_orm::ConnectionTrait, scope: &Scope, id: i64) ->
 /// A knowledge base document as a read-only Markdown file.
 fn doc_file(id: i64, title: &str, size: i64, updated_at: i64) -> Virtual {
     let name = folder_name(title, id);
-    let name = if name.to_ascii_lowercase().ends_with(".md") { name } else { format!("{name}.md") };
-    Virtual { id, name, asset_id: 0, size, mime: "text/markdown".into(), created_at: updated_at, source: Source::Doc }
+    let name = if name.to_ascii_lowercase().ends_with(".md") {
+        name
+    } else {
+        format!("{name}.md")
+    };
+    Virtual {
+        id,
+        name,
+        asset_id: 0,
+        size,
+        mime: "text/markdown".into(),
+        created_at: updated_at,
+        source: Source::Doc,
+    }
 }
 
 /// A published knowledge base document the caller reads.

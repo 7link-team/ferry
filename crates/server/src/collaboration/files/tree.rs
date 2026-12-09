@@ -2,7 +2,7 @@
 //! node changes (create, version, rename, trash, restore). Every change runs
 //! under the workspace lock and raises the workspace's file revision.
 use super::name;
-use super::{Failure, FResult, code};
+use super::{FResult, Failure, code};
 use crate::{
     accounts::workspace::Scope,
     entities::{
@@ -17,7 +17,8 @@ use crate::{
 use axum::http::StatusCode;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait,
-    IntoActiveModel, QueryFilter, QueryOrder, QuerySelect, sea_query::{Expr, ExprTrait},
+    IntoActiveModel, QueryFilter, QueryOrder, QuerySelect,
+    sea_query::{Expr, ExprTrait},
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -65,7 +66,11 @@ pub(crate) fn changed() -> Failure {
     code(StatusCode::CONFLICT, 102002, "files.changed", None)
 }
 pub(crate) fn hierarchy() -> Failure {
-    ApiError::localized(StatusCode::UNPROCESSABLE_ENTITY, Message::new("files.hierarchy")).into()
+    ApiError::localized(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Message::new("files.hierarchy"),
+    )
+    .into()
 }
 pub(crate) fn root_fixed() -> Failure {
     ApiError::localized(StatusCode::UNPROCESSABLE_ENTITY, Message::new("files.root")).into()
@@ -106,7 +111,11 @@ pub(crate) async fn bump(tx: &DatabaseTransaction, ws: i64) -> FResult<i64> {
     Ok(next)
 }
 
-pub(crate) async fn node(conn: &impl ConnectionTrait, ws: i64, id: i64) -> FResult<Option<nodes::Model>> {
+pub(crate) async fn node(
+    conn: &impl ConnectionTrait,
+    ws: i64,
+    id: i64,
+) -> FResult<Option<nodes::Model>> {
     Ok(nodes::Entity::find_by_id(id)
         .filter(nodes::Column::WorkspaceId.eq(ws))
         .one(conn)
@@ -114,14 +123,20 @@ pub(crate) async fn node(conn: &impl ConnectionTrait, ws: i64, id: i64) -> FResu
 }
 
 /// From the root down to `id`, whatever their state.
-pub(crate) async fn path(conn: &impl ConnectionTrait, ws: i64, id: i64) -> FResult<Vec<nodes::Model>> {
+pub(crate) async fn path(
+    conn: &impl ConnectionTrait,
+    ws: i64,
+    id: i64,
+) -> FResult<Vec<nodes::Model>> {
     let mut out = Vec::new();
     let mut next = id;
     while next != 0 {
         if out.len() > MAX_DEPTH + 1 {
             return Err(hierarchy());
         }
-        let row = node(conn, ws, next).await?.ok_or_else(|| Failure::from(ApiError::missing()))?;
+        let row = node(conn, ws, next)
+            .await?
+            .ok_or_else(|| Failure::from(ApiError::missing()))?;
         next = row.parent_id;
         out.push(row);
     }
@@ -130,7 +145,10 @@ pub(crate) async fn path(conn: &impl ConnectionTrait, ws: i64, id: i64) -> FResu
 }
 
 /// The root a node is under (itself for a root).
-pub(crate) async fn root_of(conn: &impl ConnectionTrait, row: &nodes::Model) -> FResult<nodes::Model> {
+pub(crate) async fn root_of(
+    conn: &impl ConnectionTrait,
+    row: &nodes::Model,
+) -> FResult<nodes::Model> {
     if row.parent_id == 0 {
         return Ok(row.clone());
     }
@@ -147,7 +165,9 @@ pub(crate) async fn authorized(
     action: Action,
 ) -> FResult<(nodes::Model, nodes::Model)> {
     let ws = i64::from(scope.workspace_id);
-    let row = node(conn, ws, id).await?.ok_or_else(|| Failure::from(ApiError::missing()))?;
+    let row = node(conn, ws, id)
+        .await?
+        .ok_or_else(|| Failure::from(ApiError::missing()))?;
     let root = root_of(conn, &row).await?;
     if !allowed(scope, &root, Action::Read) {
         return Err(ApiError::missing().into());
@@ -290,7 +310,10 @@ pub(crate) async fn create(
     if depth > MAX_DEPTH {
         return Err(hierarchy());
     }
-    if live_named(tx, parent.workspace_id, parent.id, &key).await?.is_some() {
+    if live_named(tx, parent.workspace_id, parent.id, &key)
+        .await?
+        .is_some()
+    {
         return Err(exists());
     }
     let row = new_node(
@@ -413,7 +436,14 @@ pub(crate) async fn trash(
         if root.state != "active" {
             return Err(changed());
         }
-        let rows = subtree(tx, ws, root, true, NODE_BUDGET - affected.len().min(NODE_BUDGET)).await?;
+        let rows = subtree(
+            tx,
+            ws,
+            root,
+            true,
+            NODE_BUDGET - affected.len().min(NODE_BUDGET),
+        )
+        .await?;
         affected.extend(rows.into_iter().map(|r| r.id));
     }
     let batch = s.next_id()?.into();
@@ -440,7 +470,10 @@ pub(crate) async fn trash(
             .col_expr(nodes::Column::State, Expr::value("trashed"))
             .col_expr(nodes::Column::LiveSlot, Expr::value(Option::<i64>::None))
             .col_expr(nodes::Column::TrashBatchId, Expr::value(batch))
-            .col_expr(nodes::Column::Revision, Expr::col(nodes::Column::Revision).add(1))
+            .col_expr(
+                nodes::Column::Revision,
+                Expr::col(nodes::Column::Revision).add(1),
+            )
             .col_expr(nodes::Column::UpdatedAt, Expr::value(now))
             .col_expr(nodes::Column::UpdatedBy, Expr::value(user))
             .filter(nodes::Column::Id.is_in(chunk.to_vec()))
@@ -492,7 +525,9 @@ pub(crate) async fn restore(
         return Err(changed());
     }
     for placement in &placements {
-        let parent = node(tx, ws, placement.parent_id).await?.ok_or_else(changed)?;
+        let parent = node(tx, ws, placement.parent_id)
+            .await?
+            .ok_or_else(changed)?;
         if parent.kind != "directory" || parent.state != "active" {
             return Err(changed());
         }
@@ -500,7 +535,10 @@ pub(crate) async fn restore(
             (Some((_, key)), true) => key.as_str(),
             _ => placement.name_key.as_str(),
         };
-        if live_named(tx, ws, placement.parent_id, key).await?.is_some() {
+        if live_named(tx, ws, placement.parent_id, key)
+            .await?
+            .is_some()
+        {
             return Err(if placement.id == row.id {
                 code(StatusCode::CONFLICT, 102001, "files.restoreName", None)
             } else {
@@ -523,7 +561,10 @@ pub(crate) async fn restore(
         .col_expr(nodes::Column::LiveSlot, Expr::value(1))
         .col_expr(nodes::Column::TrashBatchId, Expr::value(0))
         .col_expr(nodes::Column::TrashRoot, Expr::value(0))
-        .col_expr(nodes::Column::Revision, Expr::col(nodes::Column::Revision).add(1))
+        .col_expr(
+            nodes::Column::Revision,
+            Expr::col(nodes::Column::Revision).add(1),
+        )
         .col_expr(nodes::Column::UpdatedAt, Expr::value(now))
         .col_expr(nodes::Column::UpdatedBy, Expr::value(user))
         .filter(nodes::Column::WorkspaceId.eq(ws))
@@ -562,7 +603,10 @@ pub(crate) async fn roots(s: &AppState, scope: &Scope) -> FResult<Vec<nodes::Mod
     let orphans = orphan_library_files(&s.db, ws).await?;
     if workspace.is_none() || personal.is_none() || !orphans.is_empty() {
         let tx = crate::variables::transaction(s, scope.workspace_id).await?;
-        for (kind, owner, slot) in [("workspace", 0, &mut workspace), ("personal", user, &mut personal)] {
+        for (kind, owner, slot) in [
+            ("workspace", 0, &mut workspace),
+            ("personal", user, &mut personal),
+        ] {
             if let Some(found) = find(kind, owner).one(&tx).await? {
                 *slot = Some(found);
                 continue;
@@ -608,7 +652,10 @@ pub(crate) async fn roots(s: &AppState, scope: &Scope) -> FResult<Vec<nodes::Mod
                     name::numbered(&name::sanitized(&f.name), true, n)
                 };
                 let Some((name, key)) = name::portable(&candidate) else {
-                    break (format!("file-{}", f.id), name::key(&format!("file-{}", f.id)));
+                    break (
+                        format!("file-{}", f.id),
+                        name::key(&format!("file-{}", f.id)),
+                    );
                 };
                 if live_named(&tx, ws, root.id, &key).await?.is_none() {
                     break (name, key);
@@ -663,11 +710,17 @@ async fn orphan_library_files(conn: &impl ConnectionTrait, ws: i64) -> FResult<V
         .await?
         .into_iter()
         .collect();
-    Ok(library.into_iter().filter(|f| !used.contains(&f.id)).collect())
+    Ok(library
+        .into_iter()
+        .filter(|f| !used.contains(&f.id))
+        .collect())
 }
 
 /// Version numbers and content file ids of the nodes' current contents.
-async fn current_versions(conn: &impl ConnectionTrait, rows: &[nodes::Model]) -> FResult<HashMap<i64, (i64, i64)>> {
+async fn current_versions(
+    conn: &impl ConnectionTrait,
+    rows: &[nodes::Model],
+) -> FResult<HashMap<i64, (i64, i64)>> {
     let ids: Vec<i64> = rows
         .iter()
         .filter(|r| r.current_version_id != 0)
@@ -686,7 +739,11 @@ async fn current_versions(conn: &impl ConnectionTrait, rows: &[nodes::Model]) ->
 }
 
 /// Where semantic search is with each content file.
-async fn index_states(conn: &impl ConnectionTrait, ws: i64, files: Vec<i64>) -> FResult<HashMap<i64, String>> {
+async fn index_states(
+    conn: &impl ConnectionTrait,
+    ws: i64,
+    files: Vec<i64>,
+) -> FResult<HashMap<i64, String>> {
     if files.is_empty() {
         return Ok(HashMap::new());
     }
@@ -704,7 +761,11 @@ async fn index_states(conn: &impl ConnectionTrait, ws: i64, files: Vec<i64>) -> 
 
 /// A root shows its scope (`workspace`, `personal`), which clients name.
 pub(crate) fn display_name(row: &nodes::Model) -> String {
-    if row.parent_id == 0 { row.scope.clone() } else { row.name.clone() }
+    if row.parent_id == 0 {
+        row.scope.clone()
+    } else {
+        row.name.clone()
+    }
 }
 
 pub(crate) fn iso(ms: i64) -> String {
@@ -714,7 +775,10 @@ pub(crate) fn iso(ms: i64) -> String {
 }
 
 /// How the browser shows nodes.
-pub(crate) async fn views(conn: &impl ConnectionTrait, rows: &[nodes::Model]) -> FResult<Vec<Value>> {
+pub(crate) async fn views(
+    conn: &impl ConnectionTrait,
+    rows: &[nodes::Model],
+) -> FResult<Vec<Value>> {
     let numbers = current_versions(conn, rows).await?;
     let indexed = index_states(
         conn,

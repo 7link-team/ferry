@@ -327,7 +327,9 @@ fn native_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     command.env("PATH", paths::child_path());
     // Python scripts an Agent runs print UTF-8, not the console code page:
     // on a Chinese Windows host GBK cannot encode emoji or many characters.
-    command.env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8");
+    command
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8");
     command
 }
 
@@ -585,7 +587,12 @@ fn stderr_cause(tail: &[u8]) -> Option<&'static str> {
         Some("authentication rejected")
     } else if has(&["429", "rate limit", "quota"]) {
         Some("rate limited")
-    } else if has(&["stream disconnected", "connection reset", "timed out", "error sending request"]) {
+    } else if has(&[
+        "stream disconnected",
+        "connection reset",
+        "timed out",
+        "error sending request",
+    ]) {
         Some("network interrupted")
     } else {
         None
@@ -600,10 +607,16 @@ fn explain_ended(status: std::process::ExitStatus, trace: &Trace, tail: &[u8]) -
         Some(code) => code.to_string(),
         None => "signal".into(),
     };
-    let cause = stderr_cause(tail).map(|cause| format!("; {cause}")).unwrap_or_default();
+    let cause = stderr_cause(tail)
+        .map(|cause| format!("; {cause}"))
+        .unwrap_or_default();
     anyhow::anyhow!(
         "{ENDED} (exit {code}; last {} {}s earlier{cause})",
-        if trace.last.is_empty() { "nothing" } else { &trace.last },
+        if trace.last.is_empty() {
+            "nothing"
+        } else {
+            &trace.last
+        },
         trace.at.elapsed().as_secs()
     )
 }
@@ -815,7 +828,10 @@ async fn run_command(
             }
         })
     };
-    let mut trace = Trace { last: String::new(), at: std::time::Instant::now() };
+    let mut trace = Trace {
+        last: String::new(),
+        at: std::time::Instant::now(),
+    };
     let scope = uuid::Uuid::new_v4().to_string();
     let mut driver = protocol::Protocol::new(request.clone(), scope);
     driver.mcp_server = mcp;

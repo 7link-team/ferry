@@ -1157,19 +1157,34 @@ async fn yolo_approves_the_clis_own_commands_but_still_asks_questions() {
         ("command", "item/commandExecution/requestApproval"),
         ("question", "ferry_ask_user"),
     ] {
-        run::append(&s, &row, &owner, Event::Approval {
-            request_id: request_id.into(),
-            tool: tool.into(),
-            input: json!({"command":"git status"}),
-        })
+        run::append(
+            &s,
+            &row,
+            &owner,
+            Event::Approval {
+                request_id: request_id.into(),
+                tool: tool.into(),
+                input: json!({"command":"git status"}),
+            },
+        )
         .await
         .unwrap();
     }
     let (stop, inputs) = run::heartbeat(&s, &row, &owner).await.unwrap();
     assert!(!stop);
-    assert_eq!(inputs.len(), 1, "only the command is approved, the question waits");
-    assert!(matches!(&inputs[0], ferry_protocol::agent::Input::Decision { request_id, allow: true } if request_id == "command"));
-    let current = turns::Entity::find_by_id(i64::from(turn)).one(&s.db).await.unwrap().unwrap();
+    assert_eq!(
+        inputs.len(),
+        1,
+        "only the command is approved, the question waits"
+    );
+    assert!(
+        matches!(&inputs[0], ferry_protocol::agent::Input::Decision { request_id, allow: true } if request_id == "command")
+    );
+    let current = turns::Entity::find_by_id(i64::from(turn))
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
     let decisions: Value = serde_json::from_str(&current.decisions).unwrap();
     assert_eq!(decisions["command"]["automatic"], true);
     assert!(decisions["question"]["decision"].is_null());

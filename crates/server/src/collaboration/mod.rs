@@ -122,9 +122,18 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/{workspace}/files/{id}/items", get(files::items))
         .route("/{workspace}/files/{id}/content", get(files::content))
-        .route("/{workspace}/files/{id}/versions", get(files::history::list))
-        .route("/{workspace}/files/{id}/versions/{version}/content", get(files::history::content))
-        .route("/{workspace}/files/{id}/versions/{version}/restore", post(files::history::restore))
+        .route(
+            "/{workspace}/files/{id}/versions",
+            get(files::history::list),
+        )
+        .route(
+            "/{workspace}/files/{id}/versions/{version}/content",
+            get(files::history::content),
+        )
+        .route(
+            "/{workspace}/files/{id}/versions/{version}/restore",
+            post(files::history::restore),
+        )
         .route("/{workspace}/files/{id}/-/{*path}", get(files::by_path))
         .route("/{workspace}/file-operations", post(files::operate))
         .route("/{workspace}/knowledge-search", get(search::search))

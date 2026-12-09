@@ -42,7 +42,12 @@ impl MigrationTrait for Migration {
             .col(text("mime", 200))
             .col(zero("revision"))
             .col(text("state", 16))
-            .col(ColumnDef::new(Alias::new("live_slot")).big_integer().null().to_owned())
+            .col(
+                ColumnDef::new(Alias::new("live_slot"))
+                    .big_integer()
+                    .null()
+                    .to_owned(),
+            )
             .col(zero("trash_batch_id"))
             .col(zero("trash_root"))
             .col(zero("created_by"))
@@ -96,10 +101,25 @@ impl MigrationTrait for Migration {
                 &["workspace_id", "parent_id", "name_key", "live_slot"],
                 true,
             ),
-            ("file_nodes_parent", "file_nodes", &["parent_id", "state"], false),
+            (
+                "file_nodes_parent",
+                "file_nodes",
+                &["parent_id", "state"],
+                false,
+            ),
             ("file_nodes_batch", "file_nodes", &["trash_batch_id"], false),
-            ("file_nodes_root", "file_nodes", &["workspace_id", "root_id", "trash_root"], false),
-            ("file_versions_node", "file_versions", &["node_id", "number"], false),
+            (
+                "file_nodes_root",
+                "file_nodes",
+                &["workspace_id", "root_id", "trash_root"],
+                false,
+            ),
+            (
+                "file_versions_node",
+                "file_versions",
+                &["node_id", "number"],
+                false,
+            ),
             (
                 "file_operations_key",
                 "file_operations",
