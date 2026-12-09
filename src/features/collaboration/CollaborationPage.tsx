@@ -16,6 +16,7 @@ import { iterationListConfig, nextIteration } from "./IterationList";
 import { milestoneListConfig } from "./MilestoneList";
 import { PlanDialog, type PlanKind, type PlanValue } from "./PlanDialog";
 import { RoadmapView } from "./RoadmapView";
+import { SchemesView } from "./SchemesView";
 import { KindIcon } from "./StatusBadge";
 import { collaborationApi } from "./api";
 import { AssigneePicker } from "./AssigneePicker";
@@ -29,7 +30,7 @@ import { firstChildKind, workItemListConfig } from "./WorkItemList";
 import { SavedViews } from "./SavedViews";
 import { extraConditions, readViewFilters, resolveAssignee, sectionFor, viewQuery, writeViewFilters, type ViewFilters } from "./saved-views";
 import type { ListConfig } from "../../shared/resources/types";
-import { ct, KINDS, listConditions, PRIORITIES, type Assignee, type Filters, type Kind, type Iteration, type Milestone, type Section, type ViewProps, type WorkItem } from "./types";
+import { ct, KINDS, listConditions, PRIORITIES, type Assignee, type Filters, type Kind, type Iteration, type Milestone, type Scheme, type Section, type ViewProps, type WorkItem } from "./types";
 
 const selectClass = "min-h-11 w-full min-w-0 rounded-md border bg-background px-2 text-base sm:min-h-9 sm:text-sm";
 const toolbarSelect = "min-h-11 min-w-0 max-w-full rounded-md border bg-background px-2 text-base sm:min-h-8 sm:w-44 sm:text-sm";
@@ -81,20 +82,22 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
   const [importing, setImporting] = useState(false);
   const [parents, setParents] = useState<WorkItem[]>([]);
   const [assignees, setAssignees] = useState<Assignee[]>([]);
+  const [schemes, setSchemes] = useState<Scheme[]>([]);
   const [error, setError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
 
   const loadOptions = useCallback(async () => {
     try {
-      const [goals, requirements, people, plannedMilestones, plannedIterations] = await Promise.all([
+      const [goals, requirements, people, plannedMilestones, plannedIterations, kindSchemes] = await Promise.all([
         collaborationApi.list(workspace, { kind: "goal", page_size: "200", sort: "number" }),
         collaborationApi.list(workspace, { kind: "requirement", page_size: "200", sort: "number" }),
         collaborationApi.assignees(workspace),
         collaborationApi.milestones(workspace),
         collaborationApi.iterations(workspace),
+        collaborationApi.schemes(workspace),
       ]);
       setParents([...goals.items, ...requirements.items]); setAssignees(people.items);
-      setMilestones(plannedMilestones.items); setIterations(plannedIterations.items); setError("");
+      setMilestones(plannedMilestones.items); setIterations(plannedIterations.items); setSchemes(kindSchemes.items); setError("");
     } catch (failure) { setError(errorText(failure)); }
   }, [workspace]);
   useEffect(() => { void loadOptions(); }, [loadOptions]);
@@ -147,6 +150,7 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
     milestones={milestones}
     iterations={iterations}
     assignees={assignees}
+    schemes={schemes}
     conversationHref={conversationHref}
     onClose={() => setOpened("")}
     onChanged={changed}
@@ -189,6 +193,7 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
     {table({ ...milestoneListConfig(row => plan("milestones", row)), toolbar: { content: { render: () => canCreate && <Button type="button" size="sm" className="min-h-11 sm:min-h-8" onClick={() => plan("milestones", {})}><Plus className="size-4" />{ct("plan.newMilestone")}</Button> } } }, refreshKey)}
     {planDialog}
   </div>;
+  if (section === "customize") return <SchemesView workspace={workspace} />;
   if (section === "files") return <div className="mb-3 flex min-h-96 min-w-0 flex-col overflow-hidden rounded-md border bg-background"><FilesPage workspace={workspace} permissions={permissions} /></div>;
   if (section === "reports") return <>
     {alert}

@@ -102,6 +102,10 @@ pub(crate) struct Ctx {
     collaborators: HashMap<i64, Vec<(String, i64)>>,
     /// item id → minutes logged on it.
     logged: HashMap<i64, i64>,
+    /// kind → its custom fields and workflow.
+    schemes: HashMap<String, super::schemes::Scheme>,
+    /// item id → its custom field values.
+    values: HashMap<i64, serde_json::Map<String, Value>>,
 }
 
 /// Collaborators of these items, by item.
@@ -193,6 +197,8 @@ impl Ctx {
             Some(rows.iter().map(|r| r.id).collect()),
         )
         .await?;
+        let schemes = super::schemes::load_all(conn, workspace_id).await?;
+        let values = super::schemes::values_of(conn, rows.iter().map(|r| r.id).collect()).await?;
         Ok(Ctx {
             today,
             timezone,
@@ -202,6 +208,8 @@ impl Ctx {
             children,
             collaborators,
             logged,
+            schemes,
+            values,
         })
     }
 
@@ -247,6 +255,8 @@ impl Ctx {
         let blocked = self
             .blocked(row)
             .map(|b| json!({"kind": b.kind(), "reason": b.reason()}));
+        let scheme = self.schemes.get(&row.kind).cloned().unwrap_or_default();
+        let (stage, next) = scheme.flow_json(row);
         json!({
             "id": Id::from(row.id),
             "number": row.number,
@@ -255,6 +265,9 @@ impl Ctx {
             "title": row.title,
             "description": row.description,
             "status": status.as_str(),
+            "stage": stage,
+            "next": next,
+            "custom_fields": scheme.values_json(self.values.get(&row.id)),
             "priority": row.priority,
             "severity": row.severity,
             "assignee_kind": row.assignee_kind,
@@ -625,6 +638,9 @@ pub struct Body {
     /// for); empty clears it.
     attention: Option<String>,
     attention_note: Option<String>,
+    /// Custom field values by field key, merged into the item's; null or
+    /// empty clears one.
+    custom_fields: Option<serde_json::Map<String, Value>>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -1012,6 +1028,8 @@ pub async fn create(
     Json(body): Json<Body>,
 ) -> Result<(StatusCode, Json<Value>)> {
     scope.require("collaboration.create")?;
+    let mut body = body;
+    let patch = body.custom_fields.take().unwrap_or_default();
     let fields = Fields::blank().apply(body);
     fields.check_shape()?;
     let mut attempt = 0;
@@ -1029,6 +1047,16 @@ pub async fn create(
         .await?;
         check_tree(&tx, scope.workspace_id, None, &fields).await?;
         check_plan(&tx, scope.workspace_id, &fields).await?;
+        let scheme = super::schemes::load(&tx, scope.workspace_id, &fields.kind).await?;
+        let values = super::schemes::check_values(
+            &tx,
+            scope.workspace_id,
+            &scheme.fields,
+            &serde_json::Map::new(),
+            patch.clone(),
+            true,
+        )
+        .await?;
         let number: Option<i64> = items::Entity::find()
             .select_only()
             .column_as(items::Column::Number.max(), "number")
@@ -1068,6 +1096,12 @@ pub async fn create(
                 crate::platform_tools::current_agent().map_or(0, i64::from)
             },
             origin_conversation_id: 0,
+            // New items start in the workflow's first status (a to-do one).
+            stage: scheme
+                .workflow
+                .as_ref()
+                .map(|w| w.statuses[0].key.clone())
+                .unwrap_or_default(),
             rank,
             iteration_id: f.iteration_id,
             milestone_id: f.milestone_id,
@@ -1110,6 +1144,9 @@ pub async fn create(
         )
         .await?;
         save_collaborators(&s, &tx, &row, &fields.collaborators, by).await?;
+        if !values.is_empty() {
+            super::schemes::save_values(&tx, &row, &values, by).await?;
+        }
         let value = view(&tx, scope.workspace_id, &row).await?;
         tx.commit().await?;
         let value = super::automation::settle(&s, None, &row, value).await;
@@ -1135,6 +1172,8 @@ pub async fn update(
     Json(body): Json<Body>,
 ) -> Result<Json<Value>> {
     scope.require("collaboration.update")?;
+    let mut body = body;
+    let patch = body.custom_fields.take();
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
     let row = find(&tx, scope.workspace_id, id).await?;
     let current = collaborators_of(&tx, vec![row.id])
@@ -1154,7 +1193,28 @@ pub async fn update(
         after.attention.clear();
         after.attention_note.clear();
     }
-    if after == before {
+    let stored = super::schemes::values_of(&tx, vec![row.id])
+        .await?
+        .remove(&row.id)
+        .unwrap_or_default();
+    let scheme = super::schemes::load(&tx, scope.workspace_id, &after.kind).await?;
+    // Sent values are checked against the item's (new) kind; required
+    // fields only when values are being edited.
+    let values = match patch {
+        Some(patch) => {
+            super::schemes::check_values(
+                &tx,
+                scope.workspace_id,
+                &scheme.fields,
+                &stored,
+                patch,
+                true,
+            )
+            .await?
+        }
+        None => stored.clone(),
+    };
+    if after == before && values == stored {
         let value = view(&tx, scope.workspace_id, &row).await?;
         return Ok(Json(value));
     }
@@ -1196,6 +1256,14 @@ pub async fn update(
     next.blocked_reason = after.blocked_reason.clone();
     next.iteration_id = after.iteration_id;
     next.milestone_id = after.milestone_id;
+    // Another kind has another workflow: same category, that workflow's status.
+    if after.kind != before.kind {
+        next.stage = scheme
+            .workflow
+            .as_ref()
+            .map(|w| w.stage_for(Status::parse(&row.status)))
+            .unwrap_or_default();
+    }
     let attention_changed =
         (&before.attention, &before.attention_note) != (&after.attention, &after.attention_note);
     if attention_changed {
@@ -1267,6 +1335,25 @@ pub async fn update(
         &before.estimate_minutes,
         &after.estimate_minutes,
     );
+    if values != stored {
+        super::schemes::save_values(&tx, &next, &values, by).await?;
+        let mut keys: Vec<&String> = values.keys().chain(stored.keys()).collect();
+        keys.sort();
+        keys.dedup();
+        for key in keys {
+            if values.get(key) != stored.get(key) {
+                let name = scheme
+                    .fields
+                    .iter()
+                    .find(|f| &f.key == key)
+                    .map_or(key.as_str(), |f| f.name.as_str());
+                updated.insert(
+                    format!("custom_fields.{key}"),
+                    json!({"name": name, "before": stored.get(key), "after": values.get(key)}),
+                );
+            }
+        }
+    }
     if !updated.is_empty() {
         record(&s, &tx, &next, "updated", Value::Object(updated), by).await?;
     }
@@ -1374,8 +1461,8 @@ pub struct TransitionBody {
     to: String,
 }
 
-/// Moves an item to `to` (already validated against the table) at the end of
-/// the target column; done/closed stamp `closed_*`, reopening clears them.
+/// A system move (an Agent starting or finishing) to `to`: with a workflow,
+/// onto its first status of that category.
 pub(crate) async fn apply_transition(
     s: &AppState,
     conn: &impl ConnectionTrait,
@@ -1383,10 +1470,26 @@ pub(crate) async fn apply_transition(
     to: Status,
     by: i64,
 ) -> Result<items::Model> {
+    let stage = super::schemes::stage_for(conn, row.workspace_id.into(), &row.kind, to).await?;
+    apply_move(s, conn, row, to, stage, by).await
+}
+
+/// Moves an item to `to` and workflow status `stage` (already validated) at
+/// the end of the target column; done/closed stamp `closed_*`, reopening
+/// clears them.
+pub(crate) async fn apply_move(
+    s: &AppState,
+    conn: &impl ConnectionTrait,
+    row: &items::Model,
+    to: Status,
+    stage: String,
+    by: i64,
+) -> Result<items::Model> {
     let from = Status::parse(&row.status);
     let workspace_id = Id::from(row.workspace_id);
     let mut next = row.clone();
     next.status = to.as_str().to_owned();
+    let stage_before = std::mem::replace(&mut next.stage, stage);
     next.rank = super::rank::append(conn, workspace_id, to).await?;
     let now = db::now();
     (next.closed_at, next.closed_by) = if to.finished() { (now, by) } else { (0, 0) };
@@ -1401,6 +1504,7 @@ pub(crate) async fn apply_transition(
     next.updated_by = by;
     items::Entity::update_many()
         .col_expr(items::Column::Status, Expr::value(next.status.clone()))
+        .col_expr(items::Column::Stage, Expr::value(next.stage.clone()))
         .col_expr(items::Column::Rank, Expr::value(next.rank.clone()))
         .col_expr(items::Column::ClosedAt, Expr::value(next.closed_at))
         .col_expr(items::Column::ClosedBy, Expr::value(next.closed_by))
@@ -1423,15 +1527,18 @@ pub(crate) async fn apply_transition(
         .filter(items::Column::WorkspaceId.eq(row.workspace_id))
         .exec(conn)
         .await?;
-    record(
-        s,
-        conn,
-        &next,
-        "status",
-        json!({"before": from.as_str(), "after": to.as_str()}),
-        by,
-    )
-    .await?;
+    let mut detail = json!({"before": from.as_str(), "after": to.as_str()});
+    if !(stage_before.is_empty() && next.stage.is_empty()) {
+        let names = super::schemes::load(conn, workspace_id, &row.kind)
+            .await?
+            .workflow
+            .map(|w| w.statuses)
+            .unwrap_or_default();
+        let name = |key: &str| names.iter().find(|s| s.key == key).map(|s| s.name.clone());
+        detail["stage_before"] = json!(name(&stage_before));
+        detail["stage_after"] = json!(name(&next.stage));
+    }
+    record(s, conn, &next, "status", detail, by).await?;
     // Accepted work an Agent did becomes a knowledge draft to review.
     if to == Status::Done && from == Status::Review && next.conversation_id != 0 {
         super::knowledge::propose_from(s, conn, &next, by).await?;
@@ -1453,13 +1560,10 @@ pub async fn transition(
     Json(body): Json<TransitionBody>,
 ) -> Result<Json<Value>> {
     scope.require("collaboration.update")?;
-    let to = Status::from_input(body.to.trim()).ok_or_else(invalid)?;
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
     let row = find(&tx, scope.workspace_id, id).await?;
-    if !model::can_transition(Status::parse(&row.status), to) {
-        return Err(transition_invalid());
-    }
-    let next = apply_transition(&s, &tx, &row, to, i64::from(scope.user.id)).await?;
+    let (to, stage) = super::schemes::resolve(&tx, &row, body.to.trim()).await?;
+    let next = apply_move(&s, &tx, &row, to, stage, i64::from(scope.user.id)).await?;
     let value = view(&tx, scope.workspace_id, &next).await?;
     tx.commit().await?;
     let value = super::automation::settle(&s, Some(&row), &next, value).await;

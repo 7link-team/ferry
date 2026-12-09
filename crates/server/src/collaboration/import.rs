@@ -1503,6 +1503,8 @@ async fn run(s: &AppState, scope: &Scope, body: &ImportBody) -> Result<Value> {
             continue;
         };
         let status = Status::parse(&next.status);
+        // A configured workflow places the item on its status of that category.
+        next.stage = super::schemes::stage_for(&tx, ws, &next.kind, status).await?;
         match &p.action {
             Action::Create => {
                 number += 1;
@@ -1526,6 +1528,9 @@ async fn run(s: &AppState, scope: &Scope, body: &ImportBody) -> Result<Value> {
             Action::Update(before) => {
                 let before = (**before).clone();
                 let moved = before.status != next.status;
+                if !moved {
+                    next.stage = before.stage.clone();
+                }
                 if moved {
                     next.rank = super::rank::append(&tx, ws, status).await?;
                     (next.closed_at, next.closed_by) =
@@ -1774,6 +1779,7 @@ fn blank(id: i64, ws: Id, now: i64, by: i64) -> items::Model {
         title: String::new(),
         description: String::new(),
         status: Status::Todo.as_str().into(),
+        stage: String::new(),
         priority: "medium".into(),
         severity: String::new(),
         assignee_kind: String::new(),

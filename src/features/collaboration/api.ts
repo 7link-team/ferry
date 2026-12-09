@@ -1,5 +1,5 @@
 import { api } from "../../shared/api/api";
-import type { Assignee, Iteration, LinkedItem, LinkKind, Milestone, Overview, Roadmap, Status, WorkItem, WorkItemEvent, WorkItemLink, Worklog, WorklogSummary } from "./types";
+import type { Assignee, FieldDef, Iteration, Kind, LinkedItem, LinkKind, Milestone, Overview, Roadmap, Scheme, WorkItem, WorkItemEvent, WorkItemLink, Workflow, Worklog, WorklogSummary } from "./types";
 
 const base = (workspace: string) => `/workspaces/${encodeURIComponent(workspace)}`;
 const item = (workspace: string, id: string) => `${base(workspace)}/work-items/${encodeURIComponent(id)}`;
@@ -17,6 +17,8 @@ export type WorkItemInput = Partial<Pick<WorkItem, "kind" | "parent_id" | "title
   /** `human` asks a person to step in; "" answers it. */
   attention?: "" | "human" | undefined;
   attention_note?: string | undefined;
+  /** Custom field values to change, by field key (null clears one). */
+  custom_fields?: Record<string, unknown> | undefined;
 };
 /** Hours (more than 0, at most 24) on a `YYYY-MM-DD` day; today when left out. */
 export interface WorklogInput { hours: number; date?: string | undefined; note?: string | undefined }
@@ -30,7 +32,8 @@ export const collaborationApi = {
   update: (workspace: string, id: string, body: WorkItemInput) =>
     api<WorkItem>(item(workspace, id), { method: "PATCH", body: JSON.stringify(body) }),
   remove: (workspace: string, id: string) => api<void>(item(workspace, id), { method: "DELETE" }),
-  transition: (workspace: string, id: string, to: Status) => api<WorkItem>(`${item(workspace, id)}/transition`, post({ to })),
+  /** `to`: a workflow status key, or a built-in status. */
+  transition: (workspace: string, id: string, to: string) => api<WorkItem>(`${item(workspace, id)}/transition`, post({ to })),
   rank: (workspace: string, id: string, before_id?: string, after_id?: string) =>
     api<WorkItem>(`${item(workspace, id)}/rank`, post({ ...(before_id ? { before_id } : {}), ...(after_id ? { after_id } : {}) })),
   execute: (workspace: string, id: string, note = "") => api<WorkItem>(`${item(workspace, id)}/execute`, post({ note })),
@@ -73,4 +76,11 @@ export const collaborationApi = {
   burndown: (workspace: string, id: string) =>
     api<{ total: number; today: string; days: { day: string; remaining: number | null; ideal: number }[] }>(`${base(workspace)}/iterations/${encodeURIComponent(id)}/burndown`),
   assignees: (workspace: string) => api<{ items: Assignee[] }>(`${base(workspace)}/work-items-assignees`),
+  /** Every kind's custom fields and workflow. */
+  schemes: (workspace: string) => api<{ items: Scheme[]; can_manage: boolean }>(`${base(workspace)}/work-item-schemes`),
+  saveScheme: (workspace: string, kind: Kind, body: { fields: FieldDef[]; workflow: Workflow | null }) =>
+    api<Scheme>(`${base(workspace)}/work-item-schemes/${kind}`, { method: "PUT", body: JSON.stringify(body) }),
+  /** A draft from one sentence; nothing is saved. */
+  draftScheme: (workspace: string, target: "fields" | "workflow", text: string) =>
+    api<{ source: string; fields?: FieldDef[]; workflow?: Workflow }>(`${base(workspace)}/work-item-schemes-draft`, post({ target, text })),
 };

@@ -11,9 +11,9 @@ export const SEVERITIES = ["critical", "major", "minor"] as const;
  */
 export const VIEW_SECTIONS = ["overview", "board", "calendar", "reports"] as const;
 export const PLAN_SECTIONS = ["roadmap", "milestones", "iterations"] as const;
-export const SECTIONS = [...VIEW_SECTIONS, ...PLAN_SECTIONS, ...KINDS, "knowledge", "files", "automation", "testing"] as const;
+export const SECTIONS = [...VIEW_SECTIONS, ...PLAN_SECTIONS, ...KINDS, "knowledge", "files", "automation", "testing", "customize"] as const;
 /** Each section's menu key, which is also its `?view=` value. */
-export const SECTION_KEYS = { overview: "overview", board: "board", calendar: "calendar", reports: "reports", goal: "goals", requirement: "requirements", task: "tasks", defect: "defects", knowledge: "knowledge", files: "files", roadmap: "roadmap", iterations: "iterations", milestones: "milestones", automation: "automation", testing: "testing" } as const;
+export const SECTION_KEYS = { overview: "overview", board: "board", calendar: "calendar", reports: "reports", goal: "goals", requirement: "requirements", task: "tasks", defect: "defects", knowledge: "knowledge", files: "files", roadmap: "roadmap", iterations: "iterations", milestones: "milestones", automation: "automation", testing: "testing", customize: "customize" } as const;
 
 export type Kind = typeof KINDS[number];
 /** Goals and requirements hold other items; their progress comes from them. */
@@ -35,6 +35,28 @@ const FLOW: Record<Status, Status[]> = {
 export const nextStatuses = (from: Status): Status[] => FLOW[from] ?? [];
 export const canMove = (from: Status, to: Status) => nextStatuses(from).includes(to);
 
+/** A workflow status: its own key and name, counted as a built-in status. */
+export interface Stage { key: string; name: string; category: Status }
+/**
+ * Where an item may move: the server's `next` (its kind's workflow, or the
+ * built-in moves with an empty name), else the built-in table.
+ */
+export const movesOf = (item: Pick<WorkItem, "status" | "kind" | "next">): { key: string; label: string; category: Status }[] =>
+  (item.next ?? nextStatuses(item.status).map(status => ({ key: status, name: "", category: status })))
+    .map(stage => ({ key: stage.key, category: stage.category, label: stage.name || statusLabel({ status: stage.category, kind: item.kind }) }));
+
+export const FIELD_TYPES = ["text", "number", "date", "select", "multi_select", "user"] as const;
+export type FieldType = typeof FIELD_TYPES[number];
+/** A custom field of a work item kind. */
+export interface FieldDef { key: string; name: string; type: FieldType; required: boolean; max_length: number; options: string[] }
+export interface Transition { from: string; to: string }
+export interface Workflow { statuses: Stage[]; transitions: Transition[] }
+/** A kind's custom fields and workflow (null: the built-in flow). */
+export interface Scheme { kind: Kind; fields: FieldDef[]; workflow: Workflow | null; updated_at: number }
+/** The largest text limit a field may set, and the one it gets by default. */
+export const MAX_TEXT = 2000;
+export const DEFAULT_TEXT = 200;
+
 export interface Assignee {
   kind: "user" | "agent";
   id: string;
@@ -51,6 +73,12 @@ export interface WorkItem {
   title: string;
   description: string;
   status: Status;
+  /** The workflow status, when the item's kind has a workflow. */
+  stage?: Stage | null | undefined;
+  /** Statuses it may move to next. */
+  next?: Stage[] | undefined;
+  /** Custom field values by field key. */
+  custom_fields?: Record<string, unknown> | undefined;
   priority: Priority;
   severity: string;
   assignee_kind: "" | "user" | "agent";

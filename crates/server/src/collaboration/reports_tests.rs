@@ -28,6 +28,7 @@ fn row(id: i64, kind: &str, created: i64, status: &str, iteration: i64) -> items
     items::Model {
         id,
         workspace_id: 1,
+        stage: String::new(),
         number: id,
         kind: kind.into(),
         parent_id: 0,

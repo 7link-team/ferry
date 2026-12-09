@@ -89,5 +89,12 @@
   "collaboration.assist.standup.why.stopped": "智能體執行已停止",
   "collaboration.assist.standup.workspace": "全部工作",
   "collaboration.assist.standup.taskTitle": "撰寫今天的站會紀要",
-  "collaboration.assist.standup.taskBody": "根據下面的摘要為團隊寫一段簡短的今日站會紀要：完成了什麼、正在推進什麼、哪裡需要幫助——點名受阻、長期未更新和逾期的工作項，寫明編號以及誰能解決。需要時用 GET /work-items/{id} 查看詳情。在這裡回覆，然後把本工作項設為待驗收。\n\n{digest}"
+  "collaboration.assist.standup.taskBody": "根據下面的摘要為團隊寫一段簡短的今日站會紀要：完成了什麼、正在推進什麼、哪裡需要幫助——點名受阻、長期未更新和逾期的工作項，寫明編號以及誰能解決。需要時用 GET /work-items/{id} 查看詳情。在這裡回覆，然後把本工作項設為待驗收。\n\n{digest}",
+  "collaboration.scheme_invalid": "欄位或工作流程無效（{detail}）。欄位需要唯一的鍵（小寫字母、數字、_）、唯一的名稱（1-60 個字元）和類型，單選/多選需要選項，文字最多 2000 個字元；工作流程需要 2-20 個名稱不重複的狀態，第一個須為待辦類，並定義狀態之間的流轉。",
+  "collaboration.workflow_refused": "工作流程不允許從「{from}」變更為「{to}」。請選擇提供的狀態之一。",
+  "collaboration.field_required": "{name}為必填項。",
+  "collaboration.field_invalid": "{name}的值無效。請檢查類型、選項或人員。",
+  "collaboration.field_too_long": "{name}最多 {max} 個字元。",
+  "collaboration.field_unknown": "{name}不是此類工作項的欄位。請重新整理後再試。",
+  "collaboration.draft_unrecognized": "無法從這句話產生草稿。欄位可寫「客戶（文字，必填），預算（數字），區域：華東/華北」；工作流程可寫「待辦 → 開發中 → 測試 → 完成；任意 → 已取消」。"
 }

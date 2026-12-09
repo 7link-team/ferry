@@ -89,5 +89,12 @@
   "collaboration.assist.standup.why.stopped": "エージェントの実行が停止されました",
   "collaboration.assist.standup.workspace": "すべての作業",
   "collaboration.assist.standup.taskTitle": "今日の朝会メモを書く",
-  "collaboration.assist.standup.taskBody": "以下の要約から、チーム向けの今日の朝会メモを短い文章で書いてください。終わったこと、進んでいること、助けが要ること — ブロック中・更新なし・期限切れの項目は番号と解決できる人を挙げます。必要なら GET /work-items/{id} で詳細を確認します。ここに返信し、この項目をレビューにしてください。\n\n{digest}"
+  "collaboration.assist.standup.taskBody": "以下の要約から、チーム向けの今日の朝会メモを短い文章で書いてください。終わったこと、進んでいること、助けが要ること — ブロック中・更新なし・期限切れの項目は番号と解決できる人を挙げます。必要なら GET /work-items/{id} で詳細を確認します。ここに返信し、この項目をレビューにしてください。\n\n{digest}",
+  "collaboration.scheme_invalid": "フィールドまたはワークフローが無効です（{detail}）。フィールドには一意のキー（小文字・数字・_）、一意の名前（1〜60 文字）、種類が必要で、選択肢型には選択肢、テキストは最大 2000 文字です。ワークフローには名前の重複しない 2〜20 個のステータス（最初は未着手カテゴリ）とその間の遷移が必要です。",
+  "collaboration.workflow_refused": "ワークフローでは「{from}」から「{to}」へ移動できません。表示されているステータスから選んでください。",
+  "collaboration.field_required": "{name}は必須です。",
+  "collaboration.field_invalid": "{name}の値が無効です。種類、選択肢、またはメンバーを確認してください。",
+  "collaboration.field_too_long": "{name}は最大 {max} 文字です。",
+  "collaboration.field_unknown": "{name}はこの種類の作業項目のフィールドではありません。再読み込みしてやり直してください。",
+  "collaboration.draft_unrecognized": "この文から下書きを作成できませんでした。フィールドは「Customer (text, required), Budget (number), Region: APAC/EMEA」、ワークフローは「Backlog -> Dev -> QA -> Done; any -> Cancelled」のように書いてください。"
 }

@@ -64,6 +64,7 @@ mod work_item_automation;
 mod work_item_collaborators;
 mod work_item_imports;
 mod work_item_links;
+mod work_item_schemes;
 mod work_item_views;
 mod work_item_worklogs;
 mod work_items;
@@ -279,6 +280,7 @@ impl MigratorTrait for Migrator {
             Box::new(work_item_automation::Migration),
             Box::new(work_item_imports::Migration),
             Box::new(test_management::Migration),
+            Box::new(work_item_schemes::Migration),
         ]
     }
 }

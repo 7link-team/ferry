@@ -69,6 +69,7 @@ it("puts collaboration between conversations and applications", () => {
     ["files", "work-items", "files", "collaboration.read"],
     ["automation", "work-items", "automation", "collaboration.read"],
     ["testing", "work-items", "testing", "collaboration.read"],
+    ["customize", "work-items", "customize", "collaboration.read"],
   ]);
 });
 

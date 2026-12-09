@@ -24,6 +24,8 @@ pub(crate) mod reports;
 #[cfg(test)]
 mod reports_tests;
 pub(crate) mod rule_text;
+mod scheme_text;
+pub(crate) mod schemes;
 pub(crate) mod search;
 pub(crate) mod testing;
 #[cfg(test)]
@@ -180,6 +182,12 @@ pub fn routes() -> Router<AppState> {
             "/{workspace}/work-items-assignees",
             get(api::assignee_options),
         )
+        .route("/{workspace}/work-item-schemes", get(schemes::list))
+        .route(
+            "/{workspace}/work-item-schemes/{kind}",
+            axum::routing::put(schemes::put),
+        )
+        .route("/{workspace}/work-item-schemes-draft", post(schemes::draft))
         .route(
             "/{workspace}/milestones",
             get(planning::list_milestones).post(planning::create_milestone),

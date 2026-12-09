@@ -469,10 +469,9 @@ async fn track_inner(
     });
     if to != from {
         scope.require("collaboration.update")?;
-        if !super::model::can_transition(from, to) {
-            return Err(api::transition_invalid());
-        }
-        row = api::apply_transition(s, &tx, &row, to, i64::from(scope.user.id)).await?;
+        // The kind's workflow (or the built-in flow) decides, as for people.
+        let (to, stage) = super::schemes::resolve(&tx, &row, to.as_str()).await?;
+        row = api::apply_move(s, &tx, &row, to, stage, i64::from(scope.user.id)).await?;
     }
     let value = view(&tx, scope.workspace_id, &row).await?;
     tx.commit().await?;

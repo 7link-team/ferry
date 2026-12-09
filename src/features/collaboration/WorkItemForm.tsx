@@ -4,11 +4,13 @@ import { MarkdownField } from "./MarkdownField";
 import { FormField as Field } from "./FormField";
 import { AssigneePicker, assigneeValue, parseAssignee } from "./AssigneePicker";
 import type { WorkItemInput } from "./api";
-import { ct, hours, KINDS, PRIORITIES, SEVERITIES, type Assignee, type Iteration, type Kind, type Milestone, type WorkItem, isContainer } from "./types";
+import { ct, hours, KINDS, PRIORITIES, SEVERITIES, type Assignee, type FieldDef, type Iteration, type Kind, type Milestone, type WorkItem, isContainer } from "./types";
 
 export type Draft = Required<Pick<WorkItemInput, "kind" | "parent_id" | "title" | "description" | "priority" | "severity" | "assignee_kind" | "assignee_id" | "start_date" | "due_date" | "estimate_minutes" | "blocked_reason" | "iteration_id" | "milestone_id">> & {
   /** `kind:id` values, sorted as the server keeps them. */
   collaborators: string[];
+  /** Custom field values by field key. */
+  custom_fields: Record<string, unknown>;
 };
 const sortPeople = (values: string[]) => [...new Set(values)].sort((a, b) => {
   const [ka, ia] = a.split(":"), [kb, ib] = b.split(":");
@@ -18,7 +20,7 @@ const sortPeople = (values: string[]) => [...new Set(values)].sort((a, b) => {
 export const blankDraft = (kind: Kind = "task", parent_id = "0"): Draft => ({
   kind, parent_id, title: "", description: "", priority: "medium", severity: kind === "defect" ? "major" : "",
   assignee_kind: "", assignee_id: "0", start_date: "", due_date: "", estimate_minutes: 0, blocked_reason: "",
-  iteration_id: "0", milestone_id: "0", collaborators: [],
+  iteration_id: "0", milestone_id: "0", collaborators: [], custom_fields: {},
 });
 export const draftOf = (item: WorkItem): Draft => ({
   kind: item.kind, parent_id: item.parent_id, title: item.title, description: item.description, priority: item.priority,
@@ -26,11 +28,14 @@ export const draftOf = (item: WorkItem): Draft => ({
   due_date: item.due_date, estimate_minutes: item.estimate_minutes, blocked_reason: item.blocked_reason,
   iteration_id: item.iteration_id ?? "0", milestone_id: item.milestone_id ?? "0",
   collaborators: sortPeople((item.collaborators ?? []).map(c => `${c.kind}:${c.id}`)),
+  custom_fields: item.custom_fields ?? {},
 });
 
 /** Changing the type clears what the new type does not use (design §10 字段联动). */
 export function switchKind(draft: Draft, kind: Kind): Draft {
   const next = { ...draft, kind };
+  // Each type has its own custom fields.
+  if (kind !== draft.kind) next.custom_fields = {};
   if (kind !== "defect") next.severity = "";
   else if (!next.severity) next.severity = "major";
   if (isContainer(kind)) next.iteration_id = "0"; else next.milestone_id = "0";
@@ -44,22 +49,38 @@ export function switchKind(draft: Draft, kind: Kind): Draft {
 
 /** Only fields that differ, so a PATCH never overwrites someone else's edit. */
 export function changes(before: Draft, after: Draft): WorkItemInput {
-  const { collaborators, ...rest } = after;
+  const { collaborators, custom_fields, ...rest } = after;
   const out = Object.fromEntries(Object.entries(rest).filter(([key, value]) => before[key as keyof Draft] !== value)) as WorkItemInput;
   if (collaborators.join() !== before.collaborators.join()) out.collaborators = toPeople(collaborators);
+  const fields = fieldChanges(before.custom_fields, custom_fields);
+  if (fields) out.custom_fields = fields;
   return out;
+}
+/** Changed custom field values; a removed one is sent as null. */
+function fieldChanges(before: Record<string, unknown>, after: Record<string, unknown>) {
+  const out: Record<string, unknown> = {};
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)]))
+    if (JSON.stringify(before[key] ?? null) !== JSON.stringify(after[key] ?? null)) out[key] = after[key] ?? null;
+  return Object.keys(out).length ? out : undefined;
 }
 /** The body for a new item. */
 export function input(draft: Draft): WorkItemInput {
-  return { ...draft, collaborators: toPeople(draft.collaborators) };
+  const { custom_fields, ...rest } = draft;
+  const values = Object.fromEntries(Object.entries(custom_fields).filter(([, value]) => !blank(value)));
+  return { ...rest, collaborators: toPeople(draft.collaborators), ...(Object.keys(values).length ? { custom_fields: values } : {}) };
 }
+const blank = (value: unknown) => value === undefined || value === null || (typeof value === "string" && !value.trim()) || (Array.isArray(value) && !value.length);
+/** The first required custom field without a value, if any. */
+export const missingField = (fields: FieldDef[], draft: Draft) => fields.find(f => f.required && blank(draft.custom_fields[f.key]));
 const toPeople = (values: string[]) => values.map(value => { const [kind, id] = value.split(":"); return { kind: kind!, id: id! }; });
 
 const control = "min-h-11 w-full min-w-0 rounded-md border bg-background px-2 text-base sm:min-h-9 sm:text-sm";
 
-export function WorkItemForm({ workspace, draft, parents, milestones = [], iterations = [], assignees, readOnly, docHref, onChange }: {
+export function WorkItemForm({ workspace, draft, parents, milestones = [], iterations = [], assignees, readOnly, docHref, fields = [], onChange }: {
   workspace: string;
   draft: Draft;
+  /** Custom fields of the draft's type. */
+  fields?: FieldDef[] | undefined;
   /** Where a `doc:` link in the description opens. */
   docHref?: ((id: string) => string) | undefined;
   /** Goals and requirements this item may sit under (the item itself excluded by the caller). */
@@ -145,5 +166,63 @@ export function WorkItemForm({ workspace, draft, parents, milestones = [], itera
     <Field id="wi-blocked" label={ct("blockedReason")} wide help={ct("blockedReasonHelp")} count={{ value: draft.blocked_reason, max: 500 }}>
       <Input id="wi-blocked" className="min-h-11 sm:min-h-9" maxLength={500} value={draft.blocked_reason} readOnly={readOnly} onChange={event => patch({ blocked_reason: event.target.value })} />
     </Field>
+    {fields.map(field => <CustomField key={field.key} field={field} value={draft.custom_fields[field.key]} people={assignees.filter(a => a.kind === "user")} readOnly={readOnly}
+      onChange={value => patch({ custom_fields: { ...draft.custom_fields, [field.key]: value } })} />)}
   </div>;
+}
+
+/** One custom field, edited by its type. */
+function CustomField({ field, value, people, readOnly, onChange }: {
+  field: FieldDef;
+  value: unknown;
+  people: Assignee[];
+  readOnly: boolean;
+  onChange: (value: unknown) => void;
+}) {
+  const id = `wi-cf-${field.key}`;
+  const text = typeof value === "string" ? value : typeof value === "number" ? String(value) : "";
+  const common = { id, label: field.name, required: field.required };
+  switch (field.type) {
+    case "text":
+      return <Field {...common} wide={field.max_length > 200} count={{ value: text, max: field.max_length }}>
+        <Input id={id} className="min-h-11 sm:min-h-9" maxLength={field.max_length} required={field.required} value={text} readOnly={readOnly} onChange={event => onChange(event.target.value)} />
+      </Field>;
+    case "number":
+      return <Field {...common}>
+        <Input id={id} type="number" inputMode="decimal" className="min-h-11 sm:min-h-9" required={field.required} value={text} readOnly={readOnly}
+          onChange={event => onChange(event.target.value === "" || !Number.isFinite(Number(event.target.value)) ? null : Number(event.target.value))} />
+      </Field>;
+    case "date":
+      return <Field {...common}>
+        <Input id={id} type="date" className="min-h-11 sm:min-h-9" required={field.required} value={text} readOnly={readOnly} onChange={event => onChange(event.target.value || null)} />
+      </Field>;
+    case "select":
+      return <Field {...common}>
+        <select id={id} className={control} value={text} disabled={readOnly} onChange={event => onChange(event.target.value || null)}>
+          <option value="">{ct("none")}</option>
+          {field.options.map(option => <option key={option} value={option}>{option}</option>)}
+          {text && !field.options.includes(text) && <option value={text}>{text}</option>}
+        </select>
+      </Field>;
+    case "user":
+      return <Field {...common}>
+        <select id={id} className={control} value={text} disabled={readOnly} onChange={event => onChange(event.target.value || null)}>
+          <option value="">{ct("none")}</option>
+          {people.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}
+          {text && !people.some(person => person.id === text) && <option value={text}>{text}</option>}
+        </select>
+      </Field>;
+    case "multi_select": {
+      const picked = Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+      return <Field {...common} wide>
+        <div id={id} role="group" aria-label={field.name} className="flex min-w-0 flex-wrap gap-x-4 gap-y-1">
+          {field.options.map(option => <label key={option} className="inline-flex min-h-11 items-center gap-2 text-sm sm:min-h-8">
+            <input type="checkbox" className="size-4" checked={picked.includes(option)} disabled={readOnly}
+              onChange={event => onChange(event.target.checked ? field.options.filter(o => o === option || picked.includes(o)) : picked.filter(o => o !== option))} />
+            {option}
+          </label>)}
+        </div>
+      </Field>;
+    }
+  }
 }

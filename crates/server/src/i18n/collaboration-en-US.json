@@ -89,5 +89,12 @@
   "collaboration.assist.standup.why.stopped": "the Agent's run was stopped",
   "collaboration.assist.standup.workspace": "All work",
   "collaboration.assist.standup.taskTitle": "Write today's standup",
-  "collaboration.assist.standup.taskBody": "Write today's standup for the team from the digest below as a short narrative: what got done, what is moving, and what needs help — name the blocked, stale and overdue items with their numbers and who can unblock them. Look up details with GET /work-items/{id} where useful. Reply with it here, then set this item to review.\n\n{digest}"
+  "collaboration.assist.standup.taskBody": "Write today's standup for the team from the digest below as a short narrative: what got done, what is moving, and what needs help — name the blocked, stale and overdue items with their numbers and who can unblock them. Look up details with GET /work-items/{id} where useful. Reply with it here, then set this item to review.\n\n{digest}",
+  "collaboration.scheme_invalid": "Invalid fields or workflow ({detail}). Fields need a unique key (lowercase letters, digits, _), a unique name (1-60 characters), a type, options for selects and at most 2000 characters for text; a workflow needs 2-20 uniquely named statuses, starting in a to-do one, and moves between them.",
+  "collaboration.workflow_refused": "The workflow does not allow moving from {from} to {to}. Choose one of the offered statuses.",
+  "collaboration.field_required": "{name} is required.",
+  "collaboration.field_invalid": "{name} has an invalid value. Check its type, options or person.",
+  "collaboration.field_too_long": "{name} can have at most {max} characters.",
+  "collaboration.field_unknown": "{name} is not a field of this work item type. Refresh and try again.",
+  "collaboration.draft_unrecognized": "Nothing could be drafted from that sentence. For fields, try \"Customer (text, required), Budget (number), Region: APAC/EMEA\"; for a workflow, \"Backlog -> Dev -> QA -> Done; any -> Cancelled\"."
 }

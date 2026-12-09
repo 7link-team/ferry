@@ -8,7 +8,7 @@ import { usePhone } from "../../shared/ui/use-phone";
 import { collaborationApi } from "./api";
 import { dayLabel } from "./dates";
 import { AssigneeChip, AttentionBadge, BlockedBadge, KindIcon } from "./StatusBadge";
-import { canMove, ct, listConditions, nextStatuses, statusLabel, STATUSES, type Status, type ViewProps, type WorkItem } from "./types";
+import { ct, listConditions, movesOf, STATUSES, type Status, type ViewProps, type WorkItem } from "./types";
 
 const COARSE = "(pointer: coarse)";
 /** Touch screens cannot drag cards (no HTML drag events), so they get the move menu. */
@@ -39,7 +39,8 @@ function Card({ item, onOpen, draggable, onDragStart, onDragEnd, onDragOver, onD
   onDragEnd?: () => void;
   onDragOver?: (event: DragEvent) => void;
   onDrop?: (event: DragEvent) => void;
-  move?: (to: Status) => void;
+  /** A workflow status key or built-in status. */
+  move?: (to: string) => void;
   /** Mouse boards drag; the menu then appears only when reached by keyboard. */
   keyboardOnly?: boolean;
 }) {
@@ -55,9 +56,10 @@ function Card({ item, onOpen, draggable, onDragStart, onDragEnd, onDragOver, onD
       <BlockedBadge blocked={item.blocked} />
       <AttentionBadge item={item} />
     </div>
-    {move && !!nextStatuses(item.status).length && <select aria-label={ct("moveTo")} className={cn("rounded-md border bg-background px-2", keyboardOnly ? "sr-only focus:not-sr-only focus:mt-2 focus:block focus:h-8 focus:w-full focus:text-sm" : "mt-2 min-h-11 w-full text-base")} value="" onChange={event => event.target.value && move(event.target.value as Status)}>
+    {item.stage && <span className="mt-1 block truncate text-xs text-muted-foreground" data-stage>{item.stage.name}</span>}
+    {move && !!movesOf(item).length && <select aria-label={ct("moveTo")} className={cn("rounded-md border bg-background px-2", keyboardOnly ? "sr-only focus:not-sr-only focus:mt-2 focus:block focus:h-8 focus:w-full focus:text-sm" : "mt-2 min-h-11 w-full text-base")} value="" onChange={event => event.target.value && move(event.target.value)}>
       <option value="">{ct("moveTo")}</option>
-      {nextStatuses(item.status).map(to => <option key={to} value={to}>{statusLabel({ status: to, kind: item.kind })}</option>)}
+      {movesOf(item).map(to => <option key={to.key} value={to.key}>{to.label}</option>)}
     </select>}
   </li>;
 }
@@ -82,19 +84,22 @@ export function BoardView({ workspace, permissions, filters, refreshKey, open, c
   useEffect(() => { void load(); }, [load, refreshKey]);
   useAutoRefresh(30, load);
 
-  const column = (status: Status) => (items ?? []).filter(i => i.status === status);
-  const allowed = (status: Status) => !dragging || dragging.status === status || canMove(dragging.status, status);
+  const cardsIn = (status: Status) => (items ?? []).filter(i => i.status === status);
+  /** Columns are built-in statuses; a card may enter one holding a status it may move to. */
+  const target = (item: WorkItem, column: Status) => movesOf(item).find(m => m.category === column);
+  const allowed = (status: Status) => !dragging || dragging.status === status || !!target(dragging, status);
 
-  /** Move to `to` (if another column), then place before `beforeId` in that column. */
-  const place = async (item: WorkItem, to: Status, beforeId?: string) => {
-    if (to !== item.status && !canMove(item.status, to)) return;
+  /** Move into `column` (as status `key`, else its first allowed one), then place before `beforeId` there. */
+  const place = async (item: WorkItem, column: Status, beforeId?: string, key?: string) => {
+    const move = key ? movesOf(item).find(m => m.key === key) : column === item.status ? undefined : target(item, column);
+    if (!move && column !== item.status) return;
     setError("");
     try {
-      if (to !== item.status) await collaborationApi.transition(workspace, item.id, to);
-      const others = column(to).filter(i => i.id !== item.id);
+      if (move) await collaborationApi.transition(workspace, item.id, move.key);
+      const others = cardsIn(column).filter(i => i.id !== item.id);
       const index = beforeId ? others.findIndex(i => i.id === beforeId) : -1;
       if (index >= 0) await collaborationApi.rank(workspace, item.id, others[index - 1]?.id, others[index]!.id);
-      else if (to === item.status && others.length) await collaborationApi.rank(workspace, item.id, others[others.length - 1]!.id);
+      else if (column === item.status && !move && others.length) await collaborationApi.rank(workspace, item.id, others[others.length - 1]!.id);
       changed();
     } catch (failure) { setError(errorText(failure)); }
     await load();
@@ -120,13 +125,13 @@ export function BoardView({ workspace, permissions, filters, refreshKey, open, c
     {error && <InlineAlert onDismiss={() => setError("")}>{error}</InlineAlert>}
     {phone && <div role="tablist" aria-label={ct("status")} className="flex min-w-0 gap-1 overflow-x-auto">
       {STATUSES.map(status => <button key={status} type="button" role="tab" aria-selected={tab === status} onClick={() => setTab(status)} className={cn("min-h-11 shrink-0 rounded-md border px-3 text-sm", tab === status ? "border-primary bg-primary text-primary-foreground" : "bg-background")}>
-        {ct(`status.${status}`)} <span className="tabular-nums">{column(status).length}</span>
+        {ct(`status.${status}`)} <span className="tabular-nums">{cardsIn(status).length}</span>
       </button>)}
     </div>}
     <div className={cn("min-w-0", !phone && "overflow-x-auto pb-2")}>
       <div className={cn(!phone && "grid min-w-[60rem] grid-cols-5 gap-3")}>
         {statuses.map(status => {
-          const cards = column(status);
+          const cards = cardsIn(status);
           const refused = !!dragging && !allowed(status);
           return <section key={status} aria-label={ct(`status.${status}`)} data-column={status} aria-disabled={refused || undefined}
             onDragOver={dragOver(status)} onDrop={drop(status)}
@@ -141,7 +146,7 @@ export function BoardView({ workspace, permissions, filters, refreshKey, open, c
                 onDragOver={dragOver(status, item.id)}
                 onDrop={drop(status, item.id)}
                 keyboardOnly={!phone && !coarse}
-                {...(editable ? { move: (to: Status) => void place(item, to) } : {})} />)}
+                {...(editable ? { move: (to: string) => { const m = movesOf(item).find(x => x.key === to); if (m) void place(item, m.category, undefined, m.key); } } : {})} />)}
             </ol>
           </section>;
         })}
