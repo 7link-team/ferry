@@ -458,7 +458,7 @@ export function CliConnection({ workspace, draft, readOnly, onPatch }: Props) {
             <TabsList
               variant="line"
               aria-label={t("cliSource")}
-              className="h-auto w-full justify-start overflow-x-auto border-b px-2"
+              className="h-auto w-full flex-wrap justify-start border-b px-2"
             >
               {(["api", "own"] as const).map((value) => (
                 <TabsTrigger

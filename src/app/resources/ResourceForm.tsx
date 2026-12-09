@@ -509,7 +509,7 @@ export function ResourceForm<T extends Record<string, unknown>>({
           {groupContent ?? <>
           {sections.filter(({ section }) => !section.tab).map(({ section, index }) => renderSection(section, index))}
           {tabs.length > 0 && <Tabs key={active} value={tabs.some(({section})=>section.tab===formTab)?formTab:tabs[0]!.section.tab} onValueChange={setFormTab}>
-            <div className="min-w-0 overflow-x-auto overflow-y-hidden"><TabsList className="h-auto min-h-11">{tabs.map(({ section }) => <TabsTrigger className="min-h-11" key={section.tab} value={section.tab!}>{configText(section.tab, section.tabKey)}</TabsTrigger>)}</TabsList></div>
+            <div className="tab-row min-w-0 overflow-x-auto overflow-y-hidden"><TabsList className="h-auto min-h-11">{tabs.map(({ section }) => <TabsTrigger className="min-h-11" key={section.tab} value={section.tab!}>{configText(section.tab, section.tabKey)}</TabsTrigger>)}</TabsList></div>
             {tabs.map(({ section }) => <TabsContent key={section.tab} value={section.tab!} className="space-y-4 pt-2">{tabSections.filter(item => item.section.tab === section.tab).map(({section, index}) => renderSection(section, index))}</TabsContent>)}
           </Tabs>}
           </>}

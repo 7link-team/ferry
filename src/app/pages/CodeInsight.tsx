@@ -73,7 +73,7 @@ export function CodeInsightDetail({
       className="crud-config-page flex min-h-0 min-w-0 flex-1 flex-col gap-4"
     >
       <RemoteResourceHeading endpoint={`/workspaces/${encodeURIComponent(workspace)}/code-insights/${encodeURIComponent(insightId)}`} fallback={insightId} />
-      <div className="min-w-0 overflow-x-auto border-b pb-2">
+      <div className="tab-row min-w-0 overflow-x-auto overflow-y-hidden border-b pb-2">
         <TabsList aria-label={insightText("代码洞察详情")}>
           {analysisViews.map(([key, label]) => <TabsTrigger key={key} value={key}>{insightText(label)}</TabsTrigger>)}
           <TabsTrigger value="settings">

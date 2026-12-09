@@ -86,7 +86,7 @@ export function ModelHosts({
           }}
           className="min-w-0 gap-0"
         >
-          <TabsList aria-label={t("hostMode")} className="h-auto w-full justify-start overflow-x-auto sm:w-fit">
+          <TabsList variant="choice" aria-label={t("hostMode")} className="w-full flex-wrap justify-start sm:w-fit">
             {(["dynamic", "fixed"] as const).map((item) => (
               <TabsTrigger key={item} value={item} className="min-h-11 flex-none px-3">
                 {t(item === "fixed" ? "hostModeFixed" : "hostModeDynamic")}

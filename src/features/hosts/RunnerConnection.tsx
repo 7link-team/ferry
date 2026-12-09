@@ -49,7 +49,7 @@ function InstallScopeChoice({ platform, scope, onChange, wide = false }: { platf
   useTranslation("resource-domain");
   return <div className="space-y-2">
     <Tabs value={scope} onValueChange={value => onChange(value as InstallScope)}>
-      <TabsList aria-label={commonText("resource-domain:runner.installScope")} className={wide ? "w-full" : undefined}><TabsTrigger value="system">{commonText("resource-domain:runner.systemService")}</TabsTrigger><TabsTrigger value="user">{commonText("resource-domain:runner.currentUser")}</TabsTrigger></TabsList>
+      <TabsList variant="choice" aria-label={commonText("resource-domain:runner.installScope")} className={wide ? "w-full" : undefined}><TabsTrigger value="system">{commonText("resource-domain:runner.systemService")}</TabsTrigger><TabsTrigger value="user">{commonText("resource-domain:runner.currentUser")}</TabsTrigger></TabsList>
     </Tabs>
     <p className="text-xs text-muted-foreground">{commonText(scope ? SCOPE_HELP[scope][platform === "windows" ? "windows" : "unix"] : "resource-domain:runner.scopeUnknown")}</p>
   </div>;
@@ -312,7 +312,7 @@ function ConnectionFlow({ navigation, workspace, hostId, onConnected, autoGenera
       <div className="space-y-2">
         <p className="font-medium">{commonText("resource-domain:runner.stepSystem")}</p>
         <Tabs value={platform} onValueChange={value => { setPlatform(value as Platform); setCopied(false); }}>
-          <TabsList aria-label={commonText("resource-domain:runner.hostSystem")} className="w-full"><TabsTrigger value="linux">Linux</TabsTrigger><TabsTrigger value="macos">macOS</TabsTrigger><TabsTrigger value="windows">Windows</TabsTrigger></TabsList>
+          <TabsList variant="choice" aria-label={commonText("resource-domain:runner.hostSystem")} className="w-full"><TabsTrigger value="linux">Linux</TabsTrigger><TabsTrigger value="macos">macOS</TabsTrigger><TabsTrigger value="windows">Windows</TabsTrigger></TabsList>
         </Tabs>
         <p className="text-xs text-muted-foreground">{platform === "windows" ? commonText("resource-domain:runner.windowsHelp") : commonText("resource-domain:runner.archHelp")}</p>
       </div>
@@ -502,7 +502,7 @@ export function HostConnectionCommand({ workspace, hostId, compact = false }: { 
   };
   return <section className={compact ? "min-w-0 space-y-4 rounded-xl border bg-card p-5 text-sm" : "mt-5 space-y-3 border-t pt-5 text-sm"} aria-label={commonText("resource-domain:runner.currentCommand")}>
     <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold">{commonText("resource-domain:runner.currentCommand")}</h2><span className={state === "online" ? "text-primary" : "text-muted-foreground"}>{state === "online" ? commonText("resource-domain:runner.connected") : state === "offline" ? commonText("resource-domain:runner.disconnected") : commonText("resource-domain:runner.waiting")}</span></div>
-    <Tabs value={platform} onValueChange={value => { setPlatform(value as Platform); setCopied(false); }}><TabsList aria-label={commonText("resource-domain:runner.hostSystem")}><TabsTrigger value="linux">Linux</TabsTrigger><TabsTrigger value="macos">macOS</TabsTrigger><TabsTrigger value="windows">Windows</TabsTrigger></TabsList></Tabs>
+    <Tabs value={platform} onValueChange={value => { setPlatform(value as Platform); setCopied(false); }}><TabsList variant="choice" aria-label={commonText("resource-domain:runner.hostSystem")}><TabsTrigger value="linux">Linux</TabsTrigger><TabsTrigger value="macos">macOS</TabsTrigger><TabsTrigger value="windows">Windows</TabsTrigger></TabsList></Tabs>
     {installationScope === "foreground" && <p className="text-xs text-muted-foreground">{commonText("resource-domain:runner.foregroundMode")}</p>}
     {token && !["system", "user"].includes(installationScope) && <p className="text-xs text-muted-foreground">{commonText("resource-domain:runner.scopeFallback")}</p>}
     <InstallScopeChoice platform={platform} scope={scope} onChange={value => { setScope(value); setScopeChosen(true); setCopied(false); }}/>

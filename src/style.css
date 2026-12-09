@@ -391,3 +391,8 @@ input[type="checkbox"]:not([aria-hidden="true"]) {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
+
+/* Tab rows never show a scrollbar: a long row still scrolls sideways by
+   swipe or trackpad, and nothing hanging below a tab adds a stray bar. */
+[role="tablist"], .tab-row { scrollbar-width: none; }
+[role="tablist"]::-webkit-scrollbar, .tab-row::-webkit-scrollbar { display: none; }
