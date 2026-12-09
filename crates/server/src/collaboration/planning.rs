@@ -135,6 +135,7 @@ async fn iteration_tallies(
 fn milestone_json(m: &milestones::Model) -> Value {
     json!({
         "id": Id::from(m.id), "name": m.name, "version": m.version, "description": m.description, "status": m.status,
+        "release_notes": m.release_notes.clone().unwrap_or_default(),
         "start_date": m.start_date, "due_date": m.due_date,
         "created_at": m.created_at, "updated_at": m.updated_at,
     })
@@ -294,6 +295,7 @@ pub async fn create_milestone(
         name: plan.name,
         version: plan.version,
         description: plan.description,
+        release_notes: None,
         status: plan.status,
         start_date: plan.start_date,
         due_date: plan.due_date,

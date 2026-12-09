@@ -37,5 +37,11 @@
   "collaboration.link_invalid": "關聯無效。請選擇關聯類型（阻塞、相關、重複）和另一個尚未以此方式關聯的工作項。",
   "collaboration.link_cycle": "會形成阻塞循環：對方已經在等待這個工作項。",
   "collaboration.worklog_invalid": "工時記錄無效。請在有效日期登記大於 0 且不超過 24 小時的工時，備註不超過 2000 字。目標和需求的工時請登記在其下的任務上。",
-  "collaboration.view_invalid": "檢視無效。請填寫名稱（1-64 個字元），並且只使用已知的篩選條件（類型、狀態、優先級、負責人、目標、迭代、里程碑、到期、不超過 200 個字元的關鍵詞）。每位成員最多擁有 100 個檢視。"
+  "collaboration.view_invalid": "檢視無效。請填寫名稱（1-64 個字元），並且只使用已知的篩選條件（類型、狀態、優先級、負責人、目標、迭代、里程碑、到期、不超過 200 個字元的關鍵詞）。每位成員最多擁有 100 個檢視。",
+  "collaboration.release.features": "新功能",
+  "collaboration.release.fixes": "修復",
+  "collaboration.release.open": "未包含（未完成）",
+  "collaboration.release.empty": "這個里程碑還沒有已完成的工作項。",
+  "collaboration.release.taskTitle": "撰寫 {name} 發布說明",
+  "collaboration.release.taskBody": "根據下面的草稿為這個里程碑撰寫發布說明，讀者是使用它的人：把相關條目歸在一起，用平實的話說明對他們有什麼變化，保留編號；未完成列表除非重要否則不寫。完成後用 PUT {path}，請求體 {\"release_notes\": \"<Markdown>\"} 儲存，然後把本工作項設為待驗收。\n\n草稿：\n\n{draft}"
 }

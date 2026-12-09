@@ -4205,6 +4205,51 @@
     "permission": "collaboration.update"
   },
   {
+    "path": "/milestones/{id}/release-draft",
+    "method": "GET",
+    "handler": "release::get_draft",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn get_draft(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "`GET /{ws}/milestones/{id}/release-draft` — the generated draft, without saving.",
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/milestones/{id}/release-notes",
+    "method": "PUT",
+    "handler": "release::save",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn save(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<NotesBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct NotesBody {\n    release_notes: String,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.update"
+    ],
+    "documentation": "`PUT /{ws}/milestones/{id}/release-notes` — replaces the saved notes.",
+    "permission": "collaboration.update"
+  },
+  {
+    "path": "/milestones/{id}/release-notes/agent",
+    "method": "POST",
+    "handler": "release::hand_to_agent",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn hand_to_agent(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((workspace, id)): Path<(String, Id)>,\n    Json(body): Json<AgentBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct AgentBody {\n    agent_id: Id,\n    #[serde(default)]\n    note: String,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.create",
+      "collaboration.update",
+      "conversations.run"
+    ],
+    "documentation": "`POST /{ws}/milestones/{id}/release-notes/agent` — a task for an Agent to\nwrite the notes from the draft and save them on the milestone, started at\nonce. The Agent saves through the same API, under its own permissions.",
+    "permission": "collaboration.update"
+  },
+  {
     "path": "/native-sessions",
     "method": "GET",
     "handler": "imports::list",

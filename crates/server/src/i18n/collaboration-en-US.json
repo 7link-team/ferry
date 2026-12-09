@@ -37,5 +37,11 @@
   "collaboration.link_invalid": "Invalid link. Pick a link type (blocks, relates to, duplicates) and another work item that is not linked that way yet.",
   "collaboration.link_cycle": "This would make a blocking loop: the other item already waits on this one.",
   "collaboration.worklog_invalid": "Invalid time entry. Log more than 0 and at most 24 hours on a valid date, with a note of at most 2000 characters. Goals and requirements take time on their tasks.",
-  "collaboration.view_invalid": "Invalid view. Give it a name (1-64 characters) and only known filters (type, status, priority, assignee, goal, iteration, milestone, due, keyword up to 200 characters). Each member can own up to 100 views."
+  "collaboration.view_invalid": "Invalid view. Give it a name (1-64 characters) and only known filters (type, status, priority, assignee, goal, iteration, milestone, due, keyword up to 200 characters). Each member can own up to 100 views.",
+  "collaboration.release.features": "New features",
+  "collaboration.release.fixes": "Fixes",
+  "collaboration.release.open": "Not included (unfinished)",
+  "collaboration.release.empty": "Nothing in this milestone is finished yet.",
+  "collaboration.release.taskTitle": "Write the release notes for {name}",
+  "collaboration.release.taskBody": "Write the release notes for this milestone from the draft below, for the people who will use it: group related items, say what changed for them in plain words, keep item numbers, and leave out the unfinished list unless it matters. When done, save them with PUT {path} and the body {\"release_notes\": \"<Markdown>\"}, then set this item to review.\n\nDraft:\n\n{draft}"
 }

@@ -12,6 +12,7 @@ pub(crate) mod model;
 pub(crate) mod overview;
 pub(crate) mod planning;
 pub(crate) mod rank;
+pub(crate) mod release;
 pub(crate) mod search;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -70,6 +71,18 @@ pub fn routes() -> Router<AppState> {
             axum::routing::put(views::set_default),
         )
         .route("/{workspace}/work-items-filter", get(views::interpret))
+        .route(
+            "/{workspace}/milestones/{id}/release-draft",
+            get(release::get_draft),
+        )
+        .route(
+            "/{workspace}/milestones/{id}/release-notes",
+            axum::routing::put(release::save),
+        )
+        .route(
+            "/{workspace}/milestones/{id}/release-notes/agent",
+            post(release::hand_to_agent),
+        )
         .route("/{workspace}/work-items/{id}/execute", post(agent::execute))
         .route("/{workspace}/work-items/{id}/join", post(agent::join))
         .route("/{workspace}/work-items-overview", get(overview::overview))

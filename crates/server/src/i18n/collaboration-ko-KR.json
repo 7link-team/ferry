@@ -37,5 +37,11 @@
   "collaboration.link_invalid": "잘못된 연결입니다. 연결 유형(차단, 관련, 중복)과 아직 그렇게 연결되지 않은 다른 작업 항목을 선택하세요.",
   "collaboration.link_cycle": "차단 순환이 생깁니다. 상대 항목이 이미 이 항목을 기다리고 있습니다.",
   "collaboration.worklog_invalid": "작업 시간 기록이 잘못되었습니다. 유효한 날짜에 0보다 크고 24시간 이하로 기록하고, 메모는 2000자 이하로 입력하세요. 목표와 요구사항의 시간은 하위 작업에 기록합니다.",
-  "collaboration.view_invalid": "잘못된 보기입니다. 이름(1-64자)을 지정하고 알려진 필터(유형, 상태, 우선순위, 담당자, 목표, 이터레이션, 마일스톤, 마감, 200자 이하 키워드)만 사용하세요. 구성원 한 명당 보기는 최대 100개입니다."
+  "collaboration.view_invalid": "잘못된 보기입니다. 이름(1-64자)을 지정하고 알려진 필터(유형, 상태, 우선순위, 담당자, 목표, 이터레이션, 마일스톤, 마감, 200자 이하 키워드)만 사용하세요. 구성원 한 명당 보기는 최대 100개입니다.",
+  "collaboration.release.features": "새 기능",
+  "collaboration.release.fixes": "수정",
+  "collaboration.release.open": "포함되지 않음(미완료)",
+  "collaboration.release.empty": "이 마일스톤에서 완료된 작업 항목이 아직 없습니다.",
+  "collaboration.release.taskTitle": "{name} 릴리스 노트 작성",
+  "collaboration.release.taskBody": "아래 초안으로 이 마일스톤을 사용할 사람을 위한 릴리스 노트를 작성하세요. 관련 항목을 묶고, 무엇이 바뀌는지 쉬운 말로 설명하고, 번호는 유지하세요. 미완료 목록은 중요하지 않으면 빼세요. 다 쓰면 PUT {path} 에 본문 {\"release_notes\": \"<Markdown>\"} 으로 저장하고 이 항목을 검토 대기로 바꾸세요.\n\n초안:\n\n{draft}"
 }

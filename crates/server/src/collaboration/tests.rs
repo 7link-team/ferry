@@ -3413,3 +3413,114 @@ mod worklog_flow {
         );
     }
 }
+
+mod release_flow {
+    use super::*;
+    use crate::collaboration::{planning, release};
+    use axum::http::StatusCode;
+
+    #[tokio::test]
+    async fn a_milestone_drafts_and_keeps_its_release_notes() {
+        let (_dir, s) = setup().await;
+        let (_, Json(m)) = planning::create_milestone(
+            State(s.clone()),
+            admin(1),
+            Json(serde_json::from_value(json!({"name":"MVP","version":"1.0.0"})).unwrap()),
+        )
+        .await
+        .unwrap();
+        let (_, Json(sprint)) = planning::create_iteration(
+            State(s.clone()),
+            admin(1),
+            Json(serde_json::from_value(json!({"name":"S1","milestone_id":m["id"],"start_date":"2026-12-01","due_date":"2026-12-14"})).unwrap()),
+        )
+        .await
+        .unwrap();
+        let req = create_item(
+            &s,
+            admin(1),
+            json!({"kind":"requirement","title":"扫码登录","milestone_id":m["id"]}),
+        )
+        .await;
+        let under = create_item(&s, admin(1), json!({"kind":"task","title":"登录接口","parent_id":req["id"],"iteration_id":sprint["id"]})).await;
+        let alone = create_item(
+            &s,
+            admin(1),
+            json!({"kind":"task","title":"导出报表","iteration_id":sprint["id"]}),
+        )
+        .await;
+        let fix = create_item(&s, admin(1), json!({"kind":"defect","title":"验证码错位","severity":"major","iteration_id":sprint["id"]})).await;
+        create_item(
+            &s,
+            admin(1),
+            json!({"kind":"task","title":"暗色主题","iteration_id":sprint["id"]}),
+        )
+        .await;
+        create_item(&s, admin(1), json!({"kind":"task","title":"别的版本"})).await;
+        for item in [&under, &alone, &fix] {
+            for to in ["in_progress", "review", "done"] {
+                move_to(&s, id_of(item), to).await.unwrap();
+            }
+        }
+        for to in ["in_progress", "review", "done"] {
+            move_to(&s, id_of(&req), to).await.unwrap();
+        }
+        let path = || Path(("1".into(), id_of(&m)));
+        let Json(draft) = release::get_draft(State(s.clone()), viewer(1), path())
+            .await
+            .unwrap();
+        let md = draft["markdown"].as_str().unwrap();
+        assert!(md.starts_with("# MVP 1.0.0\n"), "{md}");
+        let features = md.find("扫码登录").unwrap();
+        assert!(md.contains("导出报表") && md.contains("验证码错位"), "{md}");
+        assert!(
+            !md.contains("登录接口"),
+            "a task under a listed requirement is not repeated: {md}"
+        );
+        assert!(
+            !md.contains("别的版本"),
+            "work outside the milestone stays out: {md}"
+        );
+        let open = md.find("暗色主题").expect("unfinished work is listed");
+        assert!(
+            features < md.find("验证码错位").unwrap() && md.find("验证码错位").unwrap() < open,
+            "{md}"
+        );
+
+        let body =
+            |text: String| Json(serde_json::from_value(json!({"release_notes": text})).unwrap());
+        assert_eq!(
+            release::save(State(s.clone()), viewer(1), path(), body("x".into()))
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert!(
+            release::save(State(s.clone()), admin(1), path(), body("x".repeat(50_001)))
+                .await
+                .is_err()
+        );
+        release::save(
+            State(s.clone()),
+            admin(1),
+            path(),
+            body("# MVP\n\n- 扫码登录".into()),
+        )
+        .await
+        .unwrap();
+        let Json(saved) = planning::get_milestone(State(s.clone()), viewer(1), path())
+            .await
+            .unwrap();
+        assert_eq!(saved["release_notes"], "# MVP\n\n- 扫码登录");
+        let refused = release::hand_to_agent(
+            State(s.clone()),
+            viewer(1),
+            Path(("1".into(), id_of(&m))),
+            Json(serde_json::from_value(json!({"agent_id":"9"})).unwrap()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.0, StatusCode::FORBIDDEN);
+    }
+}

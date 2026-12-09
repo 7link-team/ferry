@@ -37,5 +37,11 @@
   "collaboration.link_invalid": "リンクが無効です。リンクの種類（ブロック、関連、重複）と、まだその方法でリンクされていない別の作業項目を選んでください。",
   "collaboration.link_cycle": "ブロックがループします。相手の項目はすでにこの項目を待っています。",
   "collaboration.worklog_invalid": "作業時間の記録が無効です。有効な日付に 0 より大きく 24 時間以下で記録し、メモは 2000 文字以内にしてください。目標と要件の時間は配下のタスクに記録します。",
-  "collaboration.view_invalid": "ビューが無効です。名前（1〜64 文字）を付け、既知の絞り込み条件（種類、状態、優先度、担当者、目標、イテレーション、マイルストーン、期限、200 文字以内のキーワード）だけを使ってください。メンバー 1 人あたり最大 100 件のビューを持てます。"
+  "collaboration.view_invalid": "ビューが無効です。名前（1〜64 文字）を付け、既知の絞り込み条件（種類、状態、優先度、担当者、目標、イテレーション、マイルストーン、期限、200 文字以内のキーワード）だけを使ってください。メンバー 1 人あたり最大 100 件のビューを持てます。",
+  "collaboration.release.features": "新機能",
+  "collaboration.release.fixes": "修正",
+  "collaboration.release.open": "含まれないもの（未完了）",
+  "collaboration.release.empty": "このマイルストーンで完了した作業項目はまだありません。",
+  "collaboration.release.taskTitle": "{name} のリリースノートを書く",
+  "collaboration.release.taskBody": "下の下書きから、このマイルストーンを使う人向けのリリースノートを書いてください。関連する項目をまとめ、何が変わるかを平易に書き、番号は残してください。未完了の一覧は重要でなければ省きます。書き終えたら PUT {path} に本文 {\"release_notes\": \"<Markdown>\"} で保存し、この項目をレビュー待ちにしてください。\n\n下書き：\n\n{draft}"
 }

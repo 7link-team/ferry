@@ -11,6 +11,7 @@ import { Input } from "../../shared/ui/input";
 import { collaborationApi, type PlanInput } from "./api";
 import { MarkdownField } from "./MarkdownField";
 import { FormField as Field } from "./FormField";
+import { ReleaseNotes } from "./ReleaseNotes";
 import { ct, ITERATION_STATUSES, MILESTONE_STATUSES, type Iteration, type Milestone } from "./types";
 
 export type PlanKind = "milestones" | "iterations";
@@ -37,6 +38,8 @@ export function PlanDialog({ workspace, kind, value, milestones, permissions, on
     start_date: value.start_date ?? "", due_date: value.due_date ?? "",
     ...(iteration ? { milestone_id: value.milestone_id ?? "0" } : {}),
   });
+  const savedNotes = value.release_notes ?? "";
+  const [notes, setNotes] = useState(savedNotes);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -50,6 +53,7 @@ export function PlanDialog({ workspace, kind, value, milestones, permissions, on
     setBusy(true); setError("");
     try {
       await collaborationApi.savePlan(workspace, kind, existing, draft);
+      if (!iteration && existing && notes !== savedNotes) await collaborationApi.saveReleaseNotes(workspace, existing, notes);
       toast.success(ct("saved"));
       onSaved(); onClose();
     } catch (failure) { setError(errorText(failure)); }
@@ -93,6 +97,8 @@ export function PlanDialog({ workspace, kind, value, milestones, permissions, on
             <label htmlFor="plan-description" className="mb-1 block text-sm font-medium">{iteration ? ct("plan.iterationGoal") : ct("plan.description")}</label>
             <MarkdownField id="plan-description" workspace={workspace} label={iteration ? ct("plan.iterationGoal") : ct("plan.description")} value={draft.description ?? ""} readOnly={!editable} maxLength={20_000} minHeight="min-h-24" onChange={description => patch({ description })} />
           </div>
+          {!iteration && existing && <ReleaseNotes workspace={workspace} milestone={existing} value={notes} editable={editable}
+            canRun={permissions.has("collaboration.create") && permissions.has("conversations.run")} onChange={setNotes} onError={setError} />}
         </div>
         {editable && <div className="flex flex-wrap justify-end gap-2 border-t px-4 py-3 pb-[max(.75rem,env(safe-area-inset-bottom))]">
           {existing && permissions.has("collaboration.delete") && <Button variant="outline" className="mr-auto min-h-11 text-destructive sm:min-h-9" disabled={busy} onClick={() => setDeleting(true)}>{commonText("common.delete")}</Button>}

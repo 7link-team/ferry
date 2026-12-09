@@ -37,5 +37,11 @@
   "collaboration.link_invalid": "关联无效。请选择关联类型（阻塞、相关、重复）和另一个尚未以此方式关联的工作项。",
   "collaboration.link_cycle": "会形成阻塞循环：对方已经在等待这个工作项。",
   "collaboration.worklog_invalid": "工时记录无效。请在有效日期登记大于 0 且不超过 24 小时的工时，备注不超过 2000 字。目标和需求的工时请登记在其下的任务上。",
-  "collaboration.view_invalid": "视图无效。请填写名称（1-64 个字符），并且只使用已知的筛选条件（类型、状态、优先级、负责人、目标、迭代、里程碑、到期、不超过 200 个字符的关键词）。每位成员最多拥有 100 个视图。"
+  "collaboration.view_invalid": "视图无效。请填写名称（1-64 个字符），并且只使用已知的筛选条件（类型、状态、优先级、负责人、目标、迭代、里程碑、到期、不超过 200 个字符的关键词）。每位成员最多拥有 100 个视图。",
+  "collaboration.release.features": "新功能",
+  "collaboration.release.fixes": "修复",
+  "collaboration.release.open": "未包含（未完成）",
+  "collaboration.release.empty": "这个里程碑还没有已完成的工作项。",
+  "collaboration.release.taskTitle": "撰写 {name} 发布说明",
+  "collaboration.release.taskBody": "根据下面的草稿为这个里程碑撰写发布说明，读者是使用它的人：把相关条目归在一起，用平实的话说明对他们有什么变化，保留编号；未完成列表除非重要否则不写。完成后用 PUT {path}，请求体 {\"release_notes\": \"<Markdown>\"} 保存，然后把本工作项设为待验收。\n\n草稿：\n\n{draft}"
 }

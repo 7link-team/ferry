@@ -159,6 +159,8 @@ export interface Milestone {
   /** Optional version label, e.g. 1.0.0. */
   version: string;
   description: string;
+  /** Markdown release notes; empty until written. */
+  release_notes?: string;
   status: typeof MILESTONE_STATUSES[number];
   start_date: string;
   due_date: string;

@@ -1538,6 +1538,10 @@
     "permission": "collaboration.read"
   },
   {
+    "path": "/milestones/{id}/release-draft",
+    "permission": "collaboration.read"
+  },
+  {
     "path": "/native-sessions",
     "permission": "conversations.create",
     "query": [

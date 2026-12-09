@@ -3137,6 +3137,8 @@ pub mod milestones {
         /// Optional version label, e.g. 1.0.0.
         pub version: String,
         pub description: String,
+        /// Markdown release notes; `None` until someone writes them.
+        pub release_notes: Option<String>,
         pub status: String,
         pub start_date: String,
         pub due_date: String,

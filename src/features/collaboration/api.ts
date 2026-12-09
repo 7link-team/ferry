@@ -60,6 +60,12 @@ export const collaborationApi = {
   savePlan: (workspace: string, kind: "milestones" | "iterations", id: string | null, body: PlanInput) =>
     id ? api<Milestone & Iteration>(`${base(workspace)}/${kind}/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) })
       : api<Milestone & Iteration>(`${base(workspace)}/${kind}`, post(body)),
+  releaseDraft: (workspace: string, milestone: string) =>
+    api<{ markdown: string }>(`${base(workspace)}/milestones/${encodeURIComponent(milestone)}/release-draft`),
+  saveReleaseNotes: (workspace: string, milestone: string, release_notes: string) =>
+    api<{ id: string; release_notes: string }>(`${base(workspace)}/milestones/${encodeURIComponent(milestone)}/release-notes`, { method: "PUT", body: JSON.stringify({ release_notes }) }),
+  releaseByAgent: (workspace: string, milestone: string, agent_id: string, note = "") =>
+    api<{ item: WorkItem }>(`${base(workspace)}/milestones/${encodeURIComponent(milestone)}/release-notes/agent`, post({ agent_id, note })),
   removePlan: (workspace: string, kind: "milestones" | "iterations", id: string) =>
     api<void>(`${base(workspace)}/${kind}/${encodeURIComponent(id)}`, { method: "DELETE" }),
   carryOver: (workspace: string, id: string, to: string) =>
