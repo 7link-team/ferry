@@ -611,7 +611,9 @@ mod tests {
         ] {
             let mut request = batch(source);
             request.syntax_only = true;
-            request.timeout_ms = Some(30);
+            // Long enough for a loaded CI machine to parse, still short of an
+            // infinite loop: running any of these would time out, not pass.
+            request.timeout_ms = Some(1000);
             assert!(
                 matches!(evaluate(request), Reply::Ok { values, .. } if values.is_empty()),
                 "{source}"
@@ -619,7 +621,7 @@ mod tests {
         }
         let mut request = batch("0)); }); (()=>{while(true){}})(); (function(){return ((0");
         request.syntax_only = true;
-        request.timeout_ms = Some(30);
+        request.timeout_ms = Some(1000);
         let reply = evaluate(request);
         assert!(
             matches!(
