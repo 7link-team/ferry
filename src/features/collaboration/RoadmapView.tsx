@@ -1,5 +1,5 @@
 import { Crosshair, Diamond, Maximize2, Plus, ZoomIn, ZoomOut } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { cn } from "cn";
 import { errorText } from "../../shared/api/api";
 import { useAutoRefresh } from "../../shared/api/use-auto-refresh";
@@ -132,6 +132,8 @@ export function useTimelineZoom(span: number, todayAt: number | null) {
   const [view, setView] = useState(0);
   const [dayPx, setDayPx] = useState<number | null>(null);
   const [picking, setPicking] = useState<{ from: number; to: number } | null>(null);
+  /** The visible window in chart pixels, so labels can stay inside it. */
+  const [visible, setVisible] = useState({ left: 0, width: 0 });
   const anchor = useRef<{ at: number; x: number } | null>(null);
   const opened = useRef(false);
   const fit = Math.max(view || MIN_CHART, MIN_CHART) / span;
@@ -141,11 +143,14 @@ export function useTimelineZoom(span: number, todayAt: number | null) {
 
   useEffect(() => {
     if (!scroller) return;
-    const measure = () => setView(scroller.clientWidth);
+    let frame = 0;
+    const track = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => setVisible({ left: scroller.scrollLeft, width: scroller.clientWidth })); };
+    const measure = () => { setView(scroller.clientWidth); track(); };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(scroller);
-    return () => observer.disconnect();
+    scroller.addEventListener("scroll", track, { passive: true });
+    return () => { observer.disconnect(); scroller.removeEventListener("scroll", track); cancelAnimationFrame(frame); };
   }, [scroller]);
 
   /** Zoom to `next` px/day keeping the point `x` px into the view where it is. */
@@ -219,7 +224,7 @@ export function useTimelineZoom(span: number, todayAt: number | null) {
   };
 
   return {
-    setScroller, dayPx: current, zoomed: dayPx != null, width: dayPx != null ? span * dayPx : null, picking,
+    setScroller, dayPx: current, visible, zoomed: dayPx != null, width: dayPx != null ? span * dayPx : null, picking,
     zoomIn: () => zoomTo(current * 1.6), zoomOut: () => zoomTo(current / 1.6), fitAll: () => zoomTo(0), canZoomIn: current < MAX_DAY_PX,
     showDay, scale: { onPointerDown: pickStart, onPointerMove: pickMove, onPointerUp: pickEnd, onPointerCancel: () => setPicking(null) },
     body: { onPointerDown: panStart, onPointerMove: panMove, onPointerUp: panEnd, onPointerCancel: panEnd },
@@ -321,6 +326,15 @@ export function RoadmapView({ workspace, permissions, refreshKey, plan, openIter
   const at = (day: string) => `${((dayNumber(day) - dayNumber(range.from)) / span) * 100}%`;
   const width = (from: string, to: string) => `${Math.max(0.8, ((dayNumber(to) - dayNumber(from) + 1) / span) * 100)}%`;
   const lanes = laneOf(iterations);
+  const view = zoom.visible.width ? zoom.visible : { left: 0, width: Infinity };
+  const px = (day: string) => (dayNumber(day) - dayNumber(range.from)) * zoom.dayPx;
+  const barPx = (from: string, to: string) => (dayNumber(to) - dayNumber(from) + 1) * zoom.dayPx;
+  /** Where the next bar in the same row starts, so outside labels never run into it. */
+  const nextInLane = new Map<string, number>();
+  for (const { item, lane: row } of lanes) {
+    const next = lanes.filter(l => l.lane === row && l.item.start_date > item.due_date).map(l => px(l.item.start_date)).sort((a, b) => a - b)[0];
+    if (next != null) nextInLane.set(item.id, next);
+  }
   const laneCount = Math.max(1, ...lanes.map(l => l.lane + 1));
   // Rows (rem): month scale, two rows of milestone labels, the spine, then the iteration rows.
   const scale = 2, labels = 5.5, spine = scale + labels + 0.75, firstLane = spine + 1.5, lane = 2.25;
@@ -362,13 +376,23 @@ export function RoadmapView({ workspace, permissions, refreshKey, plan, openIter
         {lanes.map(({ item: i, lane: row }) => <span key={`rib-${i.id}`} aria-hidden className={cn("absolute border-l", tone(i).line)} style={{ left: at(i.due_date), top: `${spine}rem`, height: `${firstLane - spine + row * lane + 0.25}rem` }} />)}
         {lanes.map(({ item: i, lane: row }) => {
           const t = tone(i), h = healthOfIteration(i), style = HEALTH_STYLE[h];
-          return <button key={i.id} type="button" data-roadmap-iteration={i.id} data-health={h} onClick={() => openIteration(i.id)}
+          const text = <>{i.version ? <b className="font-semibold">{i.version} </b> : null}{i.name} · {i.stats.total ? <span className="tabular-nums">{i.stats.done}/{i.stats.total} · {i.stats.progress}%</span> : <span className="text-muted-foreground">{ct("plan.noWork")}</span>}</>;
+          // Keep the text on the part of the bar in view; a bar too short for
+          // it puts the text after the bar when the row has room there.
+          const left = px(i.start_date), right = left + Math.max(barPx(i.start_date, i.due_date), 8);
+          const shownFrom = Math.max(left, view.left), shownTo = Math.min(right, view.left + view.width);
+          const inset = Math.max(0, Math.min(shownFrom - left, right - left - 48));
+          const room = (nextInLane.get(i.id) ?? Infinity) - right - 8;
+          const outside = right - left < 96 && room >= 72 && right < view.left + view.width;
+          return <Fragment key={i.id}><button type="button" data-roadmap-iteration={i.id} data-health={h} onClick={() => openIteration(i.id)}
             title={`${label(i.name, i.version)} · ${i.start_date} – ${i.due_date} · ${workText(i.stats)}${i.stats.total ? ` · ${i.stats.progress}%` : ""} · ${ct(`plan.health.${h}`)}`}
             className={cn("absolute h-7 overflow-hidden rounded-md border border-l-4 text-left text-xs hover:brightness-95", style.bar, h === "on_track" && t.tint, t.edge)}
             style={{ left: at(i.start_date), width: width(i.start_date, i.due_date), top: `${firstLane + row * lane}rem` }}>
             <span className={cn("absolute inset-y-0 left-0", style.fill ?? t.fill)} style={{ width: `${i.stats.progress}%` }} />
-            <span className="relative block truncate px-1.5 leading-[1.625rem]">{i.version ? <b className="font-semibold">{i.version} </b> : null}{i.name} · {i.stats.total ? <span className="tabular-nums">{i.stats.done}/{i.stats.total} · {i.stats.progress}%</span> : <span className="text-muted-foreground">{ct("plan.noWork")}</span>}</span>
-          </button>;
+            {!outside && <span data-bar-label className="relative block truncate px-1.5 leading-[1.625rem]" style={{ marginLeft: inset, maxWidth: Math.max(48, shownTo - Math.max(shownFrom, left + inset)) }}>{text}</span>}
+          </button>
+          {outside && <button type="button" tabIndex={-1} data-bar-label-outside={i.id} onClick={() => openIteration(i.id)} className="absolute h-7 truncate px-1 text-left text-xs leading-7 text-foreground/80 hover:underline" style={{ left: right + 4, maxWidth: Math.min(room, 320), top: `${firstLane + row * lane}rem` }}>{text}</button>}
+          </Fragment>;
         })}
         {/* Dependencies: from the blocking iteration's end to the blocked one's start. */}
         {dependencies.length > 0 && <svg aria-hidden className="pointer-events-none absolute inset-0 size-full overflow-visible" viewBox={`0 0 100 ${height * 16}`} preserveAspectRatio="none">
@@ -387,10 +411,17 @@ export function RoadmapView({ workspace, permissions, refreshKey, plan, openIter
         {dated.map((m, index) => {
           const t = toneOf.get(m.id)!;
           const top = scale + 0.25 + (index % 2) * 2.6;
+          // Centred on its date, but pinned inside the view near either edge.
+          const x = px(m.due_date), half = 144;
+          const edge = x - view.left < half ? "start" : view.left + view.width - x < half ? "end" : "centre";
+          // A milestone just past an edge still gets its label pinned in view;
+          // one far outside keeps it at its own date.
+          const inView = x >= view.left - half && x <= view.left + view.width + half;
+          const shift = !inView ? 0 : edge === "start" ? Math.max(view.left + 4 - x, -16) : edge === "end" ? Math.min(view.left + view.width - 4 - x, 16) : 0;
           return <div key={m.id} data-roadmap-milestone={m.id} className="absolute" style={{ left: at(m.due_date), top: 0, bottom: 0 }}>
             <span aria-hidden className={cn("absolute border-l border-dashed", t.line)} style={{ top: `${top + 2.2}rem`, height: `${spine - top - 2.2}rem` }} />
             <Diamond aria-hidden className={cn("absolute size-4 -translate-x-1/2 -translate-y-1/2 bg-background", t.mark, m.status === "done" && "fill-current")} style={{ top: `${spine}rem` }} />
-            <div className="absolute flex max-w-[18rem] -translate-x-1/2 items-center gap-0.5 rounded-md border bg-background pl-2 shadow-sm" style={{ top: `${top}rem` }}>
+            <div data-milestone-label={edge} className={cn("absolute flex max-w-[18rem] items-center gap-0.5 rounded-md border bg-background pl-2 shadow-sm", edge === "centre" ? "-translate-x-1/2" : edge === "end" && "-translate-x-full")} style={{ top: `${top}rem`, left: shift }}>
               <button type="button" onClick={() => plan("milestones", m)} className="flex min-w-0 flex-col py-0.5 text-left">
                 <span className={cn("truncate text-sm font-semibold", t.mark)}>{label(m.name, m.version)}</span>
                 <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground"><span className="truncate">{status(m)}</span>{healthBadge(m)}</span>
