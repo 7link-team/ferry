@@ -1,4 +1,4 @@
-import { WorkspaceDate } from "../../shared/timezone";
+import { WorkspaceDate, formatDate } from "../../shared/timezone";
 import { Eye, History, BellPlus, Trash2, Settings2 } from "lucide-react";
 import { deploymentState } from "../deployments/deployment";
 import { deleteResource } from "../../shared/api/resource";
@@ -14,11 +14,40 @@ export const healthState = (value: unknown) => typeof value === "string" ? text(
 const status = (value: unknown) => <span className="inline-flex min-h-6 items-center gap-1.5"><span aria-hidden className={`size-2 shrink-0 rounded-full ${value === "up" ? "bg-emerald-600" : value === "down" ? "bg-destructive" : value === "degraded" ? "bg-amber-600" : "bg-muted-foreground"}`} />{healthState(value)}</span>;
 const outcome = (row: AnyRow) => (row.result as { observation?: AnyRow } | undefined)?.observation ?? {};
 const certificate = (observation: AnyRow | undefined) => observation?.certificate as AnyRow | undefined;
-const reason = (observation: AnyRow | undefined) => typeof observation?.reason === "string" && observation.reason.startsWith("monitoring.") ? text(observation.reason.slice(11), { days: String(certificate(observation)?.days_left ?? "—") }) : "—";
+const revocation = (observation: AnyRow | undefined) => certificate(observation)?.revocation as AnyRow | undefined;
+const messageKey = (value: unknown) => typeof value === "string" && value.startsWith("monitoring.") ? value.slice(11) : "";
+const reason = (observation: AnyRow | undefined) => {
+  const key = messageKey(observation?.reason);
+  if (!key) return "—";
+  const status = revocation(observation);
+  const revokedAt = Number(status?.revoked_at ?? 0);
+  return text(key, {
+    days: String(certificate(observation)?.days_left ?? "—"),
+    date: revokedAt > 0 ? formatDate(revokedAt, null, "date", currentLocale()) : "—",
+    detail: messageKey(status?.reason) ? text(messageKey(status?.reason)) : "—",
+  });
+};
 const certificateTone = (state: unknown) => state === "valid" ? "text-emerald-700 dark:text-emerald-400" : state === "warning" ? "text-amber-700 dark:text-amber-400" : "text-destructive";
 const daysLeft = (observation: AnyRow | undefined) => { const found = certificate(observation); return found ? <span className={certificateTone(found.state)} title={text(`certificate-${String(found.state)}`)}>{String(found.days_left)}</span> : "—"; };
 /** An https:// check, or a TCP check that reads the TLS certificate. */
 const shown = (row: AnyRow) => !!row.id && !!certificate(outcome(row));
+const revocationShown = (row: AnyRow) => shown(row) && !!revocation(outcome(row));
+const revocationTone = (status: unknown) => status === "good" ? "text-emerald-700 dark:text-emerald-400" : status === "revoked" ? "text-destructive" : "text-amber-700 dark:text-amber-400";
+/** Leaf first, then what the server sent; the one expiring first is marked. */
+const chain = (row: AnyRow) => {
+  const links = (certificate(outcome(row))?.chain as AnyRow[] | undefined) ?? [];
+  if (!links.length) return "—";
+  return <ol className="grid min-w-0 gap-2">{links.map((link, index) => {
+    const role = index === 0 ? "chainLeaf" : link.self_signed ? "chainRoot" : "chainIntermediate";
+    const days = Number(link.days_left);
+    const tone = days < 0 ? "text-destructive" : link.expires_first ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground";
+    return <li key={index} className="min-w-0 rounded-md border px-3 py-2">
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1"><span className="text-xs text-muted-foreground">{text(role)}</span><span className="break-all font-medium">{String(link.subject || "—")}</span>{link.expires_first ? <span className="text-xs text-amber-700 dark:text-amber-400">{text("expiresFirst")}</span> : null}</div>
+      <div className="break-all text-xs text-muted-foreground">{text("certificateIssuer")}: {String(link.issuer || "—")}</div>
+      <div className="text-xs text-muted-foreground">{date(link.not_before)} – {date(link.not_after)} · <span className={tone}>{text("certificateDaysLeft")}: {String(link.days_left)}</span></div>
+    </li>;
+  })}</ol>;
+};
 const readsCertificate = (row: AnyRow) => (row.kind === "http" && /^https:\/\//i.test(String(row.address ?? ""))) || (row.kind === "tcp" && !!row.tls);
 const evidence = (value: unknown) => typeof value === "string" ? text(value) : "—";
 
@@ -91,7 +120,7 @@ export function monitoringForms(context: ResourceConfigContext): Record<string, 
     "health-checks": form<AnyRow>({
       resource: "health-checks", permissionResource: "alerts", heading: row => String(row.name), presentation: "sections", descriptionKey: "monitoring:help",
       queryDefaults: ["deployment_id", "host_id"],
-      blank: { name: "", description: "", kind: "http", role: "entry", deployment_id: "", host_id: "", service_name: "", enabled: false, address: "", expected_status: 200, body_contains: "", interval_seconds: 30, timeout_seconds: 5, failure_threshold: 3, recovery_threshold: 2, stale_seconds: 90, retention_days: 7, tls: false, server_name: "", certificate_verify: true, certificate_warning_days: 30, certificate_critical_days: 7 },
+      blank: { name: "", description: "", kind: "http", role: "entry", deployment_id: "", host_id: "", service_name: "", enabled: false, address: "", expected_status: 200, body_contains: "", interval_seconds: 30, timeout_seconds: 5, failure_threshold: 3, recovery_threshold: 2, stale_seconds: 90, retention_days: 7, tls: false, server_name: "", certificate_verify: true, certificate_warning_days: 30, certificate_critical_days: 7, ca_bundle: "", ca_only: false, revocation: "soft" },
       pollMs: row => row.enabled ? 5000 : 0,
       sections: [
         { titleKey: "monitoring:settings", fields: [
@@ -110,6 +139,9 @@ export function monitoringForms(context: ResourceConfigContext): Record<string, 
           field("certificate_verify", "switch", { when: readsCertificate, helpKey: "monitoring:certificateVerifyHelp" }),
           field("certificate_warning_days", "number", { when: readsCertificate, min: 0, max: 3650, required: true, helpKey: "monitoring:certificateDaysHelp" }),
           field("certificate_critical_days", "number", { when: readsCertificate, min: 0, max: 3650, required: true }),
+          field("revocation", "select", { when: readsCertificate, required: true, options: ["off", "soft", "hard"].map(value => ({ value, label: value, labelKey: `monitoring:revocation-${value}` })), helpKey: "monitoring:revocationHelp" }),
+          field("ca_bundle", "textarea", { when: readsCertificate, span: 2, helpKey: "monitoring:caBundleHelp", patchOnChange: value => String(value ?? "").trim() ? {} : { ca_only: false } }),
+          field("ca_only", "switch", { when: row => readsCertificate(row) && String(row.ca_bundle ?? "").trim() !== "" }),
           { key: "description", type: "textarea", label: "", labelKey: "common-domain:common.description", span: 2 },
         ] },
         { titleKey: "monitoring:timing", fields: [
@@ -132,6 +164,13 @@ export function monitoringForms(context: ResourceConfigContext): Record<string, 
           field("certificateIssuer", "text", { when: shown, disabled: () => true, display: row => <span className="break-all">{String(certificate(outcome(row))?.issuer || "—")}</span> }),
           field("certificateNames", "text", { when: shown, span: 2, disabled: () => true, display: row => <span className="break-all">{((certificate(outcome(row))?.names as string[] | undefined) ?? []).join(", ") || "—"}</span> }),
           field("certificateReadAt", "text", { when: shown, disabled: () => true, display: row => date(certificate(outcome(row))?.read_at) }),
+          field("certificateChain", "text", { when: shown, span: 2, disabled: () => true, display: chain }),
+          field("revocationStatus", "text", { when: revocationShown, disabled: () => true, display: row => { const status = revocation(outcome(row)); const method = String(status?.method ?? ""); const detail = status?.status === "unknown" && messageKey(status?.reason) ? text("revocationUnknown", { detail: text(messageKey(status?.reason)) }) : ""; return <span className={`break-words ${revocationTone(status?.status)}`}>{detail || text(`revocation-${String(status?.status)}`)}{method ? ` · ${text(`method-${method}`)}` : ""}</span>; } }),
+          field("revocationCheckedAt", "text", { when: revocationShown, disabled: () => true, display: row => date(revocation(outcome(row))?.checked_at) }),
+          field("revokedAt", "text", { when: row => revocationShown(row) && revocation(outcome(row))?.status === "revoked", disabled: () => true, display: row => date(revocation(outcome(row))?.revoked_at) }),
+          field("revokedReason", "text", { when: row => revocationShown(row) && revocation(outcome(row))?.status === "revoked", disabled: () => true, display: row => String(revocation(outcome(row))?.revoked_reason || "—") }),
+          field("revokedSubject", "text", { when: row => revocationShown(row) && !!revocation(outcome(row))?.subject, disabled: () => true, display: row => <span className="break-all">{String(revocation(outcome(row))?.subject)}</span> }),
+          field("revocationNextUpdate", "text", { when: row => revocationShown(row) && Number(revocation(outcome(row))?.next_update ?? 0) > 0, disabled: () => true, display: row => date(revocation(outcome(row))?.next_update) }),
         ] },
       ], viewActions: [
         { label: "History", icon: <History />, labelKey: "monitoring:history", to: () => ({ group: "deploy", item: "health-observations", mode: "list" }), query: row => ({ check_id: String(row.id) }) },

@@ -89,13 +89,13 @@ fn config(verifier: Option<Arc<dyn ServerCertVerifier>>) -> Arc<ClientConfig> {
 }
 
 static VERIFIED: LazyLock<Arc<ClientConfig>> = LazyLock::new(|| config(None));
-pub(crate) static UNVERIFIED: LazyLock<Arc<ClientConfig>> =
+static UNVERIFIED: LazyLock<Arc<ClientConfig>> =
     LazyLock::new(|| config(Some(Arc::new(AcceptAnyCertificate(provider())))));
 
 /// Accepts whatever certificate the target presents, but still checks that
 /// the handshake is signed by it, so the session is bound to that key.
 #[derive(Debug)]
-struct AcceptAnyCertificate(Arc<CryptoProvider>);
+pub(crate) struct AcceptAnyCertificate(pub(crate) Arc<CryptoProvider>);
 
 impl ServerCertVerifier for AcceptAnyCertificate {
     fn verify_server_cert(

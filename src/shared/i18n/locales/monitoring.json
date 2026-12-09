@@ -942,5 +942,373 @@
     "信頼されていない発行者",
     "신뢰할 수 없는 발급자",
     "Pengeluar tidak dipercayai"
+  ],
+  "ca_bundle": [
+    "CA bundle (PEM)",
+    "CA 证书包（PEM）",
+    "CA 憑證包（PEM）",
+    "CA バンドル（PEM）",
+    "CA 번들(PEM)",
+    "Himpunan CA (PEM)"
+  ],
+  "caBundleHelp": [
+    "Certificates of private CAs in PEM, trusted alongside the public roots unless only this bundle is trusted. Up to 64 KB.",
+    "私有 CA 的 PEM 证书；除非选择只信任此证书包，否则与公共根证书一起信任。最多 64 KB。",
+    "私有 CA 的 PEM 憑證；除非選擇只信任此憑證包，否則與公共根憑證一起信任。最多 64 KB。",
+    "プライベート CA の PEM 証明書。このバンドルのみを信頼する設定でない限り、公開ルートと併せて信頼します。最大 64 KB。",
+    "사설 CA의 PEM 인증서입니다. 이 번들만 신뢰하도록 설정하지 않으면 공개 루트와 함께 신뢰합니다. 최대 64KB.",
+    "Sijil PEM CA persendirian, dipercayai bersama akar awam melainkan hanya himpunan ini dipercayai. Sehingga 64 KB."
+  ],
+  "ca_only": [
+    "Trust only this bundle",
+    "只信任此证书包",
+    "只信任此憑證包",
+    "このバンドルのみを信頼",
+    "이 번들만 신뢰",
+    "Percayai himpunan ini sahaja"
+  ],
+  "revocation": [
+    "Revocation check",
+    "吊销检查",
+    "撤銷檢查",
+    "失効確認",
+    "폐기 확인",
+    "Semakan pembatalan"
+  ],
+  "revocationHelp": [
+    "OCSP (stapled first) or CRL. Soft-fail: an undetermined status keeps the check up and shows why; hard-fail fails it. A revoked certificate always fails.",
+    "OCSP（优先使用装订响应）或 CRL。软失败：无法确定状态时检查保持正常并显示原因；硬失败则判定故障。已吊销的证书总是判定故障。",
+    "OCSP（優先使用裝訂回應）或 CRL。軟失敗：無法確定狀態時檢查保持正常並顯示原因；硬失敗則判定故障。已撤銷的憑證一律判定故障。",
+    "OCSP（ステープル優先）または CRL。ソフトフェイル: 状態が確定できない場合は正常のまま理由を表示し、ハードフェイルでは障害とします。失効した証明書は常に障害です。",
+    "OCSP(스테이플 우선) 또는 CRL. 소프트 실패: 상태를 확인할 수 없으면 정상으로 두고 이유를 표시하며, 하드 실패는 실패로 판정합니다. 폐기된 인증서는 항상 실패입니다.",
+    "OCSP (stapel dahulu) atau CRL. Gagal lembut: status yang tidak dapat ditentukan kekal sihat dan menunjukkan sebabnya; gagal keras menggagalkannya. Sijil yang dibatalkan sentiasa gagal."
+  ],
+  "revocation-off": [
+    "Off",
+    "关闭",
+    "關閉",
+    "オフ",
+    "끔",
+    "Mati"
+  ],
+  "revocation-soft": [
+    "Soft-fail",
+    "软失败",
+    "軟失敗",
+    "ソフトフェイル",
+    "소프트 실패",
+    "Gagal lembut"
+  ],
+  "revocation-hard": [
+    "Hard-fail",
+    "硬失败",
+    "硬失敗",
+    "ハードフェイル",
+    "하드 실패",
+    "Gagal keras"
+  ],
+  "certificateChain": [
+    "Certificate chain",
+    "证书链",
+    "憑證鏈",
+    "証明書チェーン",
+    "인증서 체인",
+    "Rantaian sijil"
+  ],
+  "chainLeaf": [
+    "Server certificate",
+    "服务器证书",
+    "伺服器憑證",
+    "サーバー証明書",
+    "서버 인증서",
+    "Sijil pelayan"
+  ],
+  "chainIntermediate": [
+    "Intermediate",
+    "中间证书",
+    "中繼憑證",
+    "中間証明書",
+    "중간 인증서",
+    "Perantara"
+  ],
+  "chainRoot": [
+    "Root sent by the server",
+    "服务器发送的根证书",
+    "伺服器傳送的根憑證",
+    "サーバーが送信したルート",
+    "서버가 보낸 루트",
+    "Akar dihantar oleh pelayan"
+  ],
+  "expiresFirst": [
+    "Expires first",
+    "最先到期",
+    "最先到期",
+    "最初に期限切れ",
+    "가장 먼저 만료",
+    "Tamat tempoh dahulu"
+  ],
+  "revocationStatus": [
+    "Revocation status",
+    "吊销状态",
+    "撤銷狀態",
+    "失効状態",
+    "폐기 상태",
+    "Status pembatalan"
+  ],
+  "revocation-good": [
+    "Not revoked",
+    "未吊销",
+    "未撤銷",
+    "失効していません",
+    "폐기되지 않음",
+    "Tidak dibatalkan"
+  ],
+  "revocation-revoked": [
+    "Revoked",
+    "已吊销",
+    "已撤銷",
+    "失効済み",
+    "폐기됨",
+    "Dibatalkan"
+  ],
+  "revocation-unknown": [
+    "Unknown",
+    "未知",
+    "未知",
+    "不明",
+    "알 수 없음",
+    "Tidak diketahui"
+  ],
+  "method-ocsp-stapled": [
+    "OCSP (stapled)",
+    "OCSP（装订）",
+    "OCSP（裝訂）",
+    "OCSP（ステープル）",
+    "OCSP(스테이플)",
+    "OCSP (stapel)"
+  ],
+  "method-ocsp": [
+    "OCSP",
+    "OCSP",
+    "OCSP",
+    "OCSP",
+    "OCSP",
+    "OCSP"
+  ],
+  "method-crl": [
+    "CRL",
+    "CRL",
+    "CRL",
+    "CRL",
+    "CRL",
+    "CRL"
+  ],
+  "revokedAt": [
+    "Revoked on",
+    "吊销时间",
+    "撤銷時間",
+    "失効日時",
+    "폐기 일시",
+    "Dibatalkan pada"
+  ],
+  "revokedReason": [
+    "Revocation reason",
+    "吊销原因",
+    "撤銷原因",
+    "失効理由",
+    "폐기 사유",
+    "Sebab pembatalan"
+  ],
+  "revokedSubject": [
+    "Revoked certificate",
+    "被吊销的证书",
+    "被撤銷的憑證",
+    "失効した証明書",
+    "폐기된 인증서",
+    "Sijil yang dibatalkan"
+  ],
+  "revocationCheckedAt": [
+    "Revocation checked at",
+    "吊销检查时间",
+    "撤銷檢查時間",
+    "失効確認日時",
+    "폐기 확인 시각",
+    "Pembatalan disemak pada"
+  ],
+  "revocationNextUpdate": [
+    "Next update",
+    "下次更新",
+    "下次更新",
+    "次回更新",
+    "다음 업데이트",
+    "Kemas kini seterusnya"
+  ],
+  "caBundleTooLarge": [
+    "The CA bundle exceeds {{limit}} KB or 100 certificates.",
+    "CA 证书包超过 {{limit}} KB 或 100 个证书。",
+    "CA 憑證包超過 {{limit}} KB 或 100 個憑證。",
+    "CA バンドルが {{limit}} KB または 100 件の証明書を超えています。",
+    "CA 번들이 {{limit}}KB 또는 인증서 100개를 초과합니다.",
+    "Himpunan CA melebihi {{limit}} KB atau 100 sijil."
+  ],
+  "caBundleInvalid": [
+    "The CA bundle has no PEM certificate (-----BEGIN CERTIFICATE-----).",
+    "CA 证书包中没有 PEM 证书（-----BEGIN CERTIFICATE-----）。",
+    "CA 憑證包中沒有 PEM 憑證（-----BEGIN CERTIFICATE-----）。",
+    "CA バンドルに PEM 証明書（-----BEGIN CERTIFICATE-----）がありません。",
+    "CA 번들에 PEM 인증서(-----BEGIN CERTIFICATE-----)가 없습니다.",
+    "Himpunan CA tiada sijil PEM (-----BEGIN CERTIFICATE-----)."
+  ],
+  "caBundleCertificateInvalid": [
+    "Certificate {{index}} in the CA bundle cannot be read as a CA certificate.",
+    "CA 证书包中的第 {{index}} 个证书无法作为 CA 证书读取。",
+    "CA 憑證包中的第 {{index}} 個憑證無法作為 CA 憑證讀取。",
+    "CA バンドルの {{index}} 番目の証明書を CA 証明書として読み取れません。",
+    "CA 번들의 {{index}}번째 인증서를 CA 인증서로 읽을 수 없습니다.",
+    "Sijil ke-{{index}} dalam himpunan CA tidak dapat dibaca sebagai sijil CA."
+  ],
+  "caBundlePrivateKey": [
+    "The CA bundle contains a private key. Paste certificates only.",
+    "CA 证书包中包含私钥，请只粘贴证书。",
+    "CA 憑證包中包含私鑰，請只貼上憑證。",
+    "CA バンドルに秘密鍵が含まれています。証明書のみを貼り付けてください。",
+    "CA 번들에 개인 키가 포함되어 있습니다. 인증서만 붙여 넣으십시오.",
+    "Himpunan CA mengandungi kunci peribadi. Tampal sijil sahaja."
+  ],
+  "caBundleRequired": [
+    "Trusting only the CA bundle requires a bundle.",
+    "只信任 CA 证书包时必须提供证书包。",
+    "只信任 CA 憑證包時必須提供憑證包。",
+    "CA バンドルのみを信頼するにはバンドルが必要です。",
+    "CA 번들만 신뢰하려면 번들이 필요합니다.",
+    "Mempercayai himpunan CA sahaja memerlukan himpunan."
+  ],
+  "intermediateExpired": [
+    "An intermediate certificate has expired.",
+    "中间证书已过期。",
+    "中繼憑證已過期。",
+    "中間証明書の有効期限が切れています。",
+    "중간 인증서가 만료되었습니다.",
+    "Sijil perantara telah tamat tempoh."
+  ],
+  "intermediateExpiring": [
+    "An intermediate certificate expires in {{days}} days (critical).",
+    "中间证书将在 {{days}} 天后过期（紧急）。",
+    "中繼憑證將在 {{days}} 天後過期（緊急）。",
+    "中間証明書は {{days}} 日後に期限切れになります（緊急）。",
+    "중간 인증서가 {{days}}일 후 만료됩니다(긴급).",
+    "Sijil perantara tamat tempoh dalam {{days}} hari (kritikal)."
+  ],
+  "intermediateWarning": [
+    "An intermediate certificate expires in {{days}} days.",
+    "中间证书将在 {{days}} 天后过期。",
+    "中繼憑證將在 {{days}} 天後過期。",
+    "中間証明書は {{days}} 日後に期限切れになります。",
+    "중간 인증서가 {{days}}일 후 만료됩니다.",
+    "Sijil perantara tamat tempoh dalam {{days}} hari."
+  ],
+  "certificateRevoked": [
+    "Certificate was revoked on {{date}}.",
+    "证书已于 {{date}} 被吊销。",
+    "憑證已於 {{date}} 被撤銷。",
+    "証明書は {{date}} に失効しました。",
+    "인증서가 {{date}}에 폐기되었습니다.",
+    "Sijil telah dibatalkan pada {{date}}."
+  ],
+  "revocationUnknown": [
+    "Revocation status unknown: {{detail}}",
+    "吊销状态未知：{{detail}}",
+    "撤銷狀態未知：{{detail}}",
+    "失効状態が不明です: {{detail}}",
+    "폐기 상태를 알 수 없음: {{detail}}",
+    "Status pembatalan tidak diketahui: {{detail}}"
+  ],
+  "revocationNoSource": [
+    "the certificate names no OCSP responder or CRL.",
+    "证书未提供 OCSP 响应程序或 CRL。",
+    "憑證未提供 OCSP 回應程式或 CRL。",
+    "証明書に OCSP レスポンダーも CRL もありません。",
+    "인증서에 OCSP 응답자나 CRL이 없습니다.",
+    "sijil tidak menamakan penjawab OCSP atau CRL."
+  ],
+  "revocationUnavailable": [
+    "the OCSP responder or CRL could not be reached.",
+    "无法访问 OCSP 响应程序或 CRL。",
+    "無法存取 OCSP 回應程式或 CRL。",
+    "OCSP レスポンダーまたは CRL に接続できません。",
+    "OCSP 응답자 또는 CRL에 연결할 수 없습니다.",
+    "penjawab OCSP atau CRL tidak dapat dicapai."
+  ],
+  "revocationTooLarge": [
+    "the OCSP response or CRL exceeds the size limit.",
+    "OCSP 响应或 CRL 超过大小限制。",
+    "OCSP 回應或 CRL 超過大小限制。",
+    "OCSP 応答または CRL がサイズ上限を超えています。",
+    "OCSP 응답 또는 CRL이 크기 제한을 초과합니다.",
+    "respons OCSP atau CRL melebihi had saiz."
+  ],
+  "revocationResponseInvalid": [
+    "the OCSP response or CRL is malformed or not for this certificate.",
+    "OCSP 响应或 CRL 格式错误或不属于此证书。",
+    "OCSP 回應或 CRL 格式錯誤或不屬於此憑證。",
+    "OCSP 応答または CRL の形式が不正か、この証明書のものではありません。",
+    "OCSP 응답 또는 CRL의 형식이 잘못되었거나 이 인증서에 대한 것이 아닙니다.",
+    "respons OCSP atau CRL rosak atau bukan untuk sijil ini."
+  ],
+  "revocationSignatureInvalid": [
+    "the OCSP response or CRL is not signed by the issuer.",
+    "OCSP 响应或 CRL 不是由签发者签名。",
+    "OCSP 回應或 CRL 並非由簽發者簽署。",
+    "OCSP 応答または CRL が発行者によって署名されていません。",
+    "OCSP 응답 또는 CRL이 발급자의 서명이 아닙니다.",
+    "respons OCSP atau CRL tidak ditandatangani oleh pengeluar."
+  ],
+  "revocationStale": [
+    "the OCSP response or CRL is out of date.",
+    "OCSP 响应或 CRL 已过期。",
+    "OCSP 回應或 CRL 已過期。",
+    "OCSP 応答または CRL が古くなっています。",
+    "OCSP 응답 또는 CRL이 오래되었습니다.",
+    "respons OCSP atau CRL sudah lapuk."
+  ],
+  "revocationResponderError": [
+    "the OCSP responder returned an error.",
+    "OCSP 响应程序返回错误。",
+    "OCSP 回應程式傳回錯誤。",
+    "OCSP レスポンダーがエラーを返しました。",
+    "OCSP 응답자가 오류를 반환했습니다.",
+    "penjawab OCSP memulangkan ralat."
+  ],
+  "revocationNotKnown": [
+    "the OCSP responder does not know this certificate.",
+    "OCSP 响应程序不认识此证书。",
+    "OCSP 回應程式不認得此憑證。",
+    "OCSP レスポンダーはこの証明書を把握していません。",
+    "OCSP 응답자가 이 인증서를 알지 못합니다.",
+    "penjawab OCSP tidak mengenali sijil ini."
+  ],
+  "revocationIssuerMissing": [
+    "the issuer certificate is not available.",
+    "无法获得签发者证书。",
+    "無法取得簽發者憑證。",
+    "発行者の証明書がありません。",
+    "발급자 인증서를 사용할 수 없습니다.",
+    "sijil pengeluar tidak tersedia."
+  ],
+  "certificate-revoked": [
+    "Revoked",
+    "已吊销",
+    "已撤銷",
+    "失効済み",
+    "폐기됨",
+    "Dibatalkan"
+  ],
+  "certificate-revocation-unknown": [
+    "Revocation unknown",
+    "吊销状态未知",
+    "撤銷狀態未知",
+    "失効状態不明",
+    "폐기 상태 알 수 없음",
+    "Pembatalan tidak diketahui"
   ]
 }
