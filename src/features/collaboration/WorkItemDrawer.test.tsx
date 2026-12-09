@@ -44,10 +44,13 @@ it("puts collaboration between conversations and applications", () => {
   expect(keys.slice(keys.indexOf("conversations"), keys.indexOf("conversations") + 3)).toEqual(["conversations", "collaboration", "deploy"]);
   const group = nav.find(g => g.key === "collaboration")!;
   expect(group.label).toBe("协作");
+  // Milestones and iterations are tabs of the roadmap.
+  for (const key of ["milestones", "iterations"]) expect(group.items.find(i => i.key === key)).toMatchObject({ hidden: true, parent: "roadmap" });
   expect(group.items.map(i => [i.key, i.resource, i.params?.view, i.permission])).toEqual([
     ["overview", "work-items", "overview", "collaboration.read"],
     ["board", "work-items", "board", "collaboration.read"],
     ["calendar", "work-items", "calendar", "collaboration.read"],
+    ["roadmap", "work-items", "roadmap", "collaboration.read"],
     ["milestones", "work-items", "milestones", "collaboration.read"],
     ["iterations", "work-items", "iterations", "collaboration.read"],
     ["goals", "work-items", "goals", "collaboration.read"],

@@ -120,7 +120,7 @@ async fn iteration_tallies(
 
 fn milestone_json(m: &milestones::Model) -> Value {
     json!({
-        "id": Id::from(m.id), "name": m.name, "description": m.description, "status": m.status,
+        "id": Id::from(m.id), "name": m.name, "version": m.version, "description": m.description, "status": m.status,
         "start_date": m.start_date, "due_date": m.due_date,
         "created_at": m.created_at, "updated_at": m.updated_at,
     })
@@ -129,7 +129,7 @@ fn milestone_json(m: &milestones::Model) -> Value {
 fn iteration_json(i: &iterations::Model, milestone: Option<&str>, tally: Tally) -> Value {
     json!({
         "id": Id::from(i.id), "milestone_id": Id::from(i.milestone_id), "milestone_name": milestone,
-        "name": i.name, "description": i.description, "status": i.status,
+        "name": i.name, "version": i.version, "description": i.description, "status": i.status,
         "start_date": i.start_date, "due_date": i.due_date,
         "created_at": i.created_at, "updated_at": i.updated_at,
         "stats": tally.json(),
@@ -140,6 +140,8 @@ fn iteration_json(i: &iterations::Model, milestone: Option<&str>, tally: Tally) 
 #[serde(deny_unknown_fields)]
 pub struct PlanBody {
     name: Option<String>,
+    /// Optional version label shown on the roadmap, e.g. 1.0.0 or 0.3.
+    version: Option<String>,
     description: Option<String>,
     status: Option<String>,
     start_date: Option<String>,
@@ -150,6 +152,7 @@ pub struct PlanBody {
 
 struct Plan {
     name: String,
+    version: String,
     description: String,
     status: String,
     start_date: String,
@@ -161,6 +164,9 @@ impl Plan {
     fn apply(mut self, body: PlanBody) -> Plan {
         if let Some(v) = body.name {
             self.name = v.trim().to_owned();
+        }
+        if let Some(v) = body.version {
+            self.version = v.trim().to_owned();
         }
         if let Some(v) = body.description {
             self.description = v;
@@ -181,6 +187,7 @@ impl Plan {
     }
     fn check(&self, statuses: &[&str], dated: bool) -> Result<()> {
         let ok = (1..=200).contains(&self.name.chars().count())
+            && self.version.chars().count() <= 40
             && self.description.chars().count() <= 20_000
             && statuses.contains(&self.status.as_str())
             && [&self.start_date, &self.due_date]
@@ -260,6 +267,7 @@ pub async fn create_milestone(
     }
     let plan = Plan {
         name: String::new(),
+        version: String::new(),
         description: String::new(),
         status: "planned".into(),
         start_date: String::new(),
@@ -274,6 +282,7 @@ pub async fn create_milestone(
         id: i64::from(s.next_id()?),
         workspace_id: i64::from(scope.workspace_id),
         name: plan.name,
+        version: plan.version,
         description: plan.description,
         status: plan.status,
         start_date: plan.start_date,
@@ -306,6 +315,7 @@ pub async fn update_milestone(
         .ok_or_else(ApiError::missing)?;
     let plan = Plan {
         name: row.name.clone(),
+        version: row.version.clone(),
         description: row.description.clone(),
         status: row.status.clone(),
         start_date: row.start_date.clone(),
@@ -316,6 +326,7 @@ pub async fn update_milestone(
     plan.check(&MILESTONE_STATUSES, false)?;
     let mut active = row.into_active_model();
     active.name = Set(plan.name);
+    active.version = Set(plan.version);
     active.description = Set(plan.description);
     active.status = Set(plan.status);
     active.start_date = Set(plan.start_date);
@@ -446,6 +457,7 @@ pub async fn create_iteration(
     scope.require("collaboration.create")?;
     let plan = Plan {
         name: String::new(),
+        version: String::new(),
         description: String::new(),
         status: "planned".into(),
         start_date: String::new(),
@@ -461,6 +473,7 @@ pub async fn create_iteration(
         id: i64::from(s.next_id()?),
         workspace_id: i64::from(scope.workspace_id),
         name: plan.name,
+        version: plan.version,
         description: plan.description,
         status: plan.status,
         start_date: plan.start_date,
@@ -499,6 +512,7 @@ pub async fn update_iteration(
         .ok_or_else(ApiError::missing)?;
     let plan = Plan {
         name: row.name.clone(),
+        version: row.version.clone(),
         description: row.description.clone(),
         status: row.status.clone(),
         start_date: row.start_date.clone(),
@@ -512,6 +526,7 @@ pub async fn update_iteration(
     }
     let mut active = row.into_active_model();
     active.name = Set(plan.name);
+    active.version = Set(plan.version);
     active.description = Set(plan.description);
     active.status = Set(plan.status);
     active.start_date = Set(plan.start_date);

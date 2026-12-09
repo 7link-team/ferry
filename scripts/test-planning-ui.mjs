@@ -1,8 +1,8 @@
 /**
- * Delivery planning end to end: a milestone from the milestones list,
- * iterations under it with suggested dates, planning tasks from the pool,
- * burndown, carrying unfinished work over, scheduling a requirement, phone
- * layout.
+ * Delivery planning end to end: a versioned milestone from the roadmap,
+ * iterations toward it with suggested dates, the roadmap fishbone with
+ * parallel rows, planning tasks from the pool, burndown, carrying unfinished
+ * work over, scheduling a requirement, phone layout.
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -68,17 +68,22 @@ try {
   const today = new Date().toISOString().slice(0, 10);
   const plus = days => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
 
-  // The old roadmap link opens the milestones list, which starts empty.
+  // The roadmap starts empty and creates a versioned milestone.
   await page.goto(`${origin}${base}?view=roadmap`);
-  await page.getByText('还没有里程碑', { exact: false }).waitFor();
-  assert.equal(await page.locator('a[href*="view=roadmap"]').count(), 0, 'no roadmap entry');
+  await page.getByText('还没有计划').waitFor();
+  // Milestones and iterations are tabs of the roadmap, not menu entries.
+  const tabs = page.getByRole('navigation', { name: /路线图/ });
+  assert.deepEqual(await tabs.getByRole('link').allTextContents(), ['路线图', '里程碑', '迭代']);
   await page.getByRole('button', { name: '新建里程碑' }).click();
   let dialog = page.locator('[data-plan-dialog="milestones"]');
   await dialog.getByLabel('名称').fill('v1.0 上线');
+  await dialog.getByLabel('版本号').fill('1.0.0');
   await dialog.getByLabel('截止日期').fill(plus(40));
   await dialog.getByRole('button', { name: '创建' }).click();
   await dialog.waitFor({ state: 'detached' });
-  await page.locator('[data-resource-list]').getByText('v1.0 上线').waitFor();
+  await page.locator('[data-roadmap-milestone]').getByText('v1.0 上线 · 1.0.0').waitFor();
+  await tabs.getByRole('link', { name: '里程碑' }).click();
+  await page.locator('[data-resource-list]').getByText('1.0.0').waitFor();
 
   // Iterations: create the first one with suggested dates under the milestone.
   await page.goto(`${origin}${base}?view=iterations`);
@@ -157,18 +162,44 @@ try {
   await page.locator('[data-resource-list]').getByText('v1.0 上线').waitFor();
   await shot('milestones');
 
+  // Roadmap fishbone: the milestone with its iterations; "+" adds the next one after them.
+  await page.goto(`${origin}${base}?view=roadmap`);
+  const bars = page.locator('[data-roadmap-iteration]');
+  await bars.nth(1).waitFor();
+  assert.equal(await bars.count(), 2);
+  await page.getByRole('button', { name: '为“v1.0 上线”新建迭代' }).click();
+  dialog = page.locator('[data-plan-dialog="iterations"]');
+  assert.equal(await dialog.getByLabel('开始日期').inputValue(), plus(28));
+  assert.match(await dialog.locator('#plan-milestone option:checked').textContent(), /v1\.0 上线/);
+  await dialog.getByLabel('版本号').fill('0.3');
+  await dialog.getByRole('button', { name: '创建' }).click();
+  await dialog.waitFor({ state: 'detached' });
+  await bars.filter({ hasText: '0.3' }).waitFor();
+  // A parallel iteration (overlapping the first) gets its own row.
+  await post(`${root}/iterations`, { name: '前端迭代', milestone_id: milestone, start_date: plus(1), due_date: plus(14) });
+  await page.reload();
+  await bars.filter({ hasText: '前端迭代' }).waitFor();
+  const tops = await bars.evaluateAll(nodes => nodes.map(node => [node.textContent, node.getBoundingClientRect().top]));
+  const top = name => tops.find(([text]) => text.includes(name))[1];
+  assert(top('前端迭代') > top('迭代 1'), 'parallel iteration in a second row');
+  assert.equal(top('迭代 2'), top('迭代 1'), 'sequential iterations share a row');
+  await shot('roadmap');
+  // A bar opens its iteration.
+  await bars.filter({ hasText: '迭代 2' }).click();
+  await page.locator('[data-iteration]').waitFor();
+
   // Phone: milestones and iteration fit.
   const phone = await browser.newContext({ locale: 'zh-CN', viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   await phone.addCookies(await context.cookies());
   const small = await phone.newPage();
-  for (const view of ['milestones', 'iterations']) {
+  for (const view of ['roadmap', 'milestones', 'iterations']) {
     await small.goto(`${origin}${base}?view=${view}`);
     await small.waitForLoadState('networkidle').catch(() => {});
     assert(await small.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), `${view} fits a phone`);
     await shot(`phone-${view}`, small);
   }
   await phone.close();
-  console.log('milestones, iterations, pool, burndown and carry-over verified');
+  console.log('roadmap, milestones, iterations, pool, burndown and carry-over verified');
 } finally {
   await browser?.close();
   await vite?.close();

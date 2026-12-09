@@ -35,7 +35,7 @@ export function PlanDialog({ workspace, kind, value, milestones, permissions, on
   const existing = value.id ?? null;
   const iteration = kind === "iterations";
   const [draft, setDraft] = useState<PlanInput>({
-    name: value.name ?? "", description: value.description ?? "", status: value.status ?? "planned",
+    name: value.name ?? "", version: value.version ?? "", description: value.description ?? "", status: value.status ?? "planned",
     start_date: value.start_date ?? "", due_date: value.due_date ?? "",
     ...(iteration ? { milestone_id: value.milestone_id ?? "0" } : {}),
   });
@@ -68,8 +68,11 @@ export function PlanDialog({ workspace, kind, value, milestones, permissions, on
         </div>
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto px-4 py-3 sm:grid-cols-2">
           {error && <InlineAlert className="sm:col-span-2" onDismiss={() => setError("")}>{error}</InlineAlert>}
-          <Field id="plan-name" label={ct("plan.name")} wide>
+          <Field id="plan-name" label={ct("plan.name")}>
             <Input id="plan-name" className="min-h-11 sm:min-h-9" maxLength={200} required readOnly={!editable} value={draft.name ?? ""} onChange={event => patch({ name: event.target.value })} />
+          </Field>
+          <Field id="plan-version" label={ct("plan.version")}>
+            <Input id="plan-version" className="min-h-11 sm:min-h-9" maxLength={40} placeholder={iteration ? "0.3" : "1.0.0"} readOnly={!editable} value={draft.version ?? ""} onChange={event => patch({ version: event.target.value })} />
           </Field>
           {iteration && <Field id="plan-milestone" label={ct("plan.milestone")}>
             <select id="plan-milestone" className={control} disabled={!editable} value={draft.milestone_id ?? "0"} onChange={event => patch({ milestone_id: event.target.value })}>

@@ -2032,10 +2032,13 @@ mod planning_flow {
             &s,
             admin(1),
             "milestones",
-            json!({"name":"v1.0","due_date":"2026-12-31"}),
+            json!({"name":"v1.0","version":" 1.0.0 ","due_date":"2026-12-31"}),
         )
         .await
         .unwrap();
+        // The version label is optional, trimmed and short.
+        assert_eq!(v1["version"], "1.0.0");
+        assert!(plan(&s, admin(1), "milestones", json!({"name":"x","version":"9".repeat(41)})).await.is_err());
         // An iteration needs both dates and a live milestone.
         assert!(
             plan(
@@ -2048,7 +2051,8 @@ mod planning_flow {
             .is_err()
         );
         assert!(plan(&s, admin(1), "iterations", json!({"name":"S1","milestone_id":"999","start_date":"2026-12-01","due_date":"2026-12-14"})).await.is_err());
-        let s1 = plan(&s, admin(1), "iterations", json!({"name":"S1","milestone_id":v1["id"],"start_date":"2026-12-01","due_date":"2026-12-14"})).await.unwrap();
+        let s1 = plan(&s, admin(1), "iterations", json!({"name":"S1","version":"0.1","milestone_id":v1["id"],"start_date":"2026-12-01","due_date":"2026-12-14"})).await.unwrap();
+        assert_eq!(s1["version"], "0.1");
         let s2 = plan(&s, admin(1), "iterations", json!({"name":"S2","milestone_id":v1["id"],"start_date":"2026-12-15","due_date":"2026-12-28"})).await.unwrap();
         assert!(
             plan(&s, viewer(1), "milestones", json!({"name":"x"}))

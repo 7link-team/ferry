@@ -3537,7 +3537,7 @@
     "source": "crates/server/src/collaboration/mod.rs",
     "signature": "async fn create_iteration(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(body): Json<PlanBody>,\n) -> Result<(StatusCode, Json<Value>)>",
     "definitions": [
-      "struct PlanBody {\n    name: Option<String>,\n    description: Option<String>,\n    status: Option<String>,\n    start_date: Option<String>,\n    due_date: Option<String>,\n    /// Iterations only: the milestone they belong to.\n    milestone_id: Option<Id>,\n}"
+      "struct PlanBody {\n    name: Option<String>,\n    /// Optional version label shown on the roadmap, e.g. 1.0.0 or 0.3.\n    version: Option<String>,\n    description: Option<String>,\n    status: Option<String>,\n    start_date: Option<String>,\n    due_date: Option<String>,\n    /// Iterations only: the milestone they belong to.\n    milestone_id: Option<Id>,\n}"
     ],
     "permission_checks": [
       "collaboration.create"
@@ -3576,7 +3576,7 @@
     "source": "crates/server/src/collaboration/mod.rs",
     "signature": "async fn update_iteration(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<PlanBody>,\n) -> Result<Json<Value>>",
     "definitions": [
-      "struct PlanBody {\n    name: Option<String>,\n    description: Option<String>,\n    status: Option<String>,\n    start_date: Option<String>,\n    due_date: Option<String>,\n    /// Iterations only: the milestone they belong to.\n    milestone_id: Option<Id>,\n}"
+      "struct PlanBody {\n    name: Option<String>,\n    /// Optional version label shown on the roadmap, e.g. 1.0.0 or 0.3.\n    version: Option<String>,\n    description: Option<String>,\n    status: Option<String>,\n    start_date: Option<String>,\n    due_date: Option<String>,\n    /// Iterations only: the milestone they belong to.\n    milestone_id: Option<Id>,\n}"
     ],
     "permission_checks": [
       "collaboration.update"
@@ -4158,7 +4158,7 @@
     "source": "crates/server/src/collaboration/mod.rs",
     "signature": "async fn create_milestone(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(body): Json<PlanBody>,\n) -> Result<(StatusCode, Json<Value>)>",
     "definitions": [
-      "struct PlanBody {\n    name: Option<String>,\n    description: Option<String>,\n    status: Option<String>,\n    start_date: Option<String>,\n    due_date: Option<String>,\n    /// Iterations only: the milestone they belong to.\n    milestone_id: Option<Id>,\n}"
+      "struct PlanBody {\n    name: Option<String>,\n    /// Optional version label shown on the roadmap, e.g. 1.0.0 or 0.3.\n    version: Option<String>,\n    description: Option<String>,\n    status: Option<String>,\n    start_date: Option<String>,\n    due_date: Option<String>,\n    /// Iterations only: the milestone they belong to.\n    milestone_id: Option<Id>,\n}"
     ],
     "permission_checks": [
       "collaboration.create"
@@ -4197,7 +4197,7 @@
     "source": "crates/server/src/collaboration/mod.rs",
     "signature": "async fn update_milestone(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<PlanBody>,\n) -> Result<Json<Value>>",
     "definitions": [
-      "struct PlanBody {\n    name: Option<String>,\n    description: Option<String>,\n    status: Option<String>,\n    start_date: Option<String>,\n    due_date: Option<String>,\n    /// Iterations only: the milestone they belong to.\n    milestone_id: Option<Id>,\n}"
+      "struct PlanBody {\n    name: Option<String>,\n    /// Optional version label shown on the roadmap, e.g. 1.0.0 or 0.3.\n    version: Option<String>,\n    description: Option<String>,\n    status: Option<String>,\n    start_date: Option<String>,\n    due_date: Option<String>,\n    /// Iterations only: the milestone they belong to.\n    milestone_id: Option<Id>,\n}"
     ],
     "permission_checks": [
       "collaboration.update"

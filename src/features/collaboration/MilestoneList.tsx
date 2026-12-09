@@ -16,6 +16,7 @@ export function milestoneListConfig(onOpen: (row: Milestone) => void): ListConfi
     ],
     columns: [
       { key: "name", label: ct("plan.name"), render: row => <span className="min-w-0 truncate font-medium" title={row.name}>{row.name}</span> },
+      { key: "version", label: ct("plan.version"), width: 100, render: row => row.version || "—" },
       { key: "status", label: ct("plan.status"), width: 110, render: row => ct(`plan.status.${row.status}`) },
       { key: "start_date", label: ct("plan.start"), width: 120, sortable: true, render: row => row.start_date ? dayLabel(row.start_date, { year: "numeric", month: "short", day: "numeric" }) : "—" },
       { key: "due_date", label: ct("plan.due"), width: 120, sortable: true, render: row => row.due_date ? dayLabel(row.due_date, { year: "numeric", month: "short", day: "numeric" }) : "—" },

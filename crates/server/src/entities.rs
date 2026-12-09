@@ -3045,6 +3045,8 @@ pub mod milestones {
         pub id: i64,
         pub workspace_id: i64,
         pub name: String,
+        /// Optional version label, e.g. 1.0.0.
+        pub version: String,
         pub description: String,
         pub status: String,
         pub start_date: String,
@@ -3070,6 +3072,8 @@ pub mod iterations {
         pub id: i64,
         pub workspace_id: i64,
         pub name: String,
+        /// Optional version label, e.g. 1.0.0.
+        pub version: String,
         pub description: String,
         pub status: String,
         pub start_date: String,

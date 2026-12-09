@@ -10,10 +10,10 @@ export const SEVERITIES = ["critical", "major", "minor"] as const;
  * glance with quick actions; each type then has its own managed list.
  */
 export const VIEW_SECTIONS = ["overview", "board", "calendar"] as const;
-export const PLAN_SECTIONS = ["milestones", "iterations"] as const;
+export const PLAN_SECTIONS = ["roadmap", "milestones", "iterations"] as const;
 export const SECTIONS = [...VIEW_SECTIONS, ...PLAN_SECTIONS, ...KINDS, "knowledge", "files"] as const;
 /** Each section's menu key, which is also its `?view=` value. */
-export const SECTION_KEYS = { overview: "overview", board: "board", calendar: "calendar", goal: "goals", requirement: "requirements", task: "tasks", defect: "defects", knowledge: "knowledge", files: "files", iterations: "iterations", milestones: "milestones" } as const;
+export const SECTION_KEYS = { overview: "overview", board: "board", calendar: "calendar", goal: "goals", requirement: "requirements", task: "tasks", defect: "defects", knowledge: "knowledge", files: "files", roadmap: "roadmap", iterations: "iterations", milestones: "milestones" } as const;
 
 export type Kind = typeof KINDS[number];
 /** Goals and requirements hold other items; their progress comes from them. */
@@ -121,6 +121,8 @@ export const ITERATION_STATUSES = ["planned", "active", "done"] as const;
 export interface Milestone {
   id: string;
   name: string;
+  /** Optional version label, e.g. 1.0.0. */
+  version: string;
   description: string;
   status: typeof MILESTONE_STATUSES[number];
   start_date: string;
@@ -136,6 +138,8 @@ export interface Iteration {
   milestone_id: string;
   milestone_name: string | null;
   name: string;
+  /** Optional version label, e.g. 0.3. */
+  version: string;
   description: string;
   status: typeof ITERATION_STATUSES[number];
   start_date: string;
@@ -143,6 +147,15 @@ export interface Iteration {
   created_at: number;
   updated_at: number;
   stats: PlanStats;
+}
+
+export type RoadmapItem = Pick<WorkItem, "id" | "number" | "kind" | "title" | "status" | "progress" | "due_date" | "start_date" | "parent_id" | "overdue">;
+/** Milestones with their iterations on one time line, plus iterations with no milestone. */
+export interface Roadmap {
+  today: string;
+  milestones: (Milestone & { iterations: Iteration[]; items: RoadmapItem[] })[];
+  loose_iterations: Iteration[];
+  unscheduled: RoadmapItem[];
 }
 
 /** The iteration running today, else the next one, else the latest. */

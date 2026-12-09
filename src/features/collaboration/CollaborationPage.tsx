@@ -12,6 +12,7 @@ import { IterationsView } from "./IterationsView";
 import { iterationListConfig, nextIteration } from "./IterationList";
 import { milestoneListConfig } from "./MilestoneList";
 import { PlanDialog, type PlanKind, type PlanValue } from "./PlanDialog";
+import { RoadmapView } from "./RoadmapView";
 import { KindIcon } from "./StatusBadge";
 import { collaborationApi } from "./api";
 import { AssigneePicker } from "./AssigneePicker";
@@ -145,6 +146,11 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
 
   const plan = (kind: PlanKind, value: PlanValue) => setPlanning({ kind, value });
   const planDialog = planning && <PlanDialog workspace={workspace} kind={planning.kind} value={planning.value} milestones={milestones} permissions={permissions} onClose={() => setPlanning(null)} onSaved={changed} />;
+  if (section === "roadmap") return <>
+    {alert}
+    <RoadmapView workspace={workspace} permissions={permissions} refreshKey={refreshKey} plan={plan} openIteration={id => goTo("iterations", { iteration: id })} />
+    {planDialog}
+  </>;
   // Iterations are a list like milestones; a row opens that iteration's board.
   if (section === "iterations" && !iterationId) return <div className="flex min-h-min min-w-0 flex-col gap-2">
     {alert}

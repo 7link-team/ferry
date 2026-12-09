@@ -1,0 +1,192 @@
+import { Diamond, Plus } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { cn } from "cn";
+import { errorText } from "../../shared/api/api";
+import { useAutoRefresh } from "../../shared/api/use-auto-refresh";
+import { Button } from "../../shared/ui/button";
+import { InlineAlert, RetryButton } from "../../shared/ui/inline-alert";
+import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
+import { usePhone } from "../../shared/ui/use-phone";
+import { collaborationApi } from "./api";
+import { addDays, dayLabel } from "./dates";
+import { nextIteration } from "./IterationList";
+import { ProgressBar, type PlanKind, type PlanValue } from "./PlanDialog";
+import { ct, type Iteration, type Milestone, type Roadmap } from "./types";
+
+const dayNumber = (day: string) => Date.parse(`${day}T00:00:00Z`) / 86_400_000;
+const short = (day: string) => dayLabel(day, { month: "short", day: "numeric" });
+
+/** One colour per milestone, repeated; iterations with no milestone are grey. */
+const TONES = [
+  { bar: "border-sky-500/60 bg-sky-500/10", fill: "bg-sky-500/25", mark: "text-sky-600 dark:text-sky-400", line: "border-sky-500/50" },
+  { bar: "border-emerald-500/60 bg-emerald-500/10", fill: "bg-emerald-500/25", mark: "text-emerald-600 dark:text-emerald-400", line: "border-emerald-500/50" },
+  { bar: "border-amber-500/60 bg-amber-500/10", fill: "bg-amber-500/25", mark: "text-amber-600 dark:text-amber-400", line: "border-amber-500/50" },
+  { bar: "border-violet-500/60 bg-violet-500/10", fill: "bg-violet-500/25", mark: "text-violet-600 dark:text-violet-400", line: "border-violet-500/50" },
+  { bar: "border-rose-500/60 bg-rose-500/10", fill: "bg-rose-500/25", mark: "text-rose-600 dark:text-rose-400", line: "border-rose-500/50" },
+] as const;
+const LOOSE = { bar: "border-border bg-muted", fill: "bg-muted-foreground/20", mark: "text-muted-foreground", line: "border-border" };
+type Tone = typeof TONES[number] | typeof LOOSE;
+
+/** The span the time line shows: every dated milestone and iteration, and today. */
+export function roadmapRange(map: Roadmap): { from: string; to: string } {
+  const days = [map.today];
+  for (const m of map.milestones) {
+    if (m.start_date) days.push(m.start_date);
+    if (m.due_date) days.push(m.due_date);
+    for (const i of m.iterations) days.push(i.start_date, i.due_date);
+  }
+  for (const i of map.loose_iterations) days.push(i.start_date, i.due_date);
+  const sorted = days.filter(Boolean).sort();
+  const from = addDays(sorted[0]!, -7), to = addDays(sorted[sorted.length - 1]!, 14);
+  return { from: `${from.slice(0, 8)}01`, to };
+}
+
+/**
+ * Rows for iteration bars: each goes into the first row it does not overlap,
+ * so iterations run in parallel only when their dates really overlap.
+ */
+export function laneOf<T extends { start_date: string; due_date: string }>(items: T[]): { item: T; lane: number }[] {
+  const ends: string[] = [];
+  return [...items].sort((a, b) => a.start_date.localeCompare(b.start_date) || a.due_date.localeCompare(b.due_date)).map(item => {
+    let lane = ends.findIndex(end => end < item.start_date);
+    if (lane < 0) { lane = ends.length; ends.push(item.due_date); } else ends[lane] = item.due_date;
+    return { item, lane };
+  });
+}
+
+function months(from: string, to: string) {
+  const out: string[] = [];
+  const date = new Date(`${from.slice(0, 8)}01T00:00:00Z`);
+  while (date.toISOString().slice(0, 10) <= to) { out.push(date.toISOString().slice(0, 10)); date.setUTCMonth(date.getUTCMonth() + 1); }
+  return out;
+}
+
+const label = (name: string, version: string) => version ? `${name} · ${version}` : name;
+
+/**
+ * The roadmap as a fishbone: milestones are the points on one time line, the
+ * iterations leading to each hang below it as bars in that milestone's
+ * colour, in parallel rows when their dates overlap. Everything is edited
+ * from here; the milestone and iteration lists are the next tabs.
+ */
+export function RoadmapView({ workspace, permissions, refreshKey, plan, openIteration }: {
+  workspace: string;
+  permissions: Set<string>;
+  refreshKey: number;
+  plan: (kind: PlanKind, value: PlanValue) => void;
+  openIteration: (id: string) => void;
+}) {
+  const phone = usePhone();
+  const [map, setMap] = useState<Roadmap | null>(null);
+  const [error, setError] = useState("");
+  const load = useCallback(async () => {
+    try { setMap(await collaborationApi.roadmap(workspace)); setError(""); }
+    catch (failure) { setError(errorText(failure)); }
+  }, [workspace]);
+  useEffect(() => { void load(); }, [load, refreshKey]);
+  useAutoRefresh(60, load);
+  const canCreate = permissions.has("collaboration.create");
+
+  if (!map) return error ? <InlineAlert action={<RetryButton onClick={() => void load()} />}>{error}</InlineAlert> : <LoadingSkeleton />;
+  const milestones = [...map.milestones].sort((a, b) => (a.due_date || "9999").localeCompare(b.due_date || "9999"));
+  const iterations = [...milestones.flatMap(m => m.iterations), ...map.loose_iterations];
+  const toneOf = new Map<string, Tone>(milestones.map((m, index) => [m.id, TONES[index % TONES.length]!]));
+  const tone = (i: Iteration) => toneOf.get(i.milestone_id) ?? LOOSE;
+  const addIteration = (m?: Milestone) => plan("iterations", nextIteration(iterations, milestones, map.today, m));
+
+  const toolbar = <div className="flex flex-wrap items-center gap-2">
+    {canCreate && <Button className="min-h-11 sm:min-h-9" onClick={() => plan("milestones", {})}><Plus className="size-4" />{ct("plan.newMilestone")}</Button>}
+    {canCreate && <Button variant="outline" className="min-h-11 sm:min-h-9" onClick={() => addIteration()}><Plus className="size-4" />{ct("plan.newIteration")}</Button>}
+  </div>;
+  const alert = error && <InlineAlert action={<RetryButton onClick={() => void load()} />}>{error}</InlineAlert>;
+
+  if (!milestones.length && !iterations.length) return <div className="flex min-w-0 flex-col gap-3 pb-4">
+    {alert}
+    <div className="flex flex-col items-start gap-3 rounded-lg border border-dashed p-6"><p className="text-sm text-muted-foreground">{ct("plan.roadmapEmpty")}</p>{toolbar}</div>
+  </div>;
+
+  const addTo = (m: Milestone) => canCreate && <Button variant="ghost" size="icon" className="size-11 shrink-0 sm:size-7" aria-label={ct("plan.addIterationTo", { name: m.name })} title={ct("plan.addIterationTo", { name: m.name })} onClick={() => addIteration(m)}><Plus className="size-3.5" /></Button>;
+  const status = (m: Milestone) => `${ct(`plan.status.${m.status}`)}${m.due_date ? ` · ${short(m.due_date)}` : ""}`;
+
+  if (phone) return <div className="flex min-w-0 flex-col gap-3 pb-4" data-roadmap>
+    {toolbar}
+    {alert}
+    {[...milestones.map(m => ({ m, list: m.iterations, t: toneOf.get(m.id)! as Tone })), ...(map.loose_iterations.length ? [{ m: null, list: map.loose_iterations, t: LOOSE as Tone }] : [])].map(({ m, list, t }) =>
+      <section key={m?.id ?? "loose"} data-roadmap-milestone={m?.id ?? "0"} className="flex min-w-0 flex-col gap-2 rounded-lg border p-3">
+        {m ? <div className="flex min-w-0 items-center gap-1">
+          <button type="button" onClick={() => plan("milestones", m)} className="flex min-h-11 min-w-0 flex-1 flex-col items-start text-left">
+            <span className="flex min-w-0 max-w-full items-center gap-1.5 text-sm font-semibold"><Diamond className={cn("size-3.5 shrink-0", t.mark, m.status === "done" && "fill-current")} /><span className="truncate">{label(m.name, m.version)}</span></span>
+            <span className="text-xs text-muted-foreground">{status(m)}</span>
+          </button>
+          {addTo(m)}
+        </div> : <h2 className="text-sm font-semibold text-muted-foreground">{ct("plan.looseIterations")}</h2>}
+        {[...list].sort((a, b) => a.start_date.localeCompare(b.start_date)).map(i => <button key={i.id} type="button" data-roadmap-iteration={i.id} onClick={() => openIteration(i.id)} className={cn("flex min-h-11 min-w-0 flex-col gap-1 rounded-md border px-2 py-1.5 text-left", t.bar)}>
+          <span className="flex min-w-0 justify-between gap-2 text-sm"><span className="truncate">{label(i.name, i.version)}</span><span className="shrink-0 text-xs text-muted-foreground">{i.start_date.slice(5)}–{i.due_date.slice(5)}</span></span>
+          <ProgressBar value={i.stats.progress} label={i.name} />
+        </button>)}
+      </section>)}
+  </div>;
+
+  const range = roadmapRange(map);
+  const span = Math.max(1, dayNumber(range.to) - dayNumber(range.from));
+  const at = (day: string) => `${((dayNumber(day) - dayNumber(range.from)) / span) * 100}%`;
+  const width = (from: string, to: string) => `${Math.max(0.8, ((dayNumber(to) - dayNumber(from) + 1) / span) * 100)}%`;
+  const lanes = laneOf(iterations);
+  const laneCount = Math.max(1, ...lanes.map(l => l.lane + 1));
+  // Rows (rem): month scale, two rows of milestone labels, the spine, then the iteration rows.
+  const scale = 2, labels = 5.5, spine = scale + labels + 0.75, firstLane = spine + 1.5, lane = 2.25;
+  const height = firstLane + laneCount * lane + 0.75;
+  const dated = milestones.filter(m => m.due_date);
+
+  return <div className="flex min-w-0 flex-col gap-3 pb-4">
+    {toolbar}
+    {alert}
+    <div className="min-w-0 overflow-x-auto rounded-lg border" data-roadmap>
+      <div className="relative min-w-[56rem] overflow-hidden" style={{ height: `${height}rem` }}>
+        {months(range.from, range.to).map(month => <span key={month} className="absolute top-0 bottom-0 border-l border-dashed border-border/70 pl-1 text-xs leading-8 whitespace-nowrap text-muted-foreground" style={{ left: at(month) }}>{dayLabel(month, { year: "2-digit", month: "short" })}</span>)}
+        <span aria-hidden className="absolute bottom-0 border-l-2 border-primary/60" style={{ left: at(map.today), top: `${scale}rem` }} />
+        <span className="absolute -translate-x-1/2 rounded bg-primary px-1 text-[10px] leading-4 text-primary-foreground" style={{ left: at(map.today), top: `${spine + 0.5}rem` }}>{ct("plan.today")}</span>
+        {/* The spine. */}
+        <span aria-hidden className="absolute inset-x-0 border-t-2 border-foreground/70" style={{ top: `${spine}rem` }} />
+        {dated.map(m => {
+          const t = toneOf.get(m.id)!;
+          const first = [m.start_date, ...m.iterations.map(i => i.start_date)].filter(Boolean).sort()[0];
+          return first && first < m.due_date ? <span key={`span-${m.id}`} aria-hidden className={cn("absolute h-1.5 -translate-y-1/2 rounded-full opacity-60", t.fill)} style={{ left: at(first), width: width(first, m.due_date), top: `${spine}rem` }} /> : null;
+        })}
+        {/* Ribs: each iteration hangs from the spine at its end. */}
+        {lanes.map(({ item: i, lane: row }) => <span key={`rib-${i.id}`} aria-hidden className={cn("absolute border-l", tone(i).line)} style={{ left: at(i.due_date), top: `${spine}rem`, height: `${firstLane - spine + row * lane + 0.25}rem` }} />)}
+        {lanes.map(({ item: i, lane: row }) => {
+          const t = tone(i);
+          return <button key={i.id} type="button" data-roadmap-iteration={i.id} onClick={() => openIteration(i.id)}
+            title={`${label(i.name, i.version)} · ${i.start_date} – ${i.due_date} · ${i.stats.progress}%`}
+            className={cn("absolute h-7 overflow-hidden rounded-md border text-left text-xs hover:brightness-95", t.bar)}
+            style={{ left: at(i.start_date), width: width(i.start_date, i.due_date), top: `${firstLane + row * lane}rem` }}>
+            <span className={cn("absolute inset-y-0 left-0", t.fill)} style={{ width: `${i.stats.progress}%` }} />
+            <span className="relative block truncate px-1.5 leading-[1.625rem]">{i.version ? <b className="font-semibold">{i.version} </b> : null}{i.name} · {i.stats.progress}%</span>
+          </button>;
+        })}
+        {dated.map((m, index) => {
+          const t = toneOf.get(m.id)!;
+          const top = scale + 0.25 + (index % 2) * 2.6;
+          return <div key={m.id} data-roadmap-milestone={m.id} className="absolute" style={{ left: at(m.due_date), top: 0, bottom: 0 }}>
+            <span aria-hidden className={cn("absolute border-l border-dashed", t.line)} style={{ top: `${top + 2.2}rem`, height: `${spine - top - 2.2}rem` }} />
+            <Diamond aria-hidden className={cn("absolute size-4 -translate-x-1/2 -translate-y-1/2 bg-background", t.mark, m.status === "done" && "fill-current")} style={{ top: `${spine}rem` }} />
+            <div className="absolute flex max-w-[14rem] -translate-x-1/2 items-center gap-0.5 rounded-md border bg-background pl-2 shadow-sm" style={{ top: `${top}rem` }}>
+              <button type="button" onClick={() => plan("milestones", m)} className="flex min-w-0 flex-col py-0.5 text-left">
+                <span className={cn("truncate text-sm font-semibold", t.mark)}>{label(m.name, m.version)}</span>
+                <span className="truncate text-[11px] text-muted-foreground">{status(m)}</span>
+              </button>
+              {addTo(m)}
+            </div>
+          </div>;
+        })}
+      </div>
+    </div>
+    {(milestones.some(m => !m.due_date) || map.loose_iterations.length > 0) && <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
+      {milestones.filter(m => !m.due_date).map(m => <button key={m.id} type="button" data-roadmap-milestone={m.id} onClick={() => plan("milestones", m)} className="inline-flex min-h-8 items-center gap-1 rounded-md border px-2 hover:bg-accent">
+        <Diamond className={cn("size-3", toneOf.get(m.id)!.mark)} />{label(m.name, m.version)} · {ct("plan.noDueDate")}
+      </button>)}
+      {map.loose_iterations.length > 0 && <span className="inline-flex items-center gap-1"><span className={cn("inline-block size-3 rounded-sm border", LOOSE.bar)} />{ct("plan.looseIterations")}</span>}
+    </div>}
+  </div>;
+}
