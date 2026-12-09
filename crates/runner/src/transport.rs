@@ -26,7 +26,7 @@ pub(super) fn ws_url(base: &str, path: &str) -> anyhow::Result<String> {
     Ok(format!("{rest}{path}"))
 }
 
-pub(super) type Socket =
+pub(crate) type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 pub(super) async fn dial(url: &str) -> anyhow::Result<Socket> {
