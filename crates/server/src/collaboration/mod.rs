@@ -21,6 +21,9 @@ pub(crate) mod reports;
 mod reports_tests;
 pub(crate) mod rule_text;
 pub(crate) mod search;
+pub(crate) mod testing;
+#[cfg(test)]
+mod testing_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 pub(crate) mod views;
@@ -100,6 +103,46 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/{workspace}/work-item-rule-runs", get(automation::runs))
         .route("/{workspace}/work-item-rules-draft", get(automation::draft))
+        .route(
+            "/{workspace}/test-cases",
+            get(testing::list_cases).post(testing::create_case),
+        )
+        .route(
+            "/{workspace}/test-cases/{id}",
+            get(testing::get_case)
+                .patch(testing::update_case)
+                .delete(testing::remove_case),
+        )
+        .route(
+            "/{workspace}/test-plans",
+            get(testing::list_plans).post(testing::create_plan),
+        )
+        .route(
+            "/{workspace}/test-plans/{id}",
+            get(testing::get_plan)
+                .patch(testing::update_plan)
+                .delete(testing::remove_plan),
+        )
+        .route(
+            "/{workspace}/test-plans/{id}/cases",
+            axum::routing::put(testing::set_cases),
+        )
+        .route(
+            "/{workspace}/test-plans/{id}/results",
+            get(testing::list_results).post(testing::record_result),
+        )
+        .route(
+            "/{workspace}/test-plans/{id}/results/{result}",
+            axum::routing::patch(testing::link_defect),
+        )
+        .route(
+            "/{workspace}/work-items/{id}/test-case-draft",
+            get(testing::draft),
+        )
+        .route(
+            "/{workspace}/work-items/{id}/test-cases/agent",
+            post(testing::hand_to_agent),
+        )
         .route("/{workspace}/work-items/{id}/execute", post(agent::execute))
         .route("/{workspace}/work-items/{id}/join", post(agent::join))
         .route("/{workspace}/work-items-overview", get(overview::overview))

@@ -6377,6 +6377,244 @@
     ]
   },
   {
+    "path": "/test-cases",
+    "method": "GET",
+    "handler": "testing::list_cases",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn list_cases(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(query): Query<CaseQuery>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct CaseQuery {\n    /// Only cases filed under this module (\"\" lists every module).\n    #[serde(default)]\n    module: Option<String>,\n    /// Only cases verifying this requirement.\n    #[serde(default)]\n    requirement_id: Option<Id>,\n    /// Part of the title, any case.\n    #[serde(default)]\n    q: Option<String>,\n    /// Only cases with this tag.\n    #[serde(default)]\n    tag: Option<String>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "`GET /{ws}/test-cases`: the library, filtered, with each case's latest\nresult, and every module with its number of cases.",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "module",
+        "kind": "param"
+      },
+      {
+        "name": "requirement_id",
+        "kind": "param"
+      },
+      {
+        "name": "q",
+        "kind": "param"
+      },
+      {
+        "name": "tag",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/test-cases",
+    "method": "POST",
+    "handler": "testing::create_case",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn create_case(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(body): Json<CaseBody>,\n) -> Result<(StatusCode, Json<Value>)>",
+    "definitions": [
+      "struct CaseBody {\n    #[serde(default)]\n    title: Option<String>,\n    /// The library folder; empty for none.\n    #[serde(default)]\n    module: Option<String>,\n    #[serde(default)]\n    preconditions: Option<String>,\n    /// Up to 50 of `{\"step\", \"expected\"}`, in order.\n    #[serde(default)]\n    steps: Option<Vec<Step>>,\n    /// `urgent`, `high`, `medium` (default) or `low`.\n    #[serde(default)]\n    priority: Option<String>,\n    /// The requirement work item it verifies (\"0\" for none).\n    #[serde(default)]\n    requirement_id: Option<Id>,\n    /// Up to 10 tags of at most 32 characters.\n    #[serde(default)]\n    tags: Option<Vec<String>>,\n}",
+      "struct Step {\n    step: String,\n    #[serde(default)]\n    expected: String,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.create"
+    ],
+    "documentation": "`POST /{ws}/test-cases`: files a new case in the library.",
+    "permission": "collaboration.create"
+  },
+  {
+    "path": "/test-cases/{id}",
+    "method": "DELETE",
+    "handler": "testing::remove_case",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn remove_case(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<StatusCode>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.delete"
+    ],
+    "documentation": "`DELETE /{ws}/test-cases/{id}`: takes it out of the library and every\nplan; its recorded results stay.",
+    "permission": "collaboration.delete"
+  },
+  {
+    "path": "/test-cases/{id}",
+    "method": "GET",
+    "handler": "testing::get_case",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn get_case(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "`GET /{ws}/test-cases/{id}`: a case with every result recorded for it.",
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/test-cases/{id}",
+    "method": "PATCH",
+    "handler": "testing::update_case",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn update_case(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<CaseBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct CaseBody {\n    #[serde(default)]\n    title: Option<String>,\n    /// The library folder; empty for none.\n    #[serde(default)]\n    module: Option<String>,\n    #[serde(default)]\n    preconditions: Option<String>,\n    /// Up to 50 of `{\"step\", \"expected\"}`, in order.\n    #[serde(default)]\n    steps: Option<Vec<Step>>,\n    /// `urgent`, `high`, `medium` (default) or `low`.\n    #[serde(default)]\n    priority: Option<String>,\n    /// The requirement work item it verifies (\"0\" for none).\n    #[serde(default)]\n    requirement_id: Option<Id>,\n    /// Up to 10 tags of at most 32 characters.\n    #[serde(default)]\n    tags: Option<Vec<String>>,\n}",
+      "struct Step {\n    step: String,\n    #[serde(default)]\n    expected: String,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.update"
+    ],
+    "documentation": "`PATCH /{ws}/test-cases/{id}`: changes the fields sent.",
+    "permission": "collaboration.update"
+  },
+  {
+    "path": "/test-plans",
+    "method": "GET",
+    "handler": "testing::list_plans",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn list_plans(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(query): Query<PlanQuery>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct PlanQuery {\n    #[serde(default)]\n    iteration_id: Option<Id>,\n    #[serde(default)]\n    milestone_id: Option<Id>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "`GET /{ws}/test-plans`: plans, newest first, each with its progress.",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "iteration_id",
+        "kind": "param"
+      },
+      {
+        "name": "milestone_id",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/test-plans",
+    "method": "POST",
+    "handler": "testing::create_plan",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn create_plan(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(body): Json<PlanBody>,\n) -> Result<(StatusCode, Json<Value>)>",
+    "definitions": [
+      "struct PlanBody {\n    #[serde(default)]\n    name: Option<String>,\n    /// The iteration it tests (\"0\" for none); a plan has an iteration or a\n    /// milestone, not both.\n    #[serde(default)]\n    iteration_id: Option<Id>,\n    /// The milestone it tests (\"0\" for none).\n    #[serde(default)]\n    milestone_id: Option<Id>,\n    /// Create only: the cases it starts with.\n    #[serde(default)]\n    case_ids: Option<Vec<Id>>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.create"
+    ],
+    "documentation": "`POST /{ws}/test-plans`: a plan for an iteration or a milestone.",
+    "permission": "collaboration.create"
+  },
+  {
+    "path": "/test-plans/{id}",
+    "method": "DELETE",
+    "handler": "testing::remove_plan",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn remove_plan(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<StatusCode>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.delete"
+    ],
+    "documentation": "`DELETE /{ws}/test-plans/{id}`: removes the plan; cases stay in the library.",
+    "permission": "collaboration.delete"
+  },
+  {
+    "path": "/test-plans/{id}",
+    "method": "GET",
+    "handler": "testing::get_plan",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn get_plan(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "`GET /{ws}/test-plans/{id}`: the plan, its cases and each one's latest\nresult in it.",
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/test-plans/{id}",
+    "method": "PATCH",
+    "handler": "testing::update_plan",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn update_plan(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<PlanBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct PlanBody {\n    #[serde(default)]\n    name: Option<String>,\n    /// The iteration it tests (\"0\" for none); a plan has an iteration or a\n    /// milestone, not both.\n    #[serde(default)]\n    iteration_id: Option<Id>,\n    /// The milestone it tests (\"0\" for none).\n    #[serde(default)]\n    milestone_id: Option<Id>,\n    /// Create only: the cases it starts with.\n    #[serde(default)]\n    case_ids: Option<Vec<Id>>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.update"
+    ],
+    "documentation": "`PATCH /{ws}/test-plans/{id}`: renames it or moves it to another\niteration or milestone.",
+    "permission": "collaboration.update"
+  },
+  {
+    "path": "/test-plans/{id}/cases",
+    "method": "PUT",
+    "handler": "testing::set_cases",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn set_cases(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<CasesBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct CasesBody {\n    /// Up to 2000 case ids; replaces the plan's cases.\n    case_ids: Vec<Id>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.update"
+    ],
+    "documentation": "`PUT /{ws}/test-plans/{id}/cases`: replaces the plan's cases. Results\nof cases taken out are kept and count again when they come back.",
+    "permission": "collaboration.update"
+  },
+  {
+    "path": "/test-plans/{id}/results",
+    "method": "GET",
+    "handler": "testing::list_results",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn list_results(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Query(query): Query<ResultQuery>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct ResultQuery {\n    /// Only this case's results.\n    #[serde(default)]\n    case_id: Option<Id>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "`GET /{ws}/test-plans/{id}/results`: every result recorded in the plan,\nnewest first.",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "case_id",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/test-plans/{id}/results",
+    "method": "POST",
+    "handler": "testing::record_result",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn record_result(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<ResultBody>,\n) -> Result<(StatusCode, Json<Value>)>",
+    "definitions": [
+      "struct ResultBody {\n    case_id: Id,\n    /// `passed`, `failed`, `blocked` or `skipped`.\n    result: String,\n    /// What happened; for a failure, the actual result.\n    #[serde(default)]\n    note: String,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.update"
+    ],
+    "documentation": "`POST /{ws}/test-plans/{id}/results`: records running one of the plan's\ncases, by the caller (or the Agent acting).",
+    "permission": "collaboration.update"
+  },
+  {
+    "path": "/test-plans/{id}/results/{result}",
+    "method": "PATCH",
+    "handler": "testing::link_defect",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn link_defect(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id, result)): Path<(String, Id, Id)>,\n    Json(body): Json<DefectBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct DefectBody {\n    /// The defect raised from this result (\"0\" unlinks it).\n    defect_id: Id,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.update"
+    ],
+    "documentation": "`PATCH /{ws}/test-plans/{id}/results/{result}`: links the defect raised\nfrom a result.",
+    "permission": "collaboration.update"
+  },
+  {
     "path": "/value-files",
     "method": "POST",
     "handler": "upload",
@@ -7059,6 +7297,35 @@
     ],
     "documentation": "Places an item between the card above it (`before_id`) and the card below\nit (`after_id`) in its own column. Either may be omitted at a column edge.",
     "permission": "collaboration.update"
+  },
+  {
+    "path": "/work-items/{id}/test-case-draft",
+    "method": "GET",
+    "handler": "testing::draft",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn draft(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "`GET /{ws}/work-items/{id}/test-case-draft`: cases drafted from the\nrequirement's acceptance criteria, not saved.",
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/work-items/{id}/test-cases/agent",
+    "method": "POST",
+    "handler": "testing::hand_to_agent",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn hand_to_agent(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((workspace, id)): Path<(String, Id)>,\n    Json(body): Json<AgentBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct AgentBody {\n    agent_id: Id,\n    #[serde(default)]\n    note: String,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.create",
+      "conversations.run"
+    ],
+    "documentation": "`POST /{ws}/work-items/{id}/test-cases/agent`: a task under the\nrequirement for an Agent to write its test cases, started at once. The\nAgent saves each case through `POST test-cases`, under its own permissions.",
+    "permission": "collaboration.create"
   },
   {
     "path": "/work-items/{id}/transition",
