@@ -982,3 +982,354 @@ async fn overlapping_shards_still_claim_once() {
         1
     );
 }
+
+// ------------------------------------------------------------ certificates
+
+const TEST_CA: &[u8] = include_bytes!("fixtures/ca.der");
+const TEST_LEAF: &[u8] = include_bytes!("fixtures/leaf.der");
+
+/// A local TLS service with a certificate for localhost/127.0.0.1 issued by
+/// the test root; it answers any HTTP request with 200 "ok".
+async fn tls_service() -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_rustls::rustls::{
+        self,
+        pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
+    };
+    let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![CertificateDer::from(TEST_LEAF.to_vec())],
+        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+            include_bytes!("fixtures/leaf.key.der").to_vec(),
+        )),
+    )
+    .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let Ok(mut tls) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    match tls.read(&mut byte).await {
+                        Ok(1) => head.push(byte[0]),
+                        _ => return,
+                    }
+                }
+                let _ = tls
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    )
+                    .await;
+                let _ = tls.shutdown().await;
+            });
+        }
+    });
+    port
+}
+fn test_roots() -> tokio_rustls::rustls::RootCertStore {
+    let mut roots = tokio_rustls::rustls::RootCertStore::empty();
+    roots
+        .add(tokio_rustls::rustls::pki_types::CertificateDer::from(
+            TEST_CA.to_vec(),
+        ))
+        .unwrap();
+    roots
+}
+fn tls_settings(port: u16) -> Settings {
+    Settings {
+        address: format!("127.0.0.1:{port}"),
+        tls: true,
+        server_name: "localhost".into(),
+        ..Default::default()
+    }
+}
+async fn tls_probe(
+    settings: &Settings,
+    roots: &tokio_rustls::rustls::RootCertStore,
+    now: i64,
+) -> Observation {
+    certificate::observe(observed("up"), "tcp", settings, None, roots, now).await
+}
+
+#[test]
+fn parses_names_and_both_x509_time_forms() {
+    let certificate = certificate::parse(TEST_LEAF).unwrap();
+    assert_eq!(certificate.subject, "CN=localhost");
+    assert_eq!(certificate.issuer, "CN=Ferry Test Root, O=Ferry Tests");
+    assert_eq!(certificate.names, ["localhost", "127.0.0.1"]);
+    // notBefore is a UTCTime, notAfter (after 2049) a GeneralizedTime.
+    let year = |ms: i64| {
+        use chrono::Datelike;
+        chrono::DateTime::from_timestamp_millis(ms).unwrap().year()
+    };
+    assert!(year(certificate.not_before) >= 2026);
+    assert!(year(certificate.not_after) >= 2100);
+    assert!(certificate::parse(&TEST_LEAF[..100]).is_none());
+    assert!(certificate::parse(b"not a certificate").is_none());
+}
+
+#[tokio::test]
+async fn certificate_states_by_time_name_and_trust() {
+    let port = tls_service().await;
+    let roots = test_roots();
+    let public = &*certificate::PUBLIC_ROOTS;
+    let facts = certificate::parse(TEST_LEAF).unwrap();
+    let day = 86_400_000;
+    let settings = tls_settings(port);
+
+    let valid = tls_probe(&settings, &roots, db::now()).await;
+    assert_eq!((valid.outcome.as_str(), valid.reason.as_str()), ("up", ""));
+    let certificate = valid.certificate.unwrap();
+    assert_eq!(certificate.state, "valid");
+    assert!(certificate.trusted && certificate.name_matches);
+    assert!(certificate.days_left > 30);
+
+    let soon = tls_probe(&settings, &roots, facts.not_after - 20 * day).await;
+    assert_eq!(soon.outcome, "up");
+    assert_eq!(soon.reason, "monitoring.certificateWarning");
+    let certificate = soon.certificate.unwrap();
+    assert_eq!(
+        (certificate.state.as_str(), certificate.days_left),
+        ("warning", 20)
+    );
+
+    let critical = tls_probe(&settings, &roots, facts.not_after - 3 * day).await;
+    assert_eq!(critical.outcome, "down");
+    assert_eq!(critical.reason, "monitoring.certificateExpiring");
+
+    let expired = tls_probe(&settings, &roots, facts.not_after + day).await;
+    assert_eq!(expired.reason, "monitoring.certificateExpired");
+    assert_eq!(expired.certificate.unwrap().state, "expired");
+    let early = tls_probe(&settings, &roots, facts.not_before - day).await;
+    assert_eq!(early.reason, "monitoring.certificateNotYetValid");
+
+    let mut other = settings.clone();
+    other.server_name = "other.example".into();
+    let mismatch = tls_probe(&other, &roots, db::now()).await;
+    assert_eq!(mismatch.reason, "monitoring.certificateMismatch");
+    assert!(mismatch.certificate.unwrap().trusted);
+
+    let untrusted = tls_probe(&settings, public, db::now()).await;
+    assert_eq!(untrusted.reason, "monitoring.certificateUntrusted");
+    // Verification off: an internal issuer (or name) passes, expiry is still judged.
+    let mut internal = settings.clone();
+    internal.certificate_verify = false;
+    let accepted = tls_probe(&internal, public, db::now()).await;
+    assert_eq!(accepted.outcome, "up");
+    let certificate = accepted.certificate.unwrap();
+    assert_eq!(certificate.state, "valid");
+    assert!(!certificate.trusted);
+    internal.server_name = "other.example".into();
+    assert_eq!(tls_probe(&internal, public, db::now()).await.outcome, "up");
+    let lapsed = tls_probe(&internal, public, facts.not_after + day).await;
+    assert_eq!(lapsed.reason, "monitoring.certificateExpired");
+
+    // Thresholds are configurable; zero turns the windows off.
+    let mut quiet = settings.clone();
+    quiet.certificate_warning_days = 0;
+    quiet.certificate_critical_days = 0;
+    let late = tls_probe(&quiet, &roots, facts.not_after - 3 * day).await;
+    assert_eq!((late.outcome.as_str(), late.reason.as_str()), ("up", ""));
+
+    // Plain TCP checks and http:// checks read no certificate.
+    let mut plain = settings.clone();
+    plain.tls = false;
+    assert!(
+        tls_probe(&plain, &roots, db::now())
+            .await
+            .certificate
+            .is_none()
+    );
+    let http = Settings {
+        address: format!("http://127.0.0.1:{port}/"),
+        ..Default::default()
+    };
+    let observation =
+        certificate::observe(observed("up"), "http", &http, None, &roots, db::now()).await;
+    assert!(observation.certificate.is_none());
+}
+
+#[tokio::test]
+async fn a_passing_certificate_is_reused_for_an_hour_and_failures_are_reread() {
+    let port = tls_service().await;
+    let roots = test_roots();
+    let now = db::now();
+    let settings = tls_settings(port);
+    let first = tls_probe(&settings, &roots, now).await.certificate.unwrap();
+    assert_eq!(first.read_at, now);
+    // Nothing listens here: a reused certificate needs no handshake.
+    let closed = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let gone = tls_settings(closed);
+    let later = now + certificate::REUSE_MS - 1000;
+    let reused = certificate::observe(
+        observed("up"),
+        "tcp",
+        &gone,
+        Some(first.clone()),
+        &roots,
+        later,
+    )
+    .await;
+    assert_eq!(reused.outcome, "up");
+    let certificate = reused.certificate.unwrap();
+    assert_eq!(certificate.read_at, now);
+    // Days left are judged again at every probe.
+    assert_eq!(
+        certificate.days_left,
+        (first.not_after - later).div_euclid(86_400_000)
+    );
+    // After an hour it is read again; the closed port now fails the check.
+    let stale = certificate::observe(
+        observed("up"),
+        "tcp",
+        &gone,
+        Some(first.clone()),
+        &roots,
+        now + certificate::REUSE_MS + 1000,
+    )
+    .await;
+    assert_eq!(stale.outcome, "down");
+    assert_eq!(stale.reason, "monitoring.connectionFailed");
+    // The last certificate stays visible while it cannot be read.
+    assert_eq!(stale.certificate.unwrap().read_at, now);
+    // A failing certificate is never reused.
+    let mut failing = first.clone();
+    failing.state = "untrusted".into();
+    let reread = certificate::observe(
+        observed("up"),
+        "tcp",
+        &settings,
+        Some(failing),
+        &roots,
+        later,
+    )
+    .await;
+    assert_eq!(reread.certificate.unwrap().read_at, later);
+    // A check that is already down keeps its own reason and reads nothing.
+    let down = certificate::observe(
+        Observation {
+            outcome: "down".into(),
+            reason: "monitoring.timeout".into(),
+            ..Default::default()
+        },
+        "tcp",
+        &gone,
+        Some(first),
+        &roots,
+        later,
+    )
+    .await;
+    assert_eq!(down.reason, "monitoring.timeout");
+    assert_eq!(down.certificate.unwrap().read_at, now);
+}
+
+#[tokio::test]
+async fn https_check_names_the_certificate_problem_or_tracks_an_internal_one() {
+    let port = tls_service().await;
+    let public = &*certificate::PUBLIC_ROOTS;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let mut settings = Settings {
+        address: format!("https://localhost:{port}/"),
+        ..Default::default()
+    };
+    assert!(settings.validate("http").is_ok());
+    let failed = network_probe(&client, "http", &settings).await;
+    assert_eq!(failed.reason, "monitoring.connectionFailed");
+    let named = certificate::observe(failed, "http", &settings, None, public, db::now()).await;
+    assert_eq!(named.outcome, "down");
+    assert_eq!(named.reason, "monitoring.certificateUntrusted");
+    settings.certificate_verify = false;
+    let probed = network_probe(&client, "http", &settings).await;
+    assert_eq!(
+        (probed.outcome.as_str(), probed.status_code),
+        ("up", Some(200))
+    );
+    let tracked = certificate::observe(probed, "http", &settings, None, public, db::now()).await;
+    assert_eq!(tracked.outcome, "up");
+    let certificate = tracked.certificate.unwrap();
+    assert_eq!(certificate.subject, "CN=localhost");
+    assert!(certificate.name_matches && !certificate.trusted);
+}
+
+#[test]
+fn certificate_settings_are_validated() {
+    let mut settings = Settings {
+        address: "https://example.invalid/".into(),
+        ..Default::default()
+    };
+    settings.tls = true;
+    assert!(settings.validate("http").is_err());
+    settings.tls = false;
+    settings.certificate_critical_days = 40;
+    assert!(settings.validate("http").is_err());
+    settings.certificate_critical_days = 7;
+    settings.certificate_warning_days = 4000;
+    assert!(settings.validate("http").is_err());
+    settings.certificate_warning_days = 30;
+    assert!(settings.validate("http").is_ok());
+    let mut tcp = Settings {
+        address: "10.0.0.1:443".into(),
+        server_name: "db.internal".into(),
+        ..Default::default()
+    };
+    assert!(tcp.validate("tcp").is_err());
+    tcp.tls = true;
+    assert!(tcp.validate("tcp").is_ok());
+    tcp.server_name = "bad name!".into();
+    assert!(tcp.validate("tcp").is_err());
+    // Rows saved before certificate monitoring verify with the default windows.
+    let old: Settings = serde_json::from_str(r#"{"address":"https://example.invalid/"}"#).unwrap();
+    assert!(old.certificate_verify && !old.tls);
+    assert_eq!(
+        (old.certificate_warning_days, old.certificate_critical_days),
+        (30, 7)
+    );
+}
+
+#[test]
+fn certificate_alert_follows_the_last_certificate() {
+    let mut check = row();
+    let now = 2000;
+    assert!(certificate_alert(&check, now).is_none());
+    let mut result = CheckResult {
+        confirmed: "up".into(),
+        observation: observed("up"),
+        ..Default::default()
+    };
+    result.observation.certificate = Some(certificate::Certificate {
+        state: "warning".into(),
+        days_left: 12,
+        ..Default::default()
+    });
+    check.result = serde_json::to_string(&result).unwrap();
+    let (firing, message) = certificate_alert(&check, now).unwrap();
+    assert!(firing);
+    let text = crate::i18n::render(crate::i18n::Locale::EnUs, &message);
+    assert!(
+        text.contains("12") && !text.contains("monitoring."),
+        "{text}"
+    );
+    result.observation.certificate.as_mut().unwrap().state = "valid".into();
+    check.result = serde_json::to_string(&result).unwrap();
+    assert!(!certificate_alert(&check, now).unwrap().0);
+    check.enabled = 0;
+    assert!(certificate_alert(&check, now).is_none());
+}

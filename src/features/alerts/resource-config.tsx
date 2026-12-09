@@ -65,6 +65,7 @@ export const alertTargets = [
 export const alertMetrics = [
   { value: "failover-attention", label: "Failover needs attention", labelKey: "resource-domain:failover.attention" },
   { value: "health-failed", label: "Health failure", labelKey: "monitoring:healthMetric" },
+  { value: "certificate-expiring", label: "Certificate expiring or invalid", labelKey: "monitoring:certificateMetric" },
   {
     value: "offline",
     label: "离线",
@@ -347,7 +348,7 @@ export function alertsForms({
               immutable: true,
               when: (d) => d.target_kind === "host",
               options: alertMetrics.filter(
-                (m) => !["execution-failed", "health-failed", "failover-attention"].includes(m.value),
+                (m) => !["execution-failed", "health-failed", "certificate-expiring", "failover-attention"].includes(m.value),
               ),
             },
             {
@@ -366,7 +367,11 @@ export function alertsForms({
             },
             {
               key: "metric", label: "Health", labelKey: "monitoring:healthMetric", type: "select", required: true, immutable: true,
-              when: d => ["health-check", "application-health"].includes(d.target_kind ?? ""), options: alertMetrics.filter(m => m.value === "health-failed"),
+              when: d => d.target_kind === "application-health", options: alertMetrics.filter(m => m.value === "health-failed"),
+            },
+            {
+              key: "metric", label: "Health", labelKey: "monitoring:healthMetric", type: "select", required: true, immutable: true,
+              when: d => d.target_kind === "health-check", options: alertMetrics.filter(m => ["health-failed", "certificate-expiring"].includes(m.value)),
             },
             {
               key: "threshold",
@@ -376,7 +381,7 @@ export function alertsForms({
               required: true,
               when: (d) =>
                 !!d.metric &&
-                !["offline", "execution-failed", "health-failed", "failover-attention"].includes(d.metric),
+                !["offline", "execution-failed", "health-failed", "certificate-expiring", "failover-attention"].includes(d.metric),
               help: "指标严格大于阈值时触发；内存和磁盘范围0–100，负载为非负整数。",
               helpKey: "resource-domain:alert.thresholdHelp",
             },

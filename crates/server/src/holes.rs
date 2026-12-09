@@ -11,7 +11,7 @@ mod owned;
 mod proxy;
 #[cfg(test)]
 mod tests;
-mod tls;
+pub(crate) mod tls;
 
 pub(crate) use domain::{dispatch, token as preview_token};
 pub(crate) use owned::{OwnedRequest, open_owned, revoke_source, wait_ready, wait_review};
