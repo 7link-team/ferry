@@ -58,6 +58,7 @@ mod scheduler;
 mod session_policy;
 mod shared_channels;
 mod work_item_attention;
+mod work_item_automation;
 mod work_item_collaborators;
 mod work_item_links;
 mod work_item_views;
@@ -271,6 +272,7 @@ impl MigratorTrait for Migrator {
             Box::new(work_item_links::Migration),
             Box::new(work_item_worklogs::Migration),
             Box::new(work_item_views::Migration),
+            Box::new(work_item_automation::Migration),
         ]
     }
 }

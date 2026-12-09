@@ -2299,6 +2299,34 @@
     "permission": "variables.read"
   },
   {
+    "path": "/work-item-rule-runs",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "rule_id",
+        "kind": "param"
+      },
+      {
+        "name": "work_item_id",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/work-item-rules",
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/work-item-rules-draft",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "text",
+        "kind": "param"
+      }
+    ]
+  },
+  {
     "path": "/work-item-views",
     "permission": "collaboration.read"
   },

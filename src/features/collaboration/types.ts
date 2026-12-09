@@ -11,9 +11,9 @@ export const SEVERITIES = ["critical", "major", "minor"] as const;
  */
 export const VIEW_SECTIONS = ["overview", "board", "calendar"] as const;
 export const PLAN_SECTIONS = ["roadmap", "milestones", "iterations"] as const;
-export const SECTIONS = [...VIEW_SECTIONS, ...PLAN_SECTIONS, ...KINDS, "knowledge", "files"] as const;
+export const SECTIONS = [...VIEW_SECTIONS, ...PLAN_SECTIONS, ...KINDS, "knowledge", "files", "automation"] as const;
 /** Each section's menu key, which is also its `?view=` value. */
-export const SECTION_KEYS = { overview: "overview", board: "board", calendar: "calendar", goal: "goals", requirement: "requirements", task: "tasks", defect: "defects", knowledge: "knowledge", files: "files", roadmap: "roadmap", iterations: "iterations", milestones: "milestones" } as const;
+export const SECTION_KEYS = { overview: "overview", board: "board", calendar: "calendar", goal: "goals", requirement: "requirements", task: "tasks", defect: "defects", knowledge: "knowledge", files: "files", roadmap: "roadmap", iterations: "iterations", milestones: "milestones", automation: "automation" } as const;
 
 export type Kind = typeof KINDS[number];
 /** Goals and requirements hold other items; their progress comes from them. */

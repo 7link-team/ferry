@@ -37,5 +37,8 @@
   "collaboration.link_invalid": "Invalid link. Pick a link type (blocks, relates to, duplicates) and another work item that is not linked that way yet.",
   "collaboration.link_cycle": "This would make a blocking loop: the other item already waits on this one.",
   "collaboration.worklog_invalid": "Invalid time entry. Log more than 0 and at most 24 hours on a valid date, with a note of at most 2000 characters. Goals and requirements take time on their tasks.",
-  "collaboration.view_invalid": "Invalid view. Give it a name (1-64 characters) and only known filters (type, status, priority, assignee, goal, iteration, milestone, due, keyword up to 200 characters). Each member can own up to 100 views."
+  "collaboration.view_invalid": "Invalid view. Give it a name (1-64 characters) and only known filters (type, status, priority, assignee, goal, iteration, milestone, due, keyword up to 200 characters). Each member can own up to 100 views.",
+  "collaboration.rule_invalid": "Invalid rule. Give it a name (1-64 characters), a trigger, valid conditions and 1-10 actions. Statuses, priorities, members, Agents, iterations and channels must exist, and you must be allowed to use them: handing work to an Agent needs permission to run conversations, notifying needs permission to send notifications. Each workspace can have up to 100 rules.",
+  "collaboration.rule_loop": "Skipped: this rule already ran on this item earlier in the same chain of rule runs, so running it again could loop.",
+  "collaboration.rule_too_deep": "Skipped: this change came from 5 rule runs in a row, the most one change may lead to."
 }
