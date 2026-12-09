@@ -37,5 +37,19 @@
   "collaboration.link_invalid": "リンクが無効です。リンクの種類（ブロック、関連、重複）と、まだその方法でリンクされていない別の作業項目を選んでください。",
   "collaboration.link_cycle": "ブロックがループします。相手の項目はすでにこの項目を待っています。",
   "collaboration.worklog_invalid": "作業時間の記録が無効です。有効な日付に 0 より大きく 24 時間以下で記録し、メモは 2000 文字以内にしてください。目標と要件の時間は配下のタスクに記録します。",
-  "collaboration.view_invalid": "ビューが無効です。名前（1〜64 文字）を付け、既知の絞り込み条件（種類、状態、優先度、担当者、目標、イテレーション、マイルストーン、期限、200 文字以内のキーワード）だけを使ってください。メンバー 1 人あたり最大 100 件のビューを持てます。"
+  "collaboration.view_invalid": "ビューが無効です。名前（1〜64 文字）を付け、既知の絞り込み条件（種類、状態、優先度、担当者、目標、イテレーション、マイルストーン、期限、200 文字以内のキーワード）だけを使ってください。メンバー 1 人あたり最大 100 件のビューを持てます。",
+  "collaboration.report.summary.range": "{from} – {to}：{finished} 件完了（タスク {tasks}、不具合 {defects}）、{created} 件作成。未完了は {open_before} 件から {open_after} 件になりました。",
+  "collaboration.report.summary.wip": "現在 {wip} 件が進行中またはレビュー中です。",
+  "collaboration.report.summary.cycle": "サイクルタイム（着手 → 完了）：中央値 {median} 日、85% は {p85} 日以内。リードタイム（作成 → 完了）中央値 {lead} 日。",
+  "collaboration.report.summary.no_finish": "この期間に着手して完了した項目はないため、サイクルタイムはまだありません。",
+  "collaboration.report.summary.velocity": "直近に終了したイテレーション {name}：{planned} 件中 {completed} 件完了（{percent}%）、未完了 {carried} 件。直近 {count} イテレーションの平均完了数は {average} 件です。",
+  "collaboration.report.summary.no_velocity": "終了したイテレーションがまだないため、ベロシティはありません。",
+  "collaboration.report.summary.velocity_down": "{name} の完了数は {completed} 件で、それ以前の平均 {average} 件を下回りました。",
+  "collaboration.report.summary.velocity_up": "{name} の完了数は {completed} 件で、それ以前の平均 {average} 件を上回りました。",
+  "collaboration.report.summary.throughput_up": "前の {days} 日間と比べて、完了数が {before} 件から {after} 件に増えました。",
+  "collaboration.report.summary.throughput_down": "前の {days} 日間と比べて、完了数が {before} 件から {after} 件に減りました。",
+  "collaboration.report.summary.defects_up": "前の {days} 日間と比べて、見つかった不具合が {before} 件から {after} 件に増えました。",
+  "collaboration.report.summary.defects_down": "前の {days} 日間と比べて、見つかった不具合が {before} 件から {after} 件に減りました。",
+  "collaboration.report.summary.logged": "記録された作業時間は {hours} 時間です（参考値。進捗は件数で数えます）。",
+  "collaboration.report.iteration.summary": "{name}（{start} – {end}）：{planned} 件中 {completed} 件完了（{percent}%）。開始時の計画 {committed} 件、途中追加 {added} 件、除外 {removed} 件、未完了 {carried} 件、見つかった不具合 {defects} 件。"
 }

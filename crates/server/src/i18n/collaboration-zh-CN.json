@@ -37,5 +37,19 @@
   "collaboration.link_invalid": "关联无效。请选择关联类型（阻塞、相关、重复）和另一个尚未以此方式关联的工作项。",
   "collaboration.link_cycle": "会形成阻塞循环：对方已经在等待这个工作项。",
   "collaboration.worklog_invalid": "工时记录无效。请在有效日期登记大于 0 且不超过 24 小时的工时，备注不超过 2000 字。目标和需求的工时请登记在其下的任务上。",
-  "collaboration.view_invalid": "视图无效。请填写名称（1-64 个字符），并且只使用已知的筛选条件（类型、状态、优先级、负责人、目标、迭代、里程碑、到期、不超过 200 个字符的关键词）。每位成员最多拥有 100 个视图。"
+  "collaboration.view_invalid": "视图无效。请填写名称（1-64 个字符），并且只使用已知的筛选条件（类型、状态、优先级、负责人、目标、迭代、里程碑、到期、不超过 200 个字符的关键词）。每位成员最多拥有 100 个视图。",
+  "collaboration.report.summary.range": "{from} – {to}：完成 {finished} 项（任务 {tasks}，缺陷 {defects}），新建 {created} 项；未完成项从 {open_before} 变为 {open_after}。",
+  "collaboration.report.summary.wip": "当前 {wip} 项进行中或评审中。",
+  "collaboration.report.summary.cycle": "周期时间（开始 → 完成）：中位数 {median} 天，85% 在 {p85} 天内；前置时间（创建 → 完成）中位数 {lead} 天。",
+  "collaboration.report.summary.no_finish": "此范围内没有经过处理的事项完成，暂无周期时间。",
+  "collaboration.report.summary.velocity": "最近完成的迭代 {name}：{planned} 项中完成 {completed} 项（{percent}%），{carried} 项未完成；最近 {count} 个迭代平均完成 {average} 项。",
+  "collaboration.report.summary.no_velocity": "还没有已完成的迭代，暂无速率。",
+  "collaboration.report.summary.velocity_down": "{name} 完成 {completed} 项，低于此前平均 {average} 项。",
+  "collaboration.report.summary.velocity_up": "{name} 完成 {completed} 项，高于此前平均 {average} 项。",
+  "collaboration.report.summary.throughput_up": "与前 {days} 天相比，完成数从 {before} 升至 {after}。",
+  "collaboration.report.summary.throughput_down": "与前 {days} 天相比，完成数从 {before} 降至 {after}。",
+  "collaboration.report.summary.defects_up": "与前 {days} 天相比，新发现缺陷从 {before} 升至 {after}。",
+  "collaboration.report.summary.defects_down": "与前 {days} 天相比，新发现缺陷从 {before} 降至 {after}。",
+  "collaboration.report.summary.logged": "共登记 {hours} 小时（仅供参考，进度按事项数计）。",
+  "collaboration.report.iteration.summary": "{name}（{start} – {end}）：{planned} 项中完成 {completed} 项（{percent}%）；开始时计划 {committed} 项，中途加入 {added} 项，移出 {removed} 项，未完成 {carried} 项，发现缺陷 {defects} 个。"
 }

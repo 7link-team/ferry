@@ -37,5 +37,19 @@
   "collaboration.link_invalid": "Invalid link. Pick a link type (blocks, relates to, duplicates) and another work item that is not linked that way yet.",
   "collaboration.link_cycle": "This would make a blocking loop: the other item already waits on this one.",
   "collaboration.worklog_invalid": "Invalid time entry. Log more than 0 and at most 24 hours on a valid date, with a note of at most 2000 characters. Goals and requirements take time on their tasks.",
-  "collaboration.view_invalid": "Invalid view. Give it a name (1-64 characters) and only known filters (type, status, priority, assignee, goal, iteration, milestone, due, keyword up to 200 characters). Each member can own up to 100 views."
+  "collaboration.view_invalid": "Invalid view. Give it a name (1-64 characters) and only known filters (type, status, priority, assignee, goal, iteration, milestone, due, keyword up to 200 characters). Each member can own up to 100 views.",
+  "collaboration.report.summary.range": "{from} – {to}: {finished} items finished ({tasks} tasks, {defects} defects), {created} created; open items went from {open_before} to {open_after}.",
+  "collaboration.report.summary.wip": "{wip} items are in progress or in review.",
+  "collaboration.report.summary.cycle": "Cycle time (started → finished): median {median} days, 85% within {p85} days; lead time (created → finished) median {lead} days.",
+  "collaboration.report.summary.no_finish": "Nothing that was worked on finished in this range, so there is no cycle time yet.",
+  "collaboration.report.summary.velocity": "Last finished iteration {name}: {completed} of {planned} items completed ({percent}%), {carried} not finished; average completed over the last {count} iterations: {average}.",
+  "collaboration.report.summary.no_velocity": "No iteration has finished yet, so there is no velocity.",
+  "collaboration.report.summary.velocity_down": "{name} completed {completed} items, below the earlier average of {average}.",
+  "collaboration.report.summary.velocity_up": "{name} completed {completed} items, above the earlier average of {average}.",
+  "collaboration.report.summary.throughput_up": "Finished items rose from {before} to {after} compared with the previous {days} days.",
+  "collaboration.report.summary.throughput_down": "Finished items fell from {before} to {after} compared with the previous {days} days.",
+  "collaboration.report.summary.defects_up": "Defects found rose from {before} to {after} compared with the previous {days} days.",
+  "collaboration.report.summary.defects_down": "Defects found fell from {before} to {after} compared with the previous {days} days.",
+  "collaboration.report.summary.logged": "{hours} hours logged (for reference; progress is counted by items).",
+  "collaboration.report.iteration.summary": "{name} ({start} – {end}): {completed} of {planned} items completed ({percent}%); {committed} planned at the start, {added} added during it, {removed} removed, {carried} not finished, {defects} defects found."
 }

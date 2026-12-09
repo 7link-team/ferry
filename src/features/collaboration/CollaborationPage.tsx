@@ -20,6 +20,7 @@ import { monthRange, today, weekRange } from "./dates";
 import { BoardView } from "./BoardView";
 import { CalendarView } from "./CalendarView";
 import { OverviewView } from "./OverviewView";
+import { ReportsView } from "./ReportsView";
 import { WorkItemDrawer } from "./WorkItemDrawer";
 import { firstChildKind, workItemListConfig } from "./WorkItemList";
 import { SavedViews } from "./SavedViews";
@@ -184,6 +185,11 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
     {planDialog}
   </div>;
   if (section === "files") return <div className="mb-3 flex min-h-96 min-w-0 flex-col overflow-hidden rounded-md border bg-background"><FilesPage workspace={workspace} permissions={permissions} /></div>;
+  if (section === "reports") return <>
+    {alert}
+    <ReportsView workspace={workspace} permissions={permissions} today={day} iterations={iterations} assignees={assignees} conversationHref={conversationHref} openItem={setOpened} />
+    {drawer}
+  </>;
   if (section === "knowledge") return <KnowledgeView workspace={workspace} permissions={permissions} selected={docId} select={setDocId} docHref={docHref} itemHref={itemHref} people={assignees} />;
 
   // A type's list fills the page like every other resource list: this element

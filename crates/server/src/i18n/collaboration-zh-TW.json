@@ -37,5 +37,19 @@
   "collaboration.link_invalid": "關聯無效。請選擇關聯類型（阻塞、相關、重複）和另一個尚未以此方式關聯的工作項。",
   "collaboration.link_cycle": "會形成阻塞循環：對方已經在等待這個工作項。",
   "collaboration.worklog_invalid": "工時記錄無效。請在有效日期登記大於 0 且不超過 24 小時的工時，備註不超過 2000 字。目標和需求的工時請登記在其下的任務上。",
-  "collaboration.view_invalid": "檢視無效。請填寫名稱（1-64 個字元），並且只使用已知的篩選條件（類型、狀態、優先級、負責人、目標、迭代、里程碑、到期、不超過 200 個字元的關鍵詞）。每位成員最多擁有 100 個檢視。"
+  "collaboration.view_invalid": "檢視無效。請填寫名稱（1-64 個字元），並且只使用已知的篩選條件（類型、狀態、優先級、負責人、目標、迭代、里程碑、到期、不超過 200 個字元的關鍵詞）。每位成員最多擁有 100 個檢視。",
+  "collaboration.report.summary.range": "{from} – {to}：完成 {finished} 項（任務 {tasks}，缺陷 {defects}），新建 {created} 項；未完成項從 {open_before} 變為 {open_after}。",
+  "collaboration.report.summary.wip": "目前 {wip} 項進行中或審查中。",
+  "collaboration.report.summary.cycle": "週期時間（開始 → 完成）：中位數 {median} 天，85% 在 {p85} 天內；前置時間（建立 → 完成）中位數 {lead} 天。",
+  "collaboration.report.summary.no_finish": "此範圍內沒有經過處理的事項完成，暫無週期時間。",
+  "collaboration.report.summary.velocity": "最近完成的迭代 {name}：{planned} 項中完成 {completed} 項（{percent}%），{carried} 項未完成；最近 {count} 個迭代平均完成 {average} 項。",
+  "collaboration.report.summary.no_velocity": "還沒有已完成的迭代，暫無速率。",
+  "collaboration.report.summary.velocity_down": "{name} 完成 {completed} 項，低於先前平均 {average} 項。",
+  "collaboration.report.summary.velocity_up": "{name} 完成 {completed} 項，高於先前平均 {average} 項。",
+  "collaboration.report.summary.throughput_up": "與前 {days} 天相比，完成數從 {before} 升至 {after}。",
+  "collaboration.report.summary.throughput_down": "與前 {days} 天相比，完成數從 {before} 降至 {after}。",
+  "collaboration.report.summary.defects_up": "與前 {days} 天相比，新發現缺陷從 {before} 升至 {after}。",
+  "collaboration.report.summary.defects_down": "與前 {days} 天相比，新發現缺陷從 {before} 降至 {after}。",
+  "collaboration.report.summary.logged": "共登記 {hours} 小時（僅供參考，進度按事項數計）。",
+  "collaboration.report.iteration.summary": "{name}（{start} – {end}）：{planned} 項中完成 {completed} 項（{percent}%）；開始時計畫 {committed} 項，中途加入 {added} 項，移出 {removed} 項，未完成 {carried} 項，發現缺陷 {defects} 個。"
 }

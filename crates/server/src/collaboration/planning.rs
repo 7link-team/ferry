@@ -653,12 +653,24 @@ pub async fn burndown(
     let it = live_iteration(&s.db, scope.workspace_id, id.into())
         .await?
         .ok_or_else(ApiError::missing)?;
-    let timezone = workspaces::Entity::find_by_id(i64::from(scope.workspace_id))
-        .one(&s.db)
+    Ok(Json(
+        burndown_of(&s.db, scope.workspace_id, &it, db::now()).await?,
+    ))
+}
+
+/// The burndown of one iteration at `now` (also part of its report).
+pub(crate) async fn burndown_of(
+    conn: &impl ConnectionTrait,
+    workspace_id: Id,
+    it: &iterations::Model,
+    now: i64,
+) -> Result<Value> {
+    let timezone = workspaces::Entity::find_by_id(i64::from(workspace_id))
+        .one(conn)
         .await?
         .and_then(|w| w.timezone)
         .unwrap_or_else(|| "UTC".to_owned());
-    let today = model::today_in(&timezone, db::now());
+    let today = model::today_in(&timezone, now);
     let (Some(start), Some(end)) = (
         model::parse_date(&it.start_date),
         model::parse_date(&it.due_date),
@@ -666,9 +678,9 @@ pub async fn burndown(
         return Err(plan_invalid());
     };
     let span = (end - start).num_days().min(MAX_BURNDOWN_DAYS);
-    let rows: Vec<items::Model> = live(scope.workspace_id)
+    let rows: Vec<items::Model> = live(workspace_id)
         .filter(items::Column::IterationId.eq(it.id))
-        .all(&s.db)
+        .all(conn)
         .await?
         .into_iter()
         .filter(|r| !container(&r.kind))
@@ -701,9 +713,7 @@ pub async fn burndown(
             json!({"day": day, "remaining": remaining, "ideal": (ideal * 10.0).round() / 10.0})
         })
         .collect();
-    Ok(Json(
-        json!({"total": rows.len(), "days": days, "today": today}),
-    ))
+    Ok(json!({"total": rows.len(), "days": days, "today": today}))
 }
 
 // ---------------------------------------------------------------- roadmap

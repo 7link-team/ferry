@@ -37,5 +37,19 @@
   "collaboration.link_invalid": "잘못된 연결입니다. 연결 유형(차단, 관련, 중복)과 아직 그렇게 연결되지 않은 다른 작업 항목을 선택하세요.",
   "collaboration.link_cycle": "차단 순환이 생깁니다. 상대 항목이 이미 이 항목을 기다리고 있습니다.",
   "collaboration.worklog_invalid": "작업 시간 기록이 잘못되었습니다. 유효한 날짜에 0보다 크고 24시간 이하로 기록하고, 메모는 2000자 이하로 입력하세요. 목표와 요구사항의 시간은 하위 작업에 기록합니다.",
-  "collaboration.view_invalid": "잘못된 보기입니다. 이름(1-64자)을 지정하고 알려진 필터(유형, 상태, 우선순위, 담당자, 목표, 이터레이션, 마일스톤, 마감, 200자 이하 키워드)만 사용하세요. 구성원 한 명당 보기는 최대 100개입니다."
+  "collaboration.view_invalid": "잘못된 보기입니다. 이름(1-64자)을 지정하고 알려진 필터(유형, 상태, 우선순위, 담당자, 목표, 이터레이션, 마일스톤, 마감, 200자 이하 키워드)만 사용하세요. 구성원 한 명당 보기는 최대 100개입니다.",
+  "collaboration.report.summary.range": "{from} – {to}: {finished}개 완료(작업 {tasks}, 결함 {defects}), {created}개 생성; 미완료 항목이 {open_before}개에서 {open_after}개가 되었습니다.",
+  "collaboration.report.summary.wip": "현재 {wip}개가 진행 중이거나 검토 중입니다.",
+  "collaboration.report.summary.cycle": "사이클 타임(시작 → 완료): 중앙값 {median}일, 85%가 {p85}일 이내; 리드 타임(생성 → 완료) 중앙값 {lead}일.",
+  "collaboration.report.summary.no_finish": "이 기간에 시작해서 완료된 항목이 없어 아직 사이클 타임이 없습니다.",
+  "collaboration.report.summary.velocity": "최근 종료된 이터레이션 {name}: {planned}개 중 {completed}개 완료({percent}%), {carried}개 미완료; 최근 {count}개 이터레이션 평균 완료 {average}개.",
+  "collaboration.report.summary.no_velocity": "아직 종료된 이터레이션이 없어 속도가 없습니다.",
+  "collaboration.report.summary.velocity_down": "{name}은(는) {completed}개를 완료해 이전 평균 {average}개보다 적습니다.",
+  "collaboration.report.summary.velocity_up": "{name}은(는) {completed}개를 완료해 이전 평균 {average}개보다 많습니다.",
+  "collaboration.report.summary.throughput_up": "이전 {days}일과 비교해 완료 수가 {before}개에서 {after}개로 늘었습니다.",
+  "collaboration.report.summary.throughput_down": "이전 {days}일과 비교해 완료 수가 {before}개에서 {after}개로 줄었습니다.",
+  "collaboration.report.summary.defects_up": "이전 {days}일과 비교해 발견된 결함이 {before}개에서 {after}개로 늘었습니다.",
+  "collaboration.report.summary.defects_down": "이전 {days}일과 비교해 발견된 결함이 {before}개에서 {after}개로 줄었습니다.",
+  "collaboration.report.summary.logged": "기록된 시간 {hours}시간(참고용이며 진행률은 항목 수로 계산합니다).",
+  "collaboration.report.iteration.summary": "{name}({start} – {end}): {planned}개 중 {completed}개 완료({percent}%); 시작 시 계획 {committed}개, 중간 추가 {added}개, 제외 {removed}개, 미완료 {carried}개, 발견된 결함 {defects}개."
 }
