@@ -1,6 +1,6 @@
 import type { ListConfig } from "../../shared/resources/types";
 import { dayLabel } from "./dates";
-import { ProgressBar } from "./PlanDialog";
+import { WorkProgress } from "./PlanDialog";
 import { ct, MILESTONE_STATUSES, type Milestone } from "./types";
 
 /** Milestones in the shared resource table, by due date. */
@@ -21,7 +21,7 @@ export function milestoneListConfig(onOpen: (row: Milestone) => void): ListConfi
       { key: "start_date", label: ct("plan.start"), width: 120, sortable: true, render: row => row.start_date ? dayLabel(row.start_date, { year: "numeric", month: "short", day: "numeric" }) : "—" },
       { key: "due_date", label: ct("plan.due"), width: 120, sortable: true, render: row => row.due_date ? dayLabel(row.due_date, { year: "numeric", month: "short", day: "numeric" }) : "—" },
       { key: "iteration_count", label: ct("plan.iterationCount"), width: 96, render: row => row.iteration_count ?? 0 },
-      { key: "progress", label: ct("plan.progress"), width: 180, render: row => <span className="flex min-w-0 items-center gap-2"><ProgressBar value={row.stats?.progress ?? 0} label={row.name} className="flex-1" /><span className="w-16 shrink-0 text-xs tabular-nums text-muted-foreground">{ct("plan.items", { done: row.stats?.done ?? 0, total: row.stats?.total ?? 0 })}</span></span> },
+      { key: "progress", label: ct("plan.progress"), width: 180, render: row => <WorkProgress stats={row.stats} label={row.name} /> },
     ],
     empty: ct("plan.noMilestones"),
   };

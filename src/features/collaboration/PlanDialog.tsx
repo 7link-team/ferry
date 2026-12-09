@@ -107,6 +107,16 @@ export function PlanDialog({ workspace, kind, value, milestones, permissions, on
   </Dialog.Root>;
 }
 
+/** "Done 3/5", or "No work items" while nothing is planned in yet. */
+export const workText = (stats: { done: number; total: number } | undefined) =>
+  stats?.total ? ct("plan.items", { done: stats.done, total: stats.total }) : ct("plan.noWork");
+
+/** Progress bar and done/total for a list row; only the note when there is no work yet. */
+export function WorkProgress({ stats, label }: { stats: { done: number; total: number; progress: number } | undefined; label: string }) {
+  if (!stats?.total) return <span className="text-xs text-muted-foreground">{ct("plan.noWork")}</span>;
+  return <span className="flex min-w-0 items-center gap-2"><ProgressBar value={stats.progress} label={label} className="flex-1" /><span className="w-16 shrink-0 text-xs tabular-nums text-muted-foreground">{workText(stats)}</span></span>;
+}
+
 /** A thin progress bar with its percentage for screen readers. */
 export function ProgressBar({ value, label, className = "" }: { value: number; label: string; className?: string }) {
   return <div role="progressbar" aria-label={label} aria-valuenow={value} aria-valuemin={0} aria-valuemax={100} className={`h-1.5 min-w-0 overflow-hidden rounded-full bg-muted ${className}`}>

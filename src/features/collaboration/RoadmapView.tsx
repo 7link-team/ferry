@@ -10,7 +10,7 @@ import { usePhone } from "../../shared/ui/use-phone";
 import { collaborationApi } from "./api";
 import { addDays, dayLabel } from "./dates";
 import { nextIteration } from "./IterationList";
-import { ProgressBar, type PlanKind, type PlanValue } from "./PlanDialog";
+import { ProgressBar, workText, type PlanKind, type PlanValue } from "./PlanDialog";
 import { ct, type Iteration, type Milestone, type Roadmap } from "./types";
 
 const dayNumber = (day: string) => Date.parse(`${day}T00:00:00Z`) / 86_400_000;
@@ -22,21 +22,21 @@ const short = (day: string) => dayLabel(day, { month: "short", day: "numeric" })
  * marks which milestone an iteration belongs to: its left edge and rib.
  */
 const TONES = [
-  { edge: "border-l-sky-500", fill: "bg-sky-500/25", mark: "text-sky-600 dark:text-sky-400", line: "border-sky-500/50" },
-  { edge: "border-l-violet-500", fill: "bg-violet-500/25", mark: "text-violet-600 dark:text-violet-400", line: "border-violet-500/50" },
-  { edge: "border-l-indigo-500", fill: "bg-indigo-500/25", mark: "text-indigo-600 dark:text-indigo-400", line: "border-indigo-500/50" },
-  { edge: "border-l-fuchsia-500", fill: "bg-fuchsia-500/25", mark: "text-fuchsia-600 dark:text-fuchsia-400", line: "border-fuchsia-500/50" },
-  { edge: "border-l-cyan-500", fill: "bg-cyan-500/25", mark: "text-cyan-600 dark:text-cyan-400", line: "border-cyan-500/50" },
+  { edge: "border-l-sky-500", tint: "bg-sky-500/10", fill: "bg-sky-500/25", mark: "text-sky-600 dark:text-sky-400", line: "border-sky-500/50" },
+  { edge: "border-l-violet-500", tint: "bg-violet-500/10", fill: "bg-violet-500/25", mark: "text-violet-600 dark:text-violet-400", line: "border-violet-500/50" },
+  { edge: "border-l-indigo-500", tint: "bg-indigo-500/10", fill: "bg-indigo-500/25", mark: "text-indigo-600 dark:text-indigo-400", line: "border-indigo-500/50" },
+  { edge: "border-l-fuchsia-500", tint: "bg-fuchsia-500/10", fill: "bg-fuchsia-500/25", mark: "text-fuchsia-600 dark:text-fuchsia-400", line: "border-fuchsia-500/50" },
+  { edge: "border-l-cyan-500", tint: "bg-cyan-500/10", fill: "bg-cyan-500/25", mark: "text-cyan-600 dark:text-cyan-400", line: "border-cyan-500/50" },
 ] as const;
-const LOOSE = { edge: "border-l-muted-foreground/50", fill: "bg-muted-foreground/20", mark: "text-muted-foreground", line: "border-border" };
+const LOOSE = { edge: "border-l-muted-foreground/50", tint: "bg-muted/60", fill: "bg-muted-foreground/20", mark: "text-muted-foreground", line: "border-border" };
 type Tone = typeof TONES[number] | typeof LOOSE;
 
 export const HEALTHS = ["done", "on_track", "behind", "overdue", "upcoming"] as const;
 export type Health = typeof HEALTHS[number];
-/** The body and progress fill of a bar by health; on track keeps the milestone's colour. */
+/** The body and progress fill of a bar by health; on track takes the milestone's light tint. */
 const HEALTH_STYLE: Record<Health, { bar: string; fill?: string; swatch: string; text: string }> = {
   done: { bar: "border-emerald-500/60 bg-emerald-500/10", fill: "bg-emerald-500/30", swatch: "bg-emerald-500", text: "text-emerald-700 dark:text-emerald-400" },
-  on_track: { bar: "border-border bg-background", swatch: "bg-sky-500", text: "text-muted-foreground" },
+  on_track: { bar: "border-border", swatch: "bg-sky-500", text: "text-muted-foreground" },
   behind: { bar: "border-amber-500/70 bg-amber-500/10", fill: "bg-amber-500/30", swatch: "bg-amber-500", text: "text-amber-700 dark:text-amber-400" },
   overdue: { bar: "border-red-500/70 bg-red-500/10", fill: "bg-red-500/30", swatch: "bg-red-500", text: "text-red-700 dark:text-red-400" },
   upcoming: { bar: "border-border bg-muted/50 text-muted-foreground", fill: "bg-muted-foreground/20", swatch: "bg-muted-foreground/40", text: "text-muted-foreground" },
@@ -176,9 +176,9 @@ export function RoadmapView({ workspace, permissions, refreshKey, plan, openIter
         </div> : <h2 className="text-sm font-semibold text-muted-foreground">{ct("plan.looseIterations")}</h2>}
         {[...list].sort((a, b) => a.start_date.localeCompare(b.start_date)).map(i => {
           const h = healthOfIteration(i);
-          return <button key={i.id} type="button" data-roadmap-iteration={i.id} data-health={h} onClick={() => openIteration(i.id)} className={cn("flex min-h-11 min-w-0 flex-col gap-1 rounded-md border border-l-4 px-2 py-1.5 text-left", HEALTH_STYLE[h].bar, t.edge)}>
+          return <button key={i.id} type="button" data-roadmap-iteration={i.id} data-health={h} onClick={() => openIteration(i.id)} className={cn("flex min-h-11 min-w-0 flex-col gap-1 rounded-md border border-l-4 px-2 py-1.5 text-left", HEALTH_STYLE[h].bar, h === "on_track" && t.tint, t.edge)}>
             <span className="flex min-w-0 justify-between gap-2 text-sm"><span className="truncate">{label(i.name, i.version)}</span><span className="shrink-0 text-xs text-muted-foreground">{i.start_date.slice(5)}–{i.due_date.slice(5)}</span></span>
-            <span className="flex min-w-0 items-center gap-2 text-xs"><ProgressBar value={i.stats.progress} label={i.name} className="flex-1" /><span className="shrink-0 tabular-nums text-muted-foreground">{i.stats.done}/{i.stats.total} · {i.stats.progress}%</span>{h !== "on_track" && <span className={cn("shrink-0", HEALTH_STYLE[h].text)}>{ct(`plan.health.${h}`)}</span>}</span>
+            <span className="flex min-w-0 items-center gap-2 text-xs">{i.stats.total ? <><ProgressBar value={i.stats.progress} label={i.name} className="flex-1" /><span className="shrink-0 tabular-nums text-muted-foreground">{i.stats.done}/{i.stats.total} · {i.stats.progress}%</span></> : <span className="flex-1 text-muted-foreground">{ct("plan.noWork")}</span>}{h !== "on_track" && <span className={cn("shrink-0", HEALTH_STYLE[h].text)}>{ct(`plan.health.${h}`)}</span>}</span>
           </button>;
         })}
       </section>)}
@@ -215,11 +215,11 @@ export function RoadmapView({ workspace, permissions, refreshKey, plan, openIter
         {lanes.map(({ item: i, lane: row }) => {
           const t = tone(i), h = healthOfIteration(i), style = HEALTH_STYLE[h];
           return <button key={i.id} type="button" data-roadmap-iteration={i.id} data-health={h} onClick={() => openIteration(i.id)}
-            title={`${label(i.name, i.version)} · ${i.start_date} – ${i.due_date} · ${ct("plan.items", { done: i.stats.done, total: i.stats.total })} · ${i.stats.progress}% · ${ct(`plan.health.${h}`)}`}
-            className={cn("absolute h-7 overflow-hidden rounded-md border border-l-4 text-left text-xs hover:brightness-95", style.bar, t.edge)}
+            title={`${label(i.name, i.version)} · ${i.start_date} – ${i.due_date} · ${workText(i.stats)}${i.stats.total ? ` · ${i.stats.progress}%` : ""} · ${ct(`plan.health.${h}`)}`}
+            className={cn("absolute h-7 overflow-hidden rounded-md border border-l-4 text-left text-xs hover:brightness-95", style.bar, h === "on_track" && t.tint, t.edge)}
             style={{ left: at(i.start_date), width: width(i.start_date, i.due_date), top: `${firstLane + row * lane}rem` }}>
             <span className={cn("absolute inset-y-0 left-0", style.fill ?? t.fill)} style={{ width: `${i.stats.progress}%` }} />
-            <span className="relative block truncate px-1.5 leading-[1.625rem]">{i.version ? <b className="font-semibold">{i.version} </b> : null}{i.name} · <span className="tabular-nums">{i.stats.done}/{i.stats.total} · {i.stats.progress}%</span></span>
+            <span className="relative block truncate px-1.5 leading-[1.625rem]">{i.version ? <b className="font-semibold">{i.version} </b> : null}{i.name} · {i.stats.total ? <span className="tabular-nums">{i.stats.done}/{i.stats.total} · {i.stats.progress}%</span> : <span className="text-muted-foreground">{ct("plan.noWork")}</span>}</span>
           </button>;
         })}
         {dated.map((m, index) => {

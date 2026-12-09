@@ -176,7 +176,8 @@ try {
   await dialog.waitFor({ state: 'detached' });
   await bars.filter({ hasText: '0.3' }).waitFor();
   // A parallel iteration (overlapping the first) gets its own row.
-  await post(`${root}/iterations`, { name: '前端迭代', milestone_id: milestone, start_date: plus(1), due_date: plus(14) });
+  const parallel = await post(`${root}/iterations`, { name: '前端迭代', milestone_id: milestone, start_date: today, due_date: plus(14) });
+  await post(`${root}/work-items`, { kind: 'task', title: '前端页面', iteration_id: parallel.id });
   // An iteration that ended with work left is overdue.
   const late = await post(`${root}/iterations`, { name: '上期迭代', milestone_id: milestone, start_date: plus(-20), due_date: plus(-6) });
   await post(`${root}/work-items`, { kind: 'task', title: '遗留任务', iteration_id: late.id });
@@ -188,8 +189,11 @@ try {
   assert.match(await bars.filter({ hasText: '迭代 1' }).textContent(), /1\/1 · 100%/);
   assert.equal(await health('上期迭代'), 'overdue');
   assert.equal(await health('迭代 2'), 'upcoming');
-  // The milestone sums its iterations: 1 of 3 done.
-  await page.locator('[data-roadmap-milestone]').getByText(/完成 1\/3 · 33%/).waitFor();
+  assert.equal(await health('前端迭代'), 'on_track');
+  // An iteration with nothing in it says so instead of 0/0.
+  assert.match(await bars.filter({ hasText: '迭代 3' }).textContent(), /暂无工作项/);
+  // The milestone sums its iterations: 1 of 4 done.
+  await page.locator('[data-roadmap-milestone]').getByText(/完成 1\/4 · 25%/).waitFor();
   await page.locator('[data-roadmap-legend]').getByText('落后', { exact: true }).waitFor();
   const tops = await bars.evaluateAll(nodes => nodes.map(node => [node.textContent, node.getBoundingClientRect().top]));
   const top = name => tops.find(([text]) => text.includes(name))[1];

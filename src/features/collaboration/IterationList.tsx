@@ -1,6 +1,6 @@
 import type { ListConfig } from "../../shared/resources/types";
 import { dayLabel } from "./dates";
-import { ProgressBar, type PlanValue } from "./PlanDialog";
+import { WorkProgress, type PlanValue } from "./PlanDialog";
 import { ct, ITERATION_STATUSES, type Iteration, type Milestone } from "./types";
 
 const day = (value: string) => dayLabel(value, { year: "numeric", month: "short", day: "numeric" });
@@ -24,7 +24,7 @@ export function iterationListConfig(milestones: Milestone[], onOpen: (row: Itera
       { key: "status", label: ct("plan.status"), width: 110, render: row => ct(`plan.status.${row.status}`) },
       { key: "start_date", label: ct("plan.start"), width: 120, sortable: true, render: row => day(row.start_date) },
       { key: "due_date", label: ct("plan.due"), width: 120, sortable: true, render: row => day(row.due_date) },
-      { key: "progress", label: ct("plan.progress"), width: 180, render: row => <span className="flex min-w-0 items-center gap-2"><ProgressBar value={row.stats?.progress ?? 0} label={row.name} className="flex-1" /><span className="w-16 shrink-0 text-xs tabular-nums text-muted-foreground">{ct("plan.items", { done: row.stats?.done ?? 0, total: row.stats?.total ?? 0 })}</span></span> },
+      { key: "progress", label: ct("plan.progress"), width: 180, render: row => <WorkProgress stats={row.stats} label={row.name} /> },
     ],
     empty: ct("plan.noIterations"),
   };
