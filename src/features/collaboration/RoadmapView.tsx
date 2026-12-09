@@ -1,5 +1,5 @@
-import { Diamond, Plus } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { Crosshair, Diamond, Maximize2, Plus, ZoomIn, ZoomOut } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { cn } from "cn";
 import { errorText } from "../../shared/api/api";
 import { useAutoRefresh } from "../../shared/api/use-auto-refresh";
@@ -104,6 +104,128 @@ function months(from: string, to: string) {
 
 const label = (name: string, version: string) => version ? `${name} · ${version}` : name;
 
+/** Mondays from `from` through `to`, for week ticks when zoomed in. */
+function mondays(from: string, to: string) {
+  const out: string[] = [];
+  const date = new Date(`${from}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + ((8 - date.getUTCDay()) % 7));
+  while (date.toISOString().slice(0, 10) <= to) { out.push(date.toISOString().slice(0, 10)); date.setUTCDate(date.getUTCDate() + 7); }
+  return out;
+}
+
+/** Narrowest the chart gets (px), matching the old fixed minimum. */
+const MIN_CHART = 896;
+/** Zoom limits in pixels per day. */
+const MAX_DAY_PX = 48;
+/** Below this many pixels per day the whole range is too cramped to read, so the chart opens zoomed in on today. */
+const CRAMPED_DAY_PX = 5;
+const OPEN_DAY_PX = 10;
+
+/**
+ * Zoom and pan for the time line. `dayPx` null means "fit everything". Zoom
+ * keeps the day under the pointer (or the centre) in place; Ctrl/⌘ + wheel
+ * and trackpad pinch zoom, dragging across the date scale zooms to that
+ * range, and dragging the background pans.
+ */
+export function useTimelineZoom(span: number, todayAt: number | null) {
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  const [view, setView] = useState(0);
+  const [dayPx, setDayPx] = useState<number | null>(null);
+  const [picking, setPicking] = useState<{ from: number; to: number } | null>(null);
+  const anchor = useRef<{ at: number; x: number } | null>(null);
+  const opened = useRef(false);
+  const fit = Math.max(view || MIN_CHART, MIN_CHART) / span;
+  const current = dayPx ?? fit;
+  const live = useRef({ current, fit, span });
+  live.current = { current, fit, span };
+
+  useEffect(() => {
+    if (!scroller) return;
+    const measure = () => setView(scroller.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(scroller);
+    return () => observer.disconnect();
+  }, [scroller]);
+
+  /** Zoom to `next` px/day keeping the point `x` px into the view where it is. */
+  const zoomTo = useCallback((next: number, x?: number, at?: number) => {
+    if (!scroller) return;
+    const { current: now, fit: whole, span: days } = live.current;
+    const offset = x ?? scroller.clientWidth / 2;
+    anchor.current = { at: at ?? (scroller.scrollLeft + offset) / (days * now), x: offset };
+    const clamped = Math.min(MAX_DAY_PX, next);
+    setDayPx(clamped <= whole * 1.001 ? null : clamped);
+  }, [scroller]);
+
+  // Open zoomed in on today when the whole range would be a smear.
+  useEffect(() => {
+    if (opened.current || !scroller || !view || todayAt == null) return;
+    opened.current = true;
+    if (fit < CRAMPED_DAY_PX) zoomTo(OPEN_DAY_PX, scroller.clientWidth / 2, todayAt);
+  }, [scroller, view, fit, todayAt, zoomTo]);
+
+  useLayoutEffect(() => {
+    if (!scroller || !anchor.current) return;
+    scroller.scrollLeft = anchor.current.at * span * current - anchor.current.x;
+    anchor.current = null;
+  }, [scroller, current, span]);
+
+  useEffect(() => {
+    if (!scroller) return;
+    const wheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      zoomTo(live.current.current * Math.exp(-event.deltaY * 0.0025), event.clientX - scroller.getBoundingClientRect().left);
+    };
+    scroller.addEventListener("wheel", wheel, { passive: false });
+    return () => scroller.removeEventListener("wheel", wheel);
+  }, [scroller, zoomTo]);
+
+  const contentX = (event: { clientX: number }) => scroller ? scroller.scrollLeft + event.clientX - scroller.getBoundingClientRect().left : 0;
+
+  /** Drag across the date scale: pick a range to zoom into. */
+  const pickStart = (event: ReactPointerEvent<HTMLElement>) => {
+    if (event.button !== 0) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const x = contentX(event);
+    setPicking({ from: x, to: x });
+  };
+  const pickMove = (event: ReactPointerEvent<HTMLElement>) => { if (picking) setPicking({ ...picking, to: contentX(event) }); };
+  const pickEnd = () => {
+    if (!picking || !scroller) return;
+    const left = Math.min(picking.from, picking.to), width = Math.abs(picking.to - picking.from);
+    setPicking(null);
+    if (width < 8) return;
+    const total = span * current;
+    zoomTo(scroller.clientWidth / ((width / total) * span), 0, left / total);
+  };
+
+  /** Drag the background to pan. */
+  const pan = useRef<{ x: number; left: number } | null>(null);
+  const panStart = (event: ReactPointerEvent<HTMLElement>) => {
+    if (event.button !== 0 || !scroller || scroller.scrollWidth <= scroller.clientWidth) return;
+    if ((event.target as HTMLElement).closest("button, a, [data-roadmap-scale]")) return;
+    pan.current = { x: event.clientX, left: scroller.scrollLeft };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+  const panMove = (event: ReactPointerEvent<HTMLElement>) => {
+    if (pan.current && scroller) scroller.scrollLeft = pan.current.left - (event.clientX - pan.current.x);
+  };
+  const panEnd = () => { pan.current = null; };
+
+  const showDay = (at: number) => {
+    if (scroller) scroller.scrollTo({ left: at * span * current - scroller.clientWidth / 2, behavior: "smooth" });
+  };
+
+  return {
+    setScroller, dayPx: current, zoomed: dayPx != null, width: dayPx != null ? span * dayPx : null, picking,
+    zoomIn: () => zoomTo(current * 1.6), zoomOut: () => zoomTo(current / 1.6), fitAll: () => zoomTo(0), canZoomIn: current < MAX_DAY_PX,
+    showDay, scale: { onPointerDown: pickStart, onPointerMove: pickMove, onPointerUp: pickEnd, onPointerCancel: () => setPicking(null) },
+    body: { onPointerDown: panStart, onPointerMove: panMove, onPointerUp: panEnd, onPointerCancel: panEnd },
+  };
+}
+
 /**
  * The roadmap as a fishbone: milestones are the points on one time line, the
  * iterations leading to each hang below it as bars in that milestone's
@@ -127,6 +249,9 @@ export function RoadmapView({ workspace, permissions, refreshKey, plan, openIter
   useEffect(() => { void load(); }, [load, refreshKey]);
   useAutoRefresh(60, load);
   const canCreate = permissions.has("collaboration.create");
+  const range = map ? roadmapRange(map) : { from: "2000-01-01", to: "2000-01-02" };
+  const span = Math.max(1, dayNumber(range.to) - dayNumber(range.from));
+  const zoom = useTimelineZoom(span, map ? (dayNumber(map.today) - dayNumber(range.from)) / span : null);
 
   if (!map) return error ? <InlineAlert action={<RetryButton onClick={() => void load()} />}>{error}</InlineAlert> : <LoadingSkeleton />;
   const milestones = [...map.milestones].sort((a, b) => (a.due_date || "9999").localeCompare(b.due_date || "9999"));
@@ -193,8 +318,6 @@ export function RoadmapView({ workspace, permissions, refreshKey, plan, openIter
     {dependencyList}
   </div>;
 
-  const range = roadmapRange(map);
-  const span = Math.max(1, dayNumber(range.to) - dayNumber(range.from));
   const at = (day: string) => `${((dayNumber(day) - dayNumber(range.from)) / span) * 100}%`;
   const width = (from: string, to: string) => `${Math.max(0.8, ((dayNumber(to) - dayNumber(from) + 1) / span) * 100)}%`;
   const lanes = laneOf(iterations);
@@ -203,13 +326,29 @@ export function RoadmapView({ workspace, permissions, refreshKey, plan, openIter
   const scale = 2, labels = 5.5, spine = scale + labels + 0.75, firstLane = spine + 1.5, lane = 2.25;
   const height = firstLane + laneCount * lane + 0.75;
   const dated = milestones.filter(m => m.due_date);
+  // Month labels thin out when months get narrow; week ticks appear when weeks get wide.
+  const monthPx = 30.4 * zoom.dayPx;
+  const monthStep = monthPx >= 64 ? 1 : monthPx * 3 >= 64 ? 3 : monthPx * 6 >= 64 ? 6 : 12;
+  const weeks = zoom.dayPx * 7 >= 44 ? mondays(range.from, range.to) : [];
+  const todayAt = (dayNumber(map.today) - dayNumber(range.from)) / span;
+  const zoomBar = <div data-roadmap-zoom className="flex flex-wrap items-center gap-1">
+    <Button variant="outline" size="icon" className="size-11 sm:size-8" aria-label={ct("plan.zoomOut")} title={ct("plan.zoomOut")} disabled={!zoom.zoomed} onClick={zoom.zoomOut}><ZoomOut className="size-4" /></Button>
+    <Button variant="outline" size="icon" className="size-11 sm:size-8" aria-label={ct("plan.zoomIn")} title={ct("plan.zoomIn")} disabled={!zoom.canZoomIn} onClick={zoom.zoomIn}><ZoomIn className="size-4" /></Button>
+    <Button variant="outline" size="icon" className="size-11 sm:size-8" aria-label={ct("plan.zoomFit")} title={ct("plan.zoomFit")} disabled={!zoom.zoomed} onClick={zoom.fitAll}><Maximize2 className="size-4" /></Button>
+    <Button variant="outline" className="min-h-11 sm:min-h-8" onClick={() => zoom.showDay(todayAt)}><Crosshair className="size-4" />{ct("plan.today")}</Button>
+    <span className="hidden text-xs text-muted-foreground lg:inline">{ct("plan.zoomHelp")}</span>
+  </div>;
 
   return <div className="flex min-w-0 flex-col gap-3 pb-4">
-    {toolbar}
+    <div className="flex flex-wrap items-center justify-between gap-2">{toolbar}{zoomBar}</div>
     {alert}
-    <div className="min-w-0 overflow-x-auto rounded-lg border" data-roadmap>
-      <div className="relative min-w-[56rem] overflow-hidden" style={{ height: `${height}rem` }}>
-        {months(range.from, range.to).map(month => <span key={month} className="absolute top-0 bottom-0 border-l border-dashed border-border/70 pl-1 text-xs leading-8 whitespace-nowrap text-muted-foreground" style={{ left: at(month) }}>{dayLabel(month, { year: "2-digit", month: "short" })}</span>)}
+    <div ref={zoom.setScroller} className="min-w-0 overflow-x-auto rounded-lg border" data-roadmap data-zoomed={zoom.zoomed}>
+      <div {...zoom.body} className={cn("relative overflow-hidden select-none", zoom.zoomed ? "cursor-grab active:cursor-grabbing" : "min-w-[56rem]")} style={{ height: `${height}rem`, width: zoom.width ?? undefined }}>
+        {weeks.map(week => <span key={`w-${week}`} aria-hidden className="absolute bottom-0 border-l border-dotted border-border/50 pl-0.5 text-[10px] leading-4 whitespace-nowrap text-muted-foreground/80" style={{ left: at(week), top: "1rem" }}>{week.slice(8) === "01" ? "" : String(Number(week.slice(8)))}</span>)}
+        {months(range.from, range.to).map(month => <span key={month} className="absolute top-0 bottom-0 border-l border-dashed border-border/70 pl-1 text-xs leading-5 whitespace-nowrap text-muted-foreground" style={{ left: at(month) }}>{Number(month.slice(5, 7)) % monthStep === 1 % monthStep ? dayLabel(month, { year: "2-digit", month: "short" }) : ""}</span>)}
+        {/* The date scale: drag across it to zoom to that range. */}
+        <div data-roadmap-scale {...zoom.scale} title={ct("plan.zoomPick")} className="absolute inset-x-0 top-0 z-10 cursor-col-resize" style={{ height: `${scale}rem` }} />
+        {zoom.picking && <span aria-hidden className="absolute top-0 bottom-0 z-10 border-x border-primary bg-primary/10" style={{ left: Math.min(zoom.picking.from, zoom.picking.to), width: Math.abs(zoom.picking.to - zoom.picking.from) }} />}
         <span aria-hidden className="absolute bottom-0 border-l-2 border-primary/60" style={{ left: at(map.today), top: `${scale}rem` }} />
         <span className="absolute -translate-x-1/2 rounded bg-primary px-1 text-[10px] leading-4 text-primary-foreground" style={{ left: at(map.today), top: `${spine + 0.5}rem` }}>{ct("plan.today")}</span>
         {/* The spine. */}

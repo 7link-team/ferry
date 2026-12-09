@@ -1,9 +1,9 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { i18n } from "../../shared/i18n/i18n";
 import { BurndownChart } from "./IterationsView";
-import { healthOf, laneOf, milestoneStats, roadmapRange } from "./RoadmapView";
+import { healthOf, laneOf, milestoneStats, roadmapRange, RoadmapView } from "./RoadmapView";
 import { currentIteration, type Iteration, type Roadmap } from "./types";
 
 let host: HTMLDivElement, root: Root;
@@ -73,4 +73,27 @@ it("draws remaining work up to today against the ideal line", async () => {
   expect(lines).toHaveLength(2);
   expect(lines[1]!.getAttribute("points")!.split(" ")).toHaveLength(3);
   expect(host.querySelector("svg")?.getAttribute("aria-label")).toBe("燃尽图: 剩余 3 / 4");
+});
+
+it("zooms the roadmap in and back out to fit everything", async () => {
+  const stats = { total: 2, done: 1, progress: 50 };
+  const map = {
+    today: "2026-12-08",
+    milestones: [{ id: "m1", name: "MVP", version: "", status: "planned", start_date: "", due_date: "2027-12-25", iterations: [{ id: "i1", name: "Sprint 1", version: "", milestone_id: "m1", start_date: "2026-12-01", due_date: "2026-12-14", stats }] }],
+    loose_iterations: [], unscheduled: [], dependencies: [],
+  };
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(map), { headers: { "Content-Type": "application/json" } })));
+  await act(async () => root.render(<RoadmapView workspace="1" permissions={new Set()} refreshKey={0} plan={() => {}} openIteration={() => {}} />));
+  await act(async () => {});
+  const chart = host.querySelector<HTMLElement>("div[data-roadmap]")!;
+  const button = (name: string) => host.querySelector<HTMLButtonElement>(`[data-roadmap-zoom] button[aria-label="${name}"]`)!;
+  expect(chart.dataset.zoomed).toBe("false");
+  expect(button("显示全部").disabled).toBe(true);
+  await act(async () => button("放大").click());
+  expect(chart.dataset.zoomed).toBe("true");
+  expect(Number.parseFloat((chart.firstElementChild as HTMLElement).style.width)).toBeGreaterThan(896);
+  await act(async () => button("显示全部").click());
+  expect(chart.dataset.zoomed).toBe("false");
+  vi.unstubAllGlobals();
 });
