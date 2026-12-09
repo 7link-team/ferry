@@ -89,7 +89,7 @@ fn config(verifier: Option<Arc<dyn ServerCertVerifier>>) -> Arc<ClientConfig> {
 }
 
 static VERIFIED: LazyLock<Arc<ClientConfig>> = LazyLock::new(|| config(None));
-static UNVERIFIED: LazyLock<Arc<ClientConfig>> =
+pub(crate) static UNVERIFIED: LazyLock<Arc<ClientConfig>> =
     LazyLock::new(|| config(Some(Arc::new(AcceptAnyCertificate(provider())))));
 
 /// Accepts whatever certificate the target presents, but still checks that

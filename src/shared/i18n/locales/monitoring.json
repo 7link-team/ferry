@@ -638,5 +638,309 @@
     "ヘルスチェックを追加",
     "상태 검사 추가",
     "Tambah pemeriksaan kesihatan"
+  ],
+  "tls": [
+    "TLS (read certificate)",
+    "TLS（检查证书）",
+    "TLS（檢查憑證）",
+    "TLS（証明書を確認）",
+    "TLS(인증서 확인)",
+    "TLS (baca sijil)"
+  ],
+  "server_name": [
+    "Certificate name (SNI)",
+    "证书名称（SNI）",
+    "憑證名稱（SNI）",
+    "証明書名（SNI）",
+    "인증서 이름(SNI)",
+    "Nama sijil (SNI)"
+  ],
+  "serverNameHelp": [
+    "Leave blank to use the host of the address.",
+    "留空则使用地址中的主机。",
+    "留空則使用位址中的主機。",
+    "空欄の場合はアドレスのホストを使います。",
+    "비워 두면 주소의 호스트를 사용합니다.",
+    "Biarkan kosong untuk menggunakan hos alamat."
+  ],
+  "certificate_verify": [
+    "Verify certificate chain and name",
+    "验证证书链和名称",
+    "驗證憑證鏈和名稱",
+    "証明書チェーンと名前を検証",
+    "인증서 체인 및 이름 검증",
+    "Sahkan rantaian dan nama sijil"
+  ],
+  "certificateVerifyHelp": [
+    "Turn off for self-signed certificates or internal CAs; expiry is still tracked.",
+    "自签名证书或内部 CA 可关闭；仍会跟踪到期时间。",
+    "自簽憑證或內部 CA 可關閉；仍會追蹤到期時間。",
+    "自己署名証明書や社内 CA ではオフにします。有効期限は引き続き監視されます。",
+    "자체 서명 인증서나 내부 CA는 끄십시오. 만료일은 계속 추적합니다.",
+    "Matikan untuk sijil tandatangan sendiri atau CA dalaman; tarikh tamat tempoh masih dipantau."
+  ],
+  "certificate_warning_days": [
+    "Warn when fewer days left",
+    "剩余天数少于此值时提醒",
+    "剩餘天數少於此值時提醒",
+    "残り日数がこれ未満で警告",
+    "남은 일수가 이보다 적으면 경고",
+    "Beri amaran apabila baki hari kurang daripada"
+  ],
+  "certificate_critical_days": [
+    "Fail when fewer days left",
+    "剩余天数少于此值时判定故障",
+    "剩餘天數少於此值時判定故障",
+    "残り日数がこれ未満で障害と判定",
+    "남은 일수가 이보다 적으면 실패로 판정",
+    "Gagal apabila baki hari kurang daripada"
+  ],
+  "certificateDaysHelp": [
+    "Checked at most once an hour while the certificate passes. 0 turns a window off.",
+    "证书正常时最多每小时读取一次。设为 0 关闭该阈值。",
+    "憑證正常時最多每小時讀取一次。設為 0 關閉該閾值。",
+    "証明書が正常な間は最大 1 時間に 1 回確認します。0 でこの閾値を無効にします。",
+    "인증서가 정상인 동안 최대 1시간에 한 번 확인합니다. 0이면 해당 기준을 끕니다.",
+    "Disemak paling kerap sejam sekali semasa sijil lulus. 0 mematikan ambang ini."
+  ],
+  "certificate": [
+    "Certificate",
+    "证书",
+    "憑證",
+    "証明書",
+    "인증서",
+    "Sijil"
+  ],
+  "certificateState": [
+    "Certificate status",
+    "证书状态",
+    "憑證狀態",
+    "証明書の状態",
+    "인증서 상태",
+    "Status sijil"
+  ],
+  "certificateExpires": [
+    "Expires on",
+    "到期时间",
+    "到期時間",
+    "有効期限",
+    "만료일",
+    "Tamat tempoh pada"
+  ],
+  "certificateDaysLeft": [
+    "Certificate days left",
+    "证书剩余天数",
+    "憑證剩餘天數",
+    "証明書の残り日数",
+    "인증서 남은 일수",
+    "Baki hari sijil"
+  ],
+  "certificateSubject": [
+    "Subject",
+    "主体",
+    "主體",
+    "サブジェクト",
+    "주체",
+    "Subjek"
+  ],
+  "certificateIssuer": [
+    "Issuer",
+    "签发者",
+    "簽發者",
+    "発行者",
+    "발급자",
+    "Pengeluar"
+  ],
+  "certificateNames": [
+    "Alternative names (SAN)",
+    "备用名称（SAN）",
+    "備用名稱（SAN）",
+    "代替名（SAN）",
+    "대체 이름(SAN)",
+    "Nama alternatif (SAN)"
+  ],
+  "certificateTrust": [
+    "Chain / name",
+    "证书链 / 名称",
+    "憑證鏈 / 名稱",
+    "チェーン / 名前",
+    "체인 / 이름",
+    "Rantaian / nama"
+  ],
+  "certificateReadAt": [
+    "Certificate read at",
+    "证书读取时间",
+    "憑證讀取時間",
+    "証明書の取得時刻",
+    "인증서 확인 시각",
+    "Sijil dibaca pada"
+  ],
+  "trusted": [
+    "Trusted",
+    "受信任",
+    "受信任",
+    "信頼済み",
+    "신뢰됨",
+    "Dipercayai"
+  ],
+  "notTrusted": [
+    "Not trusted",
+    "不受信任",
+    "不受信任",
+    "信頼されていない",
+    "신뢰되지 않음",
+    "Tidak dipercayai"
+  ],
+  "nameMatches": [
+    "Name matches",
+    "名称匹配",
+    "名稱相符",
+    "名前が一致",
+    "이름 일치",
+    "Nama sepadan"
+  ],
+  "certificateMetric": [
+    "Certificate expiring or invalid",
+    "证书即将过期或无效",
+    "憑證即將過期或無效",
+    "証明書の期限切れ間近または無効",
+    "인증서 만료 임박 또는 무효",
+    "Sijil hampir tamat tempoh atau tidak sah"
+  ],
+  "certificateDaysInvalid": [
+    "Certificate warning days must be 0–3650, and critical days no more than warning days.",
+    "证书提醒天数须在 0–3650 之间，且故障天数不得大于提醒天数。",
+    "憑證提醒天數須在 0–3650 之間，且故障天數不得大於提醒天數。",
+    "証明書の警告日数は 0～3650 とし、障害日数は警告日数以下にしてください。",
+    "인증서 경고 일수는 0–3650이어야 하며 실패 일수는 경고 일수보다 클 수 없습니다.",
+    "Hari amaran sijil mesti 0–3650 dan hari gagal tidak boleh melebihi hari amaran."
+  ],
+  "certificateWarning": [
+    "Certificate expires in {{days}} days.",
+    "证书将在 {{days}} 天后过期。",
+    "憑證將在 {{days}} 天後過期。",
+    "証明書は {{days}} 日後に期限切れになります。",
+    "인증서가 {{days}}일 후 만료됩니다.",
+    "Sijil tamat tempoh dalam {{days}} hari."
+  ],
+  "certificateExpiring": [
+    "Certificate expires in {{days}} days (critical).",
+    "证书将在 {{days}} 天后过期（紧急）。",
+    "憑證將在 {{days}} 天後過期（緊急）。",
+    "証明書は {{days}} 日後に期限切れになります（緊急）。",
+    "인증서가 {{days}}일 후 만료됩니다(긴급).",
+    "Sijil tamat tempoh dalam {{days}} hari (kritikal)."
+  ],
+  "certificateExpired": [
+    "Certificate has expired.",
+    "证书已过期。",
+    "憑證已過期。",
+    "証明書の有効期限が切れています。",
+    "인증서가 만료되었습니다.",
+    "Sijil telah tamat tempoh."
+  ],
+  "certificateNotYetValid": [
+    "Certificate is not yet valid.",
+    "证书尚未生效。",
+    "憑證尚未生效。",
+    "証明書はまだ有効になっていません。",
+    "인증서가 아직 유효하지 않습니다.",
+    "Sijil belum sah."
+  ],
+  "certificateMismatch": [
+    "Certificate does not match the host name.",
+    "证书与主机名不匹配。",
+    "憑證與主機名稱不符。",
+    "証明書がホスト名と一致しません。",
+    "인증서가 호스트 이름과 일치하지 않습니다.",
+    "Sijil tidak sepadan dengan nama hos."
+  ],
+  "certificateUntrusted": [
+    "Certificate is not issued by a trusted authority.",
+    "证书不是由受信任的机构签发。",
+    "憑證並非由受信任的機構簽發。",
+    "証明書は信頼された認証局から発行されていません。",
+    "신뢰할 수 있는 기관에서 발급한 인증서가 아닙니다.",
+    "Sijil tidak dikeluarkan oleh pihak berkuasa yang dipercayai."
+  ],
+  "certificateUnavailable": [
+    "TLS handshake failed; the certificate could not be read.",
+    "TLS 握手失败，无法读取证书。",
+    "TLS 交握失敗，無法讀取憑證。",
+    "TLS ハンドシェイクに失敗し、証明書を読み取れませんでした。",
+    "TLS 핸드셰이크에 실패하여 인증서를 읽을 수 없습니다.",
+    "Jabat tangan TLS gagal; sijil tidak dapat dibaca."
+  ],
+  "certificateAlert": [
+    "Certificate: {{state}}; {{days}} days left.",
+    "证书：{{state}}，剩余 {{days}} 天。",
+    "憑證：{{state}}，剩餘 {{days}} 天。",
+    "証明書：{{state}}（残り {{days}} 日）。",
+    "인증서: {{state}}, {{days}}일 남음.",
+    "Sijil: {{state}}; baki {{days}} hari."
+  ],
+  "certificateRecovered": [
+    "Certificate is valid again.",
+    "证书已恢复有效。",
+    "憑證已恢復有效。",
+    "証明書は再び有効です。",
+    "인증서가 다시 유효합니다.",
+    "Sijil sah semula."
+  ],
+  "certificate-valid": [
+    "Valid",
+    "有效",
+    "有效",
+    "有効",
+    "유효",
+    "Sah"
+  ],
+  "certificate-warning": [
+    "Expiring soon",
+    "即将过期",
+    "即將過期",
+    "まもなく期限切れ",
+    "곧 만료",
+    "Hampir tamat tempoh"
+  ],
+  "certificate-critical": [
+    "Expiring (critical)",
+    "即将过期（紧急）",
+    "即將過期（緊急）",
+    "まもなく期限切れ（緊急）",
+    "곧 만료(긴급)",
+    "Hampir tamat tempoh (kritikal)"
+  ],
+  "certificate-expired": [
+    "Expired",
+    "已过期",
+    "已過期",
+    "期限切れ",
+    "만료됨",
+    "Tamat tempoh"
+  ],
+  "certificate-not-yet-valid": [
+    "Not yet valid",
+    "尚未生效",
+    "尚未生效",
+    "未発効",
+    "아직 유효하지 않음",
+    "Belum sah"
+  ],
+  "certificate-mismatch": [
+    "Name mismatch",
+    "名称不匹配",
+    "名稱不符",
+    "名前の不一致",
+    "이름 불일치",
+    "Nama tidak sepadan"
+  ],
+  "certificate-untrusted": [
+    "Untrusted issuer",
+    "签发者不受信任",
+    "簽發者不受信任",
+    "信頼されていない発行者",
+    "신뢰할 수 없는 발급자",
+    "Pengeluar tidak dipercayai"
   ]
 }

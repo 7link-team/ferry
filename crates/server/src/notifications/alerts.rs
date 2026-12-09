@@ -112,10 +112,9 @@ async fn validate(conn: &impl ConnectionTrait, scope: &Scope, b: &Body) -> Resul
             Message::new("alerts.nameInvalid"),
         ));
     }
-    let valid = if matches!(
-        b.target_kind.as_str(),
-        "health-check" | "application-health"
-    ) {
+    let valid = if b.target_kind == "health-check" {
+        matches!(b.metric.as_str(), "health-failed" | "certificate-expiring")
+    } else if b.target_kind == "application-health" {
         b.metric == "health-failed"
     } else if b.target_kind == "host" {
         match b.metric.as_str() {
@@ -472,6 +471,9 @@ async fn abnormal(s: &AppState, r: &rules::Model) -> Result<Option<(bool, Messag
     }
     if r.target_kind == "health-check" {
         let row = crate::monitoring::scoped(&s.db, &scope, r.target_ref.into()).await?;
+        if r.metric == "certificate-expiring" {
+            return Ok(crate::monitoring::certificate_alert(&row, db::now()));
+        }
         return Ok(match crate::monitoring::state(&row, db::now()).as_str() {
             "up" => Some((false, Message::new("monitoring.recovered"))),
             "down" => Some((true, Message::new("monitoring.failed"))),

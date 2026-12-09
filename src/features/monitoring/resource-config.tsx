@@ -2,18 +2,24 @@ import { WorkspaceDate } from "../../shared/timezone";
 import { Eye, History, BellPlus, Trash2, Settings2 } from "lucide-react";
 import { deploymentState } from "../deployments/deployment";
 import { deleteResource } from "../../shared/api/resource";
-import { commonText } from "../../shared/i18n/i18n";
+import { commonText, type TextValues } from "../../shared/i18n/i18n";
 import { currentLocale } from "../../shared/i18n/locale";
 import { form, list, namedOptions, type AnyRow, type ResourceConfigContext } from "../../shared/resources/config";
 import type { FormConfig, FormField, ListConfig } from "../../shared/resources/types";
 
-const text = (key: string) => commonText(`monitoring:${key}`);
+const text = (key: string, values?: TextValues) => commonText(`monitoring:${key}`, values);
 const option = (value: string) => ({ value, label: value, labelKey: `monitoring:${value}` });
 const date = (value: unknown) => typeof value === "number" && value > 0 ? <WorkspaceDate value={value} locale={currentLocale()} /> : "—";
 export const healthState = (value: unknown) => typeof value === "string" ? text(value) : text("unknown");
 const status = (value: unknown) => <span className="inline-flex min-h-6 items-center gap-1.5"><span aria-hidden className={`size-2 shrink-0 rounded-full ${value === "up" ? "bg-emerald-600" : value === "down" ? "bg-destructive" : value === "degraded" ? "bg-amber-600" : "bg-muted-foreground"}`} />{healthState(value)}</span>;
-const reason = (value: unknown) => typeof value === "string" && value.startsWith("monitoring.") ? text(value.slice(11)) : "—";
 const outcome = (row: AnyRow) => (row.result as { observation?: AnyRow } | undefined)?.observation ?? {};
+const certificate = (observation: AnyRow | undefined) => observation?.certificate as AnyRow | undefined;
+const reason = (observation: AnyRow | undefined) => typeof observation?.reason === "string" && observation.reason.startsWith("monitoring.") ? text(observation.reason.slice(11), { days: String(certificate(observation)?.days_left ?? "—") }) : "—";
+const certificateTone = (state: unknown) => state === "valid" ? "text-emerald-700 dark:text-emerald-400" : state === "warning" ? "text-amber-700 dark:text-amber-400" : "text-destructive";
+const daysLeft = (observation: AnyRow | undefined) => { const found = certificate(observation); return found ? <span className={certificateTone(found.state)} title={text(`certificate-${String(found.state)}`)}>{String(found.days_left)}</span> : "—"; };
+/** An https:// check, or a TCP check that reads the TLS certificate. */
+const shown = (row: AnyRow) => !!row.id && !!certificate(outcome(row));
+const readsCertificate = (row: AnyRow) => (row.kind === "http" && /^https:\/\//i.test(String(row.address ?? ""))) || (row.kind === "tcp" && !!row.tls);
 const evidence = (value: unknown) => typeof value === "string" ? text(value) : "—";
 
 export function monitoringLists({ workspace }: ResourceConfigContext): Record<string, ListConfig<AnyRow>> {
@@ -36,7 +42,8 @@ export function monitoringLists({ workspace }: ResourceConfigContext): Record<st
         { key: "deployment_name", label: "", labelKey: "monitoring:deployment_id", render: row => String(row.deployment_name || row.deployment_id || "—") },
         { key: "checked_at", label: "", labelKey: "monitoring:checked", render: row => date(row.checked_at) },
         { key: "latency", label: "", labelKey: "monitoring:latency", render: row => row.checked_at ? String(outcome(row).latency_ms ?? "—") : "—" },
-        { key: "reason", label: "", labelKey: "monitoring:reason", render: row => reason(outcome(row).reason) },
+        { key: "certificate", label: "", labelKey: "monitoring:certificateDaysLeft", render: row => row.checked_at ? daysLeft(outcome(row)) : "—" },
+        { key: "reason", label: "", labelKey: "monitoring:reason", render: row => reason(outcome(row)) },
       ],
       actions: [
         { label: "View", icon: <Eye />, labelKey: "common-domain:common.view", to: row => ({ id: String(row.id), mode: "view" }) },
@@ -50,7 +57,8 @@ export function monitoringLists({ workspace }: ResourceConfigContext): Record<st
         { key: "observed_at", label: "", labelKey: "monitoring:checked", sortable: true, render: row => date(row.observed_at) },
         { key: "outcome", label: "", labelKey: "monitoring:state", render: row => status((row.result as AnyRow)?.outcome) },
         { key: "latency", label: "", labelKey: "monitoring:latency", render: row => String((row.result as AnyRow)?.latency_ms ?? "—") },
-        { key: "reason", label: "", labelKey: "monitoring:reason", render: row => reason((row.result as AnyRow)?.reason) },
+        { key: "certificate", label: "", labelKey: "monitoring:certificateDaysLeft", render: row => daysLeft(row.result as AnyRow) },
+        { key: "reason", label: "", labelKey: "monitoring:reason", render: row => reason(row.result as AnyRow) },
       ], toolbar: { create: false },
     }),
     "application-health": list<AnyRow>({
@@ -83,13 +91,13 @@ export function monitoringForms(context: ResourceConfigContext): Record<string, 
     "health-checks": form<AnyRow>({
       resource: "health-checks", permissionResource: "alerts", heading: row => String(row.name), presentation: "sections", descriptionKey: "monitoring:help",
       queryDefaults: ["deployment_id", "host_id"],
-      blank: { name: "", description: "", kind: "http", role: "entry", deployment_id: "", host_id: "", service_name: "", enabled: false, address: "", expected_status: 200, body_contains: "", interval_seconds: 30, timeout_seconds: 5, failure_threshold: 3, recovery_threshold: 2, stale_seconds: 90, retention_days: 7 },
+      blank: { name: "", description: "", kind: "http", role: "entry", deployment_id: "", host_id: "", service_name: "", enabled: false, address: "", expected_status: 200, body_contains: "", interval_seconds: 30, timeout_seconds: 5, failure_threshold: 3, recovery_threshold: 2, stale_seconds: 90, retention_days: 7, tls: false, server_name: "", certificate_verify: true, certificate_warning_days: 30, certificate_critical_days: 7 },
       pollMs: row => row.enabled ? 5000 : 0,
       sections: [
         { titleKey: "monitoring:settings", fields: [
           { key: "name", type: "text", label: "", labelKey: "common-domain:common.name", required: true },
           { key: "enabled", type: "switch", label: "", labelKey: "resource-domain:status.enabled" },
-          field("kind", "select", { required: true, options: ["http", "tcp", "runtime"].map(option), resetOnChange: ["address", "body_contains", "host_id", "service_name" ] }),
+          field("kind", "select", { required: true, options: ["http", "tcp", "runtime"].map(option), resetOnChange: ["address", "body_contains", "host_id", "service_name", "tls", "server_name"] }),
           field("role", "select", { required: true, options: ["entry", "service"].map(option), when: row => row.kind !== "runtime", resetOnChange: ["service_name"] }),
           field("deployment_id", "select", { options: namedOptions(workspace, "deployments"), width: "full", required: row => row.kind === "runtime" || row.role === "service", resetOnChange: ["host_id", "service_name"] }),
           field("host_id", "select", { options: namedOptions(workspace, "hosts"), width: "full", when: row => row.kind === "runtime", required: true, helpKey: "monitoring:runtimeHelp" }),
@@ -97,6 +105,11 @@ export function monitoringForms(context: ResourceConfigContext): Record<string, 
           field("address", "text", { when: row => row.kind !== "runtime", required: true, span: 2 }),
           field("expected_status", "number", { when: row => row.kind === "http", min: 100, max: 599, required: true }),
           field("body_contains", "text", { when: row => row.kind === "http" }),
+          field("tls", "switch", { when: row => row.kind === "tcp", resetOnChange: ["server_name"] }),
+          field("server_name", "text", { when: row => row.kind === "tcp" && !!row.tls, helpKey: "monitoring:serverNameHelp" }),
+          field("certificate_verify", "switch", { when: readsCertificate, helpKey: "monitoring:certificateVerifyHelp" }),
+          field("certificate_warning_days", "number", { when: readsCertificate, min: 0, max: 3650, required: true, helpKey: "monitoring:certificateDaysHelp" }),
+          field("certificate_critical_days", "number", { when: readsCertificate, min: 0, max: 3650, required: true }),
           { key: "description", type: "textarea", label: "", labelKey: "common-domain:common.description", span: 2 },
         ] },
         { titleKey: "monitoring:timing", fields: [
@@ -109,6 +122,16 @@ export function monitoringForms(context: ResourceConfigContext): Record<string, 
           field("checked_at", "text", { labelKey: "monitoring:checked", when: row => !!row.id, disabled: () => true, display: row => date(row.checked_at) }),
           field("streak", "text", { when: row => !!row.id, disabled: () => true, display: row => { const result = row.result as AnyRow | undefined; return `${result?.successes ?? 0} / ${result?.failures ?? 0}`; } }),
           { ...instanceField, when: row => !!row.id && row.kind === "runtime", span: 2 },
+        ] },
+        { titleKey: "monitoring:certificate", fields: [
+          field("certificateState", "text", { when: shown, disabled: () => true, display: row => <span className={certificateTone(certificate(outcome(row))?.state)}>{text(`certificate-${String(certificate(outcome(row))?.state)}`)}</span> }),
+          field("certificateDaysLeft", "text", { when: shown, disabled: () => true, display: row => daysLeft(outcome(row)) }),
+          field("certificateExpires", "text", { when: shown, disabled: () => true, display: row => date(certificate(outcome(row))?.not_after) }),
+          field("certificateTrust", "text", { when: shown, disabled: () => true, display: row => { const found = certificate(outcome(row)); return `${text(found?.trusted ? "trusted" : "notTrusted")} / ${text(found?.name_matches ? "nameMatches" : "certificate-mismatch")}`; } }),
+          field("certificateSubject", "text", { when: shown, disabled: () => true, display: row => <span className="break-all">{String(certificate(outcome(row))?.subject || "—")}</span> }),
+          field("certificateIssuer", "text", { when: shown, disabled: () => true, display: row => <span className="break-all">{String(certificate(outcome(row))?.issuer || "—")}</span> }),
+          field("certificateNames", "text", { when: shown, span: 2, disabled: () => true, display: row => <span className="break-all">{((certificate(outcome(row))?.names as string[] | undefined) ?? []).join(", ") || "—"}</span> }),
+          field("certificateReadAt", "text", { when: shown, disabled: () => true, display: row => date(certificate(outcome(row))?.read_at) }),
         ] },
       ], viewActions: [
         { label: "History", icon: <History />, labelKey: "monitoring:history", to: () => ({ group: "deploy", item: "health-observations", mode: "list" }), query: row => ({ check_id: String(row.id) }) },

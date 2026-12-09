@@ -17,7 +17,8 @@ use sea_orm::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, sync::LazyLock, time::Duration};
+mod certificate;
 mod runtime;
 #[cfg(test)]
 mod tests;
@@ -67,6 +68,14 @@ pub struct Settings {
     pub recovery_threshold: u32,
     pub stale_seconds: u32,
     pub retention_days: u32,
+    /// A TCP check that also reads the port's TLS certificate.
+    pub tls: bool,
+    /// Name the TLS certificate must carry, when it is not the address host.
+    pub server_name: String,
+    /// Off for self-signed or internal issuers: expiry is still tracked.
+    pub certificate_verify: bool,
+    pub certificate_warning_days: u32,
+    pub certificate_critical_days: u32,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -80,6 +89,11 @@ impl Default for Settings {
             recovery_threshold: 2,
             stale_seconds: 90,
             retention_days: 7,
+            tls: false,
+            server_name: String::new(),
+            certificate_verify: true,
+            certificate_warning_days: 30,
+            certificate_critical_days: 7,
         }
     }
 }
@@ -99,6 +113,18 @@ impl Settings {
         if self.address.len() > 4096
             || self.body_contains.chars().count() > 1024
             || !(100..=599).contains(&self.expected_status)
+        {
+            return Err(bad("monitoring.addressInvalid"));
+        }
+        if self.certificate_warning_days > 3650
+            || self.certificate_critical_days > self.certificate_warning_days
+        {
+            return Err(bad("monitoring.certificateDaysInvalid"));
+        }
+        if (self.tls && kind != "tcp")
+            || (!self.server_name.is_empty()
+                && (!self.tls || certificate::server_name(&self.server_name).is_none()))
+            || self.server_name.len() > 253
         {
             return Err(bad("monitoring.addressInvalid"));
         }
@@ -168,6 +194,8 @@ pub struct Observation {
     pub services: Vec<runtime::Service>,
     pub revision_id: String,
     pub runtime_scope: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<certificate::Certificate>,
 }
 #[derive(Clone, Default, Debug, Deserialize, Serialize)]
 #[serde(default)]
@@ -239,6 +267,28 @@ pub(crate) fn state(row: &checks::Model, now: i64) -> String {
         "pending".into()
     } else {
         result.confirmed
+    }
+}
+/// For a certificate alert: firing while the last read certificate is inside
+/// the warning window or failing; nothing while the check is not current.
+pub(crate) fn certificate_alert(row: &checks::Model, now: i64) -> Option<(bool, Message)> {
+    if !matches!(state(row, now).as_str(), "up" | "down" | "pending") {
+        return None;
+    }
+    let result: CheckResult = serde_json::from_str(&row.result).ok()?;
+    let certificate = result.observation.certificate?;
+    if certificate.state == "valid" {
+        Some((false, Message::new("monitoring.certificateRecovered")))
+    } else {
+        Some((
+            true,
+            Message::new("monitoring.certificateAlert")
+                .with_message(
+                    "state",
+                    Message::new(format!("monitoring.certificate-{}", certificate.state)),
+                )
+                .with("days", certificate.days_left.to_string()),
+        ))
     }
 }
 fn public(row: checks::Model) -> Value {
@@ -590,6 +640,15 @@ pub async fn history(
     ))
 }
 
+/// HTTPS checks whose certificate verification is off.
+static UNVERIFIED_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .danger_accept_invalid_certs(true)
+        .build()
+        .unwrap_or_default()
+});
+
 async fn network_probe(client: &reqwest::Client, kind: &str, settings: &Settings) -> Observation {
     let start = std::time::Instant::now();
     let operation = async {
@@ -605,6 +664,11 @@ async fn network_probe(client: &reqwest::Client, kind: &str, settings: &Settings
                 .map_err(|_| "monitoring.connectionFailed")?;
             return Ok(None);
         }
+        let client = if settings.certificate_verify {
+            client
+        } else {
+            &UNVERIFIED_HTTP
+        };
         let response = client
             .get(&settings.address)
             .send()
@@ -684,7 +748,17 @@ async fn collect_one(s: &AppState, client: &reqwest::Client, row: checks::Model)
             scope.require("hosts.terminal")?;
             runtime::probe(s, &scope, &row, &settings).await
         } else {
-            Ok(network_probe(client, &row.kind, &settings).await)
+            let observation = network_probe(client, &row.kind, &settings).await;
+            let previous: CheckResult = serde_json::from_str(&row.result).unwrap_or_default();
+            Ok(certificate::observe(
+                observation,
+                &row.kind,
+                &settings,
+                previous.observation.certificate,
+                &certificate::PUBLIC_ROOTS,
+                db::now(),
+            )
+            .await)
         }
     }
     .await
