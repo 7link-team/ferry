@@ -3612,6 +3612,19 @@
     "permission": "collaboration.update"
   },
   {
+    "path": "/iterations/{id}/report",
+    "method": "GET",
+    "handler": "reports::iteration_report",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn iteration_report(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "`GET /iterations/{id}/report`: committed, added, removed, completed and\ncarried-over work, defects found and the burndown, up to today while the\niteration runs.",
+    "permission": "collaboration.read"
+  },
+  {
     "path": "/knowledge-docs",
     "method": "GET",
     "handler": "knowledge::list",
@@ -6746,6 +6759,39 @@
       },
       {
         "name": "assignee_id",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/work-items-reports",
+    "method": "GET",
+    "handler": "reports::report",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn report(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(params): Query<Params>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct Params {\n    #[serde(default)]\n    from: String,\n    #[serde(default)]\n    to: String,\n    /// `task` or `defect`; both when empty.\n    #[serde(default)]\n    kind: String,\n    /// How many finished iterations the velocity shows (1–12, default 6).\n    #[serde(default)]\n    iterations: Option<usize>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "`GET /work-items-reports`: velocity, cumulative flow, cycle/lead time and\nkey numbers over a range (default the last 30 days), with a plain reading.",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "from",
+        "kind": "param"
+      },
+      {
+        "name": "to",
+        "kind": "param"
+      },
+      {
+        "name": "kind",
+        "kind": "param"
+      },
+      {
+        "name": "iterations",
         "kind": "param"
       }
     ]

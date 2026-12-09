@@ -13,6 +13,9 @@ pub(crate) mod overview;
 pub(crate) mod planning;
 pub(crate) mod rank;
 pub(crate) mod release;
+pub(crate) mod reports;
+#[cfg(test)]
+mod reports_tests;
 pub(crate) mod search;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -118,6 +121,11 @@ pub fn routes() -> Router<AppState> {
             "/{workspace}/iterations/{id}/burndown",
             get(planning::burndown),
         )
+        .route(
+            "/{workspace}/iterations/{id}/report",
+            get(reports::iteration_report),
+        )
+        .route("/{workspace}/work-items-reports", get(reports::report))
         .route("/{workspace}/roadmap", get(planning::roadmap))
         .route(
             "/{workspace}/knowledge-docs",

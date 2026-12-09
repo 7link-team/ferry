@@ -43,5 +43,19 @@
   "collaboration.release.open": "未包含（未完成）",
   "collaboration.release.empty": "这个里程碑还没有已完成的工作项。",
   "collaboration.release.taskTitle": "撰写 {name} 发布说明",
-  "collaboration.release.taskBody": "根据下面的草稿为这个里程碑撰写发布说明，读者是使用它的人：把相关条目归在一起，用平实的话说明对他们有什么变化，保留编号；未完成列表除非重要否则不写。完成后用 PUT {path}，请求体 {\"release_notes\": \"<Markdown>\"} 保存，然后把本工作项设为待验收。\n\n草稿：\n\n{draft}"
+  "collaboration.release.taskBody": "根据下面的草稿为这个里程碑撰写发布说明，读者是使用它的人：把相关条目归在一起，用平实的话说明对他们有什么变化，保留编号；未完成列表除非重要否则不写。完成后用 PUT {path}，请求体 {\"release_notes\": \"<Markdown>\"} 保存，然后把本工作项设为待验收。\n\n草稿：\n\n{draft}",
+  "collaboration.report.summary.range": "{from} – {to}：完成 {finished} 项（任务 {tasks}，缺陷 {defects}），新建 {created} 项；未完成项从 {open_before} 变为 {open_after}。",
+  "collaboration.report.summary.wip": "当前 {wip} 项进行中或评审中。",
+  "collaboration.report.summary.cycle": "周期时间（开始 → 完成）：中位数 {median} 天，85% 在 {p85} 天内；前置时间（创建 → 完成）中位数 {lead} 天。",
+  "collaboration.report.summary.no_finish": "此范围内没有经过处理的事项完成，暂无周期时间。",
+  "collaboration.report.summary.velocity": "最近完成的迭代 {name}：{planned} 项中完成 {completed} 项（{percent}%），{carried} 项未完成；最近 {count} 个迭代平均完成 {average} 项。",
+  "collaboration.report.summary.no_velocity": "还没有已完成的迭代，暂无速率。",
+  "collaboration.report.summary.velocity_down": "{name} 完成 {completed} 项，低于此前平均 {average} 项。",
+  "collaboration.report.summary.velocity_up": "{name} 完成 {completed} 项，高于此前平均 {average} 项。",
+  "collaboration.report.summary.throughput_up": "与前 {days} 天相比，完成数从 {before} 升至 {after}。",
+  "collaboration.report.summary.throughput_down": "与前 {days} 天相比，完成数从 {before} 降至 {after}。",
+  "collaboration.report.summary.defects_up": "与前 {days} 天相比，新发现缺陷从 {before} 升至 {after}。",
+  "collaboration.report.summary.defects_down": "与前 {days} 天相比，新发现缺陷从 {before} 降至 {after}。",
+  "collaboration.report.summary.logged": "共登记 {hours} 小时（仅供参考，进度按事项数计）。",
+  "collaboration.report.iteration.summary": "{name}（{start} – {end}）：{planned} 项中完成 {completed} 项（{percent}%）；开始时计划 {committed} 项，中途加入 {added} 项，移出 {removed} 项，未完成 {carried} 项，发现缺陷 {defects} 个。"
 }

@@ -132,7 +132,7 @@ it("keeps shared resource menu contexts in query parameters", () => {
 });
 
 it("opens the collaboration section named in the link", () => {
-  for (const view of ["overview", "board", "calendar", "goals", "requirements", "tasks", "defects"]) {
+  for (const view of ["overview", "board", "calendar", "reports", "goals", "requirements", "tasks", "defects"]) {
     const url = new URL(href({ workspace, group: "collaboration", item: view, mode: "list" }, { view, goal: "5" }), "http://localhost");
     expect(url.pathname).toBe(`/en-US/workspaces/${workspace}/work-items`);
     expect(parse(url.pathname, url.search)).toMatchObject({ group: "collaboration", item: view, mode: "list" });

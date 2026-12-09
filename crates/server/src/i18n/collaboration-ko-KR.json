@@ -43,5 +43,19 @@
   "collaboration.release.open": "포함되지 않음(미완료)",
   "collaboration.release.empty": "이 마일스톤에서 완료된 작업 항목이 아직 없습니다.",
   "collaboration.release.taskTitle": "{name} 릴리스 노트 작성",
-  "collaboration.release.taskBody": "아래 초안으로 이 마일스톤을 사용할 사람을 위한 릴리스 노트를 작성하세요. 관련 항목을 묶고, 무엇이 바뀌는지 쉬운 말로 설명하고, 번호는 유지하세요. 미완료 목록은 중요하지 않으면 빼세요. 다 쓰면 PUT {path} 에 본문 {\"release_notes\": \"<Markdown>\"} 으로 저장하고 이 항목을 검토 대기로 바꾸세요.\n\n초안:\n\n{draft}"
+  "collaboration.release.taskBody": "아래 초안으로 이 마일스톤을 사용할 사람을 위한 릴리스 노트를 작성하세요. 관련 항목을 묶고, 무엇이 바뀌는지 쉬운 말로 설명하고, 번호는 유지하세요. 미완료 목록은 중요하지 않으면 빼세요. 다 쓰면 PUT {path} 에 본문 {\"release_notes\": \"<Markdown>\"} 으로 저장하고 이 항목을 검토 대기로 바꾸세요.\n\n초안:\n\n{draft}",
+  "collaboration.report.summary.range": "{from} – {to}: {finished}개 완료(작업 {tasks}, 결함 {defects}), {created}개 생성; 미완료 항목이 {open_before}개에서 {open_after}개가 되었습니다.",
+  "collaboration.report.summary.wip": "현재 {wip}개가 진행 중이거나 검토 중입니다.",
+  "collaboration.report.summary.cycle": "사이클 타임(시작 → 완료): 중앙값 {median}일, 85%가 {p85}일 이내; 리드 타임(생성 → 완료) 중앙값 {lead}일.",
+  "collaboration.report.summary.no_finish": "이 기간에 시작해서 완료된 항목이 없어 아직 사이클 타임이 없습니다.",
+  "collaboration.report.summary.velocity": "최근 종료된 이터레이션 {name}: {planned}개 중 {completed}개 완료({percent}%), {carried}개 미완료; 최근 {count}개 이터레이션 평균 완료 {average}개.",
+  "collaboration.report.summary.no_velocity": "아직 종료된 이터레이션이 없어 속도가 없습니다.",
+  "collaboration.report.summary.velocity_down": "{name}은(는) {completed}개를 완료해 이전 평균 {average}개보다 적습니다.",
+  "collaboration.report.summary.velocity_up": "{name}은(는) {completed}개를 완료해 이전 평균 {average}개보다 많습니다.",
+  "collaboration.report.summary.throughput_up": "이전 {days}일과 비교해 완료 수가 {before}개에서 {after}개로 늘었습니다.",
+  "collaboration.report.summary.throughput_down": "이전 {days}일과 비교해 완료 수가 {before}개에서 {after}개로 줄었습니다.",
+  "collaboration.report.summary.defects_up": "이전 {days}일과 비교해 발견된 결함이 {before}개에서 {after}개로 늘었습니다.",
+  "collaboration.report.summary.defects_down": "이전 {days}일과 비교해 발견된 결함이 {before}개에서 {after}개로 줄었습니다.",
+  "collaboration.report.summary.logged": "기록된 시간 {hours}시간(참고용이며 진행률은 항목 수로 계산합니다).",
+  "collaboration.report.iteration.summary": "{name}({start} – {end}): {planned}개 중 {completed}개 완료({percent}%); 시작 시 계획 {committed}개, 중간 추가 {added}개, 제외 {removed}개, 미완료 {carried}개, 발견된 결함 {defects}개."
 }

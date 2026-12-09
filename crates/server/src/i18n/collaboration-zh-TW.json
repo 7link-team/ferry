@@ -43,5 +43,19 @@
   "collaboration.release.open": "未包含（未完成）",
   "collaboration.release.empty": "這個里程碑還沒有已完成的工作項。",
   "collaboration.release.taskTitle": "撰寫 {name} 發布說明",
-  "collaboration.release.taskBody": "根據下面的草稿為這個里程碑撰寫發布說明，讀者是使用它的人：把相關條目歸在一起，用平實的話說明對他們有什麼變化，保留編號；未完成列表除非重要否則不寫。完成後用 PUT {path}，請求體 {\"release_notes\": \"<Markdown>\"} 儲存，然後把本工作項設為待驗收。\n\n草稿：\n\n{draft}"
+  "collaboration.release.taskBody": "根據下面的草稿為這個里程碑撰寫發布說明，讀者是使用它的人：把相關條目歸在一起，用平實的話說明對他們有什麼變化，保留編號；未完成列表除非重要否則不寫。完成後用 PUT {path}，請求體 {\"release_notes\": \"<Markdown>\"} 儲存，然後把本工作項設為待驗收。\n\n草稿：\n\n{draft}",
+  "collaboration.report.summary.range": "{from} – {to}：完成 {finished} 項（任務 {tasks}，缺陷 {defects}），新建 {created} 項；未完成項從 {open_before} 變為 {open_after}。",
+  "collaboration.report.summary.wip": "目前 {wip} 項進行中或審查中。",
+  "collaboration.report.summary.cycle": "週期時間（開始 → 完成）：中位數 {median} 天，85% 在 {p85} 天內；前置時間（建立 → 完成）中位數 {lead} 天。",
+  "collaboration.report.summary.no_finish": "此範圍內沒有經過處理的事項完成，暫無週期時間。",
+  "collaboration.report.summary.velocity": "最近完成的迭代 {name}：{planned} 項中完成 {completed} 項（{percent}%），{carried} 項未完成；最近 {count} 個迭代平均完成 {average} 項。",
+  "collaboration.report.summary.no_velocity": "還沒有已完成的迭代，暫無速率。",
+  "collaboration.report.summary.velocity_down": "{name} 完成 {completed} 項，低於先前平均 {average} 項。",
+  "collaboration.report.summary.velocity_up": "{name} 完成 {completed} 項，高於先前平均 {average} 項。",
+  "collaboration.report.summary.throughput_up": "與前 {days} 天相比，完成數從 {before} 升至 {after}。",
+  "collaboration.report.summary.throughput_down": "與前 {days} 天相比，完成數從 {before} 降至 {after}。",
+  "collaboration.report.summary.defects_up": "與前 {days} 天相比，新發現缺陷從 {before} 升至 {after}。",
+  "collaboration.report.summary.defects_down": "與前 {days} 天相比，新發現缺陷從 {before} 降至 {after}。",
+  "collaboration.report.summary.logged": "共登記 {hours} 小時（僅供參考，進度按事項數計）。",
+  "collaboration.report.iteration.summary": "{name}（{start} – {end}）：{planned} 項中完成 {completed} 項（{percent}%）；開始時計畫 {committed} 項，中途加入 {added} 項，移出 {removed} 項，未完成 {carried} 項，發現缺陷 {defects} 個。"
 }

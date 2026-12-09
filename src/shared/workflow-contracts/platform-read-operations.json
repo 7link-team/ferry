@@ -1326,6 +1326,10 @@
     "permission": "collaboration.read"
   },
   {
+    "path": "/iterations/{id}/report",
+    "permission": "collaboration.read"
+  },
+  {
     "path": "/knowledge-docs",
     "permission": "collaboration.read",
     "query": [
@@ -2428,6 +2432,28 @@
       },
       {
         "name": "assignee_id",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/work-items-reports",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "from",
+        "kind": "param"
+      },
+      {
+        "name": "to",
+        "kind": "param"
+      },
+      {
+        "name": "kind",
+        "kind": "param"
+      },
+      {
+        "name": "iterations",
         "kind": "param"
       }
     ]
