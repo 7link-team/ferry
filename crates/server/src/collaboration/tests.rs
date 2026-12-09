@@ -983,7 +983,7 @@ async fn end_latest(s: &AppState, conversation: i64, state: &str) {
         .exec(&s.db)
         .await
         .unwrap();
-    super::agent::on_turn_finished(s, conversation.into(), state)
+    super::agent::on_turn_finished(s, conversation.into(), latest.id, state)
         .await
         .unwrap();
 }
@@ -3054,5 +3054,362 @@ mod links_flow {
         }
         let Json(map) = planning::roadmap(State(s.clone()), admin(1)).await.unwrap();
         assert_eq!(map["dependencies"][0]["conflict"], false);
+    }
+}
+
+mod worklog_flow {
+    use super::*;
+    use crate::collaboration::{planning, worklog};
+    use crate::entities::work_item_worklogs as logs;
+
+    async fn log(
+        s: &AppState,
+        scope: Scope,
+        item: &Value,
+        body: Value,
+    ) -> crate::error::Result<Value> {
+        worklog::create(
+            State(s.clone()),
+            scope,
+            Path(("1".into(), id_of(item))),
+            Json(serde_json::from_value(body).unwrap()),
+        )
+        .await
+        .map(|(_, Json(v))| v)
+    }
+
+    async fn edit(
+        s: &AppState,
+        scope: Scope,
+        item: &Value,
+        entry: &Value,
+        body: Value,
+    ) -> crate::error::Result<Value> {
+        worklog::update(
+            State(s.clone()),
+            scope,
+            Path(("1".into(), id_of(item), id_of(entry))),
+            Json(serde_json::from_value(body).unwrap()),
+        )
+        .await
+        .map(|Json(v)| v)
+    }
+
+    async fn drop_entry(
+        s: &AppState,
+        scope: Scope,
+        item: &Value,
+        entry: &Value,
+    ) -> crate::error::Result<()> {
+        worklog::remove(
+            State(s.clone()),
+            scope,
+            Path(("1".into(), id_of(item), id_of(entry))),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn time_of(s: &AppState, scope: Scope, item: &Value) -> Value {
+        worklog::list(State(s.clone()), scope, Path(("1".into(), id_of(item))))
+            .await
+            .unwrap()
+            .0
+    }
+
+    /// User 2 as a member without workspace management.
+    fn member() -> Scope {
+        let mut scope = admin(1);
+        scope.user.id = 2.into();
+        scope.permissions.remove("workspace.manage");
+        scope
+    }
+
+    #[tokio::test]
+    async fn people_log_edit_and_delete_their_own_time() {
+        let (_dir, s) = setup().await;
+        let task = create_item(
+            &s,
+            admin(1),
+            json!({"kind":"task","title":"Login","estimate_minutes":120}),
+        )
+        .await;
+
+        let mine = log(
+            &s,
+            admin(1),
+            &task,
+            json!({"hours":1.5,"date":"2026-12-08","note":"API"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (mine["minutes"].as_i64(), mine["date"].as_str()),
+            (Some(90), Some("2026-12-08"))
+        );
+        assert_eq!(mine["author_kind"], "user");
+        let time = time_of(&s, admin(1), &task).await;
+        assert_eq!(
+            (
+                time["logged_minutes"].as_i64(),
+                time["remaining_minutes"].as_i64()
+            ),
+            (Some(90), Some(30))
+        );
+        assert_eq!(time["items"][0]["editable"], true);
+        let read_back = get(State(s.clone()), admin(1), Path(("1".into(), id_of(&task))))
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(read_back["logged_minutes"], 90);
+
+        // Without a date, today in the workspace calendar.
+        let theirs = log(&s, member(), &task, json!({"hours":2})).await.unwrap();
+        assert_eq!(theirs["date"].as_str().unwrap().len(), 10);
+        // Over the estimate: nothing remains.
+        let time = time_of(&s, member(), &task).await;
+        assert_eq!(
+            (
+                time["logged_minutes"].as_i64(),
+                time["remaining_minutes"].as_i64()
+            ),
+            (Some(210), Some(0))
+        );
+        let editable: Vec<bool> = time["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["editable"].as_bool().unwrap())
+            .collect();
+        assert_eq!(editable.iter().filter(|e| **e).count(), 1);
+
+        // Only one's own entries, unless managing the workspace.
+        assert_eq!(
+            edit(&s, member(), &task, &mine, json!({"hours":1}))
+                .await
+                .unwrap_err()
+                .0,
+            403
+        );
+        assert_eq!(
+            drop_entry(&s, member(), &task, &mine).await.unwrap_err().0,
+            403
+        );
+        let changed = edit(
+            &s,
+            member(),
+            &task,
+            &theirs,
+            json!({"hours":0.5,"note":"less"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (changed["minutes"].as_i64(), changed["note"].as_str()),
+            (Some(30), Some("less"))
+        );
+        edit(&s, admin(1), &task, &theirs, json!({"date":"2026-12-07"}))
+            .await
+            .unwrap();
+        drop_entry(&s, admin(1), &task, &theirs).await.unwrap();
+        assert_eq!(time_of(&s, admin(1), &task).await["logged_minutes"], 90);
+
+        // Reading is not logging.
+        assert_eq!(
+            log(&s, viewer(1), &task, json!({"hours":1}))
+                .await
+                .unwrap_err()
+                .0,
+            403
+        );
+
+        // More than 0 and at most 24 hours, a real date, a short note; goals take none.
+        for bad in [
+            json!({"hours":0}),
+            json!({"hours":-1}),
+            json!({"hours":24.5}),
+            json!({"hours":1,"date":"2026-13-01"}),
+            json!({"hours":1,"note":"x".repeat(2001)}),
+        ] {
+            let error = log(&s, admin(1), &task, bad.clone()).await.unwrap_err();
+            assert_eq!(error.0, 400, "{bad}");
+            assert_eq!(error.2.unwrap().key, "collaboration.worklog_invalid");
+        }
+        assert_eq!(
+            edit(&s, admin(1), &task, &mine, json!({"hours":30}))
+                .await
+                .unwrap_err()
+                .0,
+            400
+        );
+        let goal = create_item(&s, admin(1), json!({"kind":"goal","title":"G"})).await;
+        assert_eq!(
+            log(&s, admin(1), &goal, json!({"hours":1}))
+                .await
+                .unwrap_err()
+                .0,
+            400
+        );
+        assert_eq!(time_of(&s, admin(1), &goal).await["loggable"], false);
+
+        // Every change is in the history.
+        let ops: Vec<String> = events_of(&s, id_of(&task))
+            .await
+            .into_iter()
+            .filter(|e| e.action == "worklog")
+            .map(|e| {
+                serde_json::from_str::<Value>(&e.detail).unwrap()["op"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(ops, ["added", "added", "updated", "updated", "deleted"]);
+    }
+
+    #[tokio::test]
+    async fn iterations_and_milestones_show_hours_beside_count_progress() {
+        let (_dir, s) = setup().await;
+        let (_, Json(m)) = planning::create_milestone(
+            State(s.clone()),
+            admin(1),
+            Json(serde_json::from_value(json!({"name":"v1"})).unwrap()),
+        )
+        .await
+        .unwrap();
+        let (_, Json(it)) = planning::create_iteration(State(s.clone()), admin(1), Json(serde_json::from_value(json!({"name":"S1","milestone_id":m["id"],"start_date":"2026-12-01","due_date":"2026-12-14"})).unwrap())).await.unwrap();
+        let a = create_item(
+            &s,
+            admin(1),
+            json!({"kind":"task","title":"a","iteration_id":it["id"],"estimate_minutes":600}),
+        )
+        .await;
+        let b = create_item(
+            &s,
+            admin(1),
+            json!({"kind":"task","title":"b","iteration_id":it["id"],"estimate_minutes":600}),
+        )
+        .await;
+        log(&s, admin(1), &a, json!({"hours":3})).await.unwrap();
+        log(&s, admin(1), &b, json!({"hours":4.5})).await.unwrap();
+        for to in ["in_progress", "review", "done"] {
+            transition(
+                State(s.clone()),
+                admin(1),
+                Path(("1".into(), id_of(&b))),
+                Json(serde_json::from_value(json!({"to": to})).unwrap()),
+            )
+            .await
+            .unwrap();
+        }
+        let Json(view) =
+            planning::get_iteration(State(s.clone()), admin(1), Path(("1".into(), id_of(&it))))
+                .await
+                .unwrap();
+        let stats = &view["stats"];
+        assert_eq!(
+            (
+                stats["logged_minutes"].as_i64(),
+                stats["estimate_minutes"].as_i64()
+            ),
+            (Some(450), Some(1200))
+        );
+        // Progress counts items, not hours.
+        assert_eq!(
+            (
+                stats["done"].as_i64(),
+                stats["total"].as_i64(),
+                stats["progress"].as_i64()
+            ),
+            (Some(1), Some(2), Some(50))
+        );
+        let Json(list) =
+            planning::list_milestones(State(s.clone()), admin(1), Query(HashMap::new()))
+                .await
+                .unwrap();
+        assert_eq!(list["items"][0]["stats"]["logged_minutes"], 450);
+    }
+
+    #[tokio::test]
+    async fn an_agents_turn_logs_its_time_once() {
+        let (dir, s) = setup().await;
+        let agent = test_agent(&s, dir.path()).await;
+        let item = create_item(
+            &s,
+            admin(1),
+            json!({"kind":"task","title":"Ship it","assignee_kind":"agent","assignee_id":agent}),
+        )
+        .await;
+        let started = execute_as(&s, admin(1), id_of(&item), "").await.unwrap();
+        let conversation: i64 = started["conversation_id"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        // The turn ran 25 minutes: 0.4 h.
+        let turn = turns_of(&s, conversation).await.pop().unwrap();
+        crate::entities::ai_turns::Entity::update_many()
+            .col_expr(
+                crate::entities::ai_turns::Column::CreatedAt,
+                sea_orm::sea_query::Expr::value(turn.updated_at - 25 * 60_000),
+            )
+            .filter(crate::entities::ai_turns::Column::Id.eq(turn.id))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        end_latest(&s, conversation, "completed").await;
+        // Retried: still one entry.
+        super::super::agent::on_turn_finished(&s, conversation.into(), turn.id, "completed")
+            .await
+            .unwrap();
+        worklog::log_turn(&s, turn.id).await.unwrap();
+
+        let entries = logs::Entity::find()
+            .filter(logs::Column::WorkItemId.eq(i64::from(id_of(&item))))
+            .all(&s.db)
+            .await
+            .unwrap();
+        assert_eq!(entries.len(), 1);
+        let entry = &entries[0];
+        assert_eq!(
+            (entry.author_kind.as_str(), entry.author_id),
+            ("agent", i64::from(agent))
+        );
+        assert_eq!((entry.minutes, entry.turn_id), (24, Some(turn.id)));
+        let time = time_of(&s, admin(1), &item).await;
+        assert_eq!(time["items"][0]["author"]["name"], "Builder");
+        // An Agent's entry is a manager's to correct, not any member's.
+        assert_eq!(time["items"][0]["editable"], true);
+        assert_eq!(
+            time_of(&s, member(), &item).await["items"][0]["editable"],
+            false
+        );
+        let logged: Vec<Value> = events_of(&s, id_of(&item))
+            .await
+            .into_iter()
+            .filter(|e| e.action == "worklog")
+            .map(|e| serde_json::from_str(&e.detail).unwrap())
+            .collect();
+        assert_eq!(logged.len(), 1);
+        assert_eq!(
+            (
+                logged[0]["author_kind"].as_str(),
+                logged[0]["author_name"].as_str()
+            ),
+            (Some("agent"), Some("Builder"))
+        );
+
+        // Every finished turn logs, failures included.
+        execute_as(&s, admin(1), id_of(&item), "again")
+            .await
+            .unwrap();
+        end_latest(&s, conversation, "failed").await;
+        assert_eq!(
+            time_of(&s, admin(1), &item).await["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
     }
 }

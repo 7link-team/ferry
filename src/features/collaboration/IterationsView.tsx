@@ -12,7 +12,8 @@ import { dayLabel } from "./dates";
 import { nextIteration } from "./IterationList";
 import { ProgressBar, workText, type PlanKind, type PlanValue } from "./PlanDialog";
 import { KindIcon } from "./StatusBadge";
-import { ct, currentIteration, hours, type Iteration, type Milestone, type ViewProps, type WorkItem } from "./types";
+import { timeText } from "./WorkItemTime";
+import { ct, currentIteration, type Iteration, type Milestone, type ViewProps, type WorkItem } from "./types";
 
 type Burndown = Awaited<ReturnType<typeof collaborationApi.burndown>>;
 
@@ -171,7 +172,7 @@ export function IterationsView({ iterations, milestones, selected, select, back,
           <ProgressBar value={iteration.stats.progress} label={ct("plan.progress")} className="flex-1" />
           <span className="shrink-0 text-sm tabular-nums">{iteration.stats.progress}%</span>
         </div>
-        <p className="text-xs text-muted-foreground">{workText(iteration.stats)}{iteration.stats.estimate_minutes ? ` · ${hours(iteration.stats.done_estimate_minutes)}/${hours(iteration.stats.estimate_minutes)} h` : ""}</p>
+        <p className="text-xs text-muted-foreground" data-iteration-time>{workText(iteration.stats)}{timeText(iteration.stats) ? ` · ${timeText(iteration.stats)}` : ""}</p>
         {iteration.description.trim() && <p className="line-clamp-3 text-sm whitespace-pre-wrap text-muted-foreground">{iteration.description}</p>}
       </div>
       {burn && <BurndownChart data={burn} />}

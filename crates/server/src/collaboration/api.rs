@@ -100,6 +100,8 @@ pub(crate) struct Ctx {
     children: HashMap<i64, Vec<items::Model>>,
     /// item id → its collaborators (kind, id), in a stable order.
     collaborators: HashMap<i64, Vec<(String, i64)>>,
+    /// item id → minutes logged on it.
+    logged: HashMap<i64, i64>,
 }
 
 /// Collaborators of these items, by item.
@@ -185,6 +187,12 @@ impl Ctx {
             )
             .collect();
         let assignees = assignees(conn, workspace_id, rows, &extra).await?;
+        let logged = super::worklog::logged(
+            conn,
+            workspace_id,
+            Some(rows.iter().map(|r| r.id).collect()),
+        )
+        .await?;
         Ok(Ctx {
             today,
             timezone,
@@ -193,6 +201,7 @@ impl Ctx {
             assignees,
             children,
             collaborators,
+            logged,
         })
     }
 
@@ -254,6 +263,7 @@ impl Ctx {
             "start_date": row.start_date,
             "due_date": row.due_date,
             "estimate_minutes": row.estimate_minutes,
+            "logged_minutes": self.logged.get(&row.id).copied().unwrap_or(0),
             "blocked_reason": row.blocked_reason,
             "blocked": blocked,
             "attention": row.attention,
@@ -322,7 +332,7 @@ pub(crate) async fn latest_turns(
         .collect())
 }
 
-async fn assignees(
+pub(crate) async fn assignees(
     conn: &impl ConnectionTrait,
     workspace_id: Id,
     rows: &[items::Model],

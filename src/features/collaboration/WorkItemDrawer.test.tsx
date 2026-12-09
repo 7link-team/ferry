@@ -24,10 +24,16 @@ const item = (values: Partial<WorkItem> = {}): WorkItem => ({
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const all = new Set(["collaboration.read", "collaboration.create", "collaboration.update", "collaboration.delete", "conversations.read", "conversations.run", "conversations.create"]);
 
-async function renderDrawer(current: WorkItem, execute?: () => Response) {
+const noTime = { items: [], logged_minutes: 0, estimate_minutes: 0, remaining_minutes: 0, loggable: true };
+async function renderDrawer(current: WorkItem, execute?: () => Response, extra: { worklogs?: unknown; events?: unknown[] } = {}) {
   const fetch = vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith("/execute") && execute) return execute();
-    if (url.endsWith("/events")) return json({ items: [] });
+    if (url.endsWith("/events")) return json({ items: extra.events ?? [] });
+    if (url.includes("/worklogs")) {
+      if (init?.method === "DELETE") return new Response(null, { status: 204 });
+      if (init?.method && init.method !== "GET") return json({ id: "w9" }, 201);
+      return json(extra.worklogs ?? noTime);
+    }
     if (url.endsWith("/links") || url.includes("/work-items-similar")) return json({ items: [] });
     if (init?.method && init.method !== "GET") return json(current);
     return json(current);
@@ -120,4 +126,51 @@ it("breaks items down by the tree's rules", () => {
   expect(childKinds("requirement")).toEqual(["requirement", "task", "defect"]);
   expect(childKinds("task")).toEqual(["task", "defect"]);
   expect(childKinds("defect")).toEqual(["task", "defect"]);
+});
+
+const type = (input: HTMLInputElement, value: string) => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+};
+const timeSection = () => document.body.querySelector<HTMLElement>("[data-worklogs]")!;
+
+it("shows logged time against the estimate and marks going over", async () => {
+  const worklogs = {
+    logged_minutes: 210, estimate_minutes: 120, remaining_minutes: 0, loggable: true,
+    items: [
+      { id: "w1", author_kind: "agent", author_id: "5", author: { kind: "agent", id: "5", name: "Builder" }, minutes: 24, date: "2026-12-08", note: "", turn_id: "77", created_at: 1, updated_at: 1, editable: false },
+      { id: "w2", author_kind: "user", author_id: "1", author: { kind: "user", id: "1", name: "Ann" }, minutes: 186, date: "2026-12-07", note: "API", turn_id: null, created_at: 1, updated_at: 1, editable: true },
+    ],
+  };
+  await renderDrawer(item({ estimate_minutes: 120, logged_minutes: 210 }), undefined, { worklogs });
+  const section = timeSection();
+  expect(section.querySelector("[data-time-summary]")?.textContent).toContain("已登记 3.5h");
+  expect(section.querySelector("[data-time-summary]")?.textContent).toContain("预估 2h");
+  expect(section.querySelector("[data-over-estimate]")?.textContent).toBe("超出预估 1.5h");
+  expect(section.querySelector('[role="progressbar"]')?.getAttribute("data-over")).toBe("true");
+  // The Agent's own entry is marked as logged for its turn and is not the member's to change.
+  expect(section.querySelector('[data-worklog="w1"]')?.textContent).toContain("Agent 执行一轮后自动登记");
+  expect(section.querySelectorAll('[data-worklog="w1"] button')).toHaveLength(0);
+  expect(section.querySelectorAll('[data-worklog="w2"] button')).toHaveLength(2);
+});
+
+it("logs time with hours and a note", async () => {
+  const fetch = await renderDrawer(item());
+  const add = [...timeSection().querySelectorAll("button")].find(b => b.textContent?.includes("登记工时"))!;
+  await act(async () => add.click());
+  const form = timeSection().querySelector("[data-worklog-form]")!;
+  const [hoursInput, , noteInput] = [...form.querySelectorAll("input")];
+  await act(async () => { type(hoursInput!, "1.5"); type(noteInput!, "联调"); });
+  await act(async () => form.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+  const call = fetch.mock.calls.find(([url, init]) => String(url).endsWith("/work-items/11/worklogs") && init?.method === "POST");
+  expect(JSON.parse(String(call?.[1]?.body))).toEqual({ hours: 1.5, note: "联调" });
+});
+
+it("says in the history whose time was logged", async () => {
+  await renderDrawer(item(), undefined, { events: [
+    { id: "e1", action: "worklog", detail: { op: "added", minutes: 24, hours: 0.4, date: "2026-12-08", author_kind: "agent", author_name: "Builder" }, created_at: 1, created_by: "0", created_by_name: null },
+  ] });
+  const entry = document.body.querySelector("[data-worklog-event]")!;
+  expect(entry.textContent).toBe("新增 0.4h · 2026-12-08");
+  expect(entry.parentElement?.textContent).toContain("Builder登记工时");
 });

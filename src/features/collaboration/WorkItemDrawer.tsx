@@ -18,7 +18,14 @@ import { AttentionCard } from "./AttentionCard";
 import { AssigneeChip, AttentionBadge, BlockedBadge, KindIcon, StatusBadge } from "./StatusBadge";
 import { blankDraft, changes, draftOf, input, WorkItemForm, type Draft } from "./WorkItemForm";
 import { DuplicateHint, relationOf, WorkItemLinks } from "./WorkItemLinks";
-import { ct, nextStatuses, statusLabel, type Assignee, type Iteration, type Kind, type Milestone, type WorkItem, type WorkItemEvent } from "./types";
+import { WorkItemTime } from "./WorkItemTime";
+import { ct, hours, nextStatuses, statusLabel, type Assignee, type Iteration, type Kind, type Milestone, type WorkItem, type WorkItemEvent } from "./types";
+
+/** A `worklog` history entry's detail: what happened to whose time. */
+function worklogDetail(event: WorkItemEvent) {
+  if (event.action !== "worklog" || typeof event.detail !== "object" || !event.detail) return null;
+  return event.detail as { op: "added" | "updated" | "deleted"; minutes: number; date: string; author_name: string };
+}
 
 /** Who may hand an item to its Agent, and when (design §10 状态操作). */
 export const canExecute = (item: WorkItem, permissions: Set<string>) =>
@@ -200,17 +207,25 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
               </ul>}
             </section>}
             {item && <WorkItemLinks key={item.id} workspace={workspace} item={item} editable={permissions.has("collaboration.update")} open={openItem} onChanged={() => void load()} />}
+            {item && <WorkItemTime key={`time:${item.id}`} workspace={workspace} item={item} editable={permissions.has("collaboration.update")} onChanged={() => void load()} />}
             {item && <section className="mt-6" aria-label={ct("history")}>
               <h2 className="mb-2 text-sm font-semibold">{ct("history")}</h2>
               {!events.length ? <p className="text-sm text-muted-foreground">{ct("noHistory")}</p> : <ol className="space-y-1.5 text-sm">
                 {events.map(event => <li key={event.id} className="flex min-w-0 flex-wrap gap-x-2 text-muted-foreground">
-                  <span className="text-foreground">{event.created_by === "0" ? ct("system") : event.created_by_name ?? event.created_by}</span>
+                  <span className="text-foreground">{event.created_by === "0" ? worklogDetail(event)?.author_name || ct("system") : event.created_by_name ?? event.created_by}</span>
                   <span>{ct(`event.${event.action}`)}</span>
                   {event.action === "status" && typeof event.detail === "object" && event.detail && "after" in event.detail && <span>→ {statusLabel({ status: (event.detail as { after: WorkItem["status"] }).after, kind: item.kind })}</span>}
                   {(event.action === "linked" || event.action === "unlinked") && typeof event.detail === "object" && event.detail && <span>{(() => {
                     const d = event.detail as { kind: "blocks" | "relates" | "duplicates"; direction?: "outgoing" | "incoming"; number: number; title: string };
                     return `${d.direction ? `${ct(`links.${relationOf({ kind: d.kind, direction: d.direction })}`)} ` : ""}#${d.number} ${d.title}`;
                   })()}</span>}
+                  {(() => {
+                    const d = worklogDetail(event);
+                    if (!d) return null;
+                    // Someone else's entry (a manager correcting it) names whose time it is.
+                    const whose = event.created_by !== "0" && d.author_name && d.author_name !== event.created_by_name ? ` · ${d.author_name}` : "";
+                    return <span data-worklog-event>{ct(`time.op.${d.op}`)} {hours(d.minutes)}h · {d.date}{whose}</span>;
+                  })()}
                   <time className="ml-auto">{formatDate(event.created_at, timezone)}</time>
                 </li>)}
               </ol>}

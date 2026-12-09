@@ -1,6 +1,7 @@
 import type { ListConfig } from "../../shared/resources/types";
 import { dayLabel } from "./dates";
 import { WorkProgress, type PlanValue } from "./PlanDialog";
+import { timeText } from "./WorkItemTime";
 import { ct, ITERATION_STATUSES, type Iteration, type Milestone } from "./types";
 
 const day = (value: string) => dayLabel(value, { year: "numeric", month: "short", day: "numeric" });
@@ -25,6 +26,7 @@ export function iterationListConfig(milestones: Milestone[], onOpen: (row: Itera
       { key: "start_date", label: ct("plan.start"), width: 120, sortable: true, render: row => day(row.start_date) },
       { key: "due_date", label: ct("plan.due"), width: 120, sortable: true, render: row => day(row.due_date) },
       { key: "progress", label: ct("plan.progress"), width: 180, render: row => <WorkProgress stats={row.stats} label={row.name} /> },
+      { key: "time", label: ct("time.title"), width: 130, render: row => <span className="text-xs tabular-nums text-muted-foreground">{timeText(row.stats) || "—"}</span> },
     ],
     empty: ct("plan.noIterations"),
   };

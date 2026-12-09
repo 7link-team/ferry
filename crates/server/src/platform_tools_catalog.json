@@ -6790,6 +6790,61 @@
     "permission": "collaboration.update"
   },
   {
+    "path": "/work-items/{id}/worklogs",
+    "method": "GET",
+    "handler": "worklog::list",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn list(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read",
+      "collaboration.update",
+      "workspace.manage"
+    ],
+    "documentation": "The item's time: entries newest first, with logged, estimate and remaining.",
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/work-items/{id}/worklogs",
+    "method": "POST",
+    "handler": "worklog::create",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn create(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<CreateBody>,\n) -> Result<(StatusCode, Json<Value>)>",
+    "definitions": [
+      "struct CreateBody {\n    hours: f64,\n    /// `YYYY-MM-DD`; today in the workspace calendar when left out.\n    #[serde(default)]\n    date: Option<String>,\n    #[serde(default)]\n    note: String,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.update"
+    ],
+    "permission": "collaboration.update"
+  },
+  {
+    "path": "/work-items/{id}/worklogs/{log}",
+    "method": "DELETE",
+    "handler": "worklog::remove",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn remove(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id, log)): Path<(String, Id, Id)>,\n) -> Result<StatusCode>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.update"
+    ],
+    "permission": "collaboration.update"
+  },
+  {
+    "path": "/work-items/{id}/worklogs/{log}",
+    "method": "PATCH",
+    "handler": "worklog::update",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn update(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id, log)): Path<(String, Id, Id)>,\n    Json(body): Json<UpdateBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct UpdateBody {\n    #[serde(default)]\n    hours: Option<f64>,\n    #[serde(default)]\n    date: Option<String>,\n    #[serde(default)]\n    note: Option<String>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.update"
+    ],
+    "permission": "collaboration.update"
+  },
+  {
     "path": "/workflow-definition-format",
     "method": "GET",
     "handler": "definition_format",
