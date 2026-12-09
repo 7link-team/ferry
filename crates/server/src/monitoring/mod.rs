@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::LazyLock, time::Duration};
 mod certificate;
+mod revocation;
 mod runtime;
 #[cfg(test)]
 mod tests;
@@ -76,6 +77,12 @@ pub struct Settings {
     pub certificate_verify: bool,
     pub certificate_warning_days: u32,
     pub certificate_critical_days: u32,
+    /// PEM certificates of private CAs this check trusts.
+    pub ca_bundle: String,
+    /// Trust only `ca_bundle`, not the public roots.
+    pub ca_only: bool,
+    /// off, soft (an undetermined status does not fail) or hard.
+    pub revocation: String,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -94,6 +101,9 @@ impl Default for Settings {
             certificate_verify: true,
             certificate_warning_days: 30,
             certificate_critical_days: 7,
+            ca_bundle: String::new(),
+            ca_only: false,
+            revocation: "soft".into(),
         }
     }
 }
@@ -120,6 +130,20 @@ impl Settings {
             || self.certificate_critical_days > self.certificate_warning_days
         {
             return Err(bad("monitoring.certificateDaysInvalid"));
+        }
+        if !matches!(self.revocation.as_str(), "off" | "soft" | "hard") {
+            return Err(bad("monitoring.parametersInvalid"));
+        }
+        if let Err((key, index)) = certificate::bundle(&self.ca_bundle) {
+            return Err(ApiError::localized(
+                StatusCode::BAD_REQUEST,
+                Message::new(key)
+                    .with("index", index.to_string())
+                    .with("limit", (certificate::MAX_BUNDLE_BYTES / 1024).to_string()),
+            ));
+        }
+        if self.ca_only && self.ca_bundle.trim().is_empty() {
+            return Err(bad("monitoring.caBundleRequired"));
         }
         if (self.tls && kind != "tcp")
             || (!self.server_name.is_empty()
@@ -649,6 +673,17 @@ static UNVERIFIED_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .unwrap_or_default()
 });
 
+/// A client that trusts the check's CA bundle (alone, or with the public roots).
+fn bundle_client(settings: &Settings) -> Option<reqwest::Client> {
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .tls_built_in_root_certs(!settings.ca_only);
+    for certificate in certificate::bundle(&settings.ca_bundle).ok()? {
+        builder = builder.add_root_certificate(reqwest::Certificate::from_der(&certificate).ok()?);
+    }
+    builder.build().ok()
+}
+
 async fn network_probe(client: &reqwest::Client, kind: &str, settings: &Settings) -> Observation {
     let start = std::time::Instant::now();
     let operation = async {
@@ -664,10 +699,14 @@ async fn network_probe(client: &reqwest::Client, kind: &str, settings: &Settings
                 .map_err(|_| "monitoring.connectionFailed")?;
             return Ok(None);
         }
-        let client = if settings.certificate_verify {
+        let custom;
+        let client = if !settings.certificate_verify {
+            &*UNVERIFIED_HTTP
+        } else if settings.ca_bundle.trim().is_empty() {
             client
         } else {
-            &UNVERIFIED_HTTP
+            custom = bundle_client(settings).ok_or("monitoring.caBundleInvalid")?;
+            &custom
         };
         let response = client
             .get(&settings.address)
@@ -725,8 +764,14 @@ async fn collect_one(s: &AppState, client: &reqwest::Client, row: checks::Model)
     let settings: Settings =
         serde_json::from_str(&row.settings).map_err(|_| bad("monitoring.parametersInvalid"))?;
     let now = db::now();
-    let claim =
-        now + (i64::from(settings.interval_seconds.max(settings.timeout_seconds + 10))) * 1000;
+    // A probe, the certificate handshake and its revocation fetches each
+    // have the timeout (revocation twice); the claim outlasts all of them.
+    let claim = now
+        + (i64::from(
+            settings
+                .interval_seconds
+                .max(settings.timeout_seconds * 4 + 10),
+        )) * 1000;
     let claimed = checks::Entity::update_many()
         .col_expr(checks::Column::DueAt, Expr::value(claim))
         .filter(checks::Column::Id.eq(row.id))
@@ -756,6 +801,7 @@ async fn collect_one(s: &AppState, client: &reqwest::Client, row: checks::Model)
                 &settings,
                 previous.observation.certificate,
                 &certificate::PUBLIC_ROOTS,
+                client,
                 db::now(),
             )
             .await)

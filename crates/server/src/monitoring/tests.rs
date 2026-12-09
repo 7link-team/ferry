@@ -985,12 +985,24 @@ async fn overlapping_shards_still_claim_once() {
 
 // ------------------------------------------------------------ certificates
 
+/// The monitor's egress in tests: no redirects, like the scheduler's client.
+static EGRESS: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+});
 const TEST_CA: &[u8] = include_bytes!("fixtures/ca.der");
 const TEST_LEAF: &[u8] = include_bytes!("fixtures/leaf.der");
 
 /// A local TLS service with a certificate for localhost/127.0.0.1 issued by
 /// the test root; it answers any HTTP request with 200 "ok".
 async fn tls_service() -> u16 {
+    serve_tls(&[TEST_LEAF], include_bytes!("fixtures/leaf.key.der"), &[]).await
+}
+/// A TLS service sending `chain` (stapling `ocsp` when not empty) that
+/// answers any HTTP request with 200 "ok".
+async fn serve_tls(chain: &[&[u8]], key: &[u8], ocsp: &[u8]) -> u16 {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_rustls::rustls::{
         self,
@@ -1002,11 +1014,13 @@ async fn tls_service() -> u16 {
     .with_safe_default_protocol_versions()
     .unwrap()
     .with_no_client_auth()
-    .with_single_cert(
-        vec![CertificateDer::from(TEST_LEAF.to_vec())],
-        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
-            include_bytes!("fixtures/leaf.key.der").to_vec(),
-        )),
+    .with_single_cert_with_ocsp(
+        chain
+            .iter()
+            .map(|der| CertificateDer::from(der.to_vec()))
+            .collect(),
+        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.to_vec())),
+        ocsp.to_vec(),
     )
     .unwrap();
     let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
@@ -1052,6 +1066,7 @@ fn tls_settings(port: u16) -> Settings {
         address: format!("127.0.0.1:{port}"),
         tls: true,
         server_name: "localhost".into(),
+        revocation: "off".into(),
         ..Default::default()
     }
 }
@@ -1060,7 +1075,7 @@ async fn tls_probe(
     roots: &tokio_rustls::rustls::RootCertStore,
     now: i64,
 ) -> Observation {
-    certificate::observe(observed("up"), "tcp", settings, None, roots, now).await
+    certificate::observe(observed("up"), "tcp", settings, None, roots, &EGRESS, now).await
 }
 
 #[test]
@@ -1156,8 +1171,16 @@ async fn certificate_states_by_time_name_and_trust() {
         address: format!("http://127.0.0.1:{port}/"),
         ..Default::default()
     };
-    let observation =
-        certificate::observe(observed("up"), "http", &http, None, &roots, db::now()).await;
+    let observation = certificate::observe(
+        observed("up"),
+        "http",
+        &http,
+        None,
+        &roots,
+        &EGRESS,
+        db::now(),
+    )
+    .await;
     assert!(observation.certificate.is_none());
 }
 
@@ -1182,6 +1205,7 @@ async fn a_passing_certificate_is_reused_for_an_hour_and_failures_are_reread() {
         &gone,
         Some(first.clone()),
         &roots,
+        &EGRESS,
         later,
     )
     .await;
@@ -1200,6 +1224,7 @@ async fn a_passing_certificate_is_reused_for_an_hour_and_failures_are_reread() {
         &gone,
         Some(first.clone()),
         &roots,
+        &EGRESS,
         now + certificate::REUSE_MS + 1000,
     )
     .await;
@@ -1216,6 +1241,7 @@ async fn a_passing_certificate_is_reused_for_an_hour_and_failures_are_reread() {
         &settings,
         Some(failing),
         &roots,
+        &EGRESS,
         later,
     )
     .await;
@@ -1231,6 +1257,7 @@ async fn a_passing_certificate_is_reused_for_an_hour_and_failures_are_reread() {
         &gone,
         Some(first),
         &roots,
+        &EGRESS,
         later,
     )
     .await;
@@ -1248,12 +1275,14 @@ async fn https_check_names_the_certificate_problem_or_tracks_an_internal_one() {
         .unwrap();
     let mut settings = Settings {
         address: format!("https://localhost:{port}/"),
+        revocation: "off".into(),
         ..Default::default()
     };
     assert!(settings.validate("http").is_ok());
     let failed = network_probe(&client, "http", &settings).await;
     assert_eq!(failed.reason, "monitoring.connectionFailed");
-    let named = certificate::observe(failed, "http", &settings, None, public, db::now()).await;
+    let named =
+        certificate::observe(failed, "http", &settings, None, public, &EGRESS, db::now()).await;
     assert_eq!(named.outcome, "down");
     assert_eq!(named.reason, "monitoring.certificateUntrusted");
     settings.certificate_verify = false;
@@ -1262,7 +1291,8 @@ async fn https_check_names_the_certificate_problem_or_tracks_an_internal_one() {
         (probed.outcome.as_str(), probed.status_code),
         ("up", Some(200))
     );
-    let tracked = certificate::observe(probed, "http", &settings, None, public, db::now()).await;
+    let tracked =
+        certificate::observe(probed, "http", &settings, None, public, &EGRESS, db::now()).await;
     assert_eq!(tracked.outcome, "up");
     let certificate = tracked.certificate.unwrap();
     assert_eq!(certificate.subject, "CN=localhost");
@@ -1332,4 +1362,466 @@ fn certificate_alert_follows_the_last_certificate() {
     assert!(!certificate_alert(&check, now).unwrap().0);
     check.enabled = 0;
     assert!(certificate_alert(&check, now).is_none());
+}
+
+// ----------------------------------------------- chains, private CAs, revocation
+//
+// fixtures/chain: root → intermediate (expires 2109, before the leaves) →
+// leaves for localhost ("good" and "revoked", serials 2001/2002). The leaves
+// name http://ocsp.ferry.test/int and http://crl.ferry.test/int.crl, the
+// intermediate http://crl.ferry.test/root.crl. The OCSP responses: good
+// (signed by the intermediate), revoked (signed by a delegated responder),
+// unknown, and forged (signed by a key the intermediate never certified).
+
+const CHAIN_ROOT_PEM: &str = include_str!("fixtures/chain/root.pem");
+const CHAIN_INT: &[u8] = include_bytes!("fixtures/chain/int.der");
+const CHAIN_GOOD: &[u8] = include_bytes!("fixtures/chain/good.der");
+const CHAIN_REVOKED: &[u8] = include_bytes!("fixtures/chain/revoked.der");
+const CHAIN_KEY: &[u8] = include_bytes!("fixtures/chain/leaf.key.der");
+const OCSP_GOOD: &[u8] = include_bytes!("fixtures/chain/ocsp-good.der");
+const OCSP_REVOKED: &[u8] = include_bytes!("fixtures/chain/ocsp-revoked.der");
+const OCSP_UNKNOWN: &[u8] = include_bytes!("fixtures/chain/ocsp-unknown.der");
+const OCSP_FORGED: &[u8] = include_bytes!("fixtures/chain/ocsp-forged.der");
+const INT_CRL: &[u8] = include_bytes!("fixtures/chain/int.crl");
+const ROOT_CRL: &[u8] = include_bytes!("fixtures/chain/root.crl");
+
+/// The CA's OCSP responder and CRL server. The monitor's client reaches it
+/// as its HTTP proxy, so the URLs in the certificates resolve here. An empty
+/// answer is served as 503.
+#[derive(Default)]
+struct Responder {
+    ocsp: std::sync::Mutex<Vec<u8>>,
+    int_crl: std::sync::Mutex<Vec<u8>>,
+    root_crl: std::sync::Mutex<Vec<u8>>,
+    ocsp_hits: std::sync::atomic::AtomicUsize,
+    crl_hits: std::sync::atomic::AtomicUsize,
+    requests: std::sync::Mutex<Vec<Vec<u8>>>,
+}
+impl Responder {
+    fn set(&self, ocsp: &[u8], int_crl: &[u8], root_crl: &[u8]) {
+        *self.ocsp.lock().unwrap() = ocsp.to_vec();
+        *self.int_crl.lock().unwrap() = int_crl.to_vec();
+        *self.root_crl.lock().unwrap() = root_crl.to_vec();
+    }
+    fn hits(&self) -> (usize, usize) {
+        use std::sync::atomic::Ordering::SeqCst;
+        (self.ocsp_hits.load(SeqCst), self.crl_hits.load(SeqCst))
+    }
+}
+async fn responder() -> (std::sync::Arc<Responder>, reqwest::Client) {
+    use axum::{body::Bytes, extract::State, routing::get, routing::post};
+    use std::sync::{Arc, atomic::Ordering::SeqCst};
+    fn answer(body: Vec<u8>) -> axum::response::Response {
+        use axum::response::IntoResponse;
+        if body.is_empty() {
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        } else {
+            body.into_response()
+        }
+    }
+    let state = Arc::new(Responder::default());
+    let app = Router::new()
+        .route(
+            "/int",
+            post(|State(r): State<Arc<Responder>>, body: Bytes| async move {
+                r.ocsp_hits.fetch_add(1, SeqCst);
+                r.requests.lock().unwrap().push(body.to_vec());
+                answer(r.ocsp.lock().unwrap().clone())
+            }),
+        )
+        .route(
+            "/int.crl",
+            get(|State(r): State<Arc<Responder>>| async move {
+                r.crl_hits.fetch_add(1, SeqCst);
+                answer(r.int_crl.lock().unwrap().clone())
+            }),
+        )
+        .route(
+            "/root.crl",
+            get(|State(r): State<Arc<Responder>>| async move {
+                answer(r.root_crl.lock().unwrap().clone())
+            }),
+        )
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(axum::serve(listener, app).into_future());
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .proxy(reqwest::Proxy::http(format!("http://{address}")).unwrap())
+        .build()
+        .unwrap();
+    (state, client)
+}
+fn chain_settings(port: u16, revocation: &str) -> Settings {
+    Settings {
+        address: format!("127.0.0.1:{port}"),
+        tls: true,
+        server_name: "localhost".into(),
+        ca_bundle: CHAIN_ROOT_PEM.into(),
+        ca_only: true,
+        revocation: revocation.into(),
+        ..Default::default()
+    }
+}
+async fn chain_probe(
+    settings: &Settings,
+    client: &reqwest::Client,
+    cached: Option<certificate::Certificate>,
+    now: i64,
+) -> Observation {
+    certificate::observe(
+        observed("up"),
+        "tcp",
+        settings,
+        cached,
+        &certificate::PUBLIC_ROOTS,
+        client,
+        now,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_private_ca_bundle_is_validated_and_trusted() {
+    let pem = CHAIN_ROOT_PEM.to_owned();
+    let mut settings = Settings {
+        address: "https://example.invalid/".into(),
+        ca_bundle: pem.clone(),
+        ..Default::default()
+    };
+    assert!(settings.validate("http").is_ok());
+    let rejected = |bundle: String, ca_only: bool| {
+        let settings = Settings {
+            address: "https://example.invalid/".into(),
+            ca_bundle: bundle,
+            ca_only,
+            ..Default::default()
+        };
+        error_key(settings.validate("http").unwrap_err())
+    };
+    assert_eq!(
+        rejected("not pem".into(), false),
+        "monitoring.caBundleInvalid"
+    );
+    assert_eq!(
+        rejected(
+            format!("{pem}-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"),
+            false
+        ),
+        "monitoring.caBundleCertificateInvalid"
+    );
+    assert_eq!(
+        rejected(
+            format!("{pem}-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"),
+            false
+        ),
+        "monitoring.caBundlePrivateKey"
+    );
+    assert_eq!(
+        rejected(pem.repeat(120), false),
+        "monitoring.caBundleTooLarge"
+    );
+    assert_eq!(rejected(String::new(), true), "monitoring.caBundleRequired");
+    settings.revocation = "sometimes".into();
+    assert!(settings.validate("http").is_err());
+
+    // Trusted only through the bundle; with or without the public roots.
+    let port = serve_tls(&[CHAIN_GOOD, CHAIN_INT], CHAIN_KEY, &[]).await;
+    let mut tls = chain_settings(port, "off");
+    tls.ca_bundle.clear();
+    tls.ca_only = false;
+    let untrusted = chain_probe(&tls, &EGRESS, None, db::now()).await;
+    assert_eq!(untrusted.reason, "monitoring.certificateUntrusted");
+    tls.ca_bundle = pem.clone();
+    for ca_only in [false, true] {
+        tls.ca_only = ca_only;
+        let trusted = chain_probe(&tls, &EGRESS, None, db::now()).await;
+        assert_eq!(
+            (trusted.outcome.as_str(), trusted.reason.as_str()),
+            ("up", "")
+        );
+        assert!(trusted.certificate.unwrap().trusted);
+    }
+    // The HTTPS request trusts the bundle too.
+    let https = Settings {
+        address: format!("https://localhost:{port}/"),
+        ca_bundle: pem.clone(),
+        ca_only: true,
+        revocation: "off".into(),
+        ..Default::default()
+    };
+    let probed = network_probe(&EGRESS, "http", &https).await;
+    assert_eq!(
+        (probed.outcome.as_str(), probed.status_code),
+        ("up", Some(200))
+    );
+    let public = Settings {
+        ca_bundle: String::new(),
+        ca_only: false,
+        ..https
+    };
+    assert_eq!(
+        network_probe(&EGRESS, "http", &public).await.reason,
+        "monitoring.connectionFailed"
+    );
+}
+
+#[tokio::test]
+async fn the_chain_is_shown_and_an_intermediate_expiring_first_drives_expiry() {
+    let port = serve_tls(&[CHAIN_GOOD, CHAIN_INT], CHAIN_KEY, &[]).await;
+    let settings = chain_settings(port, "off");
+    let intermediate = certificate::parse(CHAIN_INT).unwrap();
+    let leaf = certificate::parse(CHAIN_GOOD).unwrap();
+    assert!(intermediate.not_after < leaf.not_after);
+    let day = 86_400_000;
+
+    let valid = chain_probe(&settings, &EGRESS, None, db::now()).await;
+    let certificate = valid.certificate.unwrap();
+    assert_eq!(certificate.chain.len(), 2);
+    assert_eq!(certificate.chain[0].subject, "CN=localhost");
+    assert_eq!(
+        certificate.chain[1].subject,
+        "CN=Ferry Chain Intermediate, O=Ferry Tests"
+    );
+    assert_eq!(
+        certificate.chain[1].issuer,
+        "CN=Ferry Chain Root, O=Ferry Tests"
+    );
+    assert!(certificate.chain[1].expires_first && !certificate.chain[0].expires_first);
+    assert_eq!(
+        certificate.days_left,
+        (intermediate.not_after - db::now()).div_euclid(day)
+    );
+    assert!(certificate.chain[0].days_left > certificate.chain[1].days_left);
+
+    let soon = chain_probe(&settings, &EGRESS, None, intermediate.not_after - 20 * day).await;
+    assert_eq!(
+        (soon.outcome.as_str(), soon.reason.as_str()),
+        ("up", "monitoring.intermediateWarning")
+    );
+    let critical = chain_probe(&settings, &EGRESS, None, intermediate.not_after - 3 * day).await;
+    assert_eq!(critical.reason, "monitoring.intermediateExpiring");
+    let expired = chain_probe(&settings, &EGRESS, None, intermediate.not_after + day).await;
+    assert_eq!(expired.reason, "monitoring.intermediateExpired");
+    let certificate = expired.certificate.unwrap();
+    assert_eq!(certificate.state, "expired");
+    // The leaf itself is still valid then; only the intermediate lapsed.
+    assert!(certificate.chain[0].days_left > 0 && certificate.chain[1].days_left < 0);
+    // The alert speaks of the chain's expiry too.
+    let mut check = row();
+    check.result = serde_json::to_string(&CheckResult {
+        confirmed: "down".into(),
+        observation: critical,
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(certificate_alert(&check, 2000).unwrap().0);
+}
+
+#[tokio::test]
+async fn ocsp_requests_name_the_certificate_like_openssl() {
+    let leaf = certificate::x509(CHAIN_GOOD).unwrap();
+    let issuer = certificate::x509(CHAIN_INT).unwrap();
+    assert_eq!(leaf.ocsp, ["http://ocsp.ferry.test/int"]);
+    assert_eq!(leaf.crl, ["http://crl.ferry.test/int.crl"]);
+    assert_eq!(
+        revocation::request(&leaf, &issuer.key),
+        include_bytes!("fixtures/chain/good.req")
+    );
+}
+
+#[tokio::test]
+async fn crl_tells_revoked_from_good_and_checks_the_intermediate() {
+    let (responder, client) = responder().await;
+    responder.set(&[], INT_CRL, ROOT_CRL);
+    let good_port = serve_tls(&[CHAIN_GOOD, CHAIN_INT], CHAIN_KEY, &[]).await;
+    let good = chain_probe(&chain_settings(good_port, "soft"), &client, None, db::now()).await;
+    assert_eq!((good.outcome.as_str(), good.reason.as_str()), ("up", ""));
+    let revocation = good.certificate.unwrap().revocation.unwrap();
+    assert_eq!(
+        (revocation.status.as_str(), revocation.method.as_str()),
+        ("good", "crl")
+    );
+    assert!(revocation.valid_until <= db::now() + 86_400_000);
+
+    let revoked_port = serve_tls(&[CHAIN_REVOKED, CHAIN_INT], CHAIN_KEY, &[]).await;
+    let revoked = chain_probe(
+        &chain_settings(revoked_port, "soft"),
+        &client,
+        None,
+        db::now(),
+    )
+    .await;
+    assert_eq!(revoked.outcome, "down");
+    assert_eq!(revoked.reason, "monitoring.certificateRevoked");
+    let certificate = revoked.certificate.unwrap();
+    assert_eq!(certificate.state, "revoked");
+    let revocation = certificate.revocation.unwrap();
+    assert_eq!(revocation.method, "crl");
+    assert_eq!(revocation.revoked_reason, "keyCompromise");
+    assert!(revocation.revoked_at > 1_700_000_000_000 && revocation.revoked_at <= db::now());
+    assert!(revocation.subject.is_empty());
+
+    // The root's CRL revoking the intermediate would be found the same way;
+    // a CRL signed by another key is not believed.
+    responder.set(&[], ROOT_CRL, ROOT_CRL);
+    let forged = chain_probe(&chain_settings(good_port, "soft"), &client, None, db::now()).await;
+    let revocation = forged.certificate.unwrap().revocation.unwrap();
+    assert_eq!(revocation.status, "unknown");
+    assert_eq!(revocation.reason, "monitoring.revocationSignatureInvalid");
+}
+
+#[tokio::test]
+async fn ocsp_good_revoked_unknown_and_forged_responses() {
+    let (responder, client) = responder().await;
+    let good_port = serve_tls(&[CHAIN_GOOD, CHAIN_INT], CHAIN_KEY, &[]).await;
+    let revoked_port = serve_tls(&[CHAIN_REVOKED, CHAIN_INT], CHAIN_KEY, &[]).await;
+    let status = |observation: &Observation| {
+        let revocation = observation
+            .certificate
+            .as_ref()
+            .unwrap()
+            .revocation
+            .clone()
+            .unwrap();
+        (revocation.status, revocation.method, revocation.reason)
+    };
+
+    responder.set(OCSP_GOOD, &[], &[]);
+    let good = chain_probe(&chain_settings(good_port, "hard"), &client, None, db::now()).await;
+    assert_eq!(good.outcome, "up");
+    assert_eq!(status(&good), ("good".into(), "ocsp".into(), String::new()));
+    assert_eq!(responder.hits(), (1, 0));
+
+    // Signed by a delegated responder certified for OCSP signing.
+    responder.set(OCSP_REVOKED, &[], &[]);
+    let revoked = chain_probe(
+        &chain_settings(revoked_port, "soft"),
+        &client,
+        None,
+        db::now(),
+    )
+    .await;
+    assert_eq!(revoked.reason, "monitoring.certificateRevoked");
+    assert_eq!(status(&revoked).0, "revoked");
+    assert_eq!(
+        revoked
+            .certificate
+            .unwrap()
+            .revocation
+            .unwrap()
+            .revoked_reason,
+        "keyCompromise"
+    );
+
+    // Unknown to the responder and no CRL: soft-fail stays up, hard-fail does not.
+    responder.set(OCSP_UNKNOWN, &[], &[]);
+    let soft = chain_probe(&chain_settings(good_port, "soft"), &client, None, db::now()).await;
+    assert_eq!(
+        (soft.outcome.as_str(), soft.reason.as_str()),
+        ("up", "monitoring.revocationUnknown")
+    );
+    assert_eq!(
+        status(&soft),
+        (
+            "unknown".into(),
+            String::new(),
+            "monitoring.revocationNotKnown".into()
+        )
+    );
+    let hard = chain_probe(&chain_settings(good_port, "hard"), &client, None, db::now()).await;
+    assert_eq!(
+        (hard.outcome.as_str(), hard.reason.as_str()),
+        ("down", "monitoring.revocationUnknown")
+    );
+    assert_eq!(hard.certificate.unwrap().state, "revocation-unknown");
+
+    // A forged response is rejected; the CRL then answers.
+    responder.set(OCSP_FORGED, INT_CRL, ROOT_CRL);
+    let forged = chain_probe(&chain_settings(good_port, "hard"), &client, None, db::now()).await;
+    assert_eq!(forged.outcome, "up");
+    assert_eq!(
+        status(&forged),
+        ("good".into(), "crl".into(), String::new())
+    );
+    // A response for another certificate does not answer for this one.
+    responder.set(OCSP_REVOKED, &[], &[]);
+    let other = chain_probe(&chain_settings(good_port, "soft"), &client, None, db::now()).await;
+    assert_eq!(status(&other).2, "monitoring.revocationResponseInvalid");
+
+    // Nothing reachable: soft stays up and says why, hard fails.
+    responder.set(&[], &[], &[]);
+    let soft = chain_probe(&chain_settings(good_port, "soft"), &client, None, db::now()).await;
+    assert_eq!(soft.outcome, "up");
+    assert_eq!(status(&soft).2, "monitoring.revocationUnavailable");
+    let hard = chain_probe(&chain_settings(good_port, "hard"), &client, None, db::now()).await;
+    assert_eq!(hard.outcome, "down");
+    // Off: nothing is fetched and nothing is shown.
+    let (ocsp, crl) = responder.hits();
+    let off = chain_probe(&chain_settings(good_port, "off"), &client, None, db::now()).await;
+    assert!(off.certificate.unwrap().revocation.is_none());
+    assert_eq!(responder.hits(), (ocsp, crl));
+}
+
+#[tokio::test]
+async fn a_stapled_response_needs_no_fetch() {
+    let (responder, client) = responder().await;
+    let port = serve_tls(&[CHAIN_GOOD, CHAIN_INT], CHAIN_KEY, OCSP_GOOD).await;
+    let stapled = chain_probe(&chain_settings(port, "hard"), &client, None, db::now()).await;
+    assert_eq!(stapled.outcome, "up");
+    let revocation = stapled.certificate.unwrap().revocation.unwrap();
+    assert_eq!(
+        (revocation.status.as_str(), revocation.method.as_str()),
+        ("good", "ocsp-stapled")
+    );
+    assert_eq!(responder.hits(), (0, 0));
+    // A stapled answer for another certificate is not taken; the responder is asked.
+    let wrong = serve_tls(&[CHAIN_GOOD, CHAIN_INT], CHAIN_KEY, OCSP_REVOKED).await;
+    responder.set(OCSP_GOOD, &[], &[]);
+    let asked = chain_probe(&chain_settings(wrong, "hard"), &client, None, db::now()).await;
+    assert_eq!(
+        asked.certificate.unwrap().revocation.unwrap().method,
+        "ocsp"
+    );
+    assert_eq!(responder.hits(), (1, 0));
+}
+
+#[tokio::test]
+async fn revocation_results_are_reused_until_they_need_a_refresh() {
+    let (responder, client) = responder().await;
+    responder.set(OCSP_GOOD, &[], &[]);
+    let port = serve_tls(&[CHAIN_GOOD, CHAIN_INT], CHAIN_KEY, &[]).await;
+    let settings = chain_settings(port, "soft");
+    let now = db::now();
+    let first = chain_probe(&settings, &client, None, now).await.certificate;
+    assert_eq!(responder.hits(), (1, 0));
+    // Within the hour nothing is read again.
+    let reused = chain_probe(&settings, &client, first.clone(), now + 60_000).await;
+    assert_eq!(reused.certificate.as_ref().unwrap().read_at, now);
+    // After the hour the certificate is read again, but its status still holds.
+    let reread = chain_probe(&settings, &client, first.clone(), now + 2 * 3_600_000).await;
+    assert_eq!(
+        reread.certificate.as_ref().unwrap().read_at,
+        now + 2 * 3_600_000
+    );
+    assert_eq!(responder.hits(), (1, 0));
+    // A status is refreshed after at most a day.
+    chain_probe(&settings, &client, reread.certificate, now + 25 * 3_600_000).await;
+    assert_eq!(responder.hits(), (2, 0));
+
+    // An undetermined status is retried after a while, not on every probe.
+    responder.set(&[], &[], &[]);
+    let unknown = chain_probe(&settings, &client, None, now).await.certificate;
+    let hits = responder.hits();
+    chain_probe(&settings, &client, unknown.clone(), now + 60_000).await;
+    assert_eq!(responder.hits(), hits);
+    chain_probe(
+        &settings,
+        &client,
+        unknown,
+        now + revocation::RETRY_MS + 1000,
+    )
+    .await;
+    assert_eq!(responder.hits().0, hits.0 + 1);
 }
