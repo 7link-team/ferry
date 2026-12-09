@@ -6855,6 +6855,23 @@
     ]
   },
   {
+    "path": "/work-item-rules/agent",
+    "method": "POST",
+    "handler": "automation::draft_by_agent",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn draft_by_agent(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path(workspace): Path<String>,\n    Json(body): Json<AgentDraftBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct AgentDraftBody {\n    agent_id: Id,\n    /// What to automate, in the member's words.\n    request: String,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.create",
+      "collaboration.update",
+      "conversations.run"
+    ],
+    "documentation": "`POST /{ws}/work-item-rules/agent` — a task for an Agent to write rules\nfor `request`, started at once. The Agent saves them through the rules\nAPI, where they stay proposals until a member reviews and enables them,\nso rules never depend on an Agent to run.",
+    "permission": "collaboration.update"
+  },
+  {
     "path": "/work-item-rules/{id}",
     "method": "DELETE",
     "handler": "automation::remove",

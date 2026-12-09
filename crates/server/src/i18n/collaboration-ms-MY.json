@@ -96,5 +96,7 @@
   "collaboration.field_invalid": "{name} mempunyai nilai tidak sah. Semak jenis, pilihan atau orangnya.",
   "collaboration.field_too_long": "{name} boleh mempunyai paling banyak {max} aksara.",
   "collaboration.field_unknown": "{name} bukan medan bagi jenis item kerja ini. Muat semula dan cuba lagi.",
-  "collaboration.draft_unrecognized": "Tiada draf dapat dibuat daripada ayat itu. Untuk medan, cuba \"Customer (text, required), Budget (number), Region: APAC/EMEA\"; untuk aliran kerja, \"Backlog -> Dev -> QA -> Done; any -> Cancelled\"."
+  "collaboration.draft_unrecognized": "Tiada draf dapat dibuat daripada ayat itu. Untuk medan, cuba \"Customer (text, required), Budget (number), Region: APAC/EMEA\"; untuk aliran kerja, \"Backlog -> Dev -> QA -> Done; any -> Cancelled\".",
+  "collaboration.rule.agentTaskTitle": "Draf peraturan automasi",
+  "collaboration.rule.agentTaskBody": "Tulis peraturan automasi untuk item kerja ruang kerja ini berdasarkan permintaan di bawah. Cipta setiap satu dengan POST {path} (name, trigger, conditions, actions; nilai yang dibenarkan ada dalam huraian alat) dan pastikan ia disimpan. Peraturan yang anda simpan hanyalah cadangan: ia tidak berjalan sehingga ahli menyemak dan mendayakannya, dan selepas itu ia berjalan sendiri tanpa sebarang Agent. Jadi tulis peraturan yang lengkap dan ringkas - status, penerima tugasan, keutamaan, lelaran, nota, item anak, pemberitahuan - dan serahkan kerja kepada Agent hanya jika permintaan memintanya. Akhiri dengan senarai ringkas apa yang dibuat oleh setiap peraturan.\n\nPeraturan sedia ada:\n{rules}\n\nPermintaan: {request}"
 }

@@ -46,6 +46,11 @@ use crate::{
 /// Rule runs one change can lead to, the change itself not counted.
 pub(crate) const MAX_DEPTH: i32 = 5;
 const MAX_RULES: u64 = 100;
+/// `work_item_rules.enabled`: runs.
+const ENABLED: i32 = 1;
+/// `work_item_rules.enabled`: written or last changed by an Agent; never runs
+/// until a member reviews and enables it, and then runs as that member.
+const PROPOSED: i32 = 2;
 const MAX_ACTIONS: usize = 10;
 const NAME_MAX: usize = 64;
 const TEXT_MAX: usize = 2000;
@@ -379,7 +384,8 @@ fn json_of(row: &rules::Model, actor: Option<&String>) -> Value {
     json!({
         "id": Id::from(row.id),
         "name": row.name,
-        "enabled": row.enabled == 1,
+        "enabled": row.enabled == ENABLED,
+        "proposed": row.enabled == PROPOSED,
         "trigger": parse::<Value>(&row.trigger_config).unwrap_or(Value::Null),
         "conditions": parse::<Value>(&row.conditions).unwrap_or_else(|| json!({})),
         "actions": parse::<Value>(&row.actions).unwrap_or_else(|| json!([])),
@@ -445,7 +451,7 @@ pub struct RuleBody {
 /// Validated columns of a rule.
 struct Parts {
     name: String,
-    enabled: bool,
+    enabled: i32,
     trigger: String,
     conditions: String,
     actions: String,
@@ -494,9 +500,16 @@ async fn parts(
     let to_text = |v: Value| serde_json::to_string(&v).map_err(|_| rule_invalid());
     Ok(Parts {
         name,
-        enabled: body
-            .enabled
-            .unwrap_or(current.is_none_or(|r| r.enabled == 1)),
+        // Rules run without any Agent: one an Agent writes or changes is only
+        // a proposal until a member enables it.
+        enabled: if crate::platform_tools::current_agent().is_some() {
+            PROPOSED
+        } else {
+            match body.enabled {
+                Some(on) => i32::from(on),
+                None => current.map_or(ENABLED, |r| r.enabled),
+            }
+        },
         trigger: to_text(serde_json::to_value(&trigger).map_err(|_| rule_invalid())?)?,
         conditions: to_text(serde_json::to_value(&conditions).map_err(|_| rule_invalid())?)?,
         actions: to_text(serde_json::to_value(&actions).map_err(|_| rule_invalid())?)?,
@@ -523,7 +536,7 @@ pub async fn create(
         id: i64::from(s.next_id()?),
         workspace_id: i64::from(scope.workspace_id),
         name: p.name,
-        enabled: i32::from(p.enabled),
+        enabled: p.enabled,
         trigger_config: p.trigger,
         conditions: p.conditions,
         actions: p.actions,
@@ -561,7 +574,7 @@ pub async fn update(
     let p = parts(&s.db, &scope, body, Some(&row)).await?;
     let next = rules::Model {
         name: p.name,
-        enabled: i32::from(p.enabled),
+        enabled: p.enabled,
         trigger_config: p.trigger,
         conditions: p.conditions,
         actions: p.actions,
@@ -1282,4 +1295,77 @@ pub(crate) async fn scan_workspace(s: &AppState, workspace: i64, now: i64) -> Re
         }
     }
     Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentDraftBody {
+    agent_id: Id,
+    /// What to automate, in the member's words.
+    request: String,
+}
+
+/// `POST /{ws}/work-item-rules/agent` — a task for an Agent to write rules
+/// for `request`, started at once. The Agent saves them through the rules
+/// API, where they stay proposals until a member reviews and enables them,
+/// so rules never depend on an Agent to run.
+pub async fn draft_by_agent(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path(workspace): Path<String>,
+    Json(body): Json<AgentDraftBody>,
+) -> Result<Json<Value>> {
+    scope.require("collaboration.update")?;
+    scope.require("collaboration.create")?;
+    scope.require("conversations.run")?;
+    let request = body.request.trim();
+    if request.is_empty() || !within(request, TEXT_MAX) {
+        return Err(rule_invalid());
+    }
+    let existing = rules::Entity::find()
+        .filter(rules::Column::WorkspaceId.eq(scope.workspace_id))
+        .order_by_asc(rules::Column::Id)
+        .all(&s.db)
+        .await?
+        .iter()
+        .map(|r| format!("- {}", r.name))
+        .collect::<Vec<_>>();
+    let locale = crate::i18n::current_locale();
+    let title: String =
+        crate::i18n::render(locale, &Message::new("collaboration.rule.agentTaskTitle"))
+            .chars()
+            .take(TITLE_MAX)
+            .collect();
+    let description = crate::i18n::render(
+        locale,
+        &Message::new("collaboration.rule.agentTaskBody")
+            .with("path", "/work-item-rules")
+            .with(
+                "rules",
+                if existing.is_empty() {
+                    "-".to_owned()
+                } else {
+                    existing.join("\n")
+                },
+            )
+            .with("request", request.to_owned()),
+    );
+    let input: api::Body = serde_json::from_value(json!({
+        "kind": "task",
+        "title": title,
+        "description": description,
+        "assignee_kind": "agent",
+        "assignee_id": body.agent_id,
+    }))
+    .map_err(|_| rule_invalid())?;
+    let (_, Json(item)) = api::create(State(s.clone()), scope.clone(), Json(input)).await?;
+    let item_id: Id = serde_json::from_value(item["id"].clone()).map_err(|_| rule_invalid())?;
+    let started = super::agent::execute(
+        State(s),
+        scope,
+        Path((workspace, item_id)),
+        Json(serde_json::from_value(json!({})).map_err(|_| rule_invalid())?),
+    )
+    .await?;
+    Ok(Json(json!({ "item": item, "run": started.0 })))
 }

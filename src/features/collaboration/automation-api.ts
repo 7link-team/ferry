@@ -43,6 +43,8 @@ export interface Rule {
   id: string;
   name: string;
   enabled: boolean;
+  /** Written or last changed by an Agent: never runs until a member enables it. */
+  proposed?: boolean;
   trigger: Trigger;
   conditions: Conditions;
   actions: Action[];
@@ -95,6 +97,9 @@ export const automationApi = {
   remove: (workspace: string, id: string) => api<void>(one(workspace, id), { method: "DELETE" }),
   runs: (workspace: string, ruleId = "") =>
     api<{ items: RuleRun[] }>(`${base(workspace)}/work-item-rule-runs${ruleId ? `?${new URLSearchParams({ rule_id: ruleId })}` : ""}`),
+  /** Has an Agent write rules for `request`; they arrive as proposals. */
+  draftByAgent: (workspace: string, agent_id: string, request: string) =>
+    api<{ item: { id: string } }>(`${base(workspace)}/work-item-rules/agent`, { method: "POST", body: JSON.stringify({ agent_id, request }) }),
   draft: (workspace: string, text: string) =>
     api<RuleDraft>(`${base(workspace)}/work-item-rules-draft?${new URLSearchParams({ text })}`),
   /** Notification channels a rule can send to (empty without access). */

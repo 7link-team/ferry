@@ -96,5 +96,7 @@
   "collaboration.field_invalid": "{name}的值无效。请检查类型、选项或人员。",
   "collaboration.field_too_long": "{name}最多 {max} 个字符。",
   "collaboration.field_unknown": "{name}不是此类工作项的字段。请刷新后重试。",
-  "collaboration.draft_unrecognized": "无法从这句话生成草稿。字段可写“客户（文本，必填），预算（数字），区域：华东/华北”；工作流可写“待办 → 开发中 → 测试 → 完成；任意 → 已取消”。"
+  "collaboration.draft_unrecognized": "无法从这句话生成草稿。字段可写“客户（文本，必填），预算（数字），区域：华东/华北”；工作流可写“待办 → 开发中 → 测试 → 完成；任意 → 已取消”。",
+  "collaboration.rule.agentTaskTitle": "起草自动化规则",
+  "collaboration.rule.agentTaskBody": "根据下面的需求为这个工作空间的工作项编写自动化规则。每条规则用 POST {path} 创建（name、trigger、conditions、actions，允许的取值见工具说明），并确认已保存。你保存的规则只是提案：成员审核并启用之前不会执行，启用后由规则引擎自行执行，不依赖任何 Agent。所以请写完整、朴素的规则——状态、负责人、优先级、迭代、备注、子项、通知——只有需求明确要求时才使用“交给 Agent”。最后简要列出每条规则做什么。\n\n已有规则：\n{rules}\n\n需求：{request}"
 }

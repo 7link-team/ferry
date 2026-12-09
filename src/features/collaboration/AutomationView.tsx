@@ -11,6 +11,7 @@ import { EmptyState } from "../../shared/ui/EmptyState";
 import { InlineAlert, RetryButton } from "../../shared/ui/inline-alert";
 import { Input } from "../../shared/ui/input";
 import { Switch } from "../../shared/ui/switch";
+import { AssigneePicker } from "./AssigneePicker";
 import { ACTIONS, actionComplete, automationApi, blankAction, blankTrigger, TRIGGERS, type Action, type ActionType, type Conditions, type Rule, type RuleDraft, type RuleInput, type RuleRun, type Trigger, type TriggerType } from "./automation-api";
 import { ct, KINDS, PRIORITIES, STATUSES, type Assignee, type Iteration, type Milestone } from "./types";
 
@@ -265,6 +266,10 @@ export function AutomationView({ workspace, permissions, assignees, iterations, 
 }) {
   const timezone = useWorkspaceTimezone();
   const canEdit = permissions.has("collaboration.update");
+  const canAskAgent = canEdit && permissions.has("collaboration.create") && permissions.has("conversations.run");
+  const agents = assignees.filter(a => a.kind === "agent");
+  const [agent, setAgent] = useState("");
+  const [asking, setAsking] = useState(false);
   const [rules, setRules] = useState<Rule[] | null>(null);
   const [runs, setRuns] = useState<RuleRun[]>([]);
   const [runFilter, setRunFilter] = useState("");
@@ -297,6 +302,16 @@ export function AutomationView({ workspace, permissions, assignees, iterations, 
       setEditing({ id: null, draft: result, value: { name: result.name, enabled: true, trigger: result.trigger ?? { type: "created" }, conditions: result.conditions, actions: result.actions, source_text: text } });
     } catch (failure) { setError(errorText(failure)); } finally { setDrafting(false); }
   };
+  const askAgent = async () => {
+    const text = sentence.trim(), id = agent.split(":")[1];
+    if (!text || !id) return;
+    setAsking(true); setError("");
+    try {
+      await automationApi.draftByAgent(workspace, id, text);
+      toast.success(at("agentStarted", { name: agents.find(a => a.id === id)?.name ?? "" }));
+      setSentence("");
+    } catch (failure) { setError(errorText(failure)); } finally { setAsking(false); }
+  };
   const enable = async (rule: Rule, enabled: boolean) => {
     try { await automationApi.update(workspace, rule.id, { enabled }); await load(); } catch (failure) { setError(errorText(failure)); }
   };
@@ -312,6 +327,11 @@ export function AutomationView({ workspace, permissions, assignees, iterations, 
         <Button type="button" variant="outline" className="min-h-11 sm:min-h-9" onClick={() => setEditing({ id: null, draft: null, value: blank() })}><Plus className="size-4" />{at("new")}</Button>
       </div>
       <p className="text-xs text-muted-foreground">{at("describeHelp")}</p>
+      {canAskAgent && agents.length > 0 && <div data-rule-agent className="flex min-w-0 flex-wrap items-end gap-2 border-t pt-2">
+        <div className="min-w-0 flex-1 basis-48"><AssigneePicker id="rule-agent" label={at("agentPick")} placeholder={at("agentPick")} value={agent} options={agents} onChange={setAgent} /></div>
+        <Button type="button" variant="outline" className="min-h-11 sm:min-h-9" disabled={asking || !agent || !sentence.trim()} onClick={() => void askAgent()}><Bot className="size-4" />{at("agentDraft")}</Button>
+        <p className="basis-full text-xs text-muted-foreground">{at("agentHelp")}</p>
+      </div>}
     </section>}
 
     <section aria-label={at("rules")} className="flex min-w-0 flex-col gap-2">
@@ -322,7 +342,8 @@ export function AutomationView({ workspace, permissions, assignees, iterations, 
           <div className="flex min-w-0 flex-1 flex-col gap-1">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <span className="min-w-0 break-words font-medium">{rule.name}</span>
-              {!rule.enabled && <span className="rounded-full border px-2 text-xs text-muted-foreground">{at("disabled")}</span>}
+              {rule.proposed ? <span data-rule-proposed className="rounded-full border border-amber-500/70 px-2 text-xs text-amber-700 dark:text-amber-400">{at("proposed")}</span>
+                : !rule.enabled && <span className="rounded-full border px-2 text-xs text-muted-foreground">{at("disabled")}</span>}
               {rule.actions.some(a => a.type === "hand_to_agent") && <Bot className="size-4 text-primary" aria-label={at("action.hand_to_agent")} />}
             </div>
             <p className="min-w-0 break-words text-sm"><span className="font-medium">{at("when")}</span> {triggerText(rule.trigger)}
@@ -366,7 +387,10 @@ export function AutomationView({ workspace, permissions, assignees, iterations, 
       names={names}
       onClose={() => setEditing(null)}
       onSave={async value => {
-        if (editing.id) await automationApi.update(workspace, editing.id, value); else await automationApi.create(workspace, value);
+        // Saving an existing rule leaves whether it runs to the switch, so a
+        // proposal stays one until it is switched on.
+        if (editing.id) { const { enabled: _enabled, ...rest } = value; await automationApi.update(workspace, editing.id, rest); }
+        else await automationApi.create(workspace, value);
         toast.success(ct("saved"));
         setSentence("");
         await load();

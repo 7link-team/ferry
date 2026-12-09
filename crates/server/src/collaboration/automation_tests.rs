@@ -760,3 +760,81 @@ async fn a_sentence_becomes_a_draft_rule() {
     assert_eq!(unknown["trigger"], Value::Null);
     assert!(!unknown["remainder"].as_str().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn rules_an_agent_writes_wait_for_a_member_and_then_run_without_it() {
+    let (_dir, s) = setup().await;
+    grant(&s, &[]).await;
+    let body = json!({"name":"Agent triage","trigger":{"type":"created"},"conditions":{"title":"crash"},
+        "actions":[{"type":"set_priority","priority":"urgent"}]});
+    let proposed = crate::platform_tools::as_agent(Id::from(7), rule(&s, admin(1), body.clone()))
+        .await
+        .unwrap();
+    assert_eq!(proposed["proposed"], true);
+    assert_eq!(proposed["enabled"], false);
+    // Even asking for it, an Agent cannot switch a rule on.
+    let mut asked = body.clone();
+    asked["enabled"] = json!(true);
+    let still = crate::platform_tools::as_agent(Id::from(7), rule(&s, admin(1), asked))
+        .await
+        .unwrap();
+    assert_eq!(still["proposed"], true);
+
+    let quiet = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"defect","title":"crash on login","severity":"major"}),
+    )
+    .await;
+    assert_ne!(
+        read(&s, id_of(&quiet)).await["priority"],
+        "urgent",
+        "a proposal never runs"
+    );
+
+    // A member's edit that does not switch it on leaves it a proposal.
+    let kept = edit_rule(
+        &s,
+        &proposed["id"],
+        json!({"name":"Agent triage (checked)"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(kept["proposed"], true);
+    let on = edit_rule(&s, &proposed["id"], json!({"enabled": true}))
+        .await
+        .unwrap();
+    assert_eq!(
+        (on["enabled"].clone(), on["proposed"].clone()),
+        (json!(true), json!(false))
+    );
+    let loud = create_item(
+        &s,
+        admin(1),
+        json!({"kind":"defect","title":"crash on save","severity":"major"}),
+    )
+    .await;
+    assert_eq!(
+        read(&s, id_of(&loud)).await["priority"],
+        "urgent",
+        "enabled, it runs with no Agent"
+    );
+
+    // An Agent changing a live rule turns it back into a proposal.
+    let changed = crate::platform_tools::as_agent(
+        Id::from(7),
+        automation::update(
+            State(s.clone()),
+            admin(1),
+            Path((
+                "1".into(),
+                serde_json::from_value(proposed["id"].clone()).unwrap(),
+            )),
+            Json(serde_json::from_value(json!({"conditions":{"title":"crash,hang"}})).unwrap()),
+        ),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(changed["proposed"], true);
+}

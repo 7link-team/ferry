@@ -96,5 +96,7 @@
   "collaboration.field_invalid": "{name}的值無效。請檢查類型、選項或人員。",
   "collaboration.field_too_long": "{name}最多 {max} 個字元。",
   "collaboration.field_unknown": "{name}不是此類工作項的欄位。請重新整理後再試。",
-  "collaboration.draft_unrecognized": "無法從這句話產生草稿。欄位可寫「客戶（文字，必填），預算（數字），區域：華東/華北」；工作流程可寫「待辦 → 開發中 → 測試 → 完成；任意 → 已取消」。"
+  "collaboration.draft_unrecognized": "無法從這句話產生草稿。欄位可寫「客戶（文字，必填），預算（數字），區域：華東/華北」；工作流程可寫「待辦 → 開發中 → 測試 → 完成；任意 → 已取消」。",
+  "collaboration.rule.agentTaskTitle": "起草自動化規則",
+  "collaboration.rule.agentTaskBody": "根據下面的需求為這個工作空間的工作項編寫自動化規則。每條規則用 POST {path} 建立（name、trigger、conditions、actions，允許的取值見工具說明），並確認已儲存。你儲存的規則只是提案：成員審核並啟用之前不會執行，啟用後由規則引擎自行執行，不依賴任何 Agent。所以請寫完整、樸素的規則——狀態、負責人、優先級、迭代、備註、子項、通知——只有需求明確要求時才使用「交給 Agent」。最後簡要列出每條規則做什麼。\n\n已有規則：\n{rules}\n\n需求：{request}"
 }

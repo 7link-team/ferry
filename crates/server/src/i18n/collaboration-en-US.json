@@ -96,5 +96,7 @@
   "collaboration.field_invalid": "{name} has an invalid value. Check its type, options or person.",
   "collaboration.field_too_long": "{name} can have at most {max} characters.",
   "collaboration.field_unknown": "{name} is not a field of this work item type. Refresh and try again.",
-  "collaboration.draft_unrecognized": "Nothing could be drafted from that sentence. For fields, try \"Customer (text, required), Budget (number), Region: APAC/EMEA\"; for a workflow, \"Backlog -> Dev -> QA -> Done; any -> Cancelled\"."
+  "collaboration.draft_unrecognized": "Nothing could be drafted from that sentence. For fields, try \"Customer (text, required), Budget (number), Region: APAC/EMEA\"; for a workflow, \"Backlog -> Dev -> QA -> Done; any -> Cancelled\".",
+  "collaboration.rule.agentTaskTitle": "Draft automation rules",
+  "collaboration.rule.agentTaskBody": "Write automation rules for this workspace's work items from the request below. Create each one with POST {path} (name, trigger, conditions, actions; the tool's description lists the allowed values) and check that it was saved. Rules you save are proposals: they never run until a member reviews and enables them, and then they run on their own without any Agent. So write complete, plain rules - status, assignee, priority, iteration, notes, child items, notifications - and hand work to an Agent only when the request asks for that. Finish with a short list of what each rule does.\n\nExisting rules:\n{rules}\n\nRequest: {request}"
 }

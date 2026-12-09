@@ -96,5 +96,7 @@
   "collaboration.field_invalid": "{name}の値が無効です。種類、選択肢、またはメンバーを確認してください。",
   "collaboration.field_too_long": "{name}は最大 {max} 文字です。",
   "collaboration.field_unknown": "{name}はこの種類の作業項目のフィールドではありません。再読み込みしてやり直してください。",
-  "collaboration.draft_unrecognized": "この文から下書きを作成できませんでした。フィールドは「Customer (text, required), Budget (number), Region: APAC/EMEA」、ワークフローは「Backlog -> Dev -> QA -> Done; any -> Cancelled」のように書いてください。"
+  "collaboration.draft_unrecognized": "この文から下書きを作成できませんでした。フィールドは「Customer (text, required), Budget (number), Region: APAC/EMEA」、ワークフローは「Backlog -> Dev -> QA -> Done; any -> Cancelled」のように書いてください。",
+  "collaboration.rule.agentTaskTitle": "自動化ルールの下書き",
+  "collaboration.rule.agentTaskBody": "以下の依頼に沿って、このワークスペースの作業項目の自動化ルールを作成してください。各ルールは POST {path} で作成し（name、trigger、conditions、actions。使える値はツールの説明を参照）、保存されたことを確認してください。保存したルールは提案であり、メンバーが確認して有効にするまで実行されません。有効化後はルールエンジンが Agent なしで実行します。そのため、状態・担当者・優先度・イテレーション・メモ・子項目・通知を使った完結した素朴なルールにし、依頼で求められた場合のみ Agent への引き渡しを使ってください。最後に各ルールの内容を短くまとめてください。\n\n既存のルール:\n{rules}\n\n依頼: {request}"
 }

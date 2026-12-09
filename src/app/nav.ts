@@ -48,7 +48,7 @@ export const nav: NavGroup[] = [
     key: "collaboration",
     get label() { return commonText("collaboration:nav"); },
     // Views of everything at a glance, then one managed list per type.
-    items: (["overview", "board", "calendar", "reports", "roadmap", "milestones", "iterations", "goals", "requirements", "tasks", "defects", "knowledge", "files", "automation", "testing", "customize"] as const).map(view => ({
+    items: (["overview", "board", "calendar", "reports", "roadmap", "milestones", "iterations", "goals", "requirements", "tasks", "defects", "knowledge", "files", "testing", "automation", "customize"] as const).map(view => ({
       key: view,
       get label() { return commonText(["overview", "board", "calendar", "reports"].includes(view) ? `collaboration:view.${view}` : `collaboration:nav.${view}`); },
       resource: "work-items",

@@ -110,6 +110,10 @@ pub fn routes() -> Router<AppState> {
         .route("/{workspace}/work-item-rule-runs", get(automation::runs))
         .route("/{workspace}/work-item-rules-draft", get(automation::draft))
         .route(
+            "/{workspace}/work-item-rules/agent",
+            post(automation::draft_by_agent),
+        )
+        .route(
             "/{workspace}/work-items-import",
             post(import::import).layer(DefaultBodyLimit::max(import::MAX_FILE_BYTES * 2)),
         )
