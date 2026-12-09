@@ -290,6 +290,7 @@
   "addCollaborator": ["Add a collaborator", "添加协作者", "新增協作者", "共同作業者を追加", "협업자 추가", "Tambah rakan kerjasama"],
   "removeCollaborator": ["Remove", "移除", "移除", "削除", "제거", "Buang"],
   "subItems": ["Sub-items", "子项", "子項", "サブ項目", "하위 항목", "Sub-item"],
+  "required": ["required", "必填", "必填", "必須", "필수", "wajib"],
   "addSubItem": ["Add sub-item", "添加子项", "新增子項", "サブ項目を追加", "하위 항목 추가", "Tambah sub-item"],
   "noSubItems": ["Not broken down yet.", "还没有拆解子项。", "還沒有拆解子項。", "まだ分解されていません。", "아직 분해되지 않았습니다.", "Belum dipecahkan."],
   "parentItem": ["Parent", "上级", "上級", "親項目", "상위 항목", "Induk"],

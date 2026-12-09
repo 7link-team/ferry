@@ -1,7 +1,7 @@
 import { X } from "lucide-react";
-import type { ReactNode } from "react";
 import { Input } from "../../shared/ui/input";
 import { MarkdownField } from "./MarkdownField";
+import { FormField as Field } from "./FormField";
 import { AssigneePicker, assigneeValue, parseAssignee } from "./AssigneePicker";
 import type { WorkItemInput } from "./api";
 import { ct, hours, KINDS, PRIORITIES, SEVERITIES, type Assignee, type Iteration, type Kind, type Milestone, type WorkItem, isContainer } from "./types";
@@ -55,13 +55,6 @@ export function input(draft: Draft): WorkItemInput {
 }
 const toPeople = (values: string[]) => values.map(value => { const [kind, id] = value.split(":"); return { kind: kind!, id: id! }; });
 
-function Field({ id, label, children, wide = false, help }: { id: string; label: string; children: ReactNode; wide?: boolean; help?: string }) {
-  return <div className={wide ? "sm:col-span-2" : undefined}>
-    <label htmlFor={id} className="mb-1 block text-sm font-medium">{label}</label>
-    {children}
-    {help && <p className="mt-1 text-xs text-muted-foreground">{help}</p>}
-  </div>;
-}
 const control = "min-h-11 w-full min-w-0 rounded-md border bg-background px-2 text-base sm:min-h-9 sm:text-sm";
 
 export function WorkItemForm({ workspace, draft, parents, milestones = [], iterations = [], assignees, readOnly, docHref, onChange }: {
@@ -98,7 +91,7 @@ export function WorkItemForm({ workspace, draft, parents, milestones = [], itera
         {options.map(g => <option key={g.id} value={g.id}>#{g.number} {ct(`kind.${g.kind}`)} · {g.title}</option>)}
       </select>
     </Field>
-    <Field id="wi-title" label={ct("title")} wide>
+    <Field id="wi-title" label={ct("title")} wide required count={{ value: draft.title, max: 200 }}>
       <Input id="wi-title" className="min-h-11 sm:min-h-9" maxLength={200} required value={draft.title} readOnly={readOnly} onChange={event => patch({ title: event.target.value })} />
     </Field>
     <div className="sm:col-span-2">
@@ -149,7 +142,7 @@ export function WorkItemForm({ workspace, draft, parents, milestones = [], itera
     {!goal && <Field id="wi-estimate" label={ct("estimate")}>
       <Input id="wi-estimate" type="number" min={0} max={1666} step={0.5} inputMode="decimal" className="min-h-11 sm:min-h-9" value={draft.estimate_minutes ? hours(draft.estimate_minutes) : ""} readOnly={readOnly} onChange={event => patch({ estimate_minutes: Math.max(0, Math.round(Number(event.target.value || 0) * 60)) })} />
     </Field>}
-    <Field id="wi-blocked" label={ct("blockedReason")} wide help={ct("blockedReasonHelp")}>
+    <Field id="wi-blocked" label={ct("blockedReason")} wide help={ct("blockedReasonHelp")} count={{ value: draft.blocked_reason, max: 500 }}>
       <Input id="wi-blocked" className="min-h-11 sm:min-h-9" maxLength={500} value={draft.blocked_reason} readOnly={readOnly} onChange={event => patch({ blocked_reason: event.target.value })} />
     </Field>
   </div>;

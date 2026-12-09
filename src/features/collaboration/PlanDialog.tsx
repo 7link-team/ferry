@@ -1,6 +1,6 @@
 import { Dialog } from "radix-ui";
 import { X } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { toast } from "sonner";
 import { errorText } from "../../shared/api/api";
 import { commonText } from "../../shared/i18n/i18n";
@@ -10,6 +10,7 @@ import { InlineAlert } from "../../shared/ui/inline-alert";
 import { Input } from "../../shared/ui/input";
 import { collaborationApi, type PlanInput } from "./api";
 import { MarkdownField } from "./MarkdownField";
+import { FormField as Field } from "./FormField";
 import { ct, ITERATION_STATUSES, MILESTONE_STATUSES, type Iteration, type Milestone } from "./types";
 
 export type PlanKind = "milestones" | "iterations";
@@ -17,9 +18,6 @@ export type PlanKind = "milestones" | "iterations";
 export type PlanValue = Partial<Omit<Milestone, "status" | "stats"> & Omit<Iteration, "status" | "stats">> & { status?: string };
 
 const control = "min-h-11 w-full min-w-0 rounded-md border bg-background px-2 text-base sm:min-h-9 sm:text-sm";
-function Field({ id, label, children, wide = false }: { id: string; label: string; children: ReactNode; wide?: boolean }) {
-  return <div className={wide ? "sm:col-span-2" : undefined}><label htmlFor={id} className="mb-1 block text-sm font-medium">{label}</label>{children}</div>;
-}
 
 /** Creates or edits a milestone or an iteration. */
 export function PlanDialog({ workspace, kind, value, milestones, permissions, onClose, onSaved }: {
@@ -68,10 +66,10 @@ export function PlanDialog({ workspace, kind, value, milestones, permissions, on
         </div>
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto px-4 py-3 sm:grid-cols-2">
           {error && <InlineAlert className="sm:col-span-2" onDismiss={() => setError("")}>{error}</InlineAlert>}
-          <Field id="plan-name" label={ct("plan.name")}>
+          <Field id="plan-name" label={ct("plan.name")} required count={{ value: draft.name ?? "", max: 200 }}>
             <Input id="plan-name" className="min-h-11 sm:min-h-9" maxLength={200} required readOnly={!editable} value={draft.name ?? ""} onChange={event => patch({ name: event.target.value })} />
           </Field>
-          <Field id="plan-version" label={ct("plan.version")}>
+          <Field id="plan-version" label={ct("plan.version")} count={{ value: draft.version ?? "", max: 40 }}>
             <Input id="plan-version" className="min-h-11 sm:min-h-9" maxLength={40} placeholder={iteration ? "0.3" : "1.0.0"} readOnly={!editable} value={draft.version ?? ""} onChange={event => patch({ version: event.target.value })} />
           </Field>
           {iteration && <Field id="plan-milestone" label={ct("plan.milestone")}>
@@ -85,10 +83,10 @@ export function PlanDialog({ workspace, kind, value, milestones, permissions, on
               {statuses.map(status => <option key={status} value={status}>{ct(`plan.status.${status}`)}</option>)}
             </select>
           </Field>
-          <Field id="plan-start" label={ct("plan.start")}>
+          <Field id="plan-start" label={ct("plan.start")} required={iteration}>
             <Input id="plan-start" type="date" className="min-h-11 sm:min-h-9" required={iteration} readOnly={!editable} value={draft.start_date ?? ""} max={draft.due_date || undefined} onChange={event => patch({ start_date: event.target.value })} />
           </Field>
-          <Field id="plan-due" label={iteration ? ct("plan.end") : ct("plan.due")}>
+          <Field id="plan-due" label={iteration ? ct("plan.end") : ct("plan.due")} required={iteration}>
             <Input id="plan-due" type="date" className="min-h-11 sm:min-h-9" required={iteration} readOnly={!editable} value={draft.due_date ?? ""} min={draft.start_date || undefined} onChange={event => patch({ due_date: event.target.value })} />
           </Field>
           <div className="sm:col-span-2">

@@ -21,7 +21,7 @@ import { BoardView } from "./BoardView";
 import { CalendarView } from "./CalendarView";
 import { OverviewView } from "./OverviewView";
 import { WorkItemDrawer } from "./WorkItemDrawer";
-import { workItemListConfig } from "./WorkItemList";
+import { firstChildKind, workItemListConfig } from "./WorkItemList";
 import type { ListConfig } from "../../shared/resources/types";
 import { ct, KINDS, listConditions, PRIORITIES, type Assignee, type Filters, type Kind, type Iteration, type Milestone, type Section, type ViewProps, type WorkItem } from "./types";
 
@@ -135,7 +135,7 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
   />;
   const alert = error && <InlineAlert action={<RetryButton onClick={() => void loadOptions()} />}>{error}</InlineAlert>;
   const listConfig = useMemo<ListConfig<WorkItem>>(() => ({
-    ...workItemListConfig(conditions, open),
+    ...workItemListConfig(conditions, open, canCreate ? row => setOpened(`new:${firstChildKind(row.kind)}@${row.id}`) : undefined),
     toolbar: { content: { render: () => <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
       {kind !== "goal" && goalSelect(toolbarSelect)}
       <div className="min-w-0 sm:w-44">{assigneeSelect}</div>

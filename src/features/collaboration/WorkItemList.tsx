@@ -1,16 +1,21 @@
+import { ListPlus } from "lucide-react";
 import { commonText } from "../../shared/i18n/i18n";
 import type { ListConfig } from "../../shared/resources/types";
 import { WorkspaceDate } from "../../shared/timezone";
 import { dayLabel } from "./dates";
 import { AssigneeChip, AttentionBadge, BlockedBadge, KindIcon, StatusBadge } from "./StatusBadge";
-import { ct, KINDS, PRIORITIES, STATUSES, type WorkItem } from "./types";
+import { ct, KINDS, PRIORITIES, STATUSES, type Kind, type WorkItem } from "./types";
 
 /**
  * The list view is the shared resource table configured for work items; the
  * app shell renders the table (features do not import the app layer).
  * `conditions` are the page-level filters (goal, assignee, type, priority).
  */
-export function workItemListConfig(conditions: Record<string, string>, onOpen: (item: WorkItem) => void): ListConfig<WorkItem> {
+/** The sub-item a row most often gets: goals break into requirements,
+ * everything else into tasks. Other kinds are added from the drawer. */
+export const firstChildKind = (kind: Kind): Kind => kind === "goal" ? "requirement" : "task";
+
+export function workItemListConfig(conditions: Record<string, string>, onOpen: (item: WorkItem) => void, onAddChild?: (item: WorkItem) => void): ListConfig<WorkItem> {
   return {
     resource: "work-items",
     queryPrefix: "list",
@@ -32,6 +37,14 @@ export function workItemListConfig(conditions: Record<string, string>, onOpen: (
       { key: "due_date", label: ct("due"), width: 120, sortable: true, render: row => row.due_date ? <span className={row.overdue ? "font-medium text-destructive" : undefined}>{dayLabel(row.due_date, { year: "numeric", month: "short", day: "numeric" })}</span> : "—" },
       { key: "updated_at", label: commonText("resource-domain:platform.workspaceUpdated"), width: 168, sortable: true, render: row => <WorkspaceDate value={row.updated_at} /> },
     ],
+    ...(onAddChild ? { actions: [{
+      label: "Add sub-item",
+      labelKey: "collaboration:addSubItem",
+      icon: <ListPlus className="size-4" />,
+      permission: "collaboration.create",
+      when: (row: WorkItem) => row.status !== "done" && row.status !== "closed",
+      action: async (row: WorkItem) => onAddChild(row),
+    }] } : {}),
     empty: ct("empty"),
   };
 }
