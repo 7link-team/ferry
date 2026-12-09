@@ -1,5 +1,5 @@
 import { api } from "../../shared/api/api";
-import type { Assignee, Iteration, Milestone, Overview, Roadmap, Status, WorkItem, WorkItemEvent } from "./types";
+import type { Assignee, Iteration, LinkedItem, LinkKind, Milestone, Overview, Roadmap, Status, WorkItem, WorkItemEvent, WorkItemLink } from "./types";
 
 const base = (workspace: string) => `/workspaces/${encodeURIComponent(workspace)}`;
 const item = (workspace: string, id: string) => `${base(workspace)}/work-items/${encodeURIComponent(id)}`;
@@ -34,6 +34,15 @@ export const collaborationApi = {
   execute: (workspace: string, id: string, note = "") => api<WorkItem>(`${item(workspace, id)}/execute`, post({ note })),
   join: (workspace: string, id: string) => api<void>(`${item(workspace, id)}/join`, post({})),
   events: (workspace: string, id: string) => api<{ items: WorkItemEvent[] }>(`${item(workspace, id)}/events`),
+  links: (workspace: string, id: string) => api<{ items: WorkItemLink[] }>(`${item(workspace, id)}/links`),
+  /** `incoming`: the other item blocks / duplicates this one. */
+  link: (workspace: string, id: string, kind: LinkKind, target: string, incoming = false) =>
+    api<WorkItemLink>(`${item(workspace, id)}/links`, post({ kind, target_id: target, ...(incoming ? { incoming } : {}) })),
+  unlink: (workspace: string, id: string, link: string) =>
+    api<void>(`${item(workspace, id)}/links/${encodeURIComponent(link)}`, { method: "DELETE" }),
+  /** Open items with a similar title: likely duplicates. */
+  similar: (workspace: string, q: string, exclude?: string, signal?: AbortSignal) =>
+    api<{ items: LinkedItem[] }>(`${base(workspace)}/work-items-similar${query({ q, exclude })}`, signal ? { signal } : {}),
   overview: (workspace: string, filters: Record<string, string | undefined>) =>
     api<Overview>(`${base(workspace)}/work-items-overview${query(filters)}`),
   milestones: (workspace: string) => api<{ items: Milestone[] }>(`${base(workspace)}/milestones?page_size=200`),

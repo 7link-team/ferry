@@ -148,6 +148,15 @@ fn filters<E: EntityTrait>(spec: &Spec, query: &ListQuery) -> Result<Condition> 
             .map(|option| {
                 if name.ends_with("_id") || name == "target_ref" {
                     Ok(Id::reference(option)?.into())
+                } else if name == "number" {
+                    // Sequence numbers are integers; compare them as such on every database.
+                    option.parse::<i64>().map(Into::into).map_err(|_| {
+                        ApiError::localized(
+                            axum::http::StatusCode::BAD_REQUEST,
+                            crate::i18n::Message::new("resource.filter_unsupported")
+                                .with("field", name.to_owned()),
+                        )
+                    })
                 } else {
                     Ok(option.clone().into())
                 }

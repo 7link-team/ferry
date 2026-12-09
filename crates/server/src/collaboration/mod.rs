@@ -6,6 +6,7 @@ mod extract;
 pub(crate) mod files;
 pub(crate) mod knowledge;
 pub(crate) mod library;
+pub(crate) mod links;
 pub(crate) mod model;
 pub(crate) mod overview;
 pub(crate) mod planning;
@@ -34,6 +35,15 @@ pub fn routes() -> Router<AppState> {
             post(api::transition),
         )
         .route("/{workspace}/work-items/{id}/rank", post(api::rank))
+        .route(
+            "/{workspace}/work-items/{id}/links",
+            get(links::list).post(links::create),
+        )
+        .route(
+            "/{workspace}/work-items/{id}/links/{link}",
+            axum::routing::delete(links::remove),
+        )
+        .route("/{workspace}/work-items-similar", get(links::similar))
         .route("/{workspace}/work-items/{id}/execute", post(agent::execute))
         .route("/{workspace}/work-items/{id}/join", post(agent::join))
         .route("/{workspace}/work-items-overview", get(overview::overview))

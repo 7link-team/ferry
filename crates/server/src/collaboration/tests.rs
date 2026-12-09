@@ -2750,3 +2750,113 @@ mod conversation_work {
         assert!(waiting(&s).await.is_empty());
     }
 }
+
+mod links_flow {
+    use super::*;
+    use crate::collaboration::{links, planning};
+
+    async fn link(s: &AppState, scope: Scope, from: &Value, body: Value) -> crate::error::Result<Value> {
+        links::create(State(s.clone()), scope, Path(("1".into(), id_of(from))), Json(serde_json::from_value(body).unwrap()))
+            .await
+            .map(|(_, Json(v))| v)
+    }
+
+    async fn links_of(s: &AppState, item: &Value) -> Vec<Value> {
+        let Json(v) = links::list(State(s.clone()), admin(1), Path(("1".into(), id_of(item)))).await.unwrap();
+        v["items"].as_array().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn items_block_relate_and_duplicate_without_loops() {
+        let (_dir, s) = setup().await;
+        let a = create_item(&s, admin(1), json!({"kind":"task","title":"登录接口"})).await;
+        let b = create_item(&s, admin(1), json!({"kind":"task","title":"登录页面"})).await;
+        let c = create_item(&s, admin(1), json!({"kind":"task","title":"联调"})).await;
+
+        // a blocks b; b blocks c. Each side sees the link from its end.
+        let ab = link(&s, admin(1), &a, json!({"kind":"blocks","target_id":b["id"]})).await.unwrap();
+        assert_eq!((ab["direction"].as_str(), ab["item"]["id"].clone()), (Some("outgoing"), b["id"].clone()));
+        // "c is blocked by b", recorded from c's side.
+        link(&s, admin(1), &c, json!({"kind":"blocks","target_id":b["id"],"incoming":true})).await.unwrap();
+        let seen = links_of(&s, &b).await;
+        let mut sides: Vec<(String, String)> = seen.iter().map(|l| (l["direction"].as_str().unwrap().into(), l["item"]["title"].as_str().unwrap().into())).collect();
+        sides.sort();
+        assert_eq!(sides, [("incoming".into(), "登录接口".into()), ("outgoing".into(), "联调".into())]);
+
+        // No loops (c → a would close a → b → c), no repeats, no self links,
+        // and relates has no direction.
+        assert!(link(&s, admin(1), &c, json!({"kind":"blocks","target_id":a["id"]})).await.is_err());
+        assert!(link(&s, admin(1), &a, json!({"kind":"blocks","target_id":b["id"]})).await.is_err());
+        assert!(link(&s, admin(1), &a, json!({"kind":"blocks","target_id":a["id"]})).await.is_err());
+        assert!(link(&s, admin(1), &a, json!({"kind":"follows","target_id":c["id"]})).await.is_err());
+        link(&s, admin(1), &a, json!({"kind":"relates","target_id":c["id"]})).await.unwrap();
+        assert!(link(&s, admin(1), &c, json!({"kind":"relates","target_id":a["id"]})).await.is_err());
+        // Viewers cannot link.
+        assert!(link(&s, viewer(1), &a, json!({"kind":"duplicates","target_id":c["id"]})).await.is_err());
+
+        // Both items record the link; removing it from either side works once.
+        let Json(history) = events(State(s.clone()), admin(1), Path(("1".into(), id_of(&b)))).await.unwrap();
+        assert!(history["items"].as_array().unwrap().iter().any(|e| e["action"] == "linked"));
+        let id: Id = serde_json::from_value(ab["id"].clone()).unwrap();
+        links::remove(State(s.clone()), admin(1), Path(("1".into(), id_of(&b), id))).await.unwrap();
+        assert!(links::remove(State(s.clone()), admin(1), Path(("1".into(), id_of(&a), id))).await.is_err());
+        assert_eq!(links_of(&s, &a).await.len(), 1);
+        // A deleted item drops out of its partners' links.
+        remove(State(s.clone()), admin(1), Path(("1".into(), id_of(&c)))).await.unwrap();
+        assert!(links_of(&s, &a).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn similar_titles_suggest_duplicates() {
+        assert!(links::similarity("登录页面报错", "登录页面报错了") > 0.8);
+        assert!(links::similarity("Login page crash", "login-page crash!") > 0.9);
+        assert!(links::similarity("导出报表", "登录页面") < 0.2);
+        let (_dir, s) = setup().await;
+        let a = create_item(&s, admin(1), json!({"kind":"defect","title":"登录页面报错","severity":"major"})).await;
+        create_item(&s, admin(1), json!({"kind":"task","title":"导出报表"})).await;
+        let ask = |q: &str, exclude: Option<Value>| {
+            let s = s.clone();
+            let q = q.to_owned();
+            async move {
+                let mut query = json!({"q": q});
+                if let Some(id) = exclude { query["exclude"] = id; }
+                let Json(v) = links::similar(State(s), admin(1), Query(serde_json::from_value(query).unwrap())).await.unwrap();
+                v["items"].as_array().unwrap().iter().map(|i| i["title"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(ask("登录页面报错了", None).await, ["登录页面报错"]);
+        assert!(ask("登录页面报错", Some(a["id"].clone())).await.is_empty());
+        assert!(ask("x", None).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn roadmap_shows_blocking_between_iterations() {
+        let (_dir, s) = setup().await;
+        let plan = |path: &'static str, body: Value| {
+            let s = s.clone();
+            async move {
+                let body = serde_json::from_value(body).unwrap();
+                let (_, Json(v)) = if path == "milestones" {
+                    planning::create_milestone(State(s), admin(1), Json(body)).await.unwrap()
+                } else {
+                    planning::create_iteration(State(s), admin(1), Json(body)).await.unwrap()
+                };
+                v
+            }
+        };
+        let m = plan("milestones", json!({"name":"v1"})).await;
+        let s1 = plan("iterations", json!({"name":"S1","milestone_id":m["id"],"start_date":"2026-12-01","due_date":"2026-12-14"})).await;
+        let s2 = plan("iterations", json!({"name":"S2","milestone_id":m["id"],"start_date":"2026-12-10","due_date":"2026-12-24"})).await;
+        let api = create_item(&s, admin(1), json!({"kind":"task","title":"API","iteration_id":s1["id"]})).await;
+        let ui = create_item(&s, admin(1), json!({"kind":"task","title":"UI","iteration_id":s2["id"]})).await;
+        link(&s, admin(1), &api, json!({"kind":"blocks","target_id":ui["id"]})).await.unwrap();
+        let Json(map) = planning::roadmap(State(s.clone()), admin(1)).await.unwrap();
+        // S2 starts before S1 ends while the blocker is open: a conflict.
+        assert_eq!(map["dependencies"], json!([{"from": s1["id"], "to": s2["id"], "count": 1, "conflict": true}]));
+        for to in ["in_progress", "review", "done"] {
+            transition(State(s.clone()), admin(1), Path(("1".into(), id_of(&api))), Json(serde_json::from_value(json!({"to": to})).unwrap())).await.unwrap();
+        }
+        let Json(map) = planning::roadmap(State(s.clone()), admin(1)).await.unwrap();
+        assert_eq!(map["dependencies"][0]["conflict"], false);
+    }
+}

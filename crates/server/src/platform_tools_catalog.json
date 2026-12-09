@@ -6501,6 +6501,10 @@
         ]
       },
       {
+        "name": "number",
+        "kind": "filter"
+      },
+      {
         "name": "kind",
         "kind": "filter"
       },
@@ -6611,6 +6615,31 @@
     ]
   },
   {
+    "path": "/work-items-similar",
+    "method": "GET",
+    "handler": "links::similar",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn similar(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(query): Query<SimilarQuery>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct SimilarQuery {\n    #[serde(default)]\n    q: String,\n    /// The item itself while editing, left out of the results.\n    #[serde(default)]\n    exclude: Option<Id>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "Open items whose titles look like `q`, best first: likely duplicates to\ncheck before creating another.",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "q",
+        "kind": "param"
+      },
+      {
+        "name": "exclude",
+        "kind": "param"
+      }
+    ]
+  },
+  {
     "path": "/work-items/{id}",
     "method": "DELETE",
     "handler": "api::remove",
@@ -6689,6 +6718,45 @@
       "conversations.read"
     ],
     "documentation": "Adds the caller to the item's room so they can read, approve and answer.",
+    "permission": "collaboration.update"
+  },
+  {
+    "path": "/work-items/{id}/links",
+    "method": "GET",
+    "handler": "links::list",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn list(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "The item's links, each from this item's side: `outgoing` when this item is\nthe source (it blocks / duplicates the other), `incoming` otherwise.",
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/work-items/{id}/links",
+    "method": "POST",
+    "handler": "links::create",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn create(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<LinkBody>,\n) -> Result<(StatusCode, Json<Value>)>",
+    "definitions": [
+      "struct LinkBody {\n    kind: String,\n    /// The other item. For `blocks` and `duplicates`, this item is the source\n    /// unless `incoming` is set (the other item blocks / duplicates this one).\n    target_id: Id,\n    #[serde(default)]\n    incoming: bool,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.update"
+    ],
+    "permission": "collaboration.update"
+  },
+  {
+    "path": "/work-items/{id}/links/{link}",
+    "method": "DELETE",
+    "handler": "links::remove",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn remove(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id, link)): Path<(String, Id, Id)>,\n) -> Result<StatusCode>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.update"
+    ],
     "permission": "collaboration.update"
   },
   {

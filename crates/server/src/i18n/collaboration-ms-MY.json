@@ -33,5 +33,7 @@
   "files.conflicts": "Sesetengah item sudah wujud di destinasi. Pilih tindakan bagi setiap satu.",
   "files.hierarchy": "Folder tidak boleh dimasukkan ke dalam dirinya, dan satu perubahan mengendalikan paling banyak 1,000 item dan 64 tahap.",
   "files.readonly": "Fail ini milik item kerja atau perbualan. Buka, muat turun atau salin ke folder; ia tidak boleh diubah di sini.",
-  "files.root": "Folder akar tidak boleh dinamakan semula, dialihkan atau dipadam."
+  "files.root": "Folder akar tidak boleh dinamakan semula, dialihkan atau dipadam.",
+  "collaboration.link_invalid": "Pautan tidak sah. Pilih jenis pautan (menyekat, berkaitan, pendua) dan item kerja lain yang belum dipautkan begitu.",
+  "collaboration.link_cycle": "Ini akan membentuk gelung sekatan: item lain sudah menunggu item ini."
 }

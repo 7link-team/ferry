@@ -33,5 +33,7 @@
   "files.conflicts": "目標位置已有同名項目，請逐一選擇處理方式。",
   "files.hierarchy": "資料夾不能放進自身，單次操作最多 1000 項、64 層。",
   "files.readonly": "這些檔案屬於工作項或會話，可開啟、下載或複製到資料夾，不能在此修改。",
-  "files.root": "根目錄不能重新命名、移動或刪除。"
+  "files.root": "根目錄不能重新命名、移動或刪除。",
+  "collaboration.link_invalid": "關聯無效。請選擇關聯類型（阻塞、相關、重複）和另一個尚未以此方式關聯的工作項。",
+  "collaboration.link_cycle": "會形成阻塞循環：對方已經在等待這個工作項。"
 }

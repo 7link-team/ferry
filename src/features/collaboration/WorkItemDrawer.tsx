@@ -17,6 +17,7 @@ import { collaborationApi } from "./api";
 import { AttentionCard } from "./AttentionCard";
 import { AssigneeChip, AttentionBadge, BlockedBadge, KindIcon, StatusBadge } from "./StatusBadge";
 import { blankDraft, changes, draftOf, input, WorkItemForm, type Draft } from "./WorkItemForm";
+import { DuplicateHint, relationOf, WorkItemLinks } from "./WorkItemLinks";
 import { ct, nextStatuses, statusLabel, type Assignee, type Iteration, type Kind, type Milestone, type WorkItem, type WorkItemEvent } from "./types";
 
 /** Who may hand an item to its Agent, and when (design §10 状态操作). */
@@ -177,6 +178,7 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
             </section>}
             {parentItem && openItem && <p className="mb-2 text-sm text-muted-foreground">{ct("parentItem")}: <button type="button" data-parent-link className="text-primary hover:underline" onClick={() => openItem(parentItem.id)}>#{parentItem.number} {parentItem.title}</button></p>}
             <WorkItemForm workspace={workspace} docHref={docHref} milestones={milestones} iterations={iterations} draft={draft} parents={[...parents, ...(parentItem ? [parentItem] : [])].filter(g => g.id !== id)} assignees={assignees} readOnly={!editable} onChange={setDraft} />
+            {!id && <div className="mt-3"><DuplicateHint workspace={workspace} title={draft.title} open={openItem} /></div>}
             {item && <section className="mt-6" aria-label={ct("subItems")} data-sub-items>
               <div className="mb-2 flex min-w-0 flex-wrap items-center gap-2">
                 <h2 className="text-sm font-semibold">{ct("subItems")}{item.progress !== null && <span className="ml-2 font-normal text-muted-foreground tabular-nums">{item.progress}%</span>}</h2>
@@ -197,6 +199,7 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
                 </li>)}
               </ul>}
             </section>}
+            {item && <WorkItemLinks key={item.id} workspace={workspace} item={item} editable={permissions.has("collaboration.update")} open={openItem} onChanged={() => void load()} />}
             {item && <section className="mt-6" aria-label={ct("history")}>
               <h2 className="mb-2 text-sm font-semibold">{ct("history")}</h2>
               {!events.length ? <p className="text-sm text-muted-foreground">{ct("noHistory")}</p> : <ol className="space-y-1.5 text-sm">
@@ -204,6 +207,10 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
                   <span className="text-foreground">{event.created_by === "0" ? ct("system") : event.created_by_name ?? event.created_by}</span>
                   <span>{ct(`event.${event.action}`)}</span>
                   {event.action === "status" && typeof event.detail === "object" && event.detail && "after" in event.detail && <span>→ {statusLabel({ status: (event.detail as { after: WorkItem["status"] }).after, kind: item.kind })}</span>}
+                  {(event.action === "linked" || event.action === "unlinked") && typeof event.detail === "object" && event.detail && <span>{(() => {
+                    const d = event.detail as { kind: "blocks" | "relates" | "duplicates"; direction?: "outgoing" | "incoming"; number: number; title: string };
+                    return `${d.direction ? `${ct(`links.${relationOf({ kind: d.kind, direction: d.direction })}`)} ` : ""}#${d.number} ${d.title}`;
+                  })()}</span>}
                   <time className="ml-auto">{formatDate(event.created_at, timezone)}</time>
                 </li>)}
               </ol>}

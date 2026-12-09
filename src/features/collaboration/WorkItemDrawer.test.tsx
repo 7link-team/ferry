@@ -28,6 +28,7 @@ async function renderDrawer(current: WorkItem, execute?: () => Response) {
   const fetch = vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith("/execute") && execute) return execute();
     if (url.endsWith("/events")) return json({ items: [] });
+    if (url.endsWith("/links") || url.includes("/work-items-similar")) return json({ items: [] });
     if (init?.method && init.method !== "GET") return json(current);
     return json(current);
   });

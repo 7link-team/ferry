@@ -42,6 +42,7 @@ const MAX_COLLABORATORS: usize = 20;
 const SPEC: Spec = Spec {
     search: &["title"],
     filters: &[
+        "number",
         "kind",
         "status",
         "priority",

@@ -758,8 +758,15 @@ pub async fn roadmap(State(s): State<AppState>, scope: Scope) -> Result<Json<Val
             v
         })
         .collect();
+    let spans: HashMap<i64, (String, String)> = its
+        .iter()
+        .map(|i| (i.id, (i.start_date.clone(), i.due_date.clone())))
+        .collect();
+    let dependencies =
+        super::links::iteration_dependencies(&s.db, scope.workspace_id, &spans).await?;
     Ok(Json(json!({
         "today": ctx.today,
+        "dependencies": dependencies,
         "milestones": milestones,
         "loose_iterations": its.iter().filter(|i| i.milestone_id == 0 || !names.contains_key(&i.milestone_id)).map(iteration_view).collect::<Vec<_>>(),
         "unscheduled": containers.iter().filter(|c| c.milestone_id == 0).map(brief).collect::<Vec<_>>(),

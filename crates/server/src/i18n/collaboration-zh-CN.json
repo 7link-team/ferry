@@ -33,5 +33,7 @@
   "files.conflicts": "目标位置已有同名项目，请逐个选择处理方式。",
   "files.hierarchy": "文件夹不能放进自身，单次操作最多 1000 项、64 层。",
   "files.readonly": "这些文件属于工作项或会话，可打开、下载或复制到文件夹，不能在此修改。",
-  "files.root": "根目录不能重命名、移动或删除。"
+  "files.root": "根目录不能重命名、移动或删除。",
+  "collaboration.link_invalid": "关联无效。请选择关联类型（阻塞、相关、重复）和另一个尚未以此方式关联的工作项。",
+  "collaboration.link_cycle": "会形成阻塞循环：对方已经在等待这个工作项。"
 }

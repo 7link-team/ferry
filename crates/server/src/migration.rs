@@ -66,6 +66,7 @@ mod workspace_timezones;
 mod workspace_limits;
 mod workflow_files;
 mod plan_versions;
+mod work_item_links;
 
 // Keep names alongside builders for existence checks; no SQL parsing is needed.
 enum SchemaStatement {
@@ -265,6 +266,7 @@ impl MigratorTrait for Migrator {
             Box::new(workspace_limits::Migration),
             Box::new(workflow_files::Migration),
             Box::new(plan_versions::Migration),
+            Box::new(work_item_links::Migration),
         ]
     }
 }

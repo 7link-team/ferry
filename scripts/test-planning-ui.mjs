@@ -177,7 +177,7 @@ try {
   await bars.filter({ hasText: '0.3' }).waitFor();
   // A parallel iteration (overlapping the first) gets its own row.
   const parallel = await post(`${root}/iterations`, { name: '前端迭代', milestone_id: milestone, start_date: today, due_date: plus(14) });
-  await post(`${root}/work-items`, { kind: 'task', title: '前端页面', iteration_id: parallel.id });
+  const frontPage = await post(`${root}/work-items`, { kind: 'task', title: '前端页面', iteration_id: parallel.id });
   // An iteration that ended with work left is overdue.
   const late = await post(`${root}/iterations`, { name: '上期迭代', milestone_id: milestone, start_date: plus(-20), due_date: plus(-6) });
   await post(`${root}/work-items`, { kind: 'task', title: '遗留任务', iteration_id: late.id });
@@ -199,7 +199,38 @@ try {
   const top = name => tops.find(([text]) => text.includes(name))[1];
   assert(top('前端迭代') > top('迭代 1'), 'parallel iteration in a second row');
   assert.equal(top('迭代 2'), top('迭代 1'), 'sequential iterations share a row');
+
+  // Links: the front-end page blocks the captcha defect, added from the drawer by searching.
+  await page.goto(`${origin}${base}?view=tasks&item=${frontPage.id}`);
+  const links = page.locator('[data-links]');
+  await links.getByRole('button', { name: '添加关联' }).click();
+  assert.equal(await links.getByLabel('关联类型').inputValue(), 'blocks');
+  await links.getByLabel('搜索编号（#12）或标题').fill('验证码');
+  await links.locator('[data-link-results] [data-linked-item]').filter({ hasText: '验证码错位' }).click();
+  await links.locator('[data-relation="blocks"]').getByText('验证码错位').waitFor();
+  await page.locator('section[aria-label="操作记录"]').getByText(/添加了关联.*验证码错位/).waitFor();
+  // The link search also takes a #number.
+  assert.deepEqual((await get(`${root}/work-items?number=${frontPage.number}`)).items.map(i => i.title), ['前端页面']);
+  // The roadmap draws it; the defect's iteration starts before the blocker's ends: a conflict.
+  await page.goto(`${origin}${base}?view=roadmap`);
+  await page.locator('[data-dependency-line][data-conflict="true"]').waitFor({ state: 'attached' });
+  await page.locator('[data-roadmap-dependencies] [data-conflict="true"]').getByText(/计划冲突：迭代 2 在 前端迭代 结束前就开始了/).waitFor();
   await shot('roadmap');
+
+  // Possible duplicates: typing a new defect's title suggests the existing one…
+  await page.goto(`${origin}${base}?view=defects&item=new:defect`);
+  await page.locator('#wi-title').fill('验证码错位问题');
+  await page.locator('[data-duplicate-hint]').getByText('验证码错位').waitFor();
+  // …and an existing look-alike can be marked as its duplicate in one click.
+  const twin = await post(`${root}/work-items`, { kind: 'defect', title: '验证码错位问题', severity: 'minor' });
+  await page.goto(`${origin}${base}?view=defects&item=${twin.id}`);
+  await links.locator('[data-similar]').getByText('验证码错位', { exact: true }).waitFor();
+  await links.locator('[data-similar]').getByRole('button', { name: '标记为重复' }).click();
+  await links.locator('[data-relation="duplicates"]').getByText('验证码错位', { exact: true }).waitFor();
+  assert.equal(await links.locator('[data-similar]').count(), 0, 'a linked item is no longer suggested');
+  await shot('links');
+  await page.goto(`${origin}${base}?view=roadmap`);
+  await bars.nth(1).waitFor();
   // A bar opens its iteration.
   await bars.filter({ hasText: '迭代 2' }).click();
   await page.locator('[data-iteration]').waitFor();

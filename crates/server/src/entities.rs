@@ -2949,6 +2949,26 @@ pub mod work_item_collaborators {
     pub enum Relation {}
     impl ActiveModelBehavior for ActiveModel {}
 }
+pub mod work_item_links {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "work_item_links")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        /// `blocks`: source blocks target; `duplicates`: source duplicates target.
+        pub source_id: i64,
+        pub target_id: i64,
+        /// `blocks`, `relates` or `duplicates`.
+        pub kind: String,
+        pub created_at: i64,
+        pub created_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
 pub mod work_item_events {
     use sea_orm::entity::prelude::*;
     #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]

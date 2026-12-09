@@ -11,7 +11,7 @@ import { collaborationApi } from "./api";
 import { addDays, dayLabel } from "./dates";
 import { nextIteration } from "./IterationList";
 import { ProgressBar, workText, type PlanKind, type PlanValue } from "./PlanDialog";
-import { ct, type Iteration, type Milestone, type Roadmap } from "./types";
+import { ct, type Iteration, type IterationDependency, type Milestone, type Roadmap } from "./types";
 
 const dayNumber = (day: string) => Date.parse(`${day}T00:00:00Z`) / 86_400_000;
 const short = (day: string) => dayLabel(day, { month: "short", day: "numeric" });
@@ -161,6 +161,14 @@ export function RoadmapView({ workspace, permissions, refreshKey, plan, openIter
     return h === "on_track" || h === "upcoming" ? null : <span data-health={h} className={cn("shrink-0 text-[11px] font-medium", HEALTH_STYLE[h].text)}>{ct(`plan.health.${h}`)}</span>;
   };
   const healthOfIteration = (i: Iteration) => healthOf(i.stats, i.start_date, i.due_date, map.today);
+  const byId = new Map(iterations.map(i => [i.id, i]));
+  // Only dependencies between iterations on the roadmap.
+  const dependencies = (map.dependencies ?? []).filter(d => byId.has(d.from) && byId.has(d.to));
+  const dependencyText = (d: IterationDependency) => ct(d.conflict ? "plan.dependencyConflict" : "plan.dependency", { from: byId.get(d.from)!.name, to: byId.get(d.to)!.name, count: d.count });
+  const dependencyList = dependencies.length > 0 && <section data-roadmap-dependencies aria-label={ct("plan.dependencies")} className="rounded-lg border">
+    <h2 className="border-b px-3 py-2 text-sm font-semibold">{ct("plan.dependencies")}</h2>
+    <ul className="divide-y text-sm">{dependencies.map(d => <li key={`${d.from}-${d.to}`} data-dependency={`${d.from}-${d.to}`} data-conflict={d.conflict} className={cn("px-3 py-2", d.conflict && "text-red-700 dark:text-red-400")}>{dependencyText(d)}</li>)}</ul>
+  </section>;
 
   if (phone) return <div className="flex min-w-0 flex-col gap-3 pb-4" data-roadmap>
     {toolbar}
@@ -182,6 +190,7 @@ export function RoadmapView({ workspace, permissions, refreshKey, plan, openIter
           </button>;
         })}
       </section>)}
+    {dependencyList}
   </div>;
 
   const range = roadmapRange(map);
@@ -222,6 +231,20 @@ export function RoadmapView({ workspace, permissions, refreshKey, plan, openIter
             <span className="relative block truncate px-1.5 leading-[1.625rem]">{i.version ? <b className="font-semibold">{i.version} </b> : null}{i.name} · {i.stats.total ? <span className="tabular-nums">{i.stats.done}/{i.stats.total} · {i.stats.progress}%</span> : <span className="text-muted-foreground">{ct("plan.noWork")}</span>}</span>
           </button>;
         })}
+        {/* Dependencies: from the blocking iteration's end to the blocked one's start. */}
+        {dependencies.length > 0 && <svg aria-hidden className="pointer-events-none absolute inset-0 size-full overflow-visible" viewBox={`0 0 100 ${height * 16}`} preserveAspectRatio="none">
+          {dependencies.map(d => {
+            const from = lanes.find(l => l.item.id === d.from)!, to = lanes.find(l => l.item.id === d.to)!;
+            const x1 = ((dayNumber(from.item.due_date) - dayNumber(range.from) + 1) / span) * 100, x2 = ((dayNumber(to.item.start_date) - dayNumber(range.from)) / span) * 100;
+            const y1 = (firstLane + from.lane * lane + 0.875) * 16, y2 = (firstLane + to.lane * lane + 0.875) * 16;
+            const bend = Math.max(1.5, Math.abs(x2 - x1) / 2);
+            return <path key={`${d.from}-${d.to}`} data-dependency-line={`${d.from}-${d.to}`} data-conflict={d.conflict} d={`M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`} fill="none" vectorEffect="non-scaling-stroke" strokeWidth={2} strokeDasharray={d.conflict ? "5 4" : undefined} className={d.conflict ? "stroke-red-500" : "stroke-muted-foreground/70"} />;
+          })}
+        </svg>}
+        {dependencies.map(d => {
+          const to = lanes.find(l => l.item.id === d.to)!;
+          return <span key={`head-${d.from}-${d.to}`} title={dependencyText(d)} className={cn("absolute size-2.5 -translate-x-full -translate-y-1/2 rotate-45 border-t-2 border-r-2", d.conflict ? "border-red-500" : "border-muted-foreground/70")} style={{ left: at(to.item.start_date), top: `${firstLane + to.lane * lane + 0.875}rem` }} />;
+        })}
         {dated.map((m, index) => {
           const t = toneOf.get(m.id)!;
           const top = scale + 0.25 + (index % 2) * 2.6;
@@ -243,6 +266,7 @@ export function RoadmapView({ workspace, permissions, refreshKey, plan, openIter
       {HEALTHS.map(h => <span key={h} className="inline-flex items-center gap-1"><span className={cn("inline-block size-2.5 rounded-sm", HEALTH_STYLE[h].swatch)} />{ct(`plan.health.${h}`)}</span>)}
       <span>{ct("plan.healthHelp")}</span>
     </div>
+    {dependencyList}
     {(milestones.some(m => !m.due_date) || map.loose_iterations.length > 0) && <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
       {milestones.filter(m => !m.due_date).map(m => <button key={m.id} type="button" data-roadmap-milestone={m.id} onClick={() => plan("milestones", m)} className="inline-flex min-h-8 items-center gap-1 rounded-md border px-2 hover:bg-accent">
         <Diamond className={cn("size-3", toneOf.get(m.id)!.mark)} />{label(m.name, m.version)} · {ct("plan.noDueDate")}

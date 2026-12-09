@@ -93,6 +93,15 @@ export interface WorkItem {
   closed_at: number;
 }
 
+export const LINK_KINDS = ["blocks", "relates", "duplicates"] as const;
+export type LinkKind = typeof LINK_KINDS[number];
+/** A brief of the item at the other end of a link or a similar-title hit. */
+export interface LinkedItem { id: string; number: number; kind: Kind; title: string; status: Status; iteration_id: string; score?: number }
+/** A link seen from one item: `outgoing` when this item blocks / duplicates the other. */
+export interface WorkItemLink { id: string; kind: LinkKind; direction: "outgoing" | "incoming"; item: LinkedItem }
+/** Iterations whose open items block open items in a later one; `conflict` when planned out of order. */
+export interface IterationDependency { from: string; to: string; count: number; conflict: boolean }
+
 export interface WorkItemEvent {
   id: string;
   action: string;
@@ -156,6 +165,7 @@ export interface Roadmap {
   milestones: (Milestone & { iterations: Iteration[]; items: RoadmapItem[] })[];
   loose_iterations: Iteration[];
   unscheduled: RoadmapItem[];
+  dependencies?: IterationDependency[];
 }
 
 /** The iteration running today, else the next one, else the latest. */
