@@ -3,7 +3,7 @@ import { AlertTriangle, ShieldQuestion, X } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { commonText, type TextValues } from "../../shared/i18n/i18n";
 import { Button } from "../../shared/ui/button";
-import { LONG_TEXT_LIMIT, LongText } from "./LazyDetails";
+import { LongText } from "./LazyDetails";
 import { AutoField, AutoForm, FieldControl } from "../../shared/forms/auto-form";
 import { api, errorText } from "../../shared/api/api";
 
@@ -285,6 +285,19 @@ export function PendingDecisionCard({
   );
 }
 
+const BRIEF_LIMIT = 600;
+
+/** The operation for a follow-up message: the command itself when there is
+ * one, otherwise the title with compact input — never a raw protocol dump. */
+export function operationBrief(title: string, input: unknown): string {
+  const record = input && typeof input === "object" ? input as Record<string, unknown> : {};
+  const command = typeof record.command === "string" ? record.command
+    : Array.isArray(record.command) ? record.command.join(" ") : "";
+  const text = command || JSON.stringify(input) || "";
+  const body = text.length > BRIEF_LIMIT ? `${text.slice(0, BRIEF_LIMIT)}…` : text;
+  return command ? `\n\`\`\`\n${body}\n\`\`\`` : `${title} ${body}`.trim();
+}
+
 /** An approval nobody answered before the reply ended: it did not run. */
 export function EndedDecisionCard({
   request,
@@ -323,10 +336,8 @@ export function EndedDecisionCard({
       {canAct && (
         <div className="flex flex-wrap gap-2">
           <Button size="sm" className="min-h-11" disabled={busy || dismissing || continueDisabled} onClick={() => {
-            // Inputs here are the server's redacted viewer representation. Build
-            // the visible follow-up only when requested, with the same raw cap.
-            const input = JSON.stringify(decision.input, null, 2) ?? "";
-            onContinue(`${title}\n${input.slice(0, LONG_TEXT_LIMIT)}${input.length > LONG_TEXT_LIMIT ? `\n${tv("truncatedNote")}` : ""}`);
+            // Inputs here are the server's redacted viewer representation.
+            onContinue(operationBrief(title, decision.input));
           }}>
             {tv("continueTask")}
           </Button>

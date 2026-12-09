@@ -484,6 +484,17 @@ it("bounds the original request included in a Continue follow-up", async () => {
   await act(async () => buttons(conversationText("continueTask"))[0]!.click());
   const operation = continued.mock.calls[0]![0] as string;
   const title = describeOperation("ferry_request", input).title;
-  expect(operation).toBe(`${title}\n${JSON.stringify(input, null, 2).slice(0, LONG_TEXT_LIMIT)}\n${conversationText("truncatedNote")}`);
+  expect(operation.startsWith(title)).toBe(true);
   expect(operation).toContain("Distinct operation");
+  expect(operation.length).toBeLessThan(700);
+});
+
+it("continues a CLI command as the command itself, not its protocol payload", async () => {
+  const continued = vi.fn();
+  const input = { command: "git status", availableDecisions: ["accept", "cancel"], cwd: "C:/work", threadId: "t" };
+  await act(async () => root.render(<EndedDecisionCard request="a" decision={{ tool: "item/commandExecution/requestApproval", input, decision: null, dispatching: false, sent: false }} canAct busy={false} onContinue={continued} />));
+  await act(async () => buttons(conversationText("continueTask"))[0]!.click());
+  const operation = continued.mock.calls[0]![0] as string;
+  expect(operation).toContain("git status");
+  expect(operation).not.toContain("availableDecisions");
 });

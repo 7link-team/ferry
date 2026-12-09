@@ -325,6 +325,9 @@ fn native_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     // The full search path, so a CLI found outside the service PATH (Homebrew,
     // nvm, npm-global…) also finds the `node` it runs on.
     command.env("PATH", paths::child_path());
+    // Python scripts an Agent runs print UTF-8, not the console code page:
+    // on a Chinese Windows host GBK cannot encode emoji or many characters.
+    command.env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8");
     command
 }
 

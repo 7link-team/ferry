@@ -1143,6 +1143,38 @@ async fn directory_and_tool_permissions_are_frozen_per_conversation_not_agent() 
     assert!(Configuration::for_conversation(&agent, &invalid).is_err());
 }
 #[tokio::test]
+async fn yolo_approves_the_clis_own_commands_but_still_asks_questions() {
+    let (_dir, s, id) = seeded().await;
+    let c = find(&s.db, &admin(1), id).await.unwrap();
+    let mut config: Value = serde_json::from_str(&c.config).unwrap();
+    config["approval_mode"] = json!("yolo");
+    let mut active = c.into_active_model();
+    active.config = sea_orm::Set(config.to_string());
+    active.update(&s.db).await.unwrap();
+    let turn = sent(&s, id, "running").await;
+    let (row, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
+    for (request_id, tool) in [
+        ("command", "item/commandExecution/requestApproval"),
+        ("question", "ferry_ask_user"),
+    ] {
+        run::append(&s, &row, &owner, Event::Approval {
+            request_id: request_id.into(),
+            tool: tool.into(),
+            input: json!({"command":"git status"}),
+        })
+        .await
+        .unwrap();
+    }
+    let (stop, inputs) = run::heartbeat(&s, &row, &owner).await.unwrap();
+    assert!(!stop);
+    assert_eq!(inputs.len(), 1, "only the command is approved, the question waits");
+    assert!(matches!(&inputs[0], ferry_protocol::agent::Input::Decision { request_id, allow: true } if request_id == "command"));
+    let current = turns::Entity::find_by_id(i64::from(turn)).one(&s.db).await.unwrap().unwrap();
+    let decisions: Value = serde_json::from_str(&current.decisions).unwrap();
+    assert_eq!(decisions["command"]["automatic"], true);
+    assert!(decisions["question"]["decision"].is_null());
+}
+#[tokio::test]
 async fn disabled_agent_blocks_new_admission_but_preserves_running_approval_and_cancel() {
     let (_dir, s, id) = seeded().await;
     let turn = sent(&s, id, "running").await;
