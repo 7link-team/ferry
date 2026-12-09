@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { i18n } from "../../shared/i18n/i18n";
 import { BurndownChart } from "./IterationsView";
-import { laneOf, roadmapRange } from "./RoadmapView";
+import { healthOf, laneOf, milestoneStats, roadmapRange } from "./RoadmapView";
 import { currentIteration, type Iteration, type Roadmap } from "./types";
 
 let host: HTMLDivElement, root: Root;
@@ -42,6 +42,25 @@ it("puts iterations side by side only when their dates overlap", () => {
     iteration("c", "2026-12-29", "2027-01-11"),
   ]);
   expect(rows.map(r => [r.item.id, r.lane])).toEqual([["a", 0], ["web", 1], ["b", 0], ["c", 0]]);
+});
+
+it("colours a span by its done work against the time spent", () => {
+  const span = ["2026-12-01", "2026-12-10"] as const;
+  const at = (done: number, total: number, today: string) => healthOf({ done, total }, ...span, today);
+  expect(at(4, 4, "2026-12-03")).toBe("done");
+  expect(at(0, 4, "2026-11-30")).toBe("upcoming");
+  expect(at(3, 4, "2026-12-11")).toBe("overdue");
+  expect(at(0, 0, "2026-12-11")).toBe("on_track");
+  // Half the time spent: 30% done is within the 20% margin, 25% is not.
+  expect(at(3, 10, "2026-12-05")).toBe("on_track");
+  expect(at(1, 4, "2026-12-05")).toBe("behind");
+  expect(at(0, 4, "2026-12-01")).toBe("on_track");
+});
+
+it("sums a milestone's work over its iterations", () => {
+  const stats = (done: number, total: number) => ({ stats: { done, total, progress: 0, estimate_minutes: 0, done_estimate_minutes: 0 } });
+  expect(milestoneStats([stats(1, 2), stats(2, 4)])).toEqual({ total: 6, done: 3, progress: 50 });
+  expect(milestoneStats([])).toEqual({ total: 0, done: 0, progress: 0 });
 });
 
 it("draws remaining work up to today against the ideal line", async () => {

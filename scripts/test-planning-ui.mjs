@@ -177,8 +177,20 @@ try {
   await bars.filter({ hasText: '0.3' }).waitFor();
   // A parallel iteration (overlapping the first) gets its own row.
   await post(`${root}/iterations`, { name: '前端迭代', milestone_id: milestone, start_date: plus(1), due_date: plus(14) });
+  // An iteration that ended with work left is overdue.
+  const late = await post(`${root}/iterations`, { name: '上期迭代', milestone_id: milestone, start_date: plus(-20), due_date: plus(-6) });
+  await post(`${root}/work-items`, { kind: 'task', title: '遗留任务', iteration_id: late.id });
   await page.reload();
   await bars.filter({ hasText: '前端迭代' }).waitFor();
+  // Bars count done (incl. closed) over all tasks and defects and are coloured by health.
+  const health = async name => bars.filter({ hasText: name }).getAttribute('data-health');
+  assert.equal(await health('迭代 1'), 'done');
+  assert.match(await bars.filter({ hasText: '迭代 1' }).textContent(), /1\/1 · 100%/);
+  assert.equal(await health('上期迭代'), 'overdue');
+  assert.equal(await health('迭代 2'), 'upcoming');
+  // The milestone sums its iterations: 1 of 3 done.
+  await page.locator('[data-roadmap-milestone]').getByText(/完成 1\/3 · 33%/).waitFor();
+  await page.locator('[data-roadmap-legend]').getByText('落后', { exact: true }).waitFor();
   const tops = await bars.evaluateAll(nodes => nodes.map(node => [node.textContent, node.getBoundingClientRect().top]));
   const top = name => tops.find(([text]) => text.includes(name))[1];
   assert(top('前端迭代') > top('迭代 1'), 'parallel iteration in a second row');
