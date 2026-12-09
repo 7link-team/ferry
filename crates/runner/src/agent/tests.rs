@@ -1973,3 +1973,25 @@ fn discovers_skill_and_mcp_names() {
         (Vec::new(), Vec::new())
     );
 }
+
+#[test]
+fn a_runtime_exit_without_completion_says_how_it_ended_but_not_what_it_printed() {
+    #[cfg(windows)]
+    let status = <std::process::ExitStatus as std::os::windows::process::ExitStatusExt>::from_raw(0xC000_0005);
+    #[cfg(unix)]
+    let status = <std::process::ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw(1 << 8);
+    let trace = super::Trace { last: "item/completed".into(), at: std::time::Instant::now() };
+    let tail = b"thread 'main' panicked at C:/Users/secret/token=sk-live-123";
+    let message = super::explain_ended(status, &trace, tail).to_string();
+    assert!(message.starts_with(super::ENDED), "{message}");
+    assert!(message.contains("last item/completed 0s earlier"), "{message}");
+    assert!(message.contains("runtime crashed"), "{message}");
+    #[cfg(windows)]
+    assert!(message.contains("exit 0xc0000005"), "{message}");
+    #[cfg(unix)]
+    assert!(message.contains("exit 1"), "{message}");
+    assert!(!message.contains("secret") && !message.contains("sk-live"), "{message}");
+    assert_eq!(super::stderr_cause(b"Error: 429 Too Many Requests"), Some("rate limited"));
+    assert_eq!(super::stderr_cause(b"stream disconnected before completion"), Some("network interrupted"));
+    assert_eq!(super::stderr_cause(b"all good"), None);
+}

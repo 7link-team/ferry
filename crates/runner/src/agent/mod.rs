@@ -563,8 +563,54 @@ async fn read(
     Ok(Some(value))
 }
 
+const ENDED: &str = "native runtime ended without a completion event";
+const STDERR_TAIL: usize = 16 * 1024;
+
+/// The runtime's last message, to explain an exit that never completed.
+struct Trace {
+    last: String,
+    at: std::time::Instant,
+}
+
+/// A cause category read from the runtime's stderr. Only the category leaves
+/// this host: the text itself can hold paths and credentials.
+fn stderr_cause(tail: &[u8]) -> Option<&'static str> {
+    let text = String::from_utf8_lossy(tail).to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| text.contains(word));
+    if has(&["out of memory", "memory allocation", "oom"]) {
+        Some("out of memory")
+    } else if has(&["panicked", "stack overflow", "fatal runtime error"]) {
+        Some("runtime crashed")
+    } else if has(&["401", "unauthorized", "invalid api key", "authentication"]) {
+        Some("authentication rejected")
+    } else if has(&["429", "rate limit", "quota"]) {
+        Some("rate limited")
+    } else if has(&["stream disconnected", "connection reset", "timed out", "error sending request"]) {
+        Some("network interrupted")
+    } else {
+        None
+    }
+}
+
+/// "ended without a completion event" plus what can be said safely: the exit
+/// code, the last message seen and how long before the exit, and a cause.
+fn explain_ended(status: std::process::ExitStatus, trace: &Trace, tail: &[u8]) -> anyhow::Error {
+    let code = match status.code() {
+        Some(code) if code < 0 || code > 255 => format!("{code:#x}", code = code as u32),
+        Some(code) => code.to_string(),
+        None => "signal".into(),
+    };
+    let cause = stderr_cause(tail).map(|cause| format!("; {cause}")).unwrap_or_default();
+    anyhow::anyhow!(
+        "{ENDED} (exit {code}; last {} {}s earlier{cause})",
+        if trace.last.is_empty() { "nothing" } else { &trace.last },
+        trace.at.elapsed().as_secs()
+    )
+}
+
 async fn drive(
     driver: &mut protocol::Protocol,
+    trace: &mut Trace,
     stdin: &mut tokio::process::ChildStdin,
     stdout: tokio::process::ChildStdout,
     events: &mpsc::Sender<Event>,
@@ -579,7 +625,11 @@ async fn drive(
     loop {
         let step = tokio::select! {
             value=read(&mut reader,&mut buffer,policy.agent_native_line_bytes)=>{
-                let value=value?.context("native runtime ended without a completion event")?;
+                let value=value?.context(ENDED)?;
+                trace.last = value["method"].as_str().or(value["type"].as_str())
+                    .unwrap_or(if value.get("id").is_some() { "response" } else { "message" })
+                    .chars().take(60).collect();
+                trace.at = std::time::Instant::now();
                 total = total.saturating_add(buffer.len());buffer.clear();
                 ensure!(allows(policy.agent_turn_output_bytes,total),"native output exceeds size limit");
                 driver.receive(value)?
@@ -748,14 +798,31 @@ async fn run_command(
     let mut stderr = child.stderr.take().unwrap();
     // Drain diagnostics, but never publish inherited-runtime diagnostics as chat
     // messages or logs: they can contain local paths and authentication material.
-    let diagnostics =
-        tokio::spawn(async move { tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await });
+    // Keep only a bounded tail in memory, read for a cause category.
+    let tail = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let diagnostics = {
+        let tail = tail.clone();
+        tokio::spawn(async move {
+            let mut chunk = [0u8; 4096];
+            while let Ok(read) = stderr.read(&mut chunk).await {
+                if read == 0 {
+                    break;
+                }
+                let mut tail = tail.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                tail.extend_from_slice(&chunk[..read]);
+                let excess = tail.len().saturating_sub(STDERR_TAIL);
+                tail.drain(..excess);
+            }
+        })
+    };
+    let mut trace = Trace { last: String::new(), at: std::time::Instant::now() };
     let scope = uuid::Uuid::new_v4().to_string();
     let mut driver = protocol::Protocol::new(request.clone(), scope);
     driver.mcp_server = mcp;
     let result = {
         let execution = drive(
             &mut driver,
+            &mut trace,
             &mut stdin,
             stdout,
             &events,
@@ -797,7 +864,17 @@ async fn run_command(
     let reaped = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
     diagnostics.abort();
     cleanup?;
-    reaped.context("native runtime did not stop")??;
+    let status = reaped.context("native runtime did not stop")??;
+    let result = result.map_err(|error| {
+        if error.to_string() == ENDED {
+            let tail = tail.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let explained = explain_ended(status, &trace, &tail);
+            tracing::warn!(error = %explained, "native runtime exited mid-turn");
+            explained
+        } else {
+            error
+        }
+    });
     // A Finished event terminates the server's reader. On an execution error,
     // let Session::Failed carry the cause instead of hiding it behind Failed.
     if result.is_ok() {
