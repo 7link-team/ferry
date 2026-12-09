@@ -107,7 +107,14 @@ RUNNER=target/debug/ferry-runner
 [ -x "$RUNNER" ] || die "no $RUNNER"
 
 echo "== unit tests"
-cargo test --workspace >"$WORK/test.log" 2>&1
+# CI runs the whole workspace suite once in its own job; each harness round
+# there only reruns the runner and session tests it is about, so one flaky
+# unrelated test cannot fail three rounds. Locally the whole suite runs.
+if [ -n "${CI:-}" ]; then
+  cargo test --workspace -- hosts::runner session:: >"$WORK/test.log" 2>&1
+else
+  cargo test --workspace >"$WORK/test.log" 2>&1
+fi
 TEST_EXIT=$?
 # A suite that matched nothing exits 0 and reports "0 passed", so the count is
 # checked as well as the status: a gate that can pass vacuously is not a gate.
