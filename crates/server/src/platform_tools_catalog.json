@@ -6514,6 +6514,109 @@
     "permission": "variables.reveal"
   },
   {
+    "path": "/work-item-rule-runs",
+    "method": "GET",
+    "handler": "automation::runs",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn runs(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(query): Query<RunsQuery>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct RunsQuery {\n    #[serde(default)]\n    rule_id: Option<Id>,\n    #[serde(default)]\n    work_item_id: Option<Id>,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "`GET work-item-rule-runs`: the latest 200 runs, newest first.",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "rule_id",
+        "kind": "param"
+      },
+      {
+        "name": "work_item_id",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/work-item-rules",
+    "method": "GET",
+    "handler": "automation::list",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn list(State(s): State<AppState>, scope: Scope) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/work-item-rules",
+    "method": "POST",
+    "handler": "automation::create",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn create(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(body): Json<RuleBody>,\n) -> Result<(StatusCode, Json<Value>)>",
+    "definitions": [
+      "struct RuleBody {\n    #[serde(default)]\n    name: Option<String>,\n    #[serde(default)]\n    enabled: Option<bool>,\n    /// `{\"type\": \"created\" | \"status_changed\" (with optional `from` / `to`)\n    /// | \"assignee_changed\" | \"children_done\" | \"blocker_done\" | \"due\" (with\n    /// `when`: \"today\" | \"overdue\") | \"not_needed\"}`.\n    #[serde(default)]\n    trigger: Option<Value>,\n    /// `{kind, status, priority, assignee, iteration_id, milestone_id,\n    /// title}`, all optional; see [`Conditions`].\n    #[serde(default)]\n    conditions: Option<Value>,\n    /// 1-10 of `{\"type\": \"set_status\" | \"set_assignee\" | \"set_priority\" |\n    /// \"set_iteration\" | \"note\" | \"create_child\" | \"close_parent\" | \"notify\" |\n    /// \"hand_to_agent\", …}`; see [`Action`]. `GET work-item-rules-draft`\n    /// drafts all three from a sentence.\n    #[serde(default)]\n    actions: Option<Value>,\n    #[serde(default)]\n    source_text: Option<String>,\n}",
+      "struct Conditions {\n    pub kind: String,\n    pub status: String,\n    pub priority: String,\n    /// `none`, `user:{id}` or `agent:{id}`.\n    pub assignee: String,\n    pub iteration_id: String,\n    pub milestone_id: String,\n    /// Case-insensitive part of the title.\n    pub title: String,\n}",
+      "enum Action {\n    /// Through the shortest allowed path of transitions.\n    SetStatus {\n        status: String,\n    },\n    /// `user:{id}`, `agent:{id}`, or empty for nobody.\n    SetAssignee {\n        assignee: String,\n    },\n    SetPriority {\n        priority: String,\n    },\n    /// `0` takes it out of its iteration.\n    SetIteration {\n        iteration_id: String,\n    },\n    /// A note in the item's history.\n    Note {\n        text: String,\n    },\n    /// A sub-item; `{title}` and `{number}` stand for the item's.\n    CreateChild {\n        kind: String,\n        title: String,\n        #[serde(default)]\n        description: String,\n        #[serde(default)]\n        assignee: String,\n    },\n    /// Moves the item's parent to `status` (done or closed) once every\n    /// sub-item of it is finished.\n    CloseParent {\n        #[serde(default = \"done\")]\n        status: String,\n    },\n    /// Sends a message through a notification channel.\n    Notify {\n        channel_id: String,\n        #[serde(default)]\n        message: String,\n    },\n    /// Assigns the item to the Agent and has it execute, with `note` added\n    /// to what it is told (交给智能体).\n    HandToAgent {\n        agent_id: String,\n        #[serde(default)]\n        note: String,\n    },\n}"
+    ],
+    "permission_checks": [
+      "collaboration.update"
+    ],
+    "permission": "collaboration.update"
+  },
+  {
+    "path": "/work-item-rules-draft",
+    "method": "GET",
+    "handler": "automation::draft",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn draft(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(query): Query<DraftQuery>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct DraftQuery {\n    #[serde(default)]\n    text: String,\n}"
+    ],
+    "permission_checks": [
+      "collaboration.read"
+    ],
+    "documentation": "`GET work-item-rules-draft?text=…`: a rule drafted from one sentence, for\nthe editor to show and the member to confirm; nothing is saved.",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "text",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/work-item-rules/{id}",
+    "method": "DELETE",
+    "handler": "automation::remove",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn remove(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<StatusCode>",
+    "definitions": [],
+    "permission_checks": [
+      "collaboration.update"
+    ],
+    "documentation": "Deletes the rule; its runs stay in the log under the name it had.",
+    "permission": "collaboration.update"
+  },
+  {
+    "path": "/work-item-rules/{id}",
+    "method": "PATCH",
+    "handler": "automation::update",
+    "source": "crates/server/src/collaboration/mod.rs",
+    "signature": "async fn update(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<RuleBody>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct RuleBody {\n    #[serde(default)]\n    name: Option<String>,\n    #[serde(default)]\n    enabled: Option<bool>,\n    /// `{\"type\": \"created\" | \"status_changed\" (with optional `from` / `to`)\n    /// | \"assignee_changed\" | \"children_done\" | \"blocker_done\" | \"due\" (with\n    /// `when`: \"today\" | \"overdue\") | \"not_needed\"}`.\n    #[serde(default)]\n    trigger: Option<Value>,\n    /// `{kind, status, priority, assignee, iteration_id, milestone_id,\n    /// title}`, all optional; see [`Conditions`].\n    #[serde(default)]\n    conditions: Option<Value>,\n    /// 1-10 of `{\"type\": \"set_status\" | \"set_assignee\" | \"set_priority\" |\n    /// \"set_iteration\" | \"note\" | \"create_child\" | \"close_parent\" | \"notify\" |\n    /// \"hand_to_agent\", …}`; see [`Action`]. `GET work-item-rules-draft`\n    /// drafts all three from a sentence.\n    #[serde(default)]\n    actions: Option<Value>,\n    #[serde(default)]\n    source_text: Option<String>,\n}",
+      "struct Conditions {\n    pub kind: String,\n    pub status: String,\n    pub priority: String,\n    /// `none`, `user:{id}` or `agent:{id}`.\n    pub assignee: String,\n    pub iteration_id: String,\n    pub milestone_id: String,\n    /// Case-insensitive part of the title.\n    pub title: String,\n}",
+      "enum Action {\n    /// Through the shortest allowed path of transitions.\n    SetStatus {\n        status: String,\n    },\n    /// `user:{id}`, `agent:{id}`, or empty for nobody.\n    SetAssignee {\n        assignee: String,\n    },\n    SetPriority {\n        priority: String,\n    },\n    /// `0` takes it out of its iteration.\n    SetIteration {\n        iteration_id: String,\n    },\n    /// A note in the item's history.\n    Note {\n        text: String,\n    },\n    /// A sub-item; `{title}` and `{number}` stand for the item's.\n    CreateChild {\n        kind: String,\n        title: String,\n        #[serde(default)]\n        description: String,\n        #[serde(default)]\n        assignee: String,\n    },\n    /// Moves the item's parent to `status` (done or closed) once every\n    /// sub-item of it is finished.\n    CloseParent {\n        #[serde(default = \"done\")]\n        status: String,\n    },\n    /// Sends a message through a notification channel.\n    Notify {\n        channel_id: String,\n        #[serde(default)]\n        message: String,\n    },\n    /// Assigns the item to the Agent and has it execute, with `note` added\n    /// to what it is told (交给智能体).\n    HandToAgent {\n        agent_id: String,\n        #[serde(default)]\n        note: String,\n    },\n}"
+    ],
+    "permission_checks": [
+      "collaboration.update"
+    ],
+    "permission": "collaboration.update"
+  },
+  {
     "path": "/work-item-view-default",
     "method": "PUT",
     "handler": "views::set_default",

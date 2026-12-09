@@ -57,5 +57,8 @@
   "collaboration.report.summary.defects_up": "与前 {days} 天相比，新发现缺陷从 {before} 升至 {after}。",
   "collaboration.report.summary.defects_down": "与前 {days} 天相比，新发现缺陷从 {before} 降至 {after}。",
   "collaboration.report.summary.logged": "共登记 {hours} 小时（仅供参考，进度按事项数计）。",
-  "collaboration.report.iteration.summary": "{name}（{start} – {end}）：{planned} 项中完成 {completed} 项（{percent}%）；开始时计划 {committed} 项，中途加入 {added} 项，移出 {removed} 项，未完成 {carried} 项，发现缺陷 {defects} 个。"
+  "collaboration.report.iteration.summary": "{name}（{start} – {end}）：{planned} 项中完成 {completed} 项（{percent}%）；开始时计划 {committed} 项，中途加入 {added} 项，移出 {removed} 项，未完成 {carried} 项，发现缺陷 {defects} 个。",
+  "collaboration.rule_invalid": "规则无效。请填写名称（1-64 个字符）、触发条件、有效的筛选条件和 1-10 个动作。状态、优先级、成员、Agent、迭代和通知渠道必须存在且你有权使用：交给 Agent 需要运行会话的权限，发送通知需要发送通知的权限。每个工作区最多 100 条规则。",
+  "collaboration.rule_loop": "已跳过：同一串规则执行中，本规则已对此工作项执行过，再次执行可能形成循环。",
+  "collaboration.rule_too_deep": "已跳过：此变更已由连续 5 次规则执行引起，达到单次变更可触发的上限。"
 }

@@ -359,7 +359,7 @@ async fn tasks_page_spans_builtin_then_workspace() {
     )
     .await
     .unwrap();
-    assert_eq!(page["total"], 15);
+    assert_eq!(page["total"], 16);
     let items = page["items"].as_array().unwrap();
     let kinds: Vec<&str> = items
         .iter()
@@ -367,10 +367,17 @@ async fn tasks_page_spans_builtin_then_workspace() {
         .collect();
     assert_eq!(
         kinds,
-        ["builtin", "builtin", "workspace", "workspace", "workspace"]
+        [
+            "builtin",
+            "builtin",
+            "builtin",
+            "workspace",
+            "workspace",
+            "workspace"
+        ]
     );
-    assert_eq!(items[2]["workspace_name"], "Workspace 1");
-    assert_eq!(items[2]["routing"], "claim");
+    assert_eq!(items[3]["workspace_name"], "Workspace 1");
+    assert_eq!(items[3]["routing"], "claim");
 }
 
 #[tokio::test]

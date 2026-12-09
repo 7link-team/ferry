@@ -2,6 +2,9 @@
 //! 在群聊会话里执行，Agent 的执行状态回写到工作项上。
 pub(crate) mod agent;
 pub(crate) mod api;
+pub(crate) mod automation;
+#[cfg(test)]
+mod automation_tests;
 mod extract;
 pub(crate) mod files;
 pub(crate) mod filter_text;
@@ -16,6 +19,7 @@ pub(crate) mod release;
 pub(crate) mod reports;
 #[cfg(test)]
 mod reports_tests;
+pub(crate) mod rule_text;
 pub(crate) mod search;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -86,6 +90,16 @@ pub fn routes() -> Router<AppState> {
             "/{workspace}/milestones/{id}/release-notes/agent",
             post(release::hand_to_agent),
         )
+        .route(
+            "/{workspace}/work-item-rules",
+            get(automation::list).post(automation::create),
+        )
+        .route(
+            "/{workspace}/work-item-rules/{id}",
+            axum::routing::patch(automation::update).delete(automation::remove),
+        )
+        .route("/{workspace}/work-item-rule-runs", get(automation::runs))
+        .route("/{workspace}/work-item-rules-draft", get(automation::draft))
         .route("/{workspace}/work-items/{id}/execute", post(agent::execute))
         .route("/{workspace}/work-items/{id}/join", post(agent::join))
         .route("/{workspace}/work-items-overview", get(overview::overview))

@@ -883,7 +883,7 @@ async fn check_collaborators(
     Ok(())
 }
 
-async fn check_member(
+pub(crate) async fn check_member(
     conn: &impl ConnectionTrait,
     workspace_id: Id,
     user_id: i64,
@@ -1112,6 +1112,7 @@ pub async fn create(
         save_collaborators(&s, &tx, &row, &fields.collaborators, by).await?;
         let value = view(&tx, scope.workspace_id, &row).await?;
         tx.commit().await?;
+        let value = super::automation::settle(&s, None, &row, value).await;
         return Ok((StatusCode::CREATED, Json(value)));
     }
 }
@@ -1330,6 +1331,7 @@ pub async fn update(
     }
     let value = view(&tx, scope.workspace_id, &next).await?;
     tx.commit().await?;
+    let value = super::automation::settle(&s, Some(&row), &next, value).await;
     Ok(Json(value))
 }
 
@@ -1460,6 +1462,7 @@ pub async fn transition(
     let next = apply_transition(&s, &tx, &row, to, i64::from(scope.user.id)).await?;
     let value = view(&tx, scope.workspace_id, &next).await?;
     tx.commit().await?;
+    let value = super::automation::settle(&s, Some(&row), &next, value).await;
     Ok(Json(value))
 }
 

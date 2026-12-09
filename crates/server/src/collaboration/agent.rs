@@ -286,6 +286,7 @@ pub async fn execute(
     }
     let value = view(&tx, scope.workspace_id, &current).await?;
     tx.commit().await?;
+    let value = super::automation::settle(&s, Some(&row), &current, value).await;
     Ok(Json(value))
 }
 
@@ -349,6 +350,7 @@ pub(crate) async fn on_turn_finished(
         )
         .await?;
         tx.commit().await?;
+        super::automation::after_change(s, Some(&current), &next).await;
     }
     Ok(())
 }
@@ -457,6 +459,7 @@ async fn track_inner(
     };
     let tx = crate::variables::transaction(s, scope.workspace_id).await?;
     let mut row = find(&tx, scope.workspace_id, id).await?;
+    let before = row.clone();
     let from = Status::parse(&row.status);
     // New work starts in progress: the Agent is on it now.
     let to = status.unwrap_or(if created && from == Status::Todo {
@@ -473,7 +476,7 @@ async fn track_inner(
     }
     let value = view(&tx, scope.workspace_id, &row).await?;
     tx.commit().await?;
-    Ok(value)
+    Ok(super::automation::settle(s, Some(&before), &row, value).await)
 }
 
 /// What a conversation turn is told about work tracking: the rule, and the

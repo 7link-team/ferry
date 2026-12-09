@@ -3038,6 +3038,68 @@ pub mod work_item_view_defaults {
     pub enum Relation {}
     impl ActiveModelBehavior for ActiveModel {}
 }
+pub mod work_item_rules {
+    use sea_orm::entity::prelude::*;
+    /// An automation rule of work items: when `trigger_config`, if
+    /// `conditions`, then `actions` (JSON, see `collaboration::automation`).
+    /// Its actions run as `updated_by`, the member who last saved it.
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "work_item_rules")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        pub name: String,
+        /// 1: runs; 0: kept but never runs.
+        pub enabled: i32,
+        pub trigger_config: String,
+        pub conditions: String,
+        pub actions: String,
+        /// The sentence the rule was drafted from; empty when built by hand.
+        pub source_text: String,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+pub mod work_item_rule_runs {
+    use sea_orm::entity::prelude::*;
+    /// One time a rule ran (or was held back) on a work item.
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "work_item_rule_runs")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        pub rule_id: i64,
+        /// The rule's name at the time, kept after it is renamed or deleted.
+        pub rule_name: String,
+        pub work_item_id: i64,
+        pub work_item_number: i64,
+        /// The trigger type that fired (`created`, `status_changed` …).
+        pub trigger_name: String,
+        /// Fires once per key: `today:2026-12-09` for due dates; empty otherwise.
+        pub trigger_key: String,
+        /// How many rule runs led to this one (0: a person's or Agent's change).
+        pub depth: i32,
+        /// `succeeded`, `failed` or `skipped`.
+        pub result: String,
+        /// A stored i18n message or plain text; empty on success.
+        pub error: String,
+        /// JSON array of what each action did.
+        pub detail: String,
+        pub created_at: i64,
+        /// The member the actions ran as.
+        pub created_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
 pub mod work_item_events {
     use sea_orm::entity::prelude::*;
     #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]

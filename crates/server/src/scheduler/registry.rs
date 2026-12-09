@@ -82,7 +82,7 @@ const fn with(task: TaskDef, handler: Option<Handler>) -> TaskDef {
     TaskDef { handler, ..task }
 }
 
-static TASKS: [TaskDef; 12] = [
+static TASKS: [TaskDef; 13] = [
     with(
         periodic("deployments.reconcile", 15_000, 5_000),
         handler!(|s| crate::deployments::reconciler::reconcile_once(&s).await),
@@ -125,6 +125,10 @@ static TASKS: [TaskDef; 12] = [
         periodic("recovery.orphans", 30_000, 10_000),
         handler!(|s| super::orphans::recover(&s).await),
     ),
+    with(
+        periodic("collaboration.automation", 3_600_000, 60_000),
+        handler!(|s| crate::collaboration::automation::scan_due(&s).await),
+    ),
     resident("alerts.evaluate"),
     resident("health.checks"),
     resident("repositories.poll"),
@@ -158,7 +162,7 @@ mod tests {
         keys.sort_unstable();
         keys.dedup();
         assert_eq!(keys.len(), count);
-        assert_eq!(count, 12);
+        assert_eq!(count, 13);
         for task in tasks() {
             assert!(task.routings.contains(&task.routing), "{}", task.key);
             match task.kind {

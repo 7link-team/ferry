@@ -226,6 +226,10 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
                     const whose = event.created_by !== "0" && d.author_name && d.author_name !== event.created_by_name ? ` · ${d.author_name}` : "";
                     return <span data-worklog-event>{ct(`time.op.${d.op}`)} {hours(d.minutes)}h · {d.date}{whose}</span>;
                   })()}
+                  {(event.action === "automation" || event.action === "automation_note") && typeof event.detail === "object" && event.detail && <span data-automation-event className="min-w-0 break-words">{(() => {
+                    const d = event.detail as { rule_name: string; result?: "succeeded" | "failed" | "skipped"; text?: string };
+                    return `${d.rule_name}${d.result ? ` · ${ct(`automation.result.${d.result}`)}` : ""}${d.text ? ` · “${d.text}”` : ""}`;
+                  })()}</span>}
                   <time className="ml-auto">{formatDate(event.created_at, timezone)}</time>
                 </li>)}
               </ol>}

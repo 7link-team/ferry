@@ -367,7 +367,7 @@ pub struct InterpretQuery {
 
 /// The names the parser may recognise: active members, enabled Agents the
 /// caller can see, and live iterations and milestones.
-async fn vocabulary(conn: &impl ConnectionTrait, scope: &Scope) -> Result<Vocabulary> {
+pub(crate) async fn vocabulary(conn: &impl ConnectionTrait, scope: &Scope) -> Result<Vocabulary> {
     let member_ids: Vec<i64> = workspace_members::Entity::find()
         .select_only()
         .column(workspace_members::Column::UserId)

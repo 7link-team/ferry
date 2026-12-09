@@ -57,5 +57,8 @@
   "collaboration.report.summary.defects_up": "Kecacatan ditemui meningkat daripada {before} kepada {after} berbanding {days} hari sebelumnya.",
   "collaboration.report.summary.defects_down": "Kecacatan ditemui menurun daripada {before} kepada {after} berbanding {days} hari sebelumnya.",
   "collaboration.report.summary.logged": "{hours} jam direkodkan (sebagai rujukan; kemajuan dikira mengikut item).",
-  "collaboration.report.iteration.summary": "{name} ({start} – {end}): {completed} daripada {planned} item selesai ({percent}%); {committed} dirancang pada permulaan, {added} ditambah semasa, {removed} dikeluarkan, {carried} belum selesai, {defects} kecacatan ditemui."
+  "collaboration.report.iteration.summary": "{name} ({start} – {end}): {completed} daripada {planned} item selesai ({percent}%); {committed} dirancang pada permulaan, {added} ditambah semasa, {removed} dikeluarkan, {carried} belum selesai, {defects} kecacatan ditemui.",
+  "collaboration.rule_invalid": "Peraturan tidak sah. Beri nama (1-64 aksara), pencetus, syarat yang sah dan 1-10 tindakan. Status, keutamaan, ahli, Agent, lelaran dan saluran mesti wujud dan anda mesti dibenarkan menggunakannya: menyerahkan kerja kepada Agent memerlukan kebenaran menjalankan perbualan, pemberitahuan memerlukan kebenaran menghantar pemberitahuan. Setiap ruang kerja boleh mempunyai sehingga 100 peraturan.",
+  "collaboration.rule_loop": "Dilangkau: peraturan ini telah dijalankan pada item ini dalam rantaian larian peraturan yang sama, jadi menjalankannya semula boleh berulang tanpa henti.",
+  "collaboration.rule_too_deep": "Dilangkau: perubahan ini datang daripada 5 larian peraturan berturut-turut, had yang boleh dicetuskan oleh satu perubahan."
 }

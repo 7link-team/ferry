@@ -57,5 +57,8 @@
   "collaboration.report.summary.defects_up": "Defects found rose from {before} to {after} compared with the previous {days} days.",
   "collaboration.report.summary.defects_down": "Defects found fell from {before} to {after} compared with the previous {days} days.",
   "collaboration.report.summary.logged": "{hours} hours logged (for reference; progress is counted by items).",
-  "collaboration.report.iteration.summary": "{name} ({start} – {end}): {completed} of {planned} items completed ({percent}%); {committed} planned at the start, {added} added during it, {removed} removed, {carried} not finished, {defects} defects found."
+  "collaboration.report.iteration.summary": "{name} ({start} – {end}): {completed} of {planned} items completed ({percent}%); {committed} planned at the start, {added} added during it, {removed} removed, {carried} not finished, {defects} defects found.",
+  "collaboration.rule_invalid": "Invalid rule. Give it a name (1-64 characters), a trigger, valid conditions and 1-10 actions. Statuses, priorities, members, Agents, iterations and channels must exist, and you must be allowed to use them: handing work to an Agent needs permission to run conversations, notifying needs permission to send notifications. Each workspace can have up to 100 rules.",
+  "collaboration.rule_loop": "Skipped: this rule already ran on this item earlier in the same chain of rule runs, so running it again could loop.",
+  "collaboration.rule_too_deep": "Skipped: this change came from 5 rule runs in a row, the most one change may lead to."
 }

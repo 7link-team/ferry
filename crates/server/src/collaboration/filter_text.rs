@@ -21,7 +21,7 @@ use serde::Serialize;
 pub(crate) const DUES: [&str; 4] = ["today", "this_week", "next_week", "overdue"];
 
 /// Unfinished statuses, in their canonical order.
-const OPEN: &[&str] = &["todo", "in_progress", "review"];
+pub(crate) const OPEN: &[&str] = &["todo", "in_progress", "review"];
 const STATUS_ORDER: [&str; 5] = ["todo", "in_progress", "review", "done", "closed"];
 const PRIORITY_ORDER: [&str; 4] = ["urgent", "high", "medium", "low"];
 const KIND_ORDER: [&str; 4] = ["goal", "requirement", "task", "defect"];
@@ -72,7 +72,7 @@ enum Action {
     Milestone(i64, String),
 }
 
-const KIND_WORDS: &[(&str, &[&str])] = &[
+pub(crate) const KIND_WORDS: &[(&str, &[&str])] = &[
     (
         "task",
         &[
@@ -125,7 +125,7 @@ const KIND_WORDS: &[(&str, &[&str])] = &[
     ),
 ];
 
-const STATUS_WORDS: &[(&[&str], &[&str])] = &[
+pub(crate) const STATUS_WORDS: &[(&[&str], &[&str])] = &[
     (
         OPEN,
         &[
@@ -242,7 +242,7 @@ const STATUS_WORDS: &[(&[&str], &[&str])] = &[
     ),
 ];
 
-const PRIORITY_WORDS: &[(&str, &[&str])] = &[
+pub(crate) const PRIORITY_WORDS: &[(&str, &[&str])] = &[
     (
         "urgent",
         &["urgent", "紧急", "緊急", "긴급", "segera", "mendesak"],
@@ -300,7 +300,7 @@ const PRIORITY_WORDS: &[(&str, &[&str])] = &[
     ),
 ];
 
-const DUE_WORDS: &[(&str, &[&str])] = &[
+pub(crate) const DUE_WORDS: &[(&str, &[&str])] = &[
     (
         "today",
         &["today", "今天", "今日", "本日", "오늘", "hari ini"],
@@ -354,7 +354,7 @@ const DUE_WORDS: &[(&str, &[&str])] = &[
     ),
 ];
 
-const ME_WORDS: &[&str] = &[
+pub(crate) const ME_WORDS: &[&str] = &[
     "assigned to me",
     "mine",
     "my",
@@ -390,7 +390,7 @@ const ME_WORDS: &[&str] = &[
 const WHOLE_WORDS: &[(&str, Action)] = &[("내", Action::Me), ("나", Action::Me)];
 
 /// Words that add nothing once the filters are out: dropped from the remainder.
-const FILLER: &[&str] = &[
+pub(crate) const FILLER: &[&str] = &[
     // en
     "a",
     "an",
@@ -554,12 +554,12 @@ fn latin(c: char) -> bool {
 fn hangul(c: char) -> bool {
     ('\u{AC00}'..='\u{D7A3}').contains(&c) || ('\u{1100}'..='\u{11FF}').contains(&c)
 }
-fn separator(c: char) -> bool {
+pub(crate) fn separator(c: char) -> bool {
     c.is_whitespace()
         || (c.is_ascii_punctuation() && c != '-')
         || "，。、；：！？（）「」".contains(c)
 }
-fn lower(text: &str) -> Vec<char> {
+pub(crate) fn lower(text: &str) -> Vec<char> {
     // One char per char, so positions match the original text.
     text.chars()
         .map(|c| c.to_lowercase().next().unwrap_or(c))
@@ -582,24 +582,30 @@ impl Pattern {
     }
 
     fn fits(&self, text: &[char], at: usize) -> bool {
-        let end = at + self.chars.len();
-        if end > text.len() || text[at..end] != self.chars[..] {
-            return false;
-        }
-        let before = at.checked_sub(1).map(|i| text[i]);
-        let after = text.get(end).copied();
-        let (first, last) = (self.chars[0], self.chars[self.chars.len() - 1]);
-        if self.whole {
-            return before.is_none_or(separator) && after.is_none_or(separator);
-        }
-        if latin(first) && before.is_some_and(latin) {
-            return false;
-        }
-        if latin(last) && after.is_some_and(latin) {
-            return false;
-        }
-        !(hangul(first) && before.is_some_and(hangul))
+        fits(&self.chars, self.whole, text, at)
     }
+}
+
+/// Whether the (lower-cased) phrase `chars` stands at `at` in `text`, with the
+/// word boundaries described in the module docs.
+pub(crate) fn fits(chars: &[char], whole: bool, text: &[char], at: usize) -> bool {
+    let end = at + chars.len();
+    if chars.is_empty() || end > text.len() || text[at..end] != chars[..] {
+        return false;
+    }
+    let before = at.checked_sub(1).map(|i| text[i]);
+    let after = text.get(end).copied();
+    let (first, last) = (chars[0], chars[chars.len() - 1]);
+    if whole {
+        return before.is_none_or(separator) && after.is_none_or(separator);
+    }
+    if latin(first) && before.is_some_and(latin) {
+        return false;
+    }
+    if latin(last) && after.is_some_and(latin) {
+        return false;
+    }
+    !(hangul(first) && before.is_some_and(hangul))
 }
 
 fn patterns(vocabulary: &Vocabulary) -> Vec<Pattern> {
@@ -745,20 +751,25 @@ fn apply(parsed: &mut Parsed, action: &Action, text: String) {
     });
 }
 
-fn filler(token: &str) -> bool {
-    FILLER.contains(&token.to_lowercase().as_str())
+fn clean(token: &str) -> String {
+    clean_with(token, &[FILLER])
 }
 
-/// Drops filler at a token's ends: any filler for a whole token, multi-char
-/// filler at either end, one-char filler (particles) only at the end.
-fn clean(token: &str) -> String {
+/// Drops filler (any of `lists`) at a token's ends: any filler for a whole
+/// token, multi-char filler at either end, one-char filler (particles) only
+/// at the end.
+pub(crate) fn clean_with(token: &str, lists: &[&[&str]]) -> String {
+    let filler = |token: &str| {
+        let token = token.to_lowercase();
+        lists.iter().any(|list| list.contains(&token.as_str()))
+    };
     let mut token = token.trim().to_owned();
     loop {
         if token.is_empty() || filler(&token) {
             return String::new();
         }
         let before = token.clone();
-        for f in FILLER {
+        for f in lists.iter().flat_map(|list| list.iter()) {
             if f.is_ascii() {
                 continue;
             }

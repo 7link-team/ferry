@@ -57,5 +57,8 @@
   "collaboration.report.summary.defects_up": "이전 {days}일과 비교해 발견된 결함이 {before}개에서 {after}개로 늘었습니다.",
   "collaboration.report.summary.defects_down": "이전 {days}일과 비교해 발견된 결함이 {before}개에서 {after}개로 줄었습니다.",
   "collaboration.report.summary.logged": "기록된 시간 {hours}시간(참고용이며 진행률은 항목 수로 계산합니다).",
-  "collaboration.report.iteration.summary": "{name}({start} – {end}): {planned}개 중 {completed}개 완료({percent}%); 시작 시 계획 {committed}개, 중간 추가 {added}개, 제외 {removed}개, 미완료 {carried}개, 발견된 결함 {defects}개."
+  "collaboration.report.iteration.summary": "{name}({start} – {end}): {planned}개 중 {completed}개 완료({percent}%); 시작 시 계획 {committed}개, 중간 추가 {added}개, 제외 {removed}개, 미완료 {carried}개, 발견된 결함 {defects}개.",
+  "collaboration.rule_invalid": "잘못된 규칙입니다. 이름(1-64자), 트리거, 올바른 조건과 1-10개의 동작을 지정하세요. 상태, 우선순위, 구성원, Agent, 이터레이션, 알림 채널은 존재해야 하며 사용할 권한이 있어야 합니다. Agent에게 맡기려면 대화 실행 권한, 알림을 보내려면 알림 전송 권한이 필요합니다. 작업 공간당 규칙은 최대 100개입니다.",
+  "collaboration.rule_loop": "건너뜀: 같은 규칙 실행 흐름에서 이 규칙이 이미 이 항목에 실행되었으므로 다시 실행하면 반복될 수 있습니다.",
+  "collaboration.rule_too_deep": "건너뜀: 이 변경은 연속 5번의 규칙 실행에서 비롯되어 하나의 변경이 일으킬 수 있는 한도에 도달했습니다."
 }

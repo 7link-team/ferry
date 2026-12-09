@@ -1401,6 +1401,7 @@
     "monitor.scheduler.task.alerts.evaluate": "Alert evaluation",
     "monitor.scheduler.task.health.checks": "Health checks",
     "monitor.scheduler.task.repositories.poll": "Repository polling",
+    "monitor.scheduler.task.collaboration.automation": "Work item rules (due dates)",
     "monitor.scheduler.triggerKind.assign": "Shard assignment",
     "monitor.scheduler.state.released": "Released",
     "monitor.scheduler.state.timeout": "Timed out"
@@ -2807,6 +2808,7 @@
     "monitor.scheduler.task.alerts.evaluate": "告警评估",
     "monitor.scheduler.task.health.checks": "健康检查",
     "monitor.scheduler.task.repositories.poll": "仓库轮询",
+    "monitor.scheduler.task.collaboration.automation": "工作项自动化（到期检查）",
     "monitor.scheduler.triggerKind.assign": "分片分配",
     "monitor.scheduler.state.released": "已收回",
     "monitor.scheduler.state.timeout": "超时"
@@ -4213,6 +4215,7 @@
     "monitor.scheduler.task.alerts.evaluate": "告警評估",
     "monitor.scheduler.task.health.checks": "健康檢查",
     "monitor.scheduler.task.repositories.poll": "儲存庫輪詢",
+    "monitor.scheduler.task.collaboration.automation": "工作項自動化（到期檢查）",
     "monitor.scheduler.triggerKind.assign": "分片分配",
     "monitor.scheduler.state.released": "已收回",
     "monitor.scheduler.state.timeout": "逾時"
@@ -5619,6 +5622,7 @@
     "monitor.scheduler.task.alerts.evaluate": "アラートの評価",
     "monitor.scheduler.task.health.checks": "ヘルスチェック",
     "monitor.scheduler.task.repositories.poll": "リポジトリのポーリング",
+    "monitor.scheduler.task.collaboration.automation": "作業項目の自動化（期限チェック）",
     "monitor.scheduler.triggerKind.assign": "シャード割り当て",
     "monitor.scheduler.state.released": "解放済み",
     "monitor.scheduler.state.timeout": "タイムアウト"
@@ -7025,6 +7029,7 @@
     "monitor.scheduler.task.alerts.evaluate": "알림 평가",
     "monitor.scheduler.task.health.checks": "상태 점검",
     "monitor.scheduler.task.repositories.poll": "저장소 폴링",
+    "monitor.scheduler.task.collaboration.automation": "작업 항목 자동화(마감 확인)",
     "monitor.scheduler.triggerKind.assign": "샤드 할당",
     "monitor.scheduler.state.released": "해제됨",
     "monitor.scheduler.state.timeout": "시간 초과"
@@ -8431,6 +8436,7 @@
     "monitor.scheduler.task.alerts.evaluate": "Penilaian amaran",
     "monitor.scheduler.task.health.checks": "Semakan kesihatan",
     "monitor.scheduler.task.repositories.poll": "Tinjauan repositori",
+    "monitor.scheduler.task.collaboration.automation": "Automasi item kerja (tarikh akhir)",
     "monitor.scheduler.triggerKind.assign": "Agihan serpihan",
     "monitor.scheduler.state.released": "Dilepaskan",
     "monitor.scheduler.state.timeout": "Tamat masa"
