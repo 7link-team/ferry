@@ -17,6 +17,41 @@ use tokio_tungstenite::tungstenite::Message;
 const CHUNK: usize = 64 * 1024;
 use wire::resources::{ResourcePolicy, allows};
 
+/// Waits between session dial attempts. The server holds a new session open
+/// for 20 seconds, so a dropped handshake on a flaky link is retried well
+/// inside that window instead of failing the operation outright.
+const SESSION_DIAL_DELAYS: &[std::time::Duration] = &[
+    std::time::Duration::from_millis(300),
+    std::time::Duration::from_secs(1),
+    std::time::Duration::from_secs(2),
+    std::time::Duration::from_secs(4),
+];
+
+/// Dials the session socket, retrying after each delay in `delays`. Nothing
+/// has been sent yet, so a retry cannot repeat any work.
+async fn dial_session(
+    url: &str,
+    policy: &ResourcePolicy,
+    delays: &[std::time::Duration],
+) -> anyhow::Result<crate::transport::Socket> {
+    let mut attempt = 0;
+    loop {
+        match crate::transport::dial_with_policy(url, policy).await {
+            Ok(socket) => return Ok(socket),
+            Err(error) if attempt < delays.len() => {
+                tracing::warn!(
+                    attempt = attempt + 1,
+                    error = format!("{error:#}"),
+                    "会话连接失败，稍后重试"
+                );
+                tokio::time::sleep(delays[attempt]).await;
+                attempt += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 pub async fn run(
     url: &str,
     hello: wire::SessionHello,
@@ -24,7 +59,7 @@ pub async fn run(
     state_dir: &std::path::Path,
     policy: ResourcePolicy,
 ) -> anyhow::Result<()> {
-    let mut socket = crate::transport::dial_with_policy(url, &policy).await?;
+    let mut socket = dial_session(url, &policy, SESSION_DIAL_DELAYS).await?;
     crate::transport::send(&mut socket, &hello).await?;
     let request: wire::Session = crate::transport::next_frame(&mut socket).await?;
     tracing::info!(?kind, "会话连接已建立");
@@ -1840,5 +1875,53 @@ mod process_timezone_tests {
             .await
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod dial_retry_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_session_dial_is_retried_until_the_server_answers() {
+        // Reserve a port, then start listening on it only after the first
+        // attempts have failed.
+        let address = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let server = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio_tungstenite::accept_async(stream).await.unwrap()
+        });
+        let delays = [std::time::Duration::from_millis(100); 4];
+        let socket = dial_session(
+            &format!("ws://{address}"),
+            &ResourcePolicy::default(),
+            &delays,
+        )
+        .await;
+        assert!(socket.is_ok(), "{:?}", socket.err());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_session_dial_gives_up_after_its_retries() {
+        let address = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let delays = [std::time::Duration::from_millis(10); 2];
+        let error = dial_session(
+            &format!("ws://{address}"),
+            &ResourcePolicy::default(),
+            &delays,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(format!("{error:#}").contains("无法连接"));
     }
 }
