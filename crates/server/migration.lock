@@ -121,6 +121,7 @@
   "scheduler": "6674ad4f53d282f0f4cc8e0a4888ea0d35ee3acf047501852ae022fdfc240fc1",
   "session_policy": "3144662d4332406954169384379aa7e75115fb03171c3ce5f12c1eb3fcee7f73",
   "shared_channels": "28c5d6ee78230ec8fce7ecb11cfa59307291f6b40e9f98a66254984f2978c778",
+  "test_management": "2d37d44704c4137b076ae6d84cefcfa512539dbe45c597bff7244ae36e723291",
   "work_item_attention": "94aedab8b5edabaedfddab304610477d5f6be1a3ae25e141d75b28ea190d00e1",
   "work_item_automation": "85bcf0258da252a89d75b90c379fdddd179fb6c36fbd5eefe91dc07b39d5c572",
   "work_item_collaborators": "8b28ac55e64a40d8c41ee52d898df22a7ea2de7174b3f16f99a3228a0c7b6c20",

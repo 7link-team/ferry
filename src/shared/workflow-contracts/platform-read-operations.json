@@ -2262,6 +2262,60 @@
     "path": "/tags/{id}"
   },
   {
+    "path": "/test-cases",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "module",
+        "kind": "param"
+      },
+      {
+        "name": "requirement_id",
+        "kind": "param"
+      },
+      {
+        "name": "q",
+        "kind": "param"
+      },
+      {
+        "name": "tag",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/test-cases/{id}",
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/test-plans",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "iteration_id",
+        "kind": "param"
+      },
+      {
+        "name": "milestone_id",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/test-plans/{id}",
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/test-plans/{id}/results",
+    "permission": "collaboration.read",
+    "query": [
+      {
+        "name": "case_id",
+        "kind": "param"
+      }
+    ]
+  },
+  {
     "path": "/value-files/{id}"
   },
   {
@@ -2510,6 +2564,10 @@
   },
   {
     "path": "/work-items/{id}/links",
+    "permission": "collaboration.read"
+  },
+  {
+    "path": "/work-items/{id}/test-case-draft",
     "permission": "collaboration.read"
   },
   {

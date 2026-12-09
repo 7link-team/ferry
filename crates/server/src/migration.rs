@@ -58,6 +58,7 @@ mod runner_timezones;
 mod scheduler;
 mod session_policy;
 mod shared_channels;
+mod test_management;
 mod work_item_attention;
 mod work_item_automation;
 mod work_item_collaborators;
@@ -277,6 +278,7 @@ impl MigratorTrait for Migrator {
             Box::new(milestone_release_notes::Migration),
             Box::new(work_item_automation::Migration),
             Box::new(work_item_imports::Migration),
+            Box::new(test_management::Migration),
         ]
     }
 }

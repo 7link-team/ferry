@@ -2931,6 +2931,106 @@ pub mod knowledge_chunks {
     pub enum Relation {}
     impl ActiveModelBehavior for ActiveModel {}
 }
+pub mod test_cases {
+    use sea_orm::entity::prelude::*;
+    /// A test case in the workspace's library (`collaboration::testing`).
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "test_cases")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        pub title: String,
+        /// The library folder it is filed under; empty for none.
+        pub module: String,
+        pub preconditions: String,
+        /// JSON array of `{"step", "expected"}`.
+        pub steps: String,
+        pub priority: String,
+        /// The requirement (work item) it verifies; 0 for none.
+        pub requirement_id: i64,
+        /// JSON array of strings.
+        pub tags: String,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+        pub deleted_at: i64,
+        pub deleted_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+pub mod test_plans {
+    use sea_orm::entity::prelude::*;
+    /// A test plan for one iteration or one milestone.
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "test_plans")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        pub name: String,
+        pub iteration_id: i64,
+        pub milestone_id: i64,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+        pub deleted_at: i64,
+        pub deleted_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+pub mod test_plan_cases {
+    use sea_orm::entity::prelude::*;
+    /// A case selected into a plan; once per plan.
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "test_plan_cases")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        pub plan_id: i64,
+        pub case_id: i64,
+        pub created_at: i64,
+        pub created_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+pub mod test_results {
+    use sea_orm::entity::prelude::*;
+    /// One execution of a case in a plan; the newest per case is its result.
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "test_results")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        pub plan_id: i64,
+        pub case_id: i64,
+        /// `passed`, `failed`, `blocked` or `skipped`.
+        pub result: String,
+        pub note: String,
+        /// `user` or `agent`: who ran it.
+        pub executor_kind: String,
+        pub executor_id: i64,
+        /// The defect raised from this result; 0 for none.
+        pub defect_id: i64,
+        pub executed_at: i64,
+        pub executed_by: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
 pub mod work_item_collaborators {
     use sea_orm::entity::prelude::*;
     #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]

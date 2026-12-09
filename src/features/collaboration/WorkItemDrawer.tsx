@@ -19,6 +19,7 @@ import { AssigneeChip, AttentionBadge, BlockedBadge, KindIcon, StatusBadge } fro
 import { blankDraft, changes, draftOf, input, WorkItemForm, type Draft } from "./WorkItemForm";
 import { DuplicateHint, relationOf, WorkItemLinks } from "./WorkItemLinks";
 import { WorkItemTime } from "./WorkItemTime";
+import { RequirementTests } from "./RequirementTests";
 import { ct, hours, nextStatuses, statusLabel, type Assignee, type Iteration, type Kind, type Milestone, type WorkItem, type WorkItemEvent } from "./types";
 
 /** A `worklog` history entry's detail: what happened to whose time. */
@@ -207,6 +208,7 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
               </ul>}
             </section>}
             {item && <WorkItemLinks key={item.id} workspace={workspace} item={item} editable={permissions.has("collaboration.update")} open={openItem} onChanged={() => void load()} />}
+            {item && item.kind === "requirement" && <RequirementTests key={`tests:${item.id}`} workspace={workspace} item={item} permissions={permissions} openItem={openItem} />}
             {item && <WorkItemTime key={`time:${item.id}`} workspace={workspace} item={item} editable={permissions.has("collaboration.update")} onChanged={() => void load()} />}
             {item && <section className="mt-6" aria-label={ct("history")}>
               <h2 className="mb-2 text-sm font-semibold">{ct("history")}</h2>

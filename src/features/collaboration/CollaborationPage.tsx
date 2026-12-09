@@ -8,6 +8,7 @@ import { InlineAlert, RetryButton } from "../../shared/ui/inline-alert";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../shared/ui/dropdown-menu";
 import { KnowledgeView } from "./KnowledgeView";
 import { AutomationView } from "./AutomationView";
+import { TestingView } from "./TestingView";
 import { FilesPage } from "../files/FilesPage";
 import { ImportDialog } from "./ImportDialog";
 import { IterationsView } from "./IterationsView";
@@ -195,6 +196,7 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
     {drawer}
   </>;
   if (section === "automation") return <>{alert}<AutomationView workspace={workspace} permissions={permissions} assignees={assignees} iterations={iterations} milestones={milestones} itemHref={itemHref} /></>;
+  if (section === "testing") return <>{alert}<TestingView workspace={workspace} permissions={permissions} iterations={iterations} milestones={milestones} openItem={setOpened} />{drawer}</>;
   if (section === "knowledge") return <KnowledgeView workspace={workspace} permissions={permissions} selected={docId} select={setDocId} docHref={docHref} itemHref={itemHref} people={assignees} />;
 
   // A type's list fills the page like every other resource list: this element
