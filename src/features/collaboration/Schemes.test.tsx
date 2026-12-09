@@ -62,7 +62,7 @@ it("offers the workflow's next statuses, by name, and moves by key", async () =>
   expect(movesOf(item(flow)).map(m => m.label)).toEqual(["QA", "Cancelled"]);
   expect(movesOf(item({ status: "todo" })).map(m => m.key)).toEqual(["in_progress", "closed"]);
   const current = item({ status: "in_progress", ...flow });
-  const fetch = vi.fn(async (url: string, _init?: RequestInit) => json(url.endsWith("/events") || url.endsWith("/links") ? { items: [] } : current));
+  const fetch = vi.fn(async (url: string, _init?: RequestInit) => json(url.endsWith("/events") || url.endsWith("/links") || url.includes("/test-cases") || url.includes("/work-items-similar") ? { items: [] } : url.endsWith("/worklogs") ? { items: [], logged_minutes: 0 } : current));
   vi.stubGlobal("fetch", fetch);
   await act(async () => root.render(<WorkItemDrawer workspace="1" id="11" permissions={new Set(["collaboration.read", "collaboration.update"])} parents={[]} assignees={[]} conversationHref={id => id} onClose={() => {}} onChanged={() => {}} />));
   await act(async () => {});
