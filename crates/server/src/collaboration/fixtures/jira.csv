@@ -1,0 +1,9 @@
+﻿Summary,Issue key,Issue id,Issue Type,Status,Priority,Assignee,Parent,Sprint,Sprint,Fix Version/s,Due date,Description,Original Estimate,Outward issue link (Blocks),Inward issue link (Blocks),Outward issue link (Relates)
+Checkout revamp,PROJ-1,10001,Epic,In Progress,High,Owner 1,,,,v1.0,15/Dec/26 5:00 PM,"Rebuild checkout.
+Two lines.",,,,
+Pay by card,PROJ-2,10002,Story,To Do,Medium,user1@example.invalid,10001,Sprint 1,,v1.0,2026-12-10,,,,,
+Card form,PROJ-3,10003,Task,Done,Low,Unknown Person,PROJ-2,Sprint 1,Sprint 2,,05/Dec/26 10:30 AM,,7200,PROJ-4,,
+Total rounds wrong,PROJ-4,10004,Bug,In Review,Highest,,PROJ-2,Sprint 2,,,12/Dec/26,,,,PROJ-3,PROJ-3
+,PROJ-5,10005,Task,To Do,Low,,,,,,,,,,,
+Card form again,PROJ-3,10006,Task,To Do,Low,,,,,,,,,,,
+Orphan,PROJ-7,10007,Task,Backlog,Lowest,,PROJ-999,,,,not a date,,,PROJ-998,,

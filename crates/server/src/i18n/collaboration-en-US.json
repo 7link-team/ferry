@@ -35,5 +35,7 @@
   "files.readonly": "These files belong to work items or conversations. Open, download or copy them into a folder; they can't be changed here.",
   "files.root": "Root folders can't be renamed, moved or deleted.",
   "collaboration.link_invalid": "Invalid link. Pick a link type (blocks, relates to, duplicates) and another work item that is not linked that way yet.",
-  "collaboration.link_cycle": "This would make a blocking loop: the other item already waits on this one."
+  "collaboration.link_cycle": "This would make a blocking loop: the other item already waits on this one.",
+  "collaboration.import_unreadable": "Could not read this file. Upload a CSV (UTF-8 or GBK), an Excel workbook (.xlsx) or a Jira JSON export whose first row names the columns.",
+  "collaboration.import_invalid": "Invalid import. Up to {max} rows; choose the source (jira, pingcode or csv), map fields to columns that exist in the file, and map values to a valid type, status, priority, severity, workspace member and estimate unit."
 }

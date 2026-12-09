@@ -35,5 +35,7 @@
   "files.readonly": "这些文件属于工作项或会话，可打开、下载或复制到文件夹，不能在此修改。",
   "files.root": "根目录不能重命名、移动或删除。",
   "collaboration.link_invalid": "关联无效。请选择关联类型（阻塞、相关、重复）和另一个尚未以此方式关联的工作项。",
-  "collaboration.link_cycle": "会形成阻塞循环：对方已经在等待这个工作项。"
+  "collaboration.link_cycle": "会形成阻塞循环：对方已经在等待这个工作项。",
+  "collaboration.import_unreadable": "无法读取此文件。请上传首行为列名的 CSV（UTF-8 或 GBK）、Excel 工作簿（.xlsx）或 Jira JSON 导出文件。",
+  "collaboration.import_invalid": "导入无效。最多 {max} 行；请选择来源（jira、pingcode 或 csv），将字段对应到文件中存在的列，并将取值对应到有效的类型、状态、优先级、严重程度、工作区成员和工时单位。"
 }

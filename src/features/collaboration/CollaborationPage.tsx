@@ -1,4 +1,4 @@
-import { ChevronDown, Plus, X } from "lucide-react";
+import { ChevronDown, FileUp, Plus, X } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { errorText } from "../../shared/api/api";
 import { useQueryValue } from "../../shared/routing/url-state";
@@ -8,6 +8,7 @@ import { InlineAlert, RetryButton } from "../../shared/ui/inline-alert";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../shared/ui/dropdown-menu";
 import { KnowledgeView } from "./KnowledgeView";
 import { FilesPage } from "../files/FilesPage";
+import { ImportDialog } from "./ImportDialog";
 import { IterationsView } from "./IterationsView";
 import { iterationListConfig, nextIteration } from "./IterationList";
 import { milestoneListConfig } from "./MilestoneList";
@@ -64,6 +65,7 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
   const [milestones, setMilestones] = useState<Milestone[]>([]);
   const [iterations, setIterations] = useState<Iteration[]>([]);
   const [planning, setPlanning] = useState<{ kind: PlanKind; value: PlanValue } | null>(null);
+  const [importing, setImporting] = useState(false);
   const [parents, setParents] = useState<WorkItem[]>([]);
   const [assignees, setAssignees] = useState<Assignee[]>([]);
   const [error, setError] = useState("");
@@ -140,6 +142,7 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
       {kind !== "goal" && goalSelect(toolbarSelect)}
       <div className="min-w-0 sm:w-44">{assigneeSelect}</div>
       {kind && createButton(kind)}
+      {canCreate && <Button type="button" size="sm" variant="outline" data-import-open className="min-h-11 sm:min-h-8" onClick={() => setImporting(true)}><FileUp className="size-4" />{ct("import.action")}</Button>}
     </div> } },
   // The toolbar reads the latest filters and options through this render.
   }), [conditions, open, goals, assignees, canCreate, kind]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -177,6 +180,7 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
     {focus && <div><button type="button" data-focus={focus} aria-label={`${focusLabel[focus] ?? focus} · ${ct("focus.clear")}`} onClick={() => setFocus("")} className="inline-flex min-h-11 items-center gap-1.5 rounded-full border bg-accent px-3 text-sm sm:min-h-8">{focusLabel[focus] ?? focus}<X className="size-3.5" /></button></div>}
     <Fragment key={JSON.stringify(conditions)}>{table(listConfig, refreshKey)}</Fragment>
     {drawer}
+    {importing && <ImportDialog workspace={workspace} people={assignees} onClose={() => setImporting(false)} onImported={changed} />}
   </div>;
 
   return <div className="flex min-w-0 flex-col gap-3 pb-4">

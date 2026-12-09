@@ -59,6 +59,7 @@ mod session_policy;
 mod shared_channels;
 mod work_item_attention;
 mod work_item_collaborators;
+mod work_item_imports;
 mod work_item_links;
 mod work_items;
 mod worker_delegations;
@@ -267,6 +268,7 @@ impl MigratorTrait for Migrator {
             Box::new(workflow_files::Migration),
             Box::new(plan_versions::Migration),
             Box::new(work_item_links::Migration),
+            Box::new(work_item_imports::Migration),
         ]
     }
 }
