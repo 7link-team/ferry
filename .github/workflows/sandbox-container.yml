@@ -33,7 +33,8 @@ jobs:
           - runner: ubuntu-24.04-arm
             arch: arm64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    # The arm64 image build alone takes 52–54 minutes on a hosted runner.
+    timeout-minutes: 90
     env:
       IMAGE: ferry-server:sandbox-check
     steps:
