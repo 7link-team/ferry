@@ -22,7 +22,7 @@
 ## 门禁与测试入口
 
 - 本地基本门禁（仓库根目录）：`cargo fmt --all -- --check`、`cargo check --workspace --all-targets`、`cargo test --workspace --locked`、`npm run typecheck`、`npm test`、`npm run build`、`python scripts/generate-platform-tools.py --check`。
-- CI：`.github/workflows/build.yml`（checks、preview-domains、backends、e2e 测试矩阵、desktop、runner、mobile、release）及 `sandbox-container.yml`、`server-image.yml`、`mobile-client.yml`、`deployment-ha.yml`、`ha-topology-acceptance.yml`、`pxc-acceptance.yml`、`storage.yml` 等。打标签前查看该提交上的全部运行。
+- CI：`.github/workflows/build.yml`（checks、preview-domains、backends、e2e 测试矩阵、desktop、runner、mobile、release）及 `sandbox-container.yml`、`server-image.yml`、`mobile-client.yml`、`deployment-ha.yml`、`storage.yml`、`database-monitor.yml`；手动扩展套件在 `extended-acceptance.yml`（pipeline-editing、dependencies、ha-topologies、pxc、desktop-updater）。打标签前查看该提交上的全部运行。
 - 场景测试在 `scripts/test-*.py|mjs|sh`：升级 `test-upgrade.py`、`test-runner-upgrade.py`、`test-updater.py`；平台 `test-platform.py`；多后端 `test-backends.sh`；界面 `test-*-ui.mjs`（列表高度 `test-list-fill-ui.mjs`）。
 
 ## 本机执行注意

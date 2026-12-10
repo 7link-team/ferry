@@ -60,7 +60,7 @@ source_updated_on: "2026-11-08"
 
 ## 5. 可重复验证与证据
 
-入口：`.github/workflows/pxc-acceptance.yml`、`scripts/test-pxc-swarm.py`。只在专用 CI/实验 Docker 主机运行，脚本要求显式实验环境标识；所有资源带唯一前缀，退出只清理自己创建的资源，不初始化宿主 Swarm。
+入口：`.github/workflows/extended-acceptance.yml`（手动运行，suite 选 `pxc`）、`scripts/test-pxc-swarm.py`。只在专用 CI/实验 Docker 主机运行，脚本要求显式实验环境标识；所有资源带唯一前缀，退出只清理自己创建的资源，不初始化宿主 Swarm。
 
 | 用例 | 核验 | 证据 |
 |---|---|---|

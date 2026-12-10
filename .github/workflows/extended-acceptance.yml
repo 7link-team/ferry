@@ -1,0 +1,345 @@
+name: Extended acceptance
+
+# Long or infrastructure-heavy suites that are not part of every build.
+# Run one, or all, from the Actions tab: "Run workflow" and pick a suite.
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Suite to run
+        type: choice
+        required: true
+        options:
+          - all
+          - pipeline-editing
+          - dependencies
+          - ha-topologies
+          - pxc
+          - desktop-updater
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extended-acceptance-${{ inputs.suite }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Pipeline editing with a live harness (was pipeline-editing.yml)
+  connections-and-pipelines:
+    if: inputs.suite == 'all' || inputs.suite == 'pipeline-editing'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: integration-only-password
+          MYSQL_DATABASE: ferry
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -pintegration-only-password"
+          --health-interval=10s --health-timeout=5s --health-retries=12
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: integration-only-password
+          POSTGRES_DB: ferry
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd=pg_isready --health-interval=10s
+          --health-timeout=5s --health-retries=12
+    env:
+      FERRY_REQUIRE_ALL: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: workers/actions/go.mod
+          cache-dependency-path: workers/actions/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: pipeline-editing
+          cache-on-failure: true
+      - name: Install live pipeline harness dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc lsof openssh-client python3 git curl libdigest-sha-perl
+          docker info
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: bash scripts/build-actions-workers.sh
+      - id: backend
+        run: cargo build --locked -p ferry-server -p ferry-runner
+      - if: ${{ !cancelled() && steps.backend.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          mkdir -p harness-logs
+          cargo test --locked -p ferry-server 2>&1 | tee harness-logs/server-tests.log
+      - name: Pipeline and connection browser acceptance
+        if: ${{ !cancelled() && steps.backend.outcome == 'success' }}
+        run: |
+          result=0
+          for suite in actions-canvas named-connection-ui repository-auth-ui actions-ui marketplace-ui templates-ui pipeline-template-editor-ui build-ui; do
+            node "scripts/test-$suite.mjs" || result=1
+          done
+          node scripts/test-manual-approval.mjs || result=1
+          exit "$result"
+      - name: Code connections and repository authorization on all three databases
+        if: ${{ !cancelled() && steps.backend.outcome == 'success' }}
+        env:
+          MYSQL_PWD: integration-only-password
+          PGPASSWORD: integration-only-password
+        run: |
+          mysql -h 127.0.0.1 -u root -e 'CREATE DATABASE oauth_test;'
+          createdb -h 127.0.0.1 -U postgres oauth_test
+          python3 -I scripts/test-repository-auth.py
+          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/oauth_test python3 -I scripts/test-repository-auth.py
+          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/oauth_test python3 -I scripts/test-repository-auth.py
+      - name: Pipeline classification and environment snapshots
+        if: ${{ !cancelled() && steps.backend.outcome == 'success' }}
+        run: python3 -I scripts/test-pipeline-classification.py
+      - name: Live Actions pipeline execution
+        if: ${{ !cancelled() && steps.backend.outcome == 'success' }}
+        env:
+          FERRY_TEST_ACTIONS: "1"
+        run: |
+          set -o pipefail
+          mkdir -p harness-logs
+          python3 -I scripts/test-pipelines.py 2>&1 | tee harness-logs/pipelines.log
+      - name: Transfer and marketplace compatibility
+        if: ${{ !cancelled() && steps.backend.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          mkdir -p harness-logs
+          python3 -m venv "$RUNNER_TEMP/transfer-venv"
+          "$RUNNER_TEMP/transfer-venv/bin/pip" install openpyxl==3.1.5
+          "$RUNNER_TEMP/transfer-venv/bin/python" -I scripts/test-transfers.py 2>&1 | tee harness-logs/transfers.log
+          python3 -I scripts/test-marketplace.py 2>&1 | tee harness-logs/marketplace.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pipeline-editing-${{ github.run_attempt }}
+          path: harness-logs/*
+          if-no-files-found: ignore
+
+  # Shared dependency failure and recovery (was ferry-dependency-acceptance.yml)
+  dependencies-build:
+    if: inputs.suite == 'all' || inputs.suite == 'dependencies'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: e2e
+          save-if: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: workers/actions/go.mod
+          cache-dependency-path: workers/actions/go.sum
+      - name: Build this source and pinned transport/worker dependencies
+        env:
+          ACTIONS_WORKER_TARGETS: linux/amd64
+        run: |
+          cargo build --locked -p ferry-server -p ferry-runner
+          cargo test --locked -p ferry-server websocket_rejections_and_terminal_errors_follow_each_readers_locale -- --nocapture
+          bash scripts/build-actions-workers.sh
+          go install github.com/nats-io/nats-server/v2@v2.15.2
+          mkdir -p dependency-suite
+          cp target/debug/ferry-server target/debug/ferry-runner dependency-suite/
+          cp "$(go env GOPATH)/bin/nats-server" dependency-suite/
+          cp -r target/debug/actions-workers dependency-suite/
+          strip dependency-suite/ferry-server dependency-suite/ferry-runner
+          git rev-parse HEAD > dependency-suite/source-commit.txt
+          sha256sum dependency-suite/ferry-server dependency-suite/ferry-runner dependency-suite/nats-server dependency-suite/actions-workers/* > dependency-suite/SHA256SUMS
+          tar -czf dependency-suite.tar.gz dependency-suite
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ferry-dependency-binaries-${{ github.sha }}
+          path: dependency-suite.tar.gz
+          retention-days: 14
+          if-no-files-found: error
+  dependencies:
+    if: inputs.suite == 'all' || inputs.suite == 'dependencies'
+    needs: dependencies-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        database: [postgres, mysql]
+    env:
+      FERRY_HA_LAB: '1'
+      FERRY_HA_OUTPUT: ${{ github.workspace }}/dependency-evidence
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - uses: actions/download-artifact@v4
+        with:
+          name: ferry-dependency-binaries-${{ github.sha }}
+      - name: Verify the exact built suite
+        run: |
+          tar -xzf dependency-suite.tar.gz
+          test "$(cat dependency-suite/source-commit.txt)" = "$GITHUB_SHA"
+          sha256sum --check dependency-suite/SHA256SUMS
+      - name: Real Ferry cluster and dependency interruption/recovery
+        env:
+          FERRY_BINARY: ${{ github.workspace }}/dependency-suite/ferry-server
+          RUNNER_BINARY: ${{ github.workspace }}/dependency-suite/ferry-runner
+          NATS_SERVER_BINARY: ${{ github.workspace }}/dependency-suite/nats-server
+          ACTIONS_WORKER_DIR: ${{ github.workspace }}/dependency-suite/actions-workers
+        run: python3 scripts/test-cluster-dependencies.py '${{ matrix.database }}'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ferry-dependencies-${{ matrix.database }}-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            dependency-evidence/acceptance.json
+            dependency-evidence/*.log
+            dependency-evidence/native-logs/*.log
+
+  # Protocol-specific HA topologies (was ha-topology-acceptance.yml)
+  ha-topologies:
+    if: inputs.suite == 'all' || inputs.suite == 'ha-topologies'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        topology: [redis-sentinel, nats-jetstream, nginx, xxl-job]
+    env:
+      FERRY_HA_LAB: '1'
+      FERRY_HA_OUTPUT: ${{ github.workspace }}/ha-evidence
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install experiment client
+        if: matrix.topology == 'nats-jetstream'
+        run: python -m pip install nats-py==2.9.0
+      - uses: actions/setup-java@v4
+        if: matrix.topology == 'xxl-job'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/checkout@v4
+        if: matrix.topology == 'xxl-job'
+        with:
+          repository: xuxueli/xxl-job
+          ref: 92577cc33e3974a2f46d9223ed9a405a03c8ee1d
+          path: .ha-upstream
+          persist-credentials: false
+      - name: Build real upstream executor only for the isolated experiment
+        if: matrix.topology == 'xxl-job'
+        run: |
+          test "$(git -C .ha-upstream rev-parse HEAD)" = 92577cc33e3974a2f46d9223ed9a405a03c8ee1d
+          mvn -B -ntp -f .ha-upstream/pom.xml -pl xxl-job-executor-samples/xxl-job-executor-sample-springboot -am package -DskipTests
+          echo "FERRY_XXL_EXECUTOR_JAR=$GITHUB_WORKSPACE/.ha-upstream/xxl-job-executor-samples/xxl-job-executor-sample-springboot/target/xxl-job-executor-sample-springboot-2.4.1.jar" >> "$GITHUB_ENV"
+      - name: Real service-specific failure and recovery
+        run: python scripts/test-ha-topologies.py '${{ matrix.topology }}'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ha-${{ matrix.topology }}-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            ha-evidence/acceptance.json
+            ha-evidence/*.log
+            ha-evidence/xxl-executions.json
+            ha-evidence/executor-jobs/**/*.log
+
+  # PXC three-member cluster (was pxc-acceptance.yml)
+  pxc:
+    if: inputs.suite == 'all' || inputs.suite == 'pxc'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        pxc: ['8.0', '8.4']
+    env:
+      FERRY_PXC_LAB: '1'
+      FERRY_PXC_IMAGE_VARIANT: ${{ matrix.pxc }}
+      FERRY_PXC_OUTPUT: ${{ github.workspace }}/pxc-evidence
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check isolated test host
+        run: |
+          docker info
+          df -h /
+          free -m
+      - name: Prepare nested Docker AppArmor on disposable CI host
+        run: |
+          # Nested daemons do not install the outer docker-default profile.
+          # Ubuntu's host mysqld attachment otherwise denies the container SST shell.
+          if sudo grep -q '^/usr/sbin/mysqld ' /sys/kernel/security/apparmor/profiles; then
+            sudo test -f /etc/apparmor.d/usr.sbin.mysqld
+            sudo apparmor_parser -C -r /etc/apparmor.d/usr.sbin.mysqld
+            echo 'FERRY_PXC_RESTORE_MYSQL_APPARMOR=1' >> "$GITHUB_ENV"
+          fi
+      - name: Real PXC cluster, partition, restart and data recovery
+        run: python3 scripts/test-pxc-swarm.py
+      - name: Record scope
+        if: always()
+        run: |
+          {
+            echo '### PXC protocol and isolated Swarm verification'
+            echo "Commit: $GITHUB_SHA; run: $GITHUB_RUN_ID"
+            echo 'Three nested Docker daemons share one host kernel.'
+            echo 'Direct Swarm experiment, not Ferry API/SSH/Agent or production certification.'
+            echo 'No cross-host volume migration, production TLS, proxy HA, backup restore or physical-host quorum certification.'
+            if [ -f pxc-evidence/summary.md ]; then cat pxc-evidence/summary.md; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pxc-${{ matrix.pxc }}-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            pxc-evidence/acceptance.json
+            pxc-evidence/summary.md
+            pxc-evidence/*.log
+      - name: Restore host MySQL AppArmor profile
+        if: always() && env.FERRY_PXC_RESTORE_MYSQL_APPARMOR == '1'
+        run: sudo apparmor_parser -r /etc/apparmor.d/usr.sbin.mysqld
+
+  # Desktop updater service policy (was desktop-updater.yml)
+  desktop-updater:
+    if: inputs.suite == 'all' || inputs.suite == 'desktop-updater'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-update-service
+      - run: python scripts/test-desktop-update-policy.py

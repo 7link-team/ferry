@@ -1,0 +1,49 @@
+name: Actions housekeeping
+
+# GitHub keeps listing a workflow in the Actions tab while it has runs, even
+# after its file is deleted. This removes the runs of workflows whose file no
+# longer exists on main, so only current workflows stay listed. Runs of
+# existing workflows are never touched.
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/**"]
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: actions-housekeeping
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Delete the runs of removed workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          workflows=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows?per_page=100" \
+            --jq '.workflows[] | "\(.id) \(.path)"')
+          while read -r id path; do
+            # Only workflow files; GitHub's own dynamic workflows have other paths.
+            case "$path" in .github/workflows/*) ;; *) continue ;; esac
+            [ ! -e "$path" ] || continue
+            # Collect first: deleting while paging would shift the pages.
+            runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/$id/runs?per_page=100" \
+              --jq '.workflow_runs[].id')
+            count=$(printf '%s\n' "$runs" | grep -c . || true)
+            echo "$path: deleting $count runs"
+            for run in $runs; do
+              # A run still in progress cannot be deleted; the next pass gets it.
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/runs/$run" --silent \
+                || echo "::warning::run $run of $path was not deleted"
+            done
+          done <<< "$workflows"

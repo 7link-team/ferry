@@ -168,7 +168,7 @@ FERRY_PXC_LAB=1 FERRY_PXC_OUTPUT=ha-evidence/pxc \
   .venv-ha/bin/python scripts/test-pxc-swarm.py
 ```
 
-Ferry多实例复用 `scripts/test-cluster.mjs`；设置 `FERRY_BINARY`、`RUNNER_BINARY`、`NATS_SERVER_BINARY` 指向本机已构建程序，`KEEP_CLUSTER_TEST_DATA=1` 保留隔离日志。开启 `FERRY_TEST_CLUSTER_EXECUTIONS=1` 并提供匹配的 `ACTIONS_WORKER_DIR` 后，另验四实例调度租约和取消清理；未启用该段时，不把基础段PASS当作执行协调段通过。CI入口分别为 `ha-topology-acceptance.yml`、`pxc-acceptance.yml`；实验脚本拒绝未显式开启实验标识的执行。
+Ferry多实例复用 `scripts/test-cluster.mjs`；设置 `FERRY_BINARY`、`RUNNER_BINARY`、`NATS_SERVER_BINARY` 指向本机已构建程序，`KEEP_CLUSTER_TEST_DATA=1` 保留隔离日志。开启 `FERRY_TEST_CLUSTER_EXECUTIONS=1` 并提供匹配的 `ACTIONS_WORKER_DIR` 后，另验四实例调度租约和取消清理；未启用该段时，不把基础段PASS当作执行协调段通过。CI入口为 `extended-acceptance.yml`（手动运行，suite 选 `ha-topologies`、`pxc`）；实验脚本拒绝未显式开启实验标识的执行。
 
 ## 10. 服务与驱动的兼容验收契约
 
@@ -276,7 +276,7 @@ UI复用现有模板Tab和CRUD表单；新增统一目录/版本差异页面时�
 | Linux本机Ferry/Runner + PostgreSQL + 原生NATS三节点 + SeaweedFS S3 | 待执行CI：共享SQL真实创建/回读与执行段；A上传/C校验/B范围读取，跨空间404；S3停机读写失败，原存储返回后原文件一致、失败上传可重试；SQL停机读/写均5xx，返回后无虚假写入、身份/连接池/命令/文件恢复，Ferry进程不重启 | PostgreSQL自身HA、对象存储HA、生产TLS/认证、反向代理入口HA |
 | Linux本机Ferry/Runner + MySQL + 原生NATS三节点 + SeaweedFS S3 | 与PostgreSQL相同规则，独立数据库和容器，不能继承另一数据库的结果 | MySQL自身HA、PXC兼容、物理多机与卷迁移 |
 
-新增脚本的本机回归：同一脚本SHA256 `979333c2516dfb3f24854cebbad37ea06f5fa774d14d66f4ed467d1bb3cbfef9`，单broker模式133.32秒exit0，三broker开启执行协调193.93秒exit0。后者另验四Ferry调度进程共享全局并发槽、活租约超过30秒仍保留、跨实例取消等待远端清理以及两条实际命令副作用各一次。各独立目录为JKBnwE和aesD0f，完整位置与二进制/worker摘要见`ferry-{single-broker-regression-20261108,nats3-executions-20261108}-provenance.json`；这些本机程序沿用前述构建，不冒充Linux源码构建结果。CI入口为`ferry-dependency-acceptance.yml`；首轮提交9ba9bed、run42466384991，构建成功，数据库两组结果待收取。
+新增脚本的本机回归：同一脚本SHA256 `979333c2516dfb3f24854cebbad37ea06f5fa774d14d66f4ed467d1bb3cbfef9`，单broker模式133.32秒exit0，三broker开启执行协调193.93秒exit0。后者另验四Ferry调度进程共享全局并发槽、活租约超过30秒仍保留、跨实例取消等待远端清理以及两条实际命令副作用各一次。各独立目录为JKBnwE和aesD0f，完整位置与二进制/worker摘要见`ferry-{single-broker-regression-20261108,nats3-executions-20261108}-provenance.json`；这些本机程序沿用前述构建，不冒充Linux源码构建结果。CI入口为`extended-acceptance.yml`（suite 选 `dependencies`；原 `ferry-dependency-acceptance.yml`）；首轮提交9ba9bed、run42466384991，构建成功，数据库两组结果待收取。
 
 新入口`test-cluster-dependencies.py`只操作本次随机前缀和所有权标签匹配的SQL/S3容器，不使用宿主已有服务；只初始化独立测试数据库与bucket，凭据每次随机生成。临时故障控制命令仅由测试启动器提供，产品不新增执行接口。容器发布使用本次选定的固定回环端口，重启保留原卷；镜像启动前解析成实际digest并记录。CI先由当前提交编译server/Runner/Actions worker和固定版本NATS，归档哈希核对后按两种SQL分别执行；不以下载的旧版本冒充本次源码构建。
 
