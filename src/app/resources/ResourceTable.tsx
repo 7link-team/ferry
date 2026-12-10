@@ -197,16 +197,20 @@ export function ResourceTable<T>({
   const [pendingAction,setPendingAction]=useState<{action:RowAction<T>;row:T}>();
   const [pendingDelete, setPendingDelete] = useState<{ action: string; actionKey?: string | undefined; target: string; run: () => Promise<void> }>();
 
+  // Parents often rebuild `fixed`/`conditions` on every render; compare them by
+  // value so a re-render (for example the refresh countdown) never refetches.
+  const fixed = useValueStable(config.fixed);
+  const stableConditions = useValueStable(conditions);
   const params = useMemo(
     () => ({
-      ...conditions,
-      ...config.fixed,
+      ...stableConditions,
+      ...fixed,
       ...Object.fromEntries(Object.entries(committed).filter(([, v]) => v !== "")),
       page: grouped ? 1 : page,
       page_size: grouped ? 100 : pageSize,
       ...(sort ? { sort } : {}),
     }),
-    [conditions, config.fixed, committed, grouped ? 1 : page, grouped ? 100 : pageSize, sort, grouped],
+    [stableConditions, fixed, committed, grouped ? 1 : page, grouped ? 100 : pageSize, sort, grouped],
   );
 
   const load = useCallback(
@@ -700,4 +704,11 @@ export function writeFilters(values: Record<string, string>, prefix?: string) {
   params.delete("at");
   const search = params.toString();
   history.replaceState(history.state, "", `${location.pathname}${search ? `?${search}` : ""}`);
+}
+
+/** Keep the previous reference while the JSON value is unchanged. */
+function useValueStable<V>(value: V): V {
+  const ref = useRef(value);
+  if (ref.current !== value && JSON.stringify(ref.current) !== JSON.stringify(value)) ref.current = value;
+  return ref.current;
 }

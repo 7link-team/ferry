@@ -163,3 +163,18 @@ it("isolates pending actions to their own row/button and allows concurrent probe
   await act(async () => finish.get("2")!());
   expect(probes().every(button => !button.disabled)).toBe(true);
 });
+
+it("does not reload when the parent re-renders with equal but newly built filters", async () => {
+  const build = (): ListConfig<{id:string;name:string}> => ({
+    resource:"hosts", rowKey:row=>row.id, columns:[{key:"name",label:"Name"}], toolbar:{create:false},
+    fixed:{group_id:"g1"},
+  });
+  const conditions = () => ({ since: "2026-12-01" });
+  await act(async()=>root.render(<ResourceTable config={build()} conditions={conditions()} workspace="ops" permissions={new Set()} />));
+  expect(listResource).toHaveBeenCalledTimes(1);
+  for (let i = 0; i < 3; i++) await act(async()=>root.render(<ResourceTable config={build()} conditions={conditions()} workspace="ops" permissions={new Set()} />));
+  expect(listResource).toHaveBeenCalledTimes(1);
+  await act(async()=>root.render(<ResourceTable config={{...build(), fixed:{group_id:"g2"}}} conditions={conditions()} workspace="ops" permissions={new Set()} />));
+  expect(listResource).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(listResource).mock.calls[1]![2]).toMatchObject({ group_id: "g2", since: "2026-12-01" });
+});
