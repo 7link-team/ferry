@@ -127,8 +127,10 @@ export function SchemesView({ workspace }: { workspace: string }) {
     <p className="max-w-3xl text-sm text-muted-foreground">{ct("schemes.help")}</p>
     <div role="tablist" aria-label={ct("schemes.editing")} className="flex min-w-0 gap-1 overflow-x-auto border-b">
       {KINDS.map(k => <button key={k} type="button" role="tab" id={`schemes-tab-${k}`} aria-controls="schemes-panel" aria-selected={kind === k} data-kind-tab={k} onClick={() => switchKind(k)}
-        className={cn("-mb-px inline-flex min-h-11 shrink-0 items-center gap-1.5 border-b-2 px-3 text-sm sm:min-h-10", kind === k ? "border-primary font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}>
-        <KindIcon kind={k} className="size-4" />{ct(`kind.${k}`)}
+        className={cn("relative inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-t-md px-3 text-sm font-medium transition-colors sm:min-h-10",
+          "after:absolute after:inset-x-2 after:-bottom-px after:h-[3px] after:rounded-full after:transition-colors",
+          kind === k ? "text-foreground after:bg-primary" : "text-muted-foreground after:bg-transparent hover:bg-accent/60 hover:text-foreground")}>
+        <KindIcon kind={k} className={cn("size-4", kind !== k && "opacity-70")} />{ct(`kind.${k}`)}
       </button>)}
     </div>
     <div role="tabpanel" id="schemes-panel" aria-labelledby={`schemes-tab-${kind}`} className="flex min-w-0 flex-col gap-4">
