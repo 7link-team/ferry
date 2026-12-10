@@ -318,7 +318,8 @@ jobs:
           MYSQL_PWD: integration-only-password
           PGPASSWORD: integration-only-password
         run: |
-          cp target/debug/ferry-server "$RUNNER_TEMP/release-new-server"
+          # The step above leaves its old build in target/; use the saved current build.
+          cp "$RUNNER_TEMP/new-server" "$RUNNER_TEMP/release-new-server"
           current=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
           previous=$(git ls-remote --tags --refs origin 'v*' | sed 's#.*refs/tags/##' \
             | python3 .github/scripts/previous-release.py "$current")
