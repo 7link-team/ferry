@@ -107,7 +107,7 @@ pub async fn check_update(
     let _busy = state.begin()?;
     *state.pending.lock().await = None;
     let current = app.package_info().version.clone();
-    let channel = channel(&app)?;
+    let channel = channel(&app)?.for_version(&current);
     let releases: Vec<Release> = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()

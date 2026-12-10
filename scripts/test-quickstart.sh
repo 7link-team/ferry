@@ -14,7 +14,7 @@ while [ "\$#" -gt 0 ]; do
 done
 printf '%s\n' "\$url" >> "$work/curl.log"
 case "\$url" in
-    https://github.com/*/releases.atom) [ -z "\${ATOM_DOWN:-}" ] || exit 22; printf '<feed><entry><link rel="alternate" href="https://github.com/o/r/releases/tag/v9.9.9"/></entry><entry><link href="https://github.com/o/r/releases/tag/v9.9.1"/></entry></feed>' > "\$out" ;;
+    https://github.com/*/releases.atom) [ -z "\${ATOM_DOWN:-}" ] || exit 22; printf '<feed>%s<entry><link rel="alternate" href="https://github.com/o/r/releases/tag/v9.9.9"/></entry><entry><link href="https://github.com/o/r/releases/tag/v9.9.1"/></entry></feed>' "\${NEWER_PRERELEASE:+<entry><link href=\"https://github.com/o/r/releases/tag/\$NEWER_PRERELEASE\"/></entry>}" > "\$out" ;;
     https://api.github.com/repos/*/releases*) printf '[{"tag_name": "v9.9.6", "prerelease": true}]' > "\$out" ;;
     https://github.com/*/releases/download/*/runner-update.json*)
         case "\$url" in */\${UNPUBLISHED_VERSION:-no-version}/*) exit 22 ;; esac
@@ -156,6 +156,10 @@ check 'has "$work/fallback/.env.production" "FERRY_IMAGE=ghcr.io/7link-team/ferr
 check 'has "$work/published-fallback/.env.production" "FERRY_IMAGE=ghcr.io/7link-team/ferry-server:v9.9.1" && [ ! -e "$work/published-fallback/.release-catalog" ]' 'skips Atom tags whose Runner release assets have not been published'
 (export UNSIGNED_VERSION=v9.9.9; run --dir signed-fallback --init-only >/dev/null)
 check 'has "$work/signed-fallback/.env.production" "FERRY_IMAGE=ghcr.io/7link-team/ferry-server:v9.9.1"' 'does not auto-select a partially published catalog missing its signature'
+(export NEWER_PRERELEASE=v9.10.0-beta; run --dir stable-first --init-only >/dev/null)
+check 'has "$work/stable-first/.env.production" "FERRY_IMAGE=ghcr.io/7link-team/ferry-server:v9.9.9"' 'prefers the newest stable release over a newer prerelease'
+(export NEWER_PRERELEASE=v9.10.0-beta UNPUBLISHED_VERSION=v9.9.9; run --dir stable-published-first --init-only >/dev/null)
+check 'has "$work/stable-published-first/.env.production" "FERRY_IMAGE=ghcr.io/7link-team/ferry-server:v9.9.1"' 'still prefers an older published stable release over a prerelease'
 
 # External TLS keeps the application HTTP origin and has no local TLS proxy.
 run --dir tunnel --proxy-domain Ops.Example.COM --proxy-domain ops.example.org --init-only >/dev/null

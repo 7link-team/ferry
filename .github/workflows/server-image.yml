@@ -1,8 +1,8 @@
 name: Server container
 
 # Images are built only for version tags. The registry keeps only version
-# images (vX.Y.Z) and `latest`, which points at the newest released version;
-# commits on main never produce an image.
+# images (vX.Y.Z) and `latest`, which points at the newest stable release
+# (or the newest 0.x release before 1.0); commits on main never produce an image.
 on:
   push:
     tags: ["v*"]
@@ -132,7 +132,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Publish the version and move latest to it
+      - name: Publish the version and move latest to a stable one
         id: publish
         shell: bash
         run: |
@@ -145,8 +145,16 @@ jobs:
             exit 0
           fi
           grep -Eqi 'not found|manifest_unknown|manifest unknown' inspect-error.txt || { cat inspect-error.txt; exit 1; }
-          docker buildx imagetools create --tag "$IMAGE:$RELEASE_TAG" --tag "$IMAGE:latest" \
-            "$IMAGE@$amd64" "$IMAGE@$arm64"
+          # `latest` is what Compose deployments pull by default, so from 1.0 on
+          # only a stable release moves it. Every 0.x release is a prerelease
+          # and keeps moving it until the first stable release exists.
+          tags=(--tag "$IMAGE:$RELEASE_TAG")
+          case "$RELEASE_TAG" in
+            v0.*) tags+=(--tag "$IMAGE:latest") ;;
+            *-*) echo "::notice::$RELEASE_TAG is a prerelease; latest stays on the newest stable release" ;;
+            *) tags+=(--tag "$IMAGE:latest") ;;
+          esac
+          docker buildx imagetools create "${tags[@]}" "$IMAGE@$amd64" "$IMAGE@$arm64"
           docker buildx imagetools inspect "$IMAGE:$RELEASE_TAG" --raw > version.json
           jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"]' version.json
           docker buildx imagetools inspect "$IMAGE:$RELEASE_TAG"

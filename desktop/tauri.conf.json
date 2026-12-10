@@ -63,7 +63,7 @@
     },
     "release": {
       "repository": "7link-team/ferry",
-      "includePrereleases": true,
+      "includePrereleases": false,
       "mobile": {
         "packageName": "ferry",
         "iosDistributionUrl": null

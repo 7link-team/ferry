@@ -158,11 +158,23 @@ resolve_latest() {
     # The feed avoids the anonymous API quota but also lists unreleased tags.
     # Require the signed runner catalog before automatically selecting a tag;
     # its signature is verified by the server during agent installation.
+    # A stable release wins over any newer prerelease; a prerelease is only
+    # picked while no stable release has been published.
     if fetch "https://github.com/$repository/releases.atom" .releases 2>/dev/null; then
-        for candidate in $(tr '<' '\n' < .releases | sed -n 's#.*/releases/tag/\(v[^"]*\)".*#\1#p'); do
-            case "$candidate" in *[!A-Za-z0-9.+-]*) continue ;; v[0-9]*) ;; *) continue ;; esac
-            if published_release "$candidate"; then version=$candidate; break; fi
+        candidates=$(tr '<' '\n' < .releases | sed -n 's#.*/releases/tag/\(v[^"]*\)".*#\1#p')
+        for pass in stable prerelease; do
+            for candidate in $candidates; do
+                case "$candidate" in *[!A-Za-z0-9.+-]*) continue ;; v[0-9]*) ;; *) continue ;; esac
+                case "$candidate" in *-*) kind=prerelease ;; *) kind=stable ;; esac
+                [ "$kind" = "$pass" ] || continue
+                if published_release "$candidate"; then version=$candidate; break 2; fi
+            done
         done
+    fi
+    # The API's "latest" release already excludes prereleases.
+    if [ -z "$version" ] && fetch "https://api.github.com/repos/$repository/releases/latest" .releases 2>/dev/null; then
+        version=$(sed -n 's/.*"tag_name": *"\(v[^"]*\)".*/\1/p' .releases | head -n 1)
+        case "$version" in *[!A-Za-z0-9.+-]*) version= ;; v[0-9]*) published_release "$version" || version= ;; *) version= ;; esac
     fi
     if [ -z "$version" ] && fetch "https://api.github.com/repos/$repository/releases?per_page=1" .releases 2>/dev/null; then
         version=$(sed -n 's/.*"tag_name": *"\(v[^"]*\)".*/\1/p' .releases | head -n 1)

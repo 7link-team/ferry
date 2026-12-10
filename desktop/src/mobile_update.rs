@@ -169,8 +169,10 @@ pub(crate) mod native {
         let mut pending = state.0.try_lock().map_err(|_| "update_busy")?;
         *pending = None;
         let app = window.app_handle();
-        let channel = crate::release::channel(app).map_err(|_| "update_unavailable")?;
         let current = &app.package_info().version;
+        let channel = crate::release::channel(app)
+            .map_err(|_| "update_unavailable")?
+            .for_version(current);
         let mut releases = Vec::new();
         // Follow complete pages, rather than reporting up-to-date from a partial list.
         for page in 1.. {
