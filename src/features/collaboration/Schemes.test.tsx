@@ -108,12 +108,16 @@ it("drafts from a sentence into the editor and saves only on Save", async () => 
   vi.stubGlobal("fetch", fetch);
   await act(async () => root.render(<SchemesView workspace="1" />));
   await act(async () => {});
+  expect(host.querySelector("#draft-fields")).toBeNull();
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-open-draft="draft-fields"]')!.click());
   const box = host.querySelector<HTMLInputElement>("#draft-fields")!;
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, "Customer (text, required, max 100), Region: APAC/EMEA"); box.dispatchEvent(new Event("input", { bubbles: true })); });
   await act(async () => host.querySelector<HTMLButtonElement>('[data-draft="draft-fields"]')!.click());
   expect(host.querySelectorAll("[data-field-row]")).toHaveLength(2);
   expect(host.querySelector("[data-drafted]")).not.toBeNull();
   expect(fetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
+  expect(host.querySelector("[data-unsaved]")).not.toBeNull();
+  expect(host.querySelector('[data-kind-tab="task"]')!.getAttribute("aria-selected")).toBe("true");
   await act(async () => host.querySelector<HTMLButtonElement>("[data-save-scheme]")!.click());
   const put = fetch.mock.calls.find(([, init]) => init?.method === "PUT")!;
   expect(String(put[0])).toMatch(/\/work-item-schemes\/task$/);
@@ -131,4 +135,26 @@ it("starts a custom workflow from the built-in one and keys new rows", () => {
   expect(fieldsOf([{ ...field({ key: "", name: " Region ", type: "select" }), optionsText: "APAC / EMEA, APAC" }])).toEqual([
     { key: "region", name: "Region", type: "select", required: false, max_length: 0, options: ["APAC", "EMEA"] },
   ]);
+});
+
+it("switches a type to custom statuses and edits where each one can move", async () => {
+  const scheme = (kind: Scheme["kind"]): Scheme => ({ kind, fields: [], workflow: null, updated_at: 0 });
+  const fetch = vi.fn(async (_url: string, init?: RequestInit) => init?.method === "PUT"
+    ? json({ ...scheme("task"), ...JSON.parse(String(init.body)) })
+    : json({ items: (["goal", "requirement", "task", "defect"] as const).map(scheme), can_manage: true }));
+  vi.stubGlobal("fetch", fetch);
+  await act(async () => root.render(<SchemesView workspace="1" />));
+  await act(async () => {});
+  expect(host.querySelector("[data-flow-preview]")).not.toBeNull();
+  await act(async () => host.querySelector<HTMLInputElement>('[data-workflow-mode="custom"]')!.click());
+  expect(host.querySelector("[data-flow-preview]")).toBeNull();
+  expect(host.querySelectorAll("[data-status-row]")).toHaveLength(5);
+  // todo -> review is not a default move; allow it.
+  const todoToReview = host.querySelector<HTMLButtonElement>('[data-move-cell="0-2"]')!;
+  expect(todoToReview.getAttribute("aria-pressed")).toBe("false");
+  await act(async () => todoToReview.click());
+  expect(todoToReview.getAttribute("aria-pressed")).toBe("true");
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-save-scheme]")!.click());
+  const put = fetch.mock.calls.find(([, init]) => init?.method === "PUT")!;
+  expect(JSON.parse(String(put[1]!.body)).workflow.transitions).toContainEqual({ from: "todo", to: "review" });
 });
