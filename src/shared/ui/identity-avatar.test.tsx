@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
-import { AvatarEditor, IdentityAvatar, avatarHash, avatarLook, distinctSeeds, illustrationSource, lookDistance } from "./identity-avatar";
+import { AvatarEditor, IdentityAvatar, SEED_VERSION, avatarHash, avatarLook, distinctSeeds, illustrationSource, lookDistance } from "./identity-avatar";
 
 it("generates stable distinct human and robot avatars without network requests", () => {
   const human = renderToStaticMarkup(<IdentityAvatar id="1" name="User" kind="user" />);
@@ -59,8 +59,9 @@ it("rejects an unsupported upload without changing the saved avatar", async () =
 });
 
 it("keeps offering clearly different looks, even where a style has few haircuts", () => {
-  let n = 0; const seed = () => `seed-${n++}`;
-  for (const [style, gender] of [["portrait", "female"], ["portrait", "male"], ["lorelei", "neutral"], ["notionists", "male"], ["pixel", "neutral"]] as const) {
+  let n = 0;
+  for (const [style, gender, prefix] of [["portrait", "female", ""], ["portrait", "male", ""], ["portrait", "female", SEED_VERSION], ["lorelei", "neutral", ""], ["notionists", "male", ""], ["pixel", "neutral", ""], ["pixel", "neutral", SEED_VERSION]] as const) {
+    const seed = () => `${prefix}seed-${n++}`;
     const shown: ReturnType<typeof avatarLook>[] = [];
     // Ten batches in a row: no repeats, and the first batches are far apart.
     for (let batch = 0; batch < 10; batch++) {
@@ -90,4 +91,23 @@ it("offers a batch of candidates, picks one, and shuffles to new ones", async ()
     expect(second).toHaveLength(8);
     expect(second.filter(html => first.includes(html))).toHaveLength(0);
   } finally { await act(async () => root.unmount()); host.remove(); }
+});
+
+it("draws new seeds from wider palettes and robot parts while old seeds keep their look", () => {
+  const [fresh] = distinctSeeds({ kind: "user", id: "1", style: "portrait", gender: "neutral", count: 1 });
+  expect(fresh!.seed.startsWith(SEED_VERSION)).toBe(true);
+  // New flat portraits: natural skin, no near-white candy hair, no bald heads unless masculine.
+  const skins = new Set<string>(), hair = new Set<string>();
+  for (let i = 0; i < 200; i++) {
+    const look = avatarLook("user", "1", { style: "portrait", gender: "neutral", seed: `${SEED_VERSION}${i}` });
+    skins.add(String(look.baseColor)); hair.add(String(look.hair));
+  }
+  expect(skins.size).toBeGreaterThanOrEqual(6);
+  expect(hair.has("mrClean")).toBe(false);
+  // New robots vary in head, eyes, mouth and antenna, not only colour.
+  const robots = new Set<string>();
+  for (let i = 0; i < 300; i++) { const look = avatarLook("agent", "1", { style: "pixel", gender: "neutral", seed: `${SEED_VERSION}${i}` }); robots.add(`${look.head}${look.eyes}${look.mouth}${look.antenna}`); }
+  expect(robots.size).toBeGreaterThan(150);
+  const robot = renderToStaticMarkup(<IdentityAvatar id="1" name="Bot" kind="agent" value={{ style: "pixel", gender: "neutral", seed: `${SEED_VERSION}7` }} />);
+  expect(robot).toContain('shape-rendering="crispEdges"');
 });
