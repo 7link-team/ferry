@@ -1,0 +1,48 @@
+frontend catalogs=20 keys=5970 (x6 locales = 35820 cells)
+server namespaces=14 keys=2221 (x6 = 13326 cells)
+frontend placeholder-mismatch     3
+frontend same-as-en(info)         397
+server   same-as-en(info)         14
+--- details (non-info) ---
+frontend | collaboration.json | placeholder-mismatch | ms-MY | plan.dependencyConflict | en=['{{to}}', '{{from}}', '{{count}}', '{{from}}'] ms-MY=['{{to}}', '{{from}}', '{{count}}']
+frontend | notifications.json | placeholder-mismatch | zh-CN | templateHelp | en=['{{variable_name}}'] zh-CN=['{{变量名}}']
+frontend | notifications.json | placeholder-mismatch | zh-TW | templateHelp | en=['{{variable_name}}'] zh-TW=['{{變數名稱}}']
+--- same-as-en(info) by file/locale ---
+frontend collaboration.json ja-JP 3
+frontend collaboration.json ko-KR 3
+frontend collaboration.json ms-MY 3
+frontend collaboration.json zh-CN 1
+frontend collaboration.json zh-TW 1
+frontend common-domain.json ja-JP 2
+frontend common-domain.json ko-KR 2
+frontend common-domain.json ms-MY 1
+frontend execution-domain.json ms-MY 1
+frontend host-repository-domain.json ja-JP 4
+frontend host-repository-domain.json ko-KR 2
+frontend host-repository-domain.json ms-MY 2
+frontend host-repository-domain.json zh-CN 1
+frontend host-repository-domain.json zh-TW 1
+frontend models.json ja-JP 4
+frontend models.json ko-KR 5
+frontend models.json ms-MY 5
+frontend models.json zh-CN 4
+frontend models.json zh-TW 4
+frontend monitoring.json ja-JP 1
+frontend monitoring.json ko-KR 1
+frontend notifications.json ja-JP 1
+frontend notifications.json ko-KR 1
+frontend resource-domain.json ja-JP 84
+frontend resource-domain.json ko-KR 85
+frontend resource-domain.json ms-MY 82
+frontend resource-domain.json zh-CN 12
+frontend resource-domain.json zh-TW 12
+frontend workflow-domain.json ja-JP 23
+frontend workflow-domain.json ko-KR 23
+frontend workflow-domain.json ms-MY 23
+server models ko-KR 2
+server models ms-MY 2
+server repository ja-JP 1
+server repository ko-KR 3
+server repository ms-MY 4
+server repository zh-CN 1
+server repository zh-TW 1

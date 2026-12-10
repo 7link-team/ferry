@@ -1,0 +1,8 @@
+candidate bac200962b4f1eef59163cf1f376e015f29b822b 2026-12-10T10:24:12+08:00
+fmt rc=0 6s
+platform-tools rc=0 17s
+typecheck rc=0 20s
+vitest rc=1 123s
+build rc=0 165s
+cargo-test rc=0 1091s
+cargo-check-all rc=0 92s

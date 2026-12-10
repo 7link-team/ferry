@@ -1,0 +1,7 @@
+total 185
+resource-domain.json 57 [('template.fileHelp', '例如 nginx.conf、application.yml 或 .toml 的內容，使用 {{ .V'), ('platform.fileStorage', '文件存储'), ('platform.storageHelp', '统一存储节点工作流文件和构建产物；S3 配置加密保存，保存前校验读写删除。环境变量优先；已有文件时需')]
+monitoring.json 53 [('overview', '应用健康'), ('role', '对象层次'), ('entry', '应用入口')]
+server:monitoring-zh-TW.json 53 [('monitoring.overview', '应用健康'), ('monitoring.role', '对象层次'), ('monitoring.entry', '应用入口')]
+workflow-domain.json 20 [('integration.page', '页码'), ('execution.location', '执行位置'), ('execution.defaults', '默认执行位置')]
+server:auth-zh-TW.json 1 [('platform.storageChangeRequiresMigration', '存储位置已有文件需先迁移；集群仅支持 S3；环境变量配置须在服务器修改。')]
+server:execution-zh-TW.json 1 [('workflow.hostTargetRequired', '请选择节点或工作流的执行主机。')]

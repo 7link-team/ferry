@@ -1,0 +1,3352 @@
+{
+ "stats": {
+  "agents.json": 77,
+  "collaboration.json": 800,
+  "common-domain.json": 428,
+  "conversations.json": 397,
+  "execution-domain.json": 231,
+  "files.json": 155,
+  "holes.json": 106,
+  "host-repository-domain.json": 504,
+  "identity.json": 20,
+  "insight-domain.json": 253,
+  "models.json": 143,
+  "monitoring.json": 164,
+  "notifications.json": 85,
+  "otp.json": 39,
+  "resource-domain.json": 1405,
+  "security.json": 58,
+  "theme.json": 82,
+  "typed-domain.json": 151,
+  "workflow-domain.json": 839,
+  "<locale>.json": 33,
+  "server:<locale>": 19,
+  "server:agents": 28,
+  "server:auth": 190,
+  "server:collaboration": 100,
+  "server:conversations": 74,
+  "server:deployment": 317,
+  "server:execution": 264,
+  "server:holes": 32,
+  "server:models": 55,
+  "server:monitoring": 131,
+  "server:reports": 23,
+  "server:repository": 868,
+  "server:reviews": 14,
+  "server:runner": 106
+ },
+ "rows": [
+  [
+   "frontend",
+   "collaboration.json",
+   "same-as-en(info)",
+   "zh-CN",
+   "knowledge.versionBy",
+   "{{name}} · {{time}}"
+  ],
+  [
+   "frontend",
+   "collaboration.json",
+   "same-as-en(info)",
+   "zh-TW",
+   "knowledge.versionBy",
+   "{{name}} · {{time}}"
+  ],
+  [
+   "frontend",
+   "collaboration.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "knowledge.versionBy",
+   "{{name}} · {{time}}"
+  ],
+  [
+   "frontend",
+   "collaboration.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "schemes.fieldsExample",
+   "Customer (text, required, max 100), Budget (number), Region:"
+  ],
+  [
+   "frontend",
+   "collaboration.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "schemes.workflowExample",
+   "Backlog -> Dev -> QA -> Done; QA -> Dev; any -> Cancelled"
+  ],
+  [
+   "frontend",
+   "collaboration.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "knowledge.versionBy",
+   "{{name}} · {{time}}"
+  ],
+  [
+   "frontend",
+   "collaboration.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "schemes.fieldsExample",
+   "Customer (text, required, max 100), Budget (number), Region:"
+  ],
+  [
+   "frontend",
+   "collaboration.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "schemes.workflowExample",
+   "Backlog -> Dev -> QA -> Done; QA -> Dev; any -> Cancelled"
+  ],
+  [
+   "frontend",
+   "collaboration.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "knowledge.versionBy",
+   "{{name}} · {{time}}"
+  ],
+  [
+   "frontend",
+   "collaboration.json",
+   "placeholder-mismatch",
+   "ms-MY",
+   "plan.dependencyConflict",
+   "en=['{{to}}', '{{from}}', '{{count}}', '{{from}}'] ms-MY=['{{to}}', '{{from}}', '{{count}}']"
+  ],
+  [
+   "frontend",
+   "collaboration.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "schemes.fieldsExample",
+   "Customer (text, required, max 100), Budget (number), Region:"
+  ],
+  [
+   "frontend",
+   "collaboration.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "schemes.workflowExample",
+   "Backlog -> Dev -> QA -> Done; QA -> Dev; any -> Cancelled"
+  ],
+  [
+   "frontend",
+   "common-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "terminal.classic",
+   "Classic black"
+  ],
+  [
+   "frontend",
+   "common-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "terminal.palette",
+   "Terminal colors"
+  ],
+  [
+   "frontend",
+   "common-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "terminal.classic",
+   "Classic black"
+  ],
+  [
+   "frontend",
+   "common-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "terminal.palette",
+   "Terminal colors"
+  ],
+  [
+   "frontend",
+   "common-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "transfer.importTitle",
+   "Import data"
+  ],
+  [
+   "frontend",
+   "execution-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "editor.importYaml",
+   "Import YAML"
+  ],
+  [
+   "frontend",
+   "host-repository-domain.json",
+   "same-as-en(info)",
+   "zh-CN",
+   "notification.provider.Google Chat",
+   "Google Chat"
+  ],
+  [
+   "frontend",
+   "host-repository-domain.json",
+   "same-as-en(info)",
+   "zh-TW",
+   "notification.provider.Google Chat",
+   "Google Chat"
+  ],
+  [
+   "frontend",
+   "host-repository-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "notification.bot_token",
+   "Bot Token"
+  ],
+  [
+   "frontend",
+   "host-repository-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "notification.chat_id",
+   "Chat ID"
+  ],
+  [
+   "frontend",
+   "host-repository-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "notification.provider.Google Chat",
+   "Google Chat"
+  ],
+  [
+   "frontend",
+   "host-repository-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "notification.webhookUrl",
+   "Webhook URL"
+  ],
+  [
+   "frontend",
+   "host-repository-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "notification.provider.Google Chat",
+   "Google Chat"
+  ],
+  [
+   "frontend",
+   "host-repository-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "notification.webhookUrl",
+   "Webhook URL"
+  ],
+  [
+   "frontend",
+   "host-repository-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "host.068",
+   "Terminal 1"
+  ],
+  [
+   "frontend",
+   "host-repository-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "notification.provider.Google Chat",
+   "Google Chat"
+  ],
+  [
+   "frontend",
+   "models.json",
+   "same-as-en(info)",
+   "zh-CN",
+   "format.anthropic",
+   "Anthropic Messages"
+  ],
+  [
+   "frontend",
+   "models.json",
+   "same-as-en(info)",
+   "zh-CN",
+   "format.gemini",
+   "Google Gemini"
+  ],
+  [
+   "frontend",
+   "models.json",
+   "same-as-en(info)",
+   "zh-CN",
+   "format.openai_chat",
+   "OpenAI Chat Completions"
+  ],
+  [
+   "frontend",
+   "models.json",
+   "same-as-en(info)",
+   "zh-CN",
+   "format.openai_responses",
+   "OpenAI Responses"
+  ],
+  [
+   "frontend",
+   "models.json",
+   "same-as-en(info)",
+   "zh-TW",
+   "format.anthropic",
+   "Anthropic Messages"
+  ],
+  [
+   "frontend",
+   "models.json",
+   "same-as-en(info)",
+   "zh-TW",
+   "format.gemini",
+   "Google Gemini"
+  ],
+  [
+   "frontend",
+   "models.json",
+   "same-as-en(info)",
+   "zh-TW",
+   "format.openai_chat",
+   "OpenAI Chat Completions"
+  ],
+  [
+   "frontend",
+   "models.json",
+   "same-as-en(info)",
+   "zh-TW",
+   "format.openai_responses",
+   "OpenAI Responses"
+  ],
+  [
+   "frontend",
+   "models.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "format.anthropic",
+   "Anthropic Messages"
+  ],
+  [
+   "frontend",
+   "models.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "format.gemini",
+   "Google Gemini"
+  ],
+  [
+   "frontend",
+   "models.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "format.openai_chat",
+   "OpenAI Chat Completions"
+  ],
+  [
+   "frontend",
+   "models.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "format.openai_responses",
+   "OpenAI Responses"
+  ],
+  [
+   "frontend",
+   "models.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "format.anthropic",
+   "Anthropic Messages"
+  ],
+  [
+   "frontend",
+   "models.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "format.gemini",
+   "Google Gemini"
+  ],
+  [
+   "frontend",
+   "models.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "format.openai_chat",
+   "OpenAI Chat Completions"
+  ],
+  [
+   "frontend",
+   "models.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "format.openai_responses",
+   "OpenAI Responses"
+  ],
+  [
+   "frontend",
+   "models.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "nativeCatalogHostFailed",
+   "{{host}}: {{reason}}"
+  ],
+  [
+   "frontend",
+   "models.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "format.anthropic",
+   "Anthropic Messages"
+  ],
+  [
+   "frontend",
+   "models.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "format.gemini",
+   "Google Gemini"
+  ],
+  [
+   "frontend",
+   "models.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "format.openai_chat",
+   "OpenAI Chat Completions"
+  ],
+  [
+   "frontend",
+   "models.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "format.openai_responses",
+   "OpenAI Responses"
+  ],
+  [
+   "frontend",
+   "models.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "nativeCatalogHostFailed",
+   "{{host}}: {{reason}}"
+  ],
+  [
+   "frontend",
+   "monitoring.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "unmonitored_hosts",
+   "Unmonitored deployment hosts"
+  ],
+  [
+   "frontend",
+   "monitoring.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "unmonitored_hosts",
+   "Unmonitored deployment hosts"
+  ],
+  [
+   "frontend",
+   "notifications.json",
+   "placeholder-mismatch",
+   "zh-CN",
+   "templateHelp",
+   "en=['{{variable_name}}'] zh-CN=['{{变量名}}']"
+  ],
+  [
+   "frontend",
+   "notifications.json",
+   "placeholder-mismatch",
+   "zh-TW",
+   "templateHelp",
+   "en=['{{variable_name}}'] zh-TW=['{{變數名稱}}']"
+  ],
+  [
+   "frontend",
+   "notifications.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "webhook",
+   "Webhook URL"
+  ],
+  [
+   "frontend",
+   "notifications.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "webhook",
+   "Webhook URL"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "zh-CN",
+   "blueprintDetails.item",
+   "{{name}} {{index}}"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "zh-CN",
+   "failover.page",
+   "{{page}} / {{pages}}"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "zh-CN",
+   "monitor.worker_id",
+   "Worker ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "zh-CN",
+   "platform.giteaId",
+   "Gitea Client ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "zh-CN",
+   "platform.giteaSecret",
+   "Gitea Client Secret"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "zh-CN",
+   "platform.giteeId",
+   "Gitee Client ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "zh-CN",
+   "platform.giteeSecret",
+   "Gitee Client Secret"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "zh-CN",
+   "platform.githubId",
+   "GitHub Client ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "zh-CN",
+   "platform.githubSecret",
+   "GitHub Client Secret"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "zh-CN",
+   "platform.gitlabId",
+   "GitLab Application ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "zh-CN",
+   "platform.gitlabSecret",
+   "GitLab Secret"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "zh-CN",
+   "wizard.driverCompose",
+   "Docker Compose"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "zh-TW",
+   "blueprintDetails.item",
+   "{{name}} {{index}}"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "zh-TW",
+   "failover.page",
+   "{{page}} / {{pages}}"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "zh-TW",
+   "monitor.worker_id",
+   "Worker ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "zh-TW",
+   "platform.giteaId",
+   "Gitea Client ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "zh-TW",
+   "platform.giteaSecret",
+   "Gitea Client Secret"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "zh-TW",
+   "platform.giteeId",
+   "Gitee Client ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "zh-TW",
+   "platform.giteeSecret",
+   "Gitee Client Secret"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "zh-TW",
+   "platform.githubId",
+   "GitHub Client ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "zh-TW",
+   "platform.githubSecret",
+   "GitHub Client Secret"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "zh-TW",
+   "platform.gitlabId",
+   "GitLab Application ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "zh-TW",
+   "platform.gitlabSecret",
+   "GitLab Secret"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "zh-TW",
+   "wizard.driverCompose",
+   "Docker Compose"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "alert.webhook",
+   "Webhook URL"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "blueprintDetails.item",
+   "{{name}} {{index}}"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "failover.page",
+   "{{page}} / {{pages}}"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.active_users",
+   "Active users"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.artifactBytes",
+   "Build artifact storage"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.artifacts",
+   "Build artifacts"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.assets",
+   "Content files"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.availableTotal",
+   "Available / total"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.avg_ms",
+   "Average response · ms"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.backend",
+   "Database engine"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.bytes",
+   "Storage bytes"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.clients",
+   "Connected clients"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.connections",
+   "Active / maximum connections"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.daily",
+   "Daily activity"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.disk",
+   "Data disk"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.dropped",
+   "Dropped samples · current node"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.elapsed_ms",
+   "Duration · ms"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.estimated_rows",
+   "Estimated rows"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.evictions",
+   "Evicted keys"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.fileAccess",
+   "Recent file accesses · up to 100"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.fileTypes",
+   "Content storage by MIME type"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.file_path",
+   "File resource"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.filesHelp",
+   "Logical file bytes come from the asset and build-artifact ca"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.hitRate",
+   "Cache hit rate"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.idle",
+   "Idle connections"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.inspect",
+   "Browse operational data"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.instance",
+   "Instance information"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.keyPattern",
+   "Key pattern"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.keys",
+   "Key browser"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.lastSample",
+   "Last known sample"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.last_at",
+   "Last access"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.live",
+   "Current sample"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.max_ms",
+   "Maximum response · ms"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.memoryTrend",
+   "Redis memory · current viewing session"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.mime",
+   "MIME type"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.nextScan",
+   "Next scan"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.noSamples",
+   "No samples collected yet."
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.nodePools",
+   "Connection pools by server node"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.onlineUsers",
+   "Online users · 5 minutes"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.ops",
+   "Operations / second"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.page_views",
+   "Page views"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.poolTrend",
+   "Active connections · current viewing session"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.readonly",
+   "Read only · up to 100 rows"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.redisHelp",
+   "Uses bounded SCAN, TYPE and TTL. TTL -1 means no expiration;"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.redisUnavailable",
+   "Redis is configured but unavailable, or the monitoring accou"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.registered",
+   "New registrations"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.response_bytes",
+   "Response bytes"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.slow",
+   "Slow executions"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.slowlog",
+   "Slow log entries"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.sql",
+   "SQL execution statistics"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.status",
+   "HTTP status"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.tables",
+   "Database tables"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.template",
+   "SQL template"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.topFiles",
+   "Most accessed files · Top 100"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.topRoutes",
+   "Most accessed routes · Top 100"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.ttl",
+   "TTL · seconds"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.usageHelp",
+   "UTC calendar periods. Active users are distinct authenticate"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.user_id",
+   "User ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "monitor.worker_id",
+   "Worker ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "platform.fileStorage",
+   "File storage"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "platform.giteaApi",
+   "Gitea API URL"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "platform.giteaId",
+   "Gitea Client ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "platform.giteaSecret",
+   "Gitea Client Secret"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "platform.giteeApi",
+   "Gitee API URL"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "platform.giteeId",
+   "Gitee Client ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "platform.giteeSecret",
+   "Gitee Client Secret"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "platform.githubApi",
+   "GitHub API URL"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "platform.githubId",
+   "GitHub Client ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "platform.githubSecret",
+   "GitHub Client Secret"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "platform.gitlabApi",
+   "GitLab API URL"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "platform.gitlabId",
+   "GitLab Application ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "platform.gitlabSecret",
+   "GitLab Secret"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "platform.oauthApi",
+   "{{name}} API URL"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "platform.server.address",
+   "Reported address / bind"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "platform.server.current",
+   "Current server"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "platform.server.heartbeat",
+   "Last heartbeat"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "platform.server.node",
+   "Server / workerId"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "platform.server.version",
+   "Version / system"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "platform.serverNodes",
+   "Server nodes"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "platform.storageHelp",
+   "Shared storage for workflow files and build artifacts. S3 se"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "platform.storageLocal",
+   "Local files (single server only)"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "platform.storageS3",
+   "S3 (single server or cluster)"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "platform.storageSecretHelp",
+   "Encrypted, never displayed. Leave blank to keep the existing"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "wizard.driverCompose",
+   "Docker Compose"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "alert.webhook",
+   "Webhook URL"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "blueprintDetails.item",
+   "{{name}} {{index}}"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "failover.page",
+   "{{page}} / {{pages}}"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.active_users",
+   "Active users"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.artifactBytes",
+   "Build artifact storage"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.artifacts",
+   "Build artifacts"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.assets",
+   "Content files"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.availableTotal",
+   "Available / total"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.avg_ms",
+   "Average response · ms"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.backend",
+   "Database engine"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.bytes",
+   "Storage bytes"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.clients",
+   "Connected clients"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.connections",
+   "Active / maximum connections"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.daily",
+   "Daily activity"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.disk",
+   "Data disk"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.dropped",
+   "Dropped samples · current node"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.elapsed_ms",
+   "Duration · ms"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.estimated_rows",
+   "Estimated rows"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.evictions",
+   "Evicted keys"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.fileAccess",
+   "Recent file accesses · up to 100"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.fileTypes",
+   "Content storage by MIME type"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.file_path",
+   "File resource"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.filesHelp",
+   "Logical file bytes come from the asset and build-artifact ca"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.hitRate",
+   "Cache hit rate"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.idle",
+   "Idle connections"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.inspect",
+   "Browse operational data"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.instance",
+   "Instance information"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.keyPattern",
+   "Key pattern"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.keys",
+   "Key browser"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.lastSample",
+   "Last known sample"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.last_at",
+   "Last access"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.live",
+   "Current sample"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.max_ms",
+   "Maximum response · ms"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.memoryTrend",
+   "Redis memory · current viewing session"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.mime",
+   "MIME type"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.nextScan",
+   "Next scan"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.noSamples",
+   "No samples collected yet."
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.nodePools",
+   "Connection pools by server node"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.onlineUsers",
+   "Online users · 5 minutes"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.ops",
+   "Operations / second"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.page_views",
+   "Page views"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.poolTrend",
+   "Active connections · current viewing session"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.readonly",
+   "Read only · up to 100 rows"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.redisHelp",
+   "Uses bounded SCAN, TYPE and TTL. TTL -1 means no expiration;"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.redisUnavailable",
+   "Redis is configured but unavailable, or the monitoring accou"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.registered",
+   "New registrations"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.response_bytes",
+   "Response bytes"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.slow",
+   "Slow executions"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.slowlog",
+   "Slow log entries"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.sql",
+   "SQL execution statistics"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.status",
+   "HTTP status"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.tables",
+   "Database tables"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.template",
+   "SQL template"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.topFiles",
+   "Most accessed files · Top 100"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.topRoutes",
+   "Most accessed routes · Top 100"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.ttl",
+   "TTL · seconds"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.usageHelp",
+   "UTC calendar periods. Active users are distinct authenticate"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.user_id",
+   "User ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "monitor.worker_id",
+   "Worker ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "platform.fileStorage",
+   "File storage"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "platform.giteaApi",
+   "Gitea API URL"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "platform.giteaId",
+   "Gitea Client ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "platform.giteaSecret",
+   "Gitea Client Secret"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "platform.giteeApi",
+   "Gitee API URL"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "platform.giteeId",
+   "Gitee Client ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "platform.giteeSecret",
+   "Gitee Client Secret"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "platform.githubApi",
+   "GitHub API URL"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "platform.githubId",
+   "GitHub Client ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "platform.githubSecret",
+   "GitHub Client Secret"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "platform.gitlabApi",
+   "GitLab API URL"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "platform.gitlabId",
+   "GitLab Application ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "platform.gitlabSecret",
+   "GitLab Secret"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "platform.oauthApi",
+   "{{name}} API URL"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "platform.server.address",
+   "Reported address / bind"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "platform.server.current",
+   "Current server"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "platform.server.heartbeat",
+   "Last heartbeat"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "platform.server.node",
+   "Server / workerId"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "platform.server.version",
+   "Version / system"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "platform.serverNodes",
+   "Server nodes"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "platform.storageHelp",
+   "Shared storage for workflow files and build artifacts. S3 se"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "platform.storageLocal",
+   "Local files (single server only)"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "platform.storageS3",
+   "S3 (single server or cluster)"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "platform.storageSecretHelp",
+   "Encrypted, never displayed. Leave blank to keep the existing"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "topology.labeled",
+   "{{label}}: {{value}}"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "wizard.driverCompose",
+   "Docker Compose"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "blueprintDetails.item",
+   "{{name}} {{index}}"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "failover.page",
+   "{{page}} / {{pages}}"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.active_users",
+   "Active users"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.artifactBytes",
+   "Build artifact storage"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.artifacts",
+   "Build artifacts"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.assets",
+   "Content files"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.availableTotal",
+   "Available / total"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.avg_ms",
+   "Average response · ms"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.backend",
+   "Database engine"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.bytes",
+   "Storage bytes"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.clients",
+   "Connected clients"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.connections",
+   "Active / maximum connections"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.daily",
+   "Daily activity"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.disk",
+   "Data disk"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.dropped",
+   "Dropped samples · current node"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.elapsed_ms",
+   "Duration · ms"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.estimated_rows",
+   "Estimated rows"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.evictions",
+   "Evicted keys"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.fileAccess",
+   "Recent file accesses · up to 100"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.fileTypes",
+   "Content storage by MIME type"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.file_path",
+   "File resource"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.filesHelp",
+   "Logical file bytes come from the asset and build-artifact ca"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.hitRate",
+   "Cache hit rate"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.idle",
+   "Idle connections"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.inspect",
+   "Browse operational data"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.instance",
+   "Instance information"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.keyPattern",
+   "Key pattern"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.keys",
+   "Key browser"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.lastSample",
+   "Last known sample"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.last_at",
+   "Last access"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.live",
+   "Current sample"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.max_ms",
+   "Maximum response · ms"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.memoryTrend",
+   "Redis memory · current viewing session"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.mime",
+   "MIME type"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.nextScan",
+   "Next scan"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.noSamples",
+   "No samples collected yet."
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.nodePools",
+   "Connection pools by server node"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.onlineUsers",
+   "Online users · 5 minutes"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.ops",
+   "Operations / second"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.page_views",
+   "Page views"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.poolTrend",
+   "Active connections · current viewing session"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.readonly",
+   "Read only · up to 100 rows"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.redisHelp",
+   "Uses bounded SCAN, TYPE and TTL. TTL -1 means no expiration;"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.redisUnavailable",
+   "Redis is configured but unavailable, or the monitoring accou"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.registered",
+   "New registrations"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.response_bytes",
+   "Response bytes"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.slow",
+   "Slow executions"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.slowlog",
+   "Slow log entries"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.sql",
+   "SQL execution statistics"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.status",
+   "HTTP status"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.tables",
+   "Database tables"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.template",
+   "SQL template"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.topFiles",
+   "Most accessed files · Top 100"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.topRoutes",
+   "Most accessed routes · Top 100"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.ttl",
+   "TTL · seconds"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.usageHelp",
+   "UTC calendar periods. Active users are distinct authenticate"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.user_id",
+   "User ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "monitor.worker_id",
+   "Worker ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "parameter.minimum",
+   " · minimum {{value}}"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "platform.fileStorage",
+   "File storage"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "platform.giteaId",
+   "Gitea Client ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "platform.giteaSecret",
+   "Gitea Client Secret"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "platform.giteeId",
+   "Gitee Client ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "platform.giteeSecret",
+   "Gitee Client Secret"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "platform.githubId",
+   "GitHub Client ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "platform.githubSecret",
+   "GitHub Client Secret"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "platform.gitlabId",
+   "GitLab Application ID"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "platform.gitlabSecret",
+   "GitLab Secret"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "platform.server.address",
+   "Reported address / bind"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "platform.server.current",
+   "Current server"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "platform.server.heartbeat",
+   "Last heartbeat"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "platform.server.node",
+   "Server / workerId"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "platform.server.version",
+   "Version / system"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "platform.serverNodes",
+   "Server nodes"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "platform.storageHelp",
+   "Shared storage for workflow files and build artifacts. S3 se"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "platform.storageLocal",
+   "Local files (single server only)"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "platform.storageS3",
+   "S3 (single server or cluster)"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "platform.storageSecretHelp",
+   "Encrypted, never displayed. Leave blank to keep the existing"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "topology.labeled",
+   "{{label}}: {{value}}"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "wizard.driverCompose",
+   "Docker Compose"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "wizard.driverNative",
+   "Native (systemd)"
+  ],
+  [
+   "frontend",
+   "resource-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "wizard.driverStack",
+   "Docker Swarm (stack)"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "execution.defaults",
+   "Default execution location"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "execution.help",
+   "Applies to Git and HTTP integration nodes. Control, AI and m"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "execution.inherit",
+   "Use workflow default"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "execution.location",
+   "Execution location"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "execution.target",
+   "Execution host"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "execution.targetHelp",
+   "Select an existing SSH or Agent host. Host terminal permissi"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "integration.codeupCredentialHelp",
+   "Use a Codeup personal access token with repository read perm"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "integration.gitDepth",
+   "Clone depth"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "integration.gitDirectory",
+   "Host repository directory"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "integration.gitLimit",
+   "Maximum commits"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "integration.gitUrl",
+   "Repository URL"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "integration.operation.branches",
+   "List local and remote branches"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "integration.operation.clone",
+   "Clone repository"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "integration.operation.fetch",
+   "Fetch remote references"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "integration.operation.log",
+   "Read commit log"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "integration.operation.remote_refs",
+   "List remote branches and tags"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "integration.operation.status",
+   "Working tree status"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "integration.operation.tags",
+   "List tags"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "integration.organizationId",
+   "Organization ID"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "integration.perPage",
+   "Items per page"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "integration.ref",
+   "Branch or commit"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "integration.repositoryId",
+   "Repository ID"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ja-JP",
+   "integration.resource.merge_request",
+   "Merge requests"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "execution.defaults",
+   "Default execution location"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "execution.help",
+   "Applies to Git and HTTP integration nodes. Control, AI and m"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "execution.inherit",
+   "Use workflow default"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "execution.location",
+   "Execution location"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "execution.target",
+   "Execution host"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "execution.targetHelp",
+   "Select an existing SSH or Agent host. Host terminal permissi"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "integration.codeupCredentialHelp",
+   "Use a Codeup personal access token with repository read perm"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "integration.gitDepth",
+   "Clone depth"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "integration.gitDirectory",
+   "Host repository directory"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "integration.gitLimit",
+   "Maximum commits"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "integration.gitUrl",
+   "Repository URL"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "integration.operation.branches",
+   "List local and remote branches"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "integration.operation.clone",
+   "Clone repository"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "integration.operation.fetch",
+   "Fetch remote references"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "integration.operation.log",
+   "Read commit log"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "integration.operation.remote_refs",
+   "List remote branches and tags"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "integration.operation.status",
+   "Working tree status"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "integration.operation.tags",
+   "List tags"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "integration.organizationId",
+   "Organization ID"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "integration.perPage",
+   "Items per page"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "integration.ref",
+   "Branch or commit"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "integration.repositoryId",
+   "Repository ID"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ko-KR",
+   "integration.resource.merge_request",
+   "Merge requests"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "execution.defaults",
+   "Default execution location"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "execution.help",
+   "Applies to Git and HTTP integration nodes. Control, AI and m"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "execution.inherit",
+   "Use workflow default"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "execution.location",
+   "Execution location"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "execution.target",
+   "Execution host"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "execution.targetHelp",
+   "Select an existing SSH or Agent host. Host terminal permissi"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "integration.codeupCredentialHelp",
+   "Use a Codeup personal access token with repository read perm"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "integration.gitDepth",
+   "Clone depth"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "integration.gitDirectory",
+   "Host repository directory"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "integration.gitLimit",
+   "Maximum commits"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "integration.gitUrl",
+   "Repository URL"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "integration.operation.branches",
+   "List local and remote branches"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "integration.operation.clone",
+   "Clone repository"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "integration.operation.fetch",
+   "Fetch remote references"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "integration.operation.log",
+   "Read commit log"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "integration.operation.remote_refs",
+   "List remote branches and tags"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "integration.operation.status",
+   "Working tree status"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "integration.operation.tags",
+   "List tags"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "integration.organizationId",
+   "Organization ID"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "integration.perPage",
+   "Items per page"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "integration.ref",
+   "Branch or commit"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "integration.repositoryId",
+   "Repository ID"
+  ],
+  [
+   "frontend",
+   "workflow-domain.json",
+   "same-as-en(info)",
+   "ms-MY",
+   "integration.resource.merge_request",
+   "Merge requests"
+  ],
+  [
+   "server",
+   "models",
+   "same-as-en(info)",
+   "ko-KR",
+   "models.hostReason",
+   "{host}: {reason}"
+  ],
+  [
+   "server",
+   "models",
+   "same-as-en(info)",
+   "ko-KR",
+   "models.hostReasonList",
+   "{first}; {rest}"
+  ],
+  [
+   "server",
+   "models",
+   "same-as-en(info)",
+   "ms-MY",
+   "models.hostReason",
+   "{host}: {reason}"
+  ],
+  [
+   "server",
+   "models",
+   "same-as-en(info)",
+   "ms-MY",
+   "models.hostReasonList",
+   "{first}; {rest}"
+  ],
+  [
+   "server",
+   "repository",
+   "same-as-en(info)",
+   "zh-CN",
+   "webhook.http",
+   "HTTP {status}"
+  ],
+  [
+   "server",
+   "repository",
+   "same-as-en(info)",
+   "zh-TW",
+   "webhook.http",
+   "HTTP {status}"
+  ],
+  [
+   "server",
+   "repository",
+   "same-as-en(info)",
+   "ja-JP",
+   "webhook.http",
+   "HTTP {status}"
+  ],
+  [
+   "server",
+   "repository",
+   "same-as-en(info)",
+   "ko-KR",
+   "repository.monitor.notes",
+   "{first}; {second}"
+  ],
+  [
+   "server",
+   "repository",
+   "same-as-en(info)",
+   "ko-KR",
+   "webhook.http",
+   "HTTP {status}"
+  ],
+  [
+   "server",
+   "repository",
+   "same-as-en(info)",
+   "ko-KR",
+   "webhook.httpDetail",
+   "HTTP {status}: {detail}"
+  ],
+  [
+   "server",
+   "repository",
+   "same-as-en(info)",
+   "ms-MY",
+   "repository.monitor.notes",
+   "{first}; {second}"
+  ],
+  [
+   "server",
+   "repository",
+   "same-as-en(info)",
+   "ms-MY",
+   "typed.itemSummary",
+   "{count} item"
+  ],
+  [
+   "server",
+   "repository",
+   "same-as-en(info)",
+   "ms-MY",
+   "webhook.http",
+   "HTTP {status}"
+  ],
+  [
+   "server",
+   "repository",
+   "same-as-en(info)",
+   "ms-MY",
+   "webhook.httpDetail",
+   "HTTP {status}: {detail}"
+  ]
+ ]
+}

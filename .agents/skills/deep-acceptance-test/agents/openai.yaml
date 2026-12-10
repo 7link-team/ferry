@@ -1,0 +1,3 @@
+interface:
+  display_name: "深度测试验收体检"
+  short_description: "跨设计、代码、数据和接口执行深度验收，验证端到端业务闭环、评估正式版准入并输出分级报告"
