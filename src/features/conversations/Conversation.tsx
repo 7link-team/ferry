@@ -12,7 +12,7 @@ import { randomUUID } from "../../shared/uuid";
 import { IdentityAvatar, type AvatarValue } from "../../shared/ui/identity-avatar";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode, type SetStateAction } from "react";
 import { addEarlier, withEarlier, type EarlierPages } from "./history-pages";
-import { api, errorText } from "../../shared/api/api";
+import { api, ApiError, errorText } from "../../shared/api/api";
 import { useLive } from "./use-live";
 import { NodeTimeline } from "./NodeTimeline";
 import { buildForest, withApprovers, type LiveEvent, type RunNode } from "./run-tree";
@@ -641,6 +641,12 @@ export function Conversation({
   const current = data?.turns.find(
     (turn) => active(turn.state) && turn.owner_id === data.viewer_id,
   );
+  const steerTurn = data?.kind === "group"
+    ? data.turns.find(turn => targets.length === 1 && turn.state === "running" &&
+      turn.owner_id === data.viewer_id && turn.agent_id === targets[0])
+    : current;
+  const canSteerDraft = !attachments.length && !thread && !mentions.length && steerTurn?.state === "running" &&
+    liveNodes.some(node => node.turn_id === steerTurn.id && node.steer);
   const recoverable = data?.kind === "private" && data.state === "interrupted" &&
     data.owner_id === data.viewer_id && permissions.has("conversations.update");
   const runnable = permissions.has("conversations.run") &&
@@ -710,8 +716,33 @@ export function Conversation({
     const sendTargets = followUp ? followUp.targets : targets;
     const sendMentions = followUp ? [] : mentions;
     if ((!prompt.trim() && !files.length) || !runnable || busy || sending.current) return false;
+    if (!retry && !followUp && canSteerDraft && steerTurn) {
+      sending.current = true;
+      setBusy(true);
+      setError("");
+      try {
+        await api(endpoint + `/turns/${steerTurn.id}/steers`, {
+          method: "POST",
+          body: JSON.stringify({ text: prompt.trim() }),
+        });
+        setDraft("");
+        setTargets([]);
+        setQueue(undefined);
+        toast.info(t("steerSent"));
+        return true;
+      } catch (cause) {
+        // Only a confirmed rejection permits queueing this same message.
+        if (!(cause instanceof ApiError && cause.status === 409)) {
+          setError(errorText(cause));
+          return false;
+        }
+        if (data?.kind === "private") toast.info(`${cause.message} ${t("steerQueuedState")}`);
+      } finally {
+        sending.current = false;
+        setBusy(false);
+      }
+    }
     if (current && data?.kind !== "group") {
-      // Keep the draft; it is sent once this reply finishes.
       if (!retry && !followUp) setQueue({ after: current.id, state: "waiting" });
       return false;
     }
@@ -726,6 +757,13 @@ export function Conversation({
     follow.current = true;
     return deliver(message);
   }
+  async function recoverInterruptedConversation() {
+    if (!recoverable || !data) return;
+    await api(endpoint, {
+      method: "PATCH",
+      body: JSON.stringify({ title: data.title, state: "active", version: data.version }),
+    });
+  }
   async function deliver(message: OutgoingMessage): Promise<boolean> {
     if (!runnable || busy || sending.current || (current && data?.kind !== "group")) return false;
     sending.current = true;
@@ -737,12 +775,7 @@ export function Conversation({
     setError("");
     setBusy(true);
     try {
-      if (recoverable && data) {
-        await api(endpoint, {
-          method: "PATCH",
-          body: JSON.stringify({ title: data.title, state: "active", version: data.version }),
-        });
-      }
+      await recoverInterruptedConversation();
       const { client_id, prompt, attachments, reply_to, agents, mentions } = message;
       const receipt = await api<{ id: string }>(endpoint + (data?.kind === "group" ? "/messages" : "/turns"), {
         method: "POST",
@@ -1417,7 +1450,19 @@ export function Conversation({
                                   renderApproval={(request) => { const found = live.find(([id]) => id === request); return found ? card(found) : null; }} />
                               )}
                               {questions.map(([request,decision])=><QuestionCard key={request} request={request} decision={decision} canAnswer={owner&&permissions.has("conversations.run")} busy={busy} executing={active(turn.state)} onAnswer={async response=>{
-                                setBusy(true);try {await api(endpoint+`/turns/${turn.id}/question-answers`,{method:"POST",body:JSON.stringify({request_id:request,...response})});decisionRevision.current++;setData(await fetchConversation(endpoint));}finally{setBusy(false);}
+                                setBusy(true);
+                                try {
+                                  if (response.action === "continue") await recoverInterruptedConversation();
+                                  await api(endpoint + `/turns/${turn.id}/question-answers`, {
+                                    method: "POST",
+                                    body: JSON.stringify({ request_id: request, ...response }),
+                                  });
+                                  decisionRevision.current++;
+                                } finally {
+                                  const latest = await fetchConversation(endpoint).catch(() => undefined);
+                                  if (latest) setData(latest);
+                                  setBusy(false);
+                                }
                               }}/>) }
                               {live.filter(([request]) => !placed.has(request)).map(card)}
                               {ended.map(([request, decision]) => (
@@ -1765,6 +1810,7 @@ export function Conversation({
             disabled={!runnable}
             busy={busy}
             current={current}
+            steers={canSteerDraft}
             group={data.kind === "group"}
             agents={data.agents ?? []}
             people={[...new Map([...data.members, ...(data.shared_members ?? [])].map(member => [member.id, member])).values()].filter(member => member.id !== data.viewer_id)}

@@ -242,6 +242,7 @@ async fn hold_sampled(
             supports_resource_policy: true,
             timezone: crate::timezone::detected(),
             supports_agent_steer: true,
+            supports_agent_reconnect: true,
             supports_native_sessions: true,
             supports_agent_tree: true,
         },

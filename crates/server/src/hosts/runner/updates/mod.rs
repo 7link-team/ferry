@@ -184,6 +184,7 @@ mod tests {
                 failed_reason: Mutex::new(None),
                 update_error: Mutex::new(None),
                 supports_agent_steer: false,
+                supports_agent_reconnect: false,
                 supports_native_sessions: false,
             }),
         );
@@ -340,6 +341,7 @@ mod tests {
             failed_reason: Mutex::new(None),
             update_error: Mutex::new(None),
             supports_agent_steer: false,
+            supports_agent_reconnect: false,
             supports_native_sessions: false,
         });
         live().insert(id.to_string(), peer.clone());

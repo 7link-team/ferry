@@ -1,5 +1,14 @@
 # Task State
 
+## 2026-12-11 - Runner Agent transport recovery
+
+- Phase: ACCEPTANCE. User confirmed same in-flight Agent recovery and added main composer steering and compact conversation work cards. Production conversation 124839460813668352, workspace 111019986952126464 (v0.18.1-alpha). Runner logs show control and Monitor TLS EOF at 20:15:09 Malaysia time and two later session handshake EOFs. Production conversation API requires authentication and the browser access host was unavailable. The exact failed Agent stream or server lease has not been correlated.
+- Verified in source and release ancestry: Runner control reconnects and initial session handshakes retry, but an established Agent socket loss cancels its execution in session.rs. The existing deployed behavior comes from a723cb9a. The previous local UI fix recovers question replies after interruption and is already in the working tree.
+- Implementation: capability-negotiated WebSocket reattachment uses a per-execution key, bounded output, sequence cursors and at-most-once input delivery to the Runner. A 75-second Runner grace covers disconnect, followed by cancellation. Workflows retain legacy transport. Old Runners retain legacy conversation behavior. No migration.
+- Web: plain text sends from the private or explicitly single-target group composer into a steerable running turn. Files and quoted replies use the existing queue. A confirmed conflict falls back to the queue. Work item tracking and attention cards use compact widths with existing actions.
+- Verification: 174 focused Vitest tests, Web release build and existing browser flow passed. Browser width checks at 1366 and 900 plus phone at 390 passed. Final Server and Runner socket tests passed (3). Server steering tests (10), Runner steering fixtures (4), protocol tests (22) and workspace check passed.
+- Next: commit and push main with CI skipped, as requested. Production cluster and installed native CLI acceptance remain unverified. No release requested.
+
 ## 2026-12-06 — Release retry
 
 - v0.16.6-alpha browser acceptance failed because the Marketplace test opened the catalog immediately after starting synchronization. The test now requires HTTP 200 and one synchronized template before opening the catalog. Full local Marketplace browser acceptance passed on Windows with the real server and Chromium. Next: verify the v0.16.7-alpha workflow and artifacts.

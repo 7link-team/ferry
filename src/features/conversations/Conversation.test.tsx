@@ -191,20 +191,26 @@ it("folds settled tool calls into one audit section and keeps pending approvals 
   }finally{mocked.mockRestore();vi.unstubAllGlobals();}
 });
 
-it("allows typing in an interrupted conversation and explicitly retries without replacing old attempts", async () => {
+it.each(["retry", "answer"])("recovers an interrupted conversation before %s without replacing old attempts", async action => {
   Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT:true});
-  const original = {...turn("10"),state:"failed",prompt:"original request",error:"Native execution failed"};
+  const original = {
+    ...turn("10"), state: "interrupted", prompt: "original request", error: "Native execution failed",
+    decisions: action === "answer" ? {
+      q: { tool: "ferry_ask_user", input: { title: "Continue the task", question: "How should I proceed?" }, response: { answer: "Proceed independently" } },
+    } : {},
+  };
   let row = {
     id:"2",title:"Interrupted chat",kind:"private",state:"interrupted",viewer_id:"2",owner_id:"2",
     can_manage:true,members:[],agents:[],messages:[],turns:[original],version:2,revision_id:"1",members_version:"1",
     config:{name:"Agent",runtime:"codex",model:"",cwd:"/tmp/test"},binding:{execution_user:"user",canonical_directory:"/tmp/test"},
   };
-  const requests: {method:string;body:Record<string,unknown>}[] = [];
+  const requests: {path:string;method:string;body:Record<string,unknown>}[] = [];
   const mocked = vi.spyOn(apiModule,"api").mockImplementation(async (path, options) => {
     if (/\/(events|live)\?|\/runs$/.test(String(path))) return {items:[],next:0,has_more:false} as never;
     if (options?.method) {
-      const body=JSON.parse(String(options.body)); requests.push({method:options.method,body});
+      const body=JSON.parse(String(options.body)); requests.push({path:String(path),method:options.method,body});
       if(options.method==="PATCH") row={...row,state:"active",version:3};
+      if(row.state!=="active") throw new Error("Conversation is interrupted");
       return {id:"11"} as never;
     }
     return structuredClone(row) as never;
@@ -212,20 +218,28 @@ it("allows typing in an interrupted conversation and explicitly retries without 
   const host=document.createElement("div");document.body.append(host);const root=createRoot(host);
   try {
     await act(async()=>root.render(<Conversation workspace="1" id="2" permissions={new Set(["conversations.read","conversations.run","conversations.update"])} initialDraft={{prompt:"unsent draft",attachments:[]}} />));
-    expect(host.querySelector("textarea")?.disabled).toBe(false);
+    const composer = () => [...host.querySelectorAll("textarea")].find(input => !input.closest("[data-user-question]"));
+    expect(composer()?.disabled).toBe(false);
     const retry=[...host.querySelectorAll("button")].find(b=>b.textContent?.includes(conversationText("retryLastTurn")));
     expect(retry).toBeDefined();
     const failure = retry!.closest("[data-turn-failure]");
     expect(failure?.getAttribute("data-turn-failure")).toBe(original.id);
     expect(failure?.textContent).toContain(original.error);
     expect(host.textContent).not.toContain(conversationText("interruptedHelp"));
-    await act(async()=>retry!.click());
+    const submit = action === "answer"
+      ? host.querySelector<HTMLButtonElement>('[data-user-question] button[type="submit"]')!
+      : retry!;
+    await act(async()=>submit.click());
     expect(requests.map(r=>r.method)).toEqual(["PATCH","POST"]);
     expect(requests[0]?.body).toMatchObject({state:"active",version:2});
-    expect(requests[1]?.body).toMatchObject({prompt:"original request"});
-    expect(requests[1]?.body.client_id).toBeTruthy();
-    expect(original.state).toBe("failed");
-    expect(host.querySelector("textarea")?.value).toBe("unsent draft");
+    if (action === "answer") {
+      expect(requests[1]?.path).toMatch(/\/turns\/10\/question-answers$/);
+      expect(requests[1]?.body).toEqual({request_id:"q",action:"continue",answer:"Proceed independently"});
+    } else {
+      expect(requests[1]?.body).toMatchObject({prompt:"original request"});
+      expect(requests[1]?.body.client_id).toBeTruthy();
+    }
+    expect(composer()?.value).toBe("unsent draft");
   } finally {
     await act(async()=>root.unmount());host.remove();mocked.mockRestore();
   }

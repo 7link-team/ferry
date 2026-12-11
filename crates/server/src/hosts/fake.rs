@@ -352,6 +352,7 @@ impl HostChannel for Channel {
     async fn agent(
         &self,
         request: ferry_protocol::agent::Request,
+        _reconnect: bool,
         events: tokio::sync::mpsc::Sender<ferry_protocol::agent::Event>,
         mut inputs: tokio::sync::mpsc::Receiver<ferry_protocol::agent::Input>,
         mut cancel: tokio::sync::watch::Receiver<bool>,

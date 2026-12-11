@@ -1188,7 +1188,7 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
     let (cancel, cancelled) = watch::channel(false);
     let (events, mut receiver) = mpsc::channel(32);
     let (inputs, commands) = mpsc::channel(16);
-    let running = channel.agent(request, events, commands, cancelled);
+    let running = channel.agent(request, true, events, commands, cancelled);
     tokio::pin!(running);
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

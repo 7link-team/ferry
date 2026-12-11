@@ -98,6 +98,7 @@ struct Live {
     supports_resource_policy: bool,
     /// Takes `agent::Input::Steer` for a running turn.
     supports_agent_steer: bool,
+    supports_agent_reconnect: bool,
     /// Lists and reads the CLIs' own sessions (`SessionKind::NativeSessions`).
     supports_native_sessions: bool,
     version: String,

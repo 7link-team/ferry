@@ -169,6 +169,18 @@ try {
   await page.locator('[data-waiting-badge]').first().waitFor();
   assert.equal((await page.locator('[data-waiting-badge]').first().textContent()).trim(), '1');
   await page.screenshot({ path: join(shots, 'conversation-attention-1366.png') });
+  const workSection = page.locator('[data-conversation-work]');
+  const toggle = workSection.locator('[data-conversation-work-toggle]');
+  for (const width of [1366, 900]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const control of [card, toggle]) {
+      const [sectionBox, controlBox] = await Promise.all([workSection.boundingBox(), control.boundingBox()]);
+      assert(sectionBox && controlBox && controlBox.width < sectionBox.width - 24,
+        `the work item should leave space beside it at ${width}px`);
+    }
+    if (width === 900) await page.screenshot({ path: join(shots, 'conversation-attention-900.png') });
+  }
+  await page.setViewportSize({ width: 1366, height: 900 });
 
   // 2. Sent back with a note: the Agent finishes and hands it in for review.
   await card.getByRole('button', { name: '交回 Agent' }).click();

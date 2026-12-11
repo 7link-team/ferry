@@ -445,7 +445,7 @@ impl Session<'_> {
         let (events_tx, mut events) = mpsc::channel(32);
         let (inputs, commands) = mpsc::channel(16);
         let channel = self.channel;
-        let running = channel.agent(request, events_tx, commands, cancelled);
+        let running = channel.agent(request, false, events_tx, commands, cancelled);
         tokio::pin!(running);
         let (_idle, idle) = watch::channel(false);
         let mut stop = crate::executions::stop_signal().unwrap_or(idle);

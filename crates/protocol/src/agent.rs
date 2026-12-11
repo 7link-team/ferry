@@ -515,3 +515,7 @@ pub fn platform_tools() -> Value {
       }
     ])
 }
+pub const RECONNECT_GRACE: std::time::Duration = std::time::Duration::from_secs(75);
+pub const RECONNECT_PING: std::time::Duration = std::time::Duration::from_secs(5);
+pub const RECONNECT_STALE: std::time::Duration = std::time::Duration::from_secs(15);
+pub const RECONNECT_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);

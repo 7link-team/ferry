@@ -98,6 +98,9 @@ pub struct Hello {
     /// Understands `agent::Input::Steer` for running turns.
     #[serde(default)]
     pub supports_agent_steer: bool,
+    /// Accepts sequenced Agent sessions with reattachment after a transport loss.
+    #[serde(default)]
+    pub supports_agent_reconnect: bool,
     /// Lists and reads the CLIs' own sessions on the host (`SessionKind::NativeSessions`).
     #[serde(default)]
     pub supports_native_sessions: bool,
@@ -294,6 +297,35 @@ pub enum Session {
     AgentStart {
         request: agent::Request,
     },
+    AgentStartRecoverable {
+        execution: String,
+        request: agent::Request,
+    },
+    AgentAttach {
+        execution: String,
+        after: u64,
+    },
+    AgentAttached {
+        input_ack: u64,
+    },
+    AgentInputSequenced {
+        sequence: u64,
+        input: agent::Input,
+    },
+    AgentInputAck {
+        sequence: u64,
+    },
+    AgentEventSequenced {
+        sequence: u64,
+        event: agent::Event,
+    },
+    AgentEventAck {
+        sequence: u64,
+    },
+    AgentFailureSequenced {
+        sequence: u64,
+        error: String,
+    },
     AgentProbe {
         runtime: agent::Runtime,
         cwd: String,
@@ -489,7 +521,11 @@ mod tests {
         let legacy = r#"{"version":1,"auth":{"type":"enroll","token":"t"},"hostname":"h",
             "ip_address":"","os":"linux","arch":"x86_64","agent_version":"0.1.0"}"#;
         let hello: super::Hello = serde_json::from_str(legacy).unwrap();
-        assert!(!hello.supports_agent_tree && !hello.supports_agent_steer);
+        assert!(
+            !hello.supports_agent_tree
+                && !hello.supports_agent_steer
+                && !hello.supports_agent_reconnect
+        );
     }
 
     #[test]
@@ -515,6 +551,7 @@ mod tests {
             supports_resource_policy: true,
             supports_agent_tree: false,
             supports_agent_steer: false,
+            supports_agent_reconnect: false,
             supports_native_sessions: false,
             timezone: "Asia/Shanghai".into(),
         };

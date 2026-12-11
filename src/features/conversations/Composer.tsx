@@ -75,6 +75,7 @@ export function Composer({
   disabled,
   busy,
   current,
+  steers = false,
   onStop,
   group,
   agents,
@@ -95,6 +96,7 @@ export function Composer({
   disabled: boolean;
   busy: boolean;
   current?: { state: string } | undefined;
+  steers?: boolean;
   onStop: () => void;
   group: boolean;
   agents: { id: string; name: string; state: string }[];
@@ -165,12 +167,14 @@ export function Composer({
       r?.stream.getTracks().forEach((track) => track.stop());
     };
   }, []);
-  // Typing, attaching and mentioning stay available while an agent replies
-  // and while files upload; a private message sent meanwhile is queued by
-  // the conversation. Only sending waits for the uploads to finish.
+  // Typing, attaching and mentioning stay available while an agent replies.
+  // Only sending waits for the uploads to finish.
   const locked = disabled || busy;
   const sendLocked = locked || uploading;
-  const queues = !group && !!current;
+  const queues = !group && !!current && !steers;
+  const sendLabel = steers ? t("steerSend") : queues
+    ? t(mode === "enter" ? "queueWithEnter" : "queueWithCtrlEnter")
+    : t(mode === "enter" ? "sendWithEnter" : "sendWithCtrlEnter");
   async function attach(files: File[]) {
     if (!files.length || locked || recording) return;
     setError("");
@@ -806,7 +810,7 @@ export function Composer({
                 size="sm"
                 className={`h-auto min-w-[44px] flex-1 shrink whitespace-normal md:rounded-r-none text-xs disabled:opacity-100 disabled:text-primary-foreground/50 ${recording ? "max-md:hidden" : ""}`}
                 title={t(mode === "enter" ? "enterSends" : "ctrlEnterSends")}
-                aria-label={queues ? t(mode === "enter" ? "queueWithEnter" : "queueWithCtrlEnter") : t(mode === "enter" ? "sendWithEnter" : "sendWithCtrlEnter")}
+                aria-label={sendLabel}
                 disabled={
                   sendLocked ||
                   recording ||
@@ -814,9 +818,7 @@ export function Composer({
                 }
               >
                 <span className="md:hidden" aria-hidden="true">{queues ? <Clock /> : <Send />}</span>
-                <span className="hidden md:inline">{queues
-                  ? t(mode === "enter" ? "queueWithEnter" : "queueWithCtrlEnter")
-                  : t(mode === "enter" ? "sendWithEnter" : "sendWithCtrlEnter")}</span>
+                <span className="hidden md:inline">{sendLabel}</span>
               </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>

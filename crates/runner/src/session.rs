@@ -17,6 +17,8 @@ use tokio_tungstenite::tungstenite::Message;
 const CHUNK: usize = 64 * 1024;
 use wire::resources::{ResourcePolicy, allows};
 
+mod agent_reconnect;
+
 /// Waits between session dial attempts. The server holds a new session open
 /// for 20 seconds, so a dropped handshake on a flaky link is retried well
 /// inside that window instead of failing the operation outright.
@@ -64,6 +66,15 @@ pub async fn run(
     let request: wire::Session = crate::transport::next_frame(&mut socket).await?;
     tracing::info!(?kind, "会话连接已建立");
 
+    let request = match request {
+        wire::Session::AgentStartRecoverable { execution, request } => {
+            return agent_reconnect::start(socket, execution, request, state_dir).await;
+        }
+        wire::Session::AgentAttach { execution, after } => {
+            return agent_reconnect::attach(socket, execution, after).await;
+        }
+        request => request,
+    };
     let outcome = dispatch_with_policy(&mut socket, request, state_dir, &policy).await;
     if let Err(error) = &outcome {
         // The operator sees this sentence in the browser, so say it rather

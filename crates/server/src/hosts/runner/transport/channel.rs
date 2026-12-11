@@ -1,6 +1,16 @@
 //! Host operations carried on dedicated Runner sessions.
 use super::*;
 
+mod agent_reconnect;
+
+struct PendingSession(String);
+
+impl Drop for PendingSession {
+    fn drop(&mut self) {
+        pending().remove(&self.0);
+    }
+}
+
 #[cfg(test)]
 mod resource_policy_tests {
     use super::*;
@@ -265,6 +275,7 @@ impl RunnerChannel {
                 socket,
             },
         );
+        let _pending = PendingSession(id.clone());
         let asked = registration
             .control
             .send(wire::Control::OpenSession {
@@ -275,20 +286,17 @@ impl RunnerChannel {
             .await;
         if asked.is_err() {
             crate::cluster::diagnostic("websocket", "open", "control_channel_closed");
-            pending().remove(&id);
             return Err(offline(&self.name));
         }
         match tokio::time::timeout(DIAL_TIMEOUT, dialled).await {
             Ok(Ok(Ok(socket))) => Ok(socket),
             Ok(Ok(Err(error))) => {
                 crate::cluster::diagnostic("websocket", "wait", "session_rejected");
-                pending().remove(&id);
                 Err(error)
             }
             // Dropped sender or timeout: either way nothing will arrive.
             Ok(Err(_)) | Err(_) => {
                 crate::cluster::diagnostic("websocket", "wait", "session_not_ready");
-                pending().remove(&id);
                 Err(offline(&self.name))
             }
         }
@@ -328,10 +336,29 @@ impl HostChannel for RunnerChannel {
     async fn agent(
         &self,
         request: wire::agent::Request,
+        reconnect: bool,
         events: tokio::sync::mpsc::Sender<wire::agent::Event>,
         mut inputs: tokio::sync::mpsc::Receiver<wire::agent::Input>,
         mut cancel: tokio::sync::watch::Receiver<bool>,
     ) -> Result<()> {
+        let recoverable = if !reconnect {
+            false
+        } else if let Some(cluster) = &self.cluster {
+            cluster
+                .owner(&self.host_id)
+                .await?
+                .and_then(|owner| owner.info)
+                .is_some_and(|info| info.supports_agent_reconnect)
+        } else {
+            live()
+                .get(&self.host_id)
+                .is_some_and(|registration| registration.supports_agent_reconnect)
+        };
+        if recoverable {
+            return self
+                .recoverable_agent(request, events, inputs, cancel)
+                .await;
+        }
         let mut socket = self.session(wire::SessionKind::Agent).await?;
         let within = request
             .resource_policy
@@ -817,6 +844,7 @@ mod tests {
                 failed_reason: Mutex::new(None),
                 update_error: Mutex::new(None),
                 supports_agent_steer: false,
+                supports_agent_reconnect: false,
                 supports_native_sessions: false,
             }),
         );
@@ -880,6 +908,7 @@ mod tests {
                 failed_reason: Mutex::new(None),
                 update_error: Mutex::new(None),
                 supports_agent_steer: false,
+                supports_agent_reconnect: false,
                 supports_native_sessions: false,
             }),
         );

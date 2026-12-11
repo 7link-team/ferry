@@ -1556,3 +1556,11 @@ The scaling limits were in how rooms were read, so those are fixed in place.
 
 Centrifugo stays an option for push fan-out if per-connection checks become
 the bottleneck. No migration.
+## 2026-12-11 — Reattach interrupted Agent transport
+
+- Decision: for conversation turns, both Server and Runner negotiate reattachment over the existing authenticated Agent session. A dropped data socket leaves the same CLI running for up to 75 seconds after Runner detects detachment. Heartbeats detect silent connections. An expired window cancels the process.
+- Reason: an established socket currently owns the process lifetime. Restarting the process or turn on a network error can repeat tool operations with unknown outcomes.
+- Alternatives considered: retrying the original turn and extending the socket watchdog. The former can repeat work and the latter cannot recover a socket that has already closed.
+- Tradeoffs: a bounded in-memory output buffer can apply backpressure while disconnected. The design restores connections to the same running Runner process and the same Server turn. Process loss and failover of the Server worker still use the existing interrupted-turn flow.
+- Scope: established conversation Agent connections. Existing Runner authentication, host identity, permission checks, cancellation and task deadlines apply. One authenticated execution key starts at most one CLI per Server turn. Reattachment fences the old socket. The output cursor resumes after the last event handed to the Server turn, and input sequence numbers deduplicate retransmissions. Old peers use the existing wire format. No schema or historical data changes.
+- Status: implemented locally, verification in progress.

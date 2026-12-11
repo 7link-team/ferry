@@ -37,9 +37,9 @@ export function ConversationWork({ workspace, conversation, me, permissions, ref
   if (!items.length) return null;
   const waiting = items.filter(waitsForPerson);
   const replace = (next: WorkItem) => setItems(current => current.map(item => item.id === next.id ? next : item));
-  return <section aria-label={ct("conversationWork.title")} data-conversation-work className="mb-2 flex min-w-0 flex-col gap-2">
-    {waiting.map(item => <AttentionCard key={item.id} showTitle workspace={workspace} item={item} me={me} permissions={permissions} openItem={target => { window.location.assign(workItemHref(workspace, target)); }} onChanged={next => { replace(next); void load(); }} />)}
-    <div className="min-w-0 rounded-md border bg-muted/30 text-sm">
+  return <section aria-label={ct("conversationWork.title")} data-conversation-work className="mb-2 flex min-w-0 flex-col items-start gap-2">
+    {waiting.map(item => <AttentionCard key={item.id} className="w-fit max-w-full sm:max-w-xl" showTitle workspace={workspace} item={item} me={me} permissions={permissions} openItem={target => { window.location.assign(workItemHref(workspace, target)); }} onChanged={next => { replace(next); void load(); }} />)}
+    <div className="w-fit min-w-0 max-w-full rounded-md border bg-muted/30 text-sm sm:max-w-lg">
       <button type="button" aria-expanded={open} data-conversation-work-toggle onClick={() => setOpen(!open)} className="flex min-h-11 w-full min-w-0 items-center gap-2 px-3 text-left sm:min-h-8">
         {open ? <ChevronDown className="size-3.5 shrink-0" /> : <ChevronRight className="size-3.5 shrink-0" />}
         <ListChecks className="size-4 shrink-0 text-muted-foreground" />

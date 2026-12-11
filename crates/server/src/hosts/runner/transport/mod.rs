@@ -531,6 +531,7 @@ mod tests {
                 supports_resource_policy: false,
                 timezone: String::new(),
                 supports_agent_steer: false,
+                supports_agent_reconnect: false,
                 supports_native_sessions: false,
                 supports_agent_tree: false,
             })
@@ -626,6 +627,7 @@ mod tests {
             supports_resource_policy: false,
             timezone: String::new(),
             supports_agent_steer: false,
+            supports_agent_reconnect: false,
             supports_native_sessions: false,
             supports_agent_tree: false,
         })

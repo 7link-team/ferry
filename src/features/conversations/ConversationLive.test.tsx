@@ -49,6 +49,33 @@ const runNode = (id: string, extra: Record<string, unknown> = {}) => ({
 });
 const permissions = new Set(["conversations.read", "conversations.run"]);
 
+it.each(["private", "group"])("submits a plain draft to the running turn from the %s composer", async kind => {
+  const nodes = [runNode("turn:10", { steer: true })];
+  const snapshot = row("running");
+  const api = serve(() => ({ ...snapshot, kind, turns: [{ ...snapshot.turns[0], agent_id: "1" }] }), () => ({ nodes }));
+  await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions}
+    initialDraft={{ prompt: "Also check the logs", attachments: [], targets: kind === "group" ? ["1"] : [] }} />));
+  const submit = host.querySelector<HTMLButtonElement>(`button[aria-label="${conversationText("steerSend")}"]`)!;
+  await act(async () => submit.click());
+  expect(api.mock.calls.filter(([, options]) => options?.method === "POST")).toEqual([
+    [expect.stringMatching(/\/conversations\/2\/turns\/10\/steers$/), {
+      method: "POST", body: JSON.stringify({ text: "Also check the logs" }),
+    }],
+  ]);
+  expect(host.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("");
+});
+
+it("sends a room message through normal routing when no agent was selected", async () => {
+  const nodes = [runNode("turn:10", { steer: true })];
+  const api = serve(() => ({ ...row("running"), kind: "group" }), () => ({ nodes }));
+  await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions}
+    initialDraft={{ prompt: "For the room", attachments: [] }} />));
+  const submit = host.querySelector<HTMLButtonElement>(`button[aria-label="${conversationText("sendWithEnter")}"]`)!;
+  await act(async () => submit.click());
+  expect(api.mock.calls.filter(([, options]) => options?.method === "POST").map(([path]) => path))
+    .toEqual([expect.stringMatching(/\/conversations\/2\/messages$/)]);
+});
+
 it("shows a running reply as text and steps in order, with the approval after its step", async () => {
   serve(() => row("running", { r1: write }));
   await act(async () => root.render(<Conversation workspace="1" id="2" permissions={new Set(["conversations.read", "conversations.run"])} />));

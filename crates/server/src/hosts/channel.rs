@@ -97,6 +97,7 @@ pub trait HostChannel: Send + Sync {
     async fn agent(
         &self,
         _request: ferry_protocol::agent::Request,
+        _reconnect: bool,
         _events: tokio::sync::mpsc::Sender<ferry_protocol::agent::Event>,
         _inputs: tokio::sync::mpsc::Receiver<ferry_protocol::agent::Input>,
         _cancel: tokio::sync::watch::Receiver<bool>,
