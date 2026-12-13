@@ -18,7 +18,7 @@ import { PlanDialog, type PlanKind, type PlanValue } from "./PlanDialog";
 import { RoadmapView } from "./RoadmapView";
 import { SchemesView } from "./SchemesView";
 import { KindIcon } from "./StatusBadge";
-import { collaborationApi } from "./api";
+import { collaborationApi, listAllWorkItems } from "./api";
 import { AssigneePicker } from "./AssigneePicker";
 import { monthRange, today, weekRange } from "./dates";
 import { BoardView } from "./BoardView";
@@ -89,14 +89,14 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
   const loadOptions = useCallback(async () => {
     try {
       const [goals, requirements, people, plannedMilestones, plannedIterations, kindSchemes] = await Promise.all([
-        collaborationApi.list(workspace, { kind: "goal", page_size: "200", sort: "number" }),
-        collaborationApi.list(workspace, { kind: "requirement", page_size: "200", sort: "number" }),
+        listAllWorkItems(workspace, { kind: "goal", sort: "number" }),
+        listAllWorkItems(workspace, { kind: "requirement", sort: "number" }),
         collaborationApi.assignees(workspace),
         collaborationApi.milestones(workspace),
         collaborationApi.iterations(workspace),
         collaborationApi.schemes(workspace),
       ]);
-      setParents([...goals.items, ...requirements.items]); setAssignees(people.items);
+      setParents([...goals, ...requirements]); setAssignees(people.items);
       setMilestones(plannedMilestones.items); setIterations(plannedIterations.items); setSchemes(kindSchemes.items); setError("");
     } catch (failure) { setError(errorText(failure)); }
   }, [workspace]);

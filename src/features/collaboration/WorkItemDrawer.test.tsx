@@ -44,7 +44,10 @@ async function renderDrawer(current: WorkItem, execute?: () => Response, extra: 
   return fetch;
 }
 const buttons = () => [...document.body.querySelectorAll<HTMLButtonElement>("[data-work-item-drawer] button")];
-const statusButtons = () => [...document.body.querySelectorAll<HTMLButtonElement>('[role="group"] button')].map(b => b.textContent);
+const statusOptions = () => Array.from(
+  document.body.querySelector<HTMLSelectElement>("#wi-status")!.options,
+  option => [option.label, option.disabled],
+);
 
 it("puts collaboration between conversations and applications", () => {
   const keys = nav.map(group => group.key);
@@ -70,6 +73,7 @@ it("puts collaboration between conversations and applications", () => {
     ["testing", "work-items", "testing", "collaboration.read"],
     ["automation", "work-items", "automation", "collaboration.read"],
     ["customize", "work-items", "customize", "collaboration.read"],
+    ["okr-objectives", "okr-objectives", undefined, "okr.read"],
   ]);
 });
 
@@ -83,10 +87,10 @@ it("clears fields the new type does not use", () => {
 
 it("offers only the allowed status changes", async () => {
   await renderDrawer(item({ status: "todo" }));
-  expect(statusButtons()).toEqual(["进行中", "已关闭"]);
+  expect(statusOptions()).toEqual([["待办", false], ["进行中", false], ["待验收", true], ["已完成", true], ["已关闭", false]]);
   await act(async () => root.render(<></>));
   await renderDrawer(item({ status: "review", kind: "defect", severity: "minor" }));
-  expect(statusButtons()).toEqual(["进行中", "已修复"]);
+  expect(statusOptions()).toEqual([["待办", true], ["进行中", false], ["待验收", false], ["已修复", false], ["已关闭", true]]);
 });
 
 it("hands only Agent-assigned items to the Agent", async () => {

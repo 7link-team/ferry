@@ -442,7 +442,11 @@ pub async fn detail(
         .ok_or_else(ApiError::missing)?;
     Ok(Json(event(row)))
 }
-async fn abnormal(s: &AppState, r: &rules::Model) -> Result<Option<(bool, Message)>> {
+async fn abnormal(
+    s: &AppState,
+    r: &rules::Model,
+    app_health: &mut Option<Value>,
+) -> Result<Option<(bool, Message)>> {
     let scope = Scope::for_actor(s, r.workspace_id.into(), r.run_as.into()).await?;
     scope.require("alerts.read")?;
     target(&s.db, &scope, &r.target_kind, r.target_ref.into()).await?;
@@ -463,11 +467,13 @@ async fn abnormal(s: &AppState, r: &rules::Model) -> Result<Option<(bool, Messag
             Path((r.workspace_id.to_string(), r.target_ref.into())),
         )
         .await?;
-        return Ok(match value["health"].as_str() {
+        let result = match value["health"].as_str() {
             Some("up") => Some((false, Message::new("monitoring.recovered"))),
             Some("down" | "degraded") => Some((true, Message::new("monitoring.failed"))),
             _ => None,
-        });
+        };
+        *app_health = Some(value);
+        return Ok(result);
     }
     if r.target_kind == "health-check" {
         let row = crate::monitoring::scoped(&s.db, &scope, r.target_ref.into()).await?;
@@ -554,7 +560,90 @@ async fn abnormal(s: &AppState, r: &rules::Model) -> Result<Option<(bool, Messag
         _ => None,
     }))
 }
-async fn deliver(s: &AppState, r: &rules::Model, id: Id, recovered: bool) -> Result<()> {
+fn app_health_fields(
+    locale: i18n::Locale,
+    health: &Value,
+    row: &events::Model,
+) -> Vec<(String, String)> {
+    let label = |key| i18n::render(locale, &Message::new(key));
+    let state = |value: &Value| {
+        let key = match value.as_str() {
+            Some("up") => "monitoring.up",
+            Some("down") => "monitoring.down",
+            Some("degraded") => "monitoring.degraded",
+            Some("stale") => "monitoring.stale",
+            Some("paused") => "monitoring.paused",
+            Some("pending") => "monitoring.pending",
+            _ => "monitoring.unknown",
+        };
+        label(key)
+    };
+    let count = |key: &str| health[key].as_u64().unwrap_or_default();
+    let mut fields = vec![
+        (
+            label("monitoring.deployment_id"),
+            health["name"].as_str().unwrap_or("").into(),
+        ),
+        (label("monitoring.state"), state(&health["health"])),
+        (
+            label("monitoring.entry_state"),
+            state(&health["entry_state"]),
+        ),
+        (
+            label("monitoring.replicas"),
+            format!(
+                "{} / {}",
+                count("healthy_instances"),
+                count("expected_instances")
+            ),
+        ),
+    ];
+    if count("unknown_instances") > 0 {
+        fields.push((
+            label("monitoring.unknown_instances"),
+            count("unknown_instances").to_string(),
+        ));
+    }
+    if let Some(services) = health["services"].as_array() {
+        for service in services
+            .iter()
+            .filter(|service| {
+                service["healthy"].as_u64() < service["expected"].as_u64()
+                    || service["unknown"].as_u64().unwrap_or_default() > 0
+            })
+            .take(5)
+        {
+            if let Some(name) = service["name"].as_str() {
+                fields.push((
+                    name.into(),
+                    format!("{} / {}", service["healthy"], service["expected"]),
+                ));
+            }
+        }
+    }
+    for (key, millis) in [
+        ("alerts.triggeredAt", row.triggered_at),
+        ("alerts.recoveredAt", row.recovered_at),
+    ] {
+        if millis > 0
+            && let Some(time) = chrono::DateTime::from_timestamp_millis(millis)
+        {
+            fields.push((
+                label(key),
+                time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            ));
+        }
+    }
+    fields
+}
+
+async fn deliver(
+    s: &AppState,
+    r: &rules::Model,
+    id: Id,
+    recovered: bool,
+    app_health: Option<&Value>,
+) -> Result<()> {
     let column = if recovered {
         events::Column::RecoveryDelivery
     } else {
@@ -564,8 +653,19 @@ async fn deliver(s: &AppState, r: &rules::Model, id: Id, recovered: bool) -> Res
         .one(&s.db)
         .await?
         .ok_or_else(ApiError::missing)?;
+    let locale = if r.notification_channel_id != 0 {
+        let channel_id = r.notification_channel_id.into();
+        super::center::channel(s, r.workspace_id.into(), channel_id)
+            .await
+            .ok()
+            .and_then(|channel| super::center::decode(s, &channel).ok())
+            .map(|transport| transport.locale())
+            .unwrap_or_default()
+    } else {
+        i18n::current_locale()
+    };
     let title = i18n::render(
-        i18n::current_locale(),
+        locale,
         &Message::new(if recovered {
             "alerts.noticeRecovered"
         } else {
@@ -576,19 +676,52 @@ async fn deliver(s: &AppState, r: &rules::Model, id: Id, recovered: bool) -> Res
     let (state, kind, message) = (
         row.state.clone(),
         row.target_kind.clone(),
-        i18n::display_stored(&row.message),
+        i18n::render_stored(locale, &row.message),
     );
+    let accent = app_health.map(|_| {
+        if recovered {
+            super::webhook::Accent::Green
+        } else {
+            super::webhook::Accent::Red
+        }
+    });
+    let fields = app_health.map_or_else(
+        || {
+            vec![
+                (
+                    i18n::render(locale, &Message::new("alerts.stateLabel")),
+                    state,
+                ),
+                (
+                    i18n::render(locale, &Message::new("alerts.kindLabel")),
+                    kind,
+                ),
+                (
+                    i18n::render(locale, &Message::new("alerts.messageLabel")),
+                    message,
+                ),
+            ]
+        },
+        |health| app_health_fields(locale, health, &row),
+    );
+    let data = i18n::with_locale(locale, async { event(row) }).await;
+    let mut generic = json!({"event":if recovered{"recovered"}else{"triggered"},"data":data});
+    if app_health.is_some() {
+        generic["title"] = json!(title);
+        generic["details"] = json!(
+            fields
+                .iter()
+                .map(|(label, value)| json!({"label":label,"value":value}))
+                .collect::<Vec<_>>()
+        );
+    }
     let notice = crate::notifications::webhook::Notice {
         title: &title,
-        accent: None,
+        accent,
         field_links: vec![],
         field_accents: vec![],
-        fields: vec![
-            (i18n::message("alerts.stateLabel"), state),
-            (i18n::message("alerts.kindLabel"), kind),
-            (i18n::message("alerts.messageLabel"), message),
-        ],
-        generic: json!({"event":if recovered{"recovered"}else{"triggered"},"data":event(row)}),
+        fields,
+        generic,
     };
     let result = if r.notification_channel_id != 0 {
         match crate::notifications::center::send_system_notice(
@@ -632,7 +765,8 @@ async fn deliver(s: &AppState, r: &rules::Model, id: Id, recovered: bool) -> Res
     Ok(())
 }
 async fn evaluate(s: &AppState, r: rules::Model) -> Result<()> {
-    let observed = abnormal(s, &r).await;
+    let mut app_health = None;
+    let observed = abnormal(s, &r, &mut app_health).await;
     let error = if observed.is_err() {
         i18n::store_message(&Message::new("alerts.targetUnavailable"))
     } else {
@@ -741,7 +875,7 @@ async fn evaluate(s: &AppState, r: rules::Model) -> Result<()> {
     tx.commit().await?;
     if let Some((id, recovered)) = transition {
         if !current.webhook.is_empty() || current.notification_channel_id != 0 {
-            deliver(s, &current, id, recovered).await?;
+            deliver(s, &current, id, recovered, app_health.as_ref()).await?;
         }
     }
     Ok(())
@@ -936,8 +1070,127 @@ pub async fn ensure_unreferenced(
 mod locale_tests {
     use super::*;
     use crate::i18n::{Locale, render_stored, with_locale};
-    use sea_orm::{Database, IntoActiveModel};
+    use sea_orm::{ActiveModelTrait, Database, IntoActiveModel};
     use sea_orm_migration::MigratorTrait;
+
+    #[tokio::test]
+    async fn application_health_delivery_uses_the_saved_channel_language() {
+        let (_dir, s) = crate::deployments::blueprint_tests::fixture(&[]).await;
+        let (send, mut received) = tokio::sync::mpsc::channel(2);
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                let send = send.clone();
+                async move {
+                    send.send(body).await.unwrap();
+                    StatusCode::NO_CONTENT
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let webhook = format!("http://{}", listener.local_addr().unwrap());
+        let receiver = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (_, Json(channel)) = super::super::center::create(
+            State(s.clone()),
+            crate::agents::tests::admin(1),
+            Json(serde_json::from_value(json!({
+                "name":"Test", "provider":"Webhook", "webhook":webhook, "language":"ms-MY", "enabled":true
+            })).unwrap()),
+        ).await.unwrap();
+        let channel_id: Id = serde_json::from_value(channel["id"].clone()).unwrap();
+        let rule = rules::Model {
+            id: 17,
+            workspace_id: 1,
+            name: "Edge health".into(),
+            description: String::new(),
+            target_kind: "application-health".into(),
+            target_ref: 19,
+            metric: "health-failed".into(),
+            threshold: 0,
+            enabled: 1,
+            run_as: 1,
+            webhook: String::new(),
+            notification_channel_id: channel_id.into(),
+            last_error: String::new(),
+            version: 1,
+            created_at: 1,
+            updated_at: 1,
+        };
+        let mut row = events::Model {
+            delivery_node: 0,
+            delivery_boot: String::new(),
+            id: 18,
+            workspace_id: 1,
+            rule_id: 17,
+            rule_name: rule.name.clone(),
+            target_kind: rule.target_kind.clone(),
+            target_ref: 19,
+            state: "firing".into(),
+            message: i18n::store_message(&Message::new("monitoring.failed")),
+            triggered_at: 1_760_000_000_000,
+            recovered_at: 0,
+            trigger_delivery: String::new(),
+            recovery_delivery: String::new(),
+            version: 1,
+            created_at: 1,
+            updated_at: 1,
+        };
+        events::Entity::insert(row.clone().into_active_model())
+            .exec(&s.db)
+            .await
+            .unwrap();
+        let health = json!({"name":"Edge API","health":"degraded","entry_state":"up",
+            "healthy_instances":1,"expected_instances":3,"unknown_instances":1,
+            "services":[{"name":"edge","healthy":1,"expected":3,"unknown":1}]});
+        with_locale(
+            Locale::ZhCn,
+            deliver(&s, &rule, 18.into(), false, Some(&health)),
+        )
+        .await
+        .unwrap();
+        let notice = tokio::time::timeout(Duration::from_secs(2), received.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            notice["title"],
+            i18n::render(
+                Locale::MsMy,
+                &Message::new("alerts.noticeTriggered").with("name", "Edge health")
+            )
+        );
+        assert!(
+            notice["details"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"label":"edge","value":"1 / 3"}))
+        );
+        assert_eq!(notice["data"]["state"], "firing");
+        row.recovered_at = row.triggered_at + 60_000;
+        row.state = "recovered".into();
+        row.into_active_model()
+            .reset_all()
+            .update(&s.db)
+            .await
+            .unwrap();
+        let healthy = json!({"name":"Edge API","health":"up","entry_state":"up","healthy_instances":3,"expected_instances":3});
+        deliver(&s, &rule, 18.into(), true, Some(&healthy))
+            .await
+            .unwrap();
+        let notice = tokio::time::timeout(Duration::from_secs(2), received.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(notice["event"], "recovered");
+        assert!(
+            notice["details"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["label"] == "Masa pulih (UTC)")
+        );
+        receiver.abort();
+    }
 
     #[tokio::test]
     async fn failover_metric_uses_existing_firing_and_recovery_events() {
@@ -959,7 +1212,7 @@ mod locale_tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(!abnormal(&s, &rule).await.unwrap().unwrap().0);
+        assert!(!abnormal(&s, &rule, &mut None).await.unwrap().unwrap().0);
         for kind in [failover::Kind::NeedsAttention, failover::Kind::Acknowledged] {
             failover::record(
                 &s,

@@ -68,6 +68,11 @@ try {
   const t3 = await item({ kind: 'defect', title: '手机端日历溢出', severity: 'major', parent_id: g1.id, due_date: day(1), blocked_reason: '等待设计确认' });
   const t4 = agent ? await item({ kind: 'task', title: '补充接口文档', parent_id: g2.id, assignee_kind: 'agent', assignee_id: agent.id, due_date: day(3) }) : null;
   const t5 = await item({ kind: 'task', title: '没有日期的整理工作', parent_id: g2.id, estimate_minutes: 60 });
+  await admin(root + `/work-items/${t2.id}`, { title: 'Rejected edit', transition_to: 'done' }, 'PATCH', 409);
+  const rejected = await call(root + `/work-items/${t2.id}`);
+  assert.equal(rejected.title, t2.title);
+  assert.equal(rejected.status, 'todo');
+  pass('invalid status prevents the entire edit from being saved');
   await call(root + `/work-items/${t1.id}/transition`, { to: 'in_progress' });
   pass('goal, tasks and a defect created through the real API');
 
@@ -126,6 +131,56 @@ try {
   await page.locator(`[data-card="${t2.id}"]`).dragTo(page.locator('[data-column="in_progress"]'));
   await wait(async () => (await call(root + `/work-items/${t2.id}`)).status === 'in_progress', 40);
   pass('board drag moves todo → in progress and refuses todo → done');
+  for (const to of ['review', 'done']) {
+    await call(root + `/work-items/${t2.id}/transition`, { to });
+  }
+  await page.reload();
+  await page.locator(`[data-column="done"] [data-card="${t2.id}"] button`).first().click();
+  const status = page.locator('[data-work-item-drawer]').getByRole('combobox', { name: '状态', exact: true });
+  assert.equal(await status.inputValue(), 'done');
+  await status.selectOption('in_progress');
+  const drawer = page.locator('[data-work-item-drawer]');
+  const priority = drawer.getByRole('combobox', { name: '优先级', exact: true });
+  await priority.selectOption('high');
+  const readItem = () => call(root + `/work-items/${t2.id}`);
+  assert.equal((await readItem()).status, 'done');
+  assert.notEqual((await readItem()).priority, 'high');
+  await drawer.getByRole('button', { name: '保存', exact: true }).click();
+  await wait(async () => (await call(root + `/work-items/${t2.id}`)).status === 'in_progress', 40);
+  assert.equal((await readItem()).priority, 'high');
+  assert.equal(await status.inputValue(), 'in_progress');
+  await page.keyboard.press('Escape');
+  await page.locator('[data-work-item-drawer]').waitFor({ state: 'hidden' });
+  const inProgress = page.locator(`[data-column="in_progress"] [data-card="${t2.id}"]`);
+  const closed = page.locator('[data-column="closed"]');
+  await inProgress.dragTo(closed);
+  await wait(async () => (await call(root + `/work-items/${t2.id}`)).status === 'closed', 40);
+  pass('drawer reopens done → in progress, then board drag closes the item');
+  for (const to of ['todo', 'in_progress']) {
+    await call(root + `/work-items/${t2.id}/transition`, { to });
+  }
+  await page.setViewportSize({ width: 900, height: 800 });
+  await page.goto(view('board'));
+  await inProgress.waitFor();
+  // Keep the pointer at the board edge until native drag scrolling reveals the column.
+  const boardRight = await closed.evaluate(el => {
+    const scroller = el.parentElement.parentElement;
+    return scroller.getBoundingClientRect().right;
+  });
+  const cardBox = await inProgress.boundingBox();
+  await page.mouse.move(cardBox.x + 25, cardBox.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(boardRight - 6, cardBox.y + 20, { steps: 16 });
+  await wait(async () => (await closed.evaluate(el => el.getBoundingClientRect().left)) < boardRight - 25, 30);
+  const closedBox = await closed.boundingBox();
+  await page.mouse.move(closedBox.x + 20, closedBox.y + 60, { steps: 8 });
+  await page.mouse.up();
+  await wait(async () => (await call(root + `/work-items/${t2.id}`)).status === 'closed', 40);
+  pass('board drag closes an in-progress item on a 900px viewport');
+  for (const to of ['todo', 'in_progress']) {
+    await call(root + `/work-items/${t2.id}/transition`, { to });
+  }
+  await page.setViewportSize({ width: 1366, height: 900 });
 
   // Drawer: open, see allowed transitions, Agent hand-off result as reported by the server.
   await page.locator(`[data-card="${t1.id}"] button`).first().click();

@@ -59,6 +59,7 @@ export interface ImportResult {
 }
 export interface ImportInput {
   source: ImportSource;
+  source_instance?: string;
   headers: string[];
   rows: string[][];
   mapping: Partial<Record<ImportField, string>>;

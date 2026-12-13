@@ -1,28 +1,21 @@
-# 成熟度与正式版（1.0／GA）准入
+# Production Readiness and Stable Release
 
-用户问「能否去掉 alpha/beta」「是否达到 1.0／生产可用／GA」时使用。正式版是对外承诺，不以功能数量判断。被评对象是拟发布的候选构建，历史预发布的证据按 [分轮与回归范围](release-regression.md) 的沿用规则计入。
+Use when the user asks whether a candidate can move from a prerelease channel to stable, reach 1.0 or GA, or be used in production. Assess the candidate build and apply the [evidence reuse rules](release-regression.md) to prior results.
 
-## 判定原则
+## Decide readiness
 
-- 先确认项目对版本号的定义：SemVer、发布通道（预发布／稳定）、支持期，以及 1.0 之后哪些面要保持兼容。项目未定义时，把「需要定义的承诺」列为待决，不替用户做产品决定。
-- 每个维度给出 `满足`、`部分满足`、`不满足` 或 `待决`，附证据或缺口。任一**阻断项**不满足时结论为不通过；只有承诺未定义而行为已满足时，结论为待决。
-- 推荐路径可以是直接 GA、先发 beta/RC 收敛，或继续 alpha。给出理由、退出条件和预计需要的轮次，不只给结论。
+Confirm the project's versioning scheme, channels, support period, and compatibility promises. Record undefined commitments as open decisions. For each applicable dimension, assign met, partially met, unmet, or undecided, and link evidence or a gap. Apply the project's blocking criteria. Recommend the supported release path with reasons, remaining work, and exit conditions.
 
-## 准入维度
-
-| 维度 | 核对内容 | 常见阻断 |
+| Dimension | Review | Examples of blockers |
 | --- | --- | --- |
-| 兼容承诺 | 对外 API、CLI、配置格式、插件/工作流定义、组件间协议（服务端/代理/桌面/移动）和存储格式中，哪些声明稳定；弃用流程和混合版本兼容窗口；协议版本协商与旧客户端行为 | 公共面未声明或仍频繁破坏性变更；组件间无版本协商，升级顺序错误即中断 |
-| 升级与数据 | 从现场仍在用的每个预发布版本到候选版本的升级路径实测；迁移在支持的数据库方言上前滚通过；回退/降级声明；备份与恢复演练；数据导出与保留 | 只测了空库安装；迁移不可逆且无备份恢复证据；有用户数据的旧版本无升级路径 |
-| 核心功能与稳定性 | 核心闭环在候选构建上的真实入口验证；未关闭的 S0/S1 为 0；已知问题清单及绕行；实验性功能有标识或开关；CI 连续绿与偶发失败率 | 开放 S0/S1；核心闭环只在单元层验证；主干 CI 常靠重跑转绿且未分析 |
-| 安全 | 认证、授权与数据隔离的服务端执行；密钥与凭据存储；依赖漏洞扫描（如 `cargo audit`、`npm audit`）及处置；制品与更新通道签名；漏洞披露渠道 | 已知高危依赖未处置；更新通道无签名；无安全联系与修复流程 |
-| 运行与可观测 | SLO 或至少可用性目标；监控、告警与送达；日志与审计；集群/高可用下的故障与恢复；容量的有界实测；运维手册 | 关键故障无告警；集群模式的连接中断无自动恢复；无容量数据 |
-| 发布工程 | 构建可复现、制品签名与校验和、发布说明、稳定与预发布通道分离、自动更新对稳定版的处理、发布失败的回滚 | 稳定通道未定义，客户端会把预发布当稳定版推送，或反之 |
-| 文档与支持 | 安装、升级、管理、备份恢复文档；支持的平台与依赖矩阵；版本支持期／EOL；问题反馈渠道 | 无升级与备份文档；支持矩阵与实测不一致 |
-| 许可与合规 | 许可证是否允许目标用户的生产使用（商业、非商业）；第三方许可证与声明；隐私数据处理说明 | 许可证限制与「生产正式版」的目标人群冲突而未决策 |
+| Compatibility | Stable interfaces, configuration and storage formats, component protocols, deprecation, mixed versions, and old clients | Unresolved breaking behavior in a promised interface or an upgrade sequence that breaks supported clients |
+| Upgrade and data | Upgrade from supported deployed versions using realistic records, migration and stated recovery path, backup restore, export and retention | Only clean installations tested or a data migration with no verified recovery |
+| Core workflow and stability | Candidate-build workflows from real entry points, open severity-ranked defects, known workarounds, feature flags, and CI instability | Core workflow failure, open blocking defects, or recurring unexplained CI failures |
+| Security controls | Authentication, authorization, isolation, secrets, dependencies, required signing, and reporting channels | Unresolved critical dependency risk or required protection missing |
+| Distributed baseline | Multi-instance operation, single execution of jobs, distributed locks, dynamic worker IDs, Snowflake uniqueness, string IDs in APIs, and UTC end to end. See [Distributed baseline](distributed-baseline.md) | Works on only one instance, duplicate IDs, or time shifts between layers |
+| Operations | SLO, monitoring, alert delivery, recovery, capacity, observability, and runbooks | Required alerts or recovery unverified, or capacity evidence missing |
+| Release engineering | Reproducible artifacts, checksums or required signatures, release notes, release channels, updater behavior, and rollback | Prerelease artifacts reach stable users or distribution rollback is unavailable where required |
+| Documentation and support | Installation, upgrades, operations, restore, supported platforms, support dates, and issue channels | Documented support contradicts test evidence |
+| Licensing and compliance | Intended use, dependency licenses and notices, and relevant data processing requirements | A license or compliance requirement conflicts with the intended release |
 
-## 证据与报告
-
-- 证据必须对应候选构建：提交、制品摘要、CI 运行编号、实测命令与输出。历史版本通过的结论只有在相关路径未变时才沿用。
-- 在 `00-summary.md` 中加「正式版准入」小节：逐维度状态、阻断项、待决的产品决定（附建议）、推荐的发布路径和退出条件。准入维度的检查点同样进入 `01-coverage.md` 和 `02-gaps.md`。
-- 结论区分「工程上是否就绪」和「承诺上是否已决定」。后者是产品决策，报告给出建议，由用户决定。
+Identify the commit, artifact digest, CI run, and relevant observations. Add a readiness section to `00-summary.md` with results, blockers, open decisions, and exit criteria. Record the corresponding checks and gaps in the coverage and gaps reports. Distinguish engineering readiness from product commitments that remain undecided.

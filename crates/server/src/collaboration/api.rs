@@ -641,6 +641,8 @@ pub struct Body {
     /// Custom field values by field key, merged into the item's; null or
     /// empty clears one.
     custom_fields: Option<serde_json::Map<String, Value>>,
+    /// An optional workflow stage key or built-in status to apply on update.
+    transition_to: Option<String>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -1028,6 +1030,9 @@ pub async fn create(
     Json(body): Json<Body>,
 ) -> Result<(StatusCode, Json<Value>)> {
     scope.require("collaboration.create")?;
+    if body.transition_to.is_some() {
+        return Err(invalid());
+    }
     let mut body = body;
     let patch = body.custom_fields.take().unwrap_or_default();
     let fields = Fields::blank().apply(body);
@@ -1173,9 +1178,18 @@ pub async fn update(
 ) -> Result<Json<Value>> {
     scope.require("collaboration.update")?;
     let mut body = body;
+    let transition_to = body.transition_to.take();
     let patch = body.custom_fields.take();
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
     let row = find(&tx, scope.workspace_id, id).await?;
+    let transition_to = transition_to.as_deref().map(str::trim).filter(|target| {
+        let current = if row.stage.is_empty() {
+            &row.status
+        } else {
+            &row.stage
+        };
+        *target != current || body.kind.as_deref().is_some_and(|kind| kind != row.kind)
+    });
     let current = collaborators_of(&tx, vec![row.id])
         .await?
         .remove(&row.id)
@@ -1214,7 +1228,7 @@ pub async fn update(
         }
         None => stored.clone(),
     };
-    if after == before && values == stored {
+    if after == before && values == stored && transition_to.is_none() {
         let value = view(&tx, scope.workspace_id, &row).await?;
         return Ok(Json(value));
     }
@@ -1281,6 +1295,10 @@ pub async fn update(
     if reassigned {
         next.conversation_id = 0;
     }
+    let movement = match transition_to {
+        Some(target) => Some(super::schemes::resolve(&tx, &next, target).await?),
+        None => None,
+    };
     next.updated_at = db::now();
     next.updated_by = by;
     let mut active = sea_orm::ActiveModelTrait::reset_all(
@@ -1415,6 +1433,9 @@ pub async fn update(
             by,
         )
         .await?;
+    }
+    if let Some((to, stage)) = movement {
+        next = apply_move(&s, &tx, &next, to, stage, by).await?;
     }
     let value = view(&tx, scope.workspace_id, &next).await?;
     tx.commit().await?;

@@ -720,6 +720,9 @@ pub struct ValueMaps {
 pub struct ImportBody {
     /// `jira`, `pingcode` or `csv`: whose keys these are.
     source: String,
+    /// Stable identifier of the exporting instance. Empty selects the legacy import records.
+    #[serde(default)]
+    source_instance: String,
     headers: Vec<String>,
     rows: Vec<Vec<String>>,
     /// Field → column name; omitted to use the guess, "" leaves a field out.
@@ -770,6 +773,7 @@ pub async fn preview(
     }
     let body = ImportBody {
         source: table.source.to_owned(),
+        source_instance: String::new(),
         headers: table.headers,
         rows: table.rows,
         mapping: None,
@@ -906,6 +910,10 @@ struct ValueRow {
 }
 
 async fn run(s: &AppState, scope: &Scope, body: &ImportBody) -> Result<Value> {
+    let source_instance = body.source_instance.trim().to_ascii_lowercase();
+    if source_instance.len() > 128 || source_instance.chars().any(char::is_control) {
+        return Err(import_invalid());
+    }
     scope.require("collaboration.create")?;
     if !SOURCES.contains(&body.source.as_str())
         || body.headers.is_empty()
@@ -1049,6 +1057,7 @@ async fn run(s: &AppState, scope: &Scope, body: &ImportBody) -> Result<Value> {
     let known: HashMap<String, imports::Model> = imports::Entity::find()
         .filter(imports::Column::WorkspaceId.eq(ws))
         .filter(imports::Column::Source.eq(body.source.as_str()))
+        .filter(imports::Column::SourceInstance.eq(&source_instance))
         .all(&tx)
         .await?
         .into_iter()
@@ -1689,6 +1698,7 @@ async fn run(s: &AppState, scope: &Scope, body: &ImportBody) -> Result<Value> {
                     id: Set(i64::from(s.next_id()?)),
                     workspace_id: Set(i64::from(ws)),
                     source: Set(body.source.clone()),
+                    source_instance: Set(source_instance.clone()),
                     external_key: Set(p.key.clone()),
                     work_item_id: Set(p.id),
                     created_at: Set(now),

@@ -144,6 +144,8 @@ def contract(handler,file):
     return {}
 for file in source.rglob('*.rs'):
     if 'tests' in file.parts or file.name=='platform_tools.rs': continue
+    # Goal operations are scoped to the signed-in product UI and human API clients.
+    if file.parent == source/'collaboration'/'goals': continue
     text=file.read_text(encoding='utf8')
     if file.name=='main.rs': text=text[text.index('fn workspace_routes()'):]
     for match in re.finditer(r'\.route\(\s*"(/\{workspace\}[^"\n]*)"\s*,',text):

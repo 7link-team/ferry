@@ -11,6 +11,7 @@ export type Draft = Required<Pick<WorkItemInput, "kind" | "parent_id" | "title" 
   collaborators: string[];
   /** Custom field values by field key. */
   custom_fields: Record<string, unknown>;
+  transition_to?: string | undefined;
 };
 const sortPeople = (values: string[]) => [...new Set(values)].sort((a, b) => {
   const [ka, ia] = a.split(":"), [kb, ib] = b.split(":");
@@ -35,7 +36,10 @@ export const draftOf = (item: WorkItem): Draft => ({
 export function switchKind(draft: Draft, kind: Kind): Draft {
   const next = { ...draft, kind };
   // Each type has its own custom fields.
-  if (kind !== draft.kind) next.custom_fields = {};
+  if (kind !== draft.kind) {
+    next.custom_fields = {};
+    delete next.transition_to;
+  }
   if (kind !== "defect") next.severity = "";
   else if (!next.severity) next.severity = "major";
   if (isContainer(kind)) next.iteration_id = "0"; else next.milestone_id = "0";
@@ -48,7 +52,7 @@ export function switchKind(draft: Draft, kind: Kind): Draft {
 }
 
 /** Only fields that differ, so a PATCH never overwrites someone else's edit. */
-export function changes(before: Draft, after: Draft): WorkItemInput {
+export function changes(before: Draft, after: Draft): WorkItemInput & { transition_to?: string } {
   const { collaborators, custom_fields, ...rest } = after;
   const out = Object.fromEntries(Object.entries(rest).filter(([key, value]) => before[key as keyof Draft] !== value)) as WorkItemInput;
   if (collaborators.join() !== before.collaborators.join()) out.collaborators = toPeople(collaborators);
@@ -65,9 +69,9 @@ function fieldChanges(before: Record<string, unknown>, after: Record<string, unk
 }
 /** The body for a new item. */
 export function input(draft: Draft): WorkItemInput {
-  const { custom_fields, ...rest } = draft;
+  const { custom_fields, collaborators, transition_to: _transition, ...rest } = draft;
   const values = Object.fromEntries(Object.entries(custom_fields).filter(([, value]) => !blank(value)));
-  return { ...rest, collaborators: toPeople(draft.collaborators), ...(Object.keys(values).length ? { custom_fields: values } : {}) };
+  return { ...rest, collaborators: toPeople(collaborators), ...(Object.keys(values).length ? { custom_fields: values } : {}) };
 }
 const blank = (value: unknown) => value === undefined || value === null || (typeof value === "string" && !value.trim()) || (Array.isArray(value) && !value.length);
 /** The first required custom field without a value, if any. */
@@ -76,7 +80,7 @@ const toPeople = (values: string[]) => values.map(value => { const [kind, id] = 
 
 const control = "min-h-11 w-full min-w-0 rounded-md border bg-background px-2 text-base sm:min-h-9 sm:text-sm";
 
-export function WorkItemForm({ workspace, draft, parents, milestones = [], iterations = [], assignees, readOnly, docHref, fields = [], onChange }: {
+export function WorkItemForm({ workspace, draft, parents, milestones = [], iterations = [], assignees, readOnly, docHref, fields = [], status, onChange }: {
   workspace: string;
   draft: Draft;
   /** Custom fields of the draft's type. */
@@ -89,6 +93,7 @@ export function WorkItemForm({ workspace, draft, parents, milestones = [], itera
   iterations?: Iteration[] | undefined;
   assignees: Assignee[];
   readOnly: boolean;
+  status?: { current: string; options: { key: string; label: string; disabled: boolean }[]; disabled: boolean } | undefined;
   onChange: (draft: Draft) => void;
 }) {
   const patch = (values: Partial<Draft>) => onChange({ ...draft, ...values });
@@ -119,6 +124,21 @@ export function WorkItemForm({ workspace, draft, parents, milestones = [], itera
       <label htmlFor="wi-description" className="mb-1 block text-sm font-medium">{ct("description")}</label>
       <MarkdownField id="wi-description" workspace={workspace} label={ct("description")} value={draft.description} readOnly={readOnly} docHref={docHref} onChange={description => patch({ description })} />
     </div>
+    {status && <Field id="wi-status" label={ct("status")}>
+      <select id="wi-status" className={control} value={draft.transition_to ?? status.current}
+        disabled={readOnly || status.disabled} onChange={event => {
+          const key = event.currentTarget.value;
+          if (key === status.current) {
+            const next = { ...draft };
+            delete next.transition_to;
+            onChange(next);
+          } else {
+            patch({ transition_to: key });
+          }
+        }}>
+        {status.options.map(option => <option key={option.key} value={option.key} disabled={option.disabled}>{option.label}</option>)}
+      </select>
+    </Field>}
     <Field id="wi-priority" label={ct("priority")}>
       <select id="wi-priority" className={control} value={draft.priority} disabled={readOnly} onChange={event => patch({ priority: event.target.value as Draft["priority"] })}>
         {PRIORITIES.map(p => <option key={p} value={p}>{ct(`priority.${p}`)}</option>)}

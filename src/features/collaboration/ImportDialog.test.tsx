@@ -52,15 +52,23 @@ it("uploads, previews again after a correction, then imports and reports", async
   expect(document.body.querySelector("[data-import-summary]")!.textContent).toBe("export.csv · 3 rows · gbk");
   expect(document.body.querySelector<HTMLSelectElement>('[data-import-map="title"]')!.value).toBe("Summary");
   expect(document.body.querySelectorAll("[data-import-unknown]")).toHaveLength(2);
-  expect(document.body.querySelector('[data-import-report="preview"]')!.textContent).toContain("Assignee “Nobody” is not a member here");
+  expect(document.body.querySelector('[data-import-report="preview"]')).toBeNull();
+  expect(document.body.querySelector<HTMLButtonElement>("[data-import-confirm]")!.disabled).toBe(true);
+  const source = document.body.querySelector<HTMLInputElement>("#import-source-instance")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(source, "jira.example.test");
+    source.dispatchEvent(new Event("input", { bubbles: true }));
+  });
   // Correcting a value previews again with the correction.
   const saga = document.body.querySelector<HTMLSelectElement>('select[aria-label="Type: Saga"]')!;
   await act(async () => { saga.value = "requirement"; saga.dispatchEvent(new Event("change", { bubbles: true })); });
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });
-  const again = calls[1]!.body as { dry_run: boolean; values: Record<string, Record<string, string>>; rows: string[][] };
+  const again = calls[1]!.body as { dry_run: boolean; source_instance: string; values: Record<string, Record<string, string>>; rows: string[][] };
+  expect(again.source_instance).toBe("jira.example.test");
   expect(again.dry_run).toBe(true);
   expect(again.values.kind).toEqual({ Saga: "requirement" });
   expect(again.rows).toHaveLength(3);
+  expect(document.body.querySelector('[data-import-report="preview"]')!.textContent).toContain("Assignee “Nobody” is not a member here");
   const confirm = document.body.querySelector<HTMLButtonElement>("[data-import-confirm]")!;
   expect(confirm.textContent).toBe("Import 2 items");
   await act(async () => confirm.click());

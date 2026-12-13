@@ -22,6 +22,7 @@ mod chat_external_agents;
 mod chat_interactions;
 mod chat_messages;
 mod chat_reminders;
+mod collaboration_goals;
 mod conversations;
 mod deploy_specs;
 mod deployment_failover;
@@ -62,6 +63,7 @@ mod test_management;
 mod work_item_attention;
 mod work_item_automation;
 mod work_item_collaborators;
+mod work_item_import_instances;
 mod work_item_imports;
 mod work_item_links;
 mod work_item_schemes;
@@ -281,6 +283,8 @@ impl MigratorTrait for Migrator {
             Box::new(work_item_imports::Migration),
             Box::new(test_management::Migration),
             Box::new(work_item_schemes::Migration),
+            Box::new(work_item_import_instances::Migration),
+            Box::new(collaboration_goals::Migration),
         ]
     }
 }

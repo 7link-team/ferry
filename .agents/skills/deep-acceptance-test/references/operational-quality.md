@@ -1,24 +1,26 @@
-# 性能、可靠性、可监控性与发布门禁
+# Operational Quality and Release Gates
 
-## 性能与容量
+## Performance and capacity
 
-- 基准或负载场景须说明版本、硬件与拓扑、数据规模及分布、缓存状态、预热和测量窗口、并发／到达速率、请求混合、样本量和外部依赖。记录吞吐、错误率、延迟分位数和资源使用，结合目标核对 P95/P99、关键 SQL、队列积压或用户端响应。清晰区分普通负载、峰值和持续容量。测试运行需有时限、资源上限和停止条件。
-- 回归比较尽量保持同环境、数据、负载和采集方式。提供基准、当轮值与波动范围，区分可比回归与趋势观察。SLO 合格需要项目给定的阈值、条件和测法。阈值缺失时保留实测和待决口径。
-- 查明慢点位于客户端、应用、数据库、排队还是依赖。有界测量及证据包括加载节点、关键路径 trace、执行计划、锁等待、CPU/内存/连接池和跨端传播延迟。记录覆盖环境与真实部署的差异。
+Apply the sections that fit the [system profile](system-profiles.md). For software the project does not operate, such as libraries, CLIs, desktop apps, or firmware, measure startup time, per-call latency, memory and CPU footprint, artifact size, and power or battery use where relevant. Replace service telemetry with the diagnostics users and integrators actually receive.
 
-## 恢复与运行可见性
+- Record build, hardware, topology, data volume and distribution, cache state, warm-up and measurement windows, request mix, concurrency or arrival rate, sample size, and dependencies. Capture throughput, errors, latency percentiles, and resource use. Compare relevant user response time, database work, queue lag, and cross-client propagation. Distinguish normal, peak, and sustained load. Set duration, resource ceilings, and stop thresholds.
+- Compare like-for-like environments, data, load, and collection methods. Report baseline, measured values, and variability. Apply the project's threshold and method to determine SLO compliance. If the threshold is missing, report the measurement and the unresolved acceptance criterion.
+- Localize delay to the client, service, database, queue, or dependencies. Use traces, query plans, lock waits, and CPU, memory, or pool utilization as applicable. Record how the test environment differs from the deployment.
 
-在隔离环境对项目支持的场景使用已有测试能力模拟中断，如进程重启、依赖超时、网络恢复、回调延迟、消费者重启或作业重复执行。核对恢复时间、补偿、人工介入、队列积压、历史数据及终态。若项目使用备份恢复或灰度回退，使用其演练与现有证据，标明执行范围和结果。
+## Recovery and observability
 
-沿关键流程选一次成功和一次预期中的应用失败。验证以下证据能回答「谁在何时遇到什么，影响多少，下一步去哪」。
+Use existing test controls in isolated environments to verify applicable interruption and recovery scenarios such as restart, dependency timeout, reconnection, delayed callbacks, and repeated jobs. Check recovery time, compensation, manual intervention, backlog, legacy records, and final state. Record evidence from applicable backup restores or rollout recovery drills.
 
-- 日志结构、级别、安全脱敏、业务号与 trace/request ID 相关性。与操作审计需要的主体、时间和结果对账。
-- 指标的名称、单位、聚合窗口、维度基数和采集范围。核验请求量、错误、耗时、饱和度，以及队列积压、任务失败或业务对账等适用信号。
-- trace 是否跨入口、服务、数据库及异步边界保留关联，异常是否能定位到环节，关键失败是否会被采样遗漏。
-- 监控规则的阈值、持续窗口、去噪、归属、通知目标和恢复条件。通过已有规则测试、沙箱或可追溯的历史事件查证触发与恢复。覆盖监控规则、实际告警送达和接手流程时分别记录证据。
+Follow a representative success and an expected application failure through the telemetry.
 
-## 发布闸门
+- Check log structure, level, redaction, and correlation by business, trace, or request ID. Reconcile required actor, time, and outcome with the audit evidence.
+- Verify metric names, units, windows, cardinality, and collection scope. Check request rate, errors, duration, saturation, and project-relevant signals such as job failures or queue lag.
+- Verify that traces remain linked across entry, service, data, and async boundaries. Confirm diagnostic detail and the sampling behavior for key failures.
+- Review alarm thresholds, windows, deduplication, ownership, delivery targets, and recovery conditions. Use rule tests, a sandbox, or attributable historical incidents. Record rule evaluation, notification delivery, and responder handoff separately.
 
-从 CI 配置、项目脚本和发布清单枚举实际门禁，关联构建版本。常见来源包括单元/集成、真实方言、架构或依赖检查、生成物漂移、API 契约基线、迁移和性能门禁。按任务范围运行可执行目标，标注项目已有 CI、当前实际复跑、阻塞和纯静态观察。差分、报告及生成物保存到本轮产物，维持目标代码基线可复验。若版本跨软硬件或运行方式，记录支持矩阵实际测到的组合。
+## Release gates
 
-展开根目录和子模块的 CI 依赖图，并查其中未包含的验证目标。核对现有冻结产物：生成器重复运行的产物指纹、迁移集合/schema 锁、最终 OpenAPI operation 基线、执行计划、性能回归预算及覆盖门禁。重生成在有隔离的副本中验证，区分已批准的契约变更与意外漂移。项目无既有基线时记录可比实测及需要定义的门禁。慢查询、N+1、深分页、无界查询或积压、长时间同步导出、内存及连接持续增长用实测或明确成本推断支持，项目阈值用于合格判定。
+Enumerate applicable gates from CI, project scripts, and release checklists. Expand dependencies in the root and submodules and look for separately configured checks. These can include unit and integration suites, coverage thresholds, supported runtimes and data store engines, dependency review, generation drift, API baselines, migrations, and performance. Record whether evidence came from CI, this round's rerun, static inspection, or a blocked check.
+
+Check frozen artifacts where they exist. Examples include generated fingerprints, schema or migration locks, OpenAPI inventories, query plans, performance budgets, and coverage gates. See [Coverage analysis](coverage-analysis.md). Regenerate in an isolated copy when needed. Distinguish approved compatibility changes from unintended drift. Use measurements or documented cost estimates to support claims about unbounded work, slow queries, pagination, long-running exports, or growing memory and connections. Apply project thresholds for pass or fail.

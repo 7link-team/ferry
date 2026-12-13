@@ -3511,6 +3511,7 @@ pub mod work_item_imports {
         pub workspace_id: i64,
         /// `jira`, `pingcode` or `csv`.
         pub source: String,
+        pub source_instance: String,
         /// The item's key in the source, e.g. `PROJ-123`.
         pub external_key: String,
         pub work_item_id: i64,

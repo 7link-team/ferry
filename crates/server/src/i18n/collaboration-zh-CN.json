@@ -1,4 +1,5 @@
 {
+  "permission.group.goals": "目标",
   "permission.group.collaboration": "协作",
   "collaboration.invalid": "工作项无效。请检查标题（1–200 字符）、类型、优先级、严重度（仅缺陷）、日期（YYYY-MM-DD，开始不晚于截止）和预估（0–100000 分钟）。",
   "collaboration.parent_invalid": "父项无效。目标只能挂在目标下；需求挂在目标或需求下；任务和缺陷可挂在任何工作项下，其下只能再拆任务或缺陷；不能挂到自己或自己的子项下。",

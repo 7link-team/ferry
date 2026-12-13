@@ -16,6 +16,7 @@ import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { Dashboard } from "../features/dashboard/Dashboard";
 import { CollaborationPage } from "../features/collaboration/CollaborationPage";
+import { GoalsPage } from "../features/collaboration/goals/GoalsPage";
 import { SECTION_KEYS, sectionOf } from "../features/collaboration/types";
 import { Invitation } from "../features/workspaces/Invitation";
 import { api,errorText,type Identity } from "../shared/api/api";
@@ -427,7 +428,9 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
           {preferencesError && <p role="alert">{preferencesError}</p>}
           </div>
           {!canVisit(item) ? <p role="alert">{commonText("shell.forbidden")}</p> : nodeCatalogPending ? nodeCatalogFeedback : route.mode === "list" ? (
-            item.resource === "dashboard" ? <Dashboard key={current.id} workspace={current.id} /> : item.resource === "work-items" ? <CollaborationPage
+            item.resource === "dashboard" ? <Dashboard key={current.id} workspace={current.id} /> :
+            item.resource === "okr-objectives" ? <GoalsPage key={current.id} workspace={current.id} permissions={permissions} me={identity?.user.id ?? "0"} /> :
+            item.resource === "work-items" ? <CollaborationPage
               key={current.id}
               workspace={current.id}
               permissions={permissions}

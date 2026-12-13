@@ -7,7 +7,7 @@ import { Button } from "../../shared/ui/button";
 import { InlineAlert, RetryButton } from "../../shared/ui/inline-alert";
 import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
 import { usePhone } from "../../shared/ui/use-phone";
-import { collaborationApi } from "./api";
+import { listAllWorkItems } from "./api";
 import { addDays, dayLabel, dayRange, monthRange, weekday } from "./dates";
 import { KindIcon, statusBar } from "./StatusBadge";
 import { ct, listConditions, statusLabel, type ViewProps, type WorkItem } from "./types";
@@ -36,8 +36,8 @@ export function CalendarView({ workspace, filters, range, today, refreshKey, ope
 
   const load = useCallback(async () => {
     try {
-      const data = await collaborationApi.list(workspace, { ...listConditions(filters), due_from: bounds.from, due_to: bounds.to, sort: "due_date", page_size: "200" });
-      setItems(data.items); setError("");
+      const data = await listAllWorkItems(workspace, { ...listConditions(filters), due_from: bounds.from, due_to: bounds.to, sort: "due_date" });
+      setItems(data); setError("");
     } catch (failure) { setError(errorText(failure)); }
   }, [workspace, bounds.from, bounds.to, filters.goal, filters.assignee, filters.kind, filters.priority]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { void load(); }, [load, refreshKey]);

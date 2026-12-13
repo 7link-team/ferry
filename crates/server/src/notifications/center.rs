@@ -100,6 +100,10 @@ impl Default for Transport {
     }
 }
 impl Transport {
+    pub(crate) fn locale(&self) -> crate::i18n::Locale {
+        crate::i18n::Locale::from_tag(&self.language).unwrap_or_default()
+    }
+
     fn validate(&self, provider: &str) -> Result<()> {
         if !crate::i18n::Locale::ALL
             .iter()
@@ -439,7 +443,7 @@ pub async fn test(
             Message::new("notification.disabled"),
         ));
     }
-    let locale = crate::i18n::current_locale();
+    let locale = decode(&s, &row)?.locale();
     let send = SendBody {
         client_id: uuid::Uuid::new_v4().to_string(),
         subject: crate::i18n::render(locale, &Message::new("notification.testSubject")),

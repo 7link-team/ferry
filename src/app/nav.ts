@@ -48,7 +48,7 @@ export const nav: NavGroup[] = [
     key: "collaboration",
     get label() { return commonText("collaboration:nav"); },
     // Views of everything at a glance, then one managed list per type.
-    items: (["overview", "board", "calendar", "reports", "roadmap", "milestones", "iterations", "goals", "requirements", "tasks", "defects", "knowledge", "files", "testing", "automation", "customize"] as const).map(view => ({
+    items: [...(["overview", "board", "calendar", "reports", "roadmap", "milestones", "iterations", "goals", "requirements", "tasks", "defects", "knowledge", "files", "testing", "automation", "customize"] as const).map(view => ({
       key: view,
       get label() { return commonText(["overview", "board", "calendar", "reports"].includes(view) ? `collaboration:view.${view}` : `collaboration:nav.${view}`); },
       resource: "work-items",
@@ -57,7 +57,13 @@ export const nav: NavGroup[] = [
       // Milestones and iterations are list tabs of the roadmap.
       ...(view === "milestones" || view === "iterations" ? { hidden: true, parent: "roadmap" } : {}),
       section: ["overview", "board", "calendar", "reports"].includes(view) ? "collaboration:section.views" : ["roadmap", "milestones", "iterations"].includes(view) ? "collaboration:section.planning" : view === "knowledge" || view === "files" ? "collaboration:section.knowledge" : view === "customize" ? "collaboration:section.settings" : "collaboration:section.items",
-    })),
+    })), {
+      key: "okr-objectives",
+      get label() { return commonText("collaboration:okr.title"); },
+      resource: "okr-objectives",
+      permission: "okr.read",
+      section: "collaboration:section.planning",
+    }],
   },
   {
     key: "deploy",

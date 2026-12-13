@@ -1,4 +1,6 @@
 {
+  "alerts.triggeredAt": "触发时间（UTC）",
+  "alerts.recoveredAt": "恢复时间（UTC）",
   "webhook.channelInvalid": "通知平台或渠道配置无效。",
   "repository.identity.conflict": "作者映射冲突：同一 Git 身份匹配多个贡献者，请检查此仓库各连接的作者映射。",
   "repository.analysis.unavailable": "仓库当前不可见，可能已删除或读取权限已变更。",

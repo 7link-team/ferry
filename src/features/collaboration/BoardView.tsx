@@ -5,7 +5,7 @@ import { useAutoRefresh } from "../../shared/api/use-auto-refresh";
 import { InlineAlert, RetryButton } from "../../shared/ui/inline-alert";
 import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
 import { usePhone } from "../../shared/ui/use-phone";
-import { collaborationApi } from "./api";
+import { collaborationApi, listAllWorkItems } from "./api";
 import { dayLabel } from "./dates";
 import { AssigneeChip, AttentionBadge, BlockedBadge, KindIcon } from "./StatusBadge";
 import { ct, listConditions, movesOf, STATUSES, type Status, type ViewProps, type WorkItem } from "./types";
@@ -77,8 +77,8 @@ export function BoardView({ workspace, permissions, filters, refreshKey, open, c
   const load = useCallback(async () => {
     try {
       const conditions = listConditions(filters);
-      const data = await collaborationApi.list(workspace, { ...conditions, kind: boardKind(conditions.kind), sort: "rank", page_size: "200" });
-      setItems(data.items); setError("");
+      const data = await listAllWorkItems(workspace, { ...conditions, kind: boardKind(conditions.kind), sort: "rank" });
+      setItems(data); setError("");
     } catch (failure) { setError(errorText(failure)); }
   }, [workspace, filters.goal, filters.assignee, filters.kind, filters.priority, filters.iteration]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { void load(); }, [load, refreshKey]);

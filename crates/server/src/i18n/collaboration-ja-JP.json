@@ -1,4 +1,5 @@
 {
+  "permission.group.goals": "目標",
   "permission.group.collaboration": "コラボレーション",
   "collaboration.invalid": "作業項目が無効です。タイトル（1〜200 文字）、種類、優先度、重大度（不具合のみ）、日付（YYYY-MM-DD、開始は期限以前）、見積もり（0〜100000 分）を確認してください。",
   "collaboration.parent_invalid": "親が無効です。目標は目標の下、要件は目標か要件の下に置けます。タスクと不具合はどの作業項目の下にも置けますが、その下にはタスクと不具合だけを置けます。自分自身や自分のサブ項目の下には置けません。",

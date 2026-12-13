@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useAutoRefresh } from "../../shared/api/use-auto-refresh";
-import { collaborationApi } from "./api";
+import { listAllWorkItems } from "./api";
 import { waitsForPerson } from "./AttentionCard";
 import { ct, type WorkItem } from "./types";
 
@@ -23,8 +23,8 @@ export function useWaiting(workspace: string, me: string | undefined, permission
   const load = useCallback(async () => {
     if (!enabled || !me) return;
     try {
-      const data = await collaborationApi.list(workspace, { attention: "human", sort: "-updated_at", page_size: "100" });
-      const mine = data.items.filter(item => forMe(item, me));
+      const data = await listAllWorkItems(workspace, { attention: "human", sort: "-updated_at" });
+      const mine = data.filter(item => forMe(item, me));
       setCount(mine.length);
       const fresh = seen.current ? mine.filter(item => !seen.current!.has(item.id)) : [];
       seen.current = new Set(mine.map(item => item.id));

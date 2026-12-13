@@ -1,4 +1,6 @@
 {
+  "alerts.triggeredAt": "Triggered at (UTC)",
+  "alerts.recoveredAt": "Recovered at (UTC)",
   "webhook.channelInvalid": "Invalid notification provider or channel settings.",
   "repository.identity.conflict": "Author mapping conflict: the same Git identity matches multiple contributors. Check author mappings on this repository's connections.",
   "repository.analysis.unavailable": "The repository is currently unavailable. It may have been deleted or its read permissions may have changed.",

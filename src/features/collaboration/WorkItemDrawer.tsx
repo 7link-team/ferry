@@ -13,7 +13,7 @@ import { DeleteConfirmDialog } from "../../shared/ui/DeleteConfirmDialog";
 import { InlineAlert } from "../../shared/ui/inline-alert";
 import { Input } from "../../shared/ui/input";
 import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
-import { collaborationApi } from "./api";
+import { collaborationApi, listAllWorkItems } from "./api";
 import { AttentionCard } from "./AttentionCard";
 import { Breakdown, canHandOver } from "./Assist";
 import { AssigneeChip, AttentionBadge, BlockedBadge, KindIcon, StatusBadge } from "./StatusBadge";
@@ -21,7 +21,7 @@ import { blankDraft, changes, draftOf, input, missingField, WorkItemForm, type D
 import { DuplicateHint, relationOf, WorkItemLinks } from "./WorkItemLinks";
 import { WorkItemTime } from "./WorkItemTime";
 import { RequirementTests } from "./RequirementTests";
-import { ct, hours, movesOf, statusLabel, type Assignee, type Iteration, type Kind, type Milestone, type Scheme, type WorkItem, type WorkItemEvent } from "./types";
+import { ct, hours, movesOf, STATUSES, statusLabel, type Assignee, type Iteration, type Kind, type Milestone, type Scheme, type WorkItem, type WorkItemEvent } from "./types";
 
 /** A `worklog` history entry's detail: what happened to whose time. */
 function worklogDetail(event: WorkItemEvent) {
@@ -95,7 +95,7 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
         return next;
       });
       setEvents(history.items);
-      setChildren(next.children_count ? (await collaborationApi.list(workspace, { parent_id: id, sort: "number", page_size: "200" })).items : []);
+      setChildren(next.children_count ? await listAllWorkItems(workspace, { parent_id: id, sort: "number" }) : []);
       setError("");
     } catch (failure) { setError(errorText(failure)); }
   }, [workspace, id]);
@@ -136,7 +136,18 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
   const fields = schemes.find(s => s.kind === draft.kind)?.fields ?? [];
   // Required custom fields are enforced when creating or editing values.
   const missing = !item || JSON.stringify(draftOf(item).custom_fields) !== JSON.stringify(draft.custom_fields) ? missingField(fields, draft) : undefined;
-  const moves = item ? movesOf(item) : [];
+  const status = item ? (() => {
+    const current = { key: item.stage?.key ?? item.status, label: item.stage?.name || statusLabel(item) };
+    const moves = movesOf(item);
+    const workflow = schemes.find(scheme => scheme.kind === item.kind)?.workflow;
+    const options = workflow?.statuses.map(stage => ({ key: stage.key, label: stage.name }))
+      ?? (item.stage ? [current, ...moves] : STATUSES.map(key => ({ key, label: statusLabel({ status: key, kind: item.kind }) })));
+    return {
+      current: current.key,
+      options: options.map(option => ({ ...option, disabled: option.key !== current.key && !moves.some(move => move.key === option.key) })),
+      disabled: busy || draft.kind !== item.kind || moves.length === 0,
+    };
+  })() : undefined;
 
   const title = id ? item ? `#${item.number} ${item.title}` : ct("details") : ct(create ? ({ goal: "newGoal", requirement: "newRequirement", task: "newTask", defect: "newDefect" } as const)[create.kind] : "new");
   const linked = item && item.conversation_id !== "0" ? item.conversation_state : null;
@@ -153,7 +164,6 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
           {error && <InlineAlert className="mb-3" onDismiss={() => setError("")}>{error}</InlineAlert>}
           {id && !item && !error ? <LoadingSkeleton /> : <>
             {item && <div className="mb-3 flex flex-wrap items-center gap-2">
-              <StatusBadge item={item} />
               <BlockedBadge blocked={item.blocked} />
               <AttentionBadge item={item} />
               {item.overdue && <span className="rounded-full border border-destructive/40 px-2 py-0.5 text-xs text-destructive">{ct("overdue")}</span>}
@@ -161,11 +171,6 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
             </div>}
             {item && me && <AttentionCard className="mb-3" workspace={workspace} item={item} me={me} permissions={permissions} assignees={assignees} conversationHref={conversationHref} onChanged={next => { setItem(next); setDraft(draftOf(next)); onChanged(next); void load(); }} />}
             {item && item.assignee_kind !== "agent" && linked === "active" && <p className="mb-3"><Button asChild variant="outline" size="sm" className="min-h-11 md:min-h-8"><a href={conversationHref(item.conversation_id)}><MessageSquare className="size-4" />{ct("openConversation")}</a></Button></p>}
-            {item && editable && !!moves.length && <div role="group" aria-label={ct("status")} className="mb-3 flex flex-wrap gap-2">
-              {moves.map(to => <Button key={to.key} variant="outline" size="sm" className="min-h-11 md:min-h-8" data-move={to.key} disabled={busy || dirty} onClick={() => void act(() => collaborationApi.transition(workspace, item.id, to.key))}>
-                {to.label}
-              </Button>)}
-            </div>}
             {item && item.assignee_kind === "agent" && item.kind !== "goal" && <section aria-label={ct("assigneeGroup.agent")} className="mb-4 rounded-md border p-3">
               {linked === "deleted" && <p className="mb-2 text-sm text-muted-foreground">{ct("conversationDeleted")}</p>}
               {linked && !["active", "deleted"].includes(linked) && <p className="mb-2 text-sm text-muted-foreground">{ct("conversationArchived")}</p>}
@@ -192,7 +197,7 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
               </li>)}</ul>
             </section>}
             {parentItem && openItem && <p className="mb-2 text-sm text-muted-foreground">{ct("parentItem")}: <button type="button" data-parent-link className="text-primary hover:underline" onClick={() => openItem(parentItem.id)}>#{parentItem.number} {parentItem.title}</button></p>}
-            <WorkItemForm workspace={workspace} docHref={docHref} fields={fields} milestones={milestones} iterations={iterations} draft={draft} parents={[...parents, ...(parentItem ? [parentItem] : [])].filter(g => g.id !== id)} assignees={assignees} readOnly={!editable} onChange={setDraft} />
+            <WorkItemForm workspace={workspace} docHref={docHref} fields={fields} milestones={milestones} iterations={iterations} draft={draft} status={status} parents={[...parents, ...(parentItem ? [parentItem] : [])].filter(g => g.id !== id)} assignees={assignees} readOnly={!editable} onChange={setDraft} />
             {!id && <div className="mt-3"><DuplicateHint workspace={workspace} title={draft.title} open={openItem} /></div>}
             {item && <section className="mt-6" aria-label={ct("subItems")} data-sub-items>
               <div className="mb-2 flex min-w-0 flex-wrap items-center gap-2">

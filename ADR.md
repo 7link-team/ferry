@@ -1564,3 +1564,11 @@ the bottleneck. No migration.
 - Tradeoffs: a bounded in-memory output buffer can apply backpressure while disconnected. The design restores connections to the same running Runner process and the same Server turn. Process loss and failover of the Server worker still use the existing interrupted-turn flow.
 - Scope: established conversation Agent connections. Existing Runner authentication, host identity, permission checks, cancellation and task deadlines apply. One authenticated execution key starts at most one CLI per Server turn. Reattachment fences the old socket. The output cursor resumes after the last event handed to the Server turn, and input sequence numbers deduplicate retransmissions. Old peers use the existing wire format. No schema or historical data changes.
 - Status: implemented locally, verification in progress.
+## Collaboration goals and delivery goals (2026-12-13)
+
+- Decision: implement company, team and personal goals in additive OKR tables. Link a goal to one parent key result and link delivery evidence separately. Preserve the work-item goal model and stable URLs under the Delivery goals label.
+- Reason: measured outcomes require their own observation history, privacy, cycle dates and closure. Work-item delivery progress and outcome attainment answer different questions.
+- Alternatives considered: extend work-item goals in place, or use milestones as objectives. Either would combine delivery status and measured attainment in the same record.
+- Tradeoffs: separate permissions and records require distinct navigation. Workspace owners can manage the feature and delegate access through workspace roles. Ordinary administrators receive goal capabilities through explicit grants.
+- Scope: company is the workspace. Personal goals default to private. Measurements use scaled integers and append-only corrections. Rollback keeps new tables for forward recovery.
+- Status: approved for local implementation by the user's start instruction. Production rollout, physical deletion and export policy remain pending.

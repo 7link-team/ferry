@@ -1,4 +1,5 @@
 {
+  "channelLanguageHelp": ["Ferry uses this language for alerts and test messages. Workflow messages use the language of their subject, body or selected template.", "Ferry 生成的告警和测试通知使用此语言。工作流通知的语言由主题、正文或所选模板决定。", "Ferry 產生的警示和測試通知使用此語言。工作流程通知的語言由主旨、內文或所選範本決定。", "Ferry が生成するアラートとテスト通知に使います。ワークフロー通知の言語は件名、本文、または選択したテンプレートで決まります。", "Ferry가 생성하는 알림과 테스트 메시지에 사용하는 언어입니다. 워크플로 알림의 언어는 제목, 본문 또는 선택한 템플릿에 따라 달라집니다.", "Ferry menggunakan bahasa ini untuk amaran dan mesej ujian. Bahasa mesej aliran kerja ditentukan oleh subjek, isi atau templat yang dipilih."],
   "saveAndTest": ["Save and test", "保存并测试", "儲存並測試", "保存してテスト", "저장 후 테스트", "Simpan dan uji"],
   "emailChannels": [
     "Email",

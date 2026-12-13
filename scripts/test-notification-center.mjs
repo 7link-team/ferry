@@ -27,7 +27,7 @@ const receiver = createServer(async (request, response) => {
   response.writeHead(responseStatus, { 'Content-Type': 'application/json' }); response.end('{}');
 });
 await new Promise(r => receiver.listen(0, '127.0.0.1', r));
-const webhook = `http://127.0.0.1:${receiver.address().port}/notify`;
+const webhook = `http://127.0.0.1:${receiver.address().port}/notification-fixture-credential`;
 const portProbe = createServer(); await new Promise(r => portProbe.listen(0, '127.0.0.1', r));
 const bind = `127.0.0.1:${portProbe.address().port}`, origin = `http://${bind}`; await new Promise(r => portProbe.close(r));
 const env = { ...process.env, FERRY_DATA_DIR: work, FERRY_BIND: bind };
@@ -75,14 +75,16 @@ try {
   const page = await owner.newPage(), errors = [];
   page.on('pageerror', error => errors.push(error.message));
   const route = (resource, suffix = '') => `${origin}/en-US${root}/${resource}${suffix}`;
-  await page.goto(route('notification-channels', '/new'));
+  await page.goto(route('notification-channels', '/new?scope=platforms'));
   await page.getByLabel(text('name'), { exact: true }).fill('Created in UI');
   await page.getByRole('combobox', { name: text('provider'), exact: true }).click();
   await page.getByRole('option', { name: 'Webhook', exact: true }).click();
   await page.getByLabel(text('webhook'), { exact: true }).fill(webhook);
+  await page.getByRole('combobox', { name: text('language'), exact: true }).click();
+  await page.getByRole('option', { name: 'Bahasa Melayu', exact: true }).click();
   await page.getByRole('button', { name: 'Create', exact: true }).click();
-  await wait(async () => (await admin(channels)).items.some(row => row.name === 'Created in UI'));
-  pass('Shared CRUD channel creation through real UI');
+  await wait(async () => (await admin(channels)).items.some(row => row.name === 'Created in UI' && row.language === 'ms-MY'));
+  pass('Shared CRUD channel creation saves the selected language through real UI');
   const paths = [
     ['notification-channels', `/${channel.id}`], ['notification-channels', `/${channel.id}/edit`],
     ['notification-templates', `/${template.id}`], ['notification-deliveries', `/${templated.id}`],

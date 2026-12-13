@@ -44,15 +44,15 @@ it.each([
   const frame = [...host.querySelectorAll('[data-auto-field]')].find(el => el.querySelector('[role="combobox"]')?.textContent === provider)!;
   expect(frame).toBeTruthy();
   expect((frame.querySelector('[role="combobox"]') as HTMLButtonElement).disabled).toBe(scope === "email");
-  expect(fields.some(field => field.key === "language")).toBe(false);
+  expect(!!host.querySelector('button[name="language"]')).toBe(scope !== "sms");
 });
 
-it("preserves legacy channel language without exposing it as a connection setting", async () => {
+it("shows and preserves the saved notification language on edit", async () => {
   history.replaceState({}, "", "/zh-CN/workspaces/ops/notification-channels/10/edit?scope=email");
   stored = { id: "10", name: "Mail", provider: "SMTP", language: "ms-MY", enabled: true, version: 3, role_ids: [], host: "smtp.example.invalid", port: 587, security: "starttls", from: "sender@example.invalid", recipients: [] };
   const config = notificationForms({ workspace: "ops", navigate: () => {} })["notification-channels"]!;
   await act(async () => root.render(<ResourceForm config={config} workspace="ops" permissions={new Set(["notifications.read", "notifications.update"])} />));
-  expect(host.querySelector('[name="language"]')).toBeNull();
+  expect(host.querySelector('button[name="language"]')?.textContent).toContain("Bahasa Melayu");
   await act(async () => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
   const saved = requests.find(request => request.method === "PATCH")!;
   expect(JSON.parse(saved.body!)).toMatchObject({ provider: "SMTP", language: "ms-MY", version: 3 });

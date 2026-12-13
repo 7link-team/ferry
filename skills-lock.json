@@ -7,6 +7,12 @@
       "skillPath": "skills/brandkit/SKILL.md",
       "computedHash": "b63012f3c3d21197e0185d3e9cc7ec40c589fb10e0b5a32a561739de31aa3f20"
     },
+    "deep-acceptance-test": {
+      "source": "7link-team/7link-skills",
+      "sourceType": "github",
+      "skillPath": "skills/deep-acceptance-test/SKILL.md",
+      "computedHash": "b7d07d78b18154d8309c9c510c53839ac86d6451390c050f399931e01c20d552"
+    },
     "design-taste-frontend": {
       "source": "Leonxlnx/taste-skill",
       "sourceType": "github",

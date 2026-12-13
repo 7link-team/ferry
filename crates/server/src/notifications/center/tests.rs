@@ -789,16 +789,26 @@ async fn testing_a_channel_sends_once_and_its_outcome_is_shown_on_the_channel() 
         .await
         .unwrap();
     assert!(before["last_test"].is_null());
-    let Json(delivery) = test(
-        State(s.clone()),
-        scope.clone(),
-        Path(("1".into(), id)),
-        Json(TestBody::default()),
+    let Json(delivery) = crate::i18n::with_locale(
+        crate::i18n::Locale::MsMy,
+        test(
+            State(s.clone()),
+            scope.clone(),
+            Path(("1".into(), id)),
+            Json(TestBody::default()),
+        ),
     )
     .await
     .unwrap();
     assert_eq!(delivery["state"], "succeeded");
     assert_eq!(delivery["source"], "test");
+    assert_eq!(
+        delivery["subject"],
+        crate::i18n::render(
+            crate::i18n::Locale::EnUs,
+            &Message::new("notification.testSubject")
+        )
+    );
     assert_eq!(count.load(Ordering::SeqCst), 1);
     let Json(after) = get(State(s.clone()), scope.clone(), Path(("1".into(), id)))
         .await

@@ -12,7 +12,7 @@ import { DeleteConfirmDialog } from "../../shared/ui/DeleteConfirmDialog";
 import { EmptyState } from "../../shared/ui/EmptyState";
 import { InlineAlert, RetryButton } from "../../shared/ui/inline-alert";
 import { Input } from "../../shared/ui/input";
-import { collaborationApi } from "./api";
+import { collaborationApi, listAllWorkItems } from "./api";
 import { FormField } from "./FormField";
 import { AssigneeChip } from "./StatusBadge";
 import { defectDraft, LIMITS, RESULTS, testingApi, type Progress, type TestCase, type TestCaseInput, type TestPlan, type TestResultKind, type TestStep } from "./testing-api";
@@ -393,9 +393,9 @@ export function TestingView({ workspace, permissions, iterations, milestones, op
       const [library, planned, reqs] = await Promise.all([
         testingApi.cases(workspace),
         testingApi.plans(workspace),
-        collaborationApi.list(workspace, { kind: "requirement", page_size: "200", sort: "number" }),
+        listAllWorkItems(workspace, { kind: "requirement", sort: "number" }),
       ]);
-      setCases(library.items); setModules(library.modules); setPlans(planned.items); setRequirements(reqs.items); setError("");
+      setCases(library.items); setModules(library.modules); setPlans(planned.items); setRequirements(reqs); setError("");
     } catch (failure) { setError(errorText(failure)); }
   }, [workspace]);
   useEffect(() => { void load(); }, [load]);

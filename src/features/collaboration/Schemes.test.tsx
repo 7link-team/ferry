@@ -66,12 +66,18 @@ it("offers the workflow's next statuses, by name, and moves by key", async () =>
   vi.stubGlobal("fetch", fetch);
   await act(async () => root.render(<WorkItemDrawer workspace="1" id="11" permissions={new Set(["collaboration.read", "collaboration.update"])} parents={[]} assignees={[]} conversationHref={id => id} onClose={() => {}} onChanged={() => {}} />));
   await act(async () => {});
-  const buttons = [...document.body.querySelectorAll<HTMLButtonElement>("[data-move]")];
-  expect(buttons.map(b => b.textContent)).toEqual(["QA", "Cancelled"]);
-  expect(document.body.querySelector("[data-work-item-drawer]")!.textContent).toContain("Developing");
-  await act(async () => buttons[0]!.click());
-  const moved = fetch.mock.calls.find(([url]) => String(url).endsWith("/transition"))!;
-  expect(JSON.parse(String(moved[1]!.body))).toEqual({ to: "qa" });
+  const status = document.body.querySelector<HTMLSelectElement>("#wi-status")!;
+  expect(status.value).toBe("dev");
+  expect(Array.from(status.options, option => option.label)).toEqual(["Developing", "QA", "Cancelled"]);
+  await act(async () => {
+    status.value = "qa";
+    status.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(fetch.mock.calls.some(([, init]) => init?.method === "PATCH")).toBe(false);
+  const save = [...document.body.querySelectorAll<HTMLButtonElement>("[data-work-item-drawer] button")].find(button => button.textContent === "保存")!;
+  await act(async () => save.click());
+  const moved = fetch.mock.calls.find(([, init]) => init?.method === "PATCH")!;
+  expect(JSON.parse(String(moved[1]!.body))).toEqual({ transition_to: "qa" });
 });
 
 it("lets a board card enter only columns holding an allowed status", async () => {

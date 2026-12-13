@@ -1,19 +1,25 @@
-# 设计、功能与端到端闭环
+# Design, Functionality, and End-to-End Workflows
 
-## 从业务规则生成用例
+## Derive tests from business rules
 
-- 对齐 PRD、原型或设计稿在同一版本的目标、范围、模式、角色、操作、输入、默认值、校验、状态和失败反馈。记录冲突的两个来源及影响。检查术语、灰度、版本依赖、配置来源和生效条件、审计留痕、删除与保留、历史数据、外部依赖及回退。关键规则写为触发、可观察结果、异常去向。每条业务事实能溯源到本项目版本，外部模板用于提取方法。
-- 从字段与计算契约取有效/无效等价类、上下界及相邻值，区分未传、空值、零和默认。检查联动清空、金额精度、舍入时点、时间边界、守恒与对账，使用独立预期。复杂角色、状态或配置组合用判定表。按风险取关键组合。
-- 从状态机推合法转换、预期拒绝的业务转换、重复提交、取消、失败回退、恢复和终态。明确每步用户可见结果与持久化／异步副作用。列表、表单等共享功能引用现有基线，再测模块差异和接入保真度。
-- 功能充分性关注入口可达、主要任务流、错误处理、下游消费和终态。界面覆盖适用的默认、等待、空态、错误、无权限和极端内容。按目标项目支持矩阵核对断点、设备、浏览器/系统、键盘和焦点、触控、缩放、辅助技术、高对比与长文案。对照设计系统和本地化规则，记录实际视口、语言和操作结果。
+- Align the requirements, prototype, and design for the same version. Compare scope, roles, modes, inputs, defaults, validation, states, feedback, gradual rollout, configuration, retention, legacy data, dependencies, and rollback. Record conflicting sources and impact. For each key rule, identify the trigger, observable result, and failure path.
+- Derive valid and invalid classes, boundaries, and adjacent values from field and calculation contracts. Distinguish omission, null, zero, and defaults. Test dependent field resets, precision, rounding, timing boundaries, and reconciliation against independent expectations.
+- Derive legal transitions, expected rejections, repeated actions, cancellations, recovery, and end states from the state machine. Assert user feedback and synchronous or asynchronous side effects. Reuse the shared baseline for lists, forms, and other common capabilities, then cover module-specific behavior.
+- Check that users can reach the entry point and complete the primary task. Verify relevant default, loading, empty, error, permission, and extreme-content states. Use the project's supported platform matrix: device, operating system, browser or runtime, viewport or terminal, input method, zoom, and accessibility. Record the actual locale, platform, and interaction outcomes. For non-UI consumers such as library callers, CLI users, or downstream data consumers, check discoverability, error messages, help or documentation, and the first successful use.
 
-对照版本总览、分端页面、流程图与状态表、原型组件与设计稿的同一需求。关键 ID 链接页面/组件、状态、接口或任务和用例。检查设计稿旧版本、组件复用造成的接入差异、确认与反馈、安全区、动态加载策略和视觉一致性。复杂页面按角色、模式、字段、状态和设备矩阵验证。省略的图、屏幕或标注按交付契约判缺口。中断恢复按 [高危模式](risk-patterns.md) 落到用例和证据。
+For web and other UIs with addressable views, verify route and URL synchronization, URL state, deep links, and sharing with [Web URLs and routing](web-url-routing.md).
 
-## 构造一条可验收的真实操作链
+Link requirement IDs to views or components, operations or jobs, state definitions, and cases. Compare overview and feature-level documents, diagrams and transition tables, and prototypes and implementation. Apply the actual delivery contract when a design artifact is missing. Cover interruption and recovery using [Risk patterns](risk-patterns.md).
 
-1. 选有业务结果的流程，用角色、场景、预置数据、版本、环境和预期终态定义边界。列出原生入口、换端/换角色、API、数据落库、队列/任务、外部依赖以及用户看到结果的位置。优先验证实际交付入口，如浏览器、App、CLI 或对外 API。同步记录依赖是实接、沙箱还是替身。
-2. 在待验版本通过正常入口执行；后台夹具只做明确的预置和清理。关键节点断言可见反馈、中间态、最终状态、关联数据、消费者副作用和操作留痕。用合成业务号或关联 ID 对账。多端核对同步时序与各端数据含义。
-3. 用契约给的时限或明确的实验等待上限等待条件成立。区分测量超时和业务 SLO 失败。对每条核心路径验证适用的中断点，例如中途撤销、客户端重新连接、依赖暂时无响应、正常重试或回调延迟。检查重复操作只产生预期次数的业务副作用，并确认失败有可恢复、可观测的去向。
-4. 记录浏览器或客户端版本、视口、角色、关键步骤截图、接口状态摘要、数据前后差异及 trace 关联。跨端一致性以各端观察值和已定义的传播时限判断。用幂等夹具清理本轮产生的数据或报告清理状态。
+## Terminology across a workflow
 
-有替身的链路标出替换点及限制。只有 API 连通时可记录 API 集成通过，界面操作、第三方沙箱实接和跨端终态分别保留相应的验证状态。截图和 HTTP 成功响应只支持其实际观察到的断言。
+Compare terminology in the domain glossary, screens, help text, contracts, and translations. For example, switching among “workspace,” “project,” and “space” for the same entity within a workflow can obscure what the user is acting on. Confirm whether the words denote one entity or distinct roles or objects. Report unexplained terms for the same entity at low severity (`S3` by default), with the affected locations and the established term where one exists. [Reporting](reporting.md)
+
+## Execute an end-to-end workflow
+
+1. Define role, scenario, seed data, build, environment, and expected end state. Map actual consumer entry points (UI, command, library call, event, schedule), role or platform handoffs, interface calls, persistence, queues or jobs, dependencies, and where the consumer observes the outcome. Identify live, sandboxed, and simulated dependencies.
+2. Run the candidate through its normal entry point. Use fixtures to set up and clean up. At key steps, assert user feedback, intermediate and final state, related data, downstream effects, and required traceability. Reconcile the observations using a synthetic record or correlation ID.
+3. Wait for observable conditions within the contract limit or a documented measurement timeout. Treat those two limits separately. Check relevant interruptions such as cancellation, reconnection, dependency delay, and ordinary retry. Verify side-effect counts and recovery.
+4. Capture client or package version, role, platform where relevant, screenshots or console transcripts, response or output summaries, state changes, and trace identifiers. Verify that clients agree within the defined propagation window. Clean up the synthetic records or report their status.
+
+Record which links were simulated. Keep interface-level integration, actual consumer interaction, sandbox integration, and the cross-client end state as separate claims. A screenshot, exit code, or success status provides evidence only for the observation it contains.

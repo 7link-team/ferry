@@ -5,7 +5,7 @@ import { api } from "../../shared/api/api";
 import { FlaskConical, Send } from "lucide-react";
 import { base, deleteResource } from "../../shared/api/resource";
 import { commonText as t } from "../../shared/i18n/i18n";
-import { supportedLocales } from "../../shared/i18n/locale";
+import { localeNames, supportedLocales } from "../../shared/i18n/locale";
 import { cronDate, form, list, namedOptions, type AnyRow, type ResourceConfigContext } from "../../shared/resources/config";
 import type { FormConfig, FormField, ListConfig, Option, RowAction } from "../../shared/resources/types";
 import { isSms, SmsParameters } from "./SmsParameters";
@@ -23,7 +23,7 @@ const channelProviders = {
 };
 const formats = [{ value: "text", label: "", labelKey: key("text") }, { value: "html", label: "HTML" }];
 const states = ["sending", "succeeded", "failed", "unknown"].map(value => ({ value, label: "", labelKey: key(value) }));
-const languageOptions = supportedLocales.map(value => ({ value, label: value }));
+const languageOptions = supportedLocales.map(value => ({ value, label: localeNames[value] }));
 const notSmtp = (r: AnyRow) => r.provider !== "SMTP" && !isSms(r.provider);
 const smtp = (r: AnyRow) => r.provider === "SMTP";
 const bodyField = field("body", "custom", { span: 2, render: ({ draft, readOnly, onPatch }) => <NotificationBody value={String(draft.body ?? "")} format={String(draft.format ?? "text")} readOnly={readOnly} onChange={body => onPatch({ body })} /> });
@@ -119,7 +119,7 @@ export function notificationForms({ workspace, navigate, permissions }: Resource
       // Settings that must work are proven when saved: save, then send a real test message.
       saveAndAct: { label: "保存并测试", labelKey: key("saveAndTest"), permission: "notifications.update",
         when: d => !!d.enabled && !isSms(String(d.provider ?? "")), run: row => testAction(workspace, navigate).action!(row) },
-      sections: [{ titleKey: key("basics"), fields: [field("name", "text", { required: true, max: 120 }), field("enabled", "switch"), field("provider", "select", { required: true, options: notificationProviders, resetOnChange: ["webhook", "signing_secret", "bot_token", "bearer_token", "chat_id", "thread_id"] }), field("description", "textarea", { span: 2, max: 2048 })] },
+      sections: [{ titleKey: key("basics"), fields: [field("name", "text", { required: true, max: 120 }), field("enabled", "switch"), field("provider", "select", { required: true, options: notificationProviders, resetOnChange: ["webhook", "signing_secret", "bot_token", "bearer_token", "chat_id", "thread_id"] }), field("language", "select", { options: languageOptions, required: true, when: row => !isSms(row.provider), helpKey: key("channelLanguageHelp") }), field("description", "textarea", { span: 2, max: 2048 })] },
         { titleKey: key("connection"), fields: [
           field("last_test", "custom", { when: r => !!r.id && !isSms(String(r.provider ?? "")), span: 2, render: ({ draft }) => <AutoField label={t(key("lastTest"))}><p role="status" className="text-sm text-muted-foreground">{<LastTest row={draft} />}</p></AutoField> }),
           field("webhook", "custom", { when: r => notSmtp(r) && r.provider !== "Telegram", width: "full", span: 2, render: (p) => <WebhookAddress {...p} canReveal={!!permissions?.has("notifications.update")} /> }),

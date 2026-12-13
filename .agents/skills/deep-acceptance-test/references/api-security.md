@@ -1,18 +1,30 @@
-# API、Swagger/OpenAPI 与防御性安全
+# Interface Contracts and Defensive Security
 
-## 接口完整性与契约对账
+## Reconcile the published contract and runtime
 
-有 HTTP API 时先生成或获取与目标构建对应的最终 OpenAPI JSON/YAML，保留版本或摘要、生成命令、规范版本及产物出处。无法获取时将最终契约核对标为阻塞并标清范围。通过路由注册、网关/前缀配置或框架清单取得实现端集合。
+Identify the contract for the [system profile](system-profiles.md):
 
-1. 对范围内 operation 全量做结构化盘点。标准化版本前缀与 path 参数后，按 `METHOD /path` 对账，检查缺文档、无实现、重复 `operationId` 与路由冲突。保留内外部接口及有据排除项。结构化核对可全量，实跑按关键操作、变化和疑点取样并留分母。
-2. 对照 `operationId`、tags、路径层级与方法语义，参数位置、类型、边界、默认、必填、空值与数组编码，body、内容类型、响应 schema、状态码、错误模型及分页/筛选/排序约定。按规范版本区分 nullable 表达、全局与操作级 security、公开接口声明和实际授权。检查公共 schema 复用及读写字段边界。
-3. 对比已发布版本的最终规范或兼容基线，检查删除或改名、收窄输入、枚举和序列化变化、成功及错误语义、生成 SDK 或已有客户端的影响。对 Webhook、消息、实时通道或非 HTTP 协议，有契约时同样验证版本、重复投递、关联和恢复语义。
-4. 通过项目现成契约/集成测试和普通合法请求核对实际行为，按契约执行正常业务边界和输入校验。记录规范 JSON Pointer 或行、运行时路由、验证证据和客户端影响。对写操作检查幂等键的作用域、重复提交的响应与副作用。
+| Interface | Contract artifact | Runtime side to compare |
+| --- | --- | --- |
+| HTTP API | OpenAPI JSON or YAML | Registered routes, middleware, gateway rules |
+| GraphQL | SDL schema, persisted queries | Resolvers, directives, authorization |
+| gRPC or RPC | `.proto` or IDL files | Service implementations, interceptors |
+| Events and webhooks | AsyncAPI, schema registry entries | Producers, consumers, serializers |
+| Library or SDK | Exported symbols, type declarations, API reports, documentation | Built package contents and behavior |
+| CLI | Help output, documented flags, exit codes, output formats, config schema | Installed binary behavior |
+| File or data format | Format specification, sample files, schema | Readers and writers in each supported version |
 
-## 安全控制验收
+Obtain or generate the final contract artifact for the candidate build. Record its version or digest, generation command, spec version, and provenance. If the expected artifact is unavailable, record the affected scope as blocked. The steps below use OpenAPI terms. Apply the equivalent concepts for other interfaces.
 
-将威胁和规范映射为防御性检查点。用代码走查、配置、依赖清单、授权规则及现成控制测试确认保护是否生效。按业务读取、写入、导出、附件、后台任务的实际入口检查身份、角色、租户与数据范围的执行点。使用合成身份和既有测试核验正常授权路径，以及策略层按设计拒绝的结果。检查会话生命周期、密钥处理、参数化查询、输入验证、输出编码、最小权限、敏感数据脱敏和审计留痕。视项目核对已有 SAST/SCA/密钥扫描证据与误报，对受影响依赖记录版本、使用路径和修复版本。
+1. Inventory all in-scope operations. Normalize only documented prefixes and path variables, then match each `METHOD /path` to its implementation. Record undocumented routes, stale operations, duplicate `operationId` values, conflicts, and justified exclusions. Use a structured inventory for complete comparison and document the runtime sample and denominator.
+2. Compare method semantics, paths, parameters, defaults, nullability, array encoding, request bodies, content types, response schemas, status codes, errors, pagination, filtering, and sorting. Check the applicable OpenAPI version, inherited and operation-level security, and declared versus implemented access. Check shared schemas and read/write visibility where they affect a client contract.
+3. Compare against the published compatibility baseline. Look for removals, renames, narrowed inputs, enum or serialization changes, and altered success or error behavior. Record generated SDK, client, or downstream consumer impact. For libraries, check the change against semantic versioning and the deprecation policy. For contracts covering webhooks, messages, real-time channels, or other protocols, verify versioning, duplicate delivery, correlation, and recovery.
+4. Use existing contract tests and ordinary product operations to verify actual behavior, validation, and business boundaries. Cite the contract line or JSON Pointer, route, observed evidence, and client impact. For write operations, verify the idempotency scope, response, and actual side effects.
 
-分别核对跨租户、同级资源、角色升级和无有效会话四类策略的覆盖。以服务端可信身份为准。核对无权限与资源不存在在项目契约下的错误呈现、失败写入后的数据保持及批量拒绝语义。控制审阅对照用户输入与格式串隔离、脚本安全渲染、SQL/命令/文件路径处理、对象查询、响应头/日志和模板边界。检查列表之外的联想、打印、通知、报表及下载入口。普通业务字符与 Unicode 显示按用例设计执行。
+## Verify defensive controls
 
-安全报告给出保护契约、静态定位、可达性的依据、影响与防御性回归断言。保留公开或已授权的脱敏证据。安全核验限于防御性检查与正常产品操作，排除攻击载荷、漏洞利用复现、主动探测、入侵自动化和绕过流程。
+Map requirements and threats to checkable protections. Use code and configuration review, dependency inventory, authorization rules, and existing control-test evidence. Inspect enforcement for reads, writes, exports, attachments, background jobs, and secondary paths such as lookup, printing, notifications, and reports. Use synthetic identities for ordinary product paths and permitted policy checks. Review session lifecycle, secrets, parameter binding, validation, output encoding, least privilege, redaction, and required traceability. Evaluate existing scanner findings and false positives, and identify affected dependency versions and remediation.
+
+Cover tenant boundaries, peer resources, elevated roles, and unauthenticated state, as applicable. Verify menu, interface, and data permissions in depth with [Access control](access-control.md). Confirm use of trusted server-side identity. Check that policy responses and post-denial data state satisfy the documented contract, including bulk operations. Inspect how untrusted input is separated from formatting, rendering, query construction, filesystem operations, logs, and templates.
+
+For security findings, cite the protection requirement, source location, reachability evidence, impact, and a defensive regression assertion. Retain redacted evidence. Keep security validation to defensive review, existing control evidence, and ordinary product operations.

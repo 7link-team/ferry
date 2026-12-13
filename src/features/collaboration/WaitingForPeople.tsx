@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { errorText } from "../../shared/api/api";
 import { useAutoRefresh } from "../../shared/api/use-auto-refresh";
 import { InlineAlert, RetryButton } from "../../shared/ui/inline-alert";
-import { collaborationApi } from "./api";
+import { listAllWorkItems } from "./api";
 import { AttentionCard, waitsForPerson } from "./AttentionCard";
 import { ct, type WorkItem } from "./types";
 
@@ -27,9 +27,9 @@ export function WaitingForPeople({ workspace, me, permissions, refreshKey, open,
   const [all, setAll] = useState(false);
   const load = useCallback(async () => {
     try {
-      const data = await collaborationApi.list(workspace, { attention: "human", sort: "-updated_at", page_size: "100" });
+      const data = await listAllWorkItems(workspace, { attention: "human", sort: "-updated_at" });
       const mine = (item: WorkItem) => item.assignee_kind === "user" && item.assignee_id === me ? 0 : 1;
-      setItems(data.items.filter(waitsForPerson).sort((a, b) => mine(a) - mine(b) || (b.attention_at ?? 0) - (a.attention_at ?? 0)));
+      setItems(data.filter(waitsForPerson).sort((a, b) => mine(a) - mine(b) || (b.attention_at ?? 0) - (a.attention_at ?? 0)));
       setError("");
     } catch (failure) { setError(errorText(failure)); }
   }, [workspace, me]);

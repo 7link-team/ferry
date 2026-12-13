@@ -33,21 +33,21 @@ export function ImportDialog({ workspace, people, onClose, onImported }: {
   const [table, setTable] = useState<Table | null>(null);
   const [input, setInput] = useState<Omit<ImportInput, "headers" | "rows" | "dry_run"> | null>(null);
   const [preview, setPreview] = useState<ImportResult | null>(null);
+  const [legacy, setLegacy] = useState(false);
+  const [reviewed, setReviewed] = useState<typeof input>(null);
   const [done, setDone] = useState<ImportResult | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const sequence = useRef(0);
-  /** The upload's own answer is already the preview of the guess. */
-  const fresh = useRef(false);
+  const scopeReady = !!input && (legacy || !!input.source_instance?.trim());
   const members = people.filter(p => p.kind === "user");
 
   const choose = async (file: File) => {
-    setBusy(true); setError(""); setPreview(null); setDone(null);
+    setBusy(true); setError(""); setPreview(null); setDone(null); setLegacy(false); setReviewed(null);
     try {
       const result = await importApi.preview(workspace, file);
-      fresh.current = true;
       setTable({ name: file.name, encoding: result.encoding ?? "", headers: result.headers ?? [], rows: result.rows ?? [] });
-      setInput({ source: result.source, mapping: result.mapping, values: {}, estimate_unit: result.estimate_unit, create_plans: result.create_plans });
+      setInput({ source: result.source, source_instance: "", mapping: result.mapping, values: {}, estimate_unit: result.estimate_unit, create_plans: result.create_plans });
       setPreview(result);
     } catch (failure) { setError(errorText(failure)); }
     finally { setBusy(false); }
@@ -55,16 +55,15 @@ export function ImportDialog({ workspace, people, onClose, onImported }: {
 
   // Every adjustment previews again; only the latest answer counts.
   useEffect(() => {
-    if (!table || !input || done) return;
-    if (fresh.current) { fresh.current = false; return; }
     const current = ++sequence.current;
+    if (!table || !input || done || !scopeReady) return;
     const timer = window.setTimeout(() => {
-      importApi.run(workspace, { ...input, headers: table.headers, rows: table.rows, dry_run: true })
-        .then(result => { if (current === sequence.current) { setPreview(result); setError(""); } })
+      importApi.run(workspace, { ...input, source_instance: legacy ? "" : input.source_instance ?? "", headers: table.headers, rows: table.rows, dry_run: true })
+        .then(result => { if (current === sequence.current) { setPreview(result); setReviewed(input); setError(""); } })
         .catch(failure => { if (current === sequence.current) setError(errorText(failure)); });
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [workspace, table, input, done]);
+  }, [workspace, table, input, done, legacy, scopeReady]);
 
   const patch = (values: Partial<NonNullable<typeof input>>) => setInput(current => current && { ...current, ...values });
   const map = (field: ImportField, header: string) => patch({ mapping: { ...input?.mapping, [field]: header } });
@@ -72,18 +71,18 @@ export function ImportDialog({ workspace, people, onClose, onImported }: {
     patch({ values: { ...input?.values, [field]: { ...input?.values[field], [raw]: target } } });
 
   const confirm = async () => {
-    if (!table || !input) return;
+    if (!table || !input || !scopeReady || reviewed !== input) return;
     setBusy(true); setError("");
     sequence.current++;
     try {
-      const result = await importApi.run(workspace, { ...input, headers: table.headers, rows: table.rows, dry_run: false });
+      const result = await importApi.run(workspace, { ...input, source_instance: legacy ? "" : input.source_instance ?? "", headers: table.headers, rows: table.rows, dry_run: false });
       setDone(result);
       onImported();
     } catch (failure) { setError(errorText(failure)); }
     finally { setBusy(false); }
   };
 
-  const report = (done ?? preview)?.report;
+  const report = (done ?? (scopeReady && reviewed === input ? preview : null))?.report;
   const writes = preview ? preview.report.created + preview.report.updated : 0;
 
   return <Dialog.Root open onOpenChange={open => { if (!open && !busy) onClose(); }}>
@@ -116,6 +115,14 @@ export function ImportDialog({ workspace, people, onClose, onImported }: {
                   {IMPORT_SOURCES.map(source => <option key={source} value={source}>{ct(`import.source.${source}`)}</option>)}
                 </select>
               </Field>
+              <Field id="import-source-instance" label={ct("import.sourceInstance")} help={ct("import.sourceInstanceHelp")} required={!legacy}>
+                <input id="import-source-instance" className={control} value={input.source_instance ?? ""} maxLength={128} disabled={legacy}
+                  onChange={event => patch({ source_instance: event.target.value })} />
+              </Field>
+              <label className="flex min-h-11 items-center gap-2">
+                <input type="checkbox" className="size-4 shrink-0" checked={legacy} onChange={event => { setReviewed(null); setLegacy(event.target.checked); }} />
+                {ct("import.sourceLegacy")}
+              </label>
               {input.mapping.estimate && <Field id="import-unit" label={ct("import.estimateUnit")}>
                 <select id="import-unit" className={control} value={input.estimate_unit} onChange={event => patch({ estimate_unit: event.target.value })}>
                   {ESTIMATE_UNITS.map(unit => <option key={unit} value={unit}>{ct(`import.unit.${unit}`)}</option>)}
@@ -181,7 +188,7 @@ export function ImportDialog({ workspace, people, onClose, onImported }: {
             ? <Button className="min-h-11 sm:min-h-9" onClick={onClose}>{commonText("common.close")}</Button>
             : <>
               <Button variant="outline" className="min-h-11 sm:min-h-9" disabled={busy} onClick={onClose}>{commonText("common.cancel")}</Button>
-              <Button className="min-h-11 sm:min-h-9" data-import-confirm disabled={busy || !preview || writes === 0} onClick={() => void confirm()}>{ct("import.confirm", { count: writes })}</Button>
+              <Button className="min-h-11 sm:min-h-9" data-import-confirm disabled={busy || !scopeReady || reviewed !== input || !preview || writes === 0} onClick={() => void confirm()}>{ct("import.confirm", { count: writes })}</Button>
             </>}
         </div>
       </Dialog.Content>

@@ -27,3 +27,8 @@ desktop/resources/actions-workers/actions-worker-*
 
 # Task scratch output and logs (overwritten per task; see AGENTS.md)
 /.tmp/
+
+/*.txt
+
+/.playwright-mcp
+/reports/

@@ -1270,7 +1270,7 @@ async fn deliver(
                 continue;
             }
             let transport = crate::notifications::center::decode(s, &channel)?;
-            let locale = crate::i18n::Locale::from_tag(&transport.language).unwrap_or_default();
+            let locale = transport.locale();
             let result = crate::i18n::with_locale(locale, async {
                 let title = detail::label(&event.event);
                 let notice = build_notice(connection, event_id, event, &title);

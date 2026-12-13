@@ -1400,6 +1400,15 @@ async fn activity_translates_only_system_actor_and_preserves_user_names() {
     }
 }
 
+fn visible_activity(scope: &Scope) -> sea_orm::Select<activity::Entity> {
+    let query = activity::Entity::find();
+    if scope.permissions.contains("okr.manage") {
+        query
+    } else {
+        query.filter(activity::Column::Resource.is_not_in(["okr-objectives", "okr-teams"]))
+    }
+}
+
 pub async fn list_activity(
     State(s): State<AppState>,
     scope: Scope,
@@ -1416,7 +1425,7 @@ pub async fn list_activity(
     let (rows, total) = resource::list::<activity::Entity, activity::Model>(
         &s.db,
         &SPEC,
-        activity::Entity::find(),
+        visible_activity(&scope),
         &scope.workspace_id,
         &query,
     )
@@ -1633,7 +1642,7 @@ pub async fn dashboard(State(s): State<AppState>, scope: Scope) -> Result<Json<V
         None
     };
     let recent = if scope.permissions.contains("activity.read") {
-        Some(activity::Entity::find().filter(activity::Column::WorkspaceId.eq(scope.workspace_id))
+        Some(visible_activity(&scope).filter(activity::Column::WorkspaceId.eq(scope.workspace_id))
             .order_by_desc(activity::Column::CreatedAt).order_by_desc(activity::Column::Id).limit(10).all(&s.db).await?
             .into_iter().map(|a| json!({"id":Id::from(a.id),"actor_name":activity_actor_name(a.actor_id, &a.actor_name),"action":a.action,"resource":a.resource,"created_at":a.created_at})).collect::<Vec<_>>())
     } else {

@@ -1,38 +1,40 @@
-# 核心验收清单与详细用例设计
+# Acceptance Criteria and Test Design
 
-## 核心清单
+## Start with the core checklist
 
-按产品能力与用户流程建立 `AC`，优先覆盖上线必须完成的任务。每个 `AC` 指向业务规则或交付标准，列端、角色、前置、入口、交接与终态、成功反馈、副作用、关键异常、恢复方式和验收证据，注明必验、环境需求与负责验证的层。用真实流程绘制覆盖视图，检查只有入口没有终态、只有成功没有恢复、文档定义不一致与跨端交接遗漏。
+Give each acceptance criterion an `AC` ID with its source, platform, role, prerequisites, entry, handoffs, final state, feedback, side effects, recovery, and evidence. Identify mandatory criteria, environment needs, and the layer responsible for verification. Check that full workflows have an observable end state, failure recovery, and defined cross-platform handoffs.
 
-正向从功能、业务规则、边界条件、异常场景、非功能要求（包括性能、兼容、可用性、安全与可监控性）推导。反向逐条比对 [高危模式](risk-patterns.md)。对未触及项提供具体、可反驳的理由。范围中的必验项须有用例及证据路径，暂缺验收口径时把 `AC` 标为待决并保留必验属性。
+Derive checks from features, business rules, boundaries, error paths, and quality expectations. Then cross-check [high-impact patterns](risk-patterns.md) and record verifiable reasons for inapplicability. Required criteria need linked cases and evidence paths. Record missing expectations as unresolved.
 
-## 展开用例
+## Derive cases
 
-| 方法 | 应用规则 |
+| Method | Apply it |
 | --- | --- |
-| 等价类 | 每类抽代表值。可合并有效条件，用无效等价类分别触发各自校验 |
-| 边界值 | 取两端边界、临近内外值和正常参照，写清单位、精度和是否含边界 |
-| 判定表与组合 | 对角色、状态、配置及业务规则交集确定决策，未定义的组合形成需求缺口。用有据抽样或组合压缩控制规模 |
-| 状态转换 | 核对合法边、适用的非法边与终态限制，逐关键节点检查退出、重进、撤回和恢复。裁剪项与理由入账 |
-| 场景法 | 对主链每个节点推导适用的备选与异常流，核对数据和交接结果 |
-| 错误推测 | 对可达的竞态、重复动作、锁冲突、网络失败、异常数据、依赖超时、会话失效和刷新返回补独立用例 |
+| Equivalence classes | Pick a representative per class. Valid cases may combine conditions. Exercise invalid classes separately when one error could mask another |
+| Boundary values | Test both ends, adjacent inside and outside values, and a typical input. State units, precision, and inclusivity |
+| Decision tables and combinations | Map roles, states, configuration, and business rule intersections. Record undefined combinations. Explain sampling or pairwise reduction |
+| State transitions | Check legal and relevant rejected edges and terminal restrictions. Exercise exit, reentry, cancellation, and recovery at key states. Record exclusions |
+| Scenarios | Derive alternative and error flows at every critical step and verify data and handoffs |
+| Error guessing | Add reachable races, repeats, locks, network errors, invalid data, dependency timeouts, expired sessions, refresh, or back navigation |
 
-一条用例对应一个可独立判定的情景，数据驱动每行同样有独立标签、输入与预期。共用夹具或基础能力用明确版本的链接引用，使任一用例可独立准备并执行。验收标准优先用 PRD、契约、独立计算及明确业务不变量。把实现回显、HTTP 2xx、快照更新与覆盖率分别作为观察，不单独作为业务正确性的依据。记录人工、自动化、预期验证层、优先级和冒烟/回归标签。用例数量由有据覆盖决定。
+Give every case a separate outcome, including each row of a data-driven test. Version shared fixtures so a case can be reproduced independently. Derive expected results from requirements, contracts, independent calculations, and defined invariants. Treat status codes, snapshots, and coverage metrics as observations with their own scope. Record execution method, priority, layer, and smoke or regression selection.
 
-## 字段登记和边界取值
+## Inventory inputs and boundaries
 
-先对照原型、参数表和实现登记字段及出现位置。覆盖弹窗/抽屉、搜索、分页、上游带入与隐藏参数、附件、多选、富文本，以及相同字段在不同入口的实例。标为可编辑输入、筛选、只读或系统传入。输入测试关联真实可控入口。只读项验证显示和来源契约。
+Compare designs, parameters, and implementation to inventory every field occurrence. Include dialogs, searches, pagination, upstream values, hidden parameters, attachments, selections, and rich content. Label editable, filter, read-only, and system inputs. Verify controllable input paths and check display and provenance for read-only fields.
 
-| 字段 | 代表边界与验证点 |
+| Type | Representative cases |
 | --- | --- |
-| 整数 | 两端及相邻值、零、负数、缺失/null、非整数、类型上限、格式和溢出 |
-| 小数与金额 | 整数/小数位边界、最小货币单位、超精度、负数、对称舍入、累加及独立对账 |
-| 字符串 | 空串/缺失/null、空白与 trim、上限及相邻值、按字节或字符计量、全/半角、大小写、业务符号、Unicode 组合字符/Emoji/RTL |
-| 日期时间 | 跨日、月末、跨年、闰年与整百年规则、跨时区及 DST、业务最长日期与目标存储范围。远期日期和纪元边界用数据库写回读证实 |
-| 布尔与枚举 | 有效枚举、未定义取值、null 与缺字段、序列化及枚举扩充的旧客户端兼容 |
-| 数组与集合 | 空、null、单个、上限、顺序、重复、含空成员以及契约指定的嵌套 |
-| 分页 | 首末页、末页后一页、空集合、零或负值、最大页大小、翻页期间数据变动与深分页成本 |
-| 文件及富内容 | 真实大小样本的空/最小/上限/超限、文件名与声明类型、同名规则、中断恢复和残留；安全处理按防御性参考 |
-| 区间对 | 各自缺失、双空、相等、反序、各自超界和最大跨度 |
+| Integer | Ends, adjacent values, zero, negatives, missing and null, nonintegers, limits, formats, and overflow |
+| Decimal, currency, and measured quantities | Integer and fractional limits, units, smallest unit, excess precision, sign and rounding, accumulation and reconciliation |
+| Text | Empty, missing and null, trimming, length limits in bytes or characters, case, ordinary punctuation, Unicode, emoji, and right-to-left text |
+| Date and time | Same instant sent with different offsets, display in several client time zones, date-only values near midnight, day and year boundaries, month ends, leap dates, time zones and daylight saving, actual storage limits, and round-trip tests for relevant historical or future dates |
+| Boolean and enum | Supported and undefined values, missing and null, serialization, and old-client compatibility when enums change |
+| Collection | Empty, null, single item, limits, order, duplicates, null members, and declared nesting |
+| Pagination | First, last, overflow, zero and negative sizes or offsets, empty results, updates during traversal, and deep-page costs |
+| File or rich content | Empty, small, actual upper size and above, declared type and filename behavior, duplicate names, interrupted recovery and cleanup |
+| Structured payload (JSON, YAML, XML, binary) | Malformed input, unknown and duplicate fields, deep nesting, wrong types, encoding and byte order, size limits, and version markers |
+| Identifier, path, or URL | Empty, maximum length, reserved characters, case sensitivity, relative and absolute forms, traversal attempts, and nonexistent targets |
+| Range pair | Either end missing, both absent, equal or reversed endpoints, out-of-range endpoints, and maximum span |
 
-并发与时序、角色与授权、网络与运行环境是**场景级**验证，按功能/流程登记一次并关联受影响字段。金额、文件、并发和授权涉及不可逆风险时逐项说明验证方式和缺口。覆盖复核检查漏登记、类型错分和没有原因的跳过。文本防御控制使用 [接口与防御性安全](api-security.md)。
+Treat concurrency and timing, roles and authorization, and network conditions as workflow-level cases linked to affected inputs. For money, files, concurrency, or permissions with irreversible impact, document the verification and any gaps. Check for missing fields, misclassified inputs, and unexplained exclusions. [API and defensive security](api-security.md)

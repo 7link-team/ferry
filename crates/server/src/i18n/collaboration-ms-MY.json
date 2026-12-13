@@ -1,4 +1,5 @@
 {
+  "permission.group.goals": "Matlamat",
   "permission.group.collaboration": "Kolaborasi",
   "collaboration.invalid": "Item kerja tidak sah. Semak tajuk (1-200 aksara), jenis, keutamaan, keterukan (kecacatan sahaja), tarikh (YYYY-MM-DD, mula tidak selepas tarikh akhir) dan anggaran (0-100000 minit).",
   "collaboration.parent_invalid": "Induk tidak sah. Matlamat di bawah matlamat; keperluan di bawah matlamat atau keperluan; tugas dan kecacatan di bawah mana-mana item, dengan hanya tugas dan kecacatan di bawahnya. Item tidak boleh berada di bawah dirinya atau sub-itemnya sendiri.",

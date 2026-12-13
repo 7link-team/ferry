@@ -1,4 +1,5 @@
 {
+  "permission.group.goals": "目標",
   "permission.group.collaboration": "協作",
   "collaboration.invalid": "工作項無效。請檢查標題（1–200 字元）、類型、優先級、嚴重度（僅缺陷）、日期（YYYY-MM-DD，開始不晚於截止）和預估（0–100000 分鐘）。",
   "collaboration.parent_invalid": "父項無效。目標只能掛在目標下；需求掛在目標或需求下；任務和缺陷可掛在任何工作項下，其下只能再拆任務或缺陷；不能掛到自己或自己的子項下。",

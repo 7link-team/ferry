@@ -1,4 +1,5 @@
 {
+  "permission.group.goals": "Goals",
   "permission.group.collaboration": "Collaboration",
   "collaboration.invalid": "Invalid work item. Check the title (1-200 characters), type, priority, severity (defects only), dates (YYYY-MM-DD, start not after due) and estimate (0-100000 minutes).",
   "collaboration.parent_invalid": "Invalid parent. Goals sit under goals; requirements under goals or requirements; tasks and defects under any item, with only tasks and defects below them. An item cannot sit under itself or its own sub-items.",

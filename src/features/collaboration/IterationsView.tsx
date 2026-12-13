@@ -6,7 +6,7 @@ import { useAutoRefresh } from "../../shared/api/use-auto-refresh";
 import { commonText } from "../../shared/i18n/i18n";
 import { Button } from "../../shared/ui/button";
 import { InlineAlert, RetryButton } from "../../shared/ui/inline-alert";
-import { collaborationApi } from "./api";
+import { collaborationApi, listAllWorkItems } from "./api";
 import { BoardView } from "./BoardView";
 import { dayLabel } from "./dates";
 import { nextIteration } from "./IterationList";
@@ -53,8 +53,8 @@ function Pool({ workspace, iteration, refreshKey, canPlan, open, changed }: { wo
   const [error, setError] = useState("");
   const load = useCallback(async () => {
     try {
-      const data = await collaborationApi.list(workspace, { kind: "task,defect", iteration_id: "0", sort: "-priority", page_size: "200" });
-      setItems(data.items.filter(item => !["done", "closed"].includes(item.status))); setError("");
+      const data = await listAllWorkItems(workspace, { kind: "task,defect", iteration_id: "0", sort: "-priority" });
+      setItems(data.filter(item => !["done", "closed"].includes(item.status))); setError("");
     } catch (failure) { setError(errorText(failure)); }
   }, [workspace]);
   useEffect(() => { void load(); }, [load, refreshKey]);

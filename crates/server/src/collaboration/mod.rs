@@ -11,6 +11,7 @@ mod automation_tests;
 mod extract;
 pub(crate) mod files;
 pub(crate) mod filter_text;
+mod goals;
 pub(crate) mod import;
 pub(crate) mod knowledge;
 pub(crate) mod library;
@@ -46,6 +47,7 @@ use axum::{
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .merge(goals::routes())
         .route("/{workspace}/work-items", get(api::list).post(api::create))
         .route(
             "/{workspace}/work-items/{id}",

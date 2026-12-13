@@ -3,7 +3,7 @@ import { cn } from "cn";
 import { errorText } from "../../shared/api/api";
 import { useAutoRefresh } from "../../shared/api/use-auto-refresh";
 import { InlineAlert, RetryButton } from "../../shared/ui/inline-alert";
-import { collaborationApi } from "./api";
+import { listAllWorkItems } from "./api";
 import { addDays } from "./dates";
 import { AttentionBadge, KindIcon } from "./StatusBadge";
 import { ct, statusLabel, type WorkItem } from "./types";
@@ -36,8 +36,8 @@ export function MyWork({ workspace, me, today, refreshKey, open, showAll }: { wo
   const [error, setError] = useState("");
   const load = useCallback(async () => {
     try {
-      const data = await collaborationApi.list(workspace, { assignee_kind: "user", assignee_id: me, sort: "due_date", page_size: "200" });
-      setItems(data.items.filter(item => !["done", "closed"].includes(item.status)).sort(byUrgency)); setError("");
+      const data = await listAllWorkItems(workspace, { assignee_kind: "user", assignee_id: me, sort: "due_date" });
+      setItems(data.filter(item => !["done", "closed"].includes(item.status)).sort(byUrgency)); setError("");
     } catch (failure) { setError(errorText(failure)); }
   }, [workspace, me]);
   useEffect(() => { void load(); }, [load, refreshKey]);

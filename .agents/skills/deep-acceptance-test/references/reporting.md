@@ -1,11 +1,11 @@
-# 验收报告与证据
+# Acceptance Reports and Evidence
 
-## 每轮归档结构
+## Archive each round
 
-优先采用用户指定的报告根目录，其次是项目既有的验收归档位置。没有约定时用 `reports/deep-acceptance/`。在根目录下创建带日期的单轮目录，使用用户或项目时区，记录偏移。目录名用安全短名，同名时加序号保留历史。复测建立新一轮，引用上一轮的报告和缺陷编号。
+Use the user's designated report root or the project's convention. Default to `reports/deep-acceptance/`. Use the user's or project's time zone and record the UTC offset. Add a sequence number for collisions. Archive retests separately and link back to the previous report and defect IDs.
 
 ```text
-reports/deep-acceptance/YYYY-MM-DD_HHmmss-<目标>/
+reports/deep-acceptance/YYYY-MM-DD_HHmmss-<target>/
   00-summary.md
   01-coverage.md
   02-gaps.md
@@ -13,10 +13,15 @@ reports/deep-acceptance/YYYY-MM-DD_HHmmss-<目标>/
   04-test-cases.md
   05-execution.md
   06-regression-scope.md
+  07-coverage-analysis.md
   audits/
     code.md
-    sql.md
-    openapi.md
+    data.md        # databases, files, caches, pipelines
+    access-control.md  # menu, interface, data permission matrix
+    design.md          # principles and patterns
+    distributed.md     # cluster, lock, worker ID, Snowflake, time zone
+    url-routing.md     # routes, URL state, deep links, sharing
+    contract.md    # OpenAPI, GraphQL, protobuf, public API, CLI
   scripts/
   passed/
     results.md
@@ -28,65 +33,62 @@ reports/deep-acceptance/YYYY-MM-DD_HHmmss-<目标>/
   evidence/
 ```
 
-每轮都创建 `passed/` 和 `failed/`，各等级文件持续可定位。某等级无已确认缺陷时写「本级无已确认缺陷」。`evidence/` 存当轮可保存的脱敏材料。沿用项目已有严重度时，在总览给出映射并使用约定文件名。报告相互引用用相对路径。大文件或受限证据可用授权范围内的稳定引用及位置摘要，标明取得条件。
+Create both `passed/` and `failed/`. For a severity with no confirmed findings, record that in its file. Map existing project grades in the summary and use the agreed file names. Save redacted evidence or stable authorized references with access conditions. Use relative links across reports.
 
-`audits/` 按实际展开各专项，设计、安全控制、E2E、性能、兼容、可监控性可追加专项页。未启用的范围和理由在矩阵记录。脚本目录保存本轮生成物及运行入口。复用项目脚本时在执行报告记录版本化链接和命令。所有专项发现链接到同一个缺陷条目。
+Name audit files after the areas actually reviewed for the system profile. Add applicable specialist reports such as design, AI evaluation, defensive security, end-to-end, performance, compatibility, and observability. Document excluded review areas and reasons in the coverage matrix. Save generated scripts and run instructions or link to versioned project scripts. Link related review observations to one confirmed finding.
 
-## 各文件记录
-
-| 文件 | 内容 |
+| Output | Content |
 | --- | --- |
-| `00-summary.md` | 对象和版本、时间、环境、范围、抽样及依赖、验收结论与理由、门禁采用的标准及来源、状态计数、各等级缺陷数、阻断项、残余风险、复测顺序 |
-| `01-coverage.md` | 行键为用例或独立检查点。列出需求 ID 或链接、端/角色/模块、验证层与方法、优先级、必验标记、预期、实际、状态和证据/缺陷链接。附覆盖分母、抽样依据、未抽范围和不适用理由 |
-| `02-gaps.md` | `BLOCKED`、`NOT_RUN`、`SKIPPED`、`N/A` 的索引，待决需求、统计波动、潜在风险与改进建议。每个实质缺口写影响及下一条可执行验证路径 |
-| `03-acceptance-checklist.md` | 执行前形成 `AC` 清单。包含依据、业务能力、角色、关键链路、终态及副作用、必验门禁、证据需求、A1–A8 适用性及关联用例 |
-| `04-test-cases.md` | `TC`、`AC`、类型/端/模块/优先级、方法、前置、测试数据引用、步骤、独立预期、清理、自动化与冒烟/回归标记、实际及结果链接 |
-| `05-execution.md` | 脚本和环境指纹、测试发现及准入结果、正反例证据、命令/退出码、运行批次、测试报告、重试与环境问题、待人工/阻塞项 |
-| `06-regression-scope.md` | 轮次、候选/比较基线、累计与本轮差异、修复及依赖图，`变更 → 影响 → TC`、入选与排除的理由、沿用证据、扩围判断、缺陷复验状态 |
-| `audits/<领域>.md` | 独立审计范围、版本、检查点、覆盖分母、依据、原始证据、已核实发现与待证伪线索。定稿链接缺陷分级文件 |
-| `passed/results.md` | 已通过编号及验证层、验收依据、关键观察值、证据链接和局限。静态检查只覆盖其静态断言 |
-| `failed/S*-*.md` | 每个确认缺陷一个小节，关联全部触发它的失败用例；同因合并需列出实例与范围 |
+| `00-summary.md` | Target, system profiles, build, time, environment, scope, sampling, dependencies, release gates and their sources, result, counts, one-line coverage summary, blockers, residual risk, and retest order |
+| `01-coverage.md` | Criterion or requirement, platform, role, module, validation layer, method, priority, required flag, expected and actual result, status, and evidence or finding. Include denominator, sampling, and exclusions |
+| `02-gaps.md` | `BLOCKED`, `NOT_RUN`, `SKIPPED`, and `N/A` entries, unresolved expectations, variability, and residual risks. Include impact and the next practical check |
+| `03-acceptance-checklist.md` | Acceptance IDs, sources, capabilities, roles, flows, end states, side effects, mandatory gates, required evidence, A1–A10 applicability, and cases |
+| `04-test-cases.md` | Case and criterion IDs, type, platform, module, priority, method, prerequisites, data, steps, independently derived expectations, cleanup, automation or manual tags, smoke and regression tags, results and links |
+| `05-execution.md` | Script and environment versions, discovery, qualification, positive and negative examples, commands, exit codes, batches, test reports, retries, environment issues, and manual cases |
+| `06-regression-scope.md` | Round, candidate, baselines, cumulative and round deltas, fix and dependency map, change → impact → cases, inclusion and exclusion, reused evidence, scope expansion, and defect retest status |
+| `07-coverage-analysis.md` | Risk tiers, recommended and gated targets, actual coverage per dimension with denominators, baseline delta, uncovered critical items, weak assertions, measurement limits, and recommendations. See [Coverage analysis](coverage-analysis.md) |
+| `audits/<area>.md` | Scope, build, checks, denominator, contract, evidence, confirmed findings, and open leads |
+| `passed/results.md` | Passed IDs, safeguard or acceptance criteria, validation layer, observations, evidence, and limitations |
+| `failed/S*-*.md` | One section per confirmed defect, linked cases, related instances, and scope searched |
 
-## 单条检查状态
+## Check status
 
-| 状态 | 判定 |
+| Status | Meaning |
 | --- | --- |
-| `PASS` | 有明确预期且所需层级的证据支持通过 |
-| `FAIL` | 有明确预期且证据证明违反。静态可确定的缺陷标注静态确认，运行项由独立用例跟踪 |
-| `BLOCKED` | 环境、账号、工具、依赖、证据或验收口径缺失，导致无法得出结论 |
-| `NOT_RUN` | 适用且列入范围，本轮实际未执行 |
-| `SKIPPED` | 有明确理由的主动取舍，记录决定及覆盖影响 |
-| `N/A` | 检查对象或能力不适用，有可复核理由 |
+| `PASS` | Evidence at the required layer supports a stated expectation |
+| `FAIL` | Evidence demonstrates a violation. Mark static findings accordingly and track an independent runtime case when needed |
+| `BLOCKED` | Missing environment, access, dependency, acceptance basis, or evidence prevents a decision |
+| `NOT_RUN` | Applicable and in scope, awaiting execution this round |
+| `SKIPPED` | Intentionally omitted with a recorded reason and coverage impact |
+| `N/A` | Inapplicable for a verifiable reason |
 
-同一用例先失败后通过时保留每次原始结果、报告当前最终状态和波动风险。失败来自环境或测试夹具时，按能否重新得到可靠行为结论确定状态。分验证层统计适用、已执行、通过、失败和未验证范围。若给比例，注明口径。`PASS / (PASS + FAIL)` 仅表示已判定项通过率，关键场景的覆盖和缺口另列。
+Record attempts and variability when a result changes during reruns. Diagnose environment and fixture failures separately. Keep status, layer, and provenance distinct. Report reused evidence separately from newly run cases, with source build and reason. If reporting a pass rate, state the denominator. `PASS / (PASS + FAIL)` measures decided cases only. For supplied findings, distinguish confirmed, disproven, cause corrected, and unverified.
 
-状态、验证层与证据来源分别记录。跨轮沿用的结果注明源构建和有效性，并从本轮实跑数量分开。对用户提供的既有发现可记确认、证伪、成因修正或待确认，附复核证据。只将有证据的确认缺陷入分级文件。
+## Defect records
 
-## 缺陷条目
+Use stable IDs such as `DEF-001`.
 
-每条用稳定编号如 `DEF-001`，字段如下。
+- **Title and classification** include severity, cause category, affected role or surface, build, environment, requirement, and case IDs.
+- **Observed behavior and impact** include expected behavior and its source, reachability, impact, reversibility, recurrence, and evidence confidence. Label hypotheses.
+- **Reproduction or review** includes synthetic inputs, role alias, prerequisites, minimal ordered steps, observations, and cleanup. For defensive security or static findings, cite source locations, control evidence, and expected protection.
+- **Evidence** includes source file and line at the tested revision, test or command, relevant output, time and correlation IDs, or redacted screenshots, state comparisons, logs, and traces. Identify whether evidence is static, runtime, simulated, or from CI. Redact secrets and personal data before archiving.
+- **Remediation and retest** includes the change location, desired invariant, related instances, regression assertion, retest conditions, and verified workarounds where available.
 
-- **标题与归类**　严重度、缺陷类别、关联 `TC`/需求、版本与环境、影响的端/角色/接口/表。
-- **描述与影响**　实际行为、预期及出处、可达条件、影响面、可逆性、复现频次或证据可靠度。推测原因注明待验证。
-- **复现或核验**　账号角色（别名）、合成数据、初始状态、顺序步骤、观察点、清理。记录普通业务的最小可重复路径。静态或防御性安全发现提供复核位置、控制证据和预期保护行为。安全细节按接口与防御性安全参考归档。
-- **证据**　版本固定的 `文件:行`、测试名/命令和关键输出、时间及关联 ID，或脱敏截图、响应摘要、状态对账、日志/trace。标明静态、真实运行、模拟或 CI 来源。凭证、会话令牌、个人信息及有效密钥在归档前移除。
-- **修复与复测**　建议改动点、应恢复的不变量、同因实例及已检查范围、应补的断言、复测前提和相关回归。已有绕行方案时附验证证据。
+## Severity and decision
 
-## 严重度与验收结论
+Apply the project's definitions when specified. Assess observable impact, reachability, and reversibility. Track test priority and remediation order separately.
 
-严重度看实际影响、当前可达性及可逆性。测试优先级与修复顺序分别记录。优先使用项目定义。以下为缺省等级。
-
-| 等级 | 常见影响 |
+| Level | Default impact |
 | --- | --- |
-| `S0` 致命 | 可达的重大不可逆数据损失、资金错误、敏感信息暴露或全局核心服务中断 |
-| `S1` 高 | 核心任务无法完成且无可靠绕行、重要一致性破坏或强制门禁明确失败且影响重大 |
-| `S2` 中 | 范围有限或可恢复的功能偏差、性能回归、兼容或运维问题，有可接受绕行 |
-| `S3` 低 | 有证据的局部文案、布局、一致性或维护成本问题，主要任务仍可完成 |
+| `S0` Critical | Major irreversible data or monetary loss, sensitive disclosure, or core service outage |
+| `S1` High | Core workflow blocked without a viable workaround, major consistency failure, or significant mandatory gate failure |
+| `S2` Medium | Limited or recoverable functional, compatibility, performance, or operational defect |
+| `S3` Low | Terminology or field-name inconsistency, localized copy or layout defect, or minor maintainability issue with the primary workflow available |
 
-同级按可达性、不可逆性和影响面排序。项目门禁可让任一级缺陷阻断交付。使用以下结论，或将其映射到项目约定。
+Use `S3` by default for inconsistent terminology or naming alone. Cite the conflicting usages and the agreed name if known. If there is a demonstrated behavioral or compatibility failure, grade that failure by impact. For findings at the same level, order by reachability, reversibility, and scope. Apply explicit project release gates.
 
-- **通过**　必验项均有对应层级的通过证据，强制门禁通过，无阻断或未决的关键验收项。
-- **不通过**　必验项或强制门禁确认失败，或存在符合项目阻断标准的缺陷。缺省以已确认的 S0/S1 或关键业务不变量失败阻断。
-- **待验／证据不足**　尚无已知阻断性失败，但关键要求存在未验证、口径待决或证据不足。条件通过仅在项目有豁免规则且相关决定已有可引用授权时记录，注明风险、有效条件和复测点。
+- **Pass** requires evidence for every mandatory result and gate and resolution of key blockers and gaps.
+- **Fail** applies when a mandatory criterion or gate fails or a confirmed issue meets the project's blocking rules. Confirmed S0/S1 findings or failed critical invariants block by default. Any confirmed unauthorized access to another user's data blocks unless an explicit, authorized waiver covers it.
+- **Pending or insufficient evidence** applies when key criteria lack evidence or remain undecided and no blocking failure is already confirmed. Record conditional acceptance only when an authorized waiver covers the risk, conditions, and retest.
 
-发布前对账时先核对阻断性失败，再检查必验缺口。测试门禁未执行、空结果和报告模板留空均不能支持通过。结论用一句话概括后附证据与目录入口。
+Use one sentence for the overall decision and link its evidence and report index.

@@ -1,22 +1,33 @@
-# 代码、架构与 SQL 数据层
+# Code, Architecture, and Data
 
-## 代码走查与架构
+## Code and architecture review
 
-- 从入口定位实际调用路径及运行配置，跟踪校验、规则执行、数据读写、事件和错误转换。变更验收用基线区分新增回归与既存问题。全仓体检先盘点入口、模块、依赖图、构建目标和测试分布，按关键链路、变动频率、复杂度、跨模块边界、历史冷区及无测试区采样。依赖清单和可枚举入口优先结构化盘点。记录依赖名称、锁定版本、维护状态、许可证、传递影响和替代建议。
-- 验证正常与异常的语义是否一致。关注错误传播、取消与超时、并发状态、资源清理、降级、重试边界、事务边界、配置默认值及兼容性。对同类错误抽象出可断言的不变量，记录适用集合和已核对实例。
-- 评估边界与复用要有具体后果。例证包括依赖环阻断独立测试、同一规则多处实现导致结果分歧、模块穿越边界写表、配置模式在不同运行模式下漂移。命名、注释、规范和扩展性问题需要对应误用、变更成本或实际行为。依赖根据锁定版本、可达路径、项目合规要求和维护状态核对。
-- 优先运行项目既有静态检查、类型检查、单元和集成测试。确认关键断言检查业务结果与副作用。测试覆盖率用于定位盲区，补充证据靠对业务不变量的独立断言。记录命令、退出码、用例与关键输出。
-- 按代码变化触发专项核对。原子写检查影响行数、锁/租约续期和时钟、CAS、重入和竞态。跨服务写核对事务边界、超时、补偿、消息和本地持久化之间的窗口。跨系统路径关注分隔符、大小写、权限、临时目录、换行、时区与运行库差异。发生过规范偏差时记录能证明实际代价的行为或依赖边界。
+- Follow the live entry point and configuration through validation, domain rules, data changes, events, and error conversion. Compare with a validated baseline to identify regressions. For broad audits, inventory entry points, modules, dependencies, build targets, and tests. Prioritize core workflows, boundaries, high-churn code, complex modules, and coverage gaps. For relevant dependencies, note the locked version, maintenance, license, transitive reach, and alternatives.
+- Check semantics across success and failure. Focus on error propagation, cancellation, timeouts, concurrent state, resource cleanup, graceful degradation, retry limits, transaction boundaries, and compatibility. For recurring defects, state the invariant and record the instances checked.
+- Review design principles and patterns with [Design principles and patterns](design-principles.md). Review cluster, ID, and time handling with [Distributed baseline](distributed-baseline.md).
+- Assess boundaries, reuse, naming, and comments through their effect on behavior or maintenance. Examples include a dependency cycle blocking an isolated test, duplicated calculations producing different results, writes that bypass module ownership, and comments giving incorrect instructions. Apply project-defined checks where relevant. Framework and language conventions are chosen by the project.
+- Run applicable project checks, unit tests, and integration tests. Verify that important assertions cover outcomes and side effects. Use coverage to find blind spots and analyze it by risk tier as described in [Coverage analysis](coverage-analysis.md). Record commands, exit codes, case identifiers, and relevant output.
+- For atomic writes, review affected-row checks, locks and leases, clocks, compare-and-set operations, and races. For distributed writes, review transaction boundaries, timeouts, compensation, and the gap between local persistence and event delivery. Check path handling, case sensitivity, permissions, temporary directories, line endings, time zones, and runtime differences where supported platforms vary.
 
-## SQL 审计路径
+## Data stores and data behavior
 
-| 层次 | 验证点和证据 |
+Apply this section to whatever holds state for the [system profile](system-profiles.md): relational or document databases, key-value stores, caches, search indexes, object storage, local files, configuration files, device storage, or event logs. Translate schema, query, and transaction terms to the store's own model.
+
+| Area | Evidence to collect |
 | --- | --- |
-| 定义与迁移 | 对照数据字典、DDL、迁移序列、ORM 映射和目标数据库版本。核对主外键、默认值、非空、枚举、唯一性、软删、审计字段、字符集和排序规则。涉及历史数据时使用旧版本格式构造数据，验证读写、迁移/backfill 和项目规定的回退或前滚策略。 |
-| 查询正确性 | 核对实际 DB 方言下的 NULL 三值逻辑、JOIN 行数、聚合口径、排序稳定性、分页边界及空条件语义。对照生成 SQL 和绑定参数检查过滤、软删和作用域约束。金额或计量关注小数精度、舍入和整组守恒，时间关注业务时区与跨日。 |
-| 并发写与一致性 | 检查事务回滚后数据状态、并发唯一约束、隔离级别、死锁处理、乐观锁、重试和批处理部分成功的规则。运行适用的真实方言集成测试与合成数据对账。 |
-| 查询成本 | 用目标方言、代表性基数和参数分布比较关键查询的计划、耗时、扫描行数、排序和锁等待。查看索引覆盖、N+1、深分页及冷热差异。根据具体成本与指标判断回归。 |
+| Schema and migrations | Compare the data contract, DDL or schema definitions, migrations, ORM or serializer mappings, file formats, and target engine. Verify keys, uniqueness, nullability, defaults, permitted values, and collation where behavior depends on them. Build fixtures in the old format and verify read/write behavior, backfills, and the documented recovery path. |
+| Data lifecycle | Verify required traceability, deletion, retention, and recovery as observable behavior. Accept the framework's storage and naming conventions. Check whether the operation can be traced and whether stored records reach the required lifecycle state. |
+| Query correctness | Verify NULL semantics, join cardinality, aggregates, stable ordering, pagination, filters, and scope. Inspect generated queries and bound parameters. Check numeric precision, rounding, and time-boundary behavior against the project's defined rules. |
+| Pipelines and derived data | Reconcile source and target counts, checksums, and aggregates. Verify late, duplicate, and out-of-order records, schema drift, backfills, reruns, and freshness against the data contract |
+| Concurrent writes | Verify rollback, concurrent uniqueness, isolation, deadlock handling, optimistic locking, retries, and documented partial success. Reconcile the resulting synthetic data in the target engine. |
+| Query cost | Use representative cardinality and parameter distributions to compare plans, time, scanned rows, sorting, lock waits, index use, N+1 calls, deep pagination, and cold/warm runs. Quantify the regression against the relevant baseline. |
 
-采集计划前确认命令语义。某些 `EXPLAIN ANALYZE` 形式会实际执行语句。对含写入或副作用的分析使用能够隔离和重置的环境，按真实验证层级记录证据。生产只在授权范围内读取已有安全证据。SQL 的参数化和权限设计按防御性参考核对。审计字段、租户列、金额类型和数据库命名用目标项目约定作判据。
+Check execution semantics before collecting a plan. For example, some forms of SQL `EXPLAIN ANALYZE` execute the statement. Use an isolated, resettable database for checks with side effects. Review defensive query and access controls as described in [API and defensive security](api-security.md).
 
-多方言以实际目标数据库对账。选择有值、空串、NULL 验证正负谓词与空条件，核对严格类型转换、未变更行的 UPDATE 计数、定长字符填充、保留字与排序规则。业务唯一键靠数据库约束，合成并发用例断言无重复及错误语义。分别核对输入校验与真实写入/读回，查时间列的方言、版本和范围，例如 32 位纪元秒到 2038 年、合同远期日期及业务可能使用的 9999 年哨兵。
+For multiple engines or dialects, verify behavior in each supported engine relevant to the change. Use populated, empty, and NULL fixtures to exercise predicate behavior. Check conversions, affected-row semantics, fixed-width padding, collation, and target column ranges. Verify input validation separately from write-and-read-back results.
+
+## Naming consistency within a project
+
+Compare names for the same concept within a shared contract, schema family, or API surface. For example, unexplained use of both `created_by` and `creator_id` for the same actor in one contract is an inconsistency. Check field semantics and documented mappings first. Framework mappings, supported legacy aliases, and distinct concepts can legitimately use different names.
+
+Classify terminology and naming inconsistencies as low severity (`S3` by default). If evidence shows a separate behavioral or compatibility failure, classify that failure by its actual impact. [Reporting](reporting.md)

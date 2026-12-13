@@ -698,6 +698,21 @@ pub const PERMISSIONS: &[(&str, &str, &str)] = &[
         "permission.action.read",
     ),
     (
+        "okr.read",
+        "permission.group.goals",
+        "permission.action.read",
+    ),
+    (
+        "okr.write",
+        "permission.group.goals",
+        "permission.action.update",
+    ),
+    (
+        "okr.manage",
+        "permission.group.goals",
+        "permission.action.manage",
+    ),
+    (
         "collaboration.read",
         "permission.group.collaboration",
         "permission.action.read",
@@ -760,6 +775,7 @@ pub fn dependencies(permission: &str) -> Vec<String> {
         "variables.reveal" => &["variables.read"],
         "cron-jobs.run" => &["hosts.read"],
         "cron-jobs.create" | "cron-jobs.update" => &["cron-jobs.run"],
+        "okr.manage" => &["okr.write"],
         _ => &[],
     };
     result.extend(extra.iter().map(|v| v.to_string()));
@@ -818,7 +834,7 @@ fn builtin_permissions(role: &str) -> Vec<String> {
     let reads = || {
         PERMISSIONS
             .iter()
-            .filter(|p| p.0.ends_with(".read"))
+            .filter(|p| p.0.ends_with(".read") && !p.0.starts_with("okr."))
             .map(|p| p.0.to_string())
             .collect::<Vec<_>>()
     };
@@ -826,7 +842,7 @@ fn builtin_permissions(role: &str) -> Vec<String> {
         "owner" | "admin" => {
             let mut set = all();
             if role == "admin" {
-                set.retain(|p| p != "workspace.manage");
+                set.retain(|p| p != "workspace.manage" && !p.starts_with("okr."));
             }
             set
         }
@@ -924,7 +940,8 @@ pub async fn prepare_permissions(s: &AppState) -> Result<()> {
         let additions = builtin_permissions(key)
             .into_iter()
             .filter(|p| {
-                p.starts_with("marketplace-sources.")
+                (*key == "owner" && p.starts_with("okr."))
+                    || p.starts_with("marketplace-sources.")
                     || p.starts_with("notifications.")
                     || p.starts_with("ai-agents.")
                     || p.starts_with("holes.")

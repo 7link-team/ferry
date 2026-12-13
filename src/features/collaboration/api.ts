@@ -11,6 +11,25 @@ const query = (values: Record<string, string | undefined>) => {
   return text ? `?${text}` : "";
 };
 
+function listWorkItems(workspace: string, filters: Record<string, string | undefined>) {
+  return api<{ items: WorkItem[]; total: number }>(`${base(workspace)}/work-items${query(filters)}`);
+}
+
+export async function listAllWorkItems(workspace: string, filters: Record<string, string | undefined>) {
+  const items = new Map<string, WorkItem>();
+  const pageSize = 200;
+  let read = 0;
+  let total = 0;
+  for (let page = 1; page === 1 || read < total; page++) {
+    const response = await listWorkItems(workspace, { ...filters, page: String(page), page_size: String(pageSize) });
+    if (!response.items.length) break;
+    total = page === 1 ? response.total : Math.min(total, response.total);
+    read += response.items.length;
+    for (const item of response.items) items.set(item.id, item);
+  }
+  return [...items.values()];
+}
+
 export type WorkItemInput = Partial<Pick<WorkItem, "kind" | "parent_id" | "title" | "description" | "priority" | "severity" | "assignee_kind" | "assignee_id" | "start_date" | "due_date" | "estimate_minutes" | "blocked_reason" | "iteration_id" | "milestone_id">> & {
   /** Replaces the collaborators. */
   collaborators?: { kind: string; id: string }[] | undefined;
@@ -25,11 +44,10 @@ export interface WorklogInput { hours: number; date?: string | undefined; note?:
 export type PlanInput =Partial<Pick<Iteration, "name" | "version" | "description" | "start_date" | "due_date" | "milestone_id">> & { status?: string };
 
 export const collaborationApi = {
-  list: (workspace: string, filters: Record<string, string | undefined>) =>
-    api<{ items: WorkItem[]; total: number }>(`${base(workspace)}/work-items${query(filters)}`),
+  list: listWorkItems,
   get: (workspace: string, id: string) => api<WorkItem>(item(workspace, id)),
   create: (workspace: string, body: WorkItemInput) => api<WorkItem>(`${base(workspace)}/work-items`, post(body)),
-  update: (workspace: string, id: string, body: WorkItemInput) =>
+  update: (workspace: string, id: string, body: WorkItemInput & { transition_to?: string }) =>
     api<WorkItem>(item(workspace, id), { method: "PATCH", body: JSON.stringify(body) }),
   remove: (workspace: string, id: string) => api<void>(item(workspace, id), { method: "DELETE" }),
   /** `to`: a workflow status key, or a built-in status. */

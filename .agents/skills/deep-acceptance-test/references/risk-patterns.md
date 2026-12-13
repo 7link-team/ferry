@@ -1,16 +1,18 @@
-# 高危失效模式反查
+# High-Impact Failure Patterns
 
-建验收清单时对 A1–A8 各行登记适用、理由、最小验证和证据。命中不可逆风险的路径逐项验证。受限项入待验并标受影响的验收结论。按目标产品实际契约判断。
+At checklist time, record the applicability, reason, minimum check, and evidence for each of A1–A10. Test each applicable irreversible risk individually. Where verification is blocked, record the impact on acceptance. Use the project's actual contract. The examples are illustrative. Map each signal to the equivalent mechanism in the [system profile](system-profiles.md).
 
-| 编号及技术信号 | 最小观察点 |
+| Signal | Minimum observation |
 | --- | --- |
-| `A1` 草稿、离线、暂存再批量提交 | 完整提交后对账两端字段。中断、恢复、并行改动及缓存清理以服务端持久化确认为界，核实没有丢失或重复 |
-| `A2` 上传、富文本、批量导入/操作 | 用真实体量查单次和总体上限、超限反馈、弱网中断后完整接收/部分成功与重试。用实际落库和文件状态取证 |
-| `A3` 审批、订单、多步骤状态机 | 各关键节点退出再进入，检查界面和实际状态一致。验证重复动作、非法业务跳转的拒绝、回退后恢复、并发推进和最终状态 |
-| `A4` 角色、数据范围、组织或租户 | 防御性审阅服务端策略覆盖和导出、打印、分享、通知、报表、联想、附件入口，核对身份切换后的残留与拒绝后状态。具体方式见 [接口与防御性安全](api-security.md) |
-| `A5` 金额、税折、分摊、汇率、退款和单位换算 | 查数据类型、舍入方向及顺序、余数归属、汇率时点和分次退款累计限制。用独立数值和总账/明细守恒取证 |
-| `A6` 可重试写操作、消息、回调 | 同一业务动作重复提交和结果未知后的正常重试。核对幂等作用域、有效期、响应契约及副作用次数，覆盖重复投递和消费者重跑 |
-| `A7` 规则或结构变更、旧数据和混合版本 | 用旧版本格式构造记录走读改删导出。覆盖缺字段、旧值/新枚举处理、旧客户端和灰度期间新旧版本先后写入 |
-| `A8` 定时、队列、作业、跨实例执行 | 检查中途失败、重启重复、超时后迟到执行、上下游顺序、积压限流及时间边界。失败和恢复告警分别取证 |
+| `A1` Long-running or staged work: drafts, offline edits, multistep wizards, resumable jobs, partial transfers | Reconcile records after completion. Verify persistence and cleanup ordering, interruption, recovery, and concurrent changes. Confirm nothing is lost or duplicated |
+| `A2` Large or variable-size input: uploads, rich content, bulk or batch operations, large files, streams | Use realistically sized fixtures for per-item and aggregate limits. Check feedback, interrupted transfer, partial success, and retry. Confirm what was persisted or emitted |
+| `A3` Lifecycle state machine: approvals, orders, tickets, provisioning, deployments, device modes | Exit and reenter at key steps. Check displayed and stored state, repeated actions, rejection of illegal transitions, rollback, concurrent changes, and final state |
+| `A4` Roles, menus, interface permissions, data scopes, or tenant isolation | Build the subject × resource × action matrix. Use scope-revealing fixtures to verify menu, interface, and data permissions on every read and write path, including exports, aggregates, lookups, caches, and jobs. Recheck after role or organization changes. See [Access control](access-control.md) |
+| `A5` Numeric correctness with defined precision rules: currency, quantities, units, measurements, scores, statistics, durations, quotas | Verify precision, rounding order and direction, remainders, overflow, unit and rate conversions and their timing, and cumulative limits. Compare against independently computed totals and reconciliation |
+| `A6` Retryable writes, messages, or callbacks | Repeat the same action and retry after an ambiguous result. Check key scope and lifetime, contract responses, and side-effect counts. Include duplicate delivery and job reruns where relevant |
+| `A7` Older records, changed schemas or rules, mixed versions | Create records, files, or configs in the old format. Check reading, editing, deletion, and export. Include missing fields, old and new enum values, older clients or library callers, and writes during rollout |
+| `A8` Schedules, queues, jobs, or multiple workers | Verify partial failure, restarts, duplicate or late work, dependency ordering, backlog and throttling, timing boundaries, failure alerts, and recovery |
+| `A9` Nondeterministic or probabilistic output: ML or LLM features, ranking, recommendations, randomized or heuristic algorithms | Pin versions and seeds where possible. Assert structural and policy invariants on every output. Measure quality against a versioned evaluation set and a threshold. Report sample size and variance. Include adversarial, out-of-distribution, and empty inputs |
+| `A10` Environment-dependent behavior: locale, time zone, clock, OS, file system, hardware, network quality, feature flags, configuration | Run the supported matrix or a justified sample. Include clock skew and rollback, non-UTC host time zones, DST, case-sensitive paths, low resources, slow or lost connectivity, and each flag state that ships. See [Distributed baseline](distributed-baseline.md) |
 
-可恢复场景包括轻量表单的返回/刷新/取消与默认值、布局和国际化、身份正常生命周期及提示与实际动作、列表查询与排序分页、导入导出的错误行列、字段与脱敏。录入工作量大、权限泄漏或实际数据丢失时提升到相应高危路径。
+Typically recoverable scenarios include returning to or canceling a form, defaults, layout and localization, list filtering and paging, import feedback, and field selection. Raise the review scope when a flow can lose substantial work, disclose data, corrupt stored records, or trigger an irreversible external effect.

@@ -1,4 +1,6 @@
 {
+  "alerts.triggeredAt": "発生時刻（UTC）",
+  "alerts.recoveredAt": "復旧時刻（UTC）",
   "webhook.channelInvalid": "通知プロバイダーまたはチャネル設定が無効です。",
   "repository.identity.conflict": "作成者のマッピングが競合しています。同じGitの識別情報が複数の貢献者に一致します。このリポジトリの各接続のマッピングを確認してください。",
   "repository.analysis.unavailable": "現在このリポジトリを参照できません。削除されたか、読み取り権限が変更された可能性があります。",
