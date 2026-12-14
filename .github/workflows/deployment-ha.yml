@@ -118,6 +118,8 @@ jobs:
           save-if: false
       - name: Verify the isolated Docker test environment
         run: |
+          # The runner image's Microsoft repository is unused here and sometimes answers 403.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
           sudo apt-get update
           sudo apt-get install -y openssh-client python3 git curl
           docker info

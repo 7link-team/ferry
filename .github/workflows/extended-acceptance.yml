@@ -68,6 +68,8 @@ jobs:
           cache-on-failure: true
       - name: Install live pipeline harness dependencies
         run: |
+          # The runner image's Microsoft repository is unused here and sometimes answers 403.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
           sudo apt-get update
           sudo apt-get install -y bc lsof openssh-client python3 git curl libdigest-sha-perl
           docker info
