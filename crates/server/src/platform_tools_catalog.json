@@ -2445,6 +2445,7 @@
       "host-groups.read",
       "hosts.read",
       "members.read",
+      "okr.manage",
       "pipelines.read",
       "repositories.read",
       "roles.read",
