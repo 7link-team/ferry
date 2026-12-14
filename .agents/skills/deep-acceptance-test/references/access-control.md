@@ -6,7 +6,7 @@ Apply this reference whenever the system has more than one identity, role, tenan
 
 No identity may read, infer, change, delete, export, or act on data outside its granted scope. This applies through any entry point, menu, interface, file URL, or side channel.
 
-- **Horizontal violation.** The caller has the same role as the data owner but a different identity, unit, or tenant. For example, user B opens user A's order by changing an ID.
+- **Horizontal violation.** The caller has the same role as the data owner but a different identity, unit, or tenant. For example, user B opens a record owned by user A by changing an ID.
 - **Vertical violation.** A lower privilege reaches a higher privilege's action or data. For example, a member calls an administrator's operation.
 
 Register this as a mandatory `AC` for every system that has more than one identity. It is never sampled away, waived by default, or marked `N/A` without a verifiable reason, such as a single-user system. Every confirmed violation is a release blocker, unless the project has an explicit, authorized waiver.
@@ -32,7 +32,7 @@ Test three layers separately. A pass in one layer is not evidence for another.
 ## Build the permission matrix
 
 1. **Inventory the subjects.** List the roles, permission sets, organizational scopes, tenants, and special identities for the system. Organizational scopes include department, team, region, and project. Special identities include unauthenticated users, disabled or expired accounts, super administrators, service and system accounts, delegated or impersonating users, temporary grants, and users holding several roles. State the project's rule for combining multiple roles, for example union or most-restrictive.
-2. **Inventory the resources and actions.** Start from the menu or route configuration and the interface contract inventory in [API and defensive security](api-security.md). Include list, detail, create, update, delete, bulk actions, import, export, download, print, share, approve, and any custom actions.
+2. **Inventory the resources and actions.** Start from the menu or route configuration and the interface contract inventory in [Interface contracts and defensive security](api-security.md). Include list, detail, create, update, delete, bulk actions, import, export, download, print, share, approve, and any custom actions.
 3. **Define the expected outcome for each cell.** Each cell is one of:
    - `ALLOW`
    - `DENY`, with the documented status or behavior
@@ -76,7 +76,7 @@ Verify every scope type the project defines. Common types include:
 - Own team or department
 - Department and its descendants
 - Specified departments or a custom set
-- Region, project, or customer assignment
+- Region, project, or account assignment
 - Whole tenant
 - All data (platform administrator)
 - Field-level: visible, masked, editable, or write-once
@@ -116,7 +116,7 @@ A data-scope filter that works in the main list often fails elsewhere. For each 
 ### Cover every write path
 
 - **Create.** Try creating a record in another unit or tenant by supplying its owner, unit, or tenant ID.
-- **Update.** Edit an out-of-scope record by ID. Try moving an in-scope record into another scope. Try changing protected fields, such as owner, tenant, status, or price, through mass assignment.
+- **Update.** Edit an out-of-scope record by ID. Try moving an in-scope record into another scope. Try changing protected fields, such as owner, tenant, status, or computed amounts, through mass assignment.
 - **Bulk operations.** Submit a mixture of in-scope and out-of-scope IDs. Verify the documented behavior, whether all-or-nothing rejection or partial success, and confirm that no out-of-scope record changed.
 - **Import, delete, restore, approve, and transfer.** Check each against both the source scope and the target scope.
 
@@ -129,7 +129,7 @@ Change these while sessions remain active:
 - The organization hierarchy itself
 - The account status: disabled, expired, or deleted
 - Delegation and temporary grants, including their expiry
-- Record ownership transfers when an employee leaves
+- Record ownership transfers when a user leaves or is deactivated
 
 Measure when each change takes effect for menus, interfaces, data scope, caches, and issued tokens. Compare that with the documented rule. Verify how historical records behave after each change.
 

@@ -11,7 +11,7 @@ Plan two or three rounds for a typical release. Adjust the number to the project
 ## Select each round's cases
 
 1. Record the build, source commit, and comparison baseline. Compare the candidate with the last validated release baseline for cumulative impact and with the last tested build for changes in this round. For defect retesting, link the fix and affected paths to the defect ID. Include dependency locks, build settings, flags, permissions, data migrations, client support, contracts, integrations, and test or fixture changes.
-2. Trace each change to direct and transitive callers, shared rules and schemas, consumers, entry points, runtime settings, and telemetry. Record change → impact → test case and identify unresolved dependencies.
+2. Map the diff to function points and select cases with the incremental procedure in [Case inventory](case-inventory.md). Trace each change to direct and transitive callers, shared rules and schemas, consumers, entry points, runtime settings, and telemetry. Record change → impact → test case and identify unresolved dependencies.
 3. Take the union of applicable rows below and deduplicate by case ID. Prioritize gates, core workflows, irreversible risks, and outstanding retests.
 
 | Mode | Include |
@@ -27,4 +27,4 @@ Expand to affected dependency domains for shared infrastructure, authorization a
 
 - Reuse results when expectations, tested paths and transitive dependencies, environment, configuration, data, test scripts, and external conditions are comparable for the current candidate. Record the source round, build, evidence, comparison, and scope. Report reused and newly executed counts separately.
 - Repeat impact analysis after changes. Mark invalidated evidence for retest or replace it with new evidence. Confirm the final candidate's core workflows and required gates on the actual artifact according to project policy.
-- Keep the last historical result, the verification build, and the current candidate status separate. Use `OPEN`, `PENDING_VERIFICATION`, `VERIFIED_FIXED`, and `REOPENED`, or project equivalents. Mark evidence invalidated by a later change as pending. Reopen after confirming the defect occurs again. Link each status to evidence or a gap.
+- Keep the last historical result, the verification build, and the current candidate status separate. Use the defect statuses in [Report templates](report-templates.md) (`OPEN`, `IN_PROGRESS`, `PENDING_VERIFICATION`, `VERIFIED_FIXED`, `REOPENED`, `DEFERRED`, `NOT_A_DEFECT`), or project equivalents. Keep `defect-tracker.md` in sync, as its sync rule requires. Mark evidence invalidated by a later change as pending. Reopen after confirming the defect occurs again. Link each status to evidence or a gap.

@@ -17,7 +17,7 @@ Classify the target before writing the checklist. A product often combines sever
 ## Adapt the workflow
 
 - **Entry point.** Run end-to-end cases through the entry point the real consumer uses. For a library, that means a sample consumer project that installs the built package. For a CLI, that means the installed binary in a clean shell.
-- **Contract.** Use the profile's contract in place of OpenAPI. Apply the inventory, compatibility, and runtime comparison steps in [API and defensive security](api-security.md) to it.
+- **Contract.** Use the profile's contract in place of OpenAPI. Apply the inventory, compatibility, and runtime comparison steps in [Interface contracts and defensive security](api-security.md) to it.
 - **Data.** Apply [Code, architecture, and data](code-data.md) to whatever holds state: relational or document databases, key-value stores, caches, search indexes, object storage, local files, device flash, or event logs.
 - **Operations.** For software the project does not operate, such as libraries, CLIs, desktop apps, or firmware, replace service telemetry with diagnostics. Check error messages, logs written for users, crash reports, startup time, memory footprint, and artifact size.
 - **Expected results for nondeterministic output.** Fix seeds and model or prompt versions where possible. Assert structural invariants, such as schema validity, required fields, and policy compliance, on every output. Assert quality as a threshold over a versioned evaluation set. Report sample size, variance, and the comparison baseline. A single passing sample supports only that sample.

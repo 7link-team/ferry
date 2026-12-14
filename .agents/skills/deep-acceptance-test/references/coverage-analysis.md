@@ -8,6 +8,7 @@ Select the dimensions that apply to the [system profile](system-profiles.md). Re
 
 | Dimension | Denominator | Measured by |
 | --- | --- | --- |
+| Inventory coverage | Items in each inventory: features, pages and elements, operations, entry points, entity actions and transitions, permission cells | Items mapped to cases compared with all items, per inventory, from [Case inventory](case-inventory.md) |
 | Requirement or acceptance coverage | In-scope `AC` items, mandatory items tracked separately | `AC` → `TC` → result mapping in `01-coverage.md` |
 | Case execution coverage | Selected `TC` items for this round | Count of decided results (`PASS` + `FAIL`) compared with `BLOCKED`, `NOT_RUN`, and `SKIPPED` |
 | Code coverage (line, statement, branch, condition, function) | Instrumented source files after documented exclusions | Project coverage tool output for the candidate build |
@@ -34,7 +35,7 @@ Select the dimensions that apply to the [system profile](system-profiles.md). Re
 | T3 Supporting | Secondary features, admin tools, internal utilities | Sampled, with sampling stated | ≥ 60% / ≥ 50% | ≥ 70% line | Spot checks |
 | T4 Low risk | Generated code, simple configuration, layout-only UI, deprecated paths | Smoke only | No code target. Rely on other layers | Not tracked | Not required |
 
-These defaults are starting points that may be adjusted. Safety-critical, medical, aviation, or automotive projects may require condition or MC/DC coverage under their standards. Apply the standard where one exists. Never present a recommended target as a project gate. Present it as a recommendation with a rationale.
+These defaults are starting points that may be adjusted. Projects governed by a safety or regulatory standard may require condition or MC/DC coverage. Apply the standard where one exists. Never present a recommended target as a project gate. Present it as a recommendation with a rationale.
 
 ## Collect valid measurements
 

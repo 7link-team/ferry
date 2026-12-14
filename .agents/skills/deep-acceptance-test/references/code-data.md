@@ -22,7 +22,7 @@ Apply this section to whatever holds state for the [system profile](system-profi
 | Concurrent writes | Verify rollback, concurrent uniqueness, isolation, deadlock handling, optimistic locking, retries, and documented partial success. Reconcile the resulting synthetic data in the target engine. |
 | Query cost | Use representative cardinality and parameter distributions to compare plans, time, scanned rows, sorting, lock waits, index use, N+1 calls, deep pagination, and cold/warm runs. Quantify the regression against the relevant baseline. |
 
-Check execution semantics before collecting a plan. For example, some forms of SQL `EXPLAIN ANALYZE` execute the statement. Use an isolated, resettable database for checks with side effects. Review defensive query and access controls as described in [API and defensive security](api-security.md).
+Check execution semantics before collecting a plan. Some query-plan commands actually execute the statement. Use an isolated, resettable database for checks with side effects. Review defensive query and access controls as described in [Interface contracts and defensive security](api-security.md).
 
 For multiple engines or dialects, verify behavior in each supported engine relevant to the change. Use populated, empty, and NULL fixtures to exercise predicate behavior. Check conversions, affected-row semantics, fixed-width padding, collation, and target column ranges. Verify input validation separately from write-and-read-back results.
 

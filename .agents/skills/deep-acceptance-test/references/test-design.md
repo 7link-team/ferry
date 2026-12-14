@@ -2,6 +2,8 @@
 
 ## Start with the core checklist
 
+Derive the full case set with [Case inventory](case-inventory.md). This file supplies the case-design techniques and input boundaries used there.
+
 Give each acceptance criterion an `AC` ID with its source, platform, role, prerequisites, entry, handoffs, final state, feedback, side effects, recovery, and evidence. Identify mandatory criteria, environment needs, and the layer responsible for verification. Check that full workflows have an observable end state, failure recovery, and defined cross-platform handoffs.
 
 Derive checks from features, business rules, boundaries, error paths, and quality expectations. Then cross-check [high-impact patterns](risk-patterns.md) and record verifiable reasons for inapplicability. Required criteria need linked cases and evidence paths. Record missing expectations as unresolved.
@@ -28,7 +30,7 @@ Compare designs, parameters, and implementation to inventory every field occurre
 | Integer | Ends, adjacent values, zero, negatives, missing and null, nonintegers, limits, formats, and overflow |
 | Decimal, currency, and measured quantities | Integer and fractional limits, units, smallest unit, excess precision, sign and rounding, accumulation and reconciliation |
 | Text | Empty, missing and null, trimming, length limits in bytes or characters, case, ordinary punctuation, Unicode, emoji, and right-to-left text |
-| Date and time | Same instant sent with different offsets, display in several client time zones, date-only values near midnight, day and year boundaries, month ends, leap dates, time zones and daylight saving, actual storage limits, and round-trip tests for relevant historical or future dates |
+| Date and time | Same instant sent with different offsets, display in several client time zones, date-only values near midnight, day and year boundaries, month ends, leap dates, time zones and daylight saving, actual storage limits, and round-trip tests for relevant historical or future dates, including instants after 2038-01-19 |
 | Boolean and enum | Supported and undefined values, missing and null, serialization, and old-client compatibility when enums change |
 | Collection | Empty, null, single item, limits, order, duplicates, null members, and declared nesting |
 | Pagination | First, last, overflow, zero and negative sizes or offsets, empty results, updates during traversal, and deep-page costs |
@@ -37,4 +39,4 @@ Compare designs, parameters, and implementation to inventory every field occurre
 | Identifier, path, or URL | Empty, maximum length, reserved characters, case sensitivity, relative and absolute forms, traversal attempts, and nonexistent targets |
 | Range pair | Either end missing, both absent, equal or reversed endpoints, out-of-range endpoints, and maximum span |
 
-Treat concurrency and timing, roles and authorization, and network conditions as workflow-level cases linked to affected inputs. For money, files, concurrency, or permissions with irreversible impact, document the verification and any gaps. Check for missing fields, misclassified inputs, and unexplained exclusions. [API and defensive security](api-security.md)
+Treat concurrency and timing, roles and authorization, and network conditions as workflow-level cases linked to affected inputs. For money, files, concurrency, or permissions with irreversible impact, document the verification and any gaps. Check for missing fields, misclassified inputs, and unexplained exclusions. [Interface contracts and defensive security](api-security.md)

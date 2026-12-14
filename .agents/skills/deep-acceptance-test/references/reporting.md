@@ -2,27 +2,37 @@
 
 ## Archive each round
 
-Use the user's designated report root or the project's convention. Default to `reports/deep-acceptance/`. Use the user's or project's time zone and record the UTC offset. Add a sequence number for collisions. Archive retests separately and link back to the previous report and defect IDs.
+Use the user's designated report root or the project's convention. Default to `reports/deep-acceptance/`. Use the user's or project's time zone and record the UTC offset. Add a sequence number for collisions. Archive each retest as its own dated round with the same layout, with round type `Defect retest`, and link back to the previous report and defect IDs. Do not append ad hoc files such as `08-retest.md` to an earlier round.
+
+Every round uses this layout and the templates in [Report templates](report-templates.md). Always create every numbered file and every `failed/` file. When one does not apply, state that in the file.
 
 ```text
+reports/deep-acceptance/
+  defect-tracker.md    # current status and fix progress of every DEF, across rounds
+  case-library/        # inventories, function points, case definitions (see case-inventory.md)
 reports/deep-acceptance/YYYY-MM-DD_HHmmss-<target>/
   00-summary.md
   01-coverage.md
   02-gaps.md
   03-acceptance-checklist.md
-  04-test-cases.md
-  05-execution.md
+  04-test-cases.md     # index: modules, counts, AC → TC trace
+  05-execution.md      # environment, gates, batches, qualification
   06-regression-scope.md
   07-coverage-analysis.md
-  audits/
-    code.md
-    data.md        # databases, files, caches, pipelines
-    access-control.md  # menu, interface, data permission matrix
+  cases/               # full test cases, one file per module
+    01-<module>.md
+    02-<module>.md
+  audits/              # only the areas reviewed for this system profile
+    case-lint.md       # output of scripts/lint_cases.py
+    case-review.md     # case score, design-coverage self-check
+    code.md            # code and architecture
     design.md          # principles and patterns
+    data.md            # databases, files, caches, pipelines
+    contract.md        # OpenAPI, GraphQL, protobuf, public API, CLI
+    access-control.md  # menu, interface, data permission matrix
     distributed.md     # cluster, lock, worker ID, Snowflake, time zone
     url-routing.md     # routes, URL state, deep links, sharing
-    contract.md    # OpenAPI, GraphQL, protobuf, public API, CLI
-  scripts/
+  scripts/             # round scripts + README with run commands
   passed/
     results.md
   failed/
@@ -31,6 +41,9 @@ reports/deep-acceptance/YYYY-MM-DD_HHmmss-<target>/
     S2-medium.md
     S3-low.md
   evidence/
+    gates/             # one log per gate
+    TC-<MODULE>-<NNN>/ # per-case screenshots, responses, logs
+    DEF-<NNN>/         # reproduction evidence
 ```
 
 Create both `passed/` and `failed/`. For a severity with no confirmed findings, record that in its file. Map existing project grades in the summary and use the agreed file names. Save redacted evidence or stable authorized references with access conditions. Use relative links across reports.
@@ -43,7 +56,8 @@ Name audit files after the areas actually reviewed for the system profile. Add a
 | `01-coverage.md` | Criterion or requirement, platform, role, module, validation layer, method, priority, required flag, expected and actual result, status, and evidence or finding. Include denominator, sampling, and exclusions |
 | `02-gaps.md` | `BLOCKED`, `NOT_RUN`, `SKIPPED`, and `N/A` entries, unresolved expectations, variability, and residual risks. Include impact and the next practical check |
 | `03-acceptance-checklist.md` | Acceptance IDs, sources, capabilities, roles, flows, end states, side effects, mandatory gates, required evidence, A1–A10 applicability, and cases |
-| `04-test-cases.md` | Case and criterion IDs, type, platform, module, priority, method, prerequisites, data, steps, independently derived expectations, cleanup, automation or manual tags, smoke and regression tags, results and links |
+| `04-test-cases.md` | Module index with case counts by priority and status, and the `AC` → `TC` trace with a status rollup |
+| `cases/<NN>-<module>.md` | One block per case: fields, preconditions, test data, numbered steps with expected results, end state, cleanup, and per-round results with actual result, provenance, evidence, and defect |
 | `05-execution.md` | Script and environment versions, discovery, qualification, positive and negative examples, commands, exit codes, batches, test reports, retries, environment issues, and manual cases |
 | `06-regression-scope.md` | Round, candidate, baselines, cumulative and round deltas, fix and dependency map, change → impact → cases, inclusion and exclusion, reused evidence, scope expansion, and defect retest status |
 | `07-coverage-analysis.md` | Risk tiers, recommended and gated targets, actual coverage per dimension with denominators, baseline delta, uncovered critical items, weak assertions, measurement limits, and recommendations. See [Coverage analysis](coverage-analysis.md) |
@@ -73,10 +87,11 @@ Use stable IDs such as `DEF-001`.
 - **Reproduction or review** includes synthetic inputs, role alias, prerequisites, minimal ordered steps, observations, and cleanup. For defensive security or static findings, cite source locations, control evidence, and expected protection.
 - **Evidence** includes source file and line at the tested revision, test or command, relevant output, time and correlation IDs, or redacted screenshots, state comparisons, logs, and traces. Identify whether evidence is static, runtime, simulated, or from CI. Redact secrets and personal data before archiving.
 - **Remediation and retest** includes the change location, desired invariant, related instances, regression assertion, retest conditions, and verified workarounds where available.
+- **Fix tracking.** Each fix, partial fix, retest, deferral, or revert appends a row to the defect's fix record. In the same change, it updates `defect-tracker.md` and every other md, csv, or json artifact that lists the defect. See [Report templates](report-templates.md).
 
 ## Severity and decision
 
-Apply the project's definitions when specified. Assess observable impact, reachability, and reversibility. Track test priority and remediation order separately.
+Apply the project's definitions when specified. Otherwise, use the area-specific defaults in [Access control](access-control.md), [Distributed baseline](distributed-baseline.md), and [Web URLs and routing](web-url-routing.md) for those areas, and the table below for everything else. Assess observable impact, reachability, and reversibility. Track test priority and remediation order separately.
 
 | Level | Default impact |
 | --- | --- |

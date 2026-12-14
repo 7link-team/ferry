@@ -27,7 +27,7 @@ distributed lock / lease  ->  dynamic worker ID allocation  ->  Snowflake genera
 
 ### 2.1 Distributed lock
 
-The lock may be built on Redis, ZooKeeper, etcd, a database, or the platform's coordinator. Verify:
+The lock may be built on any coordination service, key-value store, or database the project uses. Verify:
 
 - **Ownership.** Each holder sets a unique owner token. Release and renewal compare the token and act atomically, for example with compare-and-delete, so one holder never releases another holder's lock.
 - **Expiry.** Each lock has a TTL. Long holders renew it with a watchdog or heartbeat. If renewal fails, the holder stops the protected work.
@@ -56,9 +56,13 @@ Run N instances, at least 3, each with M concurrent threads, for a sustained per
 
 ### 2.5 Storage, API, and clients
 
-- **Database.** Columns are `BIGINT` or the engine's 64-bit equivalent, with no truncation in ORM mappings, caches, search indexes, or message schemas.
-- **API.** JSON APIs serialize 64-bit IDs as **strings**. JavaScript `Number` loses precision above 2^53. Check the contract types, such as `type: string` in OpenAPI, request parsing of string IDs, and every client. Front-end code must never convert these IDs to numbers.
-- **Exports.** Spreadsheet exports format IDs as text so the spreadsheet does not round them or switch to scientific notation.
+- **Database.** Columns use the engine's 64-bit integer type, with no truncation in ORM mappings, caches, search indexes, or message schemas.
+- **API: transmit 64-bit IDs as strings.** Every Snowflake ID, and any other integer that can exceed 2^53, is serialized as a JSON **string**. This applies in responses, request bodies, query and path parameters, foreign-key fields, ID arrays, and nested objects. The reason is that many JSON clients, including browsers, parse JSON numbers as double-precision floats and silently round anything above 2^53.
+  - The contract declares these fields as strings, for example `type: string` in OpenAPI, not integers.
+  - The back end accepts string IDs in requests and does not emit them as numbers anywhere, including in error bodies, events, and webhooks.
+  - Clients store, compare, and send IDs as strings. They never convert IDs to numbers, and they never do arithmetic on them.
+  - **Verify** by round-tripping an ID above 2^53, such as `1234567890123456789`, through create, list, detail, update, URL, export, and re-import. Compare the ID character by character at each step.
+- **Exports.** Exported files format IDs as text so spreadsheet tools do not round them or switch to scientific notation.
 - **Security.** Snowflake IDs are predictable and are not secrets. Access to records by ID still requires the checks in [Access control](access-control.md).
 - **Legacy.** In legacy systems that still use auto-increment or UUIDs, verify the documented mapping or migration, and verify that old and new IDs do not collide.
 
@@ -68,15 +72,21 @@ Run N instances, at least 3, each with M concurrent threads, for a sustained per
 
 | Layer | Requirement | How to verify |
 | --- | --- | --- |
-| Database | Server and session time zones are UTC, or the column type stores an absolute instant, such as `timestamptz`. Default values like `NOW()` produce UTC | Inspect server, session, and driver settings. Insert through the application and read back raw values |
-| Driver and ORM | The connection time zone is set explicitly. No implicit conversion happens through the host's default zone | Run the application with the host and runtime time zone set to a non-UTC zone, for example `TZ=Asia/Shanghai` or `America/New_York`. Stored values must not change |
+| Database | Server and session time zones are UTC, or the column type stores an absolute instant. Default values like `NOW()` produce UTC. Timestamp columns use a type whose range extends well beyond 2038 (see the 2038 note below) | Inspect server, session, and driver settings and the column types. Insert through the application and read back raw values |
+| Driver and ORM | The connection time zone is set explicitly. No implicit conversion happens through the host's default zone | Run the application with the host and runtime time zone set to non-UTC zones, at least one with a positive offset and one that observes DST. Stored values must not change |
 | Back end | The process uses UTC, or code never relies on the default zone. Time comes from an injectable clock. Calculations use instant types | Search for calls to the default time zone or local-date APIs in business code. Run tests under several `TZ` values |
 | API | Timestamps are ISO 8601 with `Z` or an explicit offset, or epoch milliseconds, as documented in the contract. Requests that carry offsets are accepted and normalized | Send the same instant with different offsets. Expect identical stored results |
 | Front end | The client converts UTC to the user's local or selected zone for display, and converts input back to UTC before sending. It shows the zone where ambiguity matters | Use browsers or devices set to UTC+8, UTC−5 with DST, UTC+5:45, and UTC+14. Compare the displayed values and the submitted payloads |
-| Date-only and business dates | Birthdays, due dates, and business or accounting dates are stored as dates without a time zone. The time zone that defines "today" is documented | Create records near midnight in several zones. The date must not shift by a day |
+| Date-only and business dates | Calendar dates such as dates of birth, due dates, effective dates, and business dates are stored as dates without a time zone. The time zone that defines "today" is documented | Create records near midnight in several zones. The date must not shift by a day |
 | Day-based reports and queries | Day, week, and month boundaries are computed in a declared zone, either the user's or the business's, then converted to UTC ranges | Query "today" and "this month" from different zones and compare with independently computed ranges |
 | Scheduling | Cron and timer zones are explicit. DST gaps and repeated hours have defined behavior | Simulate schedules across the DST start and end dates |
 | Logs, events, and audit | Timestamps are recorded in UTC with full precision across services | Correlate one request across services and check that the times are in order |
+
+**Year 2038 and time-type range.** Some engines' timestamp types, and any field holding epoch seconds in a signed 32-bit integer, cannot represent instants after 2038-01-19 03:14:07 UTC. Such types may also convert values through the session time zone.
+- Store instants in a type with a wide range, such as a date-time type that covers years up to 9999 or a 64-bit epoch value in milliseconds. Use millisecond precision where ordering matters.
+- If the chosen type stores no time zone, store UTC by convention, set the connection time zone to UTC, and document both choices.
+- Check database columns, ORM mappings, serialized formats, caches, message schemas, and device or firmware clocks for 32-bit epoch fields.
+- **Verify** by round-tripping instants after 2038, such as `2040-01-01T00:00:00Z` and the type's documented maximum, through write, read, API, display, and export. Long-lived values such as expiry dates, certificates, and scheduled jobs reach this range first.
 
 Connect these checks to [Risk patterns](risk-patterns.md) `A10` and the date and time input cases in [Test design](test-design.md).
 
@@ -86,7 +96,7 @@ Record the results in `audits/distributed.md`, with one subsection each for clus
 
 - **`S0`**: duplicate IDs, or a lock that allows concurrent conflicting writes to money or core data.
 - **`S1`**:
-  - IDs truncated by JavaScript or Excel in a core workflow
+  - IDs truncated by clients or exported files in a core workflow
   - Jobs that run more than once with side effects
   - Times stored as host-local values and shifted between layers
 - **`S2`**:
