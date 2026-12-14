@@ -429,7 +429,8 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
           </div>
           {!canVisit(item) ? <p role="alert">{commonText("shell.forbidden")}</p> : nodeCatalogPending ? nodeCatalogFeedback : route.mode === "list" ? (
             item.resource === "dashboard" ? <Dashboard key={current.id} workspace={current.id} /> :
-            item.resource === "okr-objectives" ? <GoalsPage key={current.id} workspace={current.id} permissions={permissions} me={identity?.user.id ?? "0"} /> :
+            item.resource === "okr-objectives" ? <GoalsPage key={current.id} workspace={current.id} permissions={permissions} me={identity?.user.id ?? "0"}
+              renderTable={(config, refreshKey) => <ResourceTable config={config} workspace={current.id} permissions={permissions} refreshKey={refreshKey} />} /> :
             item.resource === "work-items" ? <CollaborationPage
               key={current.id}
               workspace={current.id}

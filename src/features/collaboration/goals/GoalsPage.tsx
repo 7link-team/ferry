@@ -1,7 +1,7 @@
 import { Dialog } from "radix-ui";
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { ResourceTable } from "../../../app/resources/ResourceTable";
 import { errorText } from "../../../shared/api/api";
+import { AutoForm } from "../../../shared/forms/auto-form/auto-form";
 import { commonText } from "../../../shared/i18n/i18n";
 import type { ListConfig } from "../../../shared/resources/types";
 import { useQueryValue } from "../../../shared/routing/url-state";
@@ -74,11 +74,11 @@ function SubmitForm({ children, submit, label = commonText("common.save") }: {
     try { await submit(data); } catch (failure) { setError(errorText(failure)); }
     finally { setBusy(false); }
   };
-  return <form onSubmit={event => void run(event)} className="space-y-3">
+  return <AutoForm columns={1} onSubmit={event => run(event)} className="space-y-3">
     {error && <InlineAlert>{error}</InlineAlert>}
     <fieldset disabled={busy} className="grid min-w-0 gap-3 sm:grid-cols-2">{children}</fieldset>
     <Button type="submit" className="min-h-11 xl:min-h-9" disabled={busy}>{label}</Button>
-  </form>;
+  </AutoForm>;
 }
 
 function GoalFields({ goal, me, teams, people, manage, api, save }: {
@@ -201,7 +201,9 @@ function TreeGoal({ goal, api, open }: { goal: Goal; api: Api; open: (id: string
   </li>;
 }
 
-export function GoalsPage({ workspace, permissions, me }: { workspace: string; permissions: Set<string>; me: string }) {
+/** The app shell passes its list renderer in, so this feature does not import app code. */
+export type RenderTable = (config: ListConfig<Goal>, refreshKey: number) => ReactNode;
+export function GoalsPage({ workspace, permissions, me, renderTable }: { workspace: string; permissions: Set<string>; me: string; renderTable: RenderTable }) {
   const api = useMemo(() => goalsApi(workspace), [workspace]);
   const manage = permissions.has("okr.manage");
   const write = permissions.has("okr.write");
@@ -243,7 +245,7 @@ export function GoalsPage({ workspace, permissions, me }: { workspace: string; p
     </div>
     {mode === "tree" ? <AlignmentTree key={refresh} api={api} open={setId} /> :
       mode === "teams" && manage ? <TeamsView api={api} teams={teams} people={owners} changed={changed} /> :
-      <ResourceTable config={goalConfig(setId, teams, owners)} workspace={workspace} permissions={permissions} refreshKey={refresh} />}
+      renderTable(goalConfig(setId, teams, owners), refresh)}
     {(creating || id) && <Panel title={creating ? t("new") : detail?.item.title ?? t("title")} close={close}>
       {creating ? <GoalFields api={api} me={me} teams={teams} people={owners} manage={manage} save={async body => {
         const goal = await api.send<Goal>(objectives, "POST", body);
