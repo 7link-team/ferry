@@ -188,12 +188,12 @@
 | T103 | 待验证（已提交，未部署） | 刷新按钮统一为带自动刷新的胶囊 | 已改：代码洞察（报告、任务状态）、平台监控、自动化日志、仪表盘、部署详情；保留工具按钮：文件目录、下拉选项、凭据、节点执行数据 |
 | T104 | 待验证（已提交，未部署） | 流水线导入不能转换的内容逐项引导处理 | 每项可选命令替代/移除/改写条件/设值/密钥/镜像/平台通知/粘贴 include 文件/确认，预览即时更新；src/features/pipelines/convert/resolve.ts；vitest 与 Chromium 三尺寸通过；导出侧未做引导 |
 | T105 | 待处理（仅讨论，待用户定范围） | Ferry 自举部署高可用 Ferry | 市场设计已列“Ferry 自身”模板（P5，未做）；CI 已有三实例+三节点 NATS 验收。缺口：启动迁移无跨实例锁、/api/status 不查 SQL/NATS、自身升级中断会变 needs-review、无单机转集群流程；建议先补前三项再做模板 |
-| T106 | 待验证（已提交，未推送未部署） | 所有列表操作列统一：查看/编辑/克隆/删除；详情页编辑+克隆；编辑页取消+保存 | 设计与例外表 docs/superpowers/specs/2026-12-25-list-actions-design.md；克隆=打开创建表单并按 id 预填，不带 id/密钥（用户已确认此定义）；智能体/模型新增删除（被引用 409）；守护测试 standard-actions.test.ts，浏览器 test-standard-actions-ui.mjs（8 类资源真实克隆）+list-fill/templates/maintenance/workspace-admin/platform/crud-detail 通过 |
-| T107 | 待验证（已提交，未推送未部署） | 平台管理员重置平台用户密码，查看/维护其个人资料与登录安全 | 改邮箱/密码/关二步验证需管理员本人密码；重置后退出全部设备并作废令牌；审计不含密码；Rust 5 例、前端 4 例、浏览器真实登录验证 |
-| T108 | 待验证（已提交，未推送） | 所有 e2e 脚本入库，跨平台可复用，统一目录归纳管理 | e2e/<16 类>/ + e2e/lib，运行器 `npm run e2e`，说明 e2e/README.md，守护检查 e2e/lib/catalog.check.mjs（CI 每次跑）；迁移后在 Windows 实跑，除登记项外全部通过；Docker/多实例/升级/客户端类未在本机跑，待推送后 CI 验证 |
+| T106 | 待验证（随 v0.20.0-alpha 发布，待部署） | 所有列表操作列统一：查看/编辑/克隆/删除；详情页编辑+克隆；编辑页取消+保存 | 设计与例外表 docs/superpowers/specs/2026-12-25-list-actions-design.md；克隆=打开创建表单并按 id 预填，不带 id/密钥（用户已确认此定义）；智能体/模型新增删除（被引用 409）；守护测试 standard-actions.test.ts，浏览器 test-standard-actions-ui.mjs（8 类资源真实克隆）+list-fill/templates/maintenance/workspace-admin/platform/crud-detail 通过 |
+| T107 | 待验证（随 v0.20.0-alpha 发布，待部署） | 平台管理员重置平台用户密码，查看/维护其个人资料与登录安全 | 改邮箱/密码/关二步验证需管理员本人密码；重置后退出全部设备并作废令牌；审计不含密码；Rust 5 例、前端 4 例、浏览器真实登录验证 |
+| T108 | 待验证（已推送，main CI 全绿） | 所有 e2e 脚本入库，跨平台可复用，统一目录归纳管理 | e2e/<16 类>/ + e2e/lib，运行器 `npm run e2e`，说明 e2e/README.md，守护检查 e2e/lib/catalog.check.mjs（CI 每次跑）；迁移后在 Windows 实跑，除登记项外全部通过；Docker/多实例/升级/客户端类中接入 CI 的已在 main CI 51832434458 通过 |
 | T109 | 待处理 | 更新 17 个过时 e2e 脚本 | 按旧界面/旧规则编写，搬迁前已失效且不在 CI；清单见 e2e/lib/catalog.mjs 的 `BY_NAME`（outdated）；逐个修好后删除登记 |
 | T110 | 待验证（随 v0.20.0-alpha 发布，待部署） | 收紧已保存凭据的使用边界，标签颜色与重名校验 | 密钥只发往随它保存的地址，否则需连接编辑权限；AI 密钥只能由 AI 连接使用；仓库连接需 credentials.use 或 update；SSH 主机新增/换地址/换凭据需 credentials.use，内置运维升级时自动补 credentials.read/use（用户 2026-12-26 同意）；验证 e2e/security/test-secret-boundaries.mjs 与 Rust 测试 |
-| T111 | 进行中 | 发版 v0.20.0-alpha 并部署 | 用户 2026-12-26 同意；main CI 全绿后打标签→核对 Release/镜像→部署生产。注意：旧明文 http Runner 升级后须改 https |
+| T111 | 进行中（已发布，待用户部署） | 发版 v0.20.0-alpha 并部署 | 标签→318d04ec，main CI 51832434458 全绿；Release 31 个文件（发布 run 51851450080 第 2 次通过，首次因 iOS 模拟器启动超时）；5 平台更新签名齐全，5 个 Runner 校验和一致；镜像 sha256:a693d2f1… amd64/arm64 已签名、可匿名拉取。下一步：用户部署生产（助手无生产权限），先服务端后 Runner；跨机器明文 http Runner 须先改 https；自定义角色新增/迁移 SSH 主机需“使用凭据”；部署后核对版本并验收 T106/T107/T110 |
 | T77 | 待验证（已发布，等用户部署生产+升级 Runner） | 发版 v0.17.1-alpha | v0.17.0-alpha 未发布(tag 6a5be59d)；v0.17.1-alpha=93c8f5c9 已发布：标签流水线 48444238456/Server container 48444238479 绿，31 资产，latest.json 5 平台均带签名，runner-update.json 5 目标+sig；已合回本地 main bac20096；下一步：用户部署生产并升级 Runner→复查 T84 |
 
 ## Active task: foreground conversation recovery (2026-11-24)

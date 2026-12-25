@@ -154,7 +154,8 @@ function stop() {
   const result = run('xcrun', ['simctl', 'terminate', args.udid, bundle], true);
   if (result.status !== 0) assert.match(`${result.stderr}\n${result.stdout}`, /not running|found nothing to terminate|No such process/i);
 }
-function launch() { sim('launch', args.udid, bundle, '-AppleLanguages', '(en)', '-AppleLocale', 'en_US'); }
+// The first launch on a busy hosted simulator has exceeded one minute.
+function launch() { run('xcrun', ['simctl', 'launch', args.udid, bundle, '-AppleLanguages', '(en)', '-AppleLocale', 'en_US'], false, 180000); }
 async function restartFixture(nextMode = 'stable') {
   stop(); mode = nextMode; command = ''; reloaded = false;
   verifyOwnedContainer();

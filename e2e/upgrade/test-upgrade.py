@@ -63,7 +63,9 @@ with tempfile.TemporaryDirectory(prefix='server-upgrade-') as directory:
         with client.open(request, timeout=10) as response:
             return json.load(response)
     def wait(fn):
-        for _ in range(150):
+        # Slow CI machines have needed more than 30 seconds to migrate and start.
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
             try:
                 result = fn()
                 if result: return result
