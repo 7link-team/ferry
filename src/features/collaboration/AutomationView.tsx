@@ -1,10 +1,11 @@
-import { Bot, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
+import { Bot, CopyPlus, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { errorText } from "../../shared/api/api";
 import { commonText } from "../../shared/i18n/i18n";
 import { formatDate, useWorkspaceTimezone } from "../../shared/timezone";
+import { copyName } from "../../shared/resources/standard-actions";
 import { Button } from "../../shared/ui/button";
 import { DeleteConfirmDialog } from "../../shared/ui/DeleteConfirmDialog";
 import { EmptyState } from "../../shared/ui/EmptyState";
@@ -361,6 +362,7 @@ export function AutomationView({ workspace, permissions, assignees, iterations, 
           {canEdit && <div className="flex shrink-0 items-center gap-1">
             <Switch aria-label={at("enabled")} checked={rule.enabled} onCheckedChange={enabled => void enable(rule, enabled)} />
             <Button type="button" variant="ghost" size="icon" className="size-11 sm:size-9" aria-label={`${rule.name} · ${commonText("common.edit")}`} onClick={() => setEditing({ id: rule.id, draft: null, value: { name: rule.name, enabled: rule.enabled, trigger: rule.trigger, conditions: rule.conditions, actions: rule.actions, source_text: rule.source_text } })}><Pencil className="size-4" /></Button>
+            <Button type="button" variant="ghost" size="icon" className="size-11 sm:size-9" aria-label={`${rule.name} · ${commonText("common.clone")}`} title={commonText("common.clone")} onClick={() => setEditing({ id: null, draft: null, value: { name: copyName(rule.name), enabled: false, trigger: rule.trigger, conditions: rule.conditions, actions: rule.actions, source_text: "" } })}><CopyPlus className="size-4" /></Button>
             <Button type="button" variant="ghost" size="icon" className="size-11 text-destructive sm:size-9" aria-label={`${rule.name} · ${commonText("common.delete")}`} onClick={() => setDeleting(rule)}><Trash2 className="size-4" /></Button>
           </div>}
         </li>)}

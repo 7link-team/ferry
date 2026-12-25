@@ -1,4 +1,4 @@
-import { ArrowLeft, Bug, Check, ClipboardList, ListChecks, Pencil, Plus, Trash2, X } from "lucide-react";
+import { ArrowLeft, Bug, Check, ClipboardList, ListChecks, CopyPlus, Pencil, Plus, Trash2, X } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { cn } from "cn";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
@@ -7,6 +7,7 @@ import { errorText } from "../../shared/api/api";
 import { commonText } from "../../shared/i18n/i18n";
 import { useQueryValue } from "../../shared/routing/url-state";
 import { formatDate, useWorkspaceTimezone } from "../../shared/timezone";
+import { copyName } from "../../shared/resources/standard-actions";
 import { Button } from "../../shared/ui/button";
 import { DeleteConfirmDialog } from "../../shared/ui/DeleteConfirmDialog";
 import { EmptyState } from "../../shared/ui/EmptyState";
@@ -291,7 +292,7 @@ function ResultDialog({ workspace, result, testCase, plan, canRaise, onClose, on
   </Modal>;
 }
 
-function PlanDetail({ workspace, id, permissions, iterations, milestones, cases, back, openItem, onEdit }: {
+function PlanDetail({ workspace, id, permissions, iterations, milestones, cases, back, openItem, onEdit, onClone }: {
   workspace: string;
   id: string;
   permissions: Set<string>;
@@ -301,6 +302,7 @@ function PlanDetail({ workspace, id, permissions, iterations, milestones, cases,
   back: () => void;
   openItem: (id: string) => void;
   onEdit: (plan: TestPlan) => void;
+  onClone: (plan: TestPlan) => void;
 }) {
   const timezone = useWorkspaceTimezone();
   const canRun = permissions.has("collaboration.update");
@@ -326,6 +328,7 @@ function PlanDetail({ workspace, id, permissions, iterations, milestones, cases,
       {plan && <h2 className="min-w-0 break-words text-base font-semibold">{plan.name}</h2>}
       {target && <span className="rounded-full border px-2 text-xs text-muted-foreground">{target}</span>}
       {plan && canRun && <Button type="button" variant="outline" size="sm" className="ml-auto min-h-11 sm:min-h-8" onClick={() => onEdit(plan)}><Pencil className="size-4" />{tt("editPlan")}</Button>}
+      {plan && permissions.has("collaboration.create") && <Button type="button" variant="outline" size="sm" className="min-h-11 sm:min-h-8" onClick={() => onClone(plan)}><CopyPlus className="size-4" />{commonText("common.clone")}</Button>}
     </div>
     {error && <InlineAlert action={<RetryButton onClick={() => void load()} />} onDismiss={() => setError("")}>{error}</InlineAlert>}
     {plan && <ProgressBar progress={plan.progress} />}
@@ -403,10 +406,11 @@ export function TestingView({ workspace, permissions, iterations, milestones, op
   const needle = search.trim().toLowerCase();
   const shown = useMemo(() => (cases ?? []).filter(c => (!module || c.module === module) && (!needle || c.title.toLowerCase().includes(needle) || c.tags.some(t => t.toLowerCase().includes(needle)))), [cases, module, needle]);
   const planTarget = (p: TestPlan) => p.iteration_id !== "0" ? `${ct("plan.iteration")}: ${iterations.find(i => i.id === p.iteration_id)?.name ?? p.iteration_id}` : `${ct("plan.milestone")}: ${milestones.find(m => m.id === p.milestone_id)?.name ?? p.milestone_id}`;
-  const editPlan = async (plan: TestPlan) => {
+  /** Clones carry the cases, not their results. */
+  const editPlan = async (plan: TestPlan, clone = false) => {
     try {
       const full = plan.cases ? plan : await testingApi.plan(workspace, plan.id);
-      setEditingPlan({ id: plan.id, value: { name: plan.name, iteration_id: plan.iteration_id, milestone_id: plan.milestone_id, case_ids: (full.cases ?? []).map(c => c.id) } });
+      setEditingPlan({ id: clone ? null : plan.id, value: { name: clone ? copyName(plan.name) : plan.name, iteration_id: plan.iteration_id, milestone_id: plan.milestone_id, case_ids: (full.cases ?? []).map(c => c.id) } });
     } catch (failure) { setError(errorText(failure)); }
   };
 
@@ -442,7 +446,7 @@ export function TestingView({ workspace, permissions, iterations, milestones, op
 
   if (tab === "plans" && planId) return <div data-testing className="flex min-w-0 flex-col gap-3 pb-4">
     {tabs}
-    <PlanDetail workspace={workspace} id={planId} permissions={permissions} iterations={iterations} milestones={milestones} cases={cases ?? []} back={() => setPlanId("")} openItem={openItem} onEdit={plan => void editPlan(plan)} />
+    <PlanDetail workspace={workspace} id={planId} permissions={permissions} iterations={iterations} milestones={milestones} cases={cases ?? []} back={() => setPlanId("")} openItem={openItem} onEdit={plan => void editPlan(plan)} onClone={plan => void editPlan(plan, true)} />
     {editors}
   </div>;
 
@@ -461,6 +465,7 @@ export function TestingView({ workspace, permissions, iterations, milestones, op
           </button>
           <div className="flex shrink-0 items-center gap-1">
             {canUpdate && <Button type="button" variant="ghost" size="icon" className="size-11 sm:size-9" aria-label={`${p.name} · ${commonText("common.edit")}`} onClick={() => void editPlan(p)}><Pencil className="size-4" /></Button>}
+            {canCreate && <Button type="button" variant="ghost" size="icon" className="size-11 sm:size-9" aria-label={`${p.name} · ${commonText("common.clone")}`} title={commonText("common.clone")} onClick={() => void editPlan(p, true)}><CopyPlus className="size-4" /></Button>}
             {canDelete && <Button type="button" variant="ghost" size="icon" className="size-11 text-destructive sm:size-9" aria-label={`${p.name} · ${commonText("common.delete")}`} onClick={() => setDeleting({ kind: "plan", id: p.id, name: p.name })}><Trash2 className="size-4" /></Button>}
           </div>
         </li>)}
@@ -491,8 +496,9 @@ export function TestingView({ workspace, permissions, iterations, milestones, op
               {c.latest && <span>{c.latest.plan_name}</span>}
             </div>
           </div>
-          {(canUpdate || canDelete) && <div className="flex shrink-0 items-center gap-1">
+          {(canUpdate || canCreate || canDelete) && <div className="flex shrink-0 items-center gap-1">
             {canUpdate && <Button type="button" variant="ghost" size="icon" className="size-11 sm:size-9" aria-label={`${c.title} · ${commonText("common.edit")}`} onClick={() => setEditingCase({ id: c.id, value: inputOf(c) })}><Pencil className="size-4" /></Button>}
+            {canCreate && <Button type="button" variant="ghost" size="icon" className="size-11 sm:size-9" aria-label={`${c.title} · ${commonText("common.clone")}`} title={commonText("common.clone")} onClick={() => setEditingCase({ id: null, value: { ...inputOf(c), title: copyName(c.title) } })}><CopyPlus className="size-4" /></Button>}
             {canDelete && <Button type="button" variant="ghost" size="icon" className="size-11 text-destructive sm:size-9" aria-label={`${c.title} · ${commonText("common.delete")}`} onClick={() => setDeleting({ kind: "case", id: c.id, name: c.title })}><Trash2 className="size-4" /></Button>}
           </div>}
         </li>)}

@@ -1,5 +1,5 @@
 import { WorkspaceDate, formatDate } from "../../shared/timezone";
-import { Eye, History, BellPlus, Trash2, Settings2 } from "lucide-react";
+import { History, BellPlus, Settings2 } from "lucide-react";
 import { deploymentState } from "../deployments/deployment";
 import { deleteResource } from "../../shared/api/resource";
 import { commonText, type TextValues } from "../../shared/i18n/i18n";
@@ -75,8 +75,9 @@ export function monitoringLists({ workspace }: ResourceConfigContext): Record<st
         { key: "reason", label: "", labelKey: "monitoring:reason", render: row => reason(outcome(row)) },
       ],
       actions: [
-        { label: "View", icon: <Eye />, labelKey: "common-domain:common.view", to: row => ({ id: String(row.id), mode: "view" }) },
-        { label: "Delete", icon: <Trash2 />, labelKey: "common-domain:common.delete", permission: "alerts.delete", destructive: true, action: row => deleteResource(workspace, "health-checks", String(row.id)) },
+        { kind: "view", label: "View", labelKey: "common-domain:common.view", to: row => ({ id: String(row.id), mode: "view" }) },
+        { kind: "edit", label: "Edit", labelKey: "common-domain:common.edit", permission: "alerts.update", to: row => ({ id: String(row.id), mode: "edit" }) },
+        { kind: "delete", label: "Delete", labelKey: "common-domain:common.delete", permission: "alerts.delete", destructive: true, action: row => deleteResource(workspace, "health-checks", String(row.id)) },
       ], toolbar: { create: true },
     }),
     "health-observations": list<AnyRow>({
@@ -102,7 +103,7 @@ export function monitoringLists({ workspace }: ResourceConfigContext): Record<st
         { key: "unmonitored_hosts", label: "", labelKey: "monitoring:unmonitored_hosts" },
         { key: "deployment_state", label: "", labelKey: "monitoring:deployment_state", render: row => deploymentState(String(row.deployment_state)) },
       ], actions: [
-        { label: "View", icon: <Eye />, labelKey: "common-domain:common.view", to: row => ({ id: String(row.id), mode: "view" }) },
+        { kind: "view", label: "View", labelKey: "common-domain:common.view", to: row => ({ id: String(row.id), mode: "view" }) },
         { label: "Configure", icon: <Settings2 />, labelKey: "monitoring:configure", to: () => ({ group: "deploy", item: "health-checks", mode: "list" }), query: row => ({ deployment_id: String(row.id) }) },
         { label: "Create alert policy", icon: <BellPlus />, labelKey: "monitoring:createPolicy", permission: "alerts.create", to: () => ({ group: "deploy", item: "alerts", mode: "new" }), query: row => ({ target_kind: "application-health", target_ref: String(row.id), metric: "health-failed" }) },
       ], toolbar: { create: false },
@@ -121,6 +122,7 @@ export function monitoringForms(context: ResourceConfigContext): Record<string, 
       resource: "health-checks", permissionResource: "alerts", heading: row => String(row.name), presentation: "sections", descriptionKey: "monitoring:help",
       queryDefaults: ["deployment_id", "host_id"],
       blank: { name: "", description: "", kind: "http", role: "entry", deployment_id: "", host_id: "", service_name: "", enabled: false, address: "", expected_status: 200, body_contains: "", interval_seconds: 30, timeout_seconds: 5, failure_threshold: 3, recovery_threshold: 2, stale_seconds: 90, retention_days: 7, tls: false, server_name: "", certificate_verify: true, certificate_warning_days: 30, certificate_critical_days: 7, ca_bundle: "", ca_only: false, revocation: "soft" },
+      clone: { values: () => ({ enabled: false }) },
       pollMs: row => row.enabled ? 5000 : 0,
       sections: [
         { titleKey: "monitoring:settings", fields: [

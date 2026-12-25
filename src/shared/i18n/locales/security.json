@@ -56,5 +56,20 @@
   "resetSubmit": ["Reset password", "重置密码", "重設密碼", "パスワードをリセット", "비밀번호 재설정", "Tetapkan semula kata laluan"],
   "resetDone": ["Password reset. All devices have been signed out; sign in with the new password.", "密码已重置，所有设备已退出登录，请用新密码登录。", "密碼已重設，所有裝置已登出，請用新密碼登入。", "パスワードをリセットしました。すべてのデバイスがログアウトされました。新しいパスワードでログインしてください。", "비밀번호가 재설정되었습니다. 모든 기기가 로그아웃되었으니 새 비밀번호로 로그인하세요.", "Kata laluan telah ditetapkan semula. Semua peranti telah dilog keluar; log masuk dengan kata laluan baharu."],
   "backToSignIn": ["Back to sign in", "返回登录", "返回登入", "ログインに戻る", "로그인으로 돌아가기", "Kembali ke log masuk"],
-  "changeEmail": ["Use another email", "更换邮箱", "更換電子郵件", "別のメールアドレスを使う", "다른 이메일 사용", "Guna e-mel lain"]
+  "changeEmail": ["Use another email", "更换邮箱", "更換電子郵件", "別のメールアドレスを使う", "다른 이메일 사용", "Guna e-mel lain"],
+  "adminSection": ["Sign-in security", "登录安全", "登入安全", "ログインのセキュリティ", "로그인 보안", "Keselamatan log masuk"],
+  "adminSessionsHelp": ["Devices signed in to this account.", "该账号当前登录的设备。", "此帳號目前登入的裝置。", "このアカウントにログインしているデバイスです。", "이 계정에 로그인된 기기입니다.", "Peranti yang log masuk ke akaun ini."],
+  "noSessions": ["Not signed in anywhere.", "当前没有登录中的设备。", "目前沒有登入中的裝置。", "ログイン中のデバイスはありません。", "로그인된 기기가 없습니다.", "Tiada peranti yang log masuk."],
+  "revokeAll": ["Sign out all devices", "全部退出", "全部登出", "すべてログアウト", "모두 로그아웃", "Log keluar semua peranti"],
+  "revokeAllHelp": ["Every device of this account is signed out and must sign in again.", "该账号在所有设备上的登录会立即失效，需要重新登录。", "此帳號在所有裝置上的登入會立即失效，需要重新登入。", "このアカウントはすべてのデバイスからログアウトされ、再ログインが必要になります。", "이 계정은 모든 기기에서 로그아웃되며 다시 로그인해야 합니다.", "Akaun ini dilog keluar daripada semua peranti dan perlu log masuk semula."],
+  "noTokens": ["No active API tokens.", "没有有效的 API 令牌。", "沒有有效的 API 權杖。", "有効な API トークンはありません。", "활성 API 토큰이 없습니다.", "Tiada token API aktif."],
+  "otpOn": ["Enabled", "已开启", "已開啟", "有効", "사용 중", "Diaktifkan"],
+  "otpOff": ["Not enabled", "未开启", "未開啟", "無効", "사용 안 함", "Tidak diaktifkan"],
+  "disableOtp": ["Turn off two-step verification", "关闭二步验证", "關閉兩步驟驗證", "二段階認証を無効にする", "2단계 인증 끄기", "Matikan pengesahan dua langkah"],
+  "disableOtpHelp": ["For someone who lost their verification device. They are signed out everywhere, then sign in with the password only and can set it up again.", "用于用户丢失验证设备的情况。关闭后该账号会在所有设备退出，之后仅凭密码登录，可重新绑定。", "用於使用者遺失驗證裝置的情況。關閉後此帳號會在所有裝置登出，之後僅憑密碼登入，可重新綁定。", "認証デバイスを紛失した場合に使用します。すべてのデバイスからログアウトされ、以後はパスワードのみでログインし、再設定できます。", "인증 기기를 분실한 경우에 사용합니다. 모든 기기에서 로그아웃되며 이후 비밀번호로만 로그인하고 다시 설정할 수 있습니다.", "Untuk pengguna yang kehilangan peranti pengesahan. Akaun dilog keluar di semua tempat, kemudian log masuk dengan kata laluan sahaja dan boleh menetapkannya semula."],
+  "resetPassword": ["Reset password", "重置密码", "重設密碼", "パスワードの再設定", "비밀번호 재설정", "Tetapkan semula kata laluan"],
+  "resetPasswordHelp": ["Leave empty to keep the current password; at least 8 characters. After a change the user is signed out everywhere and their API tokens stop working.", "留空则不修改；至少 8 个字符。修改后该用户会在所有设备退出，其 API 令牌同时失效。", "留空則不修改；至少 8 個字元。修改後此使用者會在所有裝置登出，其 API 權杖同時失效。", "空欄なら変更しません。8 文字以上。変更するとすべてのデバイスからログアウトされ、API トークンも無効になります。", "비워 두면 변경하지 않습니다. 8자 이상이어야 합니다. 변경하면 모든 기기에서 로그아웃되고 API 토큰도 무효화됩니다.", "Biarkan kosong untuk mengekalkan kata laluan; sekurang-kurangnya 8 aksara. Selepas ditukar, pengguna dilog keluar di semua tempat dan token API mereka tidak lagi berfungsi."],
+  "adminPassword": ["Your own current password", "您本人的当前密码", "您本人的目前密碼", "ご自身の現在のパスワード", "본인의 현재 비밀번호", "Kata laluan semasa anda sendiri"],
+  "adminPasswordHelp": ["Required to change this user's email or password, to confirm it is really you.", "修改该用户的邮箱或密码时必须填写，用于确认是您本人操作。", "修改此使用者的電子郵件或密碼時必須填寫，用於確認是您本人操作。", "このユーザーのメールアドレスまたはパスワードを変更する際に、本人確認のため必要です。", "이 사용자의 이메일이나 비밀번호를 변경할 때 본인 확인을 위해 필요합니다.", "Diperlukan untuk menukar e-mel atau kata laluan pengguna ini, bagi mengesahkan ia memang anda."],
+  "adminEmailHelp": ["The user signs in with the new address afterwards, is signed out everywhere, and has to verify it again.", "修改后用户需用新邮箱登录并重新验证，所有设备上的登录会失效。", "修改後使用者需用新電子郵件登入並重新驗證，所有裝置上的登入會失效。", "変更後は新しいメールアドレスでログインし、再度確認が必要です。すべてのデバイスからログアウトされます。", "변경 후에는 새 이메일로 로그인하고 다시 인증해야 하며 모든 기기에서 로그아웃됩니다.", "Selepas itu pengguna log masuk dengan alamat baharu, dilog keluar di semua tempat dan perlu mengesahkannya semula."]
 }

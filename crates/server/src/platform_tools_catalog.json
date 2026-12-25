@@ -58,6 +58,7 @@
     "signature": "async fn list(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(mut raw): Query<HashMap<String, String>>,\n) -> Result<Json<Value>>",
     "definitions": [],
     "permission_checks": [
+      "ai-agents.delete",
       "ai-agents.read",
       "ai-agents.use"
     ],
@@ -128,12 +129,26 @@
   },
   {
     "path": "/ai-agents/{id}",
+    "method": "DELETE",
+    "handler": "remove",
+    "source": "crates/server/src/agents.rs",
+    "signature": "async fn remove(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<StatusCode>",
+    "definitions": [],
+    "permission_checks": [
+      "ai-agents.delete",
+      "ai-agents.read"
+    ],
+    "documentation": "Deletes an Agent nothing depends on. Conversations keep naming the Agent\nthat spoke in them, so one that has been used is archived instead."
+  },
+  {
+    "path": "/ai-agents/{id}",
     "method": "GET",
     "handler": "detail",
     "source": "crates/server/src/agents.rs",
     "signature": "async fn detail(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<Json<Value>>",
     "definitions": [],
     "permission_checks": [
+      "ai-agents.delete",
       "ai-agents.read"
     ]
   },
@@ -377,12 +392,26 @@
   },
   {
     "path": "/ai-models/{id}",
+    "method": "DELETE",
+    "handler": "remove",
+    "source": "crates/server/src/models.rs",
+    "signature": "async fn remove(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<StatusCode>",
+    "definitions": [],
+    "permission_checks": [
+      "ai-models.delete",
+      "ai-models.read"
+    ],
+    "documentation": "Deletes a model no Agent or workflow uses. Its provider connection stays:\nother models and past usage records may refer to it."
+  },
+  {
+    "path": "/ai-models/{id}",
     "method": "GET",
     "handler": "detail",
     "source": "crates/server/src/models.rs",
     "signature": "async fn detail(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n) -> Result<Json<Value>>",
     "definitions": [],
     "permission_checks": [
+      "ai-models.delete",
       "ai-models.read",
       "credentials.read"
     ]

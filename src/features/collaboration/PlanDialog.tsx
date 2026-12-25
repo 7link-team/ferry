@@ -4,6 +4,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { errorText } from "../../shared/api/api";
 import { commonText } from "../../shared/i18n/i18n";
+import { copyName } from "../../shared/resources/standard-actions";
 import { Button } from "../../shared/ui/button";
 import { DeleteConfirmDialog } from "../../shared/ui/DeleteConfirmDialog";
 import { InlineAlert } from "../../shared/ui/inline-alert";
@@ -17,6 +18,10 @@ import { ct, ITERATION_STATUSES, MILESTONE_STATUSES, type Iteration, type Milest
 export type PlanKind = "milestones" | "iterations";
 /** A milestone or iteration being edited, or defaults for a new one. */
 export type PlanValue = Partial<Omit<Milestone, "status" | "stats"> & Omit<Iteration, "status" | "stats">> & { status?: string };
+
+/** A clone starts planned, without the original's release notes. */
+export const planCopy = ({ name = "", version = "", description = "", start_date = "", due_date = "", milestone_id }: PlanValue): PlanValue =>
+  ({ name: copyName(name), version, description, start_date, due_date, ...(milestone_id ? { milestone_id } : {}) });
 
 const control = "min-h-11 w-full min-w-0 rounded-md border bg-background px-2 text-base sm:min-h-9 sm:text-sm";
 

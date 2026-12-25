@@ -88,18 +88,21 @@ export function repositoriesLists({
       ],
       actions: [
         {
+          kind: "view",
           label: "查看",
           labelKey: "common-domain:common.view",
           permission: "repositories.read",
           to: (row) => ({ id: row.id, mode: "view" }),
         },
         {
+          kind: "edit",
           label: "编辑",
           labelKey: "common-domain:common.edit",
           permission: "repositories.update",
           to: (row) => ({ id: row.id, mode: "edit" }),
         },
         {
+          kind: "delete",
           label: "删除",
           labelKey: "common-domain:common.delete",
           permission: "repositories.delete",

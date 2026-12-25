@@ -53,5 +53,6 @@
   "models.hostModeInvalid": "主機模式只能是動態主機或固定主機。",
   "models.fixedHostRequired": "固定主機模式需要且只能選擇一台執行主機。",
   "models.cwdFixedOnly": "只有固定主機模式可以設定工作目錄。",
-  "models.cwdInvalid": "工作目錄必須是絕對路徑，最多 1024 個字元。"
+  "models.cwdInvalid": "工作目錄必須是絕對路徑，最多 1024 個字元。",
+  "models.inUse": "仍有智能體或工作流程在使用此模型，請先改用其他模型再刪除。"
 }

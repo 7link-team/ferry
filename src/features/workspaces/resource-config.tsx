@@ -38,7 +38,6 @@ export interface Member {
 
 export function workspacesLists({
   workspace,
-  permissions,
   onChanged,
 }: ResourceConfigContext): Record<string, ListConfig<AnyRow>> {
   return {
@@ -79,11 +78,13 @@ export function workspacesLists({
       ],
       actions: [
         {
+          kind: "view",
           label: "查看",
           labelKey: "common-domain:common.view",
           to: (r) => ({ id: r.id, mode: "view" }),
         },
         {
+          kind: "edit",
           label: "调整角色",
           labelKey: "resource-domain:member.changeRole",
           permission: "members.update",
@@ -91,6 +92,7 @@ export function workspacesLists({
           to: (r) => ({ id: r.id, mode: "edit" }),
         },
         {
+          kind: "delete",
           label: "移除",
           labelKey: "resource-domain:member.remove",
           permission: "members.delete",
@@ -144,19 +146,13 @@ export function workspacesLists({
       ],
       actions: [
         {
+          kind: "view",
           label: "查看",
           labelKey: "common-domain:common.view",
           to: (r) => ({ id: r.id, mode: "view" }),
         },
         {
-          label: "复制",
-          labelKey: "resource-domain:resource.copy",
-          permission: "roles.create",
-          when: (r) => r.permissions.every((p) => permissions?.has(p) ?? true),
-          to: () => ({ mode: "new" }),
-          query: (r) => ({ copy: r.id }),
-        },
-        {
+          kind: "edit",
           label: "编辑",
           labelKey: "common-domain:common.edit",
           permission: "roles.update",
@@ -164,6 +160,7 @@ export function workspacesLists({
           to: (r) => ({ id: r.id, mode: "edit" }),
         },
         {
+          kind: "delete",
           label: "删除",
           labelKey: "common-domain:common.delete",
           permission: "roles.delete",
@@ -248,6 +245,8 @@ export function workspacesForms({
       heading: (r: Role) => r.name,
       blank: { name: "", permissions: [] },
       readOnly: (r) => !!r.builtin,
+      // A role can only be handed on by someone who holds everything it grants.
+      clone: { when: (r) => r.permissions.every((p: string) => permissions?.has(p) ?? true) },
       copy: (r) => ({
         name: commonText("resource-domain:resource.copyName", { name: r.name }),
         permissions: [...r.permissions],

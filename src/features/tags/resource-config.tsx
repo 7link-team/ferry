@@ -61,12 +61,14 @@ export function tagsLists({
       ],
       actions: [
         {
+          kind: "edit",
           label: "编辑",
           labelKey: "common-domain:common.edit",
           permission: "tags.update",
           to: (row: Tag) => ({ id: row.id, mode: "edit" }),
         },
         {
+          kind: "delete",
           label: "删除",
           labelKey: "common-domain:common.delete",
           permission: "tags.delete",

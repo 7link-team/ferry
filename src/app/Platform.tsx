@@ -26,6 +26,8 @@ import {PlatformMailTemplates} from "./PlatformMailTemplates";
 import {AutoField, FieldControl} from "../shared/forms/auto-form";
 import {InlineAlert} from "../shared/ui/inline-alert";
 import { href,navigate,useRoute } from "./router";
+import { withStandardActions } from "../shared/resources/standard-actions";
+import { platformUserForm } from "./PlatformUser";
 import { platformMarketplaceForm, platformMarketplaceList } from "../features/marketplace/platform-sources";
 
 type Row = Record<string, unknown> & { id: string; name: string; email: string; slug: string; active: boolean; is_superadmin: boolean; relation?: string; my_role?: string; last_login_at?:number|null;last_login_ip?:string|null;created_at?:number; timezone?:string|null };
@@ -34,7 +36,8 @@ export const myRole = (relation: string | undefined, role: string | undefined) =
   relation === "owner" ? commonText("resource-domain:platform.ownerSelf") : relation === "member" ? commonText("resource-domain:platform.joined", { role }) : commonText("resource-domain:platform.notMember");
 const labels: Record<string, string> = { workspaces: "resource-domain:platform.workspaces", users: "resource-domain:platform.users", "marketplace-sources": "resource-domain:platform.marketplaceSources", monitor: "resource-domain:monitor.title", settings: "resource-domain:platform.settings" };
 const permissions = new Set(["users.update", "workspaces.create", "workspaces.update", "settings.update", "marketplace-sources.create", "marketplace-sources.update", "marketplace-sources.delete", "marketplace-sources.sync"]);
-const edit = { label: "编辑", labelKey: "common-domain:common.edit", to: (r: Row) => ({ id: r.id, mode: "edit" as const }) };
+const edit = { kind: "edit", label: "编辑", labelKey: "common-domain:common.edit", to: (r: Row) => ({ id: r.id, mode: "edit" as const }) } as const;
+const view = { kind: "view", label: "查看", labelKey: "common-domain:common.view", to: (r: Row) => ({ id: r.id, mode: "view" as const }) } as const;
 const workspaceEntry = (id: string) => ({ workspace: id, group: nav[0]!.key, item: nav[0]!.items[0]!.key, mode: "list" as const });
 function WorkspaceOverview({draft}:{draft:Partial<Row>}) {
   const values: [string, ReactNode][] = [
@@ -69,26 +72,21 @@ const lists: Record<string, ListConfig<Row>> = {
       {key:"last_login_at",label:"最后登录时间",labelKey:"resource-domain:platform.lastLoginAt",sortable:true,render:r=>r.last_login_at?new Date(r.last_login_at).toLocaleString():"—"},
       {key:"created_at",label:"注册时间",labelKey:"resource-domain:platform.registeredAt",sortable:true,render:r=>r.created_at?new Date(r.created_at).toLocaleString():"—"}],
     toolbar: { create: false, import: false, export: false },
-    actions: [edit], empty: "暂无平台用户", emptyKey: "resource-domain:platform.noUsers",
+    actions: [view, edit], empty: "暂无平台用户", emptyKey: "resource-domain:platform.noUsers",
   },
   workspaces: {
     resource: "workspaces", endpoint: "/platform/workspaces", rowKey: r => r.id,
     filters: [{ key: "q", label: "名称或标识", labelKey: "resource-domain:platform.nameSlug", type: "text" }],
     columns: [{ key: "name", label: "名称", labelKey: "common-domain:common.name", sortable: true }, { key: "slug", label: "标识", labelKey: "common-domain:auth.slug", sortable: true },
       { key: "my_role", label: "我的角色", labelKey: "resource-domain:platform.myRole", render: r => myRole(r.relation, r.my_role) }],
-    actions: [{ label: "查看", labelKey: "common-domain:common.view", to: r => ({ id: r.id, mode: "view" as const }) }, edit, { label: "进入工作空间", labelKey: "resource-domain:platform.enter", icon: <LogIn className="size-4" />, to: r => workspaceEntry(r.id) }],
+    actions: [view, edit, { label: "进入工作空间", labelKey: "resource-domain:platform.enter", icon: <LogIn className="size-4" />, to: r => workspaceEntry(r.id) }],
     toolbar: { create: { label: "创建工作空间", labelKey: "common-domain:auth.createWorkspace" }, import: false, export: false }, empty: "还没有工作空间，创建后即可配置主机和部署。", emptyKey: "resource-domain:platform.noWorkspaces",
   },
-  "marketplace-sources": platformMarketplaceList() as unknown as ListConfig<Row>,
+  "marketplace-sources": withStandardActions(platformMarketplaceList(), platformMarketplaceForm()) as unknown as ListConfig<Row>,
 };
 const forms: Record<string, FormConfig<Row>> = {
-  users: { resource: "users", endpoint: "/platform/users", heading: r => r.name, blank: {}, sections: [{ fields: [
-    { key: "email", label: "邮箱", labelKey: "common-domain:auth.email", type: "text", immutable: true },
-    { key: "name", label: "姓名", labelKey: "common-domain:auth.name", type: "text", immutable: true },
-    { key: "active", label: "启用账号", labelKey: "resource-domain:platform.enableAccount", type: "switch", help: "停用后该账号的所有会话立即失效。", helpKey: "resource-domain:platform.disableHelp" },
-    { key: "is_superadmin", label: "平台超级管理员", labelKey: "resource-domain:platform.platformAdmin", type: "switch", help: "可管理平台及全部工作空间。变更后需要重新登录；必须保留一名启用的超管。", helpKey: "resource-domain:platform.adminHelp" },
-  ] }] },
-  workspaces: { resource: "workspaces", endpoint: "/platform/workspaces", heading: r => r.name, blank: { name: "", slug: "", timezone: detectedTimezone() }, sections: [{ fields: [
+  // Not cloned: a workspace is its contents, and only the name and time zone could be carried over.
+  workspaces: { resource: "workspaces", endpoint: "/platform/workspaces", heading: r => r.name, clone: false, blank: { name: "", slug: "", timezone: detectedTimezone() }, sections: [{ fields: [
     workspaceTimezoneField(),
     { key: "name", label: "名称", labelKey: "common-domain:common.name", type: "text", required: true },
     { key: "slug", label: "标识", labelKey: "common-domain:auth.slug", type: "text", required: true, immutable: true, help: "2–40 位小写字母、数字、中划线；创建后不可修改。", helpKey: "resource-domain:platform.slugHelp" },
@@ -226,7 +224,7 @@ export function Platform({ identity, reload, headerActions }: { identity: Identi
   }, [route.workspace, route.id, item, legacyServerNodes, legacySiteSection]);
   if (!identity.user.is_superadmin) return <div className="p-6 space-y-4"><div className="flex justify-end">{headerActions}</div><p>{commonText("resource-domain:platform.forbidden")}</p><Button onClick={() => navigate({ workspace: identity.workspaces[0]?.id ?? "", mode: "list" }, {})}>{commonText("common-domain:shell.backWorkspace")}</Button></div>;
   if (item === "server-nodes" || legacyServerNodes) return null;
-  const form = forms[item]!;
+  const form = item === "users" ? platformUserForm(route.mode === "edit") : forms[item]!;
   const mobileItems = Object.entries(labels).map(([key, label]) => {
     const target = {workspace:"_platform",item:key,mode:key==="settings"?"edit" as const:key==="monitor"?"view" as const:"list" as const,...(key==="settings"?{id:"1"}:key==="monitor"?{id:"server-nodes"}:{})};
     return {key,label:commonText(label),href:href(target,{}),onClick:(event:React.MouseEvent<HTMLAnchorElement>)=>{if(event.button||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();navigate(target,{});}};
@@ -244,6 +242,7 @@ export function Platform({ identity, reload, headerActions }: { identity: Identi
         <li>{commonText("resource-domain:platform.management")}</li><li aria-hidden="true">/</li>
         <li><a className="hover:text-foreground" aria-current={!route.id?"page":undefined} href={href({workspace:"_platform",item,mode:item==="settings"?"edit":item==="monitor"?"view":"list",...(item==="settings"?{id:"1"}:item==="monitor"?{id:"server-nodes"}:{})},{})} onClick={event=>{if(event.button||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();navigate({workspace:"_platform",item,mode:item==="settings"?"edit":item==="monitor"?"view":"list",...(item==="settings"?{id:"1"}:item==="monitor"?{id:"server-nodes"}:{})},{});}}>{commonText(labels[item]!)}</a></li>
         {(item==="monitor"||serverNodes||(route.id&&item!=="settings"))&&<><li aria-hidden="true">/</li><li aria-current="page" className="text-foreground">{serverNodes?commonText("resource-domain:platform.serverNodes"):item==="monitor"?commonText(`resource-domain:monitor.${route.id??"database"}`):commonText(`common-domain:common.${route.mode==="edit"?"edit":"details"}`)}</li></>}
+        {route.mode==="new"&&<><li aria-hidden="true">/</li><li aria-current="page" className="text-foreground">{commonText(`common-domain:common.${new URLSearchParams(location.search).get("copy")?"clone":"create"}`)}</li></>}
       </ol></nav>
       {item === "workspaces" && route.id && <Button asChild variant="outline"><a href={href(workspaceEntry(route.id), {})} onClick={event => { if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; event.preventDefault(); navigate(workspaceEntry(route.id!), {}); }}><LogIn className="size-4" />{commonText("resource-domain:platform.enter")}</a></Button>}
     </div>

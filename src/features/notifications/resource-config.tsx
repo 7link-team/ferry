@@ -79,9 +79,9 @@ function LastTest({ row }: { row: AnyRow }) {
 }
 export function notificationLists({ workspace, navigate }: ResourceConfigContext): Record<string, ListConfig<AnyRow>> {
   const actions = (resource: string): RowAction<AnyRow>[] => [
-    { label: "查看", labelKey: "common-domain:common.view", to: r => ({ id: r.id, mode: "view" }) },
-    { label: "编辑", labelKey: "common-domain:common.edit", permission: "notifications.update", to: r => ({ id: r.id, mode: "edit" }) },
-    { label: "删除", labelKey: "common-domain:common.delete", permission: "notifications.delete", destructive: true, action: r => deleteResource(workspace, resource, r.id) },
+    { kind: "view", label: "查看", labelKey: "common-domain:common.view", to: r => ({ id: r.id, mode: "view" }) },
+    { kind: "edit", label: "编辑", labelKey: "common-domain:common.edit", permission: "notifications.update", to: r => ({ id: r.id, mode: "edit" }) },
+    { kind: "delete", label: "删除", labelKey: "common-domain:common.delete", permission: "notifications.delete", destructive: true, action: r => deleteResource(workspace, resource, r.id) },
   ];
   const configs: Record<string, ListConfig<AnyRow>> = {
     "notification-channels": list<AnyRow>({ resource: "notification-channels", permissionResource: "notifications", rowKey: r => r.id,
@@ -96,7 +96,7 @@ export function notificationLists({ workspace, navigate }: ResourceConfigContext
     "notification-deliveries": list<AnyRow>({ resource: "notification-deliveries", permissionResource: "notifications", rowKey: r => r.id,
       filters: [{ key: "q", label: "", labelKey: key("subject"), type: "text" }, { key: "state", label: "", labelKey: key("state"), type: "select", options: states }],
       columns: [{ key: "subject", label: "", labelKey: key("subject") }, { key: "state", label: "", labelKey: key("state"), render: r => t(key(r.state)) }, { key: "source", label: "", labelKey: key("source"), render: r => t(key(`source.${r.source}`)) }, { key: "result", label: "", labelKey: key("result") }, { key: "created_at", label: "", labelKey: key("created_at"), sortable: true, render: r => cronDate(r.created_at) }],
-      actions: [{ label: "查看", labelKey: "common-domain:common.view", to: r => ({ id: r.id, mode: "view" }) }], toolbar: { create: false },
+      actions: [{ kind: "view", label: "查看", labelKey: "common-domain:common.view", to: r => ({ id: r.id, mode: "view" }) }], toolbar: { create: false },
     }),
   };
   const base = configs["notification-channels"]!;

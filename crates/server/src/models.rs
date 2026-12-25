@@ -30,7 +30,10 @@ pub fn routes() -> Router<AppState> {
         .route("/{workspace}/ai-models", get(list).post(create))
         .route("/{workspace}/ai-models/model-discoveries", post(discover))
         .route("/{workspace}/ai-models/cli-checks", post(check_cli))
-        .route("/{workspace}/ai-models/{id}", get(detail).patch(update))
+        .route(
+            "/{workspace}/ai-models/{id}",
+            get(detail).patch(update).delete(remove),
+        )
 }
 const SPEC: Spec = Spec {
     search: &["name", "default_model"],
@@ -422,6 +425,43 @@ async fn update(
     Json(body): Json<Body>,
 ) -> Result<Json<Value>> {
     Ok(Json(save(&s, &scope, Some(id), body).await?))
+}
+/// Deletes a model no Agent or workflow uses. Its provider connection stays:
+/// other models and past usage records may refer to it.
+async fn remove(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id)): Path<(String, Id)>,
+) -> Result<StatusCode> {
+    use crate::entities::ai_agents;
+    let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    let scope =
+        crate::accounts::workspace_admin::authorize(&tx, &scope, "ai-models.delete").await?;
+    let row = find(&tx, &scope, id).await?;
+    let agents = ai_agents::Entity::find()
+        .filter(ai_agents::Column::WorkspaceId.eq(scope.workspace_id))
+        .filter(ai_agents::Column::ModelProfileId.eq(row.id))
+        .count(&tx)
+        .await?;
+    if agents > 0 || crate::workflows::mentions(&tx, scope.workspace_id, id).await? {
+        return Err(ApiError::localized(
+            StatusCode::CONFLICT,
+            Message::new("models.inUse"),
+        ));
+    }
+    profiles::Entity::delete_by_id(row.id).exec(&tx).await?;
+    crate::hosts::activity_in(
+        &s,
+        &tx,
+        &scope,
+        "delete",
+        "ai-models",
+        &id,
+        json!({"name":row.name}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 async fn save(s: &AppState, scope: &Scope, id: Option<Id>, mut body: Body) -> Result<Value> {
     let permission = if id.is_some() {

@@ -51,15 +51,15 @@ export function platformMarketplaceList(): ListConfig<PlatformSource> {
       { key: "last_error", label: "同步错误", labelKey: "resource-domain:market.syncError", render: r => r.last_error ? <span className="break-words text-destructive">{r.last_error}</span> : "—" },
     ],
     actions: [
-      { label: "查看", labelKey: "common-domain:common.view", to: r => ({ id: r.id, mode: "view" }) },
-      { label: "编辑", labelKey: "common-domain:common.edit", to: r => ({ id: r.id, mode: "edit" }) },
+      { kind: "view", label: "查看", labelKey: "common-domain:common.view", to: r => ({ id: r.id, mode: "view" }) },
+      { kind: "edit", label: "编辑", labelKey: "common-domain:common.edit", to: r => ({ id: r.id, mode: "edit" }) },
       {
         label: "立即同步", labelKey: "resource-domain:market.syncNow",
         disabled: r => r.state === "syncing",
         disabledReason: () => commonText("resource-domain:market.syncing"),
         action: async r => { await api(`${endpoint}/${encodeURIComponent(r.id)}/synchronizations`, { method: "POST", body: "{}", headers: { "Content-Type": "application/json" } }); },
       },
-      { label: "删除", labelKey: "common-domain:common.delete", destructive: true, action: async r => { await api(`${endpoint}/${encodeURIComponent(r.id)}`, { method: "DELETE" }); } },
+      { kind: "delete", label: "删除", labelKey: "common-domain:common.delete", destructive: true, action: async r => { await api(`${endpoint}/${encodeURIComponent(r.id)}`, { method: "DELETE" }); } },
     ],
     toolbar: { create: { label: "添加来源", labelKey: "resource-domain:market.addSource" }, import: false, export: false },
     empty: "还没有平台模板来源。添加官方或社区的公开模板仓库后，所有工作空间都能在应用市场看到。",

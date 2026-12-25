@@ -53,5 +53,6 @@
   "models.hostModeInvalid": "Mod hos mesti dinamik atau tetap.",
   "models.fixedHostRequired": "Model hos tetap memerlukan tepat satu hos pelaksanaan.",
   "models.cwdFixedOnly": "Direktori kerja hanya boleh ditetapkan dalam mod hos tetap.",
-  "models.cwdInvalid": "Direktori kerja mesti laluan mutlak, maksimum 1024 aksara."
+  "models.cwdInvalid": "Direktori kerja mesti laluan mutlak, maksimum 1024 aksara.",
+  "models.inUse": "Model ini masih digunakan oleh Ejen atau aliran kerja. Tukar kepada model lain dahulu."
 }

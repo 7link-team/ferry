@@ -187,6 +187,10 @@
 | T102 | 待验证（已提交，未部署） | 服务器与节点通信（SSH/Runner/Agent）必须加密 | Runner 拒绝非本机明文 http/ws（安装、启动、会话同一处校验），旧明文 Runner 升级后须改 https；注册命令按浏览器来源给 https；主机列表显示 SSH 指纹供核对。边界：SSH 首连仍需人工核对指纹；集群 NATS 默认无 TLS（同机容器网络）；test-deployments.py 改为容器内转发，未实跑 |
 | T103 | 待验证（已提交，未部署） | 刷新按钮统一为带自动刷新的胶囊 | 已改：代码洞察（报告、任务状态）、平台监控、自动化日志、仪表盘、部署详情；保留工具按钮：文件目录、下拉选项、凭据、节点执行数据 |
 | T104 | 待验证（已提交，未部署） | 流水线导入不能转换的内容逐项引导处理 | 每项可选命令替代/移除/改写条件/设值/密钥/镜像/平台通知/粘贴 include 文件/确认，预览即时更新；src/features/pipelines/convert/resolve.ts；vitest 与 Chromium 三尺寸通过；导出侧未做引导 |
+| T105 | 待处理（仅讨论，待用户定范围） | Ferry 自举部署高可用 Ferry | 市场设计已列“Ferry 自身”模板（P5，未做）；CI 已有三实例+三节点 NATS 验收。缺口：启动迁移无跨实例锁、/api/status 不查 SQL/NATS、自身升级中断会变 needs-review、无单机转集群流程；建议先补前三项再做模板 |
+| T106 | 待验证（已提交，未推送未部署） | 所有列表操作列统一：查看/编辑/克隆/删除；详情页编辑+克隆；编辑页取消+保存 | 设计与例外表 docs/superpowers/specs/2026-12-25-list-actions-design.md；克隆=打开创建表单并按 id 预填，不带 id/密钥（用户已确认此定义）；智能体/模型新增删除（被引用 409）；守护测试 standard-actions.test.ts，浏览器 test-standard-actions-ui.mjs（8 类资源真实克隆）+list-fill/templates/maintenance/workspace-admin/platform/crud-detail 通过 |
+| T107 | 待验证（已提交，未推送未部署） | 平台管理员重置平台用户密码，查看/维护其个人资料与登录安全 | 改邮箱/密码/关二步验证需管理员本人密码；重置后退出全部设备并作废令牌；审计不含密码；Rust 5 例、前端 4 例、浏览器真实登录验证 |
+| T108 | 进行中 | 所有 e2e 脚本入库，跨平台可复用，统一目录归纳管理 | 用户 2026-12-25 要求；迁入 e2e/<分类>/，公共层 e2e/lib，运行器 e2e/run.mjs（npm run e2e）；CI 与文档引用同步 |
 | T77 | 待验证（已发布，等用户部署生产+升级 Runner） | 发版 v0.17.1-alpha | v0.17.0-alpha 未发布(tag 6a5be59d)；v0.17.1-alpha=93c8f5c9 已发布：标签流水线 48444238456/Server container 48444238479 绿，31 资产，latest.json 5 平台均带签名，runner-update.json 5 目标+sig；已合回本地 main bac20096；下一步：用户部署生产并升级 Runner→复查 T84 |
 
 ## Active task: foreground conversation recovery (2026-11-24)

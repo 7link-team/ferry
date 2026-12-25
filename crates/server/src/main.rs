@@ -376,6 +376,10 @@ async fn main() -> anyhow::Result<()> {
             get(accounts::platform::get_user).patch(accounts::platform::update_user),
         )
         .route(
+            "/api/platform/users/{id}/security",
+            get(accounts::platform::user_security).patch(accounts::platform::update_user_security),
+        )
+        .route(
             "/api/platform/workspaces",
             get(accounts::platform::list_workspaces).post(accounts::platform::create_workspace),
         )

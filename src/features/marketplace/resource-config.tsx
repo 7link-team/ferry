@@ -170,11 +170,13 @@ export function marketplaceLists({
       ],
       actions: [
         {
+          kind: "view",
           label: "查看",
           labelKey: "common-domain:common.view",
           to: (r) => ({ id: r.id, mode: "view" }),
         },
         {
+          kind: "edit",
           label: "编辑",
           labelKey: "common-domain:common.edit",
           permission: "marketplace-sources.update",
@@ -203,6 +205,7 @@ export function marketplaceLists({
           query: (r) => ({ source_id: r.id }),
         },
         {
+          kind: "delete",
           label: "删除",
           labelKey: "common-domain:common.delete",
           permission: "marketplace-sources.delete",
@@ -299,6 +302,7 @@ export function marketplaceLists({
       ],
       actions: [
         {
+          kind: "view",
           label: "查看",
           labelKey: "common-domain:common.view",
           to: (r) => ({ id: r.id, mode: "view" }),

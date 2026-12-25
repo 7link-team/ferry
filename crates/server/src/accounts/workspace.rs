@@ -83,6 +83,11 @@ pub const PERMISSIONS: &[(&str, &str, &str)] = &[
         "permission.action.update",
     ),
     (
+        "ai-models.delete",
+        "permission.group.ai-models",
+        "permission.action.delete",
+    ),
+    (
         "conversations.read",
         "permission.group.conversations",
         "permission.action.read",
@@ -116,6 +121,11 @@ pub const PERMISSIONS: &[(&str, &str, &str)] = &[
         "ai-agents.update",
         "permission.group.ai-agents",
         "permission.action.update",
+    ),
+    (
+        "ai-agents.delete",
+        "permission.group.ai-agents",
+        "permission.action.delete",
     ),
     (
         "ai-agents.use",

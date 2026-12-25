@@ -1,4 +1,4 @@
-import type { ListConfig } from "../../shared/resources/types";
+import type { ListConfig, RowAction } from "../../shared/resources/types";
 import { dayLabel } from "./dates";
 import { WorkProgress, type PlanValue } from "./PlanDialog";
 import { timeText } from "./WorkItemTime";
@@ -7,7 +7,7 @@ import { ct, ITERATION_STATUSES, type Iteration, type Milestone } from "./types"
 const day = (value: string) => dayLabel(value, { year: "numeric", month: "short", day: "numeric" });
 
 /** Iterations in the shared resource table, like milestones; a row opens the iteration. */
-export function iterationListConfig(milestones: Milestone[], onOpen: (row: Iteration) => void): ListConfig<Iteration> {
+export function iterationListConfig(milestones: Milestone[], onOpen: (row: Iteration) => void, actions: RowAction<Iteration>[] = []): ListConfig<Iteration> {
   return {
     resource: "iterations",
     queryPrefix: "iterations",
@@ -28,6 +28,7 @@ export function iterationListConfig(milestones: Milestone[], onOpen: (row: Itera
       { key: "progress", label: ct("plan.progress"), width: 180, render: row => <WorkProgress stats={row.stats} label={row.name} /> },
       { key: "time", label: ct("time.title"), width: 130, render: row => <span className="text-xs tabular-nums text-muted-foreground">{timeText(row.stats) || "—"}</span> },
     ],
+    actions,
     empty: ct("plan.noIterations"),
   };
 }

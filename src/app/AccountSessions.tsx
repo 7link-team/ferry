@@ -9,7 +9,7 @@ import { Button } from "../shared/ui/button";
 import { InlineAlert } from "../shared/ui/inline-alert";
 import { SecurityDialog } from "./AccountOtp";
 
-type Session = { id: string; ip: string; user_agent: string; created_at: number; seen_at: number; current: boolean };
+export type Session = { id: string; ip: string; user_agent: string; created_at: number; seen_at: number; current: boolean };
 
 const browsers: [RegExp, string][] = [[/Edg\//, "Edge"], [/OPR\/|Opera/, "Opera"], [/Firefox\//, "Firefox"], [/Chrome\/|CriOS\//, "Chrome"], [/Safari\//, "Safari"], [/curl\//, "curl"]];
 const systems: [RegExp, string][] = [[/iPhone|iPad|iPod/, "iOS"], [/Android/, "Android"], [/Windows/, "Windows"], [/Mac OS X|Macintosh/, "macOS"], [/CrOS/, "ChromeOS"], [/Linux/, "Linux"]];
@@ -19,6 +19,26 @@ export function deviceSummary(agent: string): string {
   const browser = browsers.find(([pattern]) => pattern.test(agent))?.[1];
   const system = systems.find(([pattern]) => pattern.test(agent))?.[1];
   return [browser, system].filter(Boolean).join(" · ") || t("security:unknownDevice");
+}
+
+/** Signed-in devices; `onRevoke` signs one out. Shared with the platform's user page. */
+export function SessionRows({ items, onRevoke }: { items: Session[]; onRevoke: (item: Session) => void }) {
+  return <ul className="grid min-w-0 gap-2">
+    {items.map(item => <li key={item.id} className="flex min-w-0 flex-col gap-3 rounded-md border p-3 sm:flex-row sm:items-center">
+      <div className="min-w-0 flex-1 space-y-1">
+        <p className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-medium">
+          <span className="min-w-0 break-words [overflow-wrap:anywhere]" title={item.user_agent}>{deviceSummary(item.user_agent)}</span>
+          {item.current && <Badge variant="secondary">{t("security:currentSession")}</Badge>}
+        </p>
+        <dl className="grid grid-cols-1 gap-x-4 gap-y-1 text-xs text-muted-foreground sm:grid-cols-3">
+          <div className="min-w-0"><dt className="inline">{t("security:ip")}: </dt><dd className="inline break-all font-mono">{item.ip || "—"}</dd></div>
+          <div className="min-w-0"><dt className="inline">{t("security:signedInAt")}: </dt><dd className="inline">{formatDate(item.created_at, null)}</dd></div>
+          <div className="min-w-0"><dt className="inline">{t("security:lastActive")}: </dt><dd className="inline">{formatDate(item.seen_at, null)}</dd></div>
+        </dl>
+      </div>
+      {!item.current && <Button type="button" variant="outline" className="min-h-11 shrink-0 self-start sm:self-center" onClick={() => onRevoke(item)}>{t("security:revokeSession")}</Button>}
+    </li>)}
+  </ul>;
 }
 
 export function AccountSessions() {
@@ -54,22 +74,7 @@ export function AccountSessions() {
     {loadError ? <div role="alert" className="space-y-2"><p className="text-sm text-destructive">{loadError}</p><Button type="button" variant="outline" className="min-h-11" onClick={() => setAttempt(n => n + 1)}>{t("security:retry")}</Button></div>
       : !items ? <div role="status" aria-label={t("security:loading")} className="h-20 animate-pulse rounded-md bg-muted" />
       : <>
-        <ul className="grid min-w-0 gap-2">
-          {items.map(item => <li key={item.id} className="flex min-w-0 flex-col gap-3 rounded-md border p-3 sm:flex-row sm:items-center">
-            <div className="min-w-0 flex-1 space-y-1">
-              <p className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-medium">
-                <span className="min-w-0 break-words [overflow-wrap:anywhere]" title={item.user_agent}>{deviceSummary(item.user_agent)}</span>
-                {item.current && <Badge variant="secondary">{t("security:currentSession")}</Badge>}
-              </p>
-              <dl className="grid grid-cols-1 gap-x-4 gap-y-1 text-xs text-muted-foreground sm:grid-cols-3">
-                <div className="min-w-0"><dt className="inline">{t("security:ip")}: </dt><dd className="inline break-all font-mono">{item.ip || "—"}</dd></div>
-                <div className="min-w-0"><dt className="inline">{t("security:signedInAt")}: </dt><dd className="inline">{formatDate(item.created_at, null)}</dd></div>
-                <div className="min-w-0"><dt className="inline">{t("security:lastActive")}: </dt><dd className="inline">{formatDate(item.seen_at, null)}</dd></div>
-              </dl>
-            </div>
-            {!item.current && <Button type="button" variant="outline" className="min-h-11 shrink-0 self-start sm:self-center" onClick={() => setConfirm(item)}>{t("security:revokeSession")}</Button>}
-          </li>)}
-        </ul>
+        <SessionRows items={items} onRevoke={setConfirm} />
         <div className="flex flex-wrap items-center gap-3">
           <Button type="button" variant="outline" className="min-h-11" disabled={!others} onClick={() => setConfirm("others")}>{t("security:revokeOthers")}</Button>
           {!others && <span className="text-sm text-muted-foreground">{t("security:noOtherSessions")}</span>}

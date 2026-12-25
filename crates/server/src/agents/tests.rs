@@ -758,3 +758,120 @@ async fn agent_field_errors_name_the_field() {
         assert_eq!(error.2.as_ref().unwrap().key, key, "{field}={value}");
     }
 }
+
+/// Deleting re-reads the caller's role inside the transaction.
+async fn stored_role(s: &AppState, permissions: &Scope) {
+    use crate::entities::workspace_roles;
+    workspace_roles::Entity::delete_many()
+        .filter(workspace_roles::Column::Id.eq(1))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    workspace_roles::Entity::insert(
+        workspace_roles::Model {
+            id: 1,
+            workspace_id: 1,
+            name: "Manager".into(),
+            permissions: serde_json::to_string(&permissions.permissions).unwrap(),
+            builtin: 0,
+            created_at: 0,
+            updated_at: 0,
+            version: 1,
+        }
+        .into_active_model(),
+    )
+    .exec(&s.db)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn an_agent_is_deleted_only_when_nothing_uses_it() {
+    use crate::entities::{ai_conversations, workflows};
+    let (_dir, s) = setup().await;
+    let mut limited = admin(1);
+    limited.permissions.remove("ai-agents.delete");
+    stored_role(&s, &limited).await;
+    let (_, Json(created)) = create(State(s.clone()), admin(1), Json(parse(body())))
+        .await
+        .unwrap();
+    let id: Id = serde_json::from_value(created["id"].clone()).unwrap();
+    let delete = |scope: Scope, workspace: &str| {
+        remove(State(s.clone()), scope, Path((workspace.to_owned(), id)))
+    };
+    // The stored role decides, not the permissions the request arrived with.
+    assert_eq!(
+        delete(admin(1), "1").await.unwrap_err().0,
+        StatusCode::FORBIDDEN
+    );
+    stored_role(&s, &admin(1)).await;
+
+    let conversation = ai_conversations::Model {
+        id: 501,
+        workspace_id: 1,
+        owner_id: 1,
+        agent_id: id.into(),
+        revision_id: 0,
+        next_sequence: 1,
+        version: 1,
+        created_at: 0,
+        updated_at: 0,
+        title: "Kept".into(),
+        state: "idle".into(),
+        config: "{}".into(),
+        binding: "{}".into(),
+        native_session_id: String::new(),
+    };
+    ai_conversations::Entity::insert(conversation.into_active_model())
+        .exec(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        delete(admin(1), "1").await.unwrap_err().0,
+        StatusCode::CONFLICT
+    );
+    ai_conversations::Entity::delete_by_id(501)
+        .exec(&s.db)
+        .await
+        .unwrap();
+
+    let workflow = workflows::Model {
+        id: 601,
+        workspace_id: 1,
+        name: "Uses the Agent".into(),
+        group_id: 0,
+        description: String::new(),
+        definition: json!({"nodes":[{"agent_id":id}]}).to_string(),
+        draft_revision_id: 0,
+        published_revision_id: None,
+        settings: "{}".into(),
+        owner_id: Some(1),
+        trigger_run_as: None,
+        lifecycle: "active".into(),
+        archived_at: None,
+        archived_by: 0,
+        created_by: 1,
+        created_at: 0,
+        updated_at: 0,
+        updated_by: 1,
+        version: 1,
+    };
+    workflows::Entity::insert(workflow.into_active_model())
+        .exec(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        delete(admin(1), "1").await.unwrap_err().0,
+        StatusCode::CONFLICT
+    );
+    workflows::Entity::delete_by_id(601)
+        .exec(&s.db)
+        .await
+        .unwrap();
+
+    delete(admin(1), "1").await.unwrap();
+    assert_eq!(
+        delete(admin(1), "1").await.unwrap_err().0,
+        StatusCode::NOT_FOUND
+    );
+}

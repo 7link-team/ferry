@@ -72,6 +72,7 @@ export function deploymentsLists({
       ],
       actions: [
         {
+          kind: "view",
           label: "查看",
           labelKey: "common-domain:common.view",
           permission: "deployments.read",
@@ -79,12 +80,14 @@ export function deploymentsLists({
         },
         { label: "部署历史", labelKey: "common-domain:nav.deploymentHistory", permission: "deployments.read", to: () => ({ item: "revisions", mode: "list" }), query: r => ({ deployment_id: r.id }) },
         {
+          kind: "edit",
           label: "编辑",
           labelKey: "common-domain:common.edit",
           permission: "deployments.update",
           to: (r) => ({ id: r.id, mode: "edit" }),
         },
         {
+          kind: "delete",
           label: "删除记录（保留容器和卷）",
           labelKey: "resource-domain:deployment.deleteRecord",
           permission: "deployments.delete",
@@ -142,6 +145,7 @@ export function deploymentsLists({
       ],
       actions: [
         {
+          kind: "view",
           label: "查看",
           labelKey: "common-domain:common.view",
           permission: "deployments.read",
@@ -174,6 +178,8 @@ export function deploymentsForms({
       sectionNavigation: "scroll",
       sectionAppearance: "configuration",
       heading: (r: Deployment) => r.name,
+      // A cluster application is created from its template by the wizard.
+      clone: { when: (r: Deployment) => r.target_kind !== "blueprint" },
       viewActions: [{ label: "", labelKey: "monitoring:overview", permission: "alerts.read", to: row => ({ group: "deploy", item: "apps", id: row.id, mode: "view" }), query: () => ({ tab: "health" }) }],
       blank: {
         name: "",

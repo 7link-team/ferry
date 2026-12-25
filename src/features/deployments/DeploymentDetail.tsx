@@ -12,6 +12,7 @@ import { AutoField } from "../../shared/forms/auto-form";
 import { commonText,executionText,useCommonTranslation } from "../../shared/i18n/i18n";
 import { currentLocale } from "../../shared/i18n/locale";
 import type { Navigation } from "../../shared/routing/types";
+import { CopyPlus, Pencil } from "lucide-react";
 import { Button } from "../../shared/ui/button";
 import { Badge } from "../../shared/ui/badge";
 import { deploymentActive,deploymentState,revisionActionLabel,type Deployment,type Preview,type Revision } from "./deployment";
@@ -109,6 +110,8 @@ export function DeploymentDetail({ navigation, workspace, deploymentId, revision
       <Tabs.Content value="info" forceMount className="space-y-5 data-[state=inactive]:hidden">
     {!revisionId && app.target_kind === "blueprint" && <FailoverAttention workspace={workspace} deployment={app} permissions={permissions} onDone={() => setReload(n => n + 1)} />}
     <div className="flex flex-wrap gap-2" aria-busy={busy}>
+      {!revisionId && app.target_kind !== "blueprint" && permissions.has("deployments.update") && <Button variant="outline" onClick={() => navigation.navigate({ item: "apps", id: app.id, mode: "edit" }, {})}><Pencil />{commonText("common.edit")}</Button>}
+      {!revisionId && app.target_kind !== "blueprint" && permissions.has("deployments.create") && <Button variant="outline" onClick={() => navigation.navigate({ item: "apps", mode: "new" }, { copy: app.id })}><CopyPlus />{commonText("common.clone")}</Button>}
       <Button variant="outline" disabled={busy} onClick={() => revisionId ? setRendered(revision?.rendered ?? "") : void action("render")}>{executionText("deployment.viewRendered")}</Button>
       <Button variant="outline" disabled={blocked} onClick={() => void action("preview", revisionId ? { revision_id: revisionId } : {})}>{executionText("deployment.previewDiff")}</Button>
       {permissions.has("deployments.apply") && !revisionId && <Button disabled={blocked || !preview || preview.version !== app.version} onClick={() => execute(false)}>{executionText("deployment.apply")}</Button>}

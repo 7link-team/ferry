@@ -21,7 +21,7 @@ import { workflowText, commonText,configText,optionText,useCommonTranslation } f
  * set (§8 of the design doc).
  */
 import { cn } from "cn";
-import { ArrowLeft,Copy,Download,Loader2,Play,Save,SlidersHorizontal,Upload } from "lucide-react";
+import { ArrowLeft,Copy,CopyPlus,Download,Loader2,Play,Save,SlidersHorizontal,Upload } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { useCallback,useEffect,useId,useRef,useState,type ReactNode } from "react";
 import { toast } from "sonner";
@@ -36,6 +36,7 @@ import { CronEditor } from "../../features/scheduling/CronEditor";
 import { errorText } from "../../shared/api/api";
 import { createResource,getResource,patchResource } from "../../shared/api/resource";
 import type { FormConfig,FormField,Option,Options,RowAction } from "../../shared/resources/types";
+import { cloneable,cloneDraft,hasStoredSecret } from "../../shared/resources/standard-actions";
 import { Button } from "../../shared/ui/button";
 import { Checkbox } from "../../shared/ui/checkbox";
 import { DeleteConfirmDialog } from "../../shared/ui/DeleteConfirmDialog";
@@ -105,6 +106,7 @@ export function ResourceForm<T extends Record<string, unknown>>({
   templatePresentation = "dialog",
   onSelectTemplate,
   record,
+  cloneFrom,
 }: {
   config: FormConfig<T>;
   workspace: string;
@@ -125,12 +127,15 @@ export function ResourceForm<T extends Record<string, unknown>>({
   onSelectTemplate?: (id: string) => Promise<boolean>;
   /** An owner that already loads/polls a detail record can reuse this view without a second data source. Always readonly. */
   record?: T;
+  /** Record a create form starts from when its owner, not the URL, decides (`createInPlace`). */
+  cloneFrom?: string | undefined;
 }) {
   useCommonTranslation();
   const pageRoute = useRoute();
   const route = createInPlace ? { ...pageRoute, mode: "new" as const } : editInPlace ? { ...pageRoute, mode: "edit" as const } : pageRoute;
   const creating = route.mode === "new";
-  const copyId = creating && !createInPlace ? new URLSearchParams(location.search).get("copy") : null;
+  const copyId = !creating || !cloneable(config) ? null : createInPlace ? cloneFrom ?? null : new URLSearchParams(location.search).get("copy");
+  const [secretsLeft, setSecretsLeft] = useState(false);
   const baseBlankDraft = creating && !createInPlace && config.resource === "alert-rules" && new URLSearchParams(location.search).get("target_kind") === "host"
     ? { ...config.blank, target_kind: "host", target_ref: new URLSearchParams(location.search).get("target_ref") ?? "" } as Partial<T>
     : creating && !createInPlace && config.resource === "host-groups"
@@ -184,14 +189,14 @@ export function ResourceForm<T extends Record<string, unknown>>({
 
   useEffect(() => {
     if (record) { setLoading(false); return; }
-    const id = creating ? (config.copy ? copyId : null) : route.id;
+    const id = creating ? copyId : route.id;
     if (!id) { setDraft(blankDraft); setLoading(false); return; }
     let live = true;
     setLoading(true);
     getResource<T>(workspace, config.resource, id, config.endpoint)
       .then((row) => {
         if (config.resource === "credentials" && findItem(route.group, route.item)?.params?.scope && row.scope !== config.blank.scope) throw new Error(commonText("form.wrongScope"));
-        if (live) { setDraft(creating && config.copy ? config.copy(row) : route.mode === "edit" && config.editValues ? { ...row, ...config.editValues(row) } : row); setError(""); }
+        if (live) { setSecretsLeft(creating && hasStoredSecret(config, row)); setDraft(creating ? cloneDraft(config, row) : route.mode === "edit" && config.editValues ? { ...row, ...config.editValues(row) } : row); setError(""); }
       })
       .catch((cause: unknown) => live && setError(errorText(cause)))
       .finally(() => live && setLoading(false));
@@ -221,6 +226,9 @@ export function ResourceForm<T extends Record<string, unknown>>({
   const returnTarget = returnRoute?.workspace === workspace && ["list", "view"].includes(returnRoute.mode) ? returnPath : undefined;
   const backToList = returnTarget ?? href({ ...route, mode: "list" }, {});
   const canEdit = permissions.has(`${config.permissionResource ?? config.resource}.${creating ? "create" : "update"}`);
+  const canClone = !creating && !!route.id && cloneable(config, draft as T) && permissions.has(`${config.permissionResource ?? config.resource}.create`);
+  const cloneButton = canClone && <Button asChild variant="outline"><a href={href({ ...route, mode: "new" }, { copy: route.id! })}><CopyPlus />{commonText("common.clone")}</a></Button>;
+  const secretsNotice = secretsLeft && <p role="status" className="rounded-md border border-amber-600/40 bg-amber-500/10 px-3 py-2 text-sm">{commonText("form.cloneSecrets")}</p>;
   const templateWorkspace = config.resource === "pipeline-templates";
   const workspaceEditor = !!config.editor || (pipelineWorkspace && (templateWorkspace || (config.resource === "pipelines" && (creating || route.mode === "edit"))));
 
@@ -384,7 +392,9 @@ export function ResourceForm<T extends Record<string, unknown>>({
         {!templateWorkspace && permissions.has("pipeline-templates.create") && <Button type="button" variant="ghost" size="sm" onClick={() => { setTemplateError(""); setTemplateDialog("export"); }}><Upload />{commonText("form.saveAsTemplate")}</Button>}
         <div className="ml-auto flex gap-2">
       <FormActions placement="toolbar">
-        {readOnly ? canEdit && <Button asChild className="w-full"><a href={editHref ?? href({ ...route, mode: "edit" }, {})}>{commonText("common.edit")}</a></Button> : config.resource !== "workflows" && <Button type="submit" variant="outline" disabled={saving || !canEdit || optionsBlocked}>{saving && <Loader2 className="animate-spin" />}<Save />{commonText(templateWorkspace && creating ? "common.create" : "common.save")}</Button>}
+        {readOnly && cloneButton}
+        {!readOnly && <Button type="button" variant="outline" asChild><a href={backToList}>{commonText("common.cancel")}</a></Button>}
+        {readOnly ? !protectedRow && canEdit && <Button asChild className="w-full"><a href={editHref ?? href({ ...route, mode: "edit" }, {})}>{commonText("common.edit")}</a></Button> : config.resource !== "workflows" && <Button type="submit" variant="outline" disabled={saving || !canEdit || optionsBlocked}>{saving && <Loader2 className="animate-spin" />}<Save />{commonText(templateWorkspace && creating ? "common.create" : "common.save")}</Button>}
         {!config.editor && !templateWorkspace && permissions.has("pipelines.run") && <Button type="submit" value="save-run" disabled={saving || !canEdit || optionsBlocked}><Play />{commonText("form.saveAndRun")}</Button>}
       </FormActions>
           {headerActions}
@@ -431,8 +441,9 @@ export function ResourceForm<T extends Record<string, unknown>>({
   const hasSectionGroups = config.sections.some(section => section.group);
   const recordName = String(config.heading(draft as T) || (creating ? commonText("common.create") : route.id || commonText("common.record")));
   const formActions = <>
-      {!groupContent && readOnly && showViewNavigation && !protectedRow && permissions.has(`${config.permissionResource ?? config.resource}.update`) && route.id && <FormActions>
-        <Button asChild><a href={editHref ?? href({ ...route, mode: "edit" }, {})}>{commonText("common.edit")}</a></Button>
+      {!groupContent && readOnly && showViewNavigation && route.id && (cloneButton || (!protectedRow && canEdit)) && <FormActions>
+        {cloneButton}
+        {!protectedRow && canEdit && <Button asChild><a href={editHref ?? href({ ...route, mode: "edit" }, {})}>{commonText("common.edit")}</a></Button>}
       </FormActions>}
       {!groupContent && !readOnly && <FormActions>
             {optionsBlocked && config.incompleteMessage && <p role="status" className="basis-full text-sm text-muted-foreground">{configText(config.incompleteMessage, config.incompleteMessageKey)}</p>}
@@ -453,10 +464,12 @@ export function ResourceForm<T extends Record<string, unknown>>({
       {hostConnectionTabs}
       {!readOnly && config.description && <p className="max-w-3xl text-sm leading-6 text-muted-foreground">{configText(config.description, config.descriptionKey)}</p>}
       {error && (
-        <p className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+        <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
           {error}
         </p>
       )}
+
+      {secretsNotice}
 
       {pendingAction && <ResourceActionDialog action={pendingAction} row={draft as T} workspace={workspace} permissions={permissions} onClose={() => setPendingAction(undefined)} onDone={() => { setPendingAction(undefined); if(route.id) void getResource<T>(workspace,config.resource,route.id,config.endpoint).then(setDraft).catch(cause=>setError(errorText(cause))); }} />}
       {pendingDelete && <DeleteConfirmDialog action={configText(pendingDelete.label, pendingDelete.labelKey)} target={String(draft.name ?? draft.title ?? draft.email ?? route.id ?? commonText("common.record"))} onClose={() => setPendingDelete(undefined)} onConfirm={async () => {

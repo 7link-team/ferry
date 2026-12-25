@@ -84,7 +84,7 @@ try {
   assert(!updated.includes('[object Object]'), 'dashboard time cannot stringify a component');
   await p.goto(`${origin}/zh-CN/workspaces/${workspace_tenant}/roles`);
   const builtin = p.getByRole('row').filter({hasText:'只读'});
-  await builtin.getByRole('link',{name:'复制',exact:true}).click();
+  await builtin.getByRole('link',{name:'克隆',exact:true}).click();
   await p.getByRole('textbox',{name:'名称',exact:true}).fill('Custom role');
   const hostGroup = p.locator('fieldset p').filter({hasText:/^主机$/}).locator('..');
   await hostGroup.getByRole('checkbox',{name:'新增',exact:true}).check();

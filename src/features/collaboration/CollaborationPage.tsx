@@ -14,7 +14,7 @@ import { ImportDialog } from "./ImportDialog";
 import { IterationsView } from "./IterationsView";
 import { iterationListConfig, nextIteration } from "./IterationList";
 import { milestoneListConfig } from "./MilestoneList";
-import { PlanDialog, type PlanKind, type PlanValue } from "./PlanDialog";
+import { PlanDialog, planCopy, type PlanKind, type PlanValue } from "./PlanDialog";
 import { RoadmapView } from "./RoadmapView";
 import { SchemesView } from "./SchemesView";
 import { KindIcon } from "./StatusBadge";
@@ -29,6 +29,7 @@ import { WorkItemDrawer } from "./WorkItemDrawer";
 import { firstChildKind, workItemListConfig } from "./WorkItemList";
 import { SavedViews } from "./SavedViews";
 import { extraConditions, readViewFilters, resolveAssignee, sectionFor, viewQuery, writeViewFilters, type ViewFilters } from "./saved-views";
+import { inPlaceActions } from "../../shared/resources/standard-actions";
 import type { ListConfig } from "../../shared/resources/types";
 import { ct, KINDS, listConditions, PRIORITIES, type Assignee, type Filters, type Kind, type Iteration, type Milestone, type Scheme, type Section, type ViewProps, type WorkItem } from "./types";
 
@@ -124,9 +125,10 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
   };
   const canCreate = permissions.has("collaboration.create");
   // `new:{kind}` or `new:{kind}:{due date}` opens the drawer for a new item.
-  // `@{parent}` starts a sub-item from its parent's drawer.
-  const [, newKind, newDue, newParent] = /^new:([a-z]+)(?::(\d{4}-\d{2}-\d{2}))?(?:@(\d+))?$/.exec(opened) ?? [];
+  // `@{parent}` starts a sub-item from its parent's drawer; `~{item}` clones an item.
+  const [, newKind, newDue, newParent, newFrom] = /^new:([a-z]+)(?::(\d{4}-\d{2}-\d{2}))?(?:@(\d+))?(?:~(\d+))?$/.exec(opened) ?? [];
   const creating = newKind && (KINDS as readonly string[]).includes(newKind) ? newKind as Kind : null;
+  const cloneItem = (item: WorkItem) => setOpened(`new:${item.kind}~${item.id}`);
   const create = canCreate ? (type: Kind, due?: string) => setOpened(`new:${type}${due ? `:${due}` : ""}`) : undefined;
   const props: ViewProps = { workspace, permissions, filters, range, today: day, refreshKey, open, showList, changed, create, me, conversationHref };
   const docHref = useCallback((id: string) => sectionHref("knowledge", { doc: id }), [sectionHref]);
@@ -143,7 +145,7 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
     key={opened}
     workspace={workspace}
     id={creating ? null : opened}
-    {...(creating ? { create: { kind: creating, ...(newParent ? { parent_id: newParent } : goal && creating !== "goal" ? { parent_id: goal } : {}), ...(newDue ? { due_date: newDue } : {}) } } : {})}
+    {...(creating ? { create: { kind: creating, ...(newParent ? { parent_id: newParent } : goal && creating !== "goal" ? { parent_id: goal } : {}), ...(newDue ? { due_date: newDue } : {}), ...(newFrom ? { copy_of: newFrom } : {}) } } : {})}
     docHref={docHref}
     permissions={permissions}
     parents={parents}
@@ -155,12 +157,14 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
     onClose={() => setOpened("")}
     onChanged={changed}
     openItem={setOpened}
+    clone={cloneItem}
     createChild={(kind, parent) => setOpened(`new:${kind}@${parent}`)}
     me={me}
   />;
   const alert = error && <InlineAlert action={<RetryButton onClick={() => void loadOptions()} />}>{error}</InlineAlert>;
   const listConfig = useMemo<ListConfig<WorkItem>>(() => ({
-    ...workItemListConfig(conditions, open, canCreate ? row => setOpened(`new:${firstChildKind(row.kind)}@${row.id}`) : undefined),
+    ...workItemListConfig(conditions, open, canCreate ? row => setOpened(`new:${firstChildKind(row.kind)}@${row.id}`) : undefined,
+      inPlaceActions<WorkItem>("collaboration", { view: open, edit: open, clone: cloneItem, remove: async row => { await collaborationApi.remove(workspace, row.id); changed(); } })),
     toolbar: { content: { render: () => <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
       {kind !== "goal" && goalSelect(toolbarSelect)}
       <div className="min-w-0 sm:w-44">{assigneeSelect}</div>
@@ -171,6 +175,10 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
   }), [conditions, open, goals, assignees, canCreate, kind]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const plan = (kind: PlanKind, value: PlanValue) => setPlanning({ kind, value });
+  const planActions = <T extends Iteration | Milestone>(kind: PlanKind, view: (row: T) => void) => inPlaceActions<T>("collaboration", {
+    view, edit: row => plan(kind, row), clone: row => plan(kind, planCopy(row)),
+    remove: async row => { await collaborationApi.removePlan(workspace, kind, row.id); changed(); },
+  });
   const planDialog = planning && <PlanDialog workspace={workspace} kind={planning.kind} value={planning.value} milestones={milestones} permissions={permissions} onClose={() => setPlanning(null)} onSaved={changed} />;
   if (section === "roadmap") return <>
     {alert}
@@ -180,7 +188,7 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
   // Iterations are a list like milestones; a row opens that iteration's board.
   if (section === "iterations" && !iterationId) return <div className="flex min-h-min min-w-0 flex-col gap-2">
     {alert}
-    {table({ ...iterationListConfig(milestones, row => setIterationId(row.id)), toolbar: { content: { render: () => canCreate && <Button type="button" size="sm" className="min-h-11 sm:min-h-8" onClick={() => plan("iterations", nextIteration(iterations, milestones, day))}><Plus className="size-4" />{ct("plan.newIteration")}</Button> } } }, refreshKey)}
+    {table({ ...iterationListConfig(milestones, row => setIterationId(row.id), planActions<Iteration>("iterations", row => setIterationId(row.id))), toolbar: { content: { render: () => canCreate && <Button type="button" size="sm" className="min-h-11 sm:min-h-8" onClick={() => plan("iterations", nextIteration(iterations, milestones, day))}><Plus className="size-4" />{ct("plan.newIteration")}</Button> } } }, refreshKey)}
     {planDialog}
   </div>;
   if (section === "iterations") return <>
@@ -190,7 +198,7 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
   </>;
   if (section === "milestones") return <div className="flex min-h-min min-w-0 flex-col gap-2">
     {alert}
-    {table({ ...milestoneListConfig(row => plan("milestones", row)), toolbar: { content: { render: () => canCreate && <Button type="button" size="sm" className="min-h-11 sm:min-h-8" onClick={() => plan("milestones", {})}><Plus className="size-4" />{ct("plan.newMilestone")}</Button> } } }, refreshKey)}
+    {table({ ...milestoneListConfig(row => plan("milestones", row), planActions<Milestone>("milestones", row => plan("milestones", row))), toolbar: { content: { render: () => canCreate && <Button type="button" size="sm" className="min-h-11 sm:min-h-8" onClick={() => plan("milestones", {})}><Plus className="size-4" />{ct("plan.newMilestone")}</Button> } } }, refreshKey)}
     {planDialog}
   </div>;
   if (section === "customize") return <SchemesView workspace={workspace} />;

@@ -25,14 +25,13 @@ export function workflowsLists({ workspace }: ResourceConfigContext) {
         { key: 'updated_at', label: t('updatedAt'), labelKey: 'workflow-domain:updatedAt', sortable: true, render: row => ago(Number(row.updated_at)) },
       ],
       actions: [
-        { label: commonText('common.view'), to: row => ({ id: row.id, mode: 'view' }) },
-        { label: commonText('common.edit'), permission: 'workflows.update', when: row => row.lifecycle === 'active', to: row => ({ id: row.id, mode: 'edit' }) },
-        { label: commonText('common.copy'), permission: 'workflows.create', to: () => ({ mode: 'new' }), query: row => ({ copy: row.id }) },
+        { kind: 'view', label: commonText('common.view'), to: row => ({ id: row.id, mode: 'view' }) },
+        { kind: 'edit', label: commonText('common.edit'), permission: 'workflows.update', when: row => row.lifecycle === 'active', to: row => ({ id: row.id, mode: 'edit' }) },
         { label: t('archive'), icon: <Archive className="size-4" />, permission: 'workflows.update', when: row => row.lifecycle === 'active', destructive: true, action: async row => { await api(`/workspaces/${workspace}/workflows/${row.id}`, { method: 'PATCH', body: JSON.stringify({ version: row.version, lifecycle: 'archived' }) }); } },
-        { label: commonText('common.delete'), permission: 'workflows.delete', when: row => row.lifecycle === 'archived', destructive: true, action: row => deleteResource(workspace, 'workflows', row.id) },
+        { kind: 'delete', label: commonText('common.delete'), permission: 'workflows.delete', when: row => row.lifecycle === 'archived', destructive: true, action: row => api(`/workspaces/${workspace}/workflows/${row.id}?version=${row.version}`, { method: 'DELETE' }) },
       ],
     }),
-    'workflow-groups': list<{ id: string; name: string }>({ resource: 'workflow-groups', rowKey: row => row.id, columns: [{ key: 'name', label: commonText('common.name'), sortable: true }], actions: [{ label: commonText('common.edit'), permission: 'workflow-groups.update', to: row => ({ id: row.id, mode: 'edit' }) }, { label: commonText('common.delete'), permission: 'workflow-groups.delete', destructive: true, action: row => deleteResource(workspace, 'workflow-groups', row.id) }] }),
+    'workflow-groups': list<{ id: string; name: string }>({ resource: 'workflow-groups', rowKey: row => row.id, columns: [{ key: 'name', label: commonText('common.name'), sortable: true }], actions: [{ kind: 'edit', label: commonText('common.edit'), permission: 'workflow-groups.update', to: row => ({ id: row.id, mode: 'edit' }) }, { kind: 'delete', label: commonText('common.delete'), permission: 'workflow-groups.delete', destructive: true, action: row => deleteResource(workspace, 'workflow-groups', row.id) }] }),
   };
 }
 export function workflowsForms({ workspace, permissions, renderTable }: ResourceConfigContext) {
@@ -41,7 +40,7 @@ export function workflowsForms({ workspace, permissions, renderTable }: Resource
       resource: 'workflows', width: 'full', editor: { field: 'definition', get nameLabel() { return t('name'); } },
       ...(permissions?.has('pipeline-templates.read') ? {generator:templateGenerator(workspace,'pipeline-templates','definition','nodes')} : {}),
       heading: row => row.name, blank: { name: '', description: '', group_id: '0', definition: JSON.stringify(emptyGraph()), lifecycle: 'active' },
-      copy: row => ({ name: row.name + ' (copy)', description: row.description, group_id: row.group_id, definition: row.definition, lifecycle: 'active' }),
+      copy: row => ({ name: commonText('resource-domain:resource.copyName', { name: row.name.slice(0, 48) }), description: row.description, group_id: row.group_id, definition: row.definition, lifecycle: 'active' }),
       readOnly: row => row.lifecycle === 'archived',
       sections: [{ fields: [
         { key: 'name', label: t('name'), type: 'text', required: true },

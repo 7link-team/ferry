@@ -1,8 +1,7 @@
 import { EffectiveTimezone } from "../../shared/timezone";
 import { useEffect, useRef, useState } from "react";
-import { Eye, Pencil } from "lucide-react";
 import { api, errorText } from "../../shared/api/api";
-import { listResource } from "../../shared/api/resource";
+import { deleteResource, listResource } from "../../shared/api/resource";
 import { AutoField, FieldControl } from "../../shared/forms/auto-form";
 import { TimezoneField } from "../../shared/forms/TimezoneField";
 import { commonText } from "../../shared/i18n/i18n";
@@ -357,7 +356,7 @@ function OutputTokens({ draft, readOnly, onPatch, onValidityChange }: {
   </AutoField>;
 }
 export function modelsLists(
-  _: ResourceConfigContext,
+  { workspace }: ResourceConfigContext,
 ): Record<string, ListConfig<AnyRow>> {
   return {
     "ai-models": list<AnyRow>({
@@ -404,17 +403,25 @@ export function modelsLists(
       ],
       actions: [
         {
+          kind: "view",
           label: "View",
-          icon: <Eye className="size-4" />,
           labelKey: "common-domain:common.view",
           to: (r) => ({ id: r.id, mode: "view" }),
         },
         {
+          kind: "edit",
           label: "Edit",
-          icon: <Pencil className="size-4" />,
           labelKey: "common-domain:common.edit",
           permission: "ai-models.update",
           to: (r) => ({ id: r.id, mode: "edit" }),
+        },
+        {
+          kind: "delete",
+          label: "Delete",
+          labelKey: "common-domain:common.delete",
+          permission: "ai-models.delete",
+          destructive: true,
+          action: (r) => deleteResource(workspace, "ai-models", r.id),
         },
       ],
       toolbar: { import: false, export: false },
@@ -432,6 +439,11 @@ export function modelsForms({
       resource: "ai-models",
       width: "full",
       heading: (r) => r.name,
+      // The clone gets its own connection: sharing one would let either model change the other.
+      clone: {
+        secrets: (r) => !!r.connection,
+        values: (r) => ({ provider_id: "0", connection: r.connection ? { ...r.connection, credential_id: "0", version: 0 } : null }),
+      },
       blank: {
         name: "",
         kind: "api",

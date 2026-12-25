@@ -120,12 +120,14 @@ export function credentialsLists({
       ],
       actions: [
         {
+          kind: "edit",
           label: "编辑",
           labelKey: "common-domain:common.edit",
           permission: "credentials.update",
           to: (r: Credential) => ({ id: r.id, mode: "edit" }),
         },
         {
+          kind: "delete",
           label: "删除",
           labelKey: "common-domain:common.delete",
           permission: "credentials.delete",

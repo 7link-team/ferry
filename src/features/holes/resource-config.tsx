@@ -548,6 +548,7 @@ export function holesLists({
         },
         ...reviewActions(workspace),
         {
+          kind: "view",
           label: "查看",
           labelKey: "common-domain:common.view",
           icon: <Eye className="size-4" />,
@@ -555,6 +556,7 @@ export function holesLists({
           to: (row) => ({ id: row.id, mode: "view" }),
         },
         {
+          kind: "edit",
           label: "编辑",
           labelKey: "common-domain:common.edit",
           icon: <Pencil className="size-4" />,
@@ -564,6 +566,7 @@ export function holesLists({
           to: (row) => ({ id: row.id, mode: "edit" }),
         },
         {
+          kind: "delete",
           label: "删除",
           labelKey: "common-domain:common.delete",
           icon: <Trash2 className="size-4" />,

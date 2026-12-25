@@ -1,5 +1,5 @@
 import { cn } from "cn";
-import { Activity,Bell,FolderOpen,Info,Link2,Pencil,Plus,SquareTerminal } from "lucide-react";
+import { Activity,Bell,CopyPlus,FolderOpen,Info,Link2,Pencil,Plus,SquareTerminal } from "lucide-react";
 import { useEffect,useState } from "react";
 import { HostMonitor } from "../../features/hosts/HostMonitor";
 import { api,errorText } from "../../shared/api/api";
@@ -70,6 +70,7 @@ export function HostDetail({
       <div className="flex items-center gap-2">
       {permissions.has("hosts.terminal") && <a href={href({ workspace, group: "ops", item: "hosts", id: hostId, mode: "workspace" }, { tool: "terminal" })} target="_blank" rel="noopener noreferrer" className="inline-flex size-8 items-center justify-center rounded border hover:bg-accent" aria-label={commonText("shell.openTerminal")} title={commonText("shell.openTerminal")}><SquareTerminal className="size-4" /></a>}
       {permissions.has("hosts.files") && <a href={href({ workspace, group: "ops", item: "hosts", id: hostId, mode: "workspace" }, { tool: "files" })} target="_blank" rel="noopener noreferrer" className="inline-flex size-8 items-center justify-center rounded border hover:bg-accent" aria-label={commonText("shell.openFiles")} title={commonText("shell.openFiles")}><FolderOpen className="size-4" /></a>}
+      {connection?.kind === "ssh" && permissions.has("hosts.create") && <Button asChild variant="outline" size="sm"><a href={href({ workspace, group: "ops", item: "hosts", mode: "new" }, { copy: hostId })}><CopyPlus className="size-4" />{commonText("common.clone")}</a></Button>}
       {permissions.has("hosts.update") && <Button asChild variant="outline" size="sm"><a href={href({ workspace, group: "ops", item: "hosts", id: hostId, mode: "edit" }, {})}><Pencil className="size-4" />{commonText("common.edit")}</a></Button>}
       </div>
     </div>

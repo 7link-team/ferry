@@ -52,6 +52,8 @@ export interface Column<T> {
 }
 
 export interface RowAction<T> {
+  /** One of the four standard actions: fixes its icon and its place in the row. */
+  kind?: "view" | "edit" | "clone" | "delete";
   label: string;
   /** Explicit message key; raw labels remain stable action/configuration identities. */
   labelKey?: string | undefined;
@@ -239,7 +241,16 @@ export interface FormConfig<T> {
   /** Create-form fields a caller may preset through the URL query; a preset value is locked. */
   queryDefaults?: string[];
   readOnly?: (row: Partial<T>) => boolean;
+  /** Full replacement for the values a clone starts from (see `cloneDraft`). */
   copy?: (row: T) => Partial<T>;
+  /** Every creatable form can be cloned. `false` where a record is meaningful only once;
+   *  `when` limits it per row, `values` overrides copied values (e.g. start disabled). */
+  clone?: false | {
+    when?: (row: T) => boolean;
+    values?: (row: T) => Partial<T>;
+    /** Whether the record holds a secret its `has_*` flags do not show. */
+    secrets?: (row: T) => boolean;
+  };
   /** Normalize persisted values for the edit form, retaining the row version. */
   editValues?: (row: T) => Partial<T>;
   viewActions?: (RowAction<T> & { section?: string; iconOnly?: boolean })[];

@@ -3,7 +3,8 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNo
 import { errorText } from "../../../shared/api/api";
 import { AutoForm } from "../../../shared/forms/auto-form/auto-form";
 import { commonText } from "../../../shared/i18n/i18n";
-import type { ListConfig } from "../../../shared/resources/types";
+import { copyName, inPlaceActions } from "../../../shared/resources/standard-actions";
+import type { ListConfig, RowAction } from "../../../shared/resources/types";
 import { useQueryValue } from "../../../shared/routing/url-state";
 import { useWorkspaceTimezone } from "../../../shared/timezone";
 import { Button } from "../../../shared/ui/button";
@@ -81,13 +82,13 @@ function SubmitForm({ children, submit, label = commonText("common.save") }: {
   </AutoForm>;
 }
 
-function GoalFields({ goal, me, teams, people, manage, api, save }: {
-  goal?: Goal; me: string; teams: Team[]; people: Person[]; manage: boolean; api: Api;
+function GoalFields({ goal, from = goal, me, teams, people, manage, api, save }: {
+  goal?: Goal | undefined; /** Starting values of a clone. */ from?: Goal | undefined; me: string; teams: Team[]; people: Person[]; manage: boolean; api: Api;
   save: (data: Record<string, string | number>) => Promise<unknown>;
 }) {
   const timezone = useWorkspaceTimezone();
-  const [scope, setScope] = useState<string>(goal?.scope ?? "personal");
-  const [visibility, setVisibility] = useState(goal?.visibility ?? "scoped");
+  const [scope, setScope] = useState<string>(!goal && from?.scope === "company" && !manage ? "personal" : from?.scope ?? "personal");
+  const [visibility, setVisibility] = useState(from?.visibility ?? "scoped");
   const [parentGoal, setParentGoal] = useState("");
   const [align, setAlign] = useState<Align[]>([]);
   const [candidates, setCandidates] = useState<Goal[]>([]);
@@ -110,16 +111,16 @@ function GoalFields({ goal, me, teams, people, manage, api, save }: {
       ...(parent !== previous && previous !== "0" && goal?.parent_version ? { previous_parent_version: goal.parent_version } : {}),
     });
   }}>
-    <Field name="title" label={ct("title")} value={goal?.title} limit={200} required />
-    <Field name="description" label={ct("description")} value={goal?.description} limit={8000} />
+    <Field name="title" label={ct("title")} value={goal ? goal.title : from && copyName(from.title, 180)} limit={200} required />
+    <Field name="description" label={ct("description")} value={from?.description} limit={8000} />
     {!locked && <>
       <Select name="scope_display" label={t("scope")} value={scope} onChange={setScope} options={scopes.filter(value => value !== "company" || manage).map(option)} />
-      {(scope !== "personal" || manage) && <Select name="owner_id" label={ct("owner")} options={people.map(person => ({ value: person.id, label: person.name }))} initial={goal?.owner_id ?? me} required />}
-      <Select name="period_kind" label={t("period")} options={periods.map(option)} initial={goal?.period_kind ?? "quarter"} />
-      <Field name="anchor_date" label={t("anchor")} type="date" value={goal?.start_date ?? today(timezone)} required />
+      {(scope !== "personal" || manage) && <Select name="owner_id" label={ct("owner")} options={people.map(person => ({ value: person.id, label: person.name }))} initial={from?.owner_id ?? me} required />}
+      <Select name="period_kind" label={t("period")} options={periods.map(option)} initial={from?.period_kind ?? "quarter"} />
+      <Field name="anchor_date" label={t("anchor")} type="date" value={from?.start_date ?? today(timezone)} required />
     </>}
     {scope === "personal" && <Select name="visibility_display" label={t("visibility")} value={visibility} onChange={setVisibility} options={["scoped", "team_shared"].map(option)} />}
-    {showTeam && (!locked || scope === "personal") && <Select name="team_id" label={t("team")} options={[{ value: "", label: ct("none") }, ...teams.filter(team => team.state === "active").map(team => ({ value: team.id, label: team.name }))]} initial={goal?.team_id === "0" ? "" : goal?.team_id} required />}
+    {showTeam && (!locked || scope === "personal") && <Select name="team_id" label={t("team")} options={[{ value: "", label: ct("none") }, ...teams.filter(team => team.state === "active").map(team => ({ value: team.id, label: team.name }))]} initial={from?.team_id === "0" ? "" : from?.team_id} required />}
     <div className="space-y-2 sm:col-span-2">
       <Button type="button" variant="outline" className="min-h-11 xl:min-h-9" onClick={() => void api.list<Goal>(objectives).then(setCandidates, failure => setError(errorText(failure)))}>{t("align")}</Button>
       {parent !== "0" && <Button type="button" variant="ghost" className="min-h-11 xl:min-h-9" onClick={() => setParent("0")}>{t("unalign")}</Button>}
@@ -138,7 +139,7 @@ function GoalFields({ goal, me, teams, people, manage, api, save }: {
   </SubmitForm>;
 }
 
-function goalConfig(open: (id: string) => void, teams: Team[], people: Person[]): ListConfig<Goal> {
+function goalConfig(open: (id: string) => void, actions: RowAction<Goal>[], teams: Team[], people: Person[]): ListConfig<Goal> {
   return {
     resource: "okr-objectives", queryPrefix: "objectives", rowKey: row => row.id, onRowClick: row => open(row.id),
     toolbar: { create: false, export: false, import: false },
@@ -156,6 +157,7 @@ function goalConfig(open: (id: string) => void, teams: Team[], people: Person[])
       { key: "state", label: ct("status"), width: 120, render: row => t(row.state) },
       { key: "start_date", label: t("period"), sortable: true, render: row => <span>{t(row.period_kind)} · {row.start_date} – {row.end_date}</span> },
     ],
+    actions,
     empty: t("empty"),
   };
 }
@@ -210,6 +212,8 @@ export function GoalsPage({ workspace, permissions, me, renderTable }: { workspa
   const [id, setId] = useQueryValue("objective", "");
   const [mode, setMode] = useQueryValue("goals_view", "list");
   const [creating, setCreating] = useState(false);
+  const [source, setSource] = useState<Goal>();
+  const [editing, setEditing] = useState(false);
   const [teams, setTeams] = useState<Team[]>([]);
   const [people, setPeople] = useState<Person[]>([]);
   const [detail, setDetail] = useState<Detail>();
@@ -235,36 +239,42 @@ export function GoalsPage({ workspace, permissions, me, renderTable }: { workspa
     return () => { live = false; };
   }, [id, load, refresh]);
   const changed = () => setRefresh(value => value + 1);
-  const close = () => { setCreating(false); setId(""); };
+  const close = () => { setCreating(false); setSource(undefined); setEditing(false); setId(""); };
+  const view = (selected: string) => { setEditing(false); setId(selected); };
+  const clone = (goal: Goal) => { setId(""); setSource(goal); setCreating(true); };
+  // A goal is closed and archived, never deleted: results and history hang on it.
+  const actions = inPlaceActions<Goal>("okr", { view: goal => view(goal.id), edit: goal => { setEditing(true); setId(goal.id); }, editable: goal => goal.can_edit && ["active", "draft"].includes(goal.state), clone })
+    .map(action => action.permission ? { ...action, permission: "okr.write" } : action);
   const owners = people.some(person => person.id === me) ? people : [{ id: me, name: ct("me") }, ...people];
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
     {!id && error && <InlineAlert onDismiss={() => setError("")}>{error}</InlineAlert>}
     <div className="flex flex-wrap gap-2">
       {["list", "tree", ...(manage ? ["teams"] : [])].map(view => <Button key={view} className="min-h-11 xl:min-h-9" variant={mode === view ? "default" : "outline"} aria-pressed={mode === view} onClick={() => setMode(view)}>{t(view)}</Button>)}
-      {write && mode !== "teams" && <Button className="min-h-11 xl:min-h-9" variant="outline" onClick={() => setCreating(true)}>{t("new")}</Button>}
+      {write && mode !== "teams" && <Button className="min-h-11 xl:min-h-9" variant="outline" onClick={() => { setSource(undefined); setCreating(true); }}>{t("new")}</Button>}
     </div>
     {mode === "tree" ? <AlignmentTree key={refresh} api={api} open={setId} /> :
       mode === "teams" && manage ? <TeamsView api={api} teams={teams} people={owners} changed={changed} /> :
-      renderTable(goalConfig(setId, teams, owners), refresh)}
+      renderTable(goalConfig(view, actions, teams, owners), refresh)}
     {(creating || id) && <Panel title={creating ? t("new") : detail?.item.title ?? t("title")} close={close}>
-      {creating ? <GoalFields api={api} me={me} teams={teams} people={owners} manage={manage} save={async body => {
+      {creating ? <GoalFields from={source} api={api} me={me} teams={teams} people={owners} manage={manage} save={async body => {
         const goal = await api.send<Goal>(objectives, "POST", body);
         setCreating(false);
         setId(goal.id);
         changed();
       }} /> : error ? <InlineAlert action={<RetryButton onClick={changed} />}>{error}</InlineAlert> :
         detail ? <GoalDetail detail={detail} api={api} me={me} teams={teams} people={owners} manage={manage}
-          delivery={permissions.has("collaboration.read")} write={write} changed={changed} /> : <LoadingSkeleton />}
+          delivery={permissions.has("collaboration.read")} write={write} changed={changed} startEditing={editing} clone={write ? clone : undefined} /> : <LoadingSkeleton />}
     </Panel>}
   </div>;
 }
 
-function GoalDetail({ detail, api, me, teams, people, manage, delivery, write, changed }: {
+function GoalDetail({ detail, api, me, teams, people, manage, delivery, write, changed, startEditing = false, clone }: {
   detail: Detail; api: Api; me: string; teams: Team[]; people: Person[];
   manage: boolean; delivery: boolean; write: boolean; changed: () => void;
+  startEditing?: boolean; clone?: ((goal: Goal) => void) | undefined;
 }) {
   const { item, results } = detail;
-  const [action, setAction] = useState("");
+  const [action, setAction] = useState(startEditing ? "edit" : "");
   const path = `${objectives}/${item.id}`;
   const editable = write && item.can_edit && ["active", "draft"].includes(item.state);
   const canMeasure = write && item.state === "active" && (item.can_edit || (item.scope === "company" && item.owner_id === me));
@@ -279,10 +289,11 @@ function GoalDetail({ detail, api, me, teams, people, manage, delivery, write, c
       <div className="flex flex-wrap items-center gap-2">
         <span className="rounded-md bg-muted px-2 py-1 text-sm">{t(item.state)}</span>
         {editable && <Button variant="outline" className="min-h-11 xl:min-h-9" onClick={() => setAction(action === "edit" ? "" : "edit")}>{commonText("common.edit")}</Button>}
+        {clone && <Button variant="outline" className="min-h-11 xl:min-h-9" onClick={() => clone(item)}>{commonText("common.clone")}</Button>}
         {actions.map(step => <Button key={step} variant="outline" className="min-h-11 xl:min-h-9" disabled={step === "active" && !active.length} onClick={() => setAction(action === step ? "" : step)}>{t(`to.${step}`)}</Button>)}
       </div>
     </div>
-    {action === "edit" && <GoalFields goal={item} api={api} me={me} teams={teams} people={people} manage={manage} save={async data => {
+    {action === "edit" && editable && <GoalFields goal={item} api={api} me={me} teams={teams} people={people} manage={manage} save={async data => {
       await api.send(path, "PATCH", data);
       changed();
     }} />}

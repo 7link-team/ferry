@@ -168,18 +168,21 @@ export function hostsLists({
       ],
       actions: [
         {
+          kind: "view",
           label: "查看",
           labelKey: "common-domain:common.view",
           permission: "host-groups.read",
           to: (row: HostGroup) => ({ id: row.id, mode: "view" }),
         },
         {
+          kind: "edit",
           label: "编辑",
           labelKey: "common-domain:common.edit",
           permission: "host-groups.update",
           to: (row: HostGroup) => ({ id: row.id, mode: "edit" }),
         },
         {
+          kind: "delete",
           label: "删除",
           labelKey: "common-domain:common.delete",
           permission: "host-groups.delete",
@@ -311,6 +314,7 @@ export function hostsLists({
       ],
       actions: [
         {
+          kind: "view",
           label: "查看",
           labelKey: "common-domain:common.view",
           permission: "hosts.read",
@@ -353,12 +357,14 @@ export function hostsLists({
           },
         },
         {
+          kind: "edit",
           label: "编辑",
           labelKey: "common-domain:common.edit",
           permission: "hosts.update",
           to: (row: Host) => ({ id: row.id, mode: "edit" }),
         },
         {
+          kind: "delete",
           label: "删除",
           labelKey: "common-domain:common.delete",
           permission: "hosts.delete",
@@ -429,6 +435,8 @@ export function hostsForms({
     hosts: form({
       resource: "hosts",
       heading: (row: Host) => row.name,
+      // A Runner host exists because its agent registered; only SSH settings can be cloned.
+      clone: { when: (r: Host) => r.connection === "ssh" },
       blank: {
         name: "",
         connection: "runner",

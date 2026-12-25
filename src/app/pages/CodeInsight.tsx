@@ -1,3 +1,4 @@
+import { CopyPlus, Pencil } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { CodeInsightStatus } from "../../features/code-insights/CodeInsightStatus";
 import { useTranslation } from "react-i18next";
@@ -5,7 +6,9 @@ import {
   codeInsightForm,
   codeInsightList,
 } from "../../features/code-insights/config";
-import { insightText } from "../../shared/i18n/i18n";
+import { withStandardActions } from "../../shared/resources/standard-actions";
+import { Button } from "../../shared/ui/button";
+import { commonText, insightText } from "../../shared/i18n/i18n";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../shared/ui/tabs";
 import { RemoteResourceHeading } from "../../shared/ui/resource-heading";
 import { ResourceForm } from "../resources/ResourceForm";
@@ -64,7 +67,7 @@ export function CodeInsightDetail({
     }),
     [form, permissions],
   );
-  const editHref = href({ ...route, mode: "edit" }, { tab, return_to: location.pathname + location.search });
+  const editHref = href({ ...route, mode: "edit" }, { tab: tab === "authors" ? tab : "settings", return_to: location.pathname + location.search });
   if (route.mode === "edit") return <div className="crud-config-page flex min-h-0 min-w-0 flex-1 flex-col"><ResourceForm config={tab === "authors" ? aliases : form} workspace={workspace} permissions={permissions} /></div>;
   return (
     <Tabs
@@ -73,6 +76,10 @@ export function CodeInsightDetail({
       className="crud-config-page flex min-h-0 min-w-0 flex-1 flex-col gap-4"
     >
       <RemoteResourceHeading endpoint={`/workspaces/${encodeURIComponent(workspace)}/code-insights/${encodeURIComponent(insightId)}`} fallback={insightId} />
+      <div className="flex flex-wrap justify-end gap-2">
+        {permissions.has("code-insights.create") && <Button asChild variant="outline"><a href={href({ ...route, mode: "new" }, { copy: insightId })}><CopyPlus />{commonText("common.clone")}</a></Button>}
+        {permissions.has("code-insights.update") && <Button asChild variant="outline"><a href={editHref}><Pencil />{commonText("common.edit")}</a></Button>}
+      </div>
       <div className="tab-row min-w-0 overflow-x-auto overflow-y-hidden border-b pb-2">
         <TabsList aria-label={insightText("代码洞察详情")}>
           {analysisViews.map(([key, label]) => <TabsTrigger key={key} value={key}>{insightText(label)}</TabsTrigger>)}
@@ -103,8 +110,8 @@ export function CodeInsightDetail({
       <TabsContent value="settings" className="min-h-0 flex-1 overflow-auto">
         <ResourceForm
           showHeading={false}
+          showViewNavigation={false}
           config={form}
-          editHref={editHref}
           workspace={workspace}
           permissions={permissions}
         />
@@ -112,10 +119,10 @@ export function CodeInsightDetail({
       <TabsContent value="authors" className="min-h-0 flex-1 overflow-auto">
         <ResourceForm
           showHeading={false}
+          showViewNavigation={false}
           config={aliases}
           workspace={workspace}
           permissions={permissions}
-          editHref={editHref}
         />
       </TabsContent>
     </Tabs>
@@ -133,7 +140,7 @@ export function ConnectionInsights({
 }) {
   useTranslation("insight-domain");
   const list = useMemo(
-    () => codeInsightList(workspace, connectionId),
+    () => withStandardActions(codeInsightList(workspace, connectionId), codeInsightForm(workspace)),
     [workspace, connectionId],
   );
   return (

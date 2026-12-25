@@ -53,5 +53,6 @@
   "models.hostModeInvalid": "Host mode must be dynamic or fixed.",
   "models.fixedHostRequired": "A fixed-host model needs exactly one execution host.",
   "models.cwdFixedOnly": "A working directory can only be set in fixed-host mode.",
-  "models.cwdInvalid": "The working directory must be an absolute path of at most 1024 characters."
+  "models.cwdInvalid": "The working directory must be an absolute path of at most 1024 characters.",
+  "models.inUse": "This model is still used by an Agent or a workflow. Switch them to another model first."
 }

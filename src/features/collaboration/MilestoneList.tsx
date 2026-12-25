@@ -1,11 +1,11 @@
-import type { ListConfig } from "../../shared/resources/types";
+import type { ListConfig, RowAction } from "../../shared/resources/types";
 import { dayLabel } from "./dates";
 import { WorkProgress } from "./PlanDialog";
 import { timeText } from "./WorkItemTime";
 import { ct, MILESTONE_STATUSES, type Milestone } from "./types";
 
 /** Milestones in the shared resource table, by due date. */
-export function milestoneListConfig(onOpen: (row: Milestone) => void): ListConfig<Milestone> {
+export function milestoneListConfig(onOpen: (row: Milestone) => void, actions: RowAction<Milestone>[] = []): ListConfig<Milestone> {
   return {
     resource: "milestones",
     queryPrefix: "milestones",
@@ -25,6 +25,7 @@ export function milestoneListConfig(onOpen: (row: Milestone) => void): ListConfi
       { key: "progress", label: ct("plan.progress"), width: 180, render: row => <WorkProgress stats={row.stats} label={row.name} /> },
       { key: "time", label: ct("time.title"), width: 130, render: row => <span className="text-xs tabular-nums text-muted-foreground">{timeText(row.stats) || "—"}</span> },
     ],
+    actions,
     empty: ct("plan.noMilestones"),
   };
 }

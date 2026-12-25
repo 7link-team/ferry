@@ -26,7 +26,7 @@ export function PipelineDetail({ workspace, pipelineId, permissions, form, runs 
     <div role="tablist" aria-label={commonText("shell.pipelineDetail")} className="flex gap-1 border-b">
       {([["config", commonText("shell.configuration")], ["runs", commonText("shell.executionRecords")]] as const).map(([value, label]) => <Button key={value} type="button" role="tab" aria-selected={tab === value} variant="ghost" className={cn("rounded-none border-b-2", tab === value ? "border-primary text-primary" : "border-transparent")} onClick={() => setTab(value)}>{label}</Button>)}
     </div>
-    {tab === "runs" ? <ResourceTable key={pipelineId} config={{ ...runs, fixed: { pipeline_id: pipelineId }, actions: [{ label: "查看", labelKey: "common.view", permission: "pipelines.read", to: (row: PipelineRun) => ({ group: "build", item: "runs", id: row.id, mode: "view" as const }) }] }} workspace={workspace} permissions={permissions} /> : <div className="min-h-0 overflow-auto"><ResourceForm config={form} workspace={workspace} permissions={permissions} showHeading={false} /></div>}
+    {tab === "runs" ? <ResourceTable key={pipelineId} config={{ ...runs, fixed: { pipeline_id: pipelineId }, actions: [{ kind: "view", label: "查看", labelKey: "common.view", permission: "pipelines.read", to: (row: PipelineRun) => ({ group: "build", item: "runs", id: row.id, mode: "view" as const }) }] }} workspace={workspace} permissions={permissions} /> : <div className="min-h-0 overflow-auto"><ResourceForm config={form} workspace={workspace} permissions={permissions} showHeading={false} /></div>}
   </div>;
 }
 

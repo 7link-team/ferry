@@ -40,5 +40,5 @@ it("offers a sub-item on open rows: requirements under goals, tasks otherwise", 
   expect(firstChildKind("goal")).toBe("requirement");
   expect(firstChildKind("requirement")).toBe("task");
   expect(firstChildKind("defect")).toBe("task");
-  expect(workItemListConfig({}, () => {}).actions).toBeUndefined();
+  expect(workItemListConfig({}, () => {}).actions).toEqual([]);
 });

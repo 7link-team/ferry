@@ -17,7 +17,7 @@ use axum::{
 };
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, EntityTrait, IntoActiveModel,
-    QueryFilter,
+    PaginatorTrait, QueryFilter,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -26,7 +26,10 @@ use std::collections::HashMap;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/{workspace}/ai-agents", get(list).post(create))
-        .route("/{workspace}/ai-agents/{id}", get(detail).patch(update))
+        .route(
+            "/{workspace}/ai-agents/{id}",
+            get(detail).patch(update).delete(remove),
+        )
         .route("/{workspace}/ai-agents/{id}/probes", post(probe))
         .route(
             "/{workspace}/ai-agents/{id}/host-pin",
@@ -600,6 +603,62 @@ pub async fn update(
     .await?;
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
+}
+/// Deletes an Agent nothing depends on. Conversations keep naming the Agent
+/// that spoke in them, so one that has been used is archived instead.
+pub async fn remove(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id)): Path<(String, Id)>,
+) -> Result<StatusCode> {
+    use crate::entities::{ai_chat_agents, ai_conversations, work_items};
+    let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    let scope =
+        crate::accounts::workspace_admin::authorize(&tx, &scope, "ai-agents.delete").await?;
+    let row = find(&tx, &scope, id).await?;
+    let conversations = ai_conversations::Entity::find()
+        .filter(ai_conversations::Column::WorkspaceId.eq(scope.workspace_id))
+        .filter(ai_conversations::Column::AgentId.eq(row.id))
+        .count(&tx)
+        .await?
+        + ai_chat_agents::Entity::find()
+            .filter(ai_chat_agents::Column::WorkspaceId.eq(scope.workspace_id))
+            .filter(ai_chat_agents::Column::AgentId.eq(row.id))
+            .count(&tx)
+            .await?;
+    let items = work_items::Entity::find()
+        .filter(work_items::Column::WorkspaceId.eq(scope.workspace_id))
+        .filter(work_items::Column::DeletedAt.eq(0))
+        .filter(
+            Condition::any()
+                .add(
+                    Condition::all()
+                        .add(work_items::Column::AssigneeKind.eq("agent"))
+                        .add(work_items::Column::AssigneeId.eq(row.id)),
+                )
+                .add(work_items::Column::AttentionAgentId.eq(row.id)),
+        )
+        .count(&tx)
+        .await?;
+    if conversations + items > 0 || crate::workflows::mentions(&tx, scope.workspace_id, id).await? {
+        return Err(ApiError::localized(
+            StatusCode::CONFLICT,
+            Message::new("agents.inUse"),
+        ));
+    }
+    agents::Entity::delete_by_id(row.id).exec(&tx).await?;
+    crate::hosts::activity_in(
+        &s,
+        &tx,
+        &scope,
+        "delete",
+        "ai-agents",
+        &id,
+        json!({"name":row.name}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 #[derive(Deserialize)]
 pub struct Unpin {

@@ -64,6 +64,7 @@ export function codeInsightList(
     ],
     actions: [
       {
+        kind: "view",
         label: "查看",
         labelKey: "insight-domain:查看",
         permission: "code-insights.read",
@@ -76,6 +77,7 @@ export function codeInsightList(
         query: () => ({}),
       },
       {
+        kind: "edit",
         label: "编辑",
         labelKey: "insight-domain:编辑",
         permission: "code-insights.update",
@@ -88,6 +90,7 @@ export function codeInsightList(
         query: () => ({}),
       },
       {
+        kind: "delete",
         label: "删除",
         labelKey: "insight-domain:删除",
         permission: "code-insights.delete",

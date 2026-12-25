@@ -34,6 +34,6 @@ export function DeploymentDetail(props: Omit<ComponentProps<typeof feature.Deplo
           { key: "runtime", label: "Runtime", labelKey: "resource-domain:application.runtime", type: "custom", span: 2, render: () => runtime },
         ] }], props.workspace),
       });
-      return <ResourceForm config={config} record={record} workspace={props.workspace} permissions={props.permissions} />;
+      return <ResourceForm config={config} record={record} showViewNavigation={false} workspace={props.workspace} permissions={props.permissions} />;
     }} /></div>;
 }

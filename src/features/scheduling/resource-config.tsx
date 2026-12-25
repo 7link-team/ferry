@@ -166,11 +166,13 @@ export function schedulingLists({
       ],
       actions: [
         {
+          kind: "view",
           label: "查看",
           labelKey: "common-domain:common.view",
           to: (r) => ({ id: r.id, mode: "view" }),
         },
         {
+          kind: "edit",
           label: "编辑",
           labelKey: "common-domain:common.edit",
           permission: "cron-jobs.update",
@@ -206,6 +208,7 @@ export function schedulingLists({
           query: (r) => ({ job_id: r.id }),
         },
         {
+          kind: "delete",
           label: "删除",
           labelKey: "common-domain:common.delete",
           permission: "cron-jobs.delete",
@@ -282,6 +285,7 @@ export function schedulingLists({
       ],
       actions: [
         {
+          kind: "view",
           label: "查看",
           labelKey: "common-domain:common.view",
           to: (r) => ({ id: r.id, mode: "view" }),
@@ -300,6 +304,7 @@ export function schedulingForms({
     "cron-jobs": form<CronJob>({
       resource: "cron-jobs",
       heading: (r) => r.name,
+      clone: { values: () => ({ enabled: false }) },
       blank: {
         name: "",
         description: "",

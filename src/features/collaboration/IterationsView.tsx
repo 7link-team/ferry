@@ -1,4 +1,4 @@
-import { ArrowRightLeft, ChevronLeft, Pencil, Plus } from "lucide-react";
+import { ArrowRightLeft, ChevronLeft, CopyPlus, Pencil, Plus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { errorText } from "../../shared/api/api";
@@ -10,7 +10,7 @@ import { collaborationApi, listAllWorkItems } from "./api";
 import { BoardView } from "./BoardView";
 import { dayLabel } from "./dates";
 import { nextIteration } from "./IterationList";
-import { ProgressBar, workText, type PlanKind, type PlanValue } from "./PlanDialog";
+import { planCopy, ProgressBar, workText, type PlanKind, type PlanValue } from "./PlanDialog";
 import { KindIcon } from "./StatusBadge";
 import { timeText } from "./WorkItemTime";
 import { ct, currentIteration, type Iteration, type Milestone, type ViewProps, type WorkItem } from "./types";
@@ -147,6 +147,7 @@ export function IterationsView({ iterations, milestones, selected, select, back,
         </optgroup>)}
       </select>
       {canPlan && <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" onClick={() => plan("iterations", iteration)}><Pencil className="size-4" />{ct("plan.editIteration")}</Button>}
+      {permissions.has("collaboration.create") && <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" onClick={() => plan("iterations", planCopy(iteration))}><CopyPlus className="size-4" />{commonText("common.clone")}</Button>}
       {canPlan && <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" onClick={() => setCarrying(carrying === null ? nextOf(iteration)?.id ?? "0" : null)}><ArrowRightLeft className="size-4" />{ct("plan.carry")}</Button>}
       {permissions.has("collaboration.create") && <Button size="sm" className="min-h-11 sm:ml-auto sm:min-h-8" onClick={newIteration}><Plus className="size-4" />{ct("plan.newIteration")}</Button>}
     </div>

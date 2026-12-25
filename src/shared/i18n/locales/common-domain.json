@@ -1,5 +1,8 @@
 {
   "en-US": {
+    "common.clone": "Clone",
+    "shell.cloneSuffix": " · Clone",
+    "form.cloneSecrets": "Passwords and keys are not copied. Enter them again before creating.",
     "app.serverConnection": "Server connection",
     "app.crashed": "This page stopped working.",
     "app.reload": "Reload",
@@ -466,6 +469,9 @@
     "account.gender": "Gender"
   },
   "zh-CN": {
+    "common.clone": "克隆",
+    "shell.cloneSuffix": " · 克隆",
+    "form.cloneSecrets": "密码、密钥等敏感信息不会被克隆，请重新填写后再创建。",
     "app.serverConnection": "服务器连接",
     "app.crashed": "页面出错了，请重新加载。",
     "app.reload": "重新加载",
@@ -932,6 +938,9 @@
     "account.gender": "性别"
   },
   "zh-TW": {
+    "common.clone": "複製",
+    "shell.cloneSuffix": " · 複製",
+    "form.cloneSecrets": "密碼、金鑰等敏感資訊不會被複製，請重新填寫後再建立。",
     "app.serverConnection": "伺服器連線",
     "app.crashed": "頁面發生錯誤，請重新載入。",
     "app.reload": "重新載入",
@@ -1398,6 +1407,9 @@
     "account.gender": "性別"
   },
   "ja-JP": {
+    "common.clone": "複製",
+    "shell.cloneSuffix": " · 複製",
+    "form.cloneSecrets": "パスワードやキーは複製されません。再入力してから作成してください。",
     "app.serverConnection": "サーバー接続",
     "app.crashed": "ページでエラーが発生しました。再読み込みしてください。",
     "app.reload": "再読み込み",
@@ -1864,6 +1876,9 @@
     "account.gender": "性別"
   },
   "ko-KR": {
+    "common.clone": "복제",
+    "shell.cloneSuffix": " · 복제",
+    "form.cloneSecrets": "비밀번호와 키는 복제되지 않습니다. 다시 입력한 후 생성하세요.",
     "app.serverConnection": "서버 연결",
     "app.crashed": "페이지에 오류가 발생했습니다. 다시 불러오세요.",
     "app.reload": "다시 불러오기",
@@ -2330,6 +2345,9 @@
     "account.gender": "성별"
   },
   "ms-MY": {
+    "common.clone": "Klon",
+    "shell.cloneSuffix": " · Klon",
+    "form.cloneSecrets": "Kata laluan dan kunci tidak disalin. Masukkan semula sebelum mencipta.",
     "app.serverConnection": "Sambungan pelayan",
     "app.crashed": "Halaman ini berhenti berfungsi.",
     "app.reload": "Muat semula",

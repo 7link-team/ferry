@@ -50,12 +50,16 @@ pub(crate) async fn revoke_all(
 }
 
 /// Sessions still able to act: access not expired, or a live refresh grant.
-pub async fn list(State(s): State<AppState>, account: Account) -> Result<Json<Value>> {
+pub(crate) async fn active(
+    conn: &impl ConnectionTrait,
+    user_id: Id,
+    current: Id,
+) -> Result<Vec<Value>> {
     let now = db::now();
     let rows = sessions::Entity::find()
-        .filter(sessions::Column::UserId.eq(i64::from(account.user.id)))
+        .filter(sessions::Column::UserId.eq(i64::from(user_id)))
         .order_by_desc(sessions::Column::SeenAt)
-        .all(&s.db)
+        .all(conn)
         .await?;
     let renewable: std::collections::HashSet<i64> = session_refresh_tokens::Entity::find()
         .filter(
@@ -63,12 +67,12 @@ pub async fn list(State(s): State<AppState>, account: Account) -> Result<Json<Va
                 .is_in(rows.iter().map(|row| row.id).collect::<Vec<_>>()),
         )
         .filter(session_refresh_tokens::Column::ExpiresAt.gt(now))
-        .all(&s.db)
+        .all(conn)
         .await?
         .into_iter()
         .map(|grant| grant.session_id)
         .collect();
-    let items: Vec<Value> = rows
+    Ok(rows
         .into_iter()
         .filter(|row| row.expires_at > now || renewable.contains(&row.id))
         .map(|row| {
@@ -78,11 +82,40 @@ pub async fn list(State(s): State<AppState>, account: Account) -> Result<Json<Va
                 "user_agent": row.user_agent,
                 "created_at": row.created_at,
                 "seen_at": row.seen_at,
-                "current": row.id == i64::from(account.session_id),
+                "current": row.id == i64::from(current),
             })
         })
-        .collect();
+        .collect())
+}
+
+pub async fn list(State(s): State<AppState>, account: Account) -> Result<Json<Value>> {
+    let items = active(&s.db, account.user.id, account.session_id).await?;
     Ok(Json(json!({ "items": items })))
+}
+
+/// Signs one device out; the caller's own session is refused.
+pub(crate) async fn revoke_one(
+    conn: &impl ConnectionTrait,
+    user_id: Id,
+    id: Id,
+    current: Id,
+) -> Result<()> {
+    if id == current {
+        return Err(ApiError::localized(
+            StatusCode::CONFLICT,
+            crate::i18n::Message::new("auth.session_current"),
+        ));
+    }
+    let row = sessions::Entity::find_by_id(i64::from(id))
+        .filter(sessions::Column::UserId.eq(i64::from(user_id)))
+        .one(conn)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    session_refresh_tokens::Entity::delete_by_id(row.id)
+        .exec(conn)
+        .await?;
+    sessions::Entity::delete_by_id(row.id).exec(conn).await?;
+    Ok(())
 }
 
 pub async fn revoke(
@@ -90,21 +123,7 @@ pub async fn revoke(
     account: Account,
     Path(id): Path<Id>,
 ) -> Result<StatusCode> {
-    if id == account.session_id {
-        return Err(ApiError::localized(
-            StatusCode::CONFLICT,
-            crate::i18n::Message::new("auth.session_current"),
-        ));
-    }
-    let row = sessions::Entity::find_by_id(i64::from(id))
-        .filter(sessions::Column::UserId.eq(i64::from(account.user.id)))
-        .one(&s.db)
-        .await?
-        .ok_or_else(ApiError::missing)?;
-    session_refresh_tokens::Entity::delete_by_id(row.id)
-        .exec(&s.db)
-        .await?;
-    sessions::Entity::delete_by_id(row.id).exec(&s.db).await?;
+    revoke_one(&s.db, account.user.id, id, account.session_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

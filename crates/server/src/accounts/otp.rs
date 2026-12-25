@@ -193,7 +193,8 @@ async fn allowed(s: &AppState, conn: &impl ConnectionTrait) -> Result<bool> {
         .ok_or_else(ApiError::missing)?;
     Ok(guard::Configuration::read(s, row.login_security.as_deref())?.otp_enabled)
 }
-async fn management_rate(s: &AppState, id: i64) -> Result<()> {
+/// Limits password guesses on security changes, per signed-in account.
+pub(super) async fn management_rate(s: &AppState, id: i64) -> Result<()> {
     let tx = s.db.begin().await?;
     platform::lock(&tx).await?;
     guard::sweep(&tx, db::now()).await?;
@@ -261,6 +262,18 @@ async fn changed(
     .await
 }
 
+/// Whether the account signs in with a second factor. One that can no longer be
+/// decrypted still blocks sign-in, so an administrator sees it as on and can
+/// turn it off.
+pub(super) async fn enabled(s: &AppState, user: crate::snowflake::Id) -> Result<bool> {
+    let id = i64::from(user);
+    if user_otp::Entity::find_by_id(id).one(&s.db).await?.is_none() {
+        return Ok(false);
+    }
+    Ok(load(s, &s.db, id)
+        .await
+        .map_or(true, |data| data.secret.is_some()))
+}
 pub async fn status(State(s): State<AppState>, account: Account) -> Result<impl IntoResponse> {
     let data = load(&s, &s.db, i64::from(account.user.id)).await?;
     Ok((

@@ -57,11 +57,13 @@ export function conversationLists(
       ],
       actions: [
         {
+          kind: "view",
           label: "View",
           labelKey: "common-domain:common.view",
           to: (r) => ({ id: r.id, mode: "view" }),
         },
         {
+          kind: "edit",
           label: "Edit",
           labelKey: "common-domain:common.edit",
           permission: "conversations.update",
@@ -82,6 +84,8 @@ export function conversationForms({
     conversations: form<AnyRow>({
       resource: "conversations",
       heading: (r) => r.title,
+      // A conversation is its history; starting another one is "new", not a clone.
+      clone: false,
       blank: {
         title: "",
         kind: "private",

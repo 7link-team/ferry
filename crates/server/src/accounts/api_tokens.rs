@@ -102,16 +102,20 @@ fn view(row: &api_tokens::Model) -> Value {
     })
 }
 
-pub async fn list(State(s): State<AppState>, account: Account) -> Result<Json<Value>> {
+pub(crate) async fn active(conn: &impl ConnectionTrait, user: Id) -> Result<Vec<Value>> {
     let rows = api_tokens::Entity::find()
-        .filter(api_tokens::Column::UserId.eq(i64::from(account.user.id)))
+        .filter(api_tokens::Column::UserId.eq(i64::from(user)))
         .filter(api_tokens::Column::RevokedAt.eq(0))
         .order_by_desc(api_tokens::Column::CreatedAt)
         .order_by_desc(api_tokens::Column::Id)
-        .all(&s.db)
+        .all(conn)
         .await?;
+    Ok(rows.iter().map(view).collect())
+}
+
+pub async fn list(State(s): State<AppState>, account: Account) -> Result<Json<Value>> {
     Ok(Json(
-        json!({ "items": rows.iter().map(view).collect::<Vec<_>>() }),
+        json!({ "items": active(&s.db, account.user.id).await? }),
     ))
 }
 
@@ -205,26 +209,33 @@ pub(crate) async fn revoke_all(conn: &impl ConnectionTrait, user: Id, by: Id) ->
         .rows_affected)
 }
 
+pub(crate) async fn revoke_one(
+    conn: &impl ConnectionTrait,
+    user: Id,
+    id: Id,
+    by: Id,
+) -> Result<()> {
+    let changed = api_tokens::Entity::update_many()
+        .col_expr(api_tokens::Column::RevokedAt, Expr::value(db::now()))
+        .col_expr(api_tokens::Column::RevokedBy, Expr::value(i64::from(by)))
+        .filter(api_tokens::Column::Id.eq(i64::from(id)))
+        .filter(api_tokens::Column::UserId.eq(i64::from(user)))
+        .filter(api_tokens::Column::RevokedAt.eq(0))
+        .exec(conn)
+        .await?;
+    if changed.rows_affected != 1 {
+        return Err(ApiError::missing());
+    }
+    Ok(())
+}
+
 pub async fn revoke(
     State(s): State<AppState>,
     account: Account,
     Path(id): Path<Id>,
 ) -> Result<StatusCode> {
     let tx = s.db.begin().await?;
-    let changed = api_tokens::Entity::update_many()
-        .col_expr(api_tokens::Column::RevokedAt, Expr::value(db::now()))
-        .col_expr(
-            api_tokens::Column::RevokedBy,
-            Expr::value(i64::from(account.user.id)),
-        )
-        .filter(api_tokens::Column::Id.eq(i64::from(id)))
-        .filter(api_tokens::Column::UserId.eq(i64::from(account.user.id)))
-        .filter(api_tokens::Column::RevokedAt.eq(0))
-        .exec(&tx)
-        .await?;
-    if changed.rows_affected != 1 {
-        return Err(ApiError::missing());
-    }
+    revoke_one(&tx, account.user.id, id, account.user.id).await?;
     super::platform::audit(
         &s,
         &tx,

@@ -601,3 +601,22 @@ it.each(["https://example.invalid/", "//example.invalid/", "/zh-CN/workspaces/fo
   await act(async()=>root.render(<ResourceForm config={config} workspace="ops" permissions={new Set(["host-groups.create"])} />));
   expect(host.querySelector('a')?.getAttribute('href')).toBe("/zh-CN/workspaces/ops/node-groups");
 });
+
+it("offers clone and edit on the detail page, each behind its own permission", async () => {
+  history.replaceState({}, "", "/zh-CN/workspaces/ops/variables/10");
+  stored = { id: "10", name: "DB_URL", kind: "variable", value: "x", scope: "global", scope_ref: "0", version: 1 };
+  const links = () => [...host.querySelectorAll("a")].filter(link => ["克隆", "编辑"].includes(link.textContent!)).map(link => [link.textContent, link.getAttribute("href")]);
+  await act(async () => root.render(<ResourceForm config={formConfigs("ops").variables!} workspace="ops" permissions={new Set(["variables.read", "variables.create", "variables.update"])} />));
+  expect(links()).toEqual([["克隆", "/zh-CN/workspaces/ops/variables/new?copy=10&scope=deploy"], ["编辑", "/zh-CN/workspaces/ops/variables/10/edit?scope=deploy"]]);
+  await act(async () => root.render(<ResourceForm config={formConfigs("ops").variables!} workspace="ops" permissions={new Set(["variables.read"])} />));
+  expect(links()).toEqual([]);
+});
+
+it("clones into an unsaved draft without the secret and creates a new record on save", async () => {
+  history.replaceState({}, "", "/zh-CN/workspaces/ops/variables/new?copy=10");
+  await act(async () => root.render(<ResourceForm config={formConfigs("ops").variables!} workspace="ops" permissions={new Set(["variables.read", "variables.create"])} />));
+  expect(host.querySelector<HTMLInputElement>('input[name="name"]')!.value).toBe("db-url_COPY");
+  expect(host.textContent).toContain(i18n.t("common-domain:form.cloneSecrets"));
+  expect(requests.map(request => request.method ?? "GET")).not.toContain("POST");
+  expect([...host.querySelectorAll("a,button")].some(node => node.textContent === "取消")).toBe(true);
+});

@@ -630,6 +630,29 @@ fn references(
     })
 }
 
+/// Whether a workflow's draft or published graph names this record. IDs are
+/// globally unique strings, so the quoted value identifies it in any node.
+pub(crate) async fn mentions(conn: &impl ConnectionTrait, workspace: Id, id: Id) -> Result<bool> {
+    let quoted = format!("\"{id}\"");
+    let found = rows::Entity::find()
+        .filter(rows::Column::WorkspaceId.eq(workspace))
+        .all(conn)
+        .await?;
+    if found.iter().any(|row| row.definition.contains(&quoted)) {
+        return Ok(true);
+    }
+    let published: Vec<i64> = found
+        .iter()
+        .filter_map(|row| row.published_revision_id)
+        .collect();
+    Ok(definition_revisions::Entity::find()
+        .filter(definition_revisions::Column::Id.is_in(published))
+        .all(conn)
+        .await?
+        .iter()
+        .any(|row| row.definition.contains(&quoted)))
+}
+
 pub async fn remove(
     State(s): State<AppState>,
     scope: Scope,

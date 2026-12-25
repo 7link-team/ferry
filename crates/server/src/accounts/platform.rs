@@ -4,7 +4,10 @@ use crate::error::{Json, Path, Query};
 use crate::{
     accounts::auth::{self, Account},
     db,
-    entities::{platform_state, sessions, users, workspace_members, workspace_roles, workspaces},
+    entities::{
+        account_email_verifications, api_tokens, platform_state, sessions, user_otp, users,
+        workspace_members, workspace_roles, workspaces,
+    },
     error::{ApiError, Result},
     resources::resource::{self, ListQuery, Spec},
     snowflake::Id,
@@ -381,13 +384,59 @@ pub async fn get_user(
         .one(&s.db)
         .await?
         .ok_or_else(ApiError::missing)?;
-    Ok(Json(row.json()))
+    let user = row.id;
+    let verified = account_email_verifications::Entity::find_by_id(user)
+        .one(&s.db)
+        .await?
+        .is_some_and(|evidence| evidence.email == row.email);
+    let mut value = row.json();
+    value["email_verified"] = json!(verified);
+    value["avatar"] = json!(
+        super::preferences::avatars(&s.db, vec![user])
+            .await?
+            .remove(&user)
+    );
+    // Write-only inputs, always empty like the user's own profile form.
+    value["new_password"] = json!("");
+    value["admin_password"] = json!("");
+    Ok(Json(value))
 }
+/// Profile fields are optional: a caller that only switches the account on or
+/// off keeps sending the two flags.
 #[derive(Deserialize)]
 pub struct UserUpdate {
     version: i64,
     active: bool,
     is_superadmin: bool,
+    #[serde(default)]
+    avatar: Option<crate::avatar::Avatar>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    new_password: String,
+    #[serde(default)]
+    admin_password: String,
+}
+/// Changing how someone else signs in needs the administrator's own password,
+/// so a borrowed browser session is not enough to take accounts over.
+pub(super) async fn confirm_admin(
+    conn: &impl ConnectionTrait,
+    admin: &Admin,
+    password: &str,
+) -> Result<()> {
+    let row = users::Entity::find_by_id(i64::from(admin.0.user.id))
+        .one(conn)
+        .await?
+        .ok_or_else(ApiError::unauthorized)?;
+    if !auth::verify(password, &row.password_hash) {
+        return Err(ApiError::localized(
+            axum::http::StatusCode::BAD_REQUEST,
+            crate::i18n::Message::new("auth.current_password_invalid"),
+        ));
+    }
+    Ok(())
 }
 pub async fn update_user(
     State(s): State<AppState>,
@@ -395,6 +444,24 @@ pub async fn update_user(
     Path(id): Path<Id>,
     Json(body): Json<UserUpdate>,
 ) -> Result<Json<Value>> {
+    if let Some(avatar) = &body.avatar {
+        avatar.validate()?;
+    }
+    let new_name = body.name.as_deref().map(str::trim);
+    if new_name.is_some_and(str::is_empty) {
+        return Err(ApiError::localized(
+            axum::http::StatusCode::BAD_REQUEST,
+            crate::i18n::Message::new("auth.name_required"),
+        ));
+    }
+    let new_email = body.email.as_deref().map(auth::email).transpose()?;
+    let password_changed = !body.new_password.is_empty();
+    if password_changed {
+        auth::password(&body.new_password)?;
+    }
+    if !body.admin_password.is_empty() {
+        super::otp::management_rate(&s, admin.0.user.id.into()).await?;
+    }
     let tx = s.db.begin().await?;
     lock(&tx).await?;
     check_admin(&tx, &admin).await?;
@@ -425,7 +492,45 @@ pub async fn update_user(
             crate::i18n::Message::new("platform.adminRequired"),
         ));
     }
-    users::Entity::update_many()
+    let name = new_name.unwrap_or(&old.name).to_owned();
+    let email = new_email.unwrap_or_else(|| old.email.clone());
+    let email_changed = email != old.email;
+    if email_changed || password_changed {
+        confirm_admin(&tx, &admin, &body.admin_password).await?;
+    }
+    if email_changed
+        && users::Entity::find()
+            .filter(users::Column::Email.eq(email.clone()))
+            .one(&tx)
+            .await?
+            .is_some()
+    {
+        return Err(ApiError::localized(
+            axum::http::StatusCode::CONFLICT,
+            crate::i18n::Message::new("auth.email_used"),
+        ));
+    }
+    let mut update = users::Entity::update_many();
+    if password_changed {
+        super::password::ensure_not_reused(&tx, id, &body.new_password).await?;
+        let previous = users::Entity::find_by_id(i64::from(id))
+            .one(&tx)
+            .await?
+            .ok_or_else(ApiError::missing)?;
+        super::password::remember(&s, &tx, id, &previous.password_hash, admin.0.user.id).await?;
+        update = update.col_expr(
+            users::Column::PasswordHash,
+            Expr::value(auth::hash(&body.new_password)?),
+        );
+    }
+    if email_changed {
+        account_email_verifications::Entity::delete_by_id(i64::from(id))
+            .exec(&tx)
+            .await?;
+    }
+    update
+        .col_expr(users::Column::Name, Expr::value(name.clone()))
+        .col_expr(users::Column::Email, Expr::value(email.clone()))
         .col_expr(users::Column::Active, Expr::value(i64::from(body.active)))
         .col_expr(
             users::Column::IsSuperadmin,
@@ -436,11 +541,34 @@ pub async fn update_user(
         .filter(users::Column::Id.eq(i64::from(id)))
         .exec(&tx)
         .await?;
-    if old.active != i64::from(body.active) || old.is_superadmin != i64::from(body.is_superadmin) {
-        sessions::Entity::delete_many()
-            .filter(sessions::Column::UserId.eq(i64::from(id)))
-            .exec(&tx)
-            .await?;
+    let access_changed =
+        old.active != i64::from(body.active) || old.is_superadmin != i64::from(body.is_superadmin);
+    if access_changed || email_changed || password_changed {
+        // An administrator editing their own account stays signed in here.
+        let keep = (!access_changed && id == admin.0.user.id).then_some(admin.0.session_id);
+        super::sessions::revoke_all(&tx, id, keep).await?;
+    }
+    if password_changed {
+        super::api_tokens::revoke_all(&tx, id, admin.0.user.id).await?;
+    }
+    let mut details = json!({"active": body.active, "is_superadmin": body.is_superadmin});
+    let mut changed = Vec::new();
+    if let Some(avatar) = &body.avatar {
+        super::preferences::save_avatar(&tx, id.into(), avatar).await?;
+        changed.push("avatar");
+    }
+    if name != old.name {
+        changed.push("name");
+    }
+    if email_changed {
+        changed.push("email");
+        details["email"] = json!({"from": old.email, "to": email});
+    }
+    if password_changed {
+        changed.push("password");
+    }
+    if !changed.is_empty() {
+        details["changed"] = json!(changed);
     }
     audit(
         &s,
@@ -449,11 +577,122 @@ pub async fn update_user(
         "update",
         "platform-users",
         id,
-        json!({"active": body.active, "is_superadmin": body.is_superadmin}),
+        details,
     )
     .await?;
     tx.commit().await?;
     Ok(Json(json!({"id": id, "version": old.version + 1})))
+}
+/// The user the security endpoints below act on.
+async fn existing_user(conn: &impl ConnectionTrait, id: Id) -> Result<()> {
+    users::Entity::find_by_id(i64::from(id))
+        .one(conn)
+        .await?
+        .map(|_| ())
+        .ok_or_else(ApiError::missing)
+}
+/// Sign-in state an administrator sees beside the profile: second factor,
+/// signed-in devices and personal API tokens (never their values).
+pub async fn user_security(
+    State(s): State<AppState>,
+    admin: Admin,
+    Path(id): Path<Id>,
+) -> Result<Json<Value>> {
+    existing_user(&s.db, id).await?;
+    let mut tokens = super::api_tokens::active(&s.db, id).await?;
+    let names: std::collections::HashMap<String, String> = workspaces::Entity::find()
+        .filter(
+            workspaces::Column::Id.in_subquery(
+                sea_orm::QuerySelect::query(
+                    &mut api_tokens::Entity::find()
+                        .select_only()
+                        .column(api_tokens::Column::WorkspaceId)
+                        .filter(api_tokens::Column::UserId.eq(i64::from(id))),
+                )
+                .to_owned(),
+            ),
+        )
+        .all(&s.db)
+        .await?
+        .into_iter()
+        .map(|row| (row.id.to_string(), row.name))
+        .collect();
+    for token in &mut tokens {
+        token["workspace_name"] =
+            json!(token["workspace_id"].as_str().and_then(|id| names.get(id)));
+    }
+    Ok(Json(json!({
+        "otp_enabled": super::otp::enabled(&s, id).await?,
+        "sessions": super::sessions::active(&s.db, id, admin.0.session_id).await?,
+        "tokens": tokens,
+    })))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case", tag = "action")]
+pub enum SecurityAction {
+    /// Turns the second factor off for someone who lost their device.
+    DisableOtp {
+        admin_password: String,
+    },
+    /// Signs out one device, or every device without `session_id`.
+    RevokeSessions {
+        #[serde(default)]
+        session_id: Option<Id>,
+    },
+    RevokeToken {
+        token_id: Id,
+    },
+}
+pub async fn update_user_security(
+    State(s): State<AppState>,
+    admin: Admin,
+    Path(id): Path<Id>,
+    Json(body): Json<SecurityAction>,
+) -> Result<axum::http::StatusCode> {
+    if matches!(body, SecurityAction::DisableOtp { .. }) {
+        super::otp::management_rate(&s, admin.0.user.id.into()).await?;
+    }
+    let tx = s.db.begin().await?;
+    lock(&tx).await?;
+    check_admin(&tx, &admin).await?;
+    existing_user(&tx, id).await?;
+    let own = (id == admin.0.user.id).then_some(admin.0.session_id);
+    let details = match body {
+        SecurityAction::DisableOtp { admin_password } => {
+            confirm_admin(&tx, &admin, &admin_password).await?;
+            user_otp::Entity::delete_by_id(i64::from(id))
+                .exec(&tx)
+                .await?;
+            super::sessions::revoke_all(&tx, id, own).await?;
+            json!({"security": "otp-disable"})
+        }
+        SecurityAction::RevokeSessions { session_id: None } => {
+            let revoked = super::sessions::revoke_all(&tx, id, own).await?;
+            json!({"security": "sessions-revoke", "count": revoked})
+        }
+        SecurityAction::RevokeSessions {
+            session_id: Some(session),
+        } => {
+            super::sessions::revoke_one(&tx, id, session, admin.0.session_id).await?;
+            json!({"security": "sessions-revoke", "count": 1})
+        }
+        SecurityAction::RevokeToken { token_id } => {
+            super::api_tokens::revoke_one(&tx, id, token_id, admin.0.user.id).await?;
+            json!({"security": "token-revoke", "token_id": token_id})
+        }
+    };
+    audit(
+        &s,
+        &tx,
+        &admin.0.user,
+        "update",
+        "platform-users",
+        id,
+        details,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
 }
 const WORKSPACE_SPEC: Spec = Spec {
     search: &["name", "slug"],
@@ -1051,6 +1290,8 @@ pub async fn footer(State(s): State<AppState>) -> Result<impl axum::response::In
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(view)))
 }
 
+#[cfg(test)]
+mod user_tests;
 #[cfg(test)]
 mod resource_policy_tests {
     use super::*;

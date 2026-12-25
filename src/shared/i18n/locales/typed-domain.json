@@ -86,7 +86,6 @@
   "custom": ["Custom", "自定义", "自訂", "カスタム", "사용자 정의", "Tersuai"],
   "view": ["View", "查看", "檢視", "表示", "보기", "Lihat"],
   "edit": ["Edit", "编辑", "編輯", "編集", "편집", "Sunting"],
-  "copy": ["Copy", "复制", "複製", "コピー", "복사", "Salin"],
   "delete": ["Delete", "删除", "刪除", "削除", "삭제", "Padam"],
   "copyName": ["{{name}} (copy)", "{{name}}（副本）", "{{name}}（副本）", "{{name}}（コピー）", "{{name}}(복사본)", "{{name}} (salinan)"],
   "basic": ["Basic information", "基础信息", "基本資訊", "基本情報", "기본 정보", "Maklumat asas"],

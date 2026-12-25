@@ -53,5 +53,6 @@
   "models.hostModeInvalid": "ホストモードは動的または固定のいずれかです。",
   "models.fixedHostRequired": "固定ホストモードでは実行ホストを 1 台だけ選択してください。",
   "models.cwdFixedOnly": "作業ディレクトリは固定ホストモードでのみ設定できます。",
-  "models.cwdInvalid": "作業ディレクトリは 1024 文字以内の絶対パスにしてください。"
+  "models.cwdInvalid": "作業ディレクトリは 1024 文字以内の絶対パスにしてください。",
+  "models.inUse": "このモデルはエージェントまたはワークフローで使用中です。先に別のモデルへ変更してください。"
 }

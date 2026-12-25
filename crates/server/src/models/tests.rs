@@ -967,3 +967,54 @@ async fn a_fixed_host_model_has_exactly_one_host_and_an_optional_absolute_direct
     .unwrap();
     assert_eq!(legacy.host_mode, "dynamic");
 }
+
+#[tokio::test]
+async fn a_model_is_deleted_only_when_no_agent_uses_it() {
+    use crate::entities::ai_agents;
+    let (_dir, s) = setup().await;
+    manager(&s).await;
+    let created = save(&s, &admin(1), None, body()).await.unwrap();
+    let id: Id = serde_json::from_value(created["id"].clone()).unwrap();
+    let delete = |id: Id| remove(State(s.clone()), admin(1), Path(("1".into(), id)));
+    ai_agents::Entity::insert(
+        ai_agents::Model {
+            id: 778,
+            model_profile_id: i64::from(id),
+            workspace_id: 1,
+            name: "Uses the model".into(),
+            avatar: None,
+            role: String::new(),
+            description: String::new(),
+            runtime: "claude".into(),
+            model: String::new(),
+            host_id: 0,
+            owner_id: 1,
+            cwd: String::new(),
+            system_prompt: String::new(),
+            permission: "read_only".into(),
+            visibility: "owner".into(),
+            state: "enabled".into(),
+            revision_id: 0,
+            version: 1,
+            created_at: 0,
+            updated_at: 0,
+        }
+        .into_active_model(),
+    )
+    .exec(&s.db)
+    .await
+    .unwrap();
+    assert_eq!(delete(id).await.unwrap_err().0, StatusCode::CONFLICT);
+    ai_agents::Entity::delete_by_id(778)
+        .exec(&s.db)
+        .await
+        .unwrap();
+    delete(id).await.unwrap();
+    assert_eq!(delete(id).await.unwrap_err().0, StatusCode::NOT_FOUND);
+    // Another workspace's model is not found rather than refused.
+    let other = crate::agents::tests::test_cli_model(2, "codex");
+    assert_eq!(
+        delete(other.into()).await.unwrap_err().0,
+        StatusCode::NOT_FOUND
+    );
+}

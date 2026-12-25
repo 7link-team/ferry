@@ -131,18 +131,21 @@ export function variablesLists({
       ],
       actions: [
         {
+          kind: "view",
           label: "查看",
           labelKey: "common-domain:common.view",
           permission: "variables.read",
           to: (row) => ({ id: row.id, mode: "view" }),
         },
         {
+          kind: "edit",
           label: "编辑",
           labelKey: "common-domain:common.edit",
           permission: "variables.update",
           to: (row) => ({ id: row.id, mode: "edit" }),
         },
         {
+          kind: "delete",
           label: "删除",
           labelKey: "common-domain:common.delete",
           permission: "variables.delete",
@@ -164,6 +167,8 @@ export function variablesForms({
     variables: form({
       resource: "variables",
       heading: (row: Variable) => row.name,
+      // The name is what scripts read, so it stays a valid identifier.
+      clone: { values: (row: Variable) => ({ name: `${row.name}_COPY` }) },
       blank: {
         name: "",
         scope: "global",

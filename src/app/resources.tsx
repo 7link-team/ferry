@@ -59,6 +59,7 @@ import {
 } from "../features/workspaces/resource-config";
 import type { AnyRow } from "../shared/resources/config";
 import type { FormConfig, ListConfig, Option } from "../shared/resources/types";
+import { withStandardActions } from "../shared/resources/standard-actions";
 import { exportResources, importResources } from "./resources/ResourceTransfer";
 import { href, navigate } from "./router";
 import { ResourceTable } from "./resources/ResourceTable";
@@ -100,11 +101,12 @@ export function listConfigs(
     ...modelsLists(context),
     ...conversationLists(context),
   };
+  const forms = formConfigs(workspace, permissions);
   return Object.fromEntries(
     Object.entries(configs).map(([key, config]) => [
       key,
       {
-        ...config,
+        ...withStandardActions(config, forms[key] ?? forms[config.resource]),
         toolbar: {
           ...config.toolbar,
           import: !config.endpoint && importResources.has(config.resource),

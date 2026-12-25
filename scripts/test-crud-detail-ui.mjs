@@ -39,7 +39,7 @@ try {
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),tab+' view overflow '+width);
     await page.screenshot({path:join(work,`${tab}-view-${width}.png`),fullPage:true});
     await page.evaluate(() => document.documentElement.dataset.navigationToken = 'preserve-document');
-    await form.getByRole('link',{name:'编辑',exact:true}).click();
+    await page.getByRole('link',{name:'编辑',exact:true}).click();
     await page.locator('button[type=submit]').last().waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.dataset.navigationToken), 'preserve-document', 'edit must not reload the document');
     assert(new URL(page.url()).pathname.endsWith('/edit'));assert.equal(new URL(page.url()).searchParams.get('tab'),tab);
@@ -60,7 +60,7 @@ try {
     report.checks.push(`${tab}: ${width}px read-only, URL edit, reload, cancel restores tab and at, no overflow`);
   }
   // A stale writer stays on the editor with its draft; the server refuses the transition.
-  await page.goto(origin+'/zh-CN'+views[0][1]);await page.locator('form.resource-detail').getByRole('link',{name:'编辑',exact:true}).click();
+  await page.goto(origin+'/zh-CN'+views[0][1]);await page.getByRole('link',{name:'编辑',exact:true}).click();
   await page.locator('input[name=name]').fill('Draft retained after conflict');
   const endpoint=root+'/code-insights/'+insight.id,beforeConflict=await api(endpoint);
   await api(endpoint,{...beforeConflict,name:'Concurrent change'},'PATCH');
@@ -72,7 +72,7 @@ try {
   report.checks.push('Real optimistic conflict: 409, draft and edit URL retained, error visible, cancel returns safely');
   // A real write must return to the detail, preserve unrelated fields and use a current version.
   for(const [tab,path] of views){
-    await page.goto(origin+'/zh-CN'+path);await page.locator('form.resource-detail').getByRole('link',{name:'编辑',exact:true}).click();
+    await page.goto(origin+'/zh-CN'+path);await page.getByRole('link',{name:'编辑',exact:true}).click();
     await page.locator('button[type=submit]').last().waitFor();
     const endpoint=tab==='monitoring'?monitorPath:root+'/code-insights/'+insight.id;
     const before=await api(endpoint);

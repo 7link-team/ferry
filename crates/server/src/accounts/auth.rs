@@ -911,7 +911,7 @@ pub struct ProfileUpdate {
 
 /// Name, login email and password of the signed-in user. Changing the email or
 /// the password needs the current password and signs out every other session;
-/// nobody else can change them, so an administrator cannot take an account over.
+/// a platform administrator does it for someone else in `platform::update_user`.
 pub async fn update_profile(
     State(s): State<AppState>,
     account: Account,

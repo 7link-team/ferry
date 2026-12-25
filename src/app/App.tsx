@@ -260,6 +260,8 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
   const group = findGroup(route.group)!;
   const item = findItem(route.group, route.item)!;
 
+  const cloning = route.mode === "new" && new URLSearchParams(location.search).has("copy");
+
   const canVisit = (i: NavItem) => (!i.permission || permissions.has(i.permission)) && (i.requires ?? []).every(permission => permissions.has(permission));
   const menuTarget = (g: NavGroup, i: NavItem) => canVisit(i) ? i : g.items.find(child => child.parent === i.key && canVisit(child)) ?? i;
   const menuVisible = (g: NavGroup, i: NavItem) => !i.hidden && (canVisit(i) || g.items.some(child => child.parent === i.key && canVisit(child)));
@@ -410,7 +412,7 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
                 <>
                   <li aria-hidden>/</li>
                   <li aria-current="page" className="text-foreground">
-                    {route.mode === "new" ? item.resource === "hosts" ? commonText("common.add") : commonText("common.create") : route.mode === "edit" ? commonText("common.edit") : commonText("common.details")}
+                    {route.mode === "new" ? cloning ? commonText("common.clone") : item.resource === "hosts" ? commonText("common.add") : commonText("common.create") : route.mode === "edit" ? commonText("common.edit") : commonText("common.details")}
                   </li>
                 </>
               )}
@@ -419,7 +421,7 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
           <div className="mt-1.5 mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <h1 className="text-xl font-semibold">
             {item.label}
-            {route.mode === "new" && (item.resource === "hosts" ? commonText("shell.addSuffix") : commonText("shell.createSuffix"))}
+            {route.mode === "new" && (cloning ? commonText("shell.cloneSuffix") : item.resource === "hosts" ? commonText("shell.addSuffix") : commonText("shell.createSuffix"))}
             {route.mode === "edit" && commonText("shell.editSuffix")}
             </h1>
             {!current.timezone && permissions.has("settings.update") && <a className="text-sm font-normal text-muted-foreground underline max-sm:hidden" title={commonText("resource-domain:workspace.unconfirmedNotice")} aria-label={`${commonText("resource-domain:workspace.settings")}: ${commonText("resource-domain:workspace.unconfirmedNotice")}`} href={href({ workspace: current.id, group: "ops", item: "workspace-settings", id: "1", mode: "edit" }, {})}>{commonText("resource-domain:workspace.timezone")} · {commonText("resource-domain:workspace.unconfirmed")}</a>}

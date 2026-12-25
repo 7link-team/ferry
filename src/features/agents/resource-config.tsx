@@ -1,4 +1,3 @@
-import { Eye, Pencil } from "lucide-react";
 import { AvatarEditor, IdentityAvatar, type AvatarValue } from "../../shared/ui/identity-avatar";
 import { AgentPrompt } from "./AgentPrompt";
 import { useEffect, useState } from "react";
@@ -14,7 +13,7 @@ import {
   SelectValue,
 } from "../../shared/ui/select";
 import { commonText as t } from "../../shared/i18n/i18n";
-import { base, getResource, listResource, named } from "../../shared/api/resource";
+import { base, deleteResource, getResource, listResource, named } from "../../shared/api/resource";
 import {
   form,
   list,
@@ -294,7 +293,7 @@ function AgentHostPin({
   );
 }
 export function agentsLists(
-  _: ResourceConfigContext,
+  { workspace }: ResourceConfigContext,
 ): Record<string, ListConfig<AnyRow>> {
   return {
     "ai-agents": list<Agent>({
@@ -346,17 +345,25 @@ export function agentsLists(
       ],
       actions: [
         {
+          kind: "view",
           label: "View",
-          icon: <Eye className="size-4" />,
           labelKey: "common-domain:common.view",
           to: (r) => ({ id: r.id, mode: "view" }),
         },
         {
+          kind: "edit",
           label: "Edit",
-          icon: <Pencil className="size-4" />,
           labelKey: "common-domain:common.edit",
           permission: "ai-agents.update",
           to: (r) => ({ id: r.id, mode: "edit" }),
+        },
+        {
+          kind: "delete",
+          label: "Delete",
+          labelKey: "common-domain:common.delete",
+          permission: "ai-agents.delete",
+          destructive: true,
+          action: (r) => deleteResource(workspace, "ai-agents", r.id),
         },
       ],
       toolbar: { import: false, export: false },

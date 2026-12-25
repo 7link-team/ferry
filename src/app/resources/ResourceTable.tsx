@@ -38,7 +38,6 @@ History,
 LayoutTemplate,
 List,
 Loader2,
-Pencil,
 Play,
 PlugZap,
 Plus,
@@ -63,6 +62,7 @@ type Envelope,
 } from "../../shared/api/resource";
 import { AutoField,AutoForm } from "../../shared/forms/auto-form";
 import type { ListConfig,Option,RowAction } from "../../shared/resources/types";
+import { kindIcon,kindOrder } from "../../shared/resources/standard-actions";
 import { AutoTable } from "../../shared/tables/auto-table";
 import { Button } from "../../shared/ui/button";
 import { DeleteConfirmDialog } from "../../shared/ui/DeleteConfirmDialog";
@@ -90,7 +90,7 @@ import { ResourceTransfer } from "./ResourceTransfer";
 const REFRESH_KEY = (resource: string) => `ferry.refresh.${resource}`;
 
 function actionIcon(label: string): ReactNode {
-  const Icon = label.startsWith("查看") ? Eye : label.startsWith("编辑") ? Pencil :
+  const Icon = label.startsWith("查看") ? Eye :
     /删除|移除|清除/.test(label) ? Trash2 : label.includes("复制") ? Copy :
     label.includes("测试") ? PlugZap : /同步|刷新|重启/.test(label) ? RotateCw :
     /执行|运行|触发|部署/.test(label) ? Play : label.includes("目录") ? FolderOpen :
@@ -99,13 +99,6 @@ function actionIcon(label: string): ReactNode {
     label.includes("角色") ? Users : label.includes("核实") ? ShieldCheck :
     label.includes("恢复") ? RefreshCw : Ellipsis;
   return <Icon className="size-4" />;
-}
-
-function actionOrder(label: string) {
-  if (label === "查看") return 1;
-  if (label === "编辑") return 2;
-  if (/^(删除|移除)/.test(label)) return 3;
-  return 0;
 }
 
 function rowName(row: unknown, fallback: string) {
@@ -297,7 +290,7 @@ export function ResourceTable<T>({
 
   const visibleActions = (config.actions ?? []).filter(
     (action) => !action.permission || permissions.has(action.permission),
-  ).sort((a, b) => actionOrder(a.label) - actionOrder(b.label));
+  ).sort((a, b) => kindOrder(a.kind) - kindOrder(b.kind));
   const detailAction = (row: T) => {
     const available = visibleActions.filter(action => action.to && (!action.when || action.when(row)) && !action.disabled?.(row));
     return available.find(action => action.to!(row).mode === "view")
@@ -354,7 +347,7 @@ export function ResourceTable<T>({
                                 key={configText(action.label, action.labelKey)}
                                 label={configText(action.label, action.labelKey)}
                                 showLabel={labels || action.showLabel}
-                                icon={busyActions.has(JSON.stringify([config.resource, key, action.label])) ? <Loader2 className="size-4 animate-spin" /> : action.icon ?? actionIcon(action.label)}
+                                icon={busyActions.has(JSON.stringify([config.resource, key, action.label])) ? <Loader2 className="size-4 animate-spin" /> : kindIcon(action.kind) ?? action.icon ?? actionIcon(action.label)}
                                 newTab={action.newTab}
                                 disabled={busy || busyActions.has(JSON.stringify([config.resource, key, action.label])) || action.disabled?.(row)}
                                 loading={busyActions.has(JSON.stringify([config.resource, key, action.label]))}

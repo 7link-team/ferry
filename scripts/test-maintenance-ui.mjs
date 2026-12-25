@@ -176,7 +176,7 @@ try {
   await p.getByLabel('选项 1 值',{exact:true}).fill('one');
   await p.getByLabel('选项 1 显示名称',{exact:true}).fill('One');
   await p.getByRole('button',{name:'创建',exact:true}).click();
-  await p.getByRole('row').filter({hasText:'UI dictionary'}).getByRole('link',{name:'复制',exact:true}).click();
+  await p.getByRole('row').filter({hasText:'UI dictionary'}).getByRole('link',{name:'克隆',exact:true}).click();
   assert.equal(await p.getByRole('textbox',{name:'标识',exact:true}).inputValue(),'custom-copy');
   await p.getByRole('button',{name:'创建',exact:true}).click();
   await p.getByRole('row').filter({hasText:'custom-copy'}).getByRole('button',{name:'删除',exact:true}).click();

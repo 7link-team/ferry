@@ -79,14 +79,14 @@ try {
     }
     if (app) await p.getByRole('button',{name:'创建',exact:true}).click();
     let row=p.getByRole('row').filter({hasText:name});
-    await row.getByRole('link',{name:'复制',exact:true}).click();
+    await row.getByRole('link',{name:'克隆',exact:true}).click();
     await p.locator('[data-auto-field="name"] input').fill(name+' copy');
     await p.getByRole('button',{name:'创建',exact:true}).click();
     await p.getByRole('row').filter({hasText:name+' copy'}).getByRole('link',{name:'编辑',exact:true}).click();
     await p.locator('[data-auto-field="name"] input').fill(name+' edited');
     await p.getByRole('button',{name:'保存',exact:true}).click();
-    await p.getByRole('row').filter({hasText:name+' edited'}).getByRole('button',{name:'删除模板',exact:true}).click();
-    await p.getByRole('dialog').getByRole('button',{name:'确认删除模板',exact:true}).click();
+    await p.getByRole('row').filter({hasText:name+' edited'}).getByRole('button',{name:'删除',exact:true}).click();
+    await p.getByRole('dialog').getByRole('button',{name:'确认删除',exact:true}).click();
     await p.waitForFunction(text=>!document.body.innerText.includes(text),name+' edited');
     row=p.getByRole('row').filter({hasText:name});
     await row.getByRole('link',{name:'使用模板',exact:true}).click();
@@ -288,8 +288,8 @@ try {
   }
   await p.setViewportSize({width:1280,height:960});
   await p.goto(configURL);
-  await p.getByRole('row').filter({hasText:'Runtime file'}).getByRole('button',{name:'删除模板',exact:true}).click();
-  await p.getByRole('dialog').getByRole('button',{name:'确认删除模板',exact:true}).click();
+  await p.getByRole('row').filter({hasText:'Runtime file'}).getByRole('button',{name:'删除',exact:true}).click();
+  await p.getByRole('dialog').getByRole('button',{name:'确认删除',exact:true}).click();
   await p.waitForFunction(()=>!document.body.innerText.includes('Runtime file'));
   console.log('PASS configuration template UI create/edit/delete with plain text content');
   assert.deepEqual(errors,[]);

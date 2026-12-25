@@ -57,7 +57,7 @@ export function ApplicationCreate({ workspace, permissions, config, navigation }
       <BlueprintWizard key={`${blueprint.id}/${blueprint.version}`} workspace={workspace} templateId={blueprint.id} version={blueprint.version}
         permissions={permissions} navigation={navigation} onCancel={() => navigation.navigate({ item: "apps", mode: "list" }, {})} />
     </> : <ResourceForm key={generation} config={config} workspace={workspace} permissions={permissions}
-      createInPlace onSaved={id => { if (id) navigation.navigate({ group: "deploy", item: "apps", id, mode: "view" }, {}); }}
+      createInPlace cloneFrom={query.get("copy") ?? undefined} onSaved={id => { if (id) navigation.navigate({ group: "deploy", item: "apps", id, mode: "view" }, {}); }}
       templatePresentation="page" onSelectTemplate={select} />}
   </div>;
 }

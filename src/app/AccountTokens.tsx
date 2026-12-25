@@ -10,10 +10,32 @@ import { Input } from "../shared/ui/input";
 import { InlineAlert } from "../shared/ui/inline-alert";
 import { SecurityDialog } from "./AccountOtp";
 
-type Token = { id: string; name: string; workspace_id: string; prefix: string; expires_at: number; last_used_at: number; created_at: number };
+export type Token = { id: string; name: string; workspace_id: string; prefix: string; expires_at: number; last_used_at: number; created_at: number };
 type Created = Token & { token: string };
 const EXPIRY_DAYS = [7, 30, 90, 365];
 const selectClass = "min-h-11 w-full min-w-0 rounded-md border border-input bg-background px-3 text-sm";
+
+const dates = (value: number, empty: string) => value ? formatDate(value, null) : empty;
+
+/** Active tokens, never their values; `onRevoke` ends one. Shared with the platform's user page. */
+export function TokenRows({ items, workspaceName, onRevoke }: { items: Token[]; workspaceName: (id: string) => string; onRevoke: (item: Token) => void }) {
+  return <ul className="grid min-w-0 gap-2">
+    {items.map(item => <li key={item.id} className="flex min-w-0 flex-col gap-3 rounded-md border p-3 sm:flex-row sm:items-center">
+      <div className="min-w-0 flex-1 space-y-1">
+        <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+          <span className="min-w-0 break-words font-medium [overflow-wrap:anywhere]">{item.name}</span>
+          <code className="break-all rounded bg-muted px-1.5 py-0.5 text-xs">{item.prefix}…</code>
+        </p>
+        <dl className="grid grid-cols-1 gap-x-4 gap-y-1 text-xs text-muted-foreground sm:grid-cols-3">
+          <div className="min-w-0"><dt className="inline">{t("security:tokenWorkspace")}: </dt><dd className="inline break-words">{workspaceName(item.workspace_id)}</dd></div>
+          <div className="min-w-0"><dt className="inline">{t("security:expires")}: </dt><dd className="inline">{item.expires_at && item.expires_at <= Date.now() ? t("security:expired") : dates(item.expires_at, t("security:never"))}</dd></div>
+          <div className="min-w-0"><dt className="inline">{t("security:lastUsed")}: </dt><dd className="inline">{dates(item.last_used_at, t("security:neverUsed"))}</dd></div>
+        </dl>
+      </div>
+      <Button type="button" variant="outline" className="min-h-11 shrink-0 self-start sm:self-center" onClick={() => onRevoke(item)}>{t("security:revokeToken")}</Button>
+    </li>)}
+  </ul>;
+}
 
 /** Personal API tokens: the secret is kept in component memory only until the dialog closes. */
 export function AccountTokens({ workspaces }: { workspaces: { id: string; name: string }[] }) {
@@ -55,28 +77,12 @@ export function AccountTokens({ workspaces }: { workspaces: { id: string; name: 
       }
     } catch (cause) { setError(errorText(cause)); } finally { setBusy(false); }
   };
-  const dates = (value: number, empty: string) => value ? formatDate(value, null) : empty;
   return <div className="min-w-0 space-y-3">
     <p className="break-words text-sm text-muted-foreground [overflow-wrap:anywhere]">{t("security:tokensHelp")}</p>
     {loadError ? <div role="alert" className="space-y-2"><p className="text-sm text-destructive">{loadError}</p><Button type="button" variant="outline" className="min-h-11" onClick={() => setAttempt(n => n + 1)}>{t("security:retry")}</Button></div>
       : !items ? <div role="status" aria-label={t("security:loading")} className="h-20 animate-pulse rounded-md bg-muted" />
       : items.length === 0 ? <p className="rounded-md border border-dashed p-3 text-sm text-muted-foreground">{t("security:tokensEmpty")}</p>
-      : <ul className="grid min-w-0 gap-2">
-        {items.map(item => <li key={item.id} className="flex min-w-0 flex-col gap-3 rounded-md border p-3 sm:flex-row sm:items-center">
-          <div className="min-w-0 flex-1 space-y-1">
-            <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-              <span className="min-w-0 break-words font-medium [overflow-wrap:anywhere]">{item.name}</span>
-              <code className="break-all rounded bg-muted px-1.5 py-0.5 text-xs">{item.prefix}…</code>
-            </p>
-            <dl className="grid grid-cols-1 gap-x-4 gap-y-1 text-xs text-muted-foreground sm:grid-cols-3">
-              <div className="min-w-0"><dt className="inline">{t("security:tokenWorkspace")}: </dt><dd className="inline break-words">{workspaceName(item.workspace_id)}</dd></div>
-              <div className="min-w-0"><dt className="inline">{t("security:expires")}: </dt><dd className="inline">{item.expires_at && item.expires_at <= Date.now() ? t("security:expired") : dates(item.expires_at, t("security:never"))}</dd></div>
-              <div className="min-w-0"><dt className="inline">{t("security:lastUsed")}: </dt><dd className="inline">{dates(item.last_used_at, t("security:neverUsed"))}</dd></div>
-            </dl>
-          </div>
-          <Button type="button" variant="outline" className="min-h-11 shrink-0 self-start sm:self-center" onClick={() => { setError(""); setMode(item); }}>{t("security:revokeToken")}</Button>
-        </li>)}
-      </ul>}
+      : <TokenRows items={items} workspaceName={workspaceName} onRevoke={item => { setError(""); setMode(item); }} />}
     <div className="flex flex-wrap items-center gap-3">
       <Button type="button" className="min-h-11" disabled={!workspaces.length} onClick={open}>{t("security:createToken")}</Button>
       {!workspaces.length && <span className="text-sm text-muted-foreground">{t("security:noWorkspaces")}</span>}

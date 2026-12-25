@@ -22,10 +22,9 @@ export function typedResourceList(workspace: string, resource: Resource): ListCo
       { key: "builtin", label: "来源", labelKey: "typed-domain:source", render: row => row.builtin ? typedText("builtin") : typedText("custom") },
     ],
     actions: [
-      { label: "查看", labelKey: "typed-domain:view", to: row => ({ id: row.id, mode: "view" }) },
-      { label: "编辑", labelKey: "typed-domain:edit", permission: `${resource}.update`, when: row => !obsoletePipelineSetting(resource, row), to: row => ({ id: row.id, mode: "edit" }) },
-      { label: "复制", labelKey: "typed-domain:copy", permission: `${resource}.create`, to: () => ({ mode: "new" }), query: row => ({ copy: row.id }) },
-      { label: "删除", labelKey: "typed-domain:delete", permission: `${resource}.delete`, when: row => !row.builtin, destructive: true, action: row => deleteResource(workspace, resource, row.id) },
+      { kind: "view", label: "查看", labelKey: "typed-domain:view", to: row => ({ id: row.id, mode: "view" }) },
+      { kind: "edit", label: "编辑", labelKey: "typed-domain:edit", permission: `${resource}.update`, when: row => !obsoletePipelineSetting(resource, row), to: row => ({ id: row.id, mode: "edit" }) },
+      { kind: "delete", label: "删除", labelKey: "typed-domain:delete", permission: `${resource}.delete`, when: row => !row.builtin, destructive: true, action: row => deleteResource(workspace, resource, row.id) },
     ],
     toolbar: { import: true, export: true },
   };

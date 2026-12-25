@@ -1,5 +1,5 @@
 import { Dialog } from "radix-ui";
-import { Bot, GitBranch, MessageSquare, Plus, UserPlus, Workflow, X } from "lucide-react";
+import { Bot, CopyPlus, GitBranch, MessageSquare, Plus, UserPlus, Workflow, X } from "lucide-react";
 import { cn } from "cn";
 import { currentLocale, localizedPath } from "../../shared/i18n/locale";
 import { useCallback, useEffect, useState } from "react";
@@ -8,6 +8,7 @@ import { errorText } from "../../shared/api/api";
 import { useAutoRefresh } from "../../shared/api/use-auto-refresh";
 import { commonText } from "../../shared/i18n/i18n";
 import { formatDate, useWorkspaceTimezone } from "../../shared/timezone";
+import { copyName } from "../../shared/resources/standard-actions";
 import { Button } from "../../shared/ui/button";
 import { DeleteConfirmDialog } from "../../shared/ui/DeleteConfirmDialog";
 import { InlineAlert } from "../../shared/ui/inline-alert";
@@ -47,11 +48,11 @@ export function runHref(workspace: string, run: NonNullable<WorkItem["runs"]>[nu
 /** What a sub-item of `kind` may be (the breakdown tree's rules). */
 export const childKinds = (kind: Kind): Kind[] => kind === "goal" ? ["goal", "requirement", "task", "defect"] : kind === "requirement" ? ["requirement", "task", "defect"] : ["task", "defect"];
 
-export function WorkItemDrawer({ workspace, id, create, permissions, parents, milestones = [], iterations = [], assignees, schemes = [], conversationHref, docHref, onClose, onChanged, openItem, createChild, me }: {
+export function WorkItemDrawer({ workspace, id, create, permissions, parents, milestones = [], iterations = [], assignees, schemes = [], conversationHref, docHref, onClose, onChanged, openItem, createChild, clone, me }: {
   workspace: string;
   /** Existing item, or null with `create` for a new one. */
   id: string | null;
-  create?: { kind: Kind; parent_id?: string; due_date?: string };
+  create?: { kind: Kind; parent_id?: string; due_date?: string; /** Start from this item's values. */ copy_of?: string };
   permissions: Set<string>;
   /** Goals and requirements, for the parent field. */
   parents: WorkItem[];
@@ -69,6 +70,8 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
   openItem?: ((id: string) => void) | undefined;
   /** Start a new sub-item of `parent`. */
   createChild?: ((kind: Kind, parent: string) => void) | undefined;
+  /** Start a new item from this one. */
+  clone?: ((item: WorkItem) => void) | undefined;
   /** The signed-in user, for claiming an item that waits for a person. */
   me?: string | undefined;
 }) {
@@ -100,6 +103,16 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
     } catch (failure) { setError(errorText(failure)); }
   }, [workspace, id]);
   useEffect(() => { void load(); }, [load]);
+  const source = id ? undefined : create?.copy_of;
+  const [copying, setCopying] = useState(!!source);
+  useEffect(() => {
+    if (!source) return;
+    let live = true;
+    // What the work is, not how far it got: the clone starts open and unblocked.
+    collaborationApi.get(workspace, source).then(found => { if (live) setDraft({ ...draftOf(found), title: copyName(found.title, 180), blocked_reason: "" }); }, failure => { if (live) setError(errorText(failure)); })
+      .finally(() => { if (live) setCopying(false); });
+    return () => { live = false; };
+  }, [workspace, source]);
   const parentId = draft.parent_id;
   useEffect(() => {
     if (parentId === "0" || parents.some(p => p.id === parentId)) { setParentItem(null); return; }
@@ -162,7 +175,7 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
           {error && <InlineAlert className="mb-3" onDismiss={() => setError("")}>{error}</InlineAlert>}
-          {id && !item && !error ? <LoadingSkeleton /> : <>
+          {(id && !item && !error) || copying ? <LoadingSkeleton /> : <>
             {item && <div className="mb-3 flex flex-wrap items-center gap-2">
               <BlockedBadge blocked={item.blocked} />
               <AttentionBadge item={item} />
@@ -253,6 +266,7 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
         </div>
         {editable && <div className="flex flex-wrap justify-end gap-2 border-t px-4 py-3 pb-[max(.75rem,env(safe-area-inset-bottom))]">
           {item && permissions.has("collaboration.delete") && <Button variant="outline" className="mr-auto min-h-11 text-destructive md:min-h-9" disabled={busy} onClick={() => setDeleting(true)}>{commonText("common.delete")}</Button>}
+          {item && clone && permissions.has("collaboration.create") && <Button variant="outline" className="min-h-11 md:min-h-9" disabled={busy || dirty} onClick={() => clone(item)}><CopyPlus className="size-4" />{commonText("common.clone")}</Button>}
           <Button variant="outline" className="min-h-11 md:min-h-9" disabled={busy} onClick={onClose}>{commonText("common.cancel")}</Button>
           {missing && <p role="status" data-missing-field className="mr-auto self-center text-sm text-destructive">{ct("fieldRequired", { name: missing.name })}</p>}
           <Button className="min-h-11 md:min-h-9" disabled={busy || !draft.title.trim() || !!missing || (!!item && !dirty)} onClick={() => void save()}>{commonText("common.save")}</Button>

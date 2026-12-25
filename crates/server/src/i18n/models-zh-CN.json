@@ -53,5 +53,6 @@
   "models.hostModeInvalid": "主机模式只能是动态主机或固定主机。",
   "models.fixedHostRequired": "固定主机模式需要且只能选择一台执行主机。",
   "models.cwdFixedOnly": "只有固定主机模式可以设置工作目录。",
-  "models.cwdInvalid": "工作目录必须是绝对路径，最多 1024 个字符。"
+  "models.cwdInvalid": "工作目录必须是绝对路径，最多 1024 个字符。",
+  "models.inUse": "仍有智能体或工作流在使用该模型，请先改用其他模型再删除。"
 }

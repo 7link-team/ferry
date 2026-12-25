@@ -71,6 +71,7 @@ export const templateList = (
     ],
     actions: [
       {
+        kind: "view",
         label: "查看",
         labelKey: "common-domain:common.view",
         to: (r) => ({ id: r.id, mode: "view" }),
@@ -86,21 +87,16 @@ export const templateList = (
           : { template: r.id },
       },
       {
-        label: "复制",
-        labelKey: "resource-domain:resource.copy",
-        permission: `${resource}.create`,
-        to: () => ({ mode: "new" }),
-        query: (r) => ({ copy: r.id }),
-      },
-      {
+        kind: "edit",
         label: "编辑",
         labelKey: "common-domain:common.edit",
         permission: `${resource}.update`,
         to: (r) => ({ id: r.id, mode: "edit" }),
       },
       {
-        label: "删除模板",
-        labelKey: "resource-domain:template.delete",
+        kind: "delete",
+        label: "删除",
+        labelKey: "common-domain:common.delete",
         permission: `${resource}.delete`,
         destructive: true,
         action: (r) => deleteResource(workspace, resource, r.id),
