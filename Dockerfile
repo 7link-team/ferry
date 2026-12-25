@@ -38,6 +38,8 @@ COPY src/shared/i18n/locales ./src/shared/i18n/locales
 COPY examples/workflow-extensions/public-repository.json ./examples/workflow-extensions/public-repository.json
 # Marketplace tests embed the official index with include_str!.
 COPY marketplace/index.json ./marketplace/index.json
+# The engine tests check the same converted pipelines as the web tests.
+COPY src/features/pipelines/convert/fixtures/converted ./src/features/pipelines/convert/fixtures/converted
 COPY desktop/tauri.conf.json ./desktop/tauri.conf.json
 COPY scripts/runner-install.sh scripts/runner-install.ps1 ./scripts/
 COPY --from=web /build/dist ./dist
