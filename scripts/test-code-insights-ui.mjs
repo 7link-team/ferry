@@ -456,7 +456,8 @@ try {
   const taskStatus = page.getByRole('region', { name: '分析任务状态', exact: true });
   await taskStatus.getByText('12 仓库', { exact: false }).waitFor();
   await taskStatus.locator('summary').filter({ hasText: '各仓库覆盖与任务状态' }).click();
-  await taskStatus.getByRole('button', { name: /定时刷新/ }).click();
+  await taskStatus.getByRole('button', { name: '定时刷新', exact: true }).click();
+  await page.getByRole('menuitem', { name: '关闭自动刷新', exact: true }).click();
   await page.getByRole('tab', { name: '贡献排名', exact: true }).click();
   await page.getByText('300', { exact: true }).first().waitFor();
   await page.waitForTimeout(250);

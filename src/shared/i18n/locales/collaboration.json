@@ -699,7 +699,6 @@
   "automation.runsAs": ["Runs as {{name}}", "以 {{name}} 的身份执行", "以 {{name}} 的身分執行", "{{name}} として実行", "{{name}}(으)로 실행", "Dijalankan sebagai {{name}}"],
   "automation.log": ["Run log", "执行记录", "執行記錄", "実行ログ", "실행 기록", "Log larian"],
   "automation.logEmpty": ["No runs yet.", "还没有执行记录。", "還沒有執行記錄。", "実行はまだありません。", "아직 실행 기록이 없습니다.", "Belum ada larian."],
-  "automation.refresh": ["Refresh", "刷新", "重新整理", "更新", "새로 고침", "Muat semula"],
   "automation.chained": ["step {{depth}} of a chain", "连锁第 {{depth}} 步", "連鎖第 {{depth}} 步", "連鎖の {{depth}} 段目", "연쇄 {{depth}}단계", "langkah {{depth}} rantaian"],
   "automation.result.succeeded": ["Succeeded", "成功", "成功", "成功", "성공", "Berjaya"],
   "automation.result.failed": ["Failed", "失败", "失敗", "失敗", "실패", "Gagal"],

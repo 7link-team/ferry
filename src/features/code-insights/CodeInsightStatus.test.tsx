@@ -62,6 +62,10 @@ async function render(permissions: string[] = ["code-insights.read"]) {
 
 const status = () => host.querySelector('[role="status"]')!.textContent!;
 const button = (name: string) => [...host.querySelectorAll("button")].find(item => item.textContent?.includes(name));
+const choose = async (name: string) => {
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="定时刷新"]')!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 })));
+  await act(async () => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find(item => item.textContent === name)!.click());
+};
 const metric = (label: string) => [...host.querySelectorAll("dt")].find(item => item.textContent === label)?.nextElementSibling?.textContent;
 
 it("keeps source diagnostics collapsed by default while showing the aggregate failure state", async () => {
@@ -79,17 +83,18 @@ it("shows a countdown, pauses polling, preserves expanded diagnostics and update
   detail.sources = [{ repository: "team/project", state: "complete", synced_at: successAt }];
   await render();
   expect(status()).toContain("8 仓库");
-  expect(host.textContent).toContain("15 秒后刷新");
+  expect(host.textContent).toContain("15s");
   const diagnostics = host.querySelector("details")!;
   diagnostics.open = true;
   await act(async () => vi.advanceTimersByTimeAsync(1000));
-  expect(host.textContent).toContain("14 秒后刷新");
-  await act(async () => button("定时刷新")!.click());
+  expect(host.textContent).toContain("14s");
+  await choose("关闭自动刷新");
   const paused = requests.length;
   await act(async () => vi.advanceTimersByTimeAsync(45000));
   expect(requests).toHaveLength(paused);
   detail = { ...detail, repository_count: 12, sources: [{ repository: "team/project", state: "complete", synced_at: checkedAt + 45000 }] };
-  await act(async () => button("定时刷新")!.click());
+  await choose("每 15 秒");
+  await act(async () => vi.advanceTimersByTimeAsync(15000));
   expect(status()).toContain("12 仓库");
   expect(onPublished).toHaveBeenCalledOnce();
   expect(host.querySelector("details")).toBe(diagnostics);

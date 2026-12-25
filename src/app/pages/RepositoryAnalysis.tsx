@@ -1,11 +1,12 @@
 import { useWorkspaceTimezone, dayKey, nextDayAt } from "../../shared/timezone";
-import { useEffect, useMemo, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useAutoRefresh } from "../../shared/api/use-auto-refresh";
+import { RefreshControl } from "../../shared/ui/refresh-control";
 import { useTranslation } from "react-i18next";
 import { analysisConfig, analysisFilters, analysisReport } from "../../features/code-insights/analysis-config";
 import { InsightAnalyzer } from "./InsightAnalyzer";
 import { AnalysisOverview } from "../../features/code-insights/AnalysisOverview";
-import { commonText, insightText } from "../../shared/i18n/i18n";
+import { insightText } from "../../shared/i18n/i18n";
 import { Button } from "../../shared/ui/button";
 import { ResourceForm } from "../resources/ResourceForm";
 import { readFilters, ResourceTable, writeFilters } from "../resources/ResourceTable";
@@ -24,6 +25,9 @@ export function RepositoryAnalysis({ workspace, connectionId, permissions, scope
   const view = report === "overview" || report === "contributors" ? report : "analyzer";
   const [conditions, setConditions] = useState(() => readFilters(filterKeys));
   const [refreshKey, setRefreshKey] = useState(0);
+  const [interval, setIntervalSeconds] = useState(0);
+  const refresh = useCallback(() => setRefreshKey(value => value + 1), []);
+  const remaining = useAutoRefresh(interval, refresh);
   useEffect(() => { if (refreshVersion) setRefreshKey(value => value + 1); }, [refreshVersion]);
   const [utcDay, setUtcDay] = useState(() => dayKey(new Date(), timezone));
   useEffect(() => {
@@ -53,7 +57,7 @@ export function RepositoryAnalysis({ workspace, connectionId, permissions, scope
     <section className={`flex min-w-0 flex-col gap-4 ${fixedAnalyzer ? "min-[75rem]:min-h-0 min-[75rem]:flex-1" : ""}`} aria-label={insightText("贡献分析报告")}>
       <div className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-1 bg-background" aria-label={insightText("报告维度")}>
         {scope === "connection" && analysisViews.map(([key, label]) => <Button key={key} size="sm" variant={view === key ? "secondary" : "ghost"} aria-pressed={view === key} onClick={() => setReport(key)}>{insightText(label)}</Button>)}
-        <Button type="button" size="sm" variant="outline" className="ml-auto" onClick={() => setRefreshKey(value => value + 1)}><RefreshCw />{commonText("common.refresh")}</Button>
+        <div className="ml-auto"><RefreshControl loading={false} interval={interval} remaining={remaining} onRefresh={refresh} onIntervalChange={setIntervalSeconds} /></div>
       </div>
       {view === "overview" ? <AnalysisOverview workspace={workspace} connectionId={connectionId} scope={scope} day={utcDay} conditions={none} refreshKey={refreshKey} onOpen={(_kind, dates) => { commit({ ...conditions, since: dates.since!, until: dates.until! }); setReport("analyzer"); }} />
         : view === "analyzer" ? <InsightAnalyzer workspace={workspace} connectionId={connectionId} scope={scope} conditions={conditions} refreshKey={refreshKey} onChange={commit} />

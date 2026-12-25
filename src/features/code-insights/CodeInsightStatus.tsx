@@ -1,10 +1,12 @@
 import { useWorkspaceTimezone } from "../../shared/timezone";
 import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Clock3, Loader2, RefreshCw } from "lucide-react";
 import { api, errorText } from "../../shared/api/api";
 import { base, createResource } from "../../shared/api/resource";
-import { commonText, insightText } from "../../shared/i18n/i18n";
+import { insightText } from "../../shared/i18n/i18n";
+import { useAutoRefresh } from "../../shared/api/use-auto-refresh";
+import { RefreshControl } from "../../shared/ui/refresh-control";
 import { Button } from "../../shared/ui/button";
 import { analysisState } from "./analysis-config";
 import { time, type Row } from "./config";
@@ -39,44 +41,25 @@ export function CodeInsightStatus({ workspace, insightId, permissions, onConfigu
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
   const [checkedAt, setCheckedAt] = useState(0);
-  const [autoRefresh, setAutoRefresh] = useState(true);
-  const [remaining, setRemaining] = useState(15);
+  const [interval, setIntervalSeconds] = useState(15);
   const [refreshing, setRefreshing] = useState(false);
   const previousSuccess = useRef("");
   useEffect(() => { previousSuccess.current = ""; }, [workspace, insightId]);
   useEffect(() => {
-    let live = true;
-    let timer = 0;
-    let countdown = 0;
     const controller = new AbortController();
-    const read = async () => {
-      if (!live) return;
-      setRefreshing(true);
-      try {
-        const next = await api<Row>(`${base(workspace, "code-insights")}/${encodeURIComponent(insightId)}`, { signal: controller.signal });
-        if (!live) return;
-        const success = JSON.stringify((next.sources as Row[] | undefined ?? []).map(source => [source.repository, source.synced_at]));
-        if (previousSuccess.current && previousSuccess.current !== success) onPublished();
-        previousSuccess.current = success;
-        setRow(next); setCheckedAt(Date.now()); setError("");
-      } catch (cause) { if (live && !controller.signal.aborted) setError(errorText(cause)); }
-      if (live) {
-        setRefreshing(false);
-        setRemaining(15);
-        if (autoRefresh) {
-          countdown = window.setInterval(() => { if (!document.hidden) setRemaining(value => Math.max(0, value - 1)); }, 1000);
-          const tick = () => {
-            if (document.hidden) { timer = window.setTimeout(tick, 1000); return; }
-            clearInterval(countdown);
-            void read();
-          };
-          timer = window.setTimeout(tick, 15000);
-        }
-      }
-    };
-    void read();
-    return () => { live = false; controller.abort(); clearTimeout(timer); clearInterval(countdown); };
-  }, [workspace, insightId, revision, onPublished, autoRefresh]);
+    setRefreshing(true);
+    void api<Row>(`${base(workspace, "code-insights")}/${encodeURIComponent(insightId)}`, { signal: controller.signal }).then(next => {
+      if (controller.signal.aborted) return;
+      const success = JSON.stringify((next.sources as Row[] | undefined ?? []).map(source => [source.repository, source.synced_at]));
+      if (previousSuccess.current && previousSuccess.current !== success) onPublished();
+      previousSuccess.current = success;
+      setRow(next); setCheckedAt(Date.now()); setError("");
+    }).catch(cause => { if (!controller.signal.aborted) setError(errorText(cause)); })
+      .finally(() => { if (!controller.signal.aborted) setRefreshing(false); });
+    return () => controller.abort();
+  }, [workspace, insightId, revision, onPublished]);
+  const poll = useCallback(() => setRevision(value => value + 1), []);
+  const remaining = useAutoRefresh(interval, poll, refreshing);
   const sources = (row?.sources ?? []) as Row[];
   const active = sources.filter(source => ["running", "queued", "retry_wait"].includes(sourceTaskState(source)));
   const running = active.some(source => sourceTaskState(source) === "running");
@@ -96,9 +79,7 @@ export function CodeInsightStatus({ workspace, insightId, permissions, onConfigu
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="min-w-0"><h2 className="truncate text-lg font-semibold">{String(row?.name ?? insightText("代码洞察"))}</h2>{!row ? error ? null : <LoadingSkeleton variant="inline" className="mt-1" label={insightText("正在加载分析状态")} /> : <p role="status" className="mt-1 flex items-center gap-2 text-sm"><Icon className={`size-4 shrink-0 ${running ? "animate-spin" : ""}`} />{insightText(status)}{row && <span className="text-muted-foreground">· {Number(row.repository_count ?? sources.length)} {insightText("仓库")}</span>}</p>}</div>
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="outline" aria-pressed={autoRefresh} onClick={() => setAutoRefresh(value => !value)}>{commonText("table.autoRefresh")} · {autoRefresh ? insightText("已启用") : insightText("已停用")}</Button>
-        {autoRefresh && <span className="text-xs tabular-nums text-muted-foreground">{refreshing ? insightText("正在更新数据…") : insightText("{{seconds}} 秒后刷新", { seconds: remaining })}</span>}
-        <Button size="sm" variant="ghost" disabled={refreshing} onClick={() => { setRevision(value => value + 1); onPublished(); }}><RefreshCw className={refreshing ? "animate-spin" : ""} />{commonText("common.refresh")}</Button>
+        <RefreshControl loading={refreshing} interval={interval} remaining={remaining} onRefresh={() => { poll(); onPublished(); }} onIntervalChange={setIntervalSeconds} />
         {permissions.has("code-insights.sync") && <Button size="sm" variant="outline" disabled={busy} onClick={() => void retry()}><RefreshCw className={busy ? "animate-spin" : ""} />{insightText("重新核对 / 重试同步")}</Button>}{onConfigure && <Button size="sm" variant="ghost" onClick={onConfigure}>{insightText("配置与同步")}</Button>}</div>
     </div>
     {error && <InlineAlert>{error}</InlineAlert>}

@@ -1,12 +1,12 @@
 import { AutoForm } from "../shared/forms/auto-form";
 import { LoadingSkeleton } from "../shared/ui/loading-skeleton";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { RefreshCw } from "lucide-react";
 import { api, errorText } from "../shared/api/api";
 import { useAutoRefresh } from "../shared/api/use-auto-refresh";
 import { commonText, useCommonTranslation } from "../shared/i18n/i18n";
 import { AutoTable } from "../shared/tables/auto-table";
 import { Button } from "../shared/ui/button";
+import { RefreshControl } from "../shared/ui/refresh-control";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../shared/ui/tabs";
 import { Input } from "../shared/ui/input";
 import { useQueryValue, useScrollSync } from "./router";
@@ -114,9 +114,7 @@ export function PlatformMonitor({ section }: { section: string }) {
       <div className="flex flex-wrap items-center gap-3">
         <h3 className="mr-auto font-semibold">{t(active)}</h3>
         {["files", "usage"].includes(active) && <select className="h-9 rounded-md border bg-background px-3 text-sm" aria-label={t("period")} value={period} onChange={event => setPeriod(event.target.value)}>{["day", "week", "month", "quarter", "year"].map(key => <option key={key} value={key}>{t(key)}</option>)}</select>}
-        {!(active==="database"&&tab==="tables")&&<><Button variant="outline" size="sm" disabled={pending} onClick={() => void load()}><RefreshCw className={`size-4 ${pending ? "animate-spin" : ""}`} />{commonText("common.refresh")}</Button>
-        <select className="h-9 rounded-md border bg-background px-3 text-sm" aria-label={commonText("table.autoRefresh")} value={refresh} onChange={event => setRefresh(Number(event.target.value))}>{[0, 5, 10, 15, 30, 60].map(seconds => <option key={seconds} value={seconds}>{seconds ? `${seconds}s` : commonText("table.off")}</option>)}</select>
-        {!!refresh && <span role="timer" className="text-sm tabular-nums">{remaining}s</span>}</>}
+        {!(active==="database"&&tab==="tables")&&<RefreshControl loading={pending} interval={refresh} remaining={remaining} onRefresh={() => void load()} onIntervalChange={setRefresh} />}
       </div>
       {error && <InlineAlert action={<RetryButton disabled={pending} onClick={() => void load()} />}>{error}</InlineAlert>}
       {!data && pending && <LoadingSkeleton variant="page" />}

@@ -3,7 +3,9 @@ import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
 import { Tabs } from "radix-ui";
 import type { ReactNode } from "react";
 import { useQueryValue } from "../../shared/routing/url-state";
-import { lazy,Suspense,useEffect,useId,useRef,useState } from "react";
+import { useCallback, lazy,Suspense,useEffect,useId,useRef,useState } from "react";
+import { useAutoRefresh } from "../../shared/api/use-auto-refresh";
+import { RefreshControl } from "../../shared/ui/refresh-control";
 import { api,errorText } from "../../shared/api/api";
 import { base,named,operationResource } from "../../shared/api/resource";
 import { AutoField } from "../../shared/forms/auto-form";
@@ -43,7 +45,6 @@ export function DeploymentDetail({ navigation, workspace, deploymentId, revision
   const root = base(workspace, "deployments");
   useEffect(() => {
     let live = true, finished = false;
-    let interval = 1200;
     let request: AbortController | undefined, timer: ReturnType<typeof setTimeout> | undefined;
     const load = async () => {
       if (!live || document.hidden || request || finished) return;
@@ -54,12 +55,11 @@ export function DeploymentDetail({ navigation, workspace, deploymentId, revision
         const next = await api<Deployment>(`${root}/${encodeURIComponent(id ?? "")}`, { signal: controller.signal });
         if (!live || controller.signal.aborted) return;
         setApp(next); setRevision(selected ?? next.latest_revision); setError("");
-        // Historical content is fixed, but action availability follows the live application.
-        finished = !deploymentActive(next.state) && !deploymentActive(selected?.state ?? next.state) && (!!revisionId || next.target_kind !== "blueprint");
-        interval = deploymentActive(next.state) || deploymentActive(selected?.state ?? "") ? 1200 : 10_000;
+        // A running deployment is followed closely; a settled one leaves pacing to the refresh control.
+        finished = !deploymentActive(next.state) && !deploymentActive(selected?.state ?? next.state);
         if (appRef.current && appRef.current.version !== next.version) setPreview(undefined);
       } catch (e) { if (live && !controller.signal.aborted) setError(errorText(e)); }
-      finally { request = undefined; if (live && !finished && !document.hidden) timer = setTimeout(load, interval); }
+      finally { request = undefined; if (live && !finished && !document.hidden) timer = setTimeout(load, 1200); }
     };
     const visibility = () => {
       clearTimeout(timer);
@@ -69,6 +69,11 @@ export function DeploymentDetail({ navigation, workspace, deploymentId, revision
     return () => { live = false; clearTimeout(timer); request?.abort(); document.removeEventListener("visibilitychange", visibility); };
   }, [root, workspace, deploymentId, revisionId, reload]);
   useEffect(() => () => actionRequest.current?.abort(), []);
+  const [chosenSeconds, setRefreshSeconds] = useState<number>();
+  // A live blueprint can fail over by itself; other settled deployments only change when someone acts.
+  const refreshSeconds = chosenSeconds ?? (!revisionId && app?.target_kind === "blueprint" ? 10 : 0);
+  const refresh = useCallback(() => setReload(n => n + 1), []);
+  const remaining = useAutoRefresh(refreshSeconds, refresh, busy);
 
   const action = async (verb: string, body: unknown = {}) => {
     if (!app || busy) return;
@@ -108,7 +113,7 @@ export function DeploymentDetail({ navigation, workspace, deploymentId, revision
       <Button variant="outline" disabled={blocked} onClick={() => void action("preview", revisionId ? { revision_id: revisionId } : {})}>{executionText("deployment.previewDiff")}</Button>
       {permissions.has("deployments.apply") && !revisionId && <Button disabled={blocked || !preview || preview.version !== app.version} onClick={() => execute(false)}>{executionText("deployment.apply")}</Button>}
       {revisionId && permissions.has("deployments.rollback") && revision?.state === "succeeded" && <Button variant="outline" disabled={blocked || !preview || preview.version !== app.version} onClick={() => execute(true)}>{executionText("deployment.rollbackNumber", { number: revision.number })}</Button>}
-      <Button variant="outline" disabled={busy} onClick={() => setReload((n) => n + 1)}>{executionText("deployment.refresh")}</Button>
+      <RefreshControl loading={busy} interval={refreshSeconds} remaining={remaining} onRefresh={refresh} onIntervalChange={setRefreshSeconds} />
       <Button variant="outline" onClick={() => navigation.navigate({ item: "revisions", mode: "list" }, { deployment_id: app.id })}>{executionText("shared.common.nav.deploymentHistory")}</Button>
     </div>
     <p className="text-sm text-muted-foreground">{executionText("deployment.applyHelp")}</p>

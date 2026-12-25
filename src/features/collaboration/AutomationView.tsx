@@ -1,4 +1,4 @@
-import { Bot, Pencil, Plus, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
+import { Bot, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -8,6 +8,8 @@ import { formatDate, useWorkspaceTimezone } from "../../shared/timezone";
 import { Button } from "../../shared/ui/button";
 import { DeleteConfirmDialog } from "../../shared/ui/DeleteConfirmDialog";
 import { EmptyState } from "../../shared/ui/EmptyState";
+import { useAutoRefresh } from "../../shared/api/use-auto-refresh";
+import { RefreshControl } from "../../shared/ui/refresh-control";
 import { InlineAlert, RetryButton } from "../../shared/ui/inline-alert";
 import { Input } from "../../shared/ui/input";
 import { Switch } from "../../shared/ui/switch";
@@ -288,6 +290,10 @@ export function AutomationView({ workspace, permissions, assignees, iterations, 
     } catch (failure) { setError(errorText(failure)); }
   }, [workspace, runFilter]);
   useEffect(() => { void load(); }, [load]);
+  const [interval, setIntervalSeconds] = useState(30);
+  const [loading, setLoading] = useState(false);
+  const refresh = useCallback(async () => { setLoading(true); try { await load(); } finally { setLoading(false); } }, [load]);
+  const remaining = useAutoRefresh(interval, refresh);
   useEffect(() => {
     if (!permissions.has("notifications.read")) return;
     automationApi.channels(workspace).then(result => setChannels(result.items)).catch(() => setChannels([]));
@@ -368,7 +374,7 @@ export function AutomationView({ workspace, permissions, assignees, iterations, 
           <option value="">{at("allRules")}</option>
           {(rules ?? []).map(rule => <option key={rule.id} value={rule.id}>{rule.name}</option>)}
         </select>
-        <Button type="button" variant="outline" size="icon" className="size-11 sm:size-9" aria-label={at("refresh")} onClick={() => void load()}><RefreshCw className="size-4" /></Button>
+        <RefreshControl loading={loading} interval={interval} remaining={remaining} onRefresh={() => void refresh()} onIntervalChange={setIntervalSeconds} />
       </div>
       {runs.length === 0 ? <p className="text-sm text-muted-foreground">{at("logEmpty")}</p> : <ul className="flex min-w-0 flex-col divide-y rounded-md border">
         {runs.map(run => <li key={run.id} data-run={run.result} className="flex min-w-0 flex-col gap-1 p-3 text-sm sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
