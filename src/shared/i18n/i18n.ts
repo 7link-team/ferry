@@ -21,6 +21,7 @@ import securityMessages from "./locales/security.json";
 import identityMessages from "./locales/identity.json";
 import collaborationMessages from "./locales/collaboration.json";
 import fileMessages from "./locales/files.json";
+import pipelineConvertMessages from "./locales/pipeline-convert.json";
 
 // Column order is explicit so adding/reordering supported locales cannot change translations.
 const typedLocales = ["en-US", "zh-CN", "zh-TW", "ja-JP", "ko-KR", "ms-MY"];
@@ -50,7 +51,12 @@ for (const locale of typedLocales) i18n.addResourceBundle(locale, "identity", Ob
 for (const locale of typedLocales) i18n.addResourceBundle(locale, "monitoring", Object.fromEntries(Object.entries(monitoringMessages).map(([key, values]) => [key, values[typedLocales.indexOf(locale)]])));
 for (const locale of typedLocales) i18n.addResourceBundle(locale, "collaboration", Object.fromEntries(Object.entries(collaborationMessages).map(([key, values]) => [key, values[typedLocales.indexOf(locale)]])));
 for (const locale of typedLocales) i18n.addResourceBundle(locale, "files", Object.fromEntries(Object.entries(fileMessages).map(([key, values]) => [key, values[typedLocales.indexOf(locale)]])));
+for (const locale of typedLocales) i18n.addResourceBundle(locale, "pipeline-convert", Object.fromEntries(Object.entries(pipelineConvertMessages).map(([key, values]) => [key, values[typedLocales.indexOf(locale)]])));
 
+/** Import and export of pipelines, including one message per conversion note. */
+export function pipelineConvertText(key: keyof typeof pipelineConvertMessages, values?: TextValues): string {
+  return i18n.t(key, { ns: "pipeline-convert", keySeparator: false, ...values });
+}
 export function workflowText(key: keyof typeof workflowMessages): string {
   return i18n.t(key, { ns: "workflow-domain", keySeparator: false });
 }

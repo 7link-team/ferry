@@ -1086,6 +1086,27 @@ pub fn display(row: &mut Value, definition: &str) {
 mod tests {
     use super::*;
 
+    /// Written by the web converter's own test, so both sides read the same text.
+    #[test]
+    fn converted_pipelines_are_accepted() {
+        macro_rules! converted {
+            ($($name:literal),*) => { [$(($name, include_str!(concat!(
+                "../../../../src/features/pipelines/convert/fixtures/converted/", $name, ".yml"
+            )))),*] };
+        }
+        for (name, text) in converted![
+            "declarative.jenkinsfile",
+            "scripted.jenkinsfile",
+            "freestyle.xml",
+            "gitlab-ci.yml",
+            "yunxiao.yml"
+        ] {
+            let document = doc(text);
+            let (jobs, _) = parse(&document).unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            assert!(!jobs.is_empty(), "{name}");
+        }
+    }
+
     #[test]
     fn default_step_label_identity_survives_snapshots_and_user_names_stay_literal() {
         let document = doc(

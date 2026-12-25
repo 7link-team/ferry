@@ -1,0 +1,34 @@
+name: Imported pipeline
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    name: Build
+    runs-on:
+      - self-hosted
+      - linux
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Build
+        run: |-
+          echo 'Not converted: try'
+          exit 1
+      - name: Package / make package VERSION=1.4.0
+        if: ${{ github.ref_name == 'main' }}
+        run: make package VERSION=1.4.0
+      - name: Package / echo Skipping package
+        if: ${{ github.ref_name != 'main' }}
+        run: echo 'Skipping package'
+      - name: Package / digest
+        run: |-
+          echo 'Not converted: digest'
+          exit 1
+      - name: Package / sh
+        run: |-
+          echo 'Not converted: sh'
+          exit 1
+      - name: Package / deployTo
+        run: |-
+          echo 'Not converted: deployTo'
+          exit 1

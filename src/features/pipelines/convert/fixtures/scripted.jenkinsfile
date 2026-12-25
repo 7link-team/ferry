@@ -1,0 +1,23 @@
+@Library('shared') _
+def version = '1.4.0'
+node('linux') {
+    stage('Checkout') { checkout scm }
+    stage('Build') {
+        try {
+            sh "make VERSION=${version}"
+        } catch (e) {
+            currentBuild.result = 'FAILURE'
+            throw e
+        }
+    }
+    stage('Package') {
+        if (env.BRANCH_NAME == 'main') {
+            sh "make package VERSION=${version}"
+        } else {
+            echo 'Skipping package'
+        }
+        def digest = sh(script: 'sha256sum app.tgz', returnStdout: true).trim()
+        sh "echo ${digest}"
+        deployTo('production')
+    }
+}

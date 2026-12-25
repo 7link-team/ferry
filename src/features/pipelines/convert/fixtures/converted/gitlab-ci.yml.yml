@@ -1,0 +1,148 @@
+name: Imported pipeline
+on:
+  workflow_dispatch:
+    inputs:
+      DEPLOY_TARGET:
+        description: Where to deploy
+        type: choice
+        options:
+          - staging
+          - production
+        default: staging
+  push:
+env:
+  DEPLOY_TARGET: ${{ inputs.DEPLOY_TARGET }}
+  NODE_ENV: production
+  REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+jobs:
+  compile:
+    name: compile
+    runs-on:
+      - self-hosted
+      - docker
+    container: node:20
+    env:
+      CI_COMMIT_REF_NAME: ${{ github.ref_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Cache
+        uses: actions/cache@v4
+        with:
+          path: node_modules/
+          key: ${{ hashFiles('package-lock.json') }}
+      - name: compile
+        run: |-
+          npm ci
+          npm run build -- --sha $CI_COMMIT_SHORT_SHA --ref "$CI_COMMIT_REF_NAME"
+      - name: Upload compile
+        uses: actions/upload-artifact@v4
+        with:
+          name: compile
+          path: dist/
+          retention-days: 7
+  unit:
+    name: unit
+    needs:
+      - compile
+    runs-on:
+      - self-hosted
+      - docker
+    container: node:20
+    services:
+      db:
+        image: postgres:16
+        env:
+          NODE_ENV: production
+          DEPLOY_TARGET: ${{ inputs.DEPLOY_TARGET }}
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+    strategy:
+      fail-fast: false
+      matrix:
+        NODE:
+          - "18"
+          - "20"
+    env:
+      NODE: ${{ matrix.NODE }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Download compile
+        uses: actions/download-artifact@v4
+        with:
+          name: compile
+          path: dist
+      - name: unit
+        run: npm test
+      - name: after_script
+        if: ${{ always() }}
+        continue-on-error: true
+        run: ./cleanup.sh
+      - name: Upload unit-${{ strategy.job-index }}-junit
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-${{ strategy.job-index }}-junit
+          path: report.xml
+          if-no-files-found: warn
+  lint:
+    name: lint
+    runs-on:
+      - self-hosted
+      - docker
+    container: node:20
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: lint
+        run: npm run lint
+  deploy_app_approval:
+    name: deploy_app approval
+    needs:
+      - unit
+      - lint
+    ferry-approval: true
+  deploy_app:
+    name: deploy_app
+    needs:
+      - deploy_app_approval
+    if: ${{ ((github.ref_name == 'main') && (inputs.DEPLOY_TARGET == 'production')) || ((github.ref_type == 'tag') && startsWith(github.ref_name, 'v')) }}
+    runs-on:
+      - self-hosted
+      - docker
+    container: node:20
+    environment:
+      name: production
+      url: https://app.example.com
+    concurrency:
+      group: production
+    env:
+      REPLICAS: "2"
+      WAIT: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Download compile
+        uses: actions/download-artifact@v4
+        with:
+          name: compile
+          path: dist
+      - name: deploy_app
+        run: |-
+          ./login.sh
+          ./deploy.sh $DEPLOY_TARGET $API_KEY
+  docs:
+    name: docs
+    needs:
+      - unit
+      - lint
+    runs-on:
+      - self-hosted
+      - docker
+    container: node:20
+    steps:
+      - name: "docs: trigger"
+        run: |-
+          echo 'Not converted: docs: trigger'
+          exit 1

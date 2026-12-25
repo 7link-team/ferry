@@ -1,0 +1,139 @@
+name: Imported pipeline
+on:
+  workflow_dispatch:
+    inputs:
+      DEPLOY_ENV:
+        description: Target environment
+        type: string
+        default: staging
+      DEPLOY:
+        description: Deploy after the build
+        type: boolean
+        default: false
+      REGION:
+        description: Region
+        type: choice
+        options:
+          - east
+          - west
+        default: east
+  schedule:
+    - cron: 7 2 * * 1-5
+env:
+  REGISTRY: registry.example.com
+  IMAGE: registry.example.com/web:${{ github.run_number }}
+  NEXUS: ${{ secrets.NEXUS_DEPLOY }}
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+jobs:
+  build:
+    name: Build
+    runs-on:
+      - self-hosted
+      - linux
+      - docker
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Build / echo Building inputs.DEPLOY_ENV from github.sha
+        run: echo 'Building ${{ inputs.DEPLOY_ENV }} from ${{ github.sha }}'
+      - name: Build / npm ci
+        run: npm ci
+      - name: Build / npm run build
+        run: |-
+          npm run build
+          docker build -t $IMAGE .
+      - name: Test / Unit tests
+        env:
+          CI: "true"
+          WORKSPACE: ${{ github.workspace }}
+        run: npm test -- --report "$WORKSPACE/reports"
+      - name: Test / post / Upload junit-1
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-1
+          path: reports/**/*.xml
+          if-no-files-found: warn
+  checks_lint:
+    name: Checks / Lint
+    needs:
+      - build
+    runs-on:
+      - self-hosted
+      - linux
+      - docker
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Checks / Lint
+        run: npm run lint
+  checks_audit:
+    name: Checks / Audit
+    needs:
+      - build
+    runs-on: self-hosted
+    container:
+      image: node:20-alpine
+      options: -u root
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Checks / Audit
+        run: npm audit
+  approve:
+    name: Approve
+    needs:
+      - checks_lint
+      - checks_audit
+    ferry-approval: true
+  deploy:
+    name: Deploy
+    needs:
+      - approve
+    runs-on:
+      - self-hosted
+      - linux
+      - docker
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Deploy / ./deploy.sh "$DEPLOY_USER" "$DEPLOY_PASS" ${REGION}
+        if: ${{ (github.ref_name == 'main') && inputs.DEPLOY }}
+        env:
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER_USR }}
+          DEPLOY_PASS: ${{ secrets.DEPLOY_USER_PSW }}
+          API_TOKEN: ${{ secrets.API_TOKEN }}
+          REGION: ${{ inputs.REGION }}
+        run: ./deploy.sh "$DEPLOY_USER" "$DEPLOY_PASS" ${REGION}
+      - name: Deploy / Upload artifacts-1
+        if: ${{ (github.ref_name == 'main') && inputs.DEPLOY }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-1
+          path: dist/**
+          if-no-files-found: error
+  post_always:
+    name: post_always
+    needs:
+      - build
+      - checks_lint
+      - checks_audit
+      - approve
+      - deploy
+    if: ${{ always() }}
+    runs-on:
+      - self-hosted
+      - linux
+      - docker
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: docker logout $REGISTRY
+        run: docker logout $REGISTRY

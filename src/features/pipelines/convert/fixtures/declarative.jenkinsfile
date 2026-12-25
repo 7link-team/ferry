@@ -1,0 +1,75 @@
+// Build, test and release a web service.
+pipeline {
+    agent { label 'linux && docker' }
+
+    options {
+        timeout(time: 1, unit: 'HOURS')
+        buildDiscarder(logRotator(numToKeepStr: '10'))
+        disableConcurrentBuilds()
+        timestamps()
+    }
+    parameters {
+        string(name: 'DEPLOY_ENV', defaultValue: 'staging', description: 'Target environment')
+        booleanParam(name: 'DEPLOY', defaultValue: false, description: 'Deploy after the build')
+        choice(name: 'REGION', choices: ['east', 'west'], description: 'Region')
+        password(name: 'ADMIN_PASSWORD', defaultValue: 'hunter2-plain', description: 'Admin')
+    }
+    triggers { cron('H 2 * * 1-5') }
+    environment {
+        REGISTRY = 'registry.example.com'
+        IMAGE = "${REGISTRY}/web:${env.BUILD_NUMBER}"
+        NEXUS = credentials('nexus-deploy')
+    }
+    stages {
+        stage('Build') {
+            steps {
+                echo "Building ${params.DEPLOY_ENV} from ${env.GIT_COMMIT}"
+                sh 'npm ci'
+                sh '''
+                    npm run build
+                    docker build -t $IMAGE .
+                '''
+            }
+        }
+        stage('Test') {
+            environment { CI = 'true' }
+            steps {
+                sh label: 'Unit tests', script: 'npm test -- --report "$WORKSPACE/reports"'
+            }
+            post {
+                always { junit 'reports/**/*.xml' }
+            }
+        }
+        stage('Checks') {
+            parallel {
+                stage('Lint') { steps { sh 'npm run lint' } }
+                stage('Audit') {
+                    agent { docker { image 'node:20-alpine'; args '-u root' } }
+                    steps { sh 'npm audit' }
+                }
+            }
+        }
+        stage('Approve') {
+            steps { input message: 'Deploy to production?', ok: 'Deploy' }
+        }
+        stage('Deploy') {
+            when {
+                allOf {
+                    branch 'main'
+                    expression { return params.DEPLOY }
+                }
+            }
+            steps {
+                withCredentials([usernamePassword(credentialsId: 'deploy-user', usernameVariable: 'DEPLOY_USER', passwordVariable: 'DEPLOY_PASS'),
+                                 string(credentialsId: 'api-token', variable: 'API_TOKEN')]) {
+                    sh './deploy.sh "$DEPLOY_USER" "$DEPLOY_PASS" ${REGION}'
+                }
+                archiveArtifacts artifacts: 'dist/**', fingerprint: true
+            }
+        }
+    }
+    post {
+        failure { slackSend channel: '#ci', message: "Failed: ${env.JOB_NAME}" }
+        always { sh 'docker logout $REGISTRY' }
+    }
+}

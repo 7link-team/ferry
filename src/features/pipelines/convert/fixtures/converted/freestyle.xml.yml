@@ -1,0 +1,72 @@
+name: Nightly packaging
+on:
+  workflow_dispatch:
+    inputs:
+      CHANNEL:
+        description: Release channel
+        type: string
+        default: beta
+      ARCH:
+        type: choice
+        options:
+          - amd64
+          - arm64
+        default: amd64
+  push:
+  schedule:
+    - cron: 7 3 * * *
+concurrency:
+  group: ${{ github.workflow }}
+jobs:
+  build:
+    name: Build
+    runs-on:
+      - self-hosted
+      - linux
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          repository: https://git.example.com/team/app.git
+          ref: main
+      - name: Write KUBECONFIG
+        env:
+          SECRET_FILE_CONTENT: ${{ secrets.KUBE_CONFIG }}
+          SECRET_FILE_PATH: ${{ runner.temp }}/kube_config
+        run: |-
+          umask 077
+          printf '%s' "$SECRET_FILE_CONTENT" > "$SECRET_FILE_PATH"
+      - name: export DB_PASSWORD=secrets.DB_PASSWORD
+        env:
+          UPLOAD_TOKEN: ${{ secrets.UPLOAD_TOKEN }}
+          KUBECONFIG: ${{ runner.temp }}/kube_config
+          CHANNEL: ${{ inputs.CHANNEL }}
+          GIT_COMMIT: ${{ github.sha }}
+        shell: bash
+        run: |-
+          #!/bin/bash
+          export DB_PASSWORD=${{ secrets.DB_PASSWORD }}
+          make package CHANNEL=$CHANNEL SHA=$GIT_COMMIT && ls
+      - name: mvn -f server/pom.xml clean install
+        env:
+          UPLOAD_TOKEN: ${{ secrets.UPLOAD_TOKEN }}
+          KUBECONFIG: ${{ runner.temp }}/kube_config
+        run: mvn -f server/pom.xml clean install
+      - name: CustomBuilder
+        run: |-
+          echo 'Not converted: CustomBuilder'
+          exit 1
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifacts
+          path: out/*.tgz
+          if-no-files-found: error
+      - name: Upload junit-1
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-1
+          path: out/junit/*.xml
+          if-no-files-found: warn

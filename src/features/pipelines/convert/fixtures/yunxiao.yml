@@ -1,0 +1,67 @@
+name: Web release
+sources:
+  my_repo:
+    type: codeup
+    name: app
+    endpoint: https://codeup.aliyun.com/org/app.git
+    branch: main
+    triggerEvents: push
+    certificate:
+      type: serviceConnection
+      serviceConnection: abc123
+variables:
+  - key: APP_ENV
+    type: String
+    value: staging
+  - key: NPM_TOKEN
+    value: literal-npm-token
+stages:
+  build_stage:
+    name: 构建
+    jobs:
+      build_job:
+        name: 构建镜像
+        runsOn: { group: public/cn-beijing, container: "node:20" }
+        steps:
+          build_step:
+            step: Command
+            name: Compile
+            with:
+              run: |
+                npm ci
+                npm run build -- $CI_COMMIT_SHA
+          upload_step:
+            step: ArtifactUpload
+            name: Upload
+            with:
+              uploadType: flowPublic
+              artifact: dist
+              filePath: [dist/]
+      test_job:
+        name: Unit tests
+        runsOn: public/cn-beijing
+        steps:
+          junit:
+            step: JunitReport
+            name: Tests
+            with: { run: npm test, reportPath: reports }
+  deploy_stage:
+    name: 发布
+    jobs:
+      deploy_job:
+        name: Deploy
+        driven: manual
+        condition: '"${APP_ENV}" == "staging" && startsWith("${CI_COMMIT_REF_NAME}", "release/")'
+        runsOn: { group: private/abc, labels: "linux,amd64", vm: true }
+        timeoutMinutes: 20
+        steps:
+          run_step:
+            step: Command
+            with:
+              givenExecShell: bash
+              variables: [{ key: REPLICAS, value: "2" }]
+              run: ./deploy.sh ${APP_ENV} $REPLICAS
+      host_job:
+        name: VM deploy
+        component: VMDeploy
+        with: { artifact: "$[stages.build_stage.build_job.upload_step.artifacts.dist]", machineGroup: "42" }
