@@ -55,6 +55,7 @@ import { ResourceForm } from "./resources/ResourceForm";
 import { ResourceTable } from "./resources/ResourceTable";
 import { href,isLoginPath,isPublicEntryPath,navigate,navigateToLogin,replacePath,safeLoginRedirect,useRoute,useInternalNavigation } from "./router";
 import { useDocumentTitle } from "./document-title";
+import { isRootPath,lastPage,rememberPage } from "./last-page";
 
 export function App() {
   useInternalNavigation();
@@ -80,9 +81,10 @@ export function App() {
   }, [identity?.user.id, route.workspace, route.group, route.item, route.mode, route.id]);
   useEffect(() => {
     if (!identity) return;
-    if (isPublicEntryPath() && !(route.workspace === "_initialize" && setupRequired && !deferredSetup)) {
-      const target = safeLoginRedirect(new URLSearchParams(location.search).get("redirect"));
-      replacePath(target ?? href(identity.workspaces[0] ? landing(identity.workspaces[0].id) : {workspace:identity.user.is_superadmin?"_platform":"_workspaces",group:"platform",item:"workspaces",mode:"list"}, {}));
+    const root = isRootPath();
+    if (root ? !setupRequired || deferredSetup : isPublicEntryPath() && !(route.workspace === "_initialize" && setupRequired && !deferredSetup)) {
+      const target = root ? undefined : safeLoginRedirect(new URLSearchParams(location.search).get("redirect"));
+      replacePath(target ?? lastPage(identity) ?? href(identity.workspaces[0] ? landing(identity.workspaces[0].id) : {workspace:identity.user.is_superadmin?"_platform":"_workspaces",group:"platform",item:"workspaces",mode:"list"}, {}));
       return;
     }
     const current = identity.workspaces.find(workspace => workspace.id === route.workspace)
@@ -99,6 +101,8 @@ export function App() {
       navigate({ ...route, workspace: current?.id ?? route.workspace }, query, { replace: true });
     }
   }, [identity, route, setupRequired, deferredSetup]);
+  const url = location.pathname + location.search;
+  useEffect(() => { if (identity) rememberPage(identity); }, [identity, url]);
 
   const identityRequest = useRef(0);
   const reload = useCallback(() => {
@@ -148,7 +152,8 @@ export function App() {
     return () => window.removeEventListener("ferry:unauthorized", onUnauthorized);
   }, []);
 
-  if (loading || (identity && isLoginPath()))
+  // The site root only forwards; rendering a page there would let it redirect first.
+  if (loading || (identity && (isLoginPath() || (isRootPath() && (!setupRequired || deferredSetup)))))
     return (
       <div className="h-full overflow-auto">
         <AppearanceActions floating />
