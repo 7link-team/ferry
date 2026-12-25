@@ -192,6 +192,7 @@
 | T107 | 待验证（已提交，未推送未部署） | 平台管理员重置平台用户密码，查看/维护其个人资料与登录安全 | 改邮箱/密码/关二步验证需管理员本人密码；重置后退出全部设备并作废令牌；审计不含密码；Rust 5 例、前端 4 例、浏览器真实登录验证 |
 | T108 | 待验证（已提交，未推送） | 所有 e2e 脚本入库，跨平台可复用，统一目录归纳管理 | e2e/<16 类>/ + e2e/lib，运行器 `npm run e2e`，说明 e2e/README.md，守护检查 e2e/lib/catalog.check.mjs（CI 每次跑）；迁移后在 Windows 实跑，除登记项外全部通过；Docker/多实例/升级/客户端类未在本机跑，待推送后 CI 验证 |
 | T109 | 待处理 | 更新 17 个过时 e2e 脚本 | 按旧界面/旧规则编写，搬迁前已失效且不在 CI；清单见 e2e/lib/catalog.mjs 的 `BY_NAME`（outdated）；逐个修好后删除登记 |
+| T110 | 待验证（已提交，未推送未部署） | 收紧已保存凭据的使用边界，标签颜色与重名校验 | 密钥只发往随它保存的地址，否则需连接编辑权限；AI 密钥只能由 AI 连接使用；仓库连接需 credentials.use；验证 e2e/security/test-secret-boundaries.mjs 与 Rust 3 例 |
 | T77 | 待验证（已发布，等用户部署生产+升级 Runner） | 发版 v0.17.1-alpha | v0.17.0-alpha 未发布(tag 6a5be59d)；v0.17.1-alpha=93c8f5c9 已发布：标签流水线 48444238456/Server container 48444238479 绿，31 资产，latest.json 5 平台均带签名，runner-update.json 5 目标+sig；已合回本地 main bac20096；下一步：用户部署生产并升级 Runner→复查 T84 |
 
 ## Active task: foreground conversation recovery (2026-11-24)

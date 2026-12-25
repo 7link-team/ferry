@@ -50,7 +50,7 @@ export function tagsLists({
               <span className="inline-flex items-center gap-2">
                 <span
                   className="inline-block size-3 rounded-full border border-border"
-                  style={{ background: row.color }}
+                  style={{ backgroundColor: row.color }}
                 />
                 {row.color}
               </span>

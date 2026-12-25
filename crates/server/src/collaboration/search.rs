@@ -164,7 +164,7 @@ pub(crate) async fn embed(
         return Err(search_failed("connection is not OpenAI protocol"));
     }
     let (_, _, key) =
-        crate::credentials::unseal(s, &Id::from(workspace), &Id::from(provider.credential_id))
+        crate::credentials::unseal_ai(s, &Id::from(workspace), &Id::from(provider.credential_id))
             .await?;
     let policy = crate::accounts::resource_policy::load(&s.db).await?;
     let client = crate::accounts::resource_policy::http(&policy)

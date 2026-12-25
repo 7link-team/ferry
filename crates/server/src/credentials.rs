@@ -160,6 +160,7 @@ fn check(body: &Body, creating: bool) -> Result<String> {
             crate::i18n::Message::new("credentials.nameRequired"),
         ));
     }
+    let secret = body.secret.as_deref().unwrap_or_default().trim();
     if creating {
         if !KINDS.contains(&body.kind.trim()) {
             return Err(ApiError::localized(
@@ -167,21 +168,18 @@ fn check(body: &Body, creating: bool) -> Result<String> {
                 crate::i18n::Message::new("credentials.kindInvalid"),
             ));
         }
-        match body.secret.as_deref().map(str::trim) {
-            None | Some("") => {
-                return Err(ApiError::localized(
-                    axum::http::StatusCode::BAD_REQUEST,
-                    crate::i18n::Message::new("credentials.secretRequired"),
-                ));
-            }
-            Some(secret) if secret.len() > 64 * 1024 => {
-                return Err(ApiError::localized(
-                    axum::http::StatusCode::BAD_REQUEST,
-                    crate::i18n::Message::new("credentials.secretTooLarge"),
-                ));
-            }
-            Some(_) => {}
+        if secret.is_empty() {
+            return Err(ApiError::localized(
+                axum::http::StatusCode::BAD_REQUEST,
+                crate::i18n::Message::new("credentials.secretRequired"),
+            ));
         }
+    }
+    if secret.len() > 64 * 1024 {
+        return Err(ApiError::localized(
+            axum::http::StatusCode::BAD_REQUEST,
+            crate::i18n::Message::new("credentials.secretTooLarge"),
+        ));
     }
     Ok(name.to_owned())
 }
@@ -311,6 +309,16 @@ pub async fn update(
             axum::http::StatusCode::BAD_REQUEST,
             crate::i18n::Message::new("credentials.managedToken"),
         ));
+    }
+    // An AI key belongs to its connection; editing it here takes the same rights.
+    if credentials::Entity::find_by_id(i64::from(id))
+        .filter(credentials::Column::WorkspaceId.eq(scope.workspace_id))
+        .filter(credentials::Column::Scope.eq("ai"))
+        .count(&s.db)
+        .await?
+        > 0
+    {
+        crate::workflows::ai::require_edit(&scope, true)?;
     }
     let name = check(&body, false)?;
     let rotated = match body
@@ -486,11 +494,30 @@ pub async fn remove(
 
 /// Decrypts a credential for the server's own use. There is no HTTP route to
 /// this; the caller is a channel that is about to connect somewhere.
+/// AI keys are refused: only AI connections may use them, through `unseal_ai`.
 pub async fn unseal(s: &AppState, workspace_id: &Id, id: &Id) -> Result<(String, String, String)> {
+    open(s, workspace_id, id, credentials::Column::Scope.ne("ai")).await
+}
+
+pub(crate) async fn unseal_ai(
+    s: &AppState,
+    workspace_id: &Id,
+    id: &Id,
+) -> Result<(String, String, String)> {
+    open(s, workspace_id, id, credentials::Column::Scope.eq("ai")).await
+}
+
+async fn open(
+    s: &AppState,
+    workspace_id: &Id,
+    id: &Id,
+    scope: sea_orm::sea_query::SimpleExpr,
+) -> Result<(String, String, String)> {
     crate::repositories::auth::ensure_fresh(s, *workspace_id, *id).await?;
     let row = credentials::Entity::find()
         .filter(credentials::Column::WorkspaceId.eq(*workspace_id))
         .filter(credentials::Column::Id.eq(*id))
+        .filter(scope)
         .one(&s.db)
         .await?
         .ok_or_else(|| {

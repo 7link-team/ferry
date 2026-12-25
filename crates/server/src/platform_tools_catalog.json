@@ -384,6 +384,7 @@
     "permission_checks": [
       "ai-agents.probe",
       "ai-models.create",
+      "ai-models.read",
       "ai-models.update",
       "credentials.read",
       "credentials.use",
@@ -899,6 +900,7 @@
     ],
     "permission_checks": [
       "credentials.read",
+      "credentials.use",
       "repositories.create"
     ],
     "permission": "repositories.create"
@@ -938,6 +940,7 @@
     ],
     "permission_checks": [
       "credentials.read",
+      "credentials.use",
       "repositories.update"
     ],
     "permission": "repositories.update"

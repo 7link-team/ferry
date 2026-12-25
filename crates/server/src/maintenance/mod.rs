@@ -29,7 +29,7 @@ pub(crate) const RETIRED_STATE_DICTIONARIES: &[&str] = &[
     "repository-state",
     "insight-state",
 ];
-mod values;
+pub(crate) mod values;
 
 #[cfg(test)]
 mod locale_tests {

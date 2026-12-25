@@ -452,6 +452,8 @@
   "hosts.deploymentReference": "このホストはアプリケーション、または実行待ち・未確認のデプロイ対象で参照されています。",
   "hosts.pipelineReference": "まだ {count} 件のパイプラインがこのホストを対象としています。削除する前に対象を変更してください。",
   "hosts.deleteLimit": "削除する項目を1～200件選択してください。",
+  "hosts.tagColorInvalid": "#4f9cf9 のような有効なタグの色を選択してください。",
+  "hosts.tagDuplicate": "同じ名前のタグが既に存在します。",
   "hosts.tagReferenced": "このタグはホストで参照されています。先にホストからタグを削除してください。",
   "hosts.parentCycle": "親ホストグループに自分自身または自分のサブグループを指定することはできません。",
   "hosts.parentMissing": "親ホストグループが現在のワークスペースに存在しません。",

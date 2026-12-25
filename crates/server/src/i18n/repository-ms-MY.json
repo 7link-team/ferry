@@ -452,6 +452,8 @@
   "hosts.deploymentReference": "Hos ini masih dirujuk oleh aplikasi atau sasaran pengerahan yang menunggu pelaksanaan atau pengesahan.",
   "hosts.pipelineReference": "{count} saluran paip masih menyasarkan hos ini. Ubah sasarannya sebelum memadam hos.",
   "hosts.deleteLimit": "Pilih antara 1 hingga 200 item untuk dipadam.",
+  "hosts.tagColorInvalid": "Pilih warna tag yang sah, seperti #4f9cf9.",
+  "hosts.tagDuplicate": "Tag dengan nama ini sudah wujud.",
   "hosts.tagReferenced": "Tag ini masih dirujuk oleh hos. Alih keluar tag daripada hos tersebut dahulu.",
   "hosts.parentCycle": "Kumpulan hos induk tidak boleh berupa kumpulan itu sendiri atau salah satu subkumpulannya.",
   "hosts.parentMissing": "Kumpulan hos induk tidak wujud dalam ruang kerja semasa.",

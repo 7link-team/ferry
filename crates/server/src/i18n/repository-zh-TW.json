@@ -452,6 +452,8 @@
   "hosts.deploymentReference": "主機仍被應用程式或待執行／未確認的部署目標引用。",
   "hosts.pipelineReference": "還有 {count} 條流水線以這台主機為目標，請先修改再刪除。",
   "hosts.deleteLimit": "一次最多刪除 200 項，且至少選擇一項。",
+  "hosts.tagColorInvalid": "請選擇有效的標籤顏色，例如 #4f9cf9。",
+  "hosts.tagDuplicate": "已存在同名標籤。",
   "hosts.tagReferenced": "標籤仍被主機引用，請先在主機中移除標籤。",
   "hosts.parentCycle": "上層主機群組不能是自己或自己的子群組。",
   "hosts.parentMissing": "上層主機群組不存在於目前工作空間。",

@@ -452,6 +452,8 @@
   "hosts.deploymentReference": "Applications or pending/unconfirmed deployment targets still reference this host.",
   "hosts.pipelineReference": "{count} pipelines still target this host. Change their targets before deleting it.",
   "hosts.deleteLimit": "Select between 1 and 200 items to delete.",
+  "hosts.tagColorInvalid": "Choose a valid tag color, such as #4f9cf9.",
+  "hosts.tagDuplicate": "A tag with this name already exists.",
   "hosts.tagReferenced": "Hosts still reference this tag. Remove the tag from those hosts first.",
   "hosts.parentCycle": "A host group cannot be its own parent or a child of one of its subgroups.",
   "hosts.parentMissing": "The parent host group does not exist in the current workspace.",

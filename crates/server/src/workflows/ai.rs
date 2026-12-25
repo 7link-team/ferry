@@ -251,6 +251,16 @@ async fn update(
     tx.commit().await?;
     Ok(Json(view(&row)))
 }
+/// The rights `save_in` checks, for other routes that touch an AI connection.
+pub(crate) fn require_edit(scope: &Scope, existing: bool) -> Result<()> {
+    scope.require(if existing {
+        "credentials.update"
+    } else {
+        "credentials.create"
+    })?;
+    scope.require("credentials.update_price")?;
+    scope.require("credentials.update_budget")
+}
 pub(crate) async fn save_in(
     s: &AppState,
     scope: &Scope,
@@ -1137,7 +1147,7 @@ async fn provider_request(
 ) -> Result<reqwest::RequestBuilder> {
     credential(&s.db, workspace, provider.credential_id).await?;
     let (_, _, secret) =
-        crate::credentials::unseal(s, &Id::from(workspace), &Id::from(provider.credential_id))
+        crate::credentials::unseal_ai(s, &Id::from(workspace), &Id::from(provider.credential_id))
             .await?;
     let policy = crate::accounts::resource_policy::load(&s.db).await?;
     let mut client = reqwest::Client::builder();

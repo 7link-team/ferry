@@ -452,6 +452,8 @@
   "hosts.deploymentReference": "主机仍被应用或待执行/未确认的部署目标引用。",
   "hosts.pipelineReference": "还有 {count} 条流水线以这台主机为目标，请先改掉再删除。",
   "hosts.deleteLimit": "一次最多删除 200 项，且至少选择一项。",
+  "hosts.tagColorInvalid": "请选择有效的标签颜色，例如 #4f9cf9。",
+  "hosts.tagDuplicate": "已存在同名标签。",
   "hosts.tagReferenced": "标签仍被主机引用，请先在主机中移除标签。",
   "hosts.parentCycle": "上级主机组不能是自己或自己的子组。",
   "hosts.parentMissing": "上级主机组不存在于当前工作空间。",

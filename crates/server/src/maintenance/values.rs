@@ -222,7 +222,7 @@ pub fn validate(kind: &str, raw: &str, schema: &str) -> Result<TypedValue> {
     Ok(TypedValue { value, schema })
 }
 
-fn valid_option_color(color: &str) -> bool {
+pub(crate) fn valid_option_color(color: &str) -> bool {
     color.strip_prefix('#').is_some_and(|hex| {
         matches!(hex.len(), 3 | 6) && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
     })

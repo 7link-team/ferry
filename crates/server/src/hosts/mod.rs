@@ -1109,6 +1109,30 @@ pub struct TagBody {
     version: i64,
 }
 
+/// Shown as a CSS value, so only a hex color or a plain color name is stored.
+fn check_color(value: &str) -> Result<String> {
+    let color = value.trim();
+    if color.is_empty()
+        || crate::maintenance::values::valid_option_color(color)
+        || (color.len() <= 32 && color.bytes().all(|b| b.is_ascii_alphabetic()))
+    {
+        return Ok(color.to_owned());
+    }
+    Err(ApiError::localized(
+        StatusCode::BAD_REQUEST,
+        crate::i18n::Message::new("hosts.tagColorInvalid"),
+    ))
+}
+fn tag_saved<T>(result: std::result::Result<T, sea_orm::DbErr>) -> Result<T> {
+    result.map_err(|error| match error.sql_err() {
+        Some(sea_orm::SqlErr::UniqueConstraintViolation(_)) => ApiError::localized(
+            StatusCode::CONFLICT,
+            crate::i18n::Message::new("hosts.tagDuplicate"),
+        ),
+        _ => error.into(),
+    })
+}
+
 pub async fn list_tags(
     State(s): State<AppState>,
     scope: Scope,
@@ -1164,19 +1188,21 @@ pub(crate) async fn create_tag_in(
 ) -> Result<(StatusCode, Json<Value>)> {
     scope.require("tags.create")?;
     let name = check_name(&body.name)?;
+    let color = check_color(&body.color)?;
     let (id, now) = (s.next_id()?, db::now());
-    tags::Entity::insert(tags::ActiveModel {
+    let saved = tags::Entity::insert(tags::ActiveModel {
         id: Set(i64::from(id)),
         workspace_id: Set(i64::from(scope.workspace_id)),
         name: Set(name.clone()),
-        color: Set(body.color.trim().to_owned()),
+        color: Set(color),
         created_at: Set(now),
         updated_at: Set(now),
         version: Set(1),
         ..Default::default()
     })
     .exec(tx)
-    .await?;
+    .await;
+    tag_saved(saved)?;
     activity_in(&s, tx, &scope, "create", "tags", &id, json!({"name": name})).await?;
     Ok((StatusCode::CREATED, Json(json!({"id": id}))))
 }
@@ -1190,9 +1216,10 @@ pub async fn update_tag(
     let id = id.parse::<Id>().map_err(|_| ApiError::missing())?;
     scope.require("tags.update")?;
     let name = check_name(&body.name)?;
-    let affected = tags::Entity::update_many()
+    let color = check_color(&body.color)?;
+    let saved = tags::Entity::update_many()
         .col_expr(tags::Column::Name, Expr::value(name.clone()))
-        .col_expr(tags::Column::Color, Expr::value(body.color.trim()))
+        .col_expr(tags::Column::Color, Expr::value(color))
         .col_expr(tags::Column::UpdatedAt, Expr::value(db::now()))
         .col_expr(
             tags::Column::Version,
@@ -1202,8 +1229,8 @@ pub async fn update_tag(
         .filter(tags::Column::Id.eq(id))
         .filter(tags::Column::Version.eq(body.version))
         .exec(&s.db)
-        .await?
-        .rows_affected;
+        .await;
+    let affected = tag_saved(saved)?.rows_affected;
     if affected == 0 {
         return Err(stale(
             &s,
@@ -1293,6 +1320,32 @@ pub(crate) fn activity_changes(before: Value, after: Value) -> Value {
         }
     }
     Value::Object(changes)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn tags_take_only_colors_and_explain_a_duplicate_name() {
+    for color in ["", " #4f9cf9 ", "#abc", "red"] {
+        assert_eq!(check_color(color).unwrap(), color.trim());
+    }
+    for color in [
+        "url(https://example.invalid/a.png)",
+        "red;top:0",
+        "#12",
+        "var(--x)",
+    ] {
+        assert_eq!(check_color(color).unwrap_err().0, StatusCode::BAD_REQUEST);
+    }
+    let (_dir, s) = crate::agents::tests::setup().await;
+    let create = || {
+        create_tag(
+            State(s.clone()),
+            crate::agents::tests::admin(1),
+            Json(serde_json::from_value(json!({"name":"one"})).unwrap()),
+        )
+    };
+    create().await.unwrap();
+    assert_eq!(create().await.unwrap_err().0, StatusCode::CONFLICT);
 }
 
 #[cfg(test)]

@@ -96,7 +96,7 @@ async fn inline_keys_rotate_without_leaking_or_changing_ledger_identity_and_roll
         .unwrap();
     assert!(!stored.secret.contains("first-private-token"));
     assert_eq!(
-        crate::credentials::unseal(&s, &1.into(), &credential)
+        crate::credentials::unseal_ai(&s, &1.into(), &credential)
             .await
             .unwrap()
             .2,
@@ -121,7 +121,7 @@ async fn inline_keys_rotate_without_leaking_or_changing_ledger_identity_and_roll
         first["connection"]["credential_id"]
     );
     assert_eq!(
-        crate::credentials::unseal(&s, &1.into(), &credential)
+        crate::credentials::unseal_ai(&s, &1.into(), &credential)
             .await
             .unwrap()
             .2,
@@ -154,7 +154,7 @@ async fn inline_keys_rotate_without_leaking_or_changing_ledger_identity_and_roll
         .is_err()
     );
     assert_eq!(
-        crate::credentials::unseal(&s, &1.into(), &credential)
+        crate::credentials::unseal_ai(&s, &1.into(), &credential)
             .await
             .unwrap()
             .2,
@@ -1017,4 +1017,138 @@ async fn a_model_is_deleted_only_when_no_agent_uses_it() {
         delete(other.into()).await.unwrap_err().0,
         StatusCode::NOT_FOUND
     );
+}
+
+/// A stored key leaves only for the address saved with it, or for people who
+/// may change that address; the refusal comes before anything is sent.
+#[tokio::test]
+async fn a_stored_key_is_not_sent_to_an_address_its_editor_may_not_save() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (_dir, s) = setup().await;
+    manager(&s).await;
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let app = axum::Router::new().fallback(move || {
+        seen.fetch_add(1, Ordering::SeqCst);
+        async { axum::Json(json!({"data":[{"id":"m"}]})) }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let connection =
+        |base: &str| json!({"name":"A","protocol":"openai","base_url":format!("{origin}/{base}")});
+    let input = |provider: &Value, connection: Value| -> Body {
+        serde_json::from_value(
+            json!({"name":"A","kind":"api","state":"enabled","default_model":"m",
+            "provider_id":provider,"version":1,"connection":connection}),
+        )
+        .unwrap()
+    };
+    let mut first = connection("saved");
+    first["api_key"] = json!("stored-key");
+    let created = save(&s, &admin(1), None, input(&json!("0"), first))
+        .await
+        .unwrap();
+    let id: Id = serde_json::from_value(created["id"].clone()).unwrap();
+    let provider_id = created["provider_id"].clone();
+    let credential = credentials::Entity::find()
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let only = |permissions: &[&str]| {
+        let mut scope = admin(1);
+        scope.permissions = permissions.iter().map(|p| (*p).to_owned()).collect();
+        scope
+    };
+    calls.store(0, Ordering::SeqCst);
+
+    let editor = only(&["ai-models.read", "ai-models.create", "ai-models.update"]);
+    for target in [None, Some(id)] {
+        let error = save(
+            &s,
+            &editor,
+            target,
+            input(&provider_id, connection("other")),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.0, StatusCode::FORBIDDEN);
+    }
+    let discovery = |base: &str| -> Discovery {
+        let mut connection = connection(base);
+        connection["credential_id"] = json!(credential.to_string());
+        serde_json::from_value(json!({"provider_id":provider_id,"connection":connection})).unwrap()
+    };
+    let user = only(&["ai-models.update", "credentials.read", "credentials.use"]);
+    let error = discover(State(s.clone()), user.clone(), Json(discovery("other")))
+        .await
+        .unwrap_err();
+    assert_eq!(error.0, StatusCode::FORBIDDEN);
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "nothing was sent");
+    discover(State(s.clone()), user, Json(discovery("saved/")))
+        .await
+        .unwrap();
+    discover(State(s.clone()), admin(1), Json(discovery("other")))
+        .await
+        .unwrap();
+    // Other features cannot pick an AI key as their credential.
+    assert!(
+        crate::credentials::unseal(&s, &1.into(), &credential.into())
+            .await
+            .is_err()
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn an_ai_key_edited_as_a_plain_credential_needs_the_connection_permissions() {
+    let (_dir, s) = setup().await;
+    let created = crate::credentials::create(
+        State(s.clone()),
+        admin(1),
+        Json(
+            serde_json::from_value(
+                json!({"name":"Key","scope":"ai","kind":"token","secret":"stored-key"}),
+            )
+            .unwrap(),
+        ),
+    )
+    .await
+    .unwrap();
+    let id = created.1.0["id"].as_str().unwrap().to_owned();
+    let edit = |scope: Scope, secret: String| {
+        let (s, id) = (s.clone(), id.clone());
+        async move {
+            crate::credentials::update(
+                State(s),
+                scope,
+                Path(("1".into(), id)),
+                Json(
+                    serde_json::from_value(
+                        json!({"name":"Key","kind":"token","secret":secret,"version":1}),
+                    )
+                    .unwrap(),
+                ),
+            )
+            .await
+        }
+    };
+    let mut plain = admin(1);
+    plain.permissions = ["credentials.read", "credentials.update"]
+        .map(String::from)
+        .into();
+    assert_eq!(
+        edit(plain, "other".into()).await.unwrap_err().0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        edit(admin(1), "x".repeat(64 * 1024 + 1))
+            .await
+            .unwrap_err()
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    edit(admin(1), "rotated".into()).await.unwrap();
 }

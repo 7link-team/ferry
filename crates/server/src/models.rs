@@ -698,8 +698,21 @@ async fn discover(
         if c.scope != "ai" || c.kind != "token" {
             return Err(bad("models.credentialWrongKind"));
         }
+        // A stored key goes only to the address saved with it, unless the caller
+        // may change that address anyway.
+        let saved_address = providers::Entity::find()
+            .filter(providers::Column::WorkspaceId.eq(scope.workspace_id))
+            .filter(providers::Column::CredentialId.eq(credential_id))
+            .filter(providers::Column::BaseUrl.eq(base_url.trim_end_matches('/')))
+            .count(&s.db)
+            .await?
+            > 0;
+        if !saved_address {
+            crate::workflows::ai::require_edit(&scope, true)?;
+        }
         let (_, _, secret) =
-            crate::credentials::unseal(&s, &scope.workspace_id, &Id::from(credential_id)).await?;
+            crate::credentials::unseal_ai(&s, &scope.workspace_id, &Id::from(credential_id))
+                .await?;
         secret
     };
     crate::hosts::activity(
@@ -908,7 +921,7 @@ pub(crate) async fn cli_provider(
             || json!({"format": legacy_format(&profile.runtime, &connection.protocol)}),
         );
     let (_, _, api_key) =
-        crate::credentials::unseal(s, &workspace, &Id::from(connection.credential_id)).await?;
+        crate::credentials::unseal_ai(s, &workspace, &Id::from(connection.credential_id)).await?;
     Ok(Some(ferry_protocol::agent::Provider {
         key: profile.id.to_string(),
         format: options["format"].as_str().unwrap_or_default().to_owned(),
@@ -1033,10 +1046,12 @@ async fn check_connection(s: &AppState, scope: &Scope, body: &Body) -> Result<()
     if unchanged {
         return Ok(());
     }
+    // The check sends the key out, so it needs the same rights as saving the connection.
+    crate::workflows::ai::require_edit(scope, stored.is_some())?;
     let secret = match (supplied, &stored) {
         (Some(key), _) => key.to_owned(),
         (None, Some(p)) if p.credential_id != 0 => {
-            crate::credentials::unseal(s, &scope.workspace_id, &Id::from(p.credential_id))
+            crate::credentials::unseal_ai(s, &scope.workspace_id, &Id::from(p.credential_id))
                 .await?
                 .2
         }

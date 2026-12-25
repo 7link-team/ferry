@@ -427,6 +427,8 @@ async fn check_connection(
             String::new(),
         ));
     }
+    // Checking the connection sends the credential to the address given here.
+    scope.require("credentials.use")?;
     let (kind, username, secret) =
         crate::credentials::unseal(s, &scope.workspace_id, &credential).await?;
     // An OAuth credential belongs to its authorizing user and must retain its refresh owner.
