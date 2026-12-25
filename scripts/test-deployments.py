@@ -225,7 +225,7 @@ def main():
     try:
         command(['docker','info'])
         dockerfile=b'''FROM BASE_IMAGE
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server docker.io util-linux ca-certificates && rm -rf /var/lib/apt/lists/* && mkdir /run/sshd && echo 'root:fixture-pass' | chpasswd && printf '%s\\n' 'PermitRootLogin yes' 'PasswordAuthentication yes' >> /etc/ssh/sshd_config
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server docker.io util-linux ca-certificates socat && rm -rf /var/lib/apt/lists/* && mkdir /run/sshd && echo 'root:fixture-pass' | chpasswd && printf '%s\\n' 'PermitRootLogin yes' 'PasswordAuthentication yes' >> /etc/ssh/sshd_config
 COPY docker-wrapper /usr/local/bin/docker
 COPY docker-compose /usr/local/lib/docker/cli-plugins/docker-compose
 RUN chmod +x /usr/local/bin/docker /usr/local/lib/docker/cli-plugins/docker-compose
@@ -368,7 +368,10 @@ RUN sed -i 's|http://archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu
         api('/workspace-memberships',{'code':workspace['join_code']},client=viewer)
         runner_id=create('hosts',{'name':'runner','connection':'runner'})
         token=api(f'/workspaces/{workspace_ops}/runner-tokens',{'host_id':runner_id},status=201)['token']
-        command(['docker','exec','-d',name,'/usr/local/bin/fixture-runner','--server',f'http://host.docker.internal:{server_port}','--token',token,'--state-dir','/tmp/runner-state'])
+        # A runner refuses plaintext to another machine, so the container's own loopback
+        # forwards to the test server on the host.
+        command(['docker','exec','-d',name,'socat',f'TCP-LISTEN:{server_port},bind=127.0.0.1,fork,reuseaddr',f'TCP:host.docker.internal:{server_port}'])
+        command(['docker','exec','-d',name,'/usr/local/bin/fixture-runner','--server',f'http://127.0.0.1:{server_port}','--token',token,'--state-dir','/tmp/runner-state'])
         eventually(lambda:api(f'/workspaces/{workspace_ops}/nodes/'+runner_id)['state']=='online')
         credential=create('credentials',{'name':'ssh','kind':'password','username':'root','secret':'fixture-pass'})
         ssh_id=create('hosts',{'name':'ssh','connection':'ssh','address':'127.0.0.1','port':ssh_port,'username':'root','credential_id':credential})
@@ -451,7 +454,8 @@ RUN sed -i 's|http://archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu
                         command(['docker','cp',str(runner),child+':/usr/local/bin/fixture-runner'])
                         command(['docker','exec',child,'chmod','+x','/usr/local/bin/fixture-runner'])
                         server_url=f'http://{gateway}:{server_port}'
-                        command(['docker','exec','-d',child,'sh','-c',f'exec /usr/local/bin/fixture-runner --server {server_url} --token {host_token} --state-dir /tmp/runner-state >/tmp/fixture-runner.log 2>&1'])
+                        command(['docker','exec','-d',child,'socat',f'TCP-LISTEN:{server_port},bind=127.0.0.1,fork,reuseaddr',f'TCP:{gateway}:{server_port}'])
+                        command(['docker','exec','-d',child,'sh','-c',f'exec /usr/local/bin/fixture-runner --server http://127.0.0.1:{server_port} --token {host_token} --state-dir /tmp/runner-state >/tmp/fixture-runner.log 2>&1'])
                         try:
                             eventually(lambda host=host:api(f'/workspaces/{workspace_ops}/nodes/'+host)['state']=='online')
                         except AssertionError:

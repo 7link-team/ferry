@@ -484,6 +484,8 @@ fn host_json(row: &hosts::Model) -> Value {
         "timezone": row.timezone,
         "detected_timezone": row.detected_timezone,
         "timezone_supported": row.timezone_supported != 0,
+        // Public fingerprint, shown so an operator can compare it with the server's own.
+        "host_key": row.host_key,
         "state": row.state,
         "group_id": Id::from(row.group_id),
         "credential_id": Id::from(row.credential_id),

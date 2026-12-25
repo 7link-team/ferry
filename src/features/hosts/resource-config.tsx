@@ -63,6 +63,7 @@ export interface Host {
   credential_id: string;
   os?: string;
   agent_version?: string;
+  host_key?: string;
   agent_update_available?: boolean;
   agent_update_state?: string;
   jump_host_id: string;
@@ -263,7 +264,7 @@ export function hostsLists({
           label: "接入方式",
           labelKey: "common-domain:form.connection",
           width: 200,
-          render: (row: Host) => <div className="space-y-1"><div>{label(CONNECTIONS, row.connection)}</div>{row.connection === "runner" && <HostAgentVersion workspace={workspace} hostId={row.id} version={row.agent_version} available={row.agent_update_available} updateState={row.agent_update_state} online={row.state === "online"} canUpdate={permissions?.has("hosts.update") ?? false} />}</div>,
+          render: (row: Host) => <div className="space-y-1"><div>{label(CONNECTIONS, row.connection)}</div>{row.connection === "runner" && <HostAgentVersion workspace={workspace} hostId={row.id} version={row.agent_version} available={row.agent_update_available} updateState={row.agent_update_state} online={row.state === "online"} canUpdate={permissions?.has("hosts.update") ?? false} />}{row.connection === "ssh" && row.host_key && <div data-host-fingerprint className="text-xs text-muted-foreground" title={commonText("resource-domain:host.fingerprintHelp")}>{commonText("resource-domain:host.fingerprint")}<span className="block break-all font-mono">{row.host_key}</span></div>}</div>,
         },
         {
           key: "state",

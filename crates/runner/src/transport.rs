@@ -23,7 +23,26 @@ pub(super) fn ws_url(base: &str, path: &str) -> anyhow::Result<String> {
         !rest.ends_with("://") && rest.split("://").nth(1).is_some_and(|h| !h.is_empty()),
         "服务地址缺少主机名：「{base}」。"
     );
+    // This link carries the host key, commands and agent traffic. It is never
+    // sent in the clear beyond this machine, whoever started the runner.
+    anyhow::ensure!(
+        rest.starts_with("wss://") || loopback(&rest),
+        "远程服务必须使用 https:// 加密连接，http:// 只允许本机地址（localhost、127.0.0.1、[::1]），当前为「{base}」。请改用 https:// 地址重新安装或启动。"
+    );
     Ok(format!("{rest}{path}"))
+}
+
+/// Parsed, not matched as text: `ws://localhost@example.com` is a remote host.
+fn loopback(url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or_default();
+    host == "localhost"
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 pub(crate) type Socket =
@@ -162,5 +181,30 @@ mod tests {
         for bad in ["ops.example.com", "ftp://ops", "http://", ""] {
             assert!(ws_url(bad, "/x").is_err(), "{bad} should be refused");
         }
+    }
+
+    #[test]
+    fn plaintext_is_refused_beyond_this_machine() {
+        for local in [
+            "http://127.0.0.1:4290",
+            "http://localhost:4290",
+            "http://[::1]:4290",
+            "ws://127.0.0.1:9",
+        ] {
+            assert!(ws_url(local, "/x").is_ok(), "{local} stays usable");
+        }
+        for remote in [
+            "http://ops.example.com",
+            "ws://ops.example.com",
+            "http://10.0.0.5:4290",
+            "http://0.0.0.0:4290",
+            "http://localhost.example.com",
+            "http://localhost@ops.example.com",
+            "http://127.0.0.1:80@ops.example.com",
+        ] {
+            let error = ws_url(remote, "/x").unwrap_err().to_string();
+            assert!(error.contains("https://"), "{remote}: {error}");
+        }
+        assert!(ws_url("https://10.0.0.5:4290", "/x").is_ok());
     }
 }

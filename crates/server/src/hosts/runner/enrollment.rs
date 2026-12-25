@@ -90,7 +90,7 @@ pub async fn connection_command(
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("localhost");
-    let scheme = if s.secure_cookie { "https" } else { "http" };
+    let scheme = public_scheme(&s, &headers, authority);
     let mut installation_scope = live()
         .get(&id.to_string())
         .and_then(|live| live.installation_scope.clone());
@@ -273,7 +273,7 @@ pub async fn create_token(
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
         .unwrap_or("localhost");
-    let scheme = if s.secure_cookie { "https" } else { "http" };
+    let scheme = public_scheme(&s, &headers, authority);
     let server = format!("{scheme}://{authority}");
     Ok((
         StatusCode::CREATED,
@@ -285,6 +285,22 @@ pub async fn create_token(
             "command": format!("ferry-runner --server {server} --token {token}"),
         })),
     ))
+}
+
+/// The scheme the operator's browser is using. TLS usually ends at a proxy, so
+/// the socket cannot tell; the browser's own `Origin` for this same host can.
+fn public_scheme(s: &AppState, headers: &HeaderMap, authority: &str) -> &'static str {
+    let origin = headers
+        .get(header::ORIGIN)
+        .or_else(|| headers.get(header::REFERER))
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("https://"))
+        .and_then(|rest| rest.split('/').next());
+    if s.secure_cookie || origin.is_some_and(|host| host.eq_ignore_ascii_case(authority)) {
+        "https"
+    } else {
+        "http"
+    }
 }
 
 /// Burns the token and reports which workspace and host it was for.
