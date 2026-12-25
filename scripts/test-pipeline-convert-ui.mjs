@@ -7,7 +7,8 @@ const vite = await createServer({ server: { port: 0, host: '127.0.0.1' }, logLev
 await vite.listen();
 const origin = `http://127.0.0.1:${vite.httpServer.address().port}`;
 const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHROME_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROME_PATH } : {}) });
-const jenkinsfile = await readFile(new URL('../src/features/pipelines/convert/fixtures/declarative.jenkinsfile', import.meta.url), 'utf8');
+const jenkinsfile = (await readFile(new URL('../src/features/pipelines/convert/fixtures/declarative.jenkinsfile', import.meta.url), 'utf8'))
+  .replace(/^( *)archiveArtifacts/m, "$1sshPublisher 'web'\n$1archiveArtifacts");
 const shots = process.env.SCREENSHOT_DIR;
 async function check(width, height) {
   const context = await browser.newContext({ locale: 'zh-CN', viewport: { width, height }, acceptDownloads: true, hasTouch: width < 1024 });
@@ -40,6 +41,16 @@ async function check(width, height) {
   assert(!(await dialog.innerText()).includes('hunter2'), 'a password default is shown in the result');
   await dialog.locator('li').getByText('ADMIN_PASSWORD', { exact: true }).scrollIntoViewIfNeeded();
   await fits(dialog, 'import');
+  const open = dialog.locator('[data-note-choice=open]');
+  await dialog.getByRole('button', { name: /^确认其余 \d+ 个提示项$/ }).click();
+  await dialog.getByRole('button', { name: '下一个待处理项' }).click();
+  assert(await open.first().evaluate(node => node === document.activeElement), 'the next open item is focused');
+  await open.filter({ has: page.locator('option[value=script]') }).first().selectOption('script');
+  assert.match(await dialog.getByRole('region', { name: /^转换说明/ }).locator('textarea').first().inputValue(), /scp -r/, 'a known step comes with a suggestion');
+  await dialog.getByRole('region', { name: /^转换说明/ }).locator('textarea').first().fill('echo handled-by-guide');
+  await dialog.getByText(/^已处理 \d+ \/ \d+$/).waitFor();
+  await fits(dialog, 'guide');
+  for (const control of await dialog.locator('[data-note-choice]').all()) assert((await control.boundingBox()).height >= 44, 'small choice');
   await dialog.getByRole('button', { name: '替换流水线内容' }).click();
   const confirm = page.getByRole('dialog').last();
   await confirm.getByText('当前流水线', { exact: true }).waitFor();

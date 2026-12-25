@@ -90,3 +90,20 @@ Not reachable or not read; names come from general knowledge and need a check ag
 - `jenkinsci` Maven project jobs, which are refused
 
 No output was loaded into a real Jenkins, GitLab or Yunxiao.
+
+## Deciding on each note
+
+Every note of an import carries an id and, where it has one, its place in the result. `convert/resolve.ts` applies a person's decisions to the converted text as a pure function, so the preview always shows what will be applied and an undecided item keeps its safe default.
+
+| Note | Ways to handle it |
+|---|---|
+| Step without a counterpart | command (a suggestion for common plugins), or remove the step |
+| Condition without a counterpart | rewrite as an Actions expression, always run, or keep it from running |
+| Variable defined elsewhere | value, secret (not where a condition reads it), or define it on the platform |
+| Tool installation | container image for jobs that have none |
+| Lost notification | a last job with `ferry/notify@v1` and a chosen channel |
+| GitLab `include` | paste the file; it is merged as GitLab does and converted again |
+| Runner labels, secret names | change them everywhere |
+| Everything else | accept; it can be edited after the import |
+
+Decisions belong to one source text and are dropped when it changes. "Accept the rest" skips items that have a better answer than accepting. A variable named like a password is never offered a plain value. Exports list their notes without this guide.

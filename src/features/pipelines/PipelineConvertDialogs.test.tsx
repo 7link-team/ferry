@@ -44,6 +44,27 @@ describe("pipeline import dialog", () => {
     expect(parseActions(onApply.mock.calls[0]![0] as string).jobs[0]!.name).toBe("Build");
     expect(onClose).toHaveBeenCalled();
   });
+  it("guides through the items and applies the decisions", async () => {
+    const onApply = vi.fn();
+    await show(<PipelineImportDialog onApply={onApply} onClose={vi.fn()} />);
+    await change("textarea", jenkins);
+    const pick = async (value: string) => { const item = document.querySelector<HTMLSelectElement>("[data-note-choice]")!; await act(async () => { Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(item, value); item.dispatchEvent(new Event("change", { bubbles: true })); }); };
+    expect(body()).toContain("0 of 1 handled");
+    await pick("script");
+    expect(body()).toContain("0 of 1 handled");
+    expect(preview()).toContain("exit 1");
+    await change("section textarea", "echo replaced");
+    expect(body()).toContain("1 of 1 handled");
+    expect(preview()).toContain("echo replaced");
+    expect(preview()).not.toContain("exit 1");
+    await click(button("Replace pipeline content"));
+    expect(body()).toContain("0 item(s) still need manual work");
+    await click([...document.querySelectorAll<HTMLButtonElement>("[role=dialog]:last-of-type button")].at(-1)!);
+    expect(onApply.mock.calls[0]![0]).toContain("echo replaced");
+    // Another source starts over instead of matching old line numbers.
+    await change("textarea", `${jenkins}\n`);
+    expect(body()).toContain("0 of 1 handled");
+  });
   it("reads a file, lets the format be overridden and explains failures", async () => {
     await show(<PipelineImportDialog onApply={vi.fn()} onClose={vi.fn()} />);
     await choose(Object.assign(new File(["x"], ".gitlab-ci.yml"), { text: async () => "build:\n  script: make\n" }));

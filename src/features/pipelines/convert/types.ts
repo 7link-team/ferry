@@ -7,7 +7,9 @@ export type NoteCode =
   | "triggerFerry" | "cronHash" | "tool" | "notification" | "retry" | "report" | "postApprox" | "variableUnknown" | "variableExternal"
   | "approval" | "changesTrue" | "artifactPath" | "ignored" | "orderStricter" | "scriptExternal" | "include" | "timeoutPerStep"
   | "interpolation" | "renamed" | "fillIn" | "parse" | "empty" | "tooLarge" | "expanded" | "shell" | "variableDefine" | "scripted" | "doctype";
-export interface Note { level: NoteLevel; code: NoteCode; name: string; line?: number; snippet?: string }
+/** Where a note applies in the result; without `step` it is the job itself. */
+export interface NoteTarget { job: string; step?: number }
+export interface Note { id: string; targets?: NoteTarget[]; level: NoteLevel; code: NoteCode; name: string; line?: number; snippet?: string }
 /** `text` is empty when nothing could be converted; the notes say why. */
 export interface ConvertResult { text: string; notes: Note[] }
 

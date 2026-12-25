@@ -1,7 +1,7 @@
 import { stringify } from "yaml";
 import { parseActions } from "../actions-workflow";
 import { and, badText, call, isTrue, lit, not, parseCondition, printActions, type Expr } from "./expression";
-import { dict, isDict, str, type ConvertResult, type Dict, type Note, type NoteCode, type NoteLevel } from "./types";
+import { dict, isDict, list, str, type ConvertResult, type Dict, type Note, type NoteCode, type NoteLevel, type NoteTarget } from "./types";
 
 /** Notes are shown and copied, so they never carry credentials found in the source. */
 export function redact(text: string): string {
@@ -11,20 +11,23 @@ export function redact(text: string): string {
 export class Notes {
   readonly items: Note[] = [];
   private seen = new Set<string>();
-  add(level: NoteLevel, code: NoteCode, name = "", line?: number, snippet?: string) {
+  add(level: NoteLevel, code: NoteCode, name = "", line?: number, snippet?: string): string {
     const label = redact(name).slice(0, 160);
-    const id = `${code}\0${label}\0${["failing", "unsupported", "conditionClosed"].includes(code) ? line : ""}`;
-    if (this.seen.has(id)) return;
+    const id = `${code}\0${label}\0${["failing", "unsupported", "conditionClosed"].includes(code) ? line ?? "" : ""}`;
+    if (this.seen.has(id)) return id;
     this.seen.add(id);
     const text = snippet && redact(snippet.trim().slice(0, 1000)).split("\n").slice(0, 4).join("\n").slice(0, 240);
-    this.items.push({ level, code, name: label, ...(line ? { line } : {}), ...(text ? { snippet: text } : {}) });
+    this.items.push({ id, level, code, name: label, ...(line ? { line } : {}), ...(text ? { snippet: text } : {}) });
+    return id;
   }
+  locate(id: string, target: NoteTarget) { const note = this.items.find(item => item.id === id); if (note) (note.targets ??= []).push(target); }
   /** Most serious first, source order within a level. */
   sorted(): Note[] {
     const rank = { error: 0, warning: 1, info: 2 };
     return [...this.items].sort((a, b) => rank[a.level] - rank[b.level]);
   }
 }
+const NOTE = "\u0001note";
 export const failure = (notes: Notes): ConvertResult => ({ text: "", notes: notes.sorted() });
 
 export const secretName = (id: string) => {
@@ -32,7 +35,7 @@ export const secretName = (id: string) => {
   return /^\d/.test(name) || name.startsWith("GITHUB_") ? `S_${name}` : name;
 };
 export const secretRef = (id: string) => `\${{ secrets.${secretName(id)} }}`;
-const secretLike = /(PASS(WORD|WD)?|SECRET|TOKEN|PRIVATE_?KEY|API_?KEY|ACCESS_?KEY)$/i;
+export const secretLike = /(PASS(WORD|WD)?|SECRET|TOKEN|PRIVATE_?KEY|API_?KEY|ACCESS_?KEY)$/i;
 /** A literal in a variable named like a password is replaced by a secret of the same name. */
 export function safeValue(notes: Notes, name: string, value: string, line?: number): string {
   if (!secretLike.test(name) || !value || /[$%{]/.test(value) || /^(true|false|\d{1,4})$/i.test(value)) return value;
@@ -80,6 +83,20 @@ export class Workflow {
     this.on[event] = value;
     this.notes.add("info", "triggerFerry", event);
   }
+  /** Placeholders carry the id of their note until every step has its final place. */
+  private locate() {
+    const place = (item: Dict, target: NoteTarget) => {
+      if (typeof item[NOTE] === "string") { this.notes.locate(item[NOTE], target); delete item[NOTE]; }
+      const at = typeof item.if === "string" ? item.if.indexOf(NOTE) : -1;
+      if (at >= 0) { this.notes.locate((item.if as string).slice(at + NOTE.length), target); item.if = (item.if as string).slice(0, at); }
+    };
+    for (const [id, job] of this.jobs) {
+      place(job, { job: id });
+      if (job.steps) job.steps = job.steps.map((step, index) => { const copy = { ...step }; place(copy, { job: id, step: index }); return copy; });
+      const labels = list(job["runs-on"]).map(str).filter(name => name !== "self-hosted").join(", ");
+      if (labels) for (const note of this.notes.items) if (note.code === "labels" && note.name === labels) this.notes.locate(note.id, { job: id });
+    }
+  }
   /** Actions skips every job behind a skipped one; the other platforms just leave the skipped job out. */
   private runAfterSkipped() {
     const conditional = (id: string, seen = new Set<string>()): boolean => {
@@ -97,6 +114,7 @@ export class Workflow {
     if (!this.jobs.size) { this.notes.add("error", "empty"); return failure(this.notes); }
     const on: Dict = { workflow_dispatch: Object.keys(this.inputs).length ? { inputs: { ...this.inputs } } : null, ...this.on };
     if (this.crons.length) { on.schedule = this.crons.map(cron => ({ cron })); this.notes.add("warning", "triggerFerry", this.crons.join(", ")); }
+    this.locate();
     this.runAfterSkipped();
     for (const job of this.jobs.values()) {
       if (job["ferry-approval"] || job.uses) continue;
@@ -129,7 +147,7 @@ function clean(value: Dict): Dict {
 export function ifValue(notes: Notes, e: Expr, line?: number): string | undefined {
   if (isTrue(e)) return;
   const text = badText(e);
-  if (text !== undefined) { notes.add("error", "conditionClosed", text, line); return "${{ false }}"; }
+  if (text !== undefined) return `\${{ false }}${NOTE}${notes.add("error", "conditionClosed", text, line)}`;
   return `\${{ ${printActions(e)} }}`;
 }
 export const combine = (...parts: (Expr | undefined)[]) => {
@@ -140,8 +158,7 @@ const conjuncts = (e: Expr): Expr[] => e.k === "bin" && e.op === "&&" ? [...conj
 
 /** Marks something untranslatable inside the run order: it fails instead of silently skipping work. */
 export function failingStep(notes: Notes, name: string, line?: number, snippet?: string): Step {
-  notes.add("error", "failing", name, line, snippet);
-  return { name: name.slice(0, 80), run: `echo 'Not converted: ${redact(name).replace(/[^\w ./:@-]+/g, " ").trim().slice(0, 80)}'\nexit 1` };
+  return { [NOTE]: notes.add("error", "failing", name, line, snippet), name: name.slice(0, 80), run: `echo 'Not converted: ${redact(name).replace(/[^\w ./:@-]+/g, " ").trim().slice(0, 80)}'\nexit 1` };
 }
 export const checkoutStep = (extra: Dict = {}): Step => ({ name: "Checkout", uses: "actions/checkout@v4", ...(Object.keys(extra).length ? { with: extra } : {}) });
 

@@ -9,6 +9,8 @@ import { Notes } from "./workflow";
 import { exportYunxiao } from "./yunxiao-export";
 import { importYunxiao } from "./yunxiao-import";
 
+export { choicesFor, resolveImport, suggest } from "./resolve";
+export type { Choice, Resolution, Resolutions } from "./resolve";
 export type { ConvertResult, Note, NoteCode, NoteLevel, SourceFormat, TargetFormat } from "./types";
 export { MAX_SOURCE } from "./types";
 export const SOURCE_FORMATS: readonly SourceFormat[] = ["actions", "jenkinsfile", "jenkins-xml", "gitlab", "yunxiao"];
@@ -28,21 +30,24 @@ export function detectFormat(source: string, fileName = ""): SourceFormat | unde
   if (/^(stages|include|before_script|default|image|workflow):/m.test(text) || /^[ \t]+(script|extends|trigger):/m.test(text)) return "gitlab";
   return /^\s*(stage|sh|def)\b/m.test(text) && !/^[\w-]+:/m.test(text) ? "jenkinsfile" : undefined;
 }
-const failed = (code: "tooLarge" | "parse" | "empty", name = ""): ConvertResult => ({ text: "", notes: [{ level: "error", code, name }] });
+const failed = (code: "tooLarge" | "parse" | "empty", name = ""): ConvertResult => ({ text: "", notes: [{ id: code, level: "error", code, name }] });
 const guard = (source: string, run: () => ConvertResult): ConvertResult => {
   if (!source.trim()) return failed("empty");
   if (source.length > MAX_SOURCE) return failed("tooLarge");
   try { return run(); } catch (cause) { return failed("parse", cause instanceof Error ? cause.message.split("\n")[0]!.slice(0, 160) : "?"); }
 };
 
-/** Any supported source to Ferry's Actions YAML. The text parses, or is empty and the notes say why. */
-export function importPipeline(source: string, format: SourceFormat): ConvertResult {
+/**
+ * Any supported source to Ferry's Actions YAML. The text parses, or is empty and the notes say why.
+ * `includes` holds the files a GitLab source refers to, by the name shown in their note.
+ */
+export function importPipeline(source: string, format: SourceFormat, includes: Record<string, string> = {}): ConvertResult {
   return guard(source, () => {
     switch (format) {
       case "actions": parseActions(source); return { text: source, notes: [] };
       case "jenkinsfile": return JenkinsImport.convert(source.replace(/\r\n/g, "\n"), new Notes());
       case "jenkins-xml": return importJenkinsXml(source.replace(/\r\n/g, "\n"));
-      case "gitlab": return importGitlab(source);
+      case "gitlab": return importGitlab(source, includes);
       case "yunxiao": return importYunxiao(source);
     }
   });

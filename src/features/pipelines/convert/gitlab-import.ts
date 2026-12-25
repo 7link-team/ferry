@@ -2,7 +2,7 @@ import { LineCounter, parseDocument, isMap, isSeq, type Document } from "yaml";
 import { and, bad, call, eq, globExpr, isFalse, isTrue, lit, ne, not, or, ref, regexExpr, type Expr } from "./expression";
 import { dict, isDict, list, MAX_MATRIX, own, str, type ConvertResult, type Dict } from "./types";
 import { isUnmapped, predefined, usedVariables } from "./variables";
-import { artifactRoot, checkoutStep, downloadStep, failingStep, failure, ifValue, minutes, Notes, safeScript, safeValue, shebangShell, uploadStep, Workflow, type Job, type Step } from "./workflow";
+import { artifactRoot, checkoutStep, downloadStep, failingStep, failure, ifValue, minutes, Notes, redact, safeScript, safeValue, shebangShell, uploadStep, Workflow, type Job, type Step } from "./workflow";
 
 const GLOBAL = new Set(["stages", "variables", "default", "workflow", "include", "image", "services", "before_script", "after_script", "cache", "spec", "types"]);
 const DEFAULTS = ["image", "services", "before_script", "after_script", "cache", "artifacts", "tags", "timeout", "interruptible", "retry", "id_tokens", "hooks", "identity"];
@@ -23,18 +23,42 @@ export function yamlLines(document: Document, counter: LineCounter) {
   };
 }
 
-export function importGitlab(source: string): ConvertResult {
-  const notes = new Notes(), counter = new LineCounter();
+/** How an `include:` entry is shown; the same text finds the file someone supplied for it. */
+const includeName = (item: unknown) => redact(typeof item === "string" ? item : isDict(item) ? Object.entries(item).filter(([key]) => ["local", "file", "project", "template", "remote", "component"].includes(key)).map(([key, value]) => `${key}: ${str(value)}`).join(", ") : "include").slice(0, 160);
+/** Deep merge as GitLab does it: maps are combined, everything else is replaced. */
+function mergeMaps(base: Dict, over: Dict): Dict {
+  const result = dict<unknown>(Object.entries(base));
+  for (const [key, value] of Object.entries(over)) { const old = own(result, key); result[key] = isDict(old) && isDict(value) ? mergeMaps(old, value) : value; }
+  return result;
+}
+export function importGitlab(source: string, includes: Record<string, string> = {}): ConvertResult {
+  const notes = new Notes(), main = readGitlab(source, notes);
+  if (!main) return failure(notes);
+  /** Included files come first and the including file overrides them. */
+  const expand = (root: Dict, above: string[]): Dict => {
+    let base: Dict = dict();
+    const missing: unknown[] = [];
+    for (const item of list(root.include)) {
+      const name = includeName(item), text = own(includes, name);
+      const file = text?.trim() && !above.includes(name) && above.length < 10 ? readGitlab(text, notes) : undefined;
+      if (file) { const part = expand(file.root, [...above, name]); missing.push(...list(part.include)); base = mergeMaps(base, { ...part, include: undefined }); } else missing.push(item);
+    }
+    return mergeMaps(base, { ...root, include: missing });
+  };
+  return new GitlabImport(expand(main.root, []), notes, main.line).convert();
+}
+function readGitlab(source: string, notes: Notes) {
+  const counter = new LineCounter();
   const document = parseDocument(source, { lineCounter: counter, merge: true, customTags: [{ tag: "!reference", collection: "seq", resolve: seq => seq }] });
   const broken = document.errors[0];
-  if (broken) { notes.add("error", "parse", broken.message.split("\n")[0], broken.linePos?.[0].line); return failure(notes); }
+  if (broken) { notes.add("error", "parse", broken.message.split("\n")[0], broken.linePos?.[0].line); return; }
   let root: unknown;
   try {
     markReferences(document.contents);
     root = document.toJS({ maxAliasCount: 100 });
-  } catch (cause) { notes.add("error", "parse", cause instanceof Error ? cause.message : String(cause)); return failure(notes); }
-  if (!isDict(root)) { notes.add("error", "parse", "YAML"); return failure(notes); }
-  return new GitlabImport(root, notes, yamlLines(document, counter)).convert();
+  } catch (cause) { notes.add("error", "parse", cause instanceof Error ? cause.message : String(cause)); return; }
+  if (!isDict(root)) { notes.add("error", "parse", "YAML"); return; }
+  return { root, line: yamlLines(document, counter) };
 }
 /** Turn `!reference [job, key]` into a value the merge step can look up. */
 function markReferences(node: unknown) {
@@ -55,9 +79,7 @@ class GitlabImport {
 
   /** `extends` merges maps deeply and replaces everything else. */
   private merge(base: Dict, over: Dict): Dict {
-    const result = dict<unknown>(Object.entries(base));
-    for (const [key, value] of Object.entries(over)) { const old = own(result, key); result[key] = isDict(old) && isDict(value) ? this.merge(old, value) : value; }
-    return result;
+    return mergeMaps(base, over);
   }
   private references(value: unknown, depth = 0): unknown {
     const target = (item: unknown) => typeof item === "string" && item.startsWith(MARK) ? JSON.parse(item.slice(MARK.length)) as string[] : Array.isArray(item) && item.length === 1 && typeof item[0] === "string" && item[0].startsWith(MARK) ? JSON.parse(item[0].slice(MARK.length)) as string[] : undefined;
@@ -87,7 +109,7 @@ class GitlabImport {
 
   convert(): ConvertResult {
     const { notes, root } = this;
-    for (const item of list(root.include)) notes.add("error", "include", typeof item === "string" ? item : isDict(item) ? Object.entries(item).filter(([key]) => ["local", "file", "project", "template", "remote", "component"].includes(key)).map(([key, value]) => `${key}: ${str(value)}`).join(", ") : "include", this.line("include"));
+    for (const item of list(root.include)) notes.add("error", "include", includeName(item), this.line("include"));
     if (root.spec) notes.add("error", "unsupported", "spec", this.line("spec"));
     if (isDict(root.default)) for (const key of Object.keys(root.default)) if (!DEFAULTS.includes(key)) notes.add("error", "unsupported", `default ${key}`, this.line("default", key));
     if (isDict(root.variables)) for (const [name, raw] of Object.entries(root.variables)) {

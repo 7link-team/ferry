@@ -186,6 +186,7 @@
 | T101 | 待验证（已提交，未部署） | 工作流智能体节点失败自动重试 | CLI 智能体默认共 3 次，5 秒起翻倍，节点设置可改 1–10；登录/额度/上下文过长/取消不重试；Runner 上报原因类别需升级 Runner。#7 真实原因仍未知 |
 | T102 | 待验证（已提交，未部署） | 服务器与节点通信（SSH/Runner/Agent）必须加密 | Runner 拒绝非本机明文 http/ws（安装、启动、会话同一处校验），旧明文 Runner 升级后须改 https；注册命令按浏览器来源给 https；主机列表显示 SSH 指纹供核对。边界：SSH 首连仍需人工核对指纹；集群 NATS 默认无 TLS（同机容器网络）；test-deployments.py 改为容器内转发，未实跑 |
 | T103 | 待验证（已提交，未部署） | 刷新按钮统一为带自动刷新的胶囊 | 已改：代码洞察（报告、任务状态）、平台监控、自动化日志、仪表盘、部署详情；保留工具按钮：文件目录、下拉选项、凭据、节点执行数据 |
+| T104 | 待验证（已提交，未部署） | 流水线导入不能转换的内容逐项引导处理 | 每项可选命令替代/移除/改写条件/设值/密钥/镜像/平台通知/粘贴 include 文件/确认，预览即时更新；src/features/pipelines/convert/resolve.ts；vitest 与 Chromium 三尺寸通过；导出侧未做引导 |
 | T77 | 待验证（已发布，等用户部署生产+升级 Runner） | 发版 v0.17.1-alpha | v0.17.0-alpha 未发布(tag 6a5be59d)；v0.17.1-alpha=93c8f5c9 已发布：标签流水线 48444238456/Server container 48444238479 绿，31 资产，latest.json 5 平台均带签名，runner-update.json 5 目标+sig；已合回本地 main bac20096；下一步：用户部署生产并升级 Runner→复查 T84 |
 
 ## Active task: foreground conversation recovery (2026-11-24)

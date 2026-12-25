@@ -8,7 +8,7 @@ import { Badge } from "../../shared/ui/badge";
 import { Button } from "../../shared/ui/button";
 import { DeleteConfirmDialog } from "../../shared/ui/DeleteConfirmDialog";
 import { InlineAlert } from "../../shared/ui/inline-alert";
-import { detectFormat, exportPipeline, FILE_NAMES, importPipeline, MAX_SOURCE, SOURCE_FORMATS, TARGET_FORMATS, type ConvertResult, type Note, type SourceFormat, type TargetFormat } from "./convert";
+import { choicesFor, detectFormat, exportPipeline, FILE_NAMES, importPipeline, MAX_SOURCE, resolveImport, SOURCE_FORMATS, suggest, TARGET_FORMATS, type Choice, type ConvertResult, type Note, type Resolution, type Resolutions, type SourceFormat, type TargetFormat } from "./convert";
 
 const field = "min-h-11 w-full min-w-0 rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 const badge = { error: "destructive", warning: "secondary", info: "outline" } as const;
@@ -25,15 +25,63 @@ function Shell({ title, description, footer, children, onClose }: { title: strin
   </Dialog.Portal></Dialog.Root>;
 }
 
-function Notes({ notes }: { notes: Note[] }) {
+type RenderNotification = (inputs: Record<string, unknown>, change: (inputs: Record<string, string>) => void) => ReactNode;
+interface Guide { format: SourceFormat; resolutions: Resolutions; handled: Set<string>; invalid: Set<string>; decide: (id: string, value: Resolution | undefined) => void; onInclude: (name: string, content: string) => void; onChooseFile: () => void; renderNotification: RenderNotification | undefined }
+
+/** One note's decision: leave it open, or pick a way and fill in what that way needs. */
+function Decision({ note, guide }: { note: Note; guide: Guide }) {
+  const id = useId(), choices = choicesFor(note, guide.format), answer = guide.resolutions[note.id];
+  if (note.code === "scriptExternal") return <Button type="button" variant="outline" className="min-h-11" onClick={guide.onChooseFile}><FileUp aria-hidden="true" />{text("chooseFile")}</Button>;
+  if (!choices.length) return null;
+  const invalid = guide.invalid.has(note.id), value = answer?.value ?? "", set = (next: Partial<Resolution>) => guide.decide(note.id, { ...answer!, ...next });
+  const long = answer?.choice === "script" || answer?.choice === "include", typed = answer && !["accept", "remove", "always", "notify"].includes(answer.choice);
+  const describe = { "aria-describedby": `${id}-help`, "aria-invalid": invalid && !!value };
+  return <div className="space-y-2">
+    <select data-note-choice={guide.handled.has(note.id) ? "done" : "open"} aria-label={text("choice.label", { name: note.name || text(`note.${note.code}`) })} className={`${field} sm:max-w-sm`} value={answer?.choice ?? ""}
+      onChange={event => { const choice = event.target.value as Choice | ""; guide.decide(note.id, choice ? { choice, value: suggest(note, choice), ...(choice === "notify" ? { inputs: { "channel-id": "", body: "" } } : {}) } : undefined); }}>
+      <option value="">{text("choice.open")}</option>
+      {choices.map(choice => <option key={choice} value={choice}>{text(choice === "accept" && note.code === "conditionClosed" ? "choice.keepClosed" : `choice.${choice}`)}</option>)}
+    </select>
+    {answer && <div className="space-y-2">
+      {long ? <textarea {...describe} aria-label={text(`choice.${answer.choice}`)} spellCheck={false} autoCapitalize="off" value={value} onChange={event => set({ value: event.target.value })} className={`${field} h-32 resize-y py-2 font-mono text-xs`} />
+        : typed ? <input {...describe} aria-label={text(`choice.${answer.choice}`)} spellCheck={false} autoCapitalize="off" value={value} placeholder={answer.choice === "condition" ? "github.ref_name == 'main'" : undefined} onChange={event => set({ value: event.target.value })} className={`${field} font-mono`} /> : null}
+      {answer.choice === "include" && <Button type="button" variant="outline" className="min-h-11" disabled={!value.trim()} onClick={() => { guide.onInclude(note.name, value); guide.decide(note.id, undefined); }}>{text("mergeInclude")}</Button>}
+      {answer.choice === "notify" && guide.renderNotification?.(answer.inputs ?? {}, inputs => set({ inputs }))}
+      <p id={`${id}-help`} className="text-xs text-muted-foreground">{text(answer.choice === "accept" && note.code === "conditionClosed" ? "choiceHelp.keepClosed" : `choiceHelp.${answer.choice}`)}</p>
+      {invalid && answer.choice !== "include" && <p role="status" className="text-xs text-destructive">{text("incomplete")}</p>}
+    </div>}
+  </div>;
+}
+
+function Progress({ notes, guide }: { notes: Note[]; guide: Guide }) {
+  const root = useRef<HTMLDivElement>(null);
+  const items = notes.filter(note => choicesFor(note, guide.format).length), open = items.filter(note => !guide.handled.has(note.id));
+  // Only items whose best answer is to accept them; a lost notification or tool deserves its own look.
+  const simple = open.filter(note => note.level === "warning" && !guide.resolutions[note.id] && choicesFor(note, guide.format)[0] === "accept");
+  if (!items.length) return null;
+  const next = () => { const target = root.current?.closest("section")?.querySelector<HTMLElement>("[data-note-choice=open]"); target?.scrollIntoView({ block: "center" }); target?.focus({ preventScroll: true }); };
+  return <div ref={root} className="space-y-2">
+    <p className="text-sm text-muted-foreground">{text("guideHelp")}</p>
+    <div className="flex flex-wrap items-center gap-2">
+      <span role="status" className="mr-auto text-sm tabular-nums">{text("progress", { done: items.length - open.length, total: items.length })}</span>
+      {simple.length > 0 && <Button type="button" variant="ghost" className="min-h-11" onClick={() => simple.forEach(note => guide.decide(note.id, { choice: "accept" }))}>{text("acceptRest", { count: simple.length })}</Button>}
+      {open.length > 0 && <Button type="button" variant="outline" className="min-h-11" onClick={next}>{text("nextOpen")}</Button>}
+    </div>
+  </div>;
+}
+
+function Notes({ notes, guide }: { notes: Note[]; guide?: Guide }) {
   return <section aria-label={text("notes", { count: notes.length })} className="min-w-0 space-y-2">
     <h3 className="text-sm font-medium">{text("notes", { count: notes.length })}</h3>
-    {notes.length ? <ul className="divide-y rounded-md border">{notes.map((note, index) => <li key={index} className="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-1 p-3 text-sm">
+    {guide && <Progress notes={notes} guide={guide} />}
+    {notes.length ? <ul className="divide-y rounded-md border">{notes.map(note => <li key={note.id} className="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-1 p-3 text-sm">
       <Badge variant={badge[note.level]}>{text(`level.${note.level}`)}</Badge>
       <div className="min-w-0 flex-1 basis-56 space-y-1">
         {note.name && <p className="break-all font-mono text-xs">{note.name}</p>}
         <p className="break-words">{text(`note.${note.code}`)}</p>
         {note.snippet && <pre className="whitespace-pre-wrap break-all rounded bg-muted/50 p-2 font-mono text-xs text-muted-foreground">{note.snippet}</pre>}
+        {!!guide && (note.targets?.length ?? 0) > 1 && <p className="text-xs text-muted-foreground">{text("appliesTo", { count: note.targets!.length })}</p>}
+        {guide && <Decision note={note} guide={guide} />}
       </div>
       {note.line !== undefined && <span className="shrink-0 text-xs text-muted-foreground">{text("line", { line: note.line })}</span>}
     </li>)}</ul> : <p className="text-sm text-muted-foreground">{text("noNotes")}</p>}
@@ -51,15 +99,25 @@ function Preview({ result, format }: { result: ConvertResult | undefined; format
 }
 
 /** Convert a file of another platform; the editor changes only after a confirmation. */
-export function PipelineImportDialog({ onApply, onClose }: { onApply: (definition: string) => void; onClose: () => void }) {
+export function PipelineImportDialog({ onApply, onClose, renderNotification }: { renderNotification?: RenderNotification | undefined; onApply: (definition: string) => void; onClose: () => void }) {
   useCommonTranslation();
   const id = useId(), input = useRef<HTMLInputElement>(null);
   const [source, setSource] = useState(""), [fileName, setFileName] = useState(""), [chosen, setChosen] = useState<SourceFormat | "auto">("auto"), [tooLarge, setTooLarge] = useState(false), [confirming, setConfirming] = useState(false);
+  const [resolutions, setResolutions] = useState<Resolutions>({}), [includes, setIncludes] = useState<Record<string, string>>({});
   const deferred = useDeferredValue(source);
   const detected = useMemo(() => detectFormat(deferred, fileName), [deferred, fileName]), format = chosen === "auto" ? detected : chosen;
-  const result = useMemo<ConvertResult | undefined>(() => tooLarge ? { text: "", notes: [{ level: "error", code: "tooLarge", name: fileName }] } : deferred.trim() && format ? importPipeline(deferred, format) : undefined, [deferred, format, tooLarge, fileName]);
+  const result = useMemo<ConvertResult | undefined>(() => tooLarge ? { text: "", notes: [{ id: "tooLarge", level: "error", code: "tooLarge", name: fileName }] } : deferred.trim() && format ? importPipeline(deferred, format, includes) : undefined, [deferred, format, tooLarge, fileName, includes]);
+  const resolved = useMemo(() => result && format ? resolveImport(result, format, resolutions) : undefined, [result, format, resolutions]);
+  const guide: Guide | undefined = result && format && resolved ? {
+    format, resolutions, handled: resolved.handled, invalid: resolved.invalid, renderNotification, onChooseFile: () => input.current?.click(),
+    decide: (note, value) => setResolutions(current => { const { [note]: _old, ...rest } = current; return value ? { ...rest, [note]: value } : rest; }),
+    onInclude: (name, content) => setIncludes(current => ({ ...current, [name]: content })),
+  } : undefined;
+  const remaining = result?.notes.filter(note => note.level === "error" && !resolved?.handled.has(note.id)).length ?? 0;
+  // Decisions belong to one source text; line numbers of another would match by accident.
+  const restart = () => { setResolutions({}); setIncludes({}); };
   const load = async (file: File) => {
-    setFileName(file.name);
+    setFileName(file.name); restart();
     // Checked before reading, so a wrong choice cannot freeze the page.
     if (file.size > MAX_SOURCE) { setTooLarge(true); setSource(""); return; }
     setTooLarge(false); setSource(await file.text());
@@ -77,19 +135,20 @@ export function PipelineImportDialog({ onApply, onClose }: { onApply: (definitio
             <input ref={input} type="file" className="hidden" aria-label={text("chooseFile")} onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void load(file); }} />
           </div>
           <textarea id={`${id}-source`} aria-describedby={`${id}-hint`} spellCheck={false} autoCapitalize="off" autoCorrect="off" value={source} placeholder={text("sourcePlaceholder")}
-            onChange={event => { setSource(event.target.value); setFileName(""); setTooLarge(false); }} className={`${field} h-56 resize-y py-2 font-mono text-xs lg:h-64`} />
+            onChange={event => { setSource(event.target.value); setFileName(""); setTooLarge(false); restart(); }} className={`${field} h-56 resize-y py-2 font-mono text-xs lg:h-64`} />
           <p id={`${id}-hint`} className="text-xs text-muted-foreground">{text("sourceHint")}</p>
           <label htmlFor={`${id}-format`} className="block text-sm font-medium">{text("format")}</label>
-          <select id={`${id}-format`} className={field} value={chosen} onChange={event => setChosen(event.target.value as SourceFormat | "auto")}>
+          <select id={`${id}-format`} className={field} value={chosen} onChange={event => { setChosen(event.target.value as SourceFormat | "auto"); restart(); }}>
             <option value="auto">{text("auto")}</option>{SOURCE_FORMATS.map(item => <option key={item} value={item}>{text(`format.${item}`)}</option>)}
           </select>
           {chosen === "auto" && source.trim() && <p role="status" className="text-xs text-muted-foreground">{detected ? text("detected", { format: text(`format.${detected}`) }) : text("undetected")}</p>}
         </div>
-        <Preview result={result} format="actions" />
+        <Preview result={result && { ...result, text: resolved?.text ?? result.text }} format="actions" />
       </div>
-      {result && <div className="mt-4"><Notes notes={result.notes} /></div>}
+      {Object.keys(includes).length > 0 && <ul aria-label={text("includes")} className="mt-4 space-y-2">{Object.keys(includes).map(name => <li key={name} className="flex flex-wrap items-center gap-2 text-sm"><span className="min-w-0 flex-1 break-all">{text("included", { name })}</span><Button type="button" variant="ghost" className="min-h-11" onClick={() => setIncludes(({ [name]: _old, ...rest }) => rest)}>{text("removeInclude")}</Button></li>)}</ul>}
+      {result && <div className="mt-4"><Notes notes={result.notes} {...(guide ? { guide } : {})} /></div>}
     </Shell>
-    {confirming && result?.text && <DeleteConfirmDialog action={text("apply")} target={text("applyTarget")} description={text("applyHelp", { errors: result.notes.filter(note => note.level === "error").length })} onClose={() => setConfirming(false)} onConfirm={() => { onApply(result.text); onClose(); }} />}
+    {confirming && result?.text && <DeleteConfirmDialog action={text("apply")} target={text("applyTarget")} description={text("applyHelp", { errors: remaining })} onClose={() => setConfirming(false)} onConfirm={() => { onApply(resolved?.text ?? result.text); onClose(); }} />}
   </>;
 }
 
