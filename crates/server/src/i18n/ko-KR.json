@@ -6,6 +6,7 @@
   "host.monitorTimeout": "호스트 모니터링 수집 시간이 초과되었습니다.",
   "resource.referenceInvalid": "참조 ID가 올바르지 않습니다.",
   "host.connectionUnknown": "알 수 없는 연결 방식입니다.",
+  "dashboard.daysInvalid": "7일, 30일 또는 90일을 선택하세요.",
   "error.unauthorized": "계속하려면 로그인하세요.",
   "error.forbidden": "현재 계정에는 이 작업을 수행할 권한이 없습니다. 관리자에게 문의하세요.",
   "error.missing": "기록이 없거나 더 이상 사용할 수 없습니다.",

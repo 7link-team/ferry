@@ -17,7 +17,7 @@ it.each(["zh-CN", "en-US", "ms-MY"])("interpolates dashboard update time as work
   history.replaceState({}, "", `/${locale}/workspaces/1/dashboard`);
   await i18n.changeLanguage(locale);
   const at = Date.parse("2026-01-01T00:30:00Z");
-  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ counts:{},states:{},failures_24h:{},runners:[],recent:[],as_of:at }), {headers:{"Content-Type":"application/json"}})));
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify(String(url).includes("/statistics") ? { timezone:"UTC",dates:[],series:{},heatmap:[],alerts:null,work_items:null,failing_pipelines:null } : { counts:{},states:{},failures_24h:{},runners:[],recent:[],as_of:at }), {headers:{"Content-Type":"application/json"}})));
   try {
     for (const zone of ["Asia/Kuala_Lumpur", "America/Los_Angeles"]) {
       await act(async () => root.render(<WorkspaceTimezoneContext.Provider value={zone}><Dashboard workspace="1" /></WorkspaceTimezoneContext.Provider>));

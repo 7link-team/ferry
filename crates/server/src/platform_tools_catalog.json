@@ -2455,6 +2455,32 @@
     "permission": "dashboard.read"
   },
   {
+    "path": "/dashboard/statistics",
+    "method": "GET",
+    "handler": "dashboard::statistics",
+    "source": "crates/server/src/main.rs",
+    "signature": "async fn statistics(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(params): Query<Params>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct Params {\n    #[serde(default)]\n    days: Option<i64>,\n}"
+    ],
+    "permission_checks": [
+      "alerts.read",
+      "collaboration.read",
+      "cron-jobs.read",
+      "dashboard.read",
+      "deployments.read",
+      "pipelines.read",
+      "workflows.read"
+    ],
+    "permission": "dashboard.read",
+    "query": [
+      {
+        "name": "days",
+        "kind": "param"
+      }
+    ]
+  },
+  {
     "path": "/defect-triage",
     "method": "GET",
     "handler": "assist::triage",

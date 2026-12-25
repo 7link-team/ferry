@@ -6,6 +6,7 @@
   "host.monitorTimeout": "Pengumpulan pemantauan hos tamat masa.",
   "resource.referenceInvalid": "ID rujukan tidak sah.",
   "host.connectionUnknown": "Kaedah sambungan tidak diketahui.",
+  "dashboard.daysInvalid": "Pilih 7, 30 atau 90 hari.",
   "error.unauthorized": "Sila log masuk untuk meneruskan.",
   "error.forbidden": "Akaun anda tidak mempunyai kebenaran untuk operasi ini. Sila hubungi pentadbir.",
   "error.missing": "Rekod tidak wujud atau tidak lagi tersedia.",

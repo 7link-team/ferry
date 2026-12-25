@@ -883,6 +883,16 @@
     "permission": "dashboard.read"
   },
   {
+    "path": "/dashboard/statistics",
+    "permission": "dashboard.read",
+    "query": [
+      {
+        "name": "days",
+        "kind": "param"
+      }
+    ]
+  },
+  {
     "path": "/defect-triage",
     "permission": "collaboration.read"
   },

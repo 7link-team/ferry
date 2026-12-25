@@ -14,6 +14,7 @@ mod collaboration;
 mod content_assets;
 mod credentials;
 mod cron_jobs;
+mod dashboard;
 mod db;
 mod definitions;
 mod deployments;
@@ -1163,6 +1164,10 @@ fn workspace_routes() -> Router<state::AppState> {
             post(templates::pipelines::render),
         )
         .route("/{workspace}/dashboard", get(hosts::dashboard))
+        .route(
+            "/{workspace}/dashboard/statistics",
+            get(dashboard::statistics),
+        )
         .route(
             "/{workspace}/roles",
             get(accounts::workspace_admin::roles).post(accounts::workspace_admin::create_role),

@@ -6,6 +6,7 @@
   "host.monitorTimeout": "Host monitoring collection timed out.",
   "resource.referenceInvalid": "The reference ID is invalid.",
   "host.connectionUnknown": "Unknown connection method.",
+  "dashboard.daysInvalid": "Choose 7, 30 or 90 days.",
   "error.unauthorized": "Please sign in to continue.",
   "error.forbidden": "Your account does not have permission for this operation. Please contact an administrator.",
   "error.missing": "The record does not exist or is no longer available.",

@@ -1,10 +1,12 @@
 import { WorkspaceDate, formatDate, useWorkspaceTimezone } from "../../shared/timezone";
 import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
-import { useEffect,useState } from "react";
+import { useCallback,useEffect,useState } from "react";
 import { api,errorText } from "../../shared/api/api";
 import { commonText,useCommonTranslation } from "../../shared/i18n/i18n";
 import { currentLocale, localizedPath } from "../../shared/i18n/locale";
-import { Button } from "../../shared/ui/button";
+import { useAutoRefresh } from "../../shared/api/use-auto-refresh";
+import { RefreshControl } from "../../shared/ui/refresh-control";
+import { DashboardStatistics } from "./DashboardStatistics";
 import { InlineAlert } from "../../shared/ui/inline-alert";
 
 interface Summary {
@@ -116,16 +118,13 @@ export function Dashboard({ workspace }: { workspace: string }) {
       });
     return () => controller.abort();
   }, [workspace, attempt]);
+  const [interval, setIntervalSeconds] = useState(0);
+  const refresh = useCallback(() => setAttempt(n => n + 1), []);
+  const remaining = useAutoRefresh(interval, refresh, busy);
   return (
     <div className="min-h-0 space-y-5 overflow-auto pb-6">
       <div className="flex items-center gap-3 max-md:hidden">
-        <Button
-          variant="outline"
-          disabled={busy}
-          onClick={() => setAttempt((n) => n + 1)}
-        >
-          {busy ? commonText("common.loading") : commonText("common.refresh")}
-        </Button>
+        <RefreshControl loading={busy} interval={interval} remaining={remaining} onRefresh={refresh} onIntervalChange={setIntervalSeconds} />
         {data && (
           <span className="text-xs text-muted-foreground">
             {commonText("dashboard.updated", { time: formatDate(data.as_of, timezone) })}
@@ -153,6 +152,7 @@ export function Dashboard({ workspace }: { workspace: string }) {
               </div>
             ))}
           </section>
+          <DashboardStatistics key={workspace} workspace={workspace} attempt={attempt} hosts={data.states.hosts} />
           <div className="grid gap-4 lg:grid-cols-2">
             {Object.entries(data.states).map(([key, states]) => (
               <section key={key} className={`rounded-md border p-4 ${Object.keys(states).length ? "" : "max-md:hidden"}`}>

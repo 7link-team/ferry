@@ -6,6 +6,7 @@
   "host.monitorTimeout": "ホスト監視の収集がタイムアウトしました。",
   "resource.referenceInvalid": "参照 ID が無効です。",
   "host.connectionUnknown": "接続方式が不明です。",
+  "dashboard.daysInvalid": "7、30、90 日のいずれかを選択してください。",
   "error.unauthorized": "ログインして操作を続けてください。",
   "error.forbidden": "このアカウントには操作の権限がありません。管理者にお問い合わせください。",
   "error.missing": "レコードが存在しないか、利用できなくなりました。",

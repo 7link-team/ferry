@@ -6,6 +6,7 @@
   "host.monitorTimeout": "主机监控采集超时。",
   "resource.referenceInvalid": "引用 ID 无效。",
   "host.connectionUnknown": "未知的接入方式。",
+  "dashboard.daysInvalid": "请选择 7、30 或 90 天。",
   "error.unauthorized": "请登录后继续操作。",
   "error.forbidden": "当前账号没有此操作权限，请联系管理员。",
   "error.missing": "记录不存在或已不可用。",

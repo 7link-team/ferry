@@ -6,6 +6,7 @@
   "host.monitorTimeout": "主機監控採集逾時。",
   "resource.referenceInvalid": "參照 ID 無效。",
   "host.connectionUnknown": "未知的連線方式。",
+  "dashboard.daysInvalid": "請選擇 7、30 或 90 天。",
   "error.unauthorized": "請登入後繼續操作。",
   "error.forbidden": "目前帳號沒有此操作權限，請聯絡管理員。",
   "error.missing": "記錄不存在或已無法使用。",
