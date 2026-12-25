@@ -241,6 +241,8 @@ with tempfile.TemporaryDirectory(prefix='server-upgrade-') as directory:
                         'timezone': '',
                         'detected_timezone': '',
                         'timezone_supported': False,
+                        # SSH fingerprint, now readable; this host has never been connected to.
+                        'host_key': '',
                     }.items():
                         assert after[key] == before[path].get(key, default), (key, after[key])
                         before[path].setdefault(key, default)
