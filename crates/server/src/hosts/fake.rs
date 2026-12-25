@@ -408,6 +408,7 @@ impl HostChannel for Channel {
                 .send(Event::Finished {
                     outcome: Outcome::Cancelled,
                     usage: None,
+                    cause: None,
                 })
                 .await;
         }

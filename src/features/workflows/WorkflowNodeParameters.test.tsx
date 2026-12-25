@@ -39,6 +39,18 @@ it("edits nested run objects and array items through ordinary controls and retai
   expect(host.querySelectorAll("details[open]")).toHaveLength(0);
   await input("profile.age", "1.5"); expect(validRunInputs(schema, current)).toBe(false);
 });
+it("explains run JSON as this run's input and shows a valid example of every declared field", async () => {
+  const schema = { type: "object", required: ["env"], properties: { env: { type: "string", enum: ["prod", "test"] }, count: { type: "integer" }, tags: { type: "array", items: { type: "string" } }, options: { type: "object", properties: { force: { type: "boolean" } } } } };
+  await act(async () => root.render(<WorkflowRunInputs schema={schema} value={{}} change={() => {}} invalid={() => {}} />));
+  const example = JSON.parse(host.querySelector("[data-run-json-example]")!.textContent!);
+  expect(example).toEqual({ env: "prod", count: 1, tags: ["tags"], options: { force: true } });
+  expect(validRunInputs(schema, example)).toBe(true);
+  expect(host.textContent).toContain(t("runJsonHelp"));
+  expect(host.textContent).not.toContain(t("advancedHelp"));
+  await act(async () => root.render(<WorkflowRunInputs schema={{ type: "object" }} value={{}} change={() => {}} invalid={() => {}} />));
+  expect(host.querySelector("[data-run-json-example]")).toBeNull();
+  expect(host.textContent).toContain(t("runJsonEmpty"));
+});
 it("edits object and list literal node values without JSON and disables all ordinary mutation in read-only mode", async () => {
   let current: Record<string, unknown> = { fields: [{ path: "result", value: { title: "before", tags: ["one"] } }], keep_other_fields: true };
   const node: GraphNode = { id: "set", type: "data.set", type_version: 1, name: "set", position: [0, 0], params: current };

@@ -135,6 +135,7 @@ mod tests {
                 .send(Event::Finished {
                     outcome: Outcome::Cancelled,
                     usage: None,
+                    cause: None,
                 })
                 .await
                 .unwrap();
@@ -387,6 +388,7 @@ async fn pump(
                     event: wire::agent::Event::Finished {
                         outcome: *outcome,
                         usage: None,
+                        cause: None,
                     },
                 },
                 Err(error) => wire::Session::AgentFailureSequenced {

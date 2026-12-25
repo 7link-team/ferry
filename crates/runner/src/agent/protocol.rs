@@ -2,7 +2,7 @@
 //! Codex: https://developers.openai.com/codex/app-server/
 use anyhow::{Result, bail, ensure};
 use ferry_protocol::agent::{
-    Event, Input, Outcome, Permission, Request, Runtime, ToolOutput, Usage,
+    Event, FailureCause, Input, Outcome, Permission, Request, Runtime, ToolOutput, Usage,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -65,6 +65,8 @@ pub(super) struct Protocol {
     /// Steers that arrived before the CLI could take one, in order.
     held: Vec<String>,
     usage: Option<Usage>,
+    /// Why the turn failed, once the runtime reported it.
+    pub(super) cause: Option<FailureCause>,
     /// Prompt size of Claude's latest main-thread request.
     claude_context: Option<u64>,
     /// A new invocation gets a distinct token namespace, even if native ids repeat.
@@ -92,6 +94,7 @@ impl Protocol {
             next_steer: STEER_IDS,
             held: Vec::new(),
             usage: None,
+            cause: None,
             claude_context: None,
             scope,
             next_request: 0,
@@ -628,6 +631,7 @@ impl Protocol {
                 );
                 if params["turn"]["status"] == "failed" {
                     check_authentication_error(&params["turn"]["error"])?;
+                    self.cause = Some(codex_cause(&params["turn"]["error"]));
                 }
                 step.done = Some(match params["turn"]["status"].as_str() {
                     Some("completed") => Outcome::Completed,
@@ -637,6 +641,7 @@ impl Protocol {
             }
             "error" if params["willRetry"] != true => {
                 check_authentication_error(&params["error"])?;
+                self.cause = Some(codex_cause(&params["error"]));
                 step.done = Some(Outcome::Failed);
             }
             _ => {}
@@ -803,6 +808,7 @@ impl Protocol {
                     if value["subtype"] == "success" && value["is_error"] == false {
                         Outcome::Completed
                     } else {
+                        self.cause = Some(text_cause(value["result"].as_str().unwrap_or_default()));
                         Outcome::Failed
                     },
                 );
@@ -810,6 +816,71 @@ impl Protocol {
             _ => {}
         }
         Ok(step)
+    }
+}
+
+/// The category Codex reports, falling back to its message for older versions.
+fn codex_cause(error: &Value) -> FailureCause {
+    let info = &error["codexErrorInfo"];
+    let (kind, status) = match info {
+        Value::String(kind) => (kind.as_str(), None),
+        Value::Object(fields) => fields.iter().next().map_or(("", None), |(kind, detail)| {
+            (kind.as_str(), detail["httpStatusCode"].as_u64())
+        }),
+        _ => ("", None),
+    };
+    match (kind, status) {
+        ("contextWindowExceeded", _) => FailureCause::ContextTooLong,
+        ("usageLimitExceeded", _) => FailureCause::UsageLimit,
+        ("serverOverloaded", _) => FailureCause::Overloaded,
+        ("internalServerError", _) => FailureCause::ServerError,
+        ("badRequest", _) => FailureCause::BadRequest,
+        ("sandboxError", _) => FailureCause::Sandbox,
+        (
+            "httpConnectionFailed"
+            | "responseStreamConnectionFailed"
+            | "responseStreamDisconnected"
+            | "responseTooManyFailedAttempts",
+            status,
+        ) => match status {
+            Some(429) => FailureCause::RateLimited,
+            Some(503 | 529) => FailureCause::Overloaded,
+            Some(500..) => FailureCause::ServerError,
+            Some(400..) => FailureCause::BadRequest,
+            _ => FailureCause::Network,
+        },
+        _ => text_cause(error["message"].as_str().unwrap_or_default()),
+    }
+}
+
+/// Reads only a category from native error text; the text stays on this host.
+fn text_cause(text: &str) -> FailureCause {
+    let text = text.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| text.contains(word));
+    if has(&["context window", "context length", "prompt is too long"]) {
+        FailureCause::ContextTooLong
+    } else if has(&["usage limit", "quota", "credit balance"]) {
+        FailureCause::UsageLimit
+    } else if has(&["rate limit", "too many requests", "status 429"]) {
+        FailureCause::RateLimited
+    } else if has(&["overloaded", "at capacity", "status 503", "status 529"]) {
+        FailureCause::Overloaded
+    } else if has(&[
+        "stream disconnected",
+        "connection reset",
+        "timed out",
+        "error sending request",
+    ]) {
+        FailureCause::Network
+    } else if has(&[
+        "internal server error",
+        "status 500",
+        "status 502",
+        "status 504",
+    ]) {
+        FailureCause::ServerError
+    } else {
+        FailureCause::Unknown
     }
 }
 

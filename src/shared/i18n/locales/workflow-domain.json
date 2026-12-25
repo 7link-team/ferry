@@ -2544,6 +2544,110 @@
     "선택 사항: 전체 설정을 JSON으로 편집합니다. 일반 설정은 위 양식을 사용하세요. 변경은 즉시 적용되며 잘못된 JSON은 저장 전에 수정해야 합니다.",
     "Pilihan: sunting konfigurasi lengkap sebagai JSON. Gunakan borang di atas untuk tetapan biasa. Perubahan digunakan serta-merta; JSON tidak sah mesti dibetulkan sebelum menyimpan."
   ],
+  "runJsonHelp": [
+    "The input data for this run only, as one JSON object: keys are the trigger's input fields, values are what you want to pass. It is the same data as the fields above, so use either. It does not change the workflow. Later nodes read a value with ={{ $json.field }}.",
+    "仅本次运行的输入数据，写成一个 JSON 对象：键是触发器的输入字段名，值是要传入的内容。它与上方表单是同一份数据，填一处即可，不会修改工作流。后续节点用 ={{ $json.字段名 }} 读取。",
+    "僅本次執行的輸入資料，寫成一個 JSON 物件：鍵是觸發器的輸入欄位名稱，值是要傳入的內容。它與上方表單是同一份資料，填一處即可，不會修改工作流程。後續節點用 ={{ $json.欄位名稱 }} 讀取。",
+    "この実行だけに使う入力データを 1 つの JSON オブジェクトで書きます。キーはトリガーの入力項目名、値は渡す内容です。上のフォームと同じデータなので、どちらか一方に入力してください。ワークフローは変更されません。後続ノードでは ={{ $json.項目名 }} で参照します。",
+    "이번 실행에만 쓰는 입력 데이터를 하나의 JSON 객체로 작성합니다. 키는 트리거의 입력 필드 이름, 값은 전달할 내용입니다. 위 양식과 같은 데이터이므로 한 곳에만 입력하세요. 워크플로는 변경되지 않습니다. 이후 노드에서는 ={{ $json.필드명 }}으로 읽습니다.",
+    "Data input untuk larian ini sahaja, sebagai satu objek JSON: kunci ialah nama medan input pencetus dan nilai ialah data yang dihantar. Data ini sama dengan borang di atas, jadi isi salah satu sahaja. Aliran kerja tidak berubah. Nod seterusnya membaca nilai dengan ={{ $json.medan }}."
+  ],
+  "runJsonEmpty": [
+    "This trigger declares no input fields, so keep {}.",
+    "此触发器没有定义输入字段，保持 {} 即可。",
+    "此觸發器沒有定義輸入欄位，保持 {} 即可。",
+    "このトリガーには入力項目がないため、{} のままにしてください。",
+    "이 트리거에는 입력 필드가 없으므로 {} 그대로 두세요.",
+    "Pencetus ini tiada medan input, jadi kekalkan {}."
+  ],
+  "runJsonExample": [
+    "Example (replace with your values)",
+    "示例（按实际内容替换）",
+    "範例（依實際內容替換）",
+    "例（実際の値に置き換えてください）",
+    "예시 (실제 값으로 바꾸세요)",
+    "Contoh (gantikan dengan nilai sebenar)"
+  ],
+  "runVersion": [
+    "Version to run",
+    "运行版本",
+    "執行版本",
+    "実行するバージョン",
+    "실행할 버전",
+    "Versi untuk dijalankan"
+  ],
+  "runCurrent": [
+    "Current edit (saved, not published)",
+    "当前编辑版本（已保存，未发布）",
+    "目前編輯版本（已儲存，未發佈）",
+    "現在の編集版（保存済み・未公開）",
+    "현재 편집본 (저장됨, 게시 안 됨)",
+    "Suntingan semasa (disimpan, belum diterbitkan)"
+  ],
+  "runPublished": [
+    "Published version",
+    "已发布版本",
+    "已發佈版本",
+    "公開済みバージョン",
+    "게시된 버전",
+    "Versi diterbitkan"
+  ],
+  "runRealHelp": [
+    "Either version runs for real: commands, notifications and AI calls take effect. Only nodes with pinned data are replaced by that data.",
+    "两个版本都会真实执行：命令、通知和 AI 调用都会生效；只有设置了固定数据的节点会直接使用该数据。",
+    "兩個版本都會真實執行：命令、通知和 AI 呼叫都會生效；只有設定了固定資料的節點會直接使用該資料。",
+    "どちらのバージョンも実際に実行されます。コマンド、通知、AI 呼び出しは有効です。固定データを設定したノードだけがそのデータを使います。",
+    "두 버전 모두 실제로 실행됩니다. 명령, 알림, AI 호출이 적용되며 고정 데이터를 설정한 노드만 해당 데이터를 사용합니다.",
+    "Kedua-dua versi dijalankan secara sebenar: arahan, pemberitahuan dan panggilan AI berkuat kuasa. Hanya nod dengan data tetap menggunakan data itu."
+  ],
+  "runScheduleHelp": [
+    "Schedules only use the published version. Publish to put your changes into effect there.",
+    "定时任务只使用已发布版本；要让修改对定时任务生效，请先发布。",
+    "排程任務只使用已發佈版本；要讓修改對排程任務生效，請先發佈。",
+    "スケジュール実行は公開済みバージョンだけを使います。変更を反映するには公開してください。",
+    "예약 작업은 게시된 버전만 사용합니다. 변경을 반영하려면 게시하세요.",
+    "Jadual hanya menggunakan versi diterbitkan. Terbitkan untuk menguatkuasakan perubahan pada jadual."
+  ],
+  "retry.title": [
+    "Retry on failure",
+    "失败重试",
+    "失敗重試",
+    "失敗時の再試行",
+    "실패 시 재시도",
+    "Cuba semula apabila gagal"
+  ],
+  "retry.tries": [
+    "Total tries (1 = no retry)",
+    "最多执行次数（1 表示不重试）",
+    "最多執行次數（1 表示不重試）",
+    "最大実行回数（1 は再試行なし）",
+    "최대 실행 횟수(1은 재시도 안 함)",
+    "Jumlah cubaan (1 = tiada cubaan semula)"
+  ],
+  "retry.wait": [
+    "First wait (seconds)",
+    "首次等待（秒）",
+    "首次等待（秒）",
+    "最初の待機時間（秒）",
+    "첫 대기 시간(초)",
+    "Tempoh menunggu pertama (saat)"
+  ],
+  "retry.help": [
+    "For CLI models. Only temporary failures are retried, such as a lost connection, rate limiting or an overloaded service. The wait doubles each time, up to 5 minutes. Sign-in problems, usage limits and invalid requests fail at once. Every try spends tokens again.",
+    "适用于 CLI 模型。只重试临时性失败，例如连接中断、限流、服务繁忙；等待时间每次翻倍，最长 5 分钟。登录失效、用量上限和请求无效会直接失败。每次执行都会重新消耗 Token。",
+    "適用於 CLI 模型。只重試暫時性失敗，例如連線中斷、限流、服務忙碌；等待時間每次加倍，最長 5 分鐘。登入失效、用量上限和請求無效會直接失敗。每次執行都會重新消耗 Token。",
+    "CLI モデル用です。接続の中断、レート制限、混雑など一時的な失敗だけを再試行します。待機時間は毎回 2 倍、最大 5 分です。認証エラー、使用量の上限、無効なリクエストはすぐに失敗します。実行のたびにトークンを消費します。",
+    "CLI 모델용입니다. 연결 끊김, 요청 제한, 서비스 혼잡 같은 일시적 실패만 재시도합니다. 대기 시간은 매번 두 배로 늘고 최대 5분입니다. 로그인 문제, 사용량 한도, 잘못된 요청은 바로 실패합니다. 실행할 때마다 토큰을 다시 사용합니다.",
+    "Untuk model CLI. Hanya kegagalan sementara dicuba semula, seperti sambungan terputus, had kadar atau perkhidmatan sibuk. Tempoh menunggu berganda setiap kali, sehingga 5 minit. Masalah log masuk, had penggunaan dan permintaan tidak sah terus gagal. Setiap cubaan menggunakan token sekali lagi."
+  ],
+  "execution.log.retry": [
+    "Agent failed; trying again",
+    "智能体执行失败，准备重试",
+    "智慧體執行失敗，準備重試",
+    "エージェントが失敗、再試行します",
+    "에이전트 실패, 다시 시도합니다",
+    "Ejen gagal; mencuba semula"
+  ],
   "noParameters": [
     "No configuration needed. Input items pass through unchanged.",
     "无需配置，输入数据将原样传给下一节点。",
@@ -3473,12 +3577,12 @@
     "Hentikan dengan ralat"
   ],
   "draft": [
-    "Draft",
-    "草稿",
-    "草稿",
-    "下書き",
-    "초안",
-    "Draf"
+    "Not published",
+    "未发布",
+    "未發佈",
+    "未公開",
+    "게시 안 됨",
+    "Belum diterbitkan"
   ],
   "published": [
     "Published",
@@ -3513,12 +3617,12 @@
     "Perubahan belum diterbitkan"
   ],
   "run": [
-    "Test run",
-    "测试运行",
-    "測試執行",
-    "テスト実行",
-    "테스트 실행",
-    "Uji jalan"
+    "Run",
+    "运行",
+    "執行",
+    "実行",
+    "실행",
+    "Jalankan"
   ],
   "publish": [
     "Publish",
@@ -4305,12 +4409,12 @@
     "Fetch remote references"
   ],
   "entryHelp": [
-    "Manual tests start at a Manual trigger and run its connected tasks. Select which trigger to use if there is more than one.",
-    "测试从“手动触发”节点开始，沿连线执行后续任务；有多个时可在这里选择。",
-    "測試從「手動觸發」開始，沿連線執行後續任務；有多個時可選擇。",
-    "手動トリガーから接続先を実行します。複数ある場合は選択してください。",
-    "수동 트리거에서 연결된 작업을 실행합니다. 여러 개면 선택하세요.",
-    "Ujian bermula pada pencetus manual dan menjalankan tugas bersambung. Pilih jika terdapat beberapa pencetus."
+    "A run starts at a Manual trigger and runs its connected nodes. Select which trigger to use if there is more than one.",
+    "运行从“手动触发”节点开始，沿连线执行后续节点；有多个时可在这里选择。",
+    "執行從「手動觸發」節點開始，沿連線執行後續節點；有多個時可在這裡選擇。",
+    "手動トリガーから接続先のノードを実行します。複数ある場合は選択してください。",
+    "수동 트리거에서 시작해 연결된 노드를 실행합니다. 여러 개면 선택하세요.",
+    "Larian bermula pada pencetus manual dan menjalankan nod bersambung. Pilih jika terdapat beberapa pencetus."
   ],
   "entryMissing": [
     "This version has no Manual trigger. Add one, connect it to the tasks you want to test, then save. Published versions must be updated and published first.",

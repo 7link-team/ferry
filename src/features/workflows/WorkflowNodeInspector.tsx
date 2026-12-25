@@ -41,6 +41,25 @@ import { InlineAlert } from "../../shared/ui/inline-alert";
 
 type Run = { id: string; number: number; state: string; revision_id: string };
 type Attempt = { id: string; node_id: string; state: string; attempt: number };
+type RetrySettings = { max_tries: number; wait_ms: number };
+/** Mirrors the server defaults and ceiling in workflows/agent.rs. */
+const defaultRetry: RetrySettings = { max_tries: 3, wait_ms: 5000 };
+function WorkflowRetrySettings({ value, readOnly, change }: { value: RetrySettings | undefined; readOnly: boolean; change: (value: RetrySettings) => void }) {
+  const retry = value ?? defaultRetry;
+  const number = (raw: string, low: number, high: number) => Math.min(high, Math.max(low, Math.round(Number(raw)) || low));
+  return <fieldset data-workflow-retry className="min-w-0 space-y-3 border-t pt-4">
+    <legend className="float-left w-full text-sm font-medium">{t("retry.title")}</legend>
+    <div className="clear-both grid gap-3 sm:grid-cols-2">
+      <label className="block space-y-2 text-sm"><span>{t("retry.tries")}</span>
+        <Input type="number" min={1} max={10} step={1} aria-label={t("retry.tries")} readOnly={readOnly} value={retry.max_tries}
+          onChange={event => change({ ...retry, max_tries: number(event.target.value, 1, 10) })} /></label>
+      <label className="block space-y-2 text-sm"><span>{t("retry.wait")}</span>
+        <Input type="number" min={0} max={300} step={1} aria-label={t("retry.wait")} readOnly={readOnly} value={retry.wait_ms / 1000}
+          onChange={event => change({ ...retry, wait_ms: number(event.target.value, 0, 300) * 1000 })} /></label>
+    </div>
+    <p className="text-xs leading-5 text-muted-foreground">{t("retry.help")}</p>
+  </fieldset>;
+}
 const control =
   "h-10 w-full min-w-0 rounded-md border border-input bg-background px-3 text-sm";
 const itemClass =
@@ -750,6 +769,7 @@ export function WorkflowNodeInspector({
                         >[0],
                       )}
                     </p>
+                    {node.type === "ai.agent.run" && <WorkflowRetrySettings value={node.settings?.retry as RetrySettings | undefined} readOnly={readOnly} change={retry => settings({ retry })} />}
                     <AutoField label={t("inspector.executeOnce")} className="min-w-40"><Switch
                         checked={node.settings?.execute_once === true}
                         disabled={readOnly}

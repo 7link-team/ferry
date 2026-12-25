@@ -280,6 +280,7 @@ fn finished() -> AgentStep {
             output_tokens: 1,
             ..Default::default()
         }),
+        cause: None,
     })
 }
 
@@ -1312,11 +1313,91 @@ async fn an_approval_request_or_an_unfinished_run_fails_the_node() {
         AgentStep::Event(Event::Finished {
             outcome: Outcome::Failed,
             usage: None,
+            cause: None,
         }),
     ]);
     let error = fixture.execute().await.unwrap_err();
     assert_eq!(key(&error), "workflow.agentFailed");
     assert_eq!(super::super::run::failure_reason(&error), "agent_failed");
+}
+
+fn turn_failure(cause: Option<FailureCause>) -> Vec<AgentStep> {
+    vec![AgentStep::Event(Event::Finished {
+        outcome: Outcome::Failed,
+        usage: None,
+        cause,
+    })]
+}
+
+#[tokio::test]
+async fn a_temporary_agent_failure_is_retried_in_a_fresh_session() {
+    let fixture = Fixture::new().await;
+    fixture.script(turn_failure(None));
+    fixture.script(turn_failure(Some(FailureCause::Overloaded)));
+    fixture.script(answer(r#"{"summary":"third"}"#));
+    let output = fixture.execute().await.unwrap();
+    assert_eq!(output[0].json["summary"], "third");
+    let requests = fixture.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(requests.iter().all(|request| {
+        request.native_session_id.is_none() && request.prompt == requests[0].prompt
+    }));
+}
+
+#[tokio::test]
+async fn retries_stop_at_the_limit_and_skip_lasting_failures() {
+    let fixture = Fixture::new().await;
+    for _ in 0..4 {
+        fixture.script(turn_failure(Some(FailureCause::Network)));
+    }
+    let error = fixture.execute().await.unwrap_err();
+    assert_eq!(key(&error), "workflow.agentFailedCause");
+    assert_eq!(super::super::run::failure_reason(&error), "agent_failed");
+    assert_eq!(fixture.requests().len(), DEFAULT_TRIES as usize);
+    for cause in [
+        FailureCause::UsageLimit,
+        FailureCause::ContextTooLong,
+        FailureCause::BadRequest,
+        FailureCause::Sandbox,
+    ] {
+        let fixture = Fixture::new().await;
+        fixture.script(turn_failure(Some(cause)));
+        fixture.script(answer(r#"{"summary":"never"}"#));
+        assert!(fixture.execute().await.is_err());
+        assert_eq!(fixture.requests().len(), 1, "{cause:?}");
+    }
+    let fixture = Fixture::new().await;
+    fixture.script(vec![AgentStep::Event(Event::Finished {
+        outcome: Outcome::Cancelled,
+        usage: None,
+        cause: None,
+    })]);
+    assert!(fixture.execute().await.is_err());
+    assert_eq!(fixture.requests().len(), 1);
+}
+
+#[test]
+fn retry_settings_have_a_default_a_ceiling_and_growing_waits() {
+    assert_eq!(retry_policy(&json!({})).0, 3);
+    let (tries, wait) = retry_policy(&json!({"settings":{"retry":{"max_tries":1,"wait_ms":2000}}}));
+    assert_eq!((tries, wait), (1, Duration::from_secs(2)));
+    assert_eq!(retry_wait(wait, 1), Duration::from_secs(2));
+    assert_eq!(retry_wait(wait, 3), Duration::from_secs(8));
+    assert_eq!(retry_wait(wait, 60), MAX_RETRY_WAIT);
+    let crashed = |detail: &str| {
+        ApiError::localized(
+            StatusCode::BAD_GATEWAY,
+            Message::new("runner.remoteFailed").with("detail", detail),
+        )
+    };
+    let ended =
+        "native runtime ended without a completion event (exit 1; last turn/started 3s earlier";
+    assert!(transient(&crashed(&format!("{ended})")), None));
+    assert!(!transient(
+        &crashed(&format!("{ended}; authentication rejected)")),
+        None
+    ));
+    assert!(!transient(&crashed("something else"), None));
 }
 
 #[tokio::test]

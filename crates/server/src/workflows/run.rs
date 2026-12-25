@@ -169,7 +169,11 @@ fn supported(graph: &Value, plan: &plan::Plan) -> Result<()> {
             || spec
                 .pointer("/settings/retry/max_tries")
                 .and_then(Value::as_f64)
-                .is_some_and(|tries| tries != 1.0)
+                .is_some_and(|tries| {
+                    tries != 1.0
+                        && !(super::agent::supports(spec)
+                            && (1.0..=super::agent::MAX_TRIES as f64).contains(&tries))
+                })
         {
             return Err(error("workflow.runImplementation", &node.path));
         }
@@ -914,7 +918,8 @@ pub(super) fn failure_reason(error: &ApiError) -> &'static str {
             | "models.noHost"
             | "models.noRunner"
             | "workflow.agentApproval"
-            | "workflow.agentFailed" => return "agent_failed",
+            | "workflow.agentFailed"
+            | "workflow.agentFailedCause" => return "agent_failed",
             "workflow.agentUnavailable"
             | "agents.modelRequired"
             | "workflow.agentApiModel"

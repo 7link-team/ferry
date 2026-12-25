@@ -314,6 +314,7 @@ mod tests {
                     event: Event::Finished {
                         outcome: wire::agent::Outcome::Completed,
                         usage: None,
+                        cause: None,
                     },
                 },
             ] {

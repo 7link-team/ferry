@@ -772,6 +772,7 @@ mod tests {
                         output_tokens: 2,
                         ..Default::default()
                     }),
+                    cause: None,
                 },
             },
         ] {

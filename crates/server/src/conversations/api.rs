@@ -262,6 +262,7 @@ async fn checkpoint(
                 payload: serde_json::to_string(&Event::Finished {
                     outcome: Outcome::Completed,
                     usage,
+                    cause: None,
                 })
                 .map_err(|_| invalid())?,
                 created_at: db::now(),

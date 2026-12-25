@@ -22,6 +22,7 @@ const failed = (state: unknown) => state === "failed" || state === "cancelled";
 export function formatExecutionLogs(logs: string): string {
   const labels = {
     agent_started: "execution.log.agentStarted",
+    agent_retry: "execution.log.retry",
     agent_finished: "execution.log.agentFinished",
     model_turn_started: "execution.log.turnStarted",
     model_turn_waiting: "execution.log.waiting",

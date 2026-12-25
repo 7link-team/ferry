@@ -981,7 +981,8 @@ export function WorkflowEditor({
               variant={readOnly ? "outline" : "default"}
               disabled={!runnable || invalid || busy || formActions?.saving || (!readOnly && formActions?.blocked)}
               onClick={() => {
-                setRunRevision("draft");
+                // Viewing with nothing unpublished: run what schedules run.
+                setRunRevision(readOnly && draft.published_revision_id && draft.published_revision_id === draft.draft_revision_id ? "published" : "draft");
                 setEntry(
                   graph?.nodes.find(
                     (node) => node.type === "core.trigger.manual",
@@ -1367,8 +1368,8 @@ export function WorkflowEditor({
               <div className="space-y-4">
                 {dialog === "run" && (
                   <>
-                    <select
-                      aria-label={t("history")}
+                    <AutoField label={t("runVersion")}><select
+                      aria-label={t("runVersion")}
                       className={control}
                       value={runRevision}
                       onChange={(event) =>
@@ -1377,14 +1378,15 @@ export function WorkflowEditor({
                         )
                       }
                     >
-                      <option value="draft">{t("draft")}</option>
+                      <option value="draft">{t("runCurrent")}</option>
                       <option
                         value="published"
                         disabled={!draft.published_revision_id}
                       >
-                        {t("published")}
+                        {t("runPublished")}
                       </option>
-                    </select>
+                    </select></AutoField>
+                    <p data-run-version-help className="text-xs leading-5 text-muted-foreground">{t("runRealHelp")} {t("runScheduleHelp")}</p>
                     <AutoField label={t("entry")} help={t("entryHelp")}>
                       {manualEntries.length ? <select aria-label={t("entry")} className={control} value={entry} onChange={event => setEntry(event.target.value)}>
                         {manualEntries.map(node => <option key={node.id} value={node.id}>{node.name || node.id}</option>)}

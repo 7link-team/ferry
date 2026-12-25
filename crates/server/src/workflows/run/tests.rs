@@ -763,6 +763,13 @@ fn unsupported_execution_policies_are_rejected_instead_of_silently_ignored() {
         }
         assert!(supported(&graph, &plan).is_err(), "{graph}");
     }
+    // Only the AI agent node can retry, within its ceiling.
+    for (tries, accepted) in [(1, true), (3, true), (10, true), (11, false)] {
+        let mut graph = base.clone();
+        graph["nodes"][0]["type"] = json!("ai.agent.run");
+        graph["nodes"][0]["settings"] = json!({"retry":{"max_tries":tries,"wait_ms":0}});
+        assert_eq!(supported(&graph, &plan).is_ok(), accepted, "{tries}");
+    }
     let mut pinned = base;
     pinned["pin_data"] = json!({"start":[{"json":{"answer":42}}]});
     assert!(supported(&pinned, &plan).is_ok());

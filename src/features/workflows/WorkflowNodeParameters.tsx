@@ -733,6 +733,13 @@ function defaultInput(schema: Shape): unknown {
   );
   return schema.type === "boolean" ? false : ["number", "integer"].includes(schema.type ?? "") ? 0 : "";
 }
+/** Every declared field, unlike defaultInput, which fills only the required ones. */
+function exampleInput(schema: Shape, name = "text"): unknown {
+  if (schema.enum?.length) return schema.enum[0];
+  if (schema.type === "object") return Object.fromEntries(Object.entries(schema.properties ?? {}).map(([key, child]) => [key, exampleInput(child, key)]));
+  if (schema.type === "array") return [exampleInput(schema.items ?? { type: "string" }, name)];
+  return schema.type === "boolean" ? true : ["number", "integer"].includes(schema.type ?? "") ? 1 : name;
+}
 function RunInput({ name, schema, value, change }: {
   name: string; schema: Shape; value: unknown; change: (value: unknown) => void;
 }) {
@@ -774,7 +781,13 @@ export function WorkflowRunInputs({ schema, value, change, invalid }: {
     </div>)}
     {!Object.keys(properties).length && <p className="text-sm text-muted-foreground">{t("noRunInputs")}</p>}
     <details><summary className="cursor-pointer text-sm text-muted-foreground">{t("advanced")}</summary>
-      <p className="my-3 text-xs leading-5 text-muted-foreground">{t("advancedHelp")}</p>
+      <div className="my-3 space-y-2 text-xs leading-5 text-muted-foreground">
+        <p>{t("runJsonHelp")}</p>
+        {Object.keys(properties).length ? <>
+          <p>{t("runJsonExample")}</p>
+          <pre data-run-json-example className="max-h-48 overflow-auto rounded-md bg-muted p-3">{JSON.stringify(exampleInput({ ...schema, type: "object" } as Shape), null, 2)}</pre>
+        </> : <p>{t("runJsonEmpty")}</p>}
+      </div>
       <AdvancedJson value={value} readOnly={false} change={next => change(next as Params)} invalid={invalid} validate={next => matchesShape(next, schema as Shape)} />
     </details>
   </div>;

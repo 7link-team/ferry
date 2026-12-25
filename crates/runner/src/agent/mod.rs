@@ -13,7 +13,7 @@ pub(super) mod provision;
 mod tests;
 
 use anyhow::{Context, Result, ensure};
-use ferry_protocol::agent::{Event, Input, Outcome, Permission, Request, Runtime};
+use ferry_protocol::agent::{Event, FailureCause, Input, Outcome, Permission, Request, Runtime};
 use serde_json::Value;
 use std::{process::Stdio, time::Duration};
 use tokio::{
@@ -899,6 +899,8 @@ async fn run_command(
             events.send(Event::Finished {
                 outcome,
                 usage: driver.usage(),
+                cause: (outcome == Outcome::Failed)
+                    .then(|| driver.cause.unwrap_or(FailureCause::Unknown)),
             }),
         )
         .await;

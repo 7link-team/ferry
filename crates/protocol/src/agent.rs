@@ -253,6 +253,50 @@ pub enum Outcome {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureCause {
+    ContextTooLong,
+    UsageLimit,
+    RateLimited,
+    Overloaded,
+    Network,
+    ServerError,
+    BadRequest,
+    Sandbox,
+    /// Unrecognized, including values added by newer Runners.
+    #[serde(other)]
+    Unknown,
+}
+
+impl FailureCause {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::ContextTooLong => "context_too_long",
+            Self::UsageLimit => "usage_limit",
+            Self::RateLimited => "rate_limited",
+            Self::Overloaded => "overloaded",
+            Self::Network => "network",
+            Self::ServerError => "server_error",
+            Self::BadRequest => "bad_request",
+            Self::Sandbox => "sandbox",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// Whether running the same request again can succeed.
+    pub fn transient(self) -> bool {
+        matches!(
+            self,
+            Self::RateLimited
+                | Self::Overloaded
+                | Self::Network
+                | Self::ServerError
+                | Self::Unknown
+        )
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
     pub input_tokens: u64,
@@ -326,6 +370,10 @@ pub enum Event {
     Finished {
         outcome: Outcome,
         usage: Option<Usage>,
+        /// Why a failed turn failed. A category only, never upstream text;
+        /// absent on success and from older Runners.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<FailureCause>,
     },
 }
 

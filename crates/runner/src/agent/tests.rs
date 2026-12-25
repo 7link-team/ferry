@@ -573,6 +573,59 @@ fn codex_terminal_authentication_error_is_actionable_without_leaking_upstream_te
 }
 
 #[test]
+fn a_failed_turn_reports_only_a_cause_category() {
+    use ferry_protocol::agent::FailureCause;
+    let private = "https://example.invalid/?key=private";
+    for (info, message, cause) in [
+        (json!("usageLimitExceeded"), "", FailureCause::UsageLimit),
+        (
+            json!("contextWindowExceeded"),
+            "",
+            FailureCause::ContextTooLong,
+        ),
+        (json!("serverOverloaded"), "", FailureCause::Overloaded),
+        (
+            json!({"responseStreamDisconnected":{"httpStatusCode":null}}),
+            "",
+            FailureCause::Network,
+        ),
+        (
+            json!({"responseTooManyFailedAttempts":{"httpStatusCode":429}}),
+            "",
+            FailureCause::RateLimited,
+        ),
+        (
+            json!({"httpConnectionFailed":{"httpStatusCode":502}}),
+            "",
+            FailureCause::ServerError,
+        ),
+        (
+            json!({"httpConnectionFailed":{"httpStatusCode":400}}),
+            "",
+            FailureCause::BadRequest,
+        ),
+        (
+            json!("other"),
+            "stream disconnected before completion",
+            FailureCause::Network,
+        ),
+        (json!("other"), "something new", FailureCause::Unknown),
+        (Value::Null, "", FailureCause::Unknown),
+    ] {
+        let mut p = codex();
+        let error = json!({"message":format!("{message} {private}"),"codexErrorInfo":info});
+        let step = p.receive(json!({"method":"turn/completed","params":{"threadId":"thread-a","turn":{"id":"turn-a","status":"failed","error":error}}})).unwrap();
+        assert_eq!(step.done, Some(Outcome::Failed));
+        assert_eq!(p.cause, Some(cause), "{info}");
+        assert!(
+            !serde_json::to_string(&step.events)
+                .unwrap()
+                .contains("private")
+        );
+    }
+}
+
+#[test]
 fn codex_tool_arguments_preserve_native_values_and_absence() {
     let mut p = codex();
     for (kind, field, input) in [

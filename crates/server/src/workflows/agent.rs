@@ -18,7 +18,7 @@ use crate::{
 use axum::http::StatusCode;
 use ferry_protocol::resources::{ResourcePolicy, allows, byte_limit};
 use ferry_protocol::{
-    agent::{Binding, Event, Input, Outcome, Permission, Request, Runtime},
+    agent::{Binding, Event, FailureCause, Input, Outcome, Permission, Request, Runtime},
     sandbox::{Asset, Item, Paired},
 };
 use serde_json::{Map, Value, json};
@@ -35,8 +35,68 @@ const PREVIEW_CHARS: usize = 500;
 const CANCEL_GRACE: Duration = Duration::from_secs(90);
 const READ_ONLY: &str = "This workflow AI agent node is read-only and unattended: only GET operations of the platform catalogue are allowed. No operation was executed.";
 
+/// How often a native CLI turn may start, and the first wait before another.
+const DEFAULT_TRIES: u64 = 3;
+const DEFAULT_RETRY_WAIT_MS: u64 = if cfg!(test) { 10 } else { 5_000 };
+pub(super) const MAX_TRIES: u64 = 10;
+const MAX_RETRY_WAIT: Duration = Duration::from_secs(300);
+
 pub(super) fn supports(spec: &Value) -> bool {
     spec["type"] == "ai.agent.run"
+}
+
+/// `settings.retry` of the node: total tries and the first wait.
+fn retry_policy(node: &Value) -> (u64, Duration) {
+    let setting = |name: &str| {
+        node.pointer(&format!("/settings/retry/{name}"))
+            .and_then(Value::as_f64)
+            .map(|value| value as u64)
+    };
+    (
+        setting("max_tries")
+            .unwrap_or(DEFAULT_TRIES)
+            .clamp(1, MAX_TRIES),
+        Duration::from_millis(setting("wait_ms").unwrap_or(DEFAULT_RETRY_WAIT_MS)),
+    )
+}
+
+/// The wait doubles after each failure, up to a cap.
+fn retry_wait(first: Duration, failures: u64) -> Duration {
+    first
+        .saturating_mul(1 << failures.saturating_sub(1).min(16))
+        .min(MAX_RETRY_WAIT)
+}
+
+/// Failures of the turn itself that another try can fix. Sign-in, limits,
+/// permissions, cancellation and invalid settings end the node at once.
+fn transient(error: &ApiError, cause: Option<FailureCause>) -> bool {
+    let Some(message) = error.2.as_ref() else {
+        return false;
+    };
+    match message.key.as_str() {
+        "workflow.agentFailed" | "workflow.agentFailedCause" => {
+            cause.is_none_or(FailureCause::transient)
+        }
+        // The CLI process exited in the middle of its turn.
+        "runner.remoteFailed" => message.params.get("detail").is_some_and(|detail| {
+            detail.starts_with("native runtime ended without a completion event")
+                && !detail.contains("authentication rejected")
+        }),
+        _ => false,
+    }
+}
+
+fn turn_failed(cause: Option<FailureCause>) -> ApiError {
+    match cause {
+        None | Some(FailureCause::Unknown) => failed("workflow.agentFailed"),
+        Some(cause) => ApiError::localized(
+            StatusCode::BAD_GATEWAY,
+            Message::new("workflow.agentFailedCause").with_message(
+                "cause",
+                Message::new(format!("workflow.agentCause.{}", cause.key())),
+            ),
+        ),
+    }
 }
 
 fn invalid(key: &'static str, path: String) -> ApiError {
@@ -427,6 +487,9 @@ struct Session<'a> {
     deadline: Option<Instant>,
     timeout: Duration,
     policy: ResourcePolicy,
+    /// Why the last turn failed, when the Runner said so.
+    cause: Option<FailureCause>,
+    cancelled: bool,
 }
 
 struct Answer {
@@ -439,6 +502,8 @@ impl Session<'_> {
     /// cancellation stops the CLI and fails the node.
     async fn turn(&mut self, request: Request) -> Result<Answer> {
         let started = Instant::now();
+        self.cause = None;
+        self.cancelled = false;
         self.log.event("model_turn_started", json!({"prompt_bytes":request.prompt.len(),"resumed":request.native_session_id.is_some()}));
         let _ = self.log.flush(self.s, self.node_run).await;
         let (cancel, cancelled) = watch::channel(false);
@@ -567,7 +632,11 @@ impl Session<'_> {
                         .with("seconds", self.timeout.as_secs().to_string()),
                 ));
             }
-            _ => return Err(failed("workflow.agentFailed")),
+            Some(Outcome::Cancelled) => {
+                self.cancelled = true;
+                return Err(failed("workflow.agentFailed"));
+            }
+            _ => return Err(turn_failed(self.cause)),
         }
         let text = texts
             .into_iter()
@@ -576,6 +645,27 @@ impl Session<'_> {
             .find(|text| !text.trim().is_empty())
             .unwrap_or_default();
         Ok(Answer { text, session })
+    }
+
+    /// Wait before another try, still honouring cancellation, revocation and
+    /// loss of the host lease or execution ownership.
+    async fn pause(&mut self, wait: Duration) -> Result<()> {
+        let (_idle, idle) = watch::channel(false);
+        let mut stop = crate::executions::stop_signal().unwrap_or(idle);
+        let mut check = tokio::time::interval(Duration::from_millis(500));
+        let mut renewal = tokio::time::interval(Duration::from_secs(10));
+        let done = tokio::time::sleep(wait);
+        tokio::pin!(done);
+        loop {
+            tokio::select! {
+                _ = &mut done => return Ok(()),
+                _ = stop.changed() => return Err(crate::executions::ownership_lost()),
+                _ = check.tick() => host::active(self.s, self.run).await?,
+                _ = renewal.tick() => if !self.lease.renew(&self.s.db).await.unwrap_or(false) {
+                    return Err(crate::executions::ownership_lost());
+                },
+            }
+        }
     }
 
     fn observe(
@@ -609,9 +699,13 @@ impl Session<'_> {
             Event::Finished {
                 outcome: value,
                 usage,
+                cause,
             } => {
-                self.log
-                    .event("model_usage", json!({"outcome":value,"usage":usage}));
+                self.log.event(
+                    "model_usage",
+                    json!({"outcome":value,"usage":usage,"cause":cause}),
+                );
+                self.cause = cause;
                 *outcome = Some(value);
             }
             Event::Tool { name, state, .. } => {
@@ -780,6 +874,7 @@ pub(super) async fn execute_with(
                 limits.timeout,
                 workspace_timezone,
                 items.len(),
+                retry_policy(node),
             )
             .await
         })
@@ -873,6 +968,7 @@ async fn on_runner(
     timeout: Duration,
     workspace_timezone: Option<&str>,
     input_items: usize,
+    (max_tries, first_wait): (u64, Duration),
 ) -> Result<OnHost> {
     let runtime = config.runtime.cli()?;
     // The resolved CLI (a model profile may select another one than the Agent row).
@@ -968,6 +1064,8 @@ async fn on_runner(
         deadline,
         timeout,
         policy: policy.clone(),
+        cause: None,
+        cancelled: false,
     };
     session.log.event("agent_started", json!({"input_items":input_items,"host_id":row.id.to_string(),"host":row.name,"runtime":cli,"model":config.model}));
     session.log.push(
@@ -1021,7 +1119,32 @@ async fn on_runner(
         let _ = session.channel.create_dir(&output).await;
     }
     let result = async {
-        let answer = session.turn(request(prompt, None)).await?;
+        let mut tries = 1;
+        // The CLI is read-only here, so a failed turn left nothing behind but
+        // files in its own output directory. Each try is a fresh session.
+        let answer = loop {
+            let error = match session.turn(request(prompt.clone(), None)).await {
+                Ok(answer) => break answer,
+                Err(error) => error,
+            };
+            let wait = retry_wait(first_wait, tries);
+            if session.cancelled
+                || tries >= max_tries
+                || !transient(&error, session.cause)
+                || deadline.is_some_and(|at| Instant::now() + wait >= at)
+            {
+                return Err(error);
+            }
+            tries += 1;
+            session.log.event("agent_retry", json!({"attempt":tries,"max_tries":max_tries,"wait_ms":wait.as_millis(),"cause":session.cause,"reason":error.1.chars().take(300).collect::<String>()}));
+            let _ = session.log.flush(s, node_run).await;
+            session.pause(wait).await?;
+            if files.is_some() {
+                let output = super::agent_files::join(&directory, super::agent_files::OUTPUT_DIR);
+                super::agent_files::cleanup(session.channel, &output).await;
+                let _ = session.channel.create_dir(&output).await;
+            }
+        };
         let Some(validator) = validator else {
             // File output without a JSON contract: the final message is the summary.
             let mut object = Map::new();

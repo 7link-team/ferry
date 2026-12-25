@@ -100,7 +100,7 @@ try {
   assert.equal(empty.status(),201,await empty.text());const workflow=await empty.json();
   await page.goto(`${origin}/zh-CN/workspaces/${workspace.id}/workflows/${workflow.id}/edit`);
   await page.getByRole('button',{name:'保存并运行',exact:true}).click();
-  const dialog=page.getByRole('dialog',{name:'测试运行',exact:true});await dialog.getByRole('button',{name:'添加手动触发节点',exact:true}).waitFor();
+  const dialog=page.getByRole('dialog',{name:'运行',exact:true});await dialog.getByRole('button',{name:'添加手动触发节点',exact:true}).waitFor();
   assert(await dialog.getByRole('button',{name:'确认',exact:true}).isDisabled());assert.equal(await dialog.getByRole('combobox',{name:'入口节点',exact:true}).count(),0);
   await dialog.getByRole('button',{name:'添加手动触发节点',exact:true}).click();
   await page.locator('.react-flow__node').waitFor();
