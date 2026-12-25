@@ -32,4 +32,4 @@
 
 浏览器通过工作空间的 `workflow-node-catalog` 接口读取启用节点目录；该接口只包含声明及包版本/摘要，不包含令牌或工作流数据。新增包无需修改前端节点库、参数表单或Rust业务分发。
 
-验证：`cargo test -p ferry-server workflows::extensions`、工作流前端测试、`node scripts/test-workflow-integrations.mjs`。后者在隔离临时数据目录安装示例包，验证真实GitHub GET、凭据隔离、节点搜索与表单保存重开。
+验证：`cargo test -p ferry-server workflows::extensions`、工作流前端测试、`node e2e/workflows/test-workflow-integrations.mjs`。后者在隔离临时数据目录安装示例包，验证真实GitHub GET、凭据隔离、节点搜索与表单保存重开。

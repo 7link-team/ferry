@@ -14,7 +14,7 @@ source_updated_on: "2026-11-08"
 
 用户目标：一个应用部署三个 PXC 数据节点，支持多节点写入、健康监控、单节点故障后继续服务，并明确恢复和重新调度的行为。
 
-项目依据：`docs/architecture/platform-product-and-technical-design.md` 的有状态拓扑、Swarm 放置和控制面边界；`deployments/manifest.rs` 的 v2 定义、独立服务、持久卷、放置约束和高级 healthcheck；`scripts/test-deployments.py` 的隔离 Docker daemon 故障测试。镜像入口行为参考 Percona 官方 Docker 文档及 percona-docker 仓库，仅作为外部协议依据，不复制其实现。
+项目依据：`docs/architecture/platform-product-and-technical-design.md` 的有状态拓扑、Swarm 放置和控制面边界；`deployments/manifest.rs` 的 v2 定义、独立服务、持久卷、放置约束和高级 healthcheck；`e2e/deployments/test-deployments.py` 的隔离 Docker daemon 故障测试。镜像入口行为参考 Percona 官方 Docker 文档及 percona-docker 仓库，仅作为外部协议依据，不复制其实现。
 
 本轮交付：本方案、可重复的隔离验证脚本、CI 工作流、逐项真实结果。测试直接调用隔离 Swarm，验证数据库与调度前提；不冒充 Ferry 表单/API/Runner 全链路验收。
 
@@ -60,7 +60,7 @@ source_updated_on: "2026-11-08"
 
 ## 5. 可重复验证与证据
 
-入口：`.github/workflows/extended-acceptance.yml`（手动运行，suite 选 `pxc`）、`scripts/test-pxc-swarm.py`。只在专用 CI/实验 Docker 主机运行，脚本要求显式实验环境标识；所有资源带唯一前缀，退出只清理自己创建的资源，不初始化宿主 Swarm。
+入口：`.github/workflows/extended-acceptance.yml`（手动运行，suite 选 `pxc`）、`e2e/deployments/test-pxc-swarm.py`。只在专用 CI/实验 Docker 主机运行，脚本要求显式实验环境标识；所有资源带唯一前缀，退出只清理自己创建的资源，不初始化宿主 Swarm。
 
 | 用例 | 核验 | 证据 |
 |---|---|---|

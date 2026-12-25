@@ -206,7 +206,7 @@ P3 已实现固定 10 分钟冷却、连续 3 次失败转人工；状态由追�
 
 ## 7. 界面与交互
 
-> P2c 实现状态（2026-11-12，分支 `feature/orchestration-p2c`）：下列各条中标「已实现」的部分已落地并有本地验收（`scripts/test-blueprint-wizard-ui.mjs`，截图见 `data/maintenance/orchestration-p2c/`）；其余部分随 P3/P4 实现。
+> P2c 实现状态（2026-11-12，分支 `feature/orchestration-p2c`）：下列各条中标「已实现」的部分已落地并有本地验收（`e2e/deployments/test-blueprint-wizard-ui.mjs`，截图见 `data/maintenance/orchestration-p2c/`）；其余部分随 P3/P4 实现。
 
 1. 应用市场 → 选模板 → **部署向导**：参数表单（来自 `parameters.yaml`）→ 每个角色实例数 → 主机选择（标签 / 主机名 / 主机组，实时显示匹配主机）→ 存储与故障、备份策略 → 放置预览（可逐实例改）→ 部署。
    - 已实现：市场蓝图条目「部署」先导入再进入向导；五步为模板与版本 → 参数 → 角色与主机（实例数步进器带上下限/奇数提示；标签多选、主机名多选、主机组、分散前缀；stack 选管理节点）→ 放置预览（调用 `deployment-placements`，可逐实例改主机，地址只读取自主机，显示警告）→ 确认并创建（只创建部署，执行仍走部署详情的预览/执行）。

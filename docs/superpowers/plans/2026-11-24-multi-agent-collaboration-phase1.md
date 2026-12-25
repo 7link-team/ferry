@@ -162,14 +162,14 @@
 
 **Files:**
 - Modify: `src/features/conversations/ConversationMembers.tsx` (add own Agent, sponsor label, per-Agent approval mode for own Agents, remove), `src/features/conversations/Composer.tsx` (target picker uses room Agent ids, labels `Name (Sponsor)`), `src/features/conversations/Conversation.tsx` (render role `relay` as `A -> B` card; banner + Continue when held; relay switch in the More/actions panel), `src/shared/i18n/locales/*` conversation domain files (6 locales)
-- Test: matching `*.test.tsx` next to each file; browser script `scripts/test-conversation-relay-ui.mjs` (pattern of existing conversation browser scripts)
+- Test: matching `*.test.tsx` next to each file; browser script `e2e/agents/test-conversation-relay-ui.mjs` (pattern of existing conversation browser scripts)
 
 **Interfaces:**
 - Consumes Task 2/3/6 routes and detail fields.
 
 - [ ] **Step 1: Failing unit tests**: member adds own Agent (POST called, list shows `Name (Sponsor)`); approval mode select only enabled for own Agents; composer sends `agents` ids; relay message renders sender, arrow, targets; held banner shows Continue and calls `/relay/continue`.
 - [ ] **Step 2–4:** FAIL, implement, `npx vitest run src/features/conversations` PASS, `npm run build` PASS.
-- [ ] **Step 5: Browser acceptance** with stateful fixtures at 1440/900/390/320, zh/en/ms, dark, 200% text: two sponsors, two copies of one Agent, relay card, held banner and Continue, per-Agent approval control; no horizontal overflow. Run `node scripts/test-conversation-relay-ui.mjs` — PASS.
+- [ ] **Step 5: Browser acceptance** with stateful fixtures at 1440/900/390/320, zh/en/ms, dark, 200% text: two sponsors, two copies of one Agent, relay card, held banner and Continue, per-Agent approval control; no horizontal overflow. Run `node e2e/agents/test-conversation-relay-ui.mjs` — PASS.
 - [ ] **Step 6: Commit** `feat: show room Agent sponsors and relay messages`.
 
 ### Task 10: Phase gate

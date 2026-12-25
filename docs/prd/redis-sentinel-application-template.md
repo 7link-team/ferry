@@ -8,7 +8,7 @@ source_updated_on: "2026-11-08"
 
 ## 范围与事实依据
 
-本期将《应用高可用拓扑与多部署驱动方案》§11.5 的 Sentinel 场景接入既有应用模板、配置模板及 SSH/HostAgent 部署链路。项目依据为 `scripts/test-ha-topologies.py::redis_sentinel` 的固定镜像与协议实验、`deployments/manifest.rs` 的 v2/overrides/卷/配置文件契约、`templates.rs::seed_examples` 的新空间事务初始化。旧协议实验不作为本模板的驱动准入证据。
+本期将《应用高可用拓扑与多部署驱动方案》§11.5 的 Sentinel 场景接入既有应用模板、配置模板及 SSH/HostAgent 部署链路。项目依据为 `e2e/deployments/test-ha-topologies.py::redis_sentinel` 的固定镜像与协议实验、`deployments/manifest.rs` 的 v2/overrides/卷/配置文件契约、`templates.rs::seed_examples` 的新空间事务初始化。旧协议实验不作为本模板的驱动准入证据。
 
 一份应用包含三个单副本 Redis 和三个单副本 Sentinel，六份独立持久卷。初始 Redis A 为主，B/C 为副本；三个 Sentinel 以相同逻辑名 `example` 监控，quorum=2。运行后的主角色由 Sentinel 决定，不能按初始角色覆盖运行配置。Compose 是单机进程冗余；Stack 要求三个不同节点预设 `ferry-redis=a/b/c` 标签，每节点放置一个数据成员与一个 Sentinel，各自的卷不跨机迁移。
 

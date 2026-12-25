@@ -145,9 +145,9 @@ pub fn place(bp: &model::Blueprint, spec: &spec::DeploySpec, candidates: &[deplo
 ### Task 9: 真实验收与文档
 
 **Files:**
-- Create: `scripts/test-blueprint-wizard-ui.mjs`（Playwright：给 3 台测试主机打标签 → 市场选 nats-cluster → 向导各步 → YAML 往返 → 放置预览 → 创建；1440/900/390/320 截图，无横向滚动，320 下底部操作可达）
-- Modify: `scripts/test-deployments.py`（`FERRY_TEST_BLUEPRINT=1` docker 场景改为通过 `deploy_spec` + 标签选择器创建 nats/nginx，断言放置结果与标签一致；stack 场景同样用标签）、`.github/workflows/build.yml`（加入向导 UI 脚本）、`ADR.md`（P2c 决策）、设计文档 §7 标注已实现部分。
-- [ ] 本地：`python -m py_compile scripts/test-deployments.py`；`cargo test -p ferry-server`；`npm test`；`npm run build`；向导 UI 脚本本地跑通（不需要 Docker 的部分）并保存截图到 `data/maintenance/orchestration-p2c/`。
+- Create: `e2e/deployments/test-blueprint-wizard-ui.mjs`（Playwright：给 3 台测试主机打标签 → 市场选 nats-cluster → 向导各步 → YAML 往返 → 放置预览 → 创建；1440/900/390/320 截图，无横向滚动，320 下底部操作可达）
+- Modify: `e2e/deployments/test-deployments.py`（`FERRY_TEST_BLUEPRINT=1` docker 场景改为通过 `deploy_spec` + 标签选择器创建 nats/nginx，断言放置结果与标签一致；stack 场景同样用标签）、`.github/workflows/build.yml`（加入向导 UI 脚本）、`ADR.md`（P2c 决策）、设计文档 §7 标注已实现部分。
+- [ ] 本地：`python -m py_compile e2e/deployments/test-deployments.py`；`cargo test -p ferry-server`；`npm test`；`npm run build`；向导 UI 脚本本地跑通（不需要 Docker 的部分）并保存截图到 `data/maintenance/orchestration-p2c/`。
 - [ ] CI：推送前确认；通过 `ci/scenario-templates-*` 分支触发，读取公开注解结果。
 - [ ] Commit `test(deployments): wizard UI and tag-selector acceptance`
 

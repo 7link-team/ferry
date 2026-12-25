@@ -38,7 +38,7 @@ source_updated_on: "2026-11-09"
 | 数据模型 / 时间审计 / 索引 / SQL / 历史数据 | 无新增字段/表/时间戳/索引；不需要 DDL/up/down，无历史迁移；沿用加密的 mail_config 与既有字段 |
 | 文案 / 术语 / 配置来源 | 复用现有六语文案；zh-CN/en-US/ms-MY 已有来源；事件与编辑模式为固定枚举，正文为管理员配置；不新增硬编码界面文案 |
 | 状态覆盖 / 异常覆盖 | 默认有完整邮件外壳；无自定义内容回落默认；懒加载使用既有编辑器骨架；保存错误由通用表单反馈；长变量换行，长文本由编辑器/预览各自滚动；非法变量由原后端拦截 |
-| 可测试性 / 验收追踪 | `scripts/test-mail-template-workspace-ui.mjs`：四尺寸、光标插入、编辑器切换、保存回读、SMTP；`PlatformMailTemplates.test.tsx`：只读保护；`shared/mail/template.test.ts`：默认样式/变量/主动内容移除。Figma 暂缺，不声明已覆盖 |
+| 可测试性 / 验收追踪 | `e2e/platform/test-mail-template-workspace-ui.mjs`：四尺寸、光标插入、编辑器切换、保存回读、SMTP；`PlatformMailTemplates.test.tsx`：只读保护；`shared/mail/template.test.ts`：默认样式/变量/主动内容移除。Figma 暂缺，不声明已覆盖 |
 | 响应式交付 / 模糊描述 | 见下表；实际测试截图写入隔离测试目录并记录 acceptance.json；无模糊需求表述 |
 
 ## 布局与操作矩阵

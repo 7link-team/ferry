@@ -225,7 +225,7 @@ CREATE INDEX okr_delivery_links_target ON okr_delivery_links(workspace_id,target
 | 4 真实流程 | 创建目标→录入 KR→关联里程碑→完成发版→KR 保持实测→更正→结案。历史可追溯，结案后写入返回冲突 | 详情 / 关联 / 结案 / 历史 |
 | 5 多端多语言 | Desktop 1440、Pad 900、Phone 390 和 320。逐个验证权限空态、重试、长马来语、200+ 条分页、深链、键盘和回退 | 各视图代表屏 |
 | 6 数据与集群 | SQLite、PostgreSQL、MySQL 从发布基线升级。两节点并发更正或移动不能同时成功；重启后更新幂等，Snowflake ID 无冲突，UTC 审计与业务日可核对 | API 与数据库证据 |
-| 7 兼容 | 原目标的链接、详情、上级关系、里程碑/迭代和总览仍可访问，受影响的所有列表跑 `scripts/test-list-fill-ui.mjs` | 历史入口与列表 |
+| 7 兼容 | 原目标的链接、详情、上级关系、里程碑/迭代和总览仍可访问，受影响的所有列表跑 `e2e/shell/test-list-fill-ui.mjs` | 历史入口与列表 |
 
 实施后运行 `cargo check --workspace`、相关 Rust 测试与迁移锁检查、`npm run typecheck`、`npm run build`、协作 Vitest、真实服务端 Chromium 及多库、多节点重试验收。每个 AC 保存记录和证据路径。评审阶段这些结果均为 NOT_RUN。
 

@@ -6,11 +6,11 @@ on:
     branches: [main, 'ci/e2e-remediation-*', 'ci/scenario-templates-*']
     paths:
       - .github/workflows/deployment-ha.yml
-      - scripts/test-deployments.py
-      - scripts/nats_application_acceptance.py
-      - scripts/redis_application_acceptance.py
-      - scripts/test-deployments.sh
-      - scripts/test-deployments-ui.mjs
+      - e2e/deployments/test-deployments.py
+      - e2e/lib/nats_application_acceptance.py
+      - e2e/lib/redis_application_acceptance.py
+      - e2e/deployments/test-deployments.sh
+      - e2e/deployments/test-deployments-ui.mjs
       - src/**
       - crates/server/src/deployments/**
       - crates/server/src/migration.rs
@@ -28,11 +28,11 @@ on:
   pull_request:
     paths:
       - .github/workflows/deployment-ha.yml
-      - scripts/test-deployments.py
-      - scripts/nats_application_acceptance.py
-      - scripts/redis_application_acceptance.py
-      - scripts/test-deployments.sh
-      - scripts/test-deployments-ui.mjs
+      - e2e/deployments/test-deployments.py
+      - e2e/lib/nats_application_acceptance.py
+      - e2e/lib/redis_application_acceptance.py
+      - e2e/deployments/test-deployments.sh
+      - e2e/deployments/test-deployments-ui.mjs
       - src/**
       - crates/server/src/deployments/**
       - crates/server/src/migration.rs
@@ -158,7 +158,7 @@ jobs:
           set -euo pipefail
           # The harness owns every fixture. Stack mode owns three nested Docker
           # daemons; it never initializes Swarm on the host or targets user machines.
-          if bash scripts/test-deployments.sh 2>&1 | tee harness-logs/acceptance.log; then
+          if bash e2e/deployments/test-deployments.sh 2>&1 | tee harness-logs/acceptance.log; then
             exit 0
           else
             python3 .github/scripts/annotate-failures.py harness-logs/acceptance.log
@@ -168,7 +168,7 @@ jobs:
         if: matrix.mode == 'compose'
         env:
           FERRY_SCENARIO_UI_OUTPUT: ${{ github.workspace }}/harness-logs/template-ui
-        run: node scripts/test-marketplace-ui.mjs
+        run: node e2e/deployments/test-marketplace-ui.mjs
       - name: Record the tested boundary
         if: always()
         run: |

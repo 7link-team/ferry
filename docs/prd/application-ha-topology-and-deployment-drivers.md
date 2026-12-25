@@ -131,7 +131,7 @@ XXL-JOB另测真实调度触发与重复执行边界；Ferry另测真实任务/A
 
 ## 9. 本轮实际实验结果
 
-GitHub Actions [42433141583](https://github.com/7link-team/ferry/actions/runs/42433141583)，提交 `e6702560128b4d5650a26d287251c48472443566`，三个matrix job均SUCCESS。执行脚本为 `scripts/test-ha-topologies.py`，14项检查均PASS。
+GitHub Actions [42433141583](https://github.com/7link-team/ferry/actions/runs/42433141583)，提交 `e6702560128b4d5650a26d287251c48472443566`，三个matrix job均SUCCESS。执行脚本为 `e2e/deployments/test-ha-topologies.py`，14项检查均PASS。
 
 | 组合 | 实测 | 没有证明的内容 |
 |---|---|---|
@@ -141,7 +141,7 @@ GitHub Actions [42433141583](https://github.com/7link-team/ferry/actions/runs/42
 | PXC / 隔离Swarm / DNSRR / 每成员本地卷 | ba2fd24 / 42448847067：8.0和8.4各25项检查PASS，包含三成员同步/多写、任务崩溃、分区拒写/恢复、原卷归队及空卷SST；各版本独立报告，两任务AppArmor恢复SUCCESS | 全停后未观察到自动恢复，三个成员均不可观测，未执行人工恢复；生产TLS、物理三机、Ferry驱动集成、代理入口及跨机卷迁移未验 |
 | XXL-JOB 2.4.1 / 双Docker admin + Native Java executor / 共享MySQL | 9a25334 / 42464588206六项PASS：固定源码/库结构校验、双admin共享数据库、真实定时Shell和回调、停最后调度admin后另一实例接管、原admin返回、观察窗15次执行/15个不同调度秒/15条脚本标记 | 数据库HA、executor HA、业务Exactly Once、遗漏补偿、各Ferry部署驱动与物理多机未认证 |
 | TiDB / 各驱动 | 本轮未执行；PD、TiKV、TiDB各自角色与容量、调度和故障用例在适配器接入前补齐 | 不用PXC多写实验代替分布式存储、区域副本与数据迁移 |
-| Ferry / Windows同机独立进程 / 回环端口 / SQLite与单JetStream | 本轮复用 `scripts/test-cluster.mjs` 基础段133.31秒exit0；启用执行协调后169.98秒exit0：四调度实例共享单并发槽、活跃租约续期、跨实例取消等待远端清理、两个命令副作用各一次，以及跨实例命令/文件/终端/空间隔离、NATS重启、owner退出后Runner重连和凭据轮换 | 不认证多机SQL/NATS/S3全依赖HA；各部署驱动另验 |
+| Ferry / Windows同机独立进程 / 回环端口 / SQLite与单JetStream | 本轮复用 `e2e/cluster/test-cluster.mjs` 基础段133.31秒exit0；启用执行协调后169.98秒exit0：四调度实例共享单并发槽、活跃租约续期、跨实例取消等待远端清理、两个命令副作用各一次，以及跨实例命令/文件/终端/空间隔离、NATS重启、owner退出后Runner重连和凭据轮换 | 不认证多机SQL/NATS/S3全依赖HA；各部署驱动另验 |
 
 原始check-run annotations与报告保存在本地 `data/maintenance/pxc-plan-test/ha-annotations-*.json`；CI保留各组 `acceptance.json` 与容器日志artifact十四天。已读取check-run中的JSON证据，未独立下载校验artifact字节；不把未取得的附件称作本地已验签报告。全部实验共享一个宿主内核，没有物理主机故障域证明。
 
@@ -162,13 +162,13 @@ python3 -m venv .venv-ha
 .venv-ha/bin/python -m pip install nats-py==2.9.0
 for topology in redis-sentinel nats-jetstream nginx; do
   FERRY_HA_LAB=1 FERRY_HA_OUTPUT="ha-evidence/$topology" \
-    .venv-ha/bin/python scripts/test-ha-topologies.py "$topology" || exit 1
+    .venv-ha/bin/python e2e/deployments/test-ha-topologies.py "$topology" || exit 1
 done
 FERRY_PXC_LAB=1 FERRY_PXC_OUTPUT=ha-evidence/pxc \
-  .venv-ha/bin/python scripts/test-pxc-swarm.py
+  .venv-ha/bin/python e2e/deployments/test-pxc-swarm.py
 ```
 
-Ferry多实例复用 `scripts/test-cluster.mjs`；设置 `FERRY_BINARY`、`RUNNER_BINARY`、`NATS_SERVER_BINARY` 指向本机已构建程序，`KEEP_CLUSTER_TEST_DATA=1` 保留隔离日志。开启 `FERRY_TEST_CLUSTER_EXECUTIONS=1` 并提供匹配的 `ACTIONS_WORKER_DIR` 后，另验四实例调度租约和取消清理；未启用该段时，不把基础段PASS当作执行协调段通过。CI入口为 `extended-acceptance.yml`（手动运行，suite 选 `ha-topologies`、`pxc`）；实验脚本拒绝未显式开启实验标识的执行。
+Ferry多实例复用 `e2e/cluster/test-cluster.mjs`；设置 `FERRY_BINARY`、`RUNNER_BINARY`、`NATS_SERVER_BINARY` 指向本机已构建程序，`KEEP_CLUSTER_TEST_DATA=1` 保留隔离日志。开启 `FERRY_TEST_CLUSTER_EXECUTIONS=1` 并提供匹配的 `ACTIONS_WORKER_DIR` 后，另验四实例调度租约和取消清理；未启用该段时，不把基础段PASS当作执行协调段通过。CI入口为 `extended-acceptance.yml`（手动运行，suite 选 `ha-topologies`、`pxc`）；实验脚本拒绝未显式开启实验标识的执行。
 
 ## 10. 服务与驱动的兼容验收契约
 

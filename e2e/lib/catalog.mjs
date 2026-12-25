@@ -1,0 +1,97 @@
+/** Every runnable script, and what the few with special needs require. */
+import { readdirSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const root = fileURLToPath(new URL('..', import.meta.url));
+const RUNNABLE = /\.(mjs|py|sh|ps1)$/;
+
+/** Not started on their own: another script calls them. */
+export const PARTS = new Set(['pipelines/test-actions-execution.py', 'pipelines/test-pipelines.py', 'deployments/test-deployments.py', 'deployments/test-deployments-ui.mjs', 'platform/test-setup.py', 'upgrade/test-desktop-update-ipc.ps1']);
+
+/** Systems a script can run on, when the thing under test exists only there. */
+export const SYSTEMS = {
+  'pipelines/test-actions-windows.py': ['win32'],
+  'repositories/test-contribution-actions-windows.py': ['win32'],
+  'hosts/test-runner-download.ps1': ['win32'],
+  'upgrade/test-desktop-update-policy.py': ['win32'],
+  'clients/test-desktop-windows.mjs': ['win32'],
+  'clients/test-windows-installer.ps1': ['win32'],
+  'clients/test-ios-client.mjs': ['darwin'],
+  'hosts/test-runner-install.py': ['darwin', 'linux'],
+  'hosts/test-runner.sh': ['darwin', 'linux'],
+  'pipelines/test-pipeline-classification.py': ['darwin', 'linux'],
+};
+
+/** Tools beyond Node, Python and the built programs. */
+export const NEEDS = {
+  docker: ['cluster/test-backends.sh', 'cluster/test-cluster-dependencies.py', 'deployments/test-compose-storage.py', 'deployments/test-deployments.sh', 'deployments/test-ha-topologies.py', 'deployments/test-pxc-swarm.py', 'hosts/test-ssh.sh', 'pipelines/test-pipelines.sh', 'workflows/test-sandbox-container.py', 'clients/smoke-server-image.mjs'],
+};
+
+/**
+ * Left out when a whole category runs; still start by name.
+ * `outdated` scripts were written for earlier screens or rules and fail today: repair, then remove the entry.
+ */
+const outdated = 'outdated, needs updating';
+const account = 'uses the signed-in Claude Code on this computer';
+const edits = 'temporarily edits source files; run alone';
+const given = 'needs arguments or prepared files, see its header';
+export const BY_NAME = {
+  'account/test-account-otp.mjs': outdated,
+  'agents/test-agent-platform-tools.mjs': outdated,
+  'agents/test-agent-runtime.mjs': outdated,
+  'agents/test-ai-agents.mjs': outdated,
+  'agents/test-conversations.mjs': outdated,
+  'agents/test-conversation-work-ui.mjs': outdated,
+  'agents/test-models.mjs': outdated,
+  'deployments/test-marketplace-form-preview.mjs': outdated,
+  'hosts/test-host-upload.mjs': outdated,
+  'monitoring/test-notification-sms.mjs': outdated,
+  'platform/test-mail-template-workspace-ui.mjs': outdated,
+  'platform/test-platform-file-catalog-ui.mjs': outdated,
+  'repositories/test-repository-batch-clone.mjs': outdated,
+  'repositories/test-repository-connection-reuse.mjs': outdated,
+  'workflows/test-workflow-host-boundaries.mjs': outdated,
+  'workflows/test-workflow-integrations.mjs': outdated,
+  'workflows/test-workflow-media-ai.mjs': outdated,
+  'agents/probe-chat-performance.mjs': account,
+  'agents/test-chat.mjs': account,
+  'agents/test-native-session-import.mjs': account,
+  'pipelines/test-build-ui-mutation.py': edits,
+  'pipelines/test-pipeline-mutations.py': edits,
+  'platform/test-resource-policy.mjs': 'moves several gigabytes and takes long',
+  'deployments/test-cloudflared.py': 'opens a public Cloudflare tunnel',
+  'clients/test-desktop-windows.mjs': given,
+  'clients/test-windows-installer.ps1': given,
+  'pipelines/test-definition-revisions.py': given,
+  'repositories/test-contribution-actions-windows.py': given,
+  'upgrade/test-workflow-storage-upgrade.py': given,
+  'workflows/test-workflow-assets-s3.py': given,
+  'workflows/test-workflow-drafts.py': given,
+  'workflows/test-workflow-host-real.mjs': given,
+  'workflows/test-workflow-sandbox-linux-vm.py': given,
+  'workflows/test-workflow-ssh-linux-vm.py': given,
+};
+
+export function scripts() {
+  return readdirSync(root, { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && entry.name !== 'lib')
+    .flatMap(entry => readdirSync(join(root, entry.name)).filter(name => RUNNABLE.test(name)).map(name => `${entry.name}/${name}`))
+    .filter(path => !PARTS.has(path))
+    .sort()
+    .map(path => ({
+      path,
+      category: path.split('/')[0],
+      name: basename(path).replace(RUNNABLE, '').replace(/^(test|probe)-/, ''),
+      systems: SYSTEMS[path] ?? ['darwin', 'linux', 'win32'],
+      byName: BY_NAME[path],
+      needs: Object.keys(NEEDS).filter(tool => NEEDS[tool].includes(path)),
+    }));
+}
+
+/** A path, a bare name (`platform-ui`), or a whole category (`account`; `cluster/` when a script has the same name). */
+export function find(query, all = scripts()) {
+  const wanted = query.replaceAll('\\', '/').replace(/^(\.\/)?e2e\//, '');
+  const exact = all.filter(script => script.path === wanted || script.name === wanted || basename(script.path) === wanted);
+  return exact.length ? exact : all.filter(script => script.category === wanted.replace(/\/$/, ''));
+}

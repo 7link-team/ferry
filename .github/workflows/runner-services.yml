@@ -9,16 +9,16 @@ on:
       - "crates/protocol/**"
       - "crates/server/src/hosts/**"
       - "scripts/runner-install.*"
-      - "scripts/test-runner-install.py"
-      - "scripts/test-runner-bootstrap.py"
+      - "e2e/hosts/test-runner-install.py"
+      - "e2e/hosts/test-runner-bootstrap.py"
       - "crates/server/src/pipelines/**"
       - "workers/actions/**"
       - "scripts/build-actions-workers.sh"
-      - "scripts/test-actions-windows.py"
+      - "e2e/pipelines/test-actions-windows.py"
       - "Cargo.lock"
-      - "scripts/test-runner-service.py"
-      - "scripts/test-runner-update.py"
-      - "scripts/test-runner-upgrade.py"
+      - "e2e/hosts/test-runner-service.py"
+      - "e2e/hosts/test-runner-update.py"
+      - "e2e/hosts/test-runner-upgrade.py"
       - ".github/scripts/*runner-manifest.mjs"
       - ".github/workflows/runner-services.yml"
 
@@ -69,7 +69,7 @@ jobs:
       - name: Runner tests
         run: cargo test --locked -p ferry-runner
       - name: Signed runner update verification
-        run: python scripts/test-runner-update.py
+        run: python e2e/hosts/test-runner-update.py
       - name: Runner and Actions regression tests
         shell: python
         run: |
@@ -85,28 +85,28 @@ jobs:
               subprocess.run(command, check=True)
       - name: Native system service lifecycle (Unix)
         if: runner.os != 'Windows'
-        run: sudo env RUNNER_TEST_SYSTEM_SERVICE=1 python3 scripts/test-runner-service.py
+        run: sudo env RUNNER_TEST_SYSTEM_SERVICE=1 python3 e2e/hosts/test-runner-service.py
       - name: Native system service lifecycle (Windows)
         if: runner.os == 'Windows'
-        run: python scripts/test-runner-service.py
+        run: python e2e/hosts/test-runner-service.py
       - name: Native current-user logon task lifecycle (Windows)
         if: runner.os == 'Windows'
         env:
           RUNNER_TEST_USER_SERVICE: "1"
-        run: python scripts/test-runner-service.py
+        run: python e2e/hosts/test-runner-service.py
       - name: Bootstrap script rejection tests
         if: runner.os != 'Windows'
-        run: python3 scripts/test-runner-install.py
+        run: python3 e2e/hosts/test-runner-install.py
       - name: Windows resumable bootstrap download tests
         if: runner.os == 'Windows'
         shell: powershell
-        run: ./scripts/test-runner-download.ps1
+        run: ./e2e/hosts/test-runner-download.ps1
       - name: One-command native service bootstrap (Unix)
         if: runner.os != 'Windows'
-        run: sudo python3 scripts/test-runner-bootstrap.py
+        run: sudo python3 e2e/hosts/test-runner-bootstrap.py
       - name: One-command native service bootstrap (Windows)
         if: runner.os == 'Windows'
-        run: python scripts/test-runner-bootstrap.py
+        run: python e2e/hosts/test-runner-bootstrap.py
       - uses: actions/setup-go@v5
         if: runner.os != 'macOS'
         with:
@@ -117,8 +117,8 @@ jobs:
         shell: bash
         run: |
           ACTIONS_WORKER_TARGETS=windows/amd64 bash scripts/build-actions-workers.sh target/debug/actions-workers
-          python scripts/test-actions-windows.py
-          FERRY_TEST_EXECUTION_CAPACITY_ONLY=1 python scripts/test-actions-windows.py
+          python e2e/pipelines/test-actions-windows.py
+          FERRY_TEST_EXECUTION_CAPACITY_ONLY=1 python e2e/pipelines/test-actions-windows.py
       - name: Build Actions worker for whole-task upgrade acceptance
         if: runner.os == 'Linux'
         run: ACTIONS_WORKER_TARGETS=linux/amd64 bash scripts/build-actions-workers.sh
@@ -131,7 +131,7 @@ jobs:
         run: |
           mkdir -p harness-logs
           set +e
-          python scripts/test-runner-upgrade.py 2>&1 | tee harness-logs/runner-upgrade.log
+          python e2e/hosts/test-runner-upgrade.py 2>&1 | tee harness-logs/runner-upgrade.log
           status=${PIPESTATUS[0]}
           set -e
           if [ "$status" -ne 0 ]; then

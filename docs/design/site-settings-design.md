@@ -41,7 +41,7 @@ source_updated_on: "2026-11-10"
 | 版本兼容 | 公开footer响应增加字段，保留content；旧客户端继续读取；新客户端缺字段时使用默认；settings PATCH缺site字段时保留已有值 |
 | 逻辑冲突 | 删除i18n旧固定document.title赋值，App单一标题所有者；页脚/脚本存储和行为不变 |
 | 可测试性 | Rust默认/部分更新/清空/类型与长度/迁移重复及保留/HTML转义；React路由/语言/可见性/开关/即时刷新/失败；真实浏览器表单保存、回读和响应式 |
-| 验收追踪 | tests对应document-title.test.tsx、scripts/test-site-settings.mjs、accounts/site.rs及assets.rs测试；Figma暂缺，不声明设计稿覆盖 |
+| 验收追踪 | tests对应document-title.test.tsx、e2e/platform/test-site-settings.mjs、accounts/site.rs及assets.rs测试；Figma暂缺，不声明设计稿覆盖 |
 | 响应式交付 | Desktop≥1200侧栏+内容；Pad768–1199沿用折叠分类及自适应字段；Phone320–767单列，四页签具名tablist容器内横向滚动，触控≥44，页面不横滚；无新弹层/固定底栏，沿用表单键盘行为；截图通过隔离测试输出，不提交截图 |
 | 模糊描述 | 无 |
 

@@ -43,4 +43,4 @@ printf '%s' '{"version":1,"timeout_ms":1000,"memory_bytes":16777216,"determinist
 
 基线来自 Moby Profiles 的 `seccomp/default.json`，提交 `9ee3204f0d0cfa19ca2c6a7b0fcf5a2b353954ae`，原文件 SHA256 为 `3320527d4568265ac97a077609b1bfd4cfd0d789eeb9239b7e094b1526675406`，许可证随策略分发。
 
-`.github/scripts/test-sandbox-container.py --check-profile` 验证唯一策略差异；传入镜像时还验证实际 Compose 部署和原有完整沙箱隔离测试。镜像冒烟测试通过真实认证接口创建含表达式的工作流、执行并检查输出为 `2`。发布镜像的两种 Linux 架构均执行这些检查。
+`e2e/workflows/test-sandbox-container.py --check-profile` 验证唯一策略差异；传入镜像时还验证实际 Compose 部署和原有完整沙箱隔离测试。镜像冒烟测试通过真实认证接口创建含表达式的工作流、执行并检查输出为 `2`。发布镜像的两种 Linux 架构均执行这些检查。

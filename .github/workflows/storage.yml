@@ -7,16 +7,16 @@ on:
       - compose.*.yaml
       - scripts/quickstart.sh
       - scripts/postgres-init.sh
-      - scripts/test-quickstart.sh
-      - scripts/test-compose-storage.py
+      - e2e/deployments/test-quickstart.sh
+      - e2e/deployments/test-compose-storage.py
       - .github/workflows/storage.yml
   pull_request:
     paths:
       - compose.*.yaml
       - scripts/quickstart.sh
       - scripts/postgres-init.sh
-      - scripts/test-quickstart.sh
-      - scripts/test-compose-storage.py
+      - e2e/deployments/test-quickstart.sh
+      - e2e/deployments/test-compose-storage.py
       - .github/workflows/storage.yml
   workflow_call:
   workflow_dispatch:
@@ -34,6 +34,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Quickstart configuration and upgrade regressions
-        run: sh scripts/test-quickstart.sh
+        run: sh e2e/deployments/test-quickstart.sh
       - name: Directory storage, legacy migration and tar relocation on real Docker
-        run: python3 scripts/test-compose-storage.py ${{ matrix.database }}
+        run: python3 e2e/deployments/test-compose-storage.py ${{ matrix.database }}

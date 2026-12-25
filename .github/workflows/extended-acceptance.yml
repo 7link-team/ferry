@@ -91,9 +91,9 @@ jobs:
         run: |
           result=0
           for suite in actions-canvas named-connection-ui repository-auth-ui actions-ui marketplace-ui templates-ui pipeline-template-editor-ui build-ui; do
-            node "scripts/test-$suite.mjs" || result=1
+            node e2e/run.mjs "$suite" || result=1
           done
-          node scripts/test-manual-approval.mjs || result=1
+          node e2e/workflows/test-manual-approval.mjs || result=1
           exit "$result"
       - name: Code connections and repository authorization on all three databases
         if: ${{ !cancelled() && steps.backend.outcome == 'success' }}
@@ -103,12 +103,12 @@ jobs:
         run: |
           mysql -h 127.0.0.1 -u root -e 'CREATE DATABASE oauth_test;'
           createdb -h 127.0.0.1 -U postgres oauth_test
-          python3 -I scripts/test-repository-auth.py
-          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/oauth_test python3 -I scripts/test-repository-auth.py
-          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/oauth_test python3 -I scripts/test-repository-auth.py
+          python3 -I e2e/repositories/test-repository-auth.py
+          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/oauth_test python3 -I e2e/repositories/test-repository-auth.py
+          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/oauth_test python3 -I e2e/repositories/test-repository-auth.py
       - name: Pipeline classification and environment snapshots
         if: ${{ !cancelled() && steps.backend.outcome == 'success' }}
-        run: python3 -I scripts/test-pipeline-classification.py
+        run: python3 -I e2e/pipelines/test-pipeline-classification.py
       - name: Live Actions pipeline execution
         if: ${{ !cancelled() && steps.backend.outcome == 'success' }}
         env:
@@ -116,7 +116,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p harness-logs
-          python3 -I scripts/test-pipelines.py 2>&1 | tee harness-logs/pipelines.log
+          python3 -I e2e/pipelines/test-pipelines.py 2>&1 | tee harness-logs/pipelines.log
       - name: Transfer and marketplace compatibility
         if: ${{ !cancelled() && steps.backend.outcome == 'success' }}
         run: |
@@ -124,8 +124,8 @@ jobs:
           mkdir -p harness-logs
           python3 -m venv "$RUNNER_TEMP/transfer-venv"
           "$RUNNER_TEMP/transfer-venv/bin/pip" install openpyxl==3.1.5
-          "$RUNNER_TEMP/transfer-venv/bin/python" -I scripts/test-transfers.py 2>&1 | tee harness-logs/transfers.log
-          python3 -I scripts/test-marketplace.py 2>&1 | tee harness-logs/marketplace.log
+          "$RUNNER_TEMP/transfer-venv/bin/python" -I e2e/workspace/test-transfers.py 2>&1 | tee harness-logs/transfers.log
+          python3 -I e2e/deployments/test-marketplace.py 2>&1 | tee harness-logs/marketplace.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -205,7 +205,7 @@ jobs:
           RUNNER_BINARY: ${{ github.workspace }}/dependency-suite/ferry-runner
           NATS_SERVER_BINARY: ${{ github.workspace }}/dependency-suite/nats-server
           ACTIONS_WORKER_DIR: ${{ github.workspace }}/dependency-suite/actions-workers
-        run: python3 scripts/test-cluster-dependencies.py '${{ matrix.database }}'
+        run: python3 e2e/cluster/test-cluster-dependencies.py '${{ matrix.database }}'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -256,7 +256,7 @@ jobs:
           mvn -B -ntp -f .ha-upstream/pom.xml -pl xxl-job-executor-samples/xxl-job-executor-sample-springboot -am package -DskipTests
           echo "FERRY_XXL_EXECUTOR_JAR=$GITHUB_WORKSPACE/.ha-upstream/xxl-job-executor-samples/xxl-job-executor-sample-springboot/target/xxl-job-executor-sample-springboot-2.4.1.jar" >> "$GITHUB_ENV"
       - name: Real service-specific failure and recovery
-        run: python scripts/test-ha-topologies.py '${{ matrix.topology }}'
+        run: python e2e/deployments/test-ha-topologies.py '${{ matrix.topology }}'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -299,7 +299,7 @@ jobs:
             echo 'FERRY_PXC_RESTORE_MYSQL_APPARMOR=1' >> "$GITHUB_ENV"
           fi
       - name: Real PXC cluster, partition, restart and data recovery
-        run: python3 scripts/test-pxc-swarm.py
+        run: python3 e2e/deployments/test-pxc-swarm.py
       - name: Record scope
         if: always()
         run: |
@@ -344,4 +344,4 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: desktop-update-service
-      - run: python scripts/test-desktop-update-policy.py
+      - run: python e2e/upgrade/test-desktop-update-policy.py

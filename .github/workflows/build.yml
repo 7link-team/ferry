@@ -53,10 +53,12 @@ jobs:
         run: python3 scripts/generate-platform-tools.py --check
       # /bin/sh is dash here, so this also rejects bash-only syntax.
       - name: Compose quickstart script
-        run: sh scripts/test-quickstart.sh
+        run: sh e2e/deployments/test-quickstart.sh
       - name: Test Actions worker
         working-directory: workers/actions
         run: bash go.sh test -race ./...
+      - name: End-to-end scripts are catalogued and portable
+        run: node --test e2e/lib/catalog.check.mjs
       - run: node --test .github/scripts/check-updater-manifest.mjs .github/scripts/check-runner-manifest.mjs
       - name: Mobile release package regression
         run: python3 .github/scripts/test-mobile-release.py
@@ -69,7 +71,7 @@ jobs:
       - name: Native Runner MCP transport
         run: |
           cargo build -p ferry-runner --locked
-          python3 scripts/test-platform-mcp.py
+          python3 e2e/platform/test-platform-mcp.py
       - name: Check the desktop workspace
         run: |
           # tauri-build reads bundle.externalBin, and the sidecar is a build
@@ -82,7 +84,7 @@ jobs:
           cargo check --locked
           cargo test --locked --lib
       - name: Verify updater signatures and version binding
-        run: python3 scripts/test-updater.py
+        run: python3 e2e/upgrade/test-updater.py
 
   preview-domains:
     runs-on: ubuntu-24.04
@@ -113,13 +115,13 @@ jobs:
       - name: Real Runner preview domains and HMR
         env:
           PREVIEW_TEST_HOSTS: "1"
-        run: node scripts/test-preview-holes.mjs
+        run: node e2e/deployments/test-preview-holes.mjs
       - name: Actions and node workflow preview lifecycle
         env:
           PREVIEW_TEST_HOSTS: "1"
-        run: python3 .github/scripts/annotate-failures.py --run node scripts/test-preview-automation.mjs
+        run: python3 .github/scripts/annotate-failures.py --run node e2e/deployments/test-preview-automation.mjs
       - name: Account preference isolation and browser persistence
-        run: node scripts/test-account-preferences.mjs
+        run: node e2e/account/test-account-preferences.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -177,13 +179,13 @@ jobs:
       # rust-embed needs dist/ to exist, but these checks never load a page, so
       # build.rs's empty placeholder is enough and the npm build is skipped.
       - run: cargo build --locked -p ferry-server
-      - run: ./scripts/test-backends.sh
+      - run: ./e2e/cluster/test-backends.sh
       - name: Contribution collection, independent insights and attachment persistence
         run: |
-          python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-contribution-analysis.py
-          python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-code-insights.py target/debug/ferry-server
-          python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-value-files.py
-          python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-i18n-http.py target/debug/ferry-server
+          python3 .github/scripts/annotate-failures.py --run python3 -I e2e/repositories/test-contribution-analysis.py
+          python3 .github/scripts/annotate-failures.py --run python3 -I e2e/repositories/test-code-insights.py target/debug/ferry-server
+          python3 .github/scripts/annotate-failures.py --run python3 -I e2e/workspace/test-value-files.py
+          python3 .github/scripts/annotate-failures.py --run python3 -I e2e/platform/test-i18n-http.py target/debug/ferry-server
       - name: Contribution reports, identity and cluster queue on real SQL backends
         env:
           MYSQL_PWD: integration-only-password
@@ -202,9 +204,9 @@ jobs:
           "$RUNNER_TEMP/transfer-venv/bin/pip" install openpyxl==3.1.5
           mysql -h 127.0.0.1 -u root -e 'CREATE DATABASE transfer_test;'
           createdb -h 127.0.0.1 -U postgres transfer_test
-          "$RUNNER_TEMP/transfer-venv/bin/python" -I scripts/test-transfers.py
-          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/transfer_test "$RUNNER_TEMP/transfer-venv/bin/python" -I scripts/test-transfers.py
-          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/transfer_test "$RUNNER_TEMP/transfer-venv/bin/python" -I scripts/test-transfers.py
+          "$RUNNER_TEMP/transfer-venv/bin/python" -I e2e/workspace/test-transfers.py
+          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/transfer_test "$RUNNER_TEMP/transfer-venv/bin/python" -I e2e/workspace/test-transfers.py
+          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/transfer_test "$RUNNER_TEMP/transfer-venv/bin/python" -I e2e/workspace/test-transfers.py
       - name: Platform initialization and authorization on all three databases
         env:
           MYSQL_PWD: integration-only-password
@@ -212,9 +214,9 @@ jobs:
         run: |
           mysql -h 127.0.0.1 -u root -e 'CREATE DATABASE platform_test;'
           createdb -h 127.0.0.1 -U postgres platform_test
-          python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-platform.py
-          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/platform_test python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-platform.py
-          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/platform_test python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-platform.py
+          python3 .github/scripts/annotate-failures.py --run python3 -I e2e/platform/test-platform.py
+          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/platform_test python3 .github/scripts/annotate-failures.py --run python3 -I e2e/platform/test-platform.py
+          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/platform_test python3 .github/scripts/annotate-failures.py --run python3 -I e2e/platform/test-platform.py
       - name: Workspace membership, roles and dashboard on all three databases
         env:
           MYSQL_PWD: integration-only-password
@@ -222,9 +224,9 @@ jobs:
         run: |
           mysql -h 127.0.0.1 -u root -e 'CREATE DATABASE workspace_test;'
           createdb -h 127.0.0.1 -U postgres workspace_test
-          python3 -I scripts/test-workspace-admin.py
-          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/workspace_test python3 -I scripts/test-workspace-admin.py
-          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/workspace_test python3 -I scripts/test-workspace-admin.py
+          python3 -I e2e/workspace/test-workspace-admin.py
+          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/workspace_test python3 -I e2e/workspace/test-workspace-admin.py
+          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/workspace_test python3 -I e2e/workspace/test-workspace-admin.py
       - name: Template creation and authorization on all three databases
         env:
           MYSQL_PWD: integration-only-password
@@ -232,9 +234,9 @@ jobs:
         run: |
           mysql -h 127.0.0.1 -u root -e 'CREATE DATABASE template_test;'
           createdb -h 127.0.0.1 -U postgres template_test
-          python3 -I scripts/test-templates.py
-          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/template_test python3 -I scripts/test-templates.py
-          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/template_test python3 -I scripts/test-templates.py
+          python3 -I e2e/workspace/test-templates.py
+          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/template_test python3 -I e2e/workspace/test-templates.py
+          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/template_test python3 -I e2e/workspace/test-templates.py
       - name: Workspace preferences and dictionaries on all three databases
         env:
           MYSQL_PWD: integration-only-password
@@ -242,9 +244,9 @@ jobs:
         run: |
           mysql -h 127.0.0.1 -u root -e 'CREATE DATABASE maintenance_test;'
           createdb -h 127.0.0.1 -U postgres maintenance_test
-          python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-maintenance.py
-          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/maintenance_test python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-maintenance.py
-          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/maintenance_test python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-maintenance.py
+          python3 .github/scripts/annotate-failures.py --run python3 -I e2e/workspace/test-maintenance.py
+          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/maintenance_test python3 .github/scripts/annotate-failures.py --run python3 -I e2e/workspace/test-maintenance.py
+          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/maintenance_test python3 .github/scripts/annotate-failures.py --run python3 -I e2e/workspace/test-maintenance.py
       - name: Scheduled execution and graceful shutdown on all three databases
         env:
           MYSQL_PWD: integration-only-password
@@ -255,9 +257,9 @@ jobs:
           ACTIONS_WORKER_TARGETS=linux/amd64 bash scripts/build-actions-workers.sh
           mysql -h 127.0.0.1 -u root -e 'CREATE DATABASE cron_test;'
           createdb -h 127.0.0.1 -U postgres cron_test
-          python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-cron.py
-          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/cron_test python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-cron.py
-          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/cron_test python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-cron.py
+          python3 .github/scripts/annotate-failures.py --run python3 -I e2e/monitoring/test-cron.py
+          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/cron_test python3 .github/scripts/annotate-failures.py --run python3 -I e2e/monitoring/test-cron.py
+          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/cron_test python3 .github/scripts/annotate-failures.py --run python3 -I e2e/monitoring/test-cron.py
       - name: Alert monitoring and Webhook delivery on all three databases
         env:
           MYSQL_PWD: integration-only-password
@@ -265,9 +267,9 @@ jobs:
         run: |
           mysql -h 127.0.0.1 -u root -e 'CREATE DATABASE alert_test;'
           createdb -h 127.0.0.1 -U postgres alert_test
-          python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-alerts.py
-          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/alert_test python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-alerts.py
-          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/alert_test python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-alerts.py
+          python3 .github/scripts/annotate-failures.py --run python3 -I e2e/monitoring/test-alerts.py
+          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/alert_test python3 .github/scripts/annotate-failures.py --run python3 -I e2e/monitoring/test-alerts.py
+          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/alert_test python3 .github/scripts/annotate-failures.py --run python3 -I e2e/monitoring/test-alerts.py
       - name: External marketplace and repository authorization on all three databases
         env:
           MYSQL_PWD: integration-only-password
@@ -276,12 +278,12 @@ jobs:
           mysql -h 127.0.0.1 -u root -e 'CREATE DATABASE marketplace_test; CREATE DATABASE oauth_test;'
           createdb -h 127.0.0.1 -U postgres marketplace_test
           createdb -h 127.0.0.1 -U postgres oauth_test
-          python3 -I scripts/test-marketplace.py
-          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/marketplace_test python3 -I scripts/test-marketplace.py
-          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/marketplace_test python3 -I scripts/test-marketplace.py
-          python3 -I scripts/test-repository-auth.py
-          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/oauth_test python3 -I scripts/test-repository-auth.py
-          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/oauth_test python3 -I scripts/test-repository-auth.py
+          python3 -I e2e/deployments/test-marketplace.py
+          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/marketplace_test python3 -I e2e/deployments/test-marketplace.py
+          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/marketplace_test python3 -I e2e/deployments/test-marketplace.py
+          python3 -I e2e/repositories/test-repository-auth.py
+          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/oauth_test python3 -I e2e/repositories/test-repository-auth.py
+          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/oauth_test python3 -I e2e/repositories/test-repository-auth.py
       - name: Upgrade typed maintenance data from alpha.34 on all three databases
         env:
           MYSQL_PWD: integration-only-password
@@ -296,9 +298,9 @@ jobs:
           cp "$RUNNER_TEMP/current-server" target/debug/ferry-server
           mysql -h 127.0.0.1 -u root -e 'CREATE DATABASE typed_upgrade_test;'
           createdb -h 127.0.0.1 -U postgres typed_upgrade_test
-          python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-typed-maintenance-upgrade.py "$RUNNER_TEMP/typed-old-server" "$RUNNER_TEMP/current-server"
-          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/typed_upgrade_test python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-typed-maintenance-upgrade.py "$RUNNER_TEMP/typed-old-server" "$RUNNER_TEMP/current-server"
-          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/typed_upgrade_test python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-typed-maintenance-upgrade.py "$RUNNER_TEMP/typed-old-server" "$RUNNER_TEMP/current-server"
+          python3 .github/scripts/annotate-failures.py --run python3 -I e2e/upgrade/test-typed-maintenance-upgrade.py "$RUNNER_TEMP/typed-old-server" "$RUNNER_TEMP/current-server"
+          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/typed_upgrade_test python3 .github/scripts/annotate-failures.py --run python3 -I e2e/upgrade/test-typed-maintenance-upgrade.py "$RUNNER_TEMP/typed-old-server" "$RUNNER_TEMP/current-server"
+          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/typed_upgrade_test python3 .github/scripts/annotate-failures.py --run python3 -I e2e/upgrade/test-typed-maintenance-upgrade.py "$RUNNER_TEMP/typed-old-server" "$RUNNER_TEMP/current-server"
       - name: Upgrade existing data from the previous prerelease on all three databases
         env:
           MYSQL_PWD: integration-only-password
@@ -312,9 +314,9 @@ jobs:
           cp target/debug/ferry-server "$RUNNER_TEMP/old-server"
           mysql -h 127.0.0.1 -u root -e 'CREATE DATABASE upgrade_test;'
           createdb -h 127.0.0.1 -U postgres upgrade_test
-          python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-upgrade.py "$RUNNER_TEMP/old-server" "$RUNNER_TEMP/new-server"
-          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/upgrade_test python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-upgrade.py "$RUNNER_TEMP/old-server" "$RUNNER_TEMP/new-server"
-          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/upgrade_test python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-upgrade.py "$RUNNER_TEMP/old-server" "$RUNNER_TEMP/new-server"
+          python3 .github/scripts/annotate-failures.py --run python3 -I e2e/upgrade/test-upgrade.py "$RUNNER_TEMP/old-server" "$RUNNER_TEMP/new-server"
+          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/upgrade_test python3 .github/scripts/annotate-failures.py --run python3 -I e2e/upgrade/test-upgrade.py "$RUNNER_TEMP/old-server" "$RUNNER_TEMP/new-server"
+          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/upgrade_test python3 .github/scripts/annotate-failures.py --run python3 -I e2e/upgrade/test-upgrade.py "$RUNNER_TEMP/old-server" "$RUNNER_TEMP/new-server"
       - name: Upgrade data from the latest earlier release on all three databases
         env:
           MYSQL_PWD: integration-only-password
@@ -334,9 +336,9 @@ jobs:
           cp "$RUNNER_TEMP/release-new-server" target/debug/ferry-server
           mysql -h 127.0.0.1 -u root -e 'CREATE DATABASE release_upgrade_test;'
           createdb -h 127.0.0.1 -U postgres release_upgrade_test
-          python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-release-upgrade.py "$RUNNER_TEMP/release-old-server" "$RUNNER_TEMP/release-new-server"
-          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/release_upgrade_test python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-release-upgrade.py "$RUNNER_TEMP/release-old-server" "$RUNNER_TEMP/release-new-server"
-          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/release_upgrade_test python3 .github/scripts/annotate-failures.py --run python3 -I scripts/test-release-upgrade.py "$RUNNER_TEMP/release-old-server" "$RUNNER_TEMP/release-new-server"
+          python3 .github/scripts/annotate-failures.py --run python3 -I e2e/upgrade/test-release-upgrade.py "$RUNNER_TEMP/release-old-server" "$RUNNER_TEMP/release-new-server"
+          FERRY_TEST_DATABASE_URL=mysql://root:integration-only-password@127.0.0.1:3306/release_upgrade_test python3 .github/scripts/annotate-failures.py --run python3 -I e2e/upgrade/test-release-upgrade.py "$RUNNER_TEMP/release-old-server" "$RUNNER_TEMP/release-new-server"
+          FERRY_TEST_DATABASE_URL=postgres://postgres:integration-only-password@127.0.0.1:5432/release_upgrade_test python3 .github/scripts/annotate-failures.py --run python3 -I e2e/upgrade/test-release-upgrade.py "$RUNNER_TEMP/release-old-server" "$RUNNER_TEMP/release-new-server"
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -439,58 +441,58 @@ jobs:
           }
           EOF
           sudo apparmor_parser -r "$RUNNER_TEMP/ferry-sandbox.apparmor"
-          python3 scripts/test-workflow-sandbox.py target/debug/ferry-sandbox
+          python3 e2e/workflows/test-workflow-sandbox.py target/debug/ferry-sandbox
       - name: Workspace frozen clock and pre-activation diagnostic over HTTP
         if: matrix.harness == 'build-ui'
         env:
           FERRY_TEST_WORKFLOW_TIMEZONE: "1"
-        run: python3 .github/scripts/annotate-failures.py --run python3 scripts/test-workspace-admin.py
+        run: python3 .github/scripts/annotate-failures.py --run python3 e2e/workspace/test-workspace-admin.py
       - name: Platform initialization and management in Chromium
         if: matrix.harness == 'build-ui'
-        run: python3 .github/scripts/annotate-failures.py --run node scripts/test-platform-ui.mjs
+        run: python3 .github/scripts/annotate-failures.py --run node e2e/platform/test-platform-ui.mjs
       - name: Database metadata and shared resource list in Chromium
         if: matrix.harness == 'build-ui'
-        run: python3 .github/scripts/annotate-failures.py --run node scripts/test-database-monitor-ui.mjs
+        run: python3 .github/scripts/annotate-failures.py --run node e2e/platform/test-database-monitor-ui.mjs
       - name: Login protection, global audit and appearance entry acceptance
         if: matrix.harness == 'build-ui'
         run: |
           sudo apt-get install -y redis-server
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-login-guard-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-platform-activity-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-theme-entry-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-alpha2-ux-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-workflow-execution-view.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/account/test-login-guard-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/platform/test-platform-activity-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-theme-entry-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-alpha2-ux-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/workflows/test-workflow-execution-view.mjs
       - name: Workspace management browser acceptance
         if: matrix.harness == 'build-ui'
-        run: python3 .github/scripts/annotate-failures.py --run node scripts/test-workspace-admin-ui.mjs
+        run: python3 .github/scripts/annotate-failures.py --run node e2e/workspace/test-workspace-admin-ui.mjs
       - name: Import/export browser acceptance
         if: matrix.harness == 'build-ui'
-        run: python3 .github/scripts/annotate-failures.py --run node scripts/test-transfers-ui.mjs
+        run: python3 .github/scripts/annotate-failures.py --run node e2e/workspace/test-transfers-ui.mjs
       - name: Template browser acceptance
         if: matrix.harness == 'build-ui'
-        run: python3 .github/scripts/annotate-failures.py --run node scripts/test-templates-ui.mjs
+        run: python3 .github/scripts/annotate-failures.py --run node e2e/workspace/test-templates-ui.mjs
       - name: Login routing and platform account information in Chromium
         if: matrix.harness == 'build-ui'
-        run: python3 .github/scripts/annotate-failures.py --run node scripts/test-platform-auth-ui.mjs
+        run: python3 .github/scripts/annotate-failures.py --run node e2e/platform/test-platform-auth-ui.mjs
       - name: Visual pipeline template browser acceptance
         if: matrix.harness == 'build-ui'
-        run: python3 .github/scripts/annotate-failures.py --run node scripts/test-pipeline-template-editor-ui.mjs
+        run: python3 .github/scripts/annotate-failures.py --run node e2e/pipelines/test-pipeline-template-editor-ui.mjs
       - name: Node workflow editing, inline insertion, publication and execution in Chromium
         if: matrix.harness == 'build-ui'
         run: |
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-workflow-editor-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-dialog-layout-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-crud-detail-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/workflows/test-workflow-editor-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-dialog-layout-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-crud-detail-ui.mjs
       - name: Deployment form browser acceptance (three consecutive runs)
         if: matrix.harness == 'build-ui'
         run: |
           for round in 1 2 3; do
             echo "Deployment form acceptance round $round/3"
-            python3 .github/scripts/annotate-failures.py --run node scripts/test-manifest-ui.mjs
+            python3 .github/scripts/annotate-failures.py --run node e2e/deployments/test-manifest-ui.mjs
           done
       - name: Preferences, dictionaries and heartbeat browser acceptance
         if: matrix.harness == 'build-ui'
-        run: python3 .github/scripts/annotate-failures.py --run node scripts/test-maintenance-ui.mjs
+        run: python3 .github/scripts/annotate-failures.py --run node e2e/workspace/test-maintenance-ui.mjs
       - name: Production insights, themes and all typed value editors in Chromium
         if: matrix.harness == 'build-ui'
         env:
@@ -508,23 +510,23 @@ jobs:
             sleep 0.2
           done
           if [ "$ready" != true ]; then cat "$RUNNER_TEMP/insights-preview.log"; exit 1; fi
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-contribution-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-theme-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-code-insights-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-collaboration-ui.mjs
-          AUTO_REFRESH_UI_URL=http://127.0.0.1:5193 python3 .github/scripts/annotate-failures.py --run node scripts/test-auto-refresh-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-language-switcher-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-typed-values-ui.mjs
-          YAML_EDITOR_UI_URL=http://127.0.0.1:5193 python3 .github/scripts/annotate-failures.py --run node scripts/test-yaml-editor-performance.mjs
-          REFERENCE_UI_URL=http://127.0.0.1:5193 python3 .github/scripts/annotate-failures.py --run node scripts/test-reference-display-ui.mjs
-          EXECUTION_UI_URL=http://127.0.0.1:5193 python3 .github/scripts/annotate-failures.py --run node scripts/test-execution-locale-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-locale-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/repositories/test-contribution-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-theme-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/repositories/test-code-insights-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/collaboration/test-collaboration-ui.mjs
+          AUTO_REFRESH_UI_URL=http://127.0.0.1:5193 python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-auto-refresh-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-language-switcher-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/workspace/test-typed-values-ui.mjs
+          YAML_EDITOR_UI_URL=http://127.0.0.1:5193 python3 .github/scripts/annotate-failures.py --run node e2e/pipelines/test-yaml-editor-performance.mjs
+          REFERENCE_UI_URL=http://127.0.0.1:5193 python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-reference-display-ui.mjs
+          EXECUTION_UI_URL=http://127.0.0.1:5193 python3 .github/scripts/annotate-failures.py --run node e2e/pipelines/test-execution-locale-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-locale-ui.mjs
       - name: Scheduled task browser acceptance
         if: matrix.harness == 'build-ui'
-        run: python3 .github/scripts/annotate-failures.py --run node scripts/test-cron-ui.mjs
+        run: python3 .github/scripts/annotate-failures.py --run node e2e/monitoring/test-cron-ui.mjs
       - name: Alert rules and event browser acceptance
         if: matrix.harness == 'build-ui'
-        run: python3 .github/scripts/annotate-failures.py --run node scripts/test-alerts-ui.mjs
+        run: python3 .github/scripts/annotate-failures.py --run node e2e/monitoring/test-alerts-ui.mjs
       - name: Cluster fencing and three-instance Runner acceptance
         if: matrix.harness == 'build-ui'
         run: |
@@ -546,42 +548,42 @@ jobs:
           done
           python3 .github/scripts/annotate-failures.py --run cargo test --locked -p ferry-server cluster::tests -- --include-ignored
           python3 .github/scripts/annotate-failures.py --run cargo test --locked -p ferry-server cluster_update_recovery -- --include-ignored
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-cluster.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/cluster/test-cluster.mjs
       - name: Marketplace and browser repository authorization
         if: matrix.harness == 'build-ui'
         run: |
           trap 'echo "::error::Browser acceptance failed: $BASH_COMMAND"' ERR
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-marketplace-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-blueprint-wizard-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-repository-auth-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-actions-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-actions-yaml-pretty.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-deployment-portability.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-list-default-sort.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-actions-canvas.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-manual-approval.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-named-connection-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-connection-monitor-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-repository-monitor-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-controlled-state-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-workspace-feedback-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-activity-progress-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-runner-connection-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-host-workspace-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-host-workspace.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-table-layout-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-list-fill-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-knowledge-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-new-conversation-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-planning-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-work-items-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-resource-details-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-pipeline-run-detail-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-select-refresh-ui.mjs
-          python3 .github/scripts/annotate-failures.py --run node scripts/test-crud-layout-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/deployments/test-marketplace-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/deployments/test-blueprint-wizard-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/repositories/test-repository-auth-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/pipelines/test-actions-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/pipelines/test-actions-yaml-pretty.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/deployments/test-deployment-portability.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-list-default-sort.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/pipelines/test-actions-canvas.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/workflows/test-manual-approval.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/repositories/test-named-connection-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/repositories/test-connection-monitor-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/repositories/test-repository-monitor-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/pipelines/test-controlled-state-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/workspace/test-workspace-feedback-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-activity-progress-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/hosts/test-runner-connection-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/hosts/test-host-workspace-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/hosts/test-host-workspace.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-table-layout-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-list-fill-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/workspace/test-knowledge-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/agents/test-new-conversation-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/collaboration/test-planning-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/collaboration/test-work-items-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-resource-details-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/pipelines/test-pipeline-run-detail-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-select-refresh-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-crud-layout-ui.mjs
       - name: Pipeline environments and classification acceptance
         if: matrix.harness == 'pipelines'
-        run: python3 scripts/test-pipeline-classification.py
+        run: python3 e2e/pipelines/test-pipeline-classification.py
       - name: Three consecutive live runs (no retries)
         env:
           HARNESS: ${{ matrix.harness }}
@@ -607,11 +609,11 @@ jobs:
           for round in $rounds; do
             echo "::group::$HARNESS round $round/3"
             if [ "$HARNESS" = build-ui ] || [ "$HARNESS" = variables-ui ]; then
-              command=(node "scripts/test-$HARNESS.mjs")
+              command=(node e2e/run.mjs "$HARNESS")
             elif [[ "$HARNESS" == deployments-* ]]; then
-              command=(bash scripts/test-deployments.sh)
+              command=(bash e2e/deployments/test-deployments.sh)
             else
-              command=(bash "scripts/test-$HARNESS.sh")
+              command=(node e2e/run.mjs "$HARNESS")
             fi
             if "${command[@]}" 2>&1 | tee "harness-logs/round-$round.log"; then
               echo "| $HARNESS | $round/3 | PASS | $GITHUB_RUN_ID | $GITHUB_SHA |" >> "$GITHUB_STEP_SUMMARY"
@@ -806,7 +808,7 @@ jobs:
       - name: Verify Windows installation scopes and update path
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./.github/scripts/test-windows-installer.ps1
+        run: ./e2e/clients/test-windows-installer.ps1
       - uses: actions/upload-artifact@v4
         if: always()
         with:

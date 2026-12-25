@@ -15,6 +15,7 @@
     "desktop:dev": "cd desktop && tauri dev",
     "desktop:build": "cd desktop && tauri build",
     "test": "vitest run",
+    "e2e": "node e2e/run.mjs",
     "clean:local": "node scripts/clean-local.mjs"
   },
   "dependencies": {

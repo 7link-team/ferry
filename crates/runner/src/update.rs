@@ -262,7 +262,7 @@ pub(crate) fn durable_rename(source: &Path, target: &Path, replace: bool) -> any
 mod tests {
     use super::*;
     #[test]
-    #[ignore = "run scripts/test-runner-update.py with throwaway signed fixtures"]
+    #[ignore = "run e2e/hosts/test-runner-update.py with throwaway signed fixtures"]
     fn signed_runner_update_rejects_tampering_and_wrong_metadata() {
         let root = std::path::PathBuf::from(std::env::var("RUNNER_UPDATE_TEST_DIR").unwrap());
         let key = std::fs::read_to_string(root.join("test.key.pub")).unwrap();

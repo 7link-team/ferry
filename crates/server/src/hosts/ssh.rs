@@ -1079,11 +1079,11 @@ mod tests {
 
     // ---------------------------------------------------------- 真机测试
     //
-    // 下面的用例要一台真的 sshd，由 `scripts/test-ssh.sh` 起一个容器并带上
+    // 下面的用例要一台真的 sshd，由 `e2e/hosts/test-ssh.sh` 起一个容器并带上
     // 环境变量跑；没有环境变量时整组跳过，所以 `cargo test` 不会因为没装
     // Docker 而失败。
     //
-    //   scripts/test-ssh.sh
+    //   e2e/hosts/test-ssh.sh
 
     fn live() -> Option<(Host, String)> {
         let address = std::env::var("FERRY_TEST_SSH_ADDR").ok()?;

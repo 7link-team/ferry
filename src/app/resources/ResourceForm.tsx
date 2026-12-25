@@ -21,7 +21,7 @@ import { workflowText, commonText,configText,optionText,useCommonTranslation } f
  * set (§8 of the design doc).
  */
 import { cn } from "cn";
-import { ArrowLeft,Copy,CopyPlus,Download,Loader2,Play,Save,SlidersHorizontal,Upload } from "lucide-react";
+import { ArrowLeft,Copy,Download,Loader2,Play,Save,SlidersHorizontal,Upload } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { useCallback,useEffect,useId,useRef,useState,type ReactNode } from "react";
 import { toast } from "sonner";
@@ -227,7 +227,7 @@ export function ResourceForm<T extends Record<string, unknown>>({
   const backToList = returnTarget ?? href({ ...route, mode: "list" }, {});
   const canEdit = permissions.has(`${config.permissionResource ?? config.resource}.${creating ? "create" : "update"}`);
   const canClone = !creating && !!route.id && cloneable(config, draft as T) && permissions.has(`${config.permissionResource ?? config.resource}.create`);
-  const cloneButton = canClone && <Button asChild variant="outline"><a href={href({ ...route, mode: "new" }, { copy: route.id! })}><CopyPlus />{commonText("common.clone")}</a></Button>;
+  const cloneButton = canClone && <Button asChild variant="outline"><a href={href({ ...route, mode: "new" }, { copy: route.id! })}>{commonText("common.clone")}</a></Button>;
   const secretsNotice = secretsLeft && <p role="status" className="rounded-md border border-amber-600/40 bg-amber-500/10 px-3 py-2 text-sm">{commonText("form.cloneSecrets")}</p>;
   const templateWorkspace = config.resource === "pipeline-templates";
   const workspaceEditor = !!config.editor || (pipelineWorkspace && (templateWorkspace || (config.resource === "pipelines" && (creating || route.mode === "edit"))));

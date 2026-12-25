@@ -1207,7 +1207,7 @@ gate:
 - ID 都是 BIGINT 雪花 ID，所有整数用 BIGINT。
 - JSON 或大文本列用 `migration::long_text()`（`migration.rs:45`），不带 DEFAULT，不进入索引；需要索引时另加 `*_hash VARCHAR(64)`。
 - 新语句**必须手工加入** `schema_tests` 的列表（`migration.rs:1104-1122`），否则不会被测试覆盖。
-- 三库（SQLite/MySQL/PostgreSQL）都要通过 `schema_tests` 和 `scripts/test-backends.sh`。
+- 三库（SQLite/MySQL/PostgreSQL）都要通过 `schema_tests` 和 `e2e/cluster/test-backends.sh`。
 - 修改唯一索引的迁移要能重跑：MySQL 的 DDL 逐条提交，迁移中途失败后必须能再次执行（总方案 §3.1）。
 
 | 迁移名 | 期 | 内容 |
@@ -1546,7 +1546,7 @@ P1-5 依赖 P1-3 的产物迁移和 P1-4 的环境保护。前端可以与后端
 |---|---|
 | Rust 单元测试 | 定义校验（每条新规则都有正例和反例，校验错误文案）、触发过滤 glob（对照 GitHub 文档示例）、事件映射（§9.3a，每家平台、每种模式都用录制的夹具）、并发组键与饱和过滤、重跑复用集（穷举小 DAG）、审批判定、栅栏条件、锁 owner 唯一性 |
 | Go 单元测试 | `evaluate`、事件上下文、矩阵单组合改写、报告解析、缓存（`-race`） |
-| 真实 API（Python 脚本，三库） | 扩展 `scripts/test-pipelines.py`、`test-actions-execution.py`，新增 `test-pipeline-triggers.py`、`test-pipeline-cluster.py`（双实例，含故障注入） |
+| 真实 API（Python 脚本，三库） | 扩展 `e2e/pipelines/test-pipelines.py`、`test-actions-execution.py`，新增 `test-pipeline-triggers.py`、`test-pipeline-cluster.py`（双实例，含故障注入） |
 | 真实主机 | Runner 和 SSH 两种通道，所有主机任务用例都在两种通道上运行 |
 | 浏览器 | 扩展 `test-actions-canvas.mjs`，新增 `test-pipeline-run-graph.mjs` |
 | 回归 | 现有 154 项执行回归、分类 29 项、仓库事件 120 项全部保持通过；旧格式 JSON 流水线逐项回归 |

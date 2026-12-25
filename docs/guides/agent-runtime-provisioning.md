@@ -122,6 +122,6 @@ Existing default installations reuse the original registration, supervisor path 
 | Compatibility | Compatible upgrade; retain old command, signed versions and registered executable paths |
 | Conflicts | Reinstall must not silently create a second default host identity |
 | Testability | Runner/CLI tests, MCP canonical+legacy commands, native installation/restart/uninstall, generated command execution |
-| Acceptance trace | scripts/test-platform-mcp.py, scripts/test-runner-service.py, RunnerConnection.test.tsx; no new Figma screen |
+| Acceptance trace | e2e/platform/test-platform-mcp.py, e2e/hosts/test-runner-service.py, RunnerConnection.test.tsx; no new Figma screen |
 | Responsive delivery | No new page/layout; existing command fields retain Desktop/Pad/Phone layout; no new screenshots. Native services: not applicable |
 | Ambiguity | None |

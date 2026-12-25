@@ -260,12 +260,12 @@
 
 **Files:**
 - Modify: 上述组件的响应式样式；`src/features/conversations/Conversation.tsx`（App 返回键：先关面板/弹层）
-- Create: `scripts/test-live-execution-ui.mjs`（Playwright，沿用 scripts/test-*-ui.mjs 现有风格，如 test-auto-refresh-ui.mjs）
+- Create: `e2e/agents/test-live-execution-ui.mjs`（Playwright，沿用 scripts/test-*-ui.mjs 现有风格，如 test-auto-refresh-ui.mjs）
 
 - [ ] **Step 1: 编写浏览器验收脚本**：1440/900/390/320；zh/en/ms；200% 字体；深色；键盘视口 360px；`data-native-client="mobile"`。断言：无页面横向滚动；状态条/胶囊/面板/输入框可达且 ≥44px；手机面板全屏、返回关闭；隐藏页面 10 分钟（fake clock）后 pageshow 立即刷新、无白屏、插话草稿保留（Review Focus 2）；运行中 1 秒请求 ≤4。截图存 `.tmp/e2e/live-execution/`。
 - [ ] **Step 2:** 运行 → 记录失败项。
 - [ ] **Step 3:** 修样式/交互至全部通过。
-- [ ] **Step 4:** `node scripts/test-live-execution-ui.mjs` 全部 PASS，截图逐张查看。
+- [ ] **Step 4:** `node e2e/agents/test-live-execution-ui.mjs` 全部 PASS，截图逐张查看。
 - [ ] **Step 5:** Commit `feat(web): mobile and app adaptation for live execution`
 
 ### Task 15: 全量验证与交付记录

@@ -36,7 +36,7 @@ source_updated_on: "2026-11-11"
 2. 同一包 key 在平台来源与空间来源同时存在 → 两条都显示、按来源区分，导入互不影响 → Task 6 测试 `same_key_in_platform_and_workspace_sources_are_distinct`。
 3. 导入时配置模板名与空间已有模板重名 → 追加 `-2`、`-3`… 且 app 模板中 `fromTemplate` 改写为新名称 → Task 6 测试 `install_renames_conflicting_config_templates`。
 4. 两个服务实例同时到期调度同一平台来源 → 只有一个实例真正请求上游 → Task 5 测试 `lease_claim_is_exclusive`。
-5. 上游返回旧 v1 索引（现有空间来源）→ 同步与导入行为与改造前一致 → Task 3 现有 `scripts/test-marketplace.py` 全量通过 + 单元测试 `v1_index_maps_to_single_version_package`。
+5. 上游返回旧 v1 索引（现有空间来源）→ 同步与导入行为与改造前一致 → Task 3 现有 `e2e/deployments/test-marketplace.py` 全量通过 + 单元测试 `v1_index_maps_to_single_version_package`。
 
 ---
 
@@ -87,7 +87,7 @@ pub fn parse_bundle(text: &str, ferry_version: &semver::Version, locale: &str) -
 - digest = sha256(`serde_json::to_string(&json!({"content":..,"parameters":..,"files":..}))`)。
 
 - [ ] **Step 1: 写失败测试**：
-  - `v1_index_maps_to_single_version_package`：现有 fixture（`scripts/test-marketplace.py` 第 18 行同款）→ 1 条，`version=="0.0.0"`、`kind=="app"`、`compatible`。
+  - `v1_index_maps_to_single_version_package`：现有 fixture（`e2e/deployments/test-marketplace.py` 第 18 行同款）→ 1 条，`version=="0.0.0"`、`kind=="app"`、`compatible`。
   - `v2_bundle_parses_versions_files_and_locale_fallback`：一个包两版本、一个文件，`locale="ms-MY"` 时 name 取 en-US 值。
   - `v2_unknown_schema_version_rejected`：`schemaVersion:3` → Err。
   - `v2_unknown_kind_or_newer_ferry_marked_incompatible`：`kind:"pipeline"` 与 `requires.ferry:">=99.0.0"` 各得 `compatible=false` 且 reason 非空，不报错。
@@ -119,7 +119,7 @@ pub(crate) async fn replace_entries(
 - [ ] **Step 1: 写失败测试** `workspace_sync_accepts_v2_bundle`（复用 `marketplace.rs` 现有 `real_http_transport...` 的本地 HTTP 夹具风格）：v2 bundle 同步后条目数 = 版本总数，`package_version`、`files`、`digest` 落库。
 - [ ] **Step 2:** 运行 → FAIL。
 - [ ] **Step 3:** 实现 `replace_entries`，`synchronize` 改调用。
-- [ ] **Step 4:** `cargo test -p ferry-server marketplace` PASS；`python scripts/test-marketplace.py` 全部 PASS（v1 回归）。
+- [ ] **Step 4:** `cargo test -p ferry-server marketplace` PASS；`python e2e/deployments/test-marketplace.py` 全部 PASS（v1 回归）。
 - [ ] **Step 5:** Commit `refactor(marketplace): share entry storage and accept v2 in workspace sources`
 
 ### Task 4: 平台来源 CRUD 接口
@@ -221,7 +221,7 @@ pub async fn list_with<E: EntityTrait, M: FromQueryResult + Send + Sync>(
   - `list_name_follows_request_locale`：Accept-Language ms-MY → en-US 名称。
 - [ ] **Step 2:** 运行 → FAIL。
 - [ ] **Step 3:** 实现。
-- [ ] **Step 4:** PASS；`python scripts/test-marketplace.py` PASS。
+- [ ] **Step 4:** PASS；`python e2e/deployments/test-marketplace.py` PASS。
 - [ ] **Step 5:** Commit `feat(marketplace): merge platform entries into workspace market and import packages with config files`
 
 ### Task 7: 前端：平台来源页 + 市场列表增强
@@ -250,15 +250,15 @@ pub async fn list_with<E: EntityTrait, M: FromQueryResult + Send + Sync>(
 ### Task 8: 真实验收脚本与文档
 
 **Files:**
-- Modify: `scripts/test-marketplace.py`（新增平台段：本地 HTTP 夹具提供 v2 bundle；超管创建平台来源→手动同步→两个空间都看到→导入带文件包→停用后不可见→夹具 500 时保留旧目录；v1 原有段不改）
-- Modify: `scripts/test-marketplace-ui.mjs`（平台来源页与市场页 1440/900/390/320 截图、无 `document.documentElement.scrollWidth > innerWidth`）
+- Modify: `e2e/deployments/test-marketplace.py`（新增平台段：本地 HTTP 夹具提供 v2 bundle；超管创建平台来源→手动同步→两个空间都看到→导入带文件包→停用后不可见→夹具 500 时保留旧目录；v1 原有段不改）
+- Modify: `e2e/deployments/test-marketplace-ui.mjs`（平台来源页与市场页 1440/900/390/320 截图、无 `document.documentElement.scrollWidth > innerWidth`）
 - Create: `marketplace/README.md` + `marketplace/apps/http-service/package.json` + `marketplace/apps/http-service/1.0.0/{blueprint.json,parameters.json,README.md}`（以现有 `templates/examples/http-service.json` 为内容）+ `scripts/build-marketplace-index.mjs`（遍历 `marketplace/apps/*/*/`，校验上限，输出 `marketplace/index.json`，Node 内置模块、跨平台路径）
 - Modify: `ADR.md`（追加决策：平台来源同表 workspace_id=0、独立同步、租约、只公开仓库、索引 v2 兼容 v1）
 - Modify: `MEMORY.md`（MARKET-SOURCES-65 状态与证据路径）
 
 - [ ] **Step 1:** `node scripts/build-marketplace-index.mjs` 生成 `marketplace/index.json`；`cargo test -p ferry-server marketplace::index` 增加用例 `repository_bundle_parses` 读取该文件 → PASS。
-- [ ] **Step 2:** `python scripts/test-marketplace.py` → 全 PASS，输出保存到 `data/maintenance/marketplace-p1/http.log`。
-- [ ] **Step 3:** `node scripts/test-marketplace-ui.mjs` → PASS，截图保存到 `data/maintenance/marketplace-p1/`，人工查看 390/320 两张。
+- [ ] **Step 2:** `python e2e/deployments/test-marketplace.py` → 全 PASS，输出保存到 `data/maintenance/marketplace-p1/http.log`。
+- [ ] **Step 3:** `node e2e/deployments/test-marketplace-ui.mjs` → PASS，截图保存到 `data/maintenance/marketplace-p1/`，人工查看 390/320 两张。
 - [ ] **Step 4:** `cargo test -p ferry-server` 与 `npm test` 全量；失败项逐个记录，不覆盖原始日志。
 - [ ] **Step 5:** Commit `test(marketplace): platform source acceptance and official repository layout`
 

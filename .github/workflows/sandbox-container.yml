@@ -8,16 +8,16 @@ on:
       - compose.yaml
       - compose.production.yaml
       - scripts/quickstart.sh
-      - scripts/test-quickstart.sh
-      - scripts/test-workflow-sandbox.py
+      - e2e/deployments/test-quickstart.sh
+      - e2e/workflows/test-workflow-sandbox.py
       - Dockerfile
       - Cargo.toml
       - Cargo.lock
       - crates/protocol/src/sandbox.rs
       - crates/protocol/src/resources.rs
       - crates/sandbox/**
-      - .github/scripts/test-sandbox-container.py
-      - .github/scripts/smoke-server-image.mjs
+      - e2e/workflows/test-sandbox-container.py
+      - e2e/clients/smoke-server-image.mjs
       - .github/workflows/sandbox-container.yml
   workflow_dispatch:
 permissions:
@@ -43,7 +43,7 @@ jobs:
         with:
           node-version: "24"
       - name: Install and upgrade script regression
-        run: sh scripts/test-quickstart.sh
+        run: sh e2e/deployments/test-quickstart.sh
       # The protocol and test driver must come from the same revision. Testing
       # main's driver against the previous release's latest image mixes contracts.
       - uses: docker/setup-buildx-action@v3
@@ -61,7 +61,7 @@ jobs:
         run: |
           mkdir -p harness-logs
           set +e
-          python3 .github/scripts/test-sandbox-container.py "$IMAGE" 2>&1 | tee harness-logs/sandbox.log
+          python3 e2e/workflows/test-sandbox-container.py "$IMAGE" 2>&1 | tee harness-logs/sandbox.log
           status=${PIPESTATUS[0]}
           set -e
           if [ "$status" -ne 0 ]; then python3 .github/scripts/annotate-failures.py harness-logs/sandbox.log || true; fi
@@ -70,7 +70,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          node .github/scripts/smoke-server-image.mjs "$IMAGE" 2>&1 | tee harness-logs/workflow.log
+          node e2e/clients/smoke-server-image.mjs "$IMAGE" 2>&1 | tee harness-logs/workflow.log
           status=${PIPESTATUS[0]}
           set -e
           if [ "$status" -ne 0 ]; then python3 .github/scripts/annotate-failures.py harness-logs/workflow.log || true; fi

@@ -53,7 +53,7 @@ Ferry 继续作为唯一产品、服务端和数据底座。保留已有主机�
 
 ### 2.2 已迁入的会话与执行设计
 
-当前实现入口为 `src/features/conversations/`、`src/app/pages/ConversationsWorkspace.tsx`、`crates/server/src/conversations/` 与 `crates/runner/src/agent/`。聊天设计保留侧栏会话列表、作者与发送时间、按实际到达顺序显示消息、独立草稿、附件预览下载、成员信息和会话操作。新增消息交互由 `crates/server/src/conversations/interactions.rs` 实现：个人未读与收藏、人类成员 @ 提及、回复线程、本人消息编辑/撤回和群成员管理；验证入口为 `scripts/test-chat.mjs`。
+当前实现入口为 `src/features/conversations/`、`src/app/pages/ConversationsWorkspace.tsx`、`crates/server/src/conversations/` 与 `crates/runner/src/agent/`。聊天设计保留侧栏会话列表、作者与发送时间、按实际到达顺序显示消息、独立草稿、附件预览下载、成员信息和会话操作。新增消息交互由 `crates/server/src/conversations/interactions.rs` 实现：个人未读与收藏、人类成员 @ 提及、回复线程、本人消息编辑/撤回和群成员管理；验证入口为 `e2e/agents/test-chat.mjs`。
 
 ### 2.3 执行协议与迁移边界
 
@@ -315,7 +315,7 @@ P0 当时未包含维护 Agent 配置、会话页面、Server 持久化与权限
 
 新增独立 Runner 环境检测能力位与专用检测会话，只返回执行账号、CLI 路径/版本、登录状态和目录状态，不调用模型、不返回原始认证诊断。缺少 CLI、目录不可访问、主机离线及旧 Runner 能力不足均已有实测；六语言详情及按钮、共享表单真实创建/编辑、只读成员无越权选项请求、跨空间隔离、过期版本冲突和 Server 重启后的持久化通过。当前账号 Codex 未登录、Claude 已登录，检测结果与实际一致；不改变 CLI 登录。
 
-复现：`cargo build -p ferry-server -p ferry-runner` 后运行 `node scripts/test-ai-agents.mjs`（需 Chrome），自动启动隔离实例并关闭自建进程，临时数据/日志保留供核对。报告和截图在 `data/maintenance/agent-p1-validation/`；可通过 `FERRY_TEST_DATABASE_URL` 指向专用空库运行同一验收。当前仅 SQLite 已实跑，MySQL/PostgreSQL、Linux/macOS、系统服务身份及集群检测尚未验证。尚未提交推送、更新现有服务或发布；P2 进展见下节。
+复现：`cargo build -p ferry-server -p ferry-runner` 后运行 `node e2e/agents/test-ai-agents.mjs`（需 Chrome），自动启动隔离实例并关闭自建进程，临时数据/日志保留供核对。报告和截图在 `data/maintenance/agent-p1-validation/`；可通过 `FERRY_TEST_DATABASE_URL` 指向专用空库运行同一验收。当前仅 SQLite 已实跑，MySQL/PostgreSQL、Linux/macOS、系统服务身份及集群检测尚未验证。尚未提交推送、更新现有服务或发布；P2 进展见下节。
 
 ### P2 实施与本机验收（2026-11-08）
 
@@ -323,7 +323,7 @@ P0 当时未包含维护 Agent 配置、会话页面、Server 持久化与权限
 
 新会话冻结 Agent 修订/配置、Runner 注册身份、执行账号环境指纹、CLI 绝对路径与规范目录。后续回合复核使用权限和范围；停用阻止新准入，已有执行保留审批及显式取消。Server 租约拒绝过期写入，Runner 目录内核锁排斥同时执行。只在确认完成后保存原生会话供续聊；未知中断不重放，运行中追加消息明确拒绝。审计保存动作/回合标识，不记录私聊正文。
 
-真实 Windows/SQLite/Claude 已验证：附件中的随机标记被回复、关闭浏览器继续完成、Runner 重启后原生回忆、Agent 编辑不改冻结配置、页面/Server 重启历史与事件保留、同目录第二次执行被拒绝、逐项允许确实写文件、拒绝不写入、旧决定不能复用、重复取消及下一回合，以及审批等待时 Server 重启/Runner 退出后中断且不重放。脚本 `scripts/test-conversations.mjs` 使用新临时目录与已有 CLI 登录，报告/截图在 `data/maintenance/conversation-validation-claude/`。
+真实 Windows/SQLite/Claude 已验证：附件中的随机标记被回复、关闭浏览器继续完成、Runner 重启后原生回忆、Agent 编辑不改冻结配置、页面/Server 重启历史与事件保留、同目录第二次执行被拒绝、逐项允许确实写文件、拒绝不写入、旧决定不能复用、重复取消及下一回合，以及审批等待时 Server 重启/Runner 退出后中断且不重放。脚本 `e2e/agents/test-conversations.mjs` 使用新临时目录与已有 CLI 登录，报告/截图在 `data/maintenance/conversation-validation-claude/`。
 
 回归：Server 543 PASS/9 ignored（含会话状态机/权限6项）、Runner42 PASS/6 ignored、CLI3 PASS、协议7 PASS，前端491 PASS/1 skip；workspace含tests检查与Rust/前端生产构建通过。P1真实管理11组回归通过。P2最终12组真实验收通过，包含六语言会话页、归档恢复和停用中浏览器审批；已查看桌面、手机和审批截图。
 
@@ -351,7 +351,7 @@ P0 当时未包含维护 Agent 配置、会话页面、Server 持久化与权限
 - 智能体与模型：`src/features/agents/`、`src/features/models/`、`crates/server/src/agents.rs`、`crates/server/src/models.rs`。
 - 会话交互与独立消息存储：`src/features/conversations/`、`src/app/pages/ConversationsWorkspace.tsx`、`crates/server/src/conversations/`。
 - 原生执行适配与协议：`crates/runner/src/agent/`、`crates/protocol/src/agent.rs`。
-- 验证：`scripts/test-ai-agents.mjs`、`scripts/test-chat.mjs`、`scripts/test-conversations.mjs`；未运行的环境不能记为已验收。
+- 验证：`e2e/agents/test-ai-agents.mjs`、`e2e/agents/test-chat.mjs`、`e2e/agents/test-conversations.mjs`；未运行的环境不能记为已验收。
 
 需要保留的参考内容必须先复制或适配进当前仓库，再引用仓库相对路径；文档不依赖开发者本机存在的其他项目。
 

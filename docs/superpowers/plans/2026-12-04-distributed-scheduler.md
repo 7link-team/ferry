@@ -272,7 +272,7 @@
 ### Task 10: 端到端与文档
 
 **Files:**
-- Modify: `scripts/test-backends.sh`（每个后端：`/platform/monitor/scheduler` 的 `active==true` 且 leader 为本节点；对 `retention.prune` 执行一次后 30 s 内出现 `succeeded` 记录；工作区建一个每分钟任务，等待 70 s 内出现一次 `cron_runs` 与对应 `scheduler_runs`）
+- Modify: `e2e/cluster/test-backends.sh`（每个后端：`/platform/monitor/scheduler` 的 `active==true` 且 leader 为本节点；对 `retention.prune` 执行一次后 30 s 内出现 `succeeded` 记录；工作区建一个每分钟任务，等待 70 s 内出现一次 `cron_runs` 与对应 `scheduler_runs`）
 - Create: `docs/releases/v0.15.0-alpha.md`（新功能；“回滚到旧版本需整集群停机”；升级说明：全部节点升级后才切换）
 - Modify: `ADR.md`（一条：调度租约分派 + 常驻分片 + 落库分级）
 - Modify: `MEMORY.md`（T30 状态与证据）

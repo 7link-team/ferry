@@ -129,12 +129,12 @@ pub fn compile(bp_text: &str, binding: &Binding, nodes: Option<&BTreeMap<String,
 **Files:**
 - Modify: `marketplace/apps/nats-cluster/1.0.0/blueprint.yaml`、`marketplace/apps/nginx-ha/1.0.0/blueprint.yaml`（`drivers.stack.supported: true`；确认端口与地址语义在 host 模式下成立）、重新生成 `marketplace/index.json`
 - Modify: `crates/server/src/templates/official_blueprints_tests.rs`（加入 stack 编译断言）
-- Modify: `scripts/test-deployments.py`（`FERRY_TEST_BLUEPRINT=1` 且 mode `stack`：3 个嵌套 Swarm 节点同时登记为 Ferry SSH 主机，manager 为节点 0；部署 nats-cluster（3 实例分别钉在 3 节点）与 nginx-ha；断言 `/routez` 2 路由、JetStream 集群 3、nginx 负载均衡；改参数、回滚）
+- Modify: `e2e/deployments/test-deployments.py`（`FERRY_TEST_BLUEPRINT=1` 且 mode `stack`：3 个嵌套 Swarm 节点同时登记为 Ferry SSH 主机，manager 为节点 0；部署 nats-cluster（3 实例分别钉在 3 节点）与 nginx-ha；断言 `/routez` 2 路由、JetStream 集群 3、nginx 负载均衡；改参数、回滚）
 - Modify: `.github/workflows/deployment-ha.yml`（新增 stack 蓝图矩阵项，产物名唯一）
 - 不新增 `verified.yaml` 的 stack 记录，直到 CI 通过。
 
 - [ ] **Step 1:** `node scripts/build-marketplace-index.mjs` 与 `--check`；`cargo test -p ferry-server official_blueprints` PASS（含 stack）。
-- [ ] **Step 2:** `python -m py_compile scripts/test-deployments.py`；`cargo fmt --all -- --check`；全量 `cargo test -p ferry-server`、`npm test`。
+- [ ] **Step 2:** `python -m py_compile e2e/deployments/test-deployments.py`；`cargo fmt --all -- --check`；全量 `cargo test -p ferry-server`、`npm test`。
 - [ ] **Step 3:** 推送后由 CI 运行 stack 蓝图项（推送前确认）；从公开注解读取结果，记入 `data/maintenance/marketplace-p2b/`。
 - [ ] **Step 4:** 通过后追加 `verified.yaml` 的 stack 记录；ADR 追加 P2b 决策；MEMORY 更新。
 - [ ] **Step 5:** Commit `feat(marketplace): official blueprints on swarm with acceptance`

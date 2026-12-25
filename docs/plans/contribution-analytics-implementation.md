@@ -150,9 +150,9 @@ npm run typecheck
 npm run build
 npm test
 python scripts/test-collect-contributions.py
-python scripts/test-contribution-analysis.py
-python scripts/test-contribution-actions-windows.py SERVER RUNNER WORKERS_DIR
-node scripts/test-contribution-ui.mjs
+python e2e/repositories/test-contribution-analysis.py
+python e2e/repositories/test-contribution-actions-windows.py SERVER RUNNER WORKERS_DIR
+node e2e/repositories/test-contribution-ui.mjs
 ```
 
 HTTP 平台测试使用本地文档形状的服务替身，Git 测试使用真实临时仓库。它们均不能替代 Codeup 私有账号、各自建平台版本与限流/大仓库的实测。完整测试结果持续记录在 MEMORY.md；实际未执行的命令不得标为通过。
@@ -287,7 +287,7 @@ HTTP 平台测试使用本地文档形状的服务替身，Git 测试使用真�
 
 - 真实数据库：新建本机空库，名称以 `ferry_contribution_test_` 开头。设置 `FERRY_CONTRIBUTION_TEST_DATABASE_URL` 后运行 `cargo test -p ferry-server real_database_migrations_identity_reports_and_cluster_queue -- --ignored --nocapture --test-threads=1`。测试拒绝非本机或非空库，执行完整迁移并保留数据；已实际通过 PostgreSQL 17.6 和 MySQL 8.4.10。
 - 公开采集器：`python scripts/test-collect-contributions.py --public-repository https://github.com/octocat/Hello-World.git --public-repository git://git.savannah.gnu.org/hello.git`。11 项通过；分别为 3 分支/5 个唯一提交、1 分支/530 个提交。元数据、所有父差异行数、历史范围及重复去重与独立 Git 对照。
-- 真实统计链路：`python scripts/test-contribution-actions-windows.py SERVER RUNNER WORKERS_DIR`。可设置 `FERRY_TEST_GIT_AUTH=basic` 或 `ssh` 测私有认证、撤权和恢复；`FERRY_TEST_PUBLIC_GIT_URL` 可额外测试公开仓库完整链路。上述四类传输的统计已实测通过，重复执行新增事实为 0。独立镜像仅用于临时测试对照，服务端不 clone。
+- 真实统计链路：`python e2e/repositories/test-contribution-actions-windows.py SERVER RUNNER WORKERS_DIR`。可设置 `FERRY_TEST_GIT_AUTH=basic` 或 `ssh` 测私有认证、撤权和恢复；`FERRY_TEST_PUBLIC_GIT_URL` 可额外测试公开仓库完整链路。上述四类传输的统计已实测通过，重复执行新增事实为 0。独立镜像仅用于临时测试对照，服务端不 clone。
 - 独立监控链路：设置 `FERRY_TEST_GIT_MONITOR=1`，运行同一 Windows 测试入口。此模式不创建 act 流水线，先独立测试 Runner 引用采样、加密基线、事件及通知，最后单独启用分析订阅验证变化触发任务。私有 HTTP/SSH、公开 HTTPS/原生 Git 已实测通过，包括撤权恢复、重启、重复事件抑制、标签移动、路径含空格和 SCP 根路径配置。最终服务端测试 231 通过、0 失败、7 忽略，工作区检查通过；完整证据见 MEMORY.md 当前检查点。
 
 Windows 测试需 Git、Python、匹配的 Runner 和 worker；当前主机原生上传测试无需 Node。可设置 `FERRY_TEST_PUBLIC_GIT_URL=local-native` 启动临时 Git daemon，用现有完整导入、独立 Git 对照和重复去重断言验证原生协议；外部仓库对照 clone 超时为 90 秒，此本机模式不能替代外部公有服务验收。可选 SSH fixture 使用 Paramiko 测试依赖，可安装到忽略目录 `data/maintenance/ssh-test-deps`，不增加产品依赖或安装系统 SSH 服务。临时 SSH 信任固定主机密钥，不修改用户配置。原研究基于 alpha.32，当前集成工作区基于 alpha.33，保留新版原生产物上传、DSL、版本及迁移顺序；未合并主分支。

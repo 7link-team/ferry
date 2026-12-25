@@ -102,7 +102,7 @@ Docker 形态                        Desktop 形态
 - **占位符**：SQLite 和 MySQL 用 `?`，PostgreSQL 要 `$1 $2 …`，按出现顺序改写，字符串字面量里的 `?` 不动（`'it''s ? here'` 这种转义引号也要认对）。
 - **DDL 类型**：MySQL 不能给 `TEXT` 列加索引，所以按列名分配宽度——`id` 和 `*_id` → `VARCHAR(64)`（UUID 36 字符），JSON 列 → `LONGTEXT`，其余 → `VARCHAR(255)`；建表追加 `utf8mb4_bin`，让大小写敏感性和 SQLite 的 BINARY 默认一致，否则 `Admin` 和 `admin` 会在唯一索引里撞车。MySQL 没有 `CREATE INDEX IF NOT EXISTS`，改为先查存在性——它的 DDL 各自提交，迁移中途失败必须能重跑。
 
-**整数宽度是真踩过的坑**：PostgreSQL 的 `INTEGER` 是 i32，SQLite 给 i64，MySQL 的 `COUNT()` 给 u64。所以 (1) 表里所有整数列统一用 `BIGINT`，绑定的 i64 参数才不会和列类型冲突（`WHERE version = ?` 每次更新都会绑）；(2) `db::int` 逐个尝试 i64 / i32 / u64 / u32。单元测试抓不到这类问题，只有真服务连真数据库才会暴露——所以有 `scripts/test-backends.sh`，CI 每次推送都跑三遍。
+**整数宽度是真踩过的坑**：PostgreSQL 的 `INTEGER` 是 i32，SQLite 给 i64，MySQL 的 `COUNT()` 给 u64。所以 (1) 表里所有整数列统一用 `BIGINT`，绑定的 i64 参数才不会和列类型冲突（`WHERE version = ?` 每次更新都会绑）；(2) `db::int` 逐个尝试 i64 / i32 / u64 / u32。单元测试抓不到这类问题，只有真服务连真数据库才会暴露——所以有 `e2e/cluster/test-backends.sh`，CI 每次推送都跑三遍。
 
 不加第四种数据库之前，这一层不该再长大。遇到某个查询在某个库上不work，优先把查询改写成可移植的，而不是在方言层加一条特例——easy-erp 的 `mysql.rs` 就是反面教材，它为具体查询堆了几十条 `replace`。
 
@@ -985,7 +985,7 @@ GET /api/workspaces/{workspaceId}/dashboard
 ## 16. 待确认项
 
 1. **「部署」与「应用」是不是同一个一级菜单？** 需求顶部列的是「部署」，左侧菜单描述的是「应用」。本文按同一模块处理、标签取「部署」。如果是两个独立模块，`nav.ts` 加一组即可，但两者的左侧菜单要重新划分。
-2. ~~数据库选 PostgreSQL 还是 MySQL？~~ **已定：三种都支持**（SQLite / MySQL / PostgreSQL），见 §3.1。`scripts/test-backends.sh` 对三者跑同一套 30 项功能测试，CI 每次推送都跑。
+2. ~~数据库选 PostgreSQL 还是 MySQL？~~ **已定：三种都支持**（SQLite / MySQL / PostgreSQL），见 §3.1。`e2e/cluster/test-backends.sh` 对三者跑同一套 30 项功能测试，CI 每次推送都跑。
 3. **加入工作空间要不要审批？** 本文按「邀请码加入即生效，获得空间默认角色」。要审批就给 `workspace_members.state` 加 `pending` 流程与一个待审列表。
 4. **滚动位置用像素还是首行 id？** 本文用像素（实现简单）。跨设备分享、或页大小不同会有偏差；要精确就改成记首个可见行的 id，组件内部一处改动。
 5. **runner 二进制怎么分发？** 本文按「随服务镜像一起带，由服务提供下载」。另一条路是从 GitHub Release 拉，镜像更小但主机需要外网。
@@ -1268,13 +1268,13 @@ PXC/Redis/NATS/TiDB 的高可用拓扑模板、协议健康检查、Nomad接入�
 
 ### GitHub Actions 多节点部署验收（2026-11-07）
 
-工作流 `Multi-node deployment acceptance`（`.github/workflows/deployment-ha.yml`）可在 Actions 页面手动触发；相关部署、Runner、协议及测试文件的 main 推送和 PR 也会触发。复用 `scripts/test-deployments.py` 的真实 Ferry API、SSH 和 Host Agent 部署链路，不使用用户主机或已有工作空间。
+工作流 `Multi-node deployment acceptance`（`.github/workflows/deployment-ha.yml`）可在 Actions 页面手动触发；相关部署、Runner、协议及测试文件的 main 推送和 PR 也会触发。复用 `e2e/deployments/test-deployments.py` 的真实 Ferry API、SSH 和 Host Agent 部署链路，不使用用户主机或已有工作空间。
 
 启用 `FERRY_TEST_DEPLOY_MODE=stack` 和 `FERRY_TEST_SWARM_HA=1` 后，在 CI 自有 Docker 网络创建一个 manager 和两个 worker，各自运行隔离的 Docker daemon。默认测试仍保留原有两节点路径。HA 用例采用 v2 定义、两个副本、标签约束和 `maxReplicasPerNode: 1`；三个可用节点为 start-first 滚动更新及故障替换保留一个位置，不能将两个副本简单改为三个而不调整更新策略或增加节点。
 
 SSH 和 Host Agent 分别验证：约束实际进入 Swarm 服务规格、两个健康副本分散在不同节点；杀死任务容器后补齐副本；停止承载任务的 worker daemon 后在其余节点重调度并恢复 HTTP；worker 回归后保持健康，且 Ferry 没有额外创建部署修订。随后继续验证滚动更新、历史变量/配置回滚、定时重启、无法满足的放置约束失败及恢复、就绪检查失败及恢复。不能满足约束时不得静默删除约束或报告部署成功。
 
-每次执行保留 `swarm-ha-<run_id>-<attempt>` artifact，包含断言结果 `acceptance.json`、两条链路四个故障阶段的任务/节点快照、验收输出及 daemon/失败诊断日志，保留14天。只上传明确列出的诊断文件，不上传临时数据库、主密钥或整个测试目录。本地具备 Docker/Linux 测试环境时也可设置上述两个变量运行 `bash scripts/test-deployments.sh`；可选 `FERRY_TEST_OUTPUT_DIR` 必须指向已创建的证据父目录。
+每次执行保留 `swarm-ha-<run_id>-<attempt>` artifact，包含断言结果 `acceptance.json`、两条链路四个故障阶段的任务/节点快照、验收输出及 daemon/失败诊断日志，保留14天。只上传明确列出的诊断文件，不上传临时数据库、主密钥或整个测试目录。本地具备 Docker/Linux 测试环境时也可设置上述两个变量运行 `bash e2e/deployments/test-deployments.sh`；可选 `FERRY_TEST_OUTPUT_DIR` 必须指向已创建的证据父目录。
 
 三个节点共享 Actions runner 的宿主内核：覆盖独立 daemon 退出与调度恢复，不等同于跨物理主机网络隔离、三 manager 仲裁、持久卷跨机迁移，或 PXC/Redis/NATS/TiDB 的协议级高可用验收。后者仍需对应拓扑和独立场景。工作流配置与语法检查通过不代表上述运行测试已通过；实际结论以对应提交的 Actions 执行结果和证据为准。
 

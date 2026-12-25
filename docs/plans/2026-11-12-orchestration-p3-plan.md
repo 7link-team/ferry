@@ -12,7 +12,7 @@ source_updated_on: "2026-11-13"
 
 **Architecture:** 纯函数层（`blueprint/failover.rs`：类型判定、动作选择、主机失联判决；`placement::replace`：单实例重新放置）与 I/O 层（`deployments/{events,replace,hooks,sequence,reconciler}.rs`）分离。协调器是带 DB 租约（`locks` 表）的后台循环，每 15s 观察绑定主机的心跳/探测，确认失联后写隔离行、调用 `replace_instance` 改绑定并经现有预览 + 执行器生成 `auto-replace` 修订；B 类按「仲裁检查 → leave → 替换修订 → join → healthy」逐个成员进行。冷却、连续失败与人工确认状态全部由 `deployment_events` 推导，不另存状态。
 
-**Tech Stack:** Rust（axum、sea-orm、tokio、async-trait）、React + 现有 ResourceForm/Dialog、vitest、Playwright、Python CI 脚本（`scripts/test-deployments.py`）。
+**Tech Stack:** Rust（axum、sea-orm、tokio、async-trait）、React + 现有 ResourceForm/Dialog、vitest、Playwright、Python CI 脚本（`e2e/deployments/test-deployments.py`）。
 
 **Spec:** `docs/design/cluster-orchestration-and-self-healing.md` §2、§3.3（`failover.mode`）、§4（模板钩子）、§6（协调器、类型、隔离、动作安全）、§8（P3 行）；`ADR.md`「集群编排 P2c」。
 
@@ -357,7 +357,7 @@ export function failoverClass(role: BlueprintRole): FailoverClass;   // 与服�
 
 **Files:**
 - Create: `src/features/deployments/FailoverTimeline.tsx`、`src/features/deployments/FailoverTimeline.test.tsx`
-- Modify: `src/features/deployments/deployment.ts`（`failover` 字段、revision action 标签）、`src/features/deployments/blueprint-hooks.ts`（`useFailoverEvents`）、`src/features/deployments/BlueprintTopology.tsx` + `.test.tsx`（徽标、替换动作）、`src/features/deployments/DeploymentDetail.tsx` + `.test.tsx`、`src/features/alerts/resource-config.tsx`（`failover-attention` 指标选项）、`src/shared/i18n/locales/resource-domain.json`（`failover.*`、`topology.fenced`、`topology.needsAttention`）、`scripts/test-blueprint-wizard-ui.mjs`
+- Modify: `src/features/deployments/deployment.ts`（`failover` 字段、revision action 标签）、`src/features/deployments/blueprint-hooks.ts`（`useFailoverEvents`）、`src/features/deployments/BlueprintTopology.tsx` + `.test.tsx`（徽标、替换动作）、`src/features/deployments/DeploymentDetail.tsx` + `.test.tsx`、`src/features/alerts/resource-config.tsx`（`failover-attention` 指标选项）、`src/shared/i18n/locales/resource-domain.json`（`failover.*`、`topology.fenced`、`topology.needsAttention`）、`e2e/deployments/test-blueprint-wizard-ui.mjs`
 
 **Interfaces:**
 - Consumes: Task 3 事件 API、Task 4 替换 API、Task 6 ack API 与 `failover` 摘要。
@@ -383,13 +383,13 @@ export const revisionActionLabel: (action: string) => string;   // apply/rollbac
 - [x] Step 4 `npx vitest run src/features/deployments src/features/alerts` → FAIL。
 - [x] Step 5 实现；六语补键。
 - [x] Step 6 `npx vitest run`、`npx tsc -b`、`npm run build` PASS。
-- [x] Step 7 扩展 `scripts/test-blueprint-wizard-ui.mjs`：在已创建的部署详情页用 `page.route` 为 `…/events` 与部署 GET 的 `failover` 字段注入固定数据（含 1 条超长消息、1 个隔离实例、1 个需人工处理实例），在 1440/900/390/320 截图到 `data/maintenance/orchestration-p3/`，断言无整页横向滚动、320 下「确认」按钮可达；本地运行通过。
+- [x] Step 7 扩展 `e2e/deployments/test-blueprint-wizard-ui.mjs`：在已创建的部署详情页用 `page.route` 为 `…/events` 与部署 GET 的 `failover` 字段注入固定数据（含 1 条超长消息、1 个隔离实例、1 个需人工处理实例），在 1440/900/390/320 截图到 `data/maintenance/orchestration-p3/`，断言无整页横向滚动、320 下「确认」按钮可达；本地运行通过。
 - [x] Step 8 Commit `feat(deployments): failover timeline, replace action and attention banner`
 
 ### Task 10: CI 验收、ADR 与设计文档
 
 **Files:**
-- Modify: `scripts/test-deployments.py`（`FERRY_TEST_BLUEPRINT=1` docker 分支）、`.github/workflows/deployment-ha.yml`（paths 增加 `crates/server/src/migration/**`、`crates/server/src/hosts/**`、`crates/server/src/notifications/**`）、`ADR.md`（新增「集群编排 P3」条目）、`docs/design/cluster-orchestration-and-self-healing.md`（§6/§7/§8 实现状态）
+- Modify: `e2e/deployments/test-deployments.py`（`FERRY_TEST_BLUEPRINT=1` docker 分支）、`.github/workflows/deployment-ha.yml`（paths 增加 `crates/server/src/migration/**`、`crates/server/src/hosts/**`、`crates/server/src/notifications/**`）、`ADR.md`（新增「集群编排 P3」条目）、`docs/design/cluster-orchestration-and-self-healing.md`（§6/§7/§8 实现状态）
 
 **Interfaces:**
 - 夹具：docker 分支创建第 4 台 SSH 夹具 `blueprint-ssh-3`（F3）。标签：`bp-nats` → F0..F3（NATS 3 个，落在 F0/F1/F2，F3 备用）；`bp-web` → F1/F2/F3（web 2 个，落在 F1/F2，F3 备用）；`bp-lb` → F0。原有「实例恰好落在打标签主机」断言改为「落在打标签主机的子集，且等于放置预览」。
@@ -404,7 +404,7 @@ export const revisionActionLabel: (action: string) => string;   // apply/rollbac
   - `nginx-alert`：事件含 `alertOnly`（host 为 F1）且不含 `replaceStarted`；绑定与故障前相同。
   - 恢复：`docker start` F1 并重新 `docker exec -d … nested-daemon …`；等待其 SSH 连接测试成功；nginx 与 NATS 均出现 `unfenced`；`docker ps -a` 在 F1 上不再有这两个部署标签的容器；`GET /deployments/{id}` 的 `failover.fences` 为空。
   - `checks` 下限按新增断言数上调。
-- [x] Step 2 本地：`python -m py_compile scripts/test-deployments.py`；全量 `cargo test -p ferry-server`；`cargo fmt --all -- --check`；`npx vitest run`；`npx tsc -b`；`npm run build`；`python scripts/generate-platform-tools.py --check`；`node scripts/build-marketplace-index.mjs --check`。
+- [x] Step 2 本地：`python -m py_compile e2e/deployments/test-deployments.py`；全量 `cargo test -p ferry-server`；`cargo fmt --all -- --check`；`npx vitest run`；`npx tsc -b`；`npm run build`；`python scripts/generate-platform-tools.py --check`；`node scripts/build-marketplace-index.mjs --check`。
 - [x] Step 3 ADR 条目「集群编排 P3：协调器 + 无状态/复制型自愈（2026-11-12，分支 feature/orchestration-p3）」，至少写明：驱动范围与 Swarm 重新固定推迟；类型判定；三步失联确认、runner 与无同伴 SSH 的单源规则、`/dev/tcp` 用 bash 而非 sh；隔离与恢复顺序；放置以 binding 为准并镜像人工 placement；新主机优先的目标顺序与替换修订跳过未变主机；回滚不得跨越替换修订；动作执行身份 = 当前修订触发人；事件推导冷却/失败/确认（新增 `acknowledged` 种类）；无规格的旧蓝图部署按 alert；告警指标 `failover-attention`；NATS 1.1.0 不设 leave 钩子的理由；未覆盖边界（stack 有状态重新固定、C/D 类、maxConcurrent、资源打分仍未做）。
 - [x] Step 4 设计文档：§6 各小节标注 P3 已实现/未实现部分；§7 第 3 条「自动动作时间线」改为已实现并说明替换与确认入口；§8 P3 行补「实现状态」与 CI 验收待推送。
 - [x] Step 5 Commit `test(deployments): failover acceptance on a killed fixture host; P3 ADR`

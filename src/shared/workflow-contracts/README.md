@@ -18,7 +18,7 @@ Tokens use existing encrypted credentials with scope `integration`, kind `token`
 
 Every execution item reserves a durable request identity before sending. Completed responses are encrypted and reused on recovery. Started, failed or uncertain requests are never automatically resent; a lost response is reported as unknown. No automatic retries are applied to SaaS writes. Do not change an existing operation's semantics without versioning it; saved definitions and in-flight attempts rely on stable type/version contracts.
 
-Verification: `cargo test -p ferry-server workflows::integration`, the workflow frontend tests, and `node scripts/test-workflow-integrations.mjs`. The browser acceptance test uses real public GitHub reads and local test credentials, and sends no Slack/GitLab writes. Tests using local HTTP fixtures do not establish commercial-account acceptance.
+Verification: `cargo test -p ferry-server workflows::integration`, the workflow frontend tests, and `node e2e/workflows/test-workflow-integrations.mjs`. The browser acceptance test uses real public GitHub reads and local test credentials, and sends no Slack/GitLab writes. Tests using local HTTP fixtures do not establish commercial-account acceptance.
 
 ## Platform data
 

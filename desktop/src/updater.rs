@@ -282,7 +282,7 @@ mod tests {
         assert!(state.begin().is_ok());
     }
     #[tokio::test]
-    #[ignore = "run scripts/test-updater.py to create temporary signed artifacts"]
+    #[ignore = "run e2e/upgrade/test-updater.py to create temporary signed artifacts"]
     async fn signed_download_rejects_tampering_and_relabelled_versions() {
         use std::{
             io::{Read, Write},

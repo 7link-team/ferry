@@ -201,7 +201,7 @@ pub(super) async fn targets(conn, scope, app: &apps::Model) -> Result<Vec<HostTa
 **Files:**
 - Create: `marketplace/apps/nats-cluster/{package.json,1.0.0/blueprint.json,1.0.0/parameters.json,1.0.0/files/nats.conf,1.0.0/README.md}`（3 实例 JetStream，`distinctHosts`，客户端/集群端口经 `add` 按序号偏移以便单机 CI 模拟多主机）
 - Create: `marketplace/apps/nginx-ha/…`（stateless 2 实例 + upstream 配置文件 `range .Role "web"`）
-- Modify: `scripts/test-deployments.py`（新增 `FERRY_TEST_BLUEPRINT=1`：在同一 Linux 机上登记 3 个 runner 主机记录，地址用同机私网 IP，分别以 native 与 docker 驱动部署 nginx-ha 与 nats-cluster：HTTP 可达、NATS 3 路由全连通、JetStream 副本 3、一次升级参数、一次回滚）
+- Modify: `e2e/deployments/test-deployments.py`（新增 `FERRY_TEST_BLUEPRINT=1`：在同一 Linux 机上登记 3 个 runner 主机记录，地址用同机私网 IP，分别以 native 与 docker 驱动部署 nginx-ha 与 nats-cluster：HTTP 可达、NATS 3 路由全连通、JetStream 副本 3、一次升级参数、一次回滚）
 - Modify: `.github/workflows/deployment-ha.yml`（矩阵新增 blueprint 项）
 - Modify: `scripts/build-marketplace-index.mjs` 输出更新；`marketplace/index.json`
 

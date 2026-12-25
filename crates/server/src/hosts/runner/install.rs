@@ -252,7 +252,7 @@ mod tests {
         }
     }
     #[test]
-    #[ignore = "requires scripts/test-runner-update.py signing fixtures"]
+    #[ignore = "requires e2e/hosts/test-runner-update.py signing fixtures"]
     fn bootstrap_uses_verified_exact_release_and_never_returns_untrusted_metadata() {
         let root = std::path::PathBuf::from(std::env::var_os("RUNNER_UPDATE_TEST_DIR").unwrap());
         let bytes = std::fs::read(root.join("valid.json")).unwrap();

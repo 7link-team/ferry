@@ -1600,7 +1600,7 @@ v2设计迁移直接采用v3通用名，不先建旧表再改名。v3未给精�
 
 规范顺序为v2 P0→S0→P1-1/P1-4通用核心→S1→{P1其余∥S2}→S3→S4（v3 §18.16），不是简单旧v2顺排。v2 P2调用工作流依赖S1。P0必须停止全部实例：新清扫只接管lease_owner非空的新执行，旧实例重启清扫仍可能误伤；“增加列兼容旧查询”不等于允许混跑。SSH host_lost重试须先验证真实远端终止。
 
-新增builder语句必须手工登记schema_tests，运行三库schema_tests及scripts/test-backends.sh。execute_schema先has_column/has_index，回填仅缺失值，不覆盖正确快照。定义number与雪花分配/绑定同事务。非空无DEFAULT增量（如draft_revision_id）同产物一样先可空ADD、回填、校验后收紧；计数器等来源缺初值的增量须补契约后才部署。本文件不声称这些实现测试已运行。
+新增builder语句必须手工登记schema_tests，运行三库schema_tests及e2e/cluster/test-backends.sh。execute_schema先has_column/has_index，回填仅缺失值，不覆盖正确快照。定义number与雪花分配/绑定同事务。非空无DEFAULT增量（如draft_revision_id）同产物一样先可空ADD、回填、校验后收紧；计数器等来源缺初值的增量须补契约后才部署。本文件不声称这些实现测试已运行。
 
 ## 6. 状态与枚举全集
 

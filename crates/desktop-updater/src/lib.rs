@@ -202,7 +202,7 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    #[ignore = "scripts/test-desktop-update-policy.py supplies archive fixtures"]
+    #[ignore = "e2e/upgrade/test-desktop-update-policy.py supplies archive fixtures"]
     fn archive_staging_rejects_windows_path_aliases_and_special_files() {
         let root = PathBuf::from(std::env::var("DESKTOP_UPDATE_TEST_DIR").unwrap());
         let stage = tempfile::tempdir().unwrap();
@@ -253,7 +253,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "scripts/test-desktop-update-policy.py supplies genuine throwaway signatures"]
+    #[ignore = "e2e/upgrade/test-desktop-update-policy.py supplies genuine throwaway signatures"]
     fn signed_windows_package_admission() {
         let root = PathBuf::from(std::env::var("DESKTOP_UPDATE_TEST_DIR").unwrap());
         let check = |name: &str, version: &str, current: &str| {

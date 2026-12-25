@@ -20,7 +20,7 @@ on:
       - "package.json"
       - "package-lock.json"
       - ".github/workflows/mobile-client.yml"
-      - ".github/scripts/test-ios-client.mjs"
+      - "e2e/clients/test-ios-client.mjs"
       - ".github/scripts/ios-client-*.swift"
       - ".github/scripts/mobile-gradle.init.gradle"
       - ".github/scripts/mobile-release.py"
@@ -31,7 +31,7 @@ on:
       - "package.json"
       - "package-lock.json"
       - ".github/workflows/mobile-client.yml"
-      - ".github/scripts/test-ios-client.mjs"
+      - "e2e/clients/test-ios-client.mjs"
       - ".github/scripts/ios-client-*.swift"
       - ".github/scripts/mobile-gradle.init.gradle"
       - ".github/scripts/mobile-release.py"
@@ -189,7 +189,7 @@ jobs:
           test -n "$app"
           mkdir -p build-artifacts/mobile-ios
           ditto -c -k --sequesterRsrc --keepParent "$app" build-artifacts/mobile-ios/simulator-client.app.zip
-          node .github/scripts/test-ios-client.mjs --udid "$device_id" --app-path "$app"
+          node e2e/clients/test-ios-client.mjs --udid "$device_id" --app-path "$app"
       - name: Build unsigned device IPA
         working-directory: desktop
         run: npx tauri ios build --target aarch64 --no-sign --ci

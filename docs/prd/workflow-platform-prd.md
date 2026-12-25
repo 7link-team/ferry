@@ -3421,7 +3421,7 @@ compatible只代表静态连接关系，不代表Item有效或服务端已支持
 | 版本兼容 | 兼容升级；旧服务不能执行新增 workflow 动作，新增任务要求服务端与界面同步升级 |
 | 逻辑冲突 | 生产调度使用 production 模式，忽略测试固定数据；不改变手动测试逻辑 |
 | 可测试性 | 后端回归涵盖到期入队、发布版本、权限撤销、跨空间、参数、恢复和引用；HTTP/浏览器脚本覆盖真实运行及详情跳转 |
-| 验收追踪 | cron_jobs::tests::workflow_schedules_validate_authority_and_run_published_revisions；WorkflowScheduleInputs.test.tsx；scripts/test-cron.py；scripts/test-cron-ui.mjs。Figma 暂缺，不声明设计稿覆盖 |
+| 验收追踪 | cron_jobs::tests::workflow_schedules_validate_authority_and_run_published_revisions；WorkflowScheduleInputs.test.tsx；e2e/monitoring/test-cron.py；e2e/monitoring/test-cron-ui.mjs。Figma 暂缺，不声明设计稿覆盖 |
 | 响应式交付 | 使用共享 CRUD 布局；1280/900/390/320 截图和无整页横向溢出断言由浏览器脚本生成至 data/maintenance/workflow-cron-browser；运行结果在 MEMORY.md 记录 |
 | 模糊描述 | 无模糊需求用语 |
 
