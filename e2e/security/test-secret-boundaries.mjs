@@ -15,7 +15,7 @@ const received = [];
 const sink = http.createServer((req, res) => {
   received.push(`${req.url} ${JSON.stringify(req.headers)}`);
   res.writeHead(200, { 'content-type': 'application/json' });
-  res.end(JSON.stringify({ data: [{ id: 'fixture-model' }], login: 'fixture' }));
+  res.end(JSON.stringify(/\/(models|user)$/.test(req.url) ? { data: [{ id: 'fixture-model' }], login: 'fixture' } : []));
 });
 await new Promise(done => sink.listen(0, '127.0.0.1', done));
 const sinkOrigin = `http://127.0.0.1:${sink.address().port}`;
@@ -47,11 +47,11 @@ try {
   const root = `/workspaces/${(await call(owner, 'POST', '/workspaces', { name: 'Boundaries', slug: 'boundaries', timezone: 'UTC' })).id}`;
   await call(member, 'POST', '/users', { name: 'Member', email: 'member@example.invalid', password });
   await call(member, 'POST', '/workspace-memberships', { code: (await call(owner, 'GET', root + '/members/invitation')).code });
-  const grant = async permissions => {
-    const role = await call(owner, 'POST', root + '/roles', { name: 'Role ' + permissions.length + Date.now(), permissions });
+  const assign = async role_id => {
     const row = (await call(owner, 'GET', root + '/members')).items.find(item => item.email === 'member@example.invalid');
-    await call(owner, 'PATCH', `${root}/members/${row.id}`, { role_id: role.id, version: row.version });
+    await call(owner, 'PATCH', `${root}/members/${row.id}`, { role_id, version: row.version });
   };
+  const grant = async permissions => assign((await call(owner, 'POST', root + '/roles', { name: 'Role ' + permissions.length + Date.now(), permissions })).id);
   const unsent = async (label, action) => {
     received.length = 0; await action();
     assert.deepEqual(received, [], `${label}: nothing may be sent`); pass(label);
@@ -79,10 +79,23 @@ try {
   const token = await call(owner, 'POST', root + '/credentials', { scope: 'build', name: 'Repository token', kind: 'token', username: 'fixture', secret: 'stored-repository-token' }, 201);
   const repository = credential_id => ({ name: 'Repository', description: '', provider: 'gitea', credential_id, base_url: sinkOrigin, api_url: `${sinkOrigin}/api/v1`, organization: '', url: '' });
   await unsent('a repository connection needs the right to use its credential', () => call(member, 'POST', root + '/code-connections', repository(token.id), 403));
+  const developer = (await call(owner, 'GET', root + '/roles')).items.find(role => role.builtin && role.permissions.includes('repositories.create') && !role.permissions.includes('credentials.use'));
+  await assign(developer.id);
+  await call(member, 'POST', root + '/code-connections', repository(token.id), 201);
+  pass('built-in developers keep connecting repositories');
   await unsent('an AI key cannot be used as a repository credential', async () => {
     const response = await owner.fetch(`/api${root}/code-connections`, { method: 'POST', data: repository(aiCredential.id) });
     assert.equal(response.status(), 400, await response.text());
   });
+
+  await grant(['hosts.read', 'hosts.create']);
+  const login = await call(owner, 'POST', root + '/credentials', { scope: 'host', name: 'Host login', kind: 'password', username: 'root', secret: 'stored-host-password' }, 201);
+  const host = { name: 'Host', connection: 'ssh', address: '127.0.0.1', port: 22, username: 'root', credential_id: login.id };
+  await call(member, 'POST', root + '/nodes', host, 403);
+  const operator = (await call(owner, 'GET', root + '/roles')).items.find(role => role.builtin && role.permissions.includes('hosts.create') && !role.permissions.includes('credentials.update'));
+  await assign(operator.id);
+  await call(member, 'POST', root + '/nodes', host, 201);
+  pass('an SSH host needs the right to use its credential; built-in operators have it');
 
   await grant(['credentials.read', 'credentials.update']);
   const edit = async (who, secret, status) => {

@@ -712,6 +712,10 @@ pub(crate) async fn create_host_in(
 ) -> Result<(StatusCode, Json<Value>)> {
     scope.require("hosts.create")?;
     let (name, connection) = check_host(&body, true)?;
+    // Connecting sends the credential to the address given here.
+    if Id::reference(&body.credential_id)? != Id::from(0) {
+        scope.require("credentials.use")?;
+    }
     let (id, now) = (s.next_id()?, db::now());
     validate_membership(tx, scope, &body.group_id).await?;
     let jump = validate_jump(tx, scope.workspace_id, id, &body.jump_host_id, &connection).await?;
@@ -789,6 +793,15 @@ pub async fn update_host(
         &existing.connection,
     )
     .await?;
+    let credential = Id::reference(&body.credential_id)?;
+    if credential != Id::from(0)
+        && (existing.credential_id != i64::from(credential)
+            || existing.address != body.address.trim()
+            || existing.port != body.port
+            || existing.jump_host_id != i64::from(jump))
+    {
+        scope.require("credentials.use")?;
+    }
     if jump != Id::from(0)
         && hosts::Entity::find()
             .filter(hosts::Column::WorkspaceId.eq(scope.workspace_id))
@@ -1346,6 +1359,43 @@ async fn tags_take_only_colors_and_explain_a_duplicate_name() {
     };
     create().await.unwrap();
     assert_eq!(create().await.unwrap_err().0, StatusCode::CONFLICT);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn pointing_a_stored_credential_at_a_host_needs_the_right_to_use_it() {
+    let (_dir, s) = crate::agents::tests::setup().await;
+    let user = crate::agents::tests::admin(1);
+    let mut limited = user.clone();
+    limited.permissions = ["hosts.read", "hosts.create", "hosts.update"]
+        .map(String::from)
+        .into();
+    let body = |address: &str, name: &str, credential: &str| -> HostBody {
+        serde_json::from_value(
+            json!({"name":name,"connection":"ssh","address":address,"port":22,
+            "username":"root","credential_id":credential,"version":1}),
+        )
+        .unwrap()
+    };
+    let create =
+        |scope: &Scope, body: HostBody| create_host(State(s.clone()), scope.clone(), Json(body));
+    let refused = create(&limited, body("192.0.2.1", "a", "7")).await;
+    assert_eq!(refused.unwrap_err().0, StatusCode::FORBIDDEN);
+    let (_, Json(created)) = create(&user, body("192.0.2.1", "a", "7")).await.unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    let update = |body: HostBody| {
+        update_host(
+            State(s.clone()),
+            limited.clone(),
+            Path(("1".into(), id.clone())),
+            Json(body),
+        )
+    };
+    for moved in [body("192.0.2.9", "a", "7"), body("192.0.2.1", "a", "8")] {
+        assert_eq!(update(moved).await.unwrap_err().0, StatusCode::FORBIDDEN);
+    }
+    // Everything else about the host stays editable.
+    update(body("192.0.2.1", "renamed", "7")).await.unwrap();
 }
 
 #[cfg(test)]

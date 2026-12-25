@@ -923,6 +923,8 @@ fn builtin_permissions(role: &str) -> Vec<String> {
                 "conversations.run".into(),
                 "hosts.files".into(),
                 "hosts.enroll".into(),
+                // Adding an SSH host sends its login credential to that address.
+                "credentials.use".into(),
                 "dashboard.read".into(),
                 "activity.read".into(),
             ])
@@ -964,6 +966,7 @@ pub async fn prepare_permissions(s: &AppState) -> Result<()> {
                     || p.starts_with("workflows.")
                     || p.starts_with("workflow-groups.")
                     || p.starts_with("collaboration.")
+                    || (*key == "operator" && p == "credentials.read")
                     || (*key == "developer"
                         && matches!(p.as_str(), "hosts.read" | "hosts.terminal"))
                     || matches!(
@@ -1653,6 +1656,39 @@ mod tests {
                 "upgrade lacks {permission}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn existing_operators_keep_adding_ssh_hosts_after_the_upgrade() {
+        use sea_orm::ActiveModelTrait;
+        let added = ["credentials.read", "credentials.use"].map(String::from);
+        let mut legacy = builtin_permissions("operator");
+        assert!(added.iter().all(|p| legacy.contains(p)));
+        assert!(!legacy.contains(&"credentials.update".to_string()));
+        legacy.retain(|p| !added.contains(p));
+        let (_dir, s) = crate::agents::tests::setup().await;
+        workspace_roles::ActiveModel {
+            id: Set(300),
+            workspace_id: Set(1),
+            name: Set("运维".into()),
+            permissions: Set(serde_json::to_string(&legacy).unwrap()),
+            builtin: Set(1),
+            created_at: Set(1),
+            updated_at: Set(1),
+            version: Set(1),
+        }
+        .insert(&s.db)
+        .await
+        .unwrap();
+        prepare_permissions(&s).await.unwrap();
+        let row = workspace_roles::Entity::find_by_id(300)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut granted: Vec<String> = serde_json::from_str(&row.permissions).unwrap();
+        granted.sort();
+        assert_eq!(granted, builtin_permissions("operator"));
     }
 
     #[test]

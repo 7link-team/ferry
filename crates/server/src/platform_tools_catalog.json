@@ -900,6 +900,7 @@
     ],
     "permission_checks": [
       "credentials.read",
+      "credentials.update",
       "credentials.use",
       "repositories.create"
     ],
@@ -940,6 +941,7 @@
     ],
     "permission_checks": [
       "credentials.read",
+      "credentials.update",
       "credentials.use",
       "repositories.update"
     ],
@@ -4558,6 +4560,7 @@
       "struct HostBody {\n    name: String,\n    #[serde(default)]\n    execution: Option<execution::Policy>,\n    #[serde(default)]\n    runner_auto_update: Option<String>,\n    /// IANA zone for processes the runner starts; \"\" keeps the host's own.\n    /// Absent leaves the stored setting unchanged.\n    #[serde(default)]\n    timezone: Option<String>,\n    #[serde(default)]\n    tag_ids: Option<Vec<Id>>,\n    #[serde(default)]\n    connection: String,\n    #[serde(default)]\n    address: String,\n    #[serde(default)]\n    port: i64,\n    #[serde(default)]\n    username: String,\n    #[serde(default)]\n    group_id: String,\n    #[serde(default)]\n    credential_id: String,\n    #[serde(default)]\n    jump_host_id: String,\n    #[serde(default)]\n    description: String,\n    #[serde(default)]\n    version: i64,\n}"
     ],
     "permission_checks": [
+      "credentials.use",
       "hosts.create"
     ]
   },
@@ -4593,6 +4596,7 @@
       "struct HostBody {\n    name: String,\n    #[serde(default)]\n    execution: Option<execution::Policy>,\n    #[serde(default)]\n    runner_auto_update: Option<String>,\n    /// IANA zone for processes the runner starts; \"\" keeps the host's own.\n    /// Absent leaves the stored setting unchanged.\n    #[serde(default)]\n    timezone: Option<String>,\n    #[serde(default)]\n    tag_ids: Option<Vec<Id>>,\n    #[serde(default)]\n    connection: String,\n    #[serde(default)]\n    address: String,\n    #[serde(default)]\n    port: i64,\n    #[serde(default)]\n    username: String,\n    #[serde(default)]\n    group_id: String,\n    #[serde(default)]\n    credential_id: String,\n    #[serde(default)]\n    jump_host_id: String,\n    #[serde(default)]\n    description: String,\n    #[serde(default)]\n    version: i64,\n}"
     ],
     "permission_checks": [
+      "credentials.use",
       "hosts.update"
     ]
   },

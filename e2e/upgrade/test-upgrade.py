@@ -20,8 +20,8 @@ import urllib.error
 
 # Exact additive grants from accounts/workspace.rs built-in role contracts.
 AI_MANAGER_PERMISSIONS = {
-    'ai-models.read', 'ai-models.create', 'ai-models.update',
-    'ai-agents.read', 'ai-agents.create', 'ai-agents.update', 'ai-agents.use', 'ai-agents.probe',
+    'ai-models.read', 'ai-models.create', 'ai-models.update', 'ai-models.delete',
+    'ai-agents.read', 'ai-agents.create', 'ai-agents.update', 'ai-agents.delete', 'ai-agents.use', 'ai-agents.probe',
     'conversations.read', 'conversations.create', 'conversations.update', 'conversations.run',
 }
 AI_USER_PERMISSIONS = {
@@ -285,6 +285,9 @@ with tempfile.TemporaryDirectory(prefix='server-upgrade-') as directory:
                     expected |= AI_MANAGER_PERMISSIONS
                 elif role['name'] in ['开发','运维']:
                     expected |= AI_USER_PERMISSIONS
+                if role['name'] == '运维':
+                    # Adding an SSH host uses its login credential.
+                    expected |= {'credentials.read', 'credentials.use'}
                 if role['name'] == '开发':
                     # Developers work on hosts through the terminal.
                     expected |= {'hosts.read', 'hosts.terminal'}
