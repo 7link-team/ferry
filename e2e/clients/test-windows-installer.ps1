@@ -63,8 +63,10 @@ function Check-Scope($scope, $expectedVersion = $config.version) {
 }
 # Exercise both the original /UPDATE-only client and the latest published alpha.
 $previousInstallers = @{}
+# Anonymous API calls share a small hourly allowance with every job on the same address.
+$apiHeaders = if ($env:GH_TOKEN) { @{ Authorization = "Bearer $env:GH_TOKEN" } } else { @{} }
 foreach ($previousVersion in @('0.1.0-alpha.4', '0.1.0-alpha.6', '0.1.0-alpha.7')) {
-    $previousRelease = Invoke-RestMethod "https://api.github.com/repos/$($config.plugins.release.repository)/releases/tags/v$previousVersion"
+    $previousRelease = Invoke-RestMethod "https://api.github.com/repos/$($config.plugins.release.repository)/releases/tags/v$previousVersion" -Headers $apiHeaders
     $previousAsset = $previousRelease.assets | Where-Object { $_.name.EndsWith('_x64-setup.exe') } | Select-Object -First 1
     if (-not $previousAsset) { throw "Previous Windows installer missing: $previousVersion" }
     $previousInstaller = Join-Path $env:RUNNER_TEMP "previous-$previousVersion-setup.exe"
