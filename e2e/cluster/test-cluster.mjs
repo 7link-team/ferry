@@ -216,7 +216,8 @@ try {
   await new Promise(done=>gateway.listen(0,'127.0.0.1',done));
   const runner=await launch(runnerBinary,['--server',`http://127.0.0.1:${gateway.address().port}`,'--token',token,'--state-dir',join(work,'runner-state')],process.env,'runner');
   await until(async()=>{if(runner.launchError)throw runner.launchError;assert.equal(runner.exitCode,null,'Runner exited before connecting');return(await api(B,root)).state==='online';},'Runner control on A');
-  const result=await api(B,root+'/connection-tests',{});assert(result.ok);
+  // The host reads online a moment before the node holding its connection is registered.
+  await until(async()=>(await api(B,root+'/connection-tests',{})).ok,'first command across nodes',5);
   console.log('PASS command from B, control on A, dedicated session callback forced to C');
   {
     // A network path that cuts TLS mid-stream leaves the server unaware its

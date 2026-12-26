@@ -185,7 +185,9 @@ async function installed({ origin, room, pageFor, send, work, start, freeBind, r
   const { arrivals, painted } = await page.evaluate(() => ({ arrivals: window.arrivals, painted: window.painted }));
   const elapsed = items.map(([i, at]) => painted[fragments[i].text] - at);
   const from = items[0][1], to = painted[fragments.at(-1).text];
-  const seen = requests.filter(([t]) => t >= from && t <= to), rate = seen.length * 1000 / (to - from);
+  const seen = requests.filter(([t]) => t >= from && t <= to);
+  // The start of a turn re-reads the conversation; what counts is the steady output after it.
+  const rate = seen.filter(([t]) => t >= from + 1000).length * 1000 / (to - from - 1000);
   const writes = arrivals.filter(x => x.created >= from && x.created <= to).length * 1000 / (to - from);
   const p50 = percentile(elapsed, 50), p95 = percentile(elapsed, 95), delivery = percentile(arrivals.map(x => x.latency), 95);
   console.log('A10', name, { p50, p95, delivery, requests_s: rate, text_events_s: writes });
