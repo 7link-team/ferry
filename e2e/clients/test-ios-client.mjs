@@ -16,7 +16,7 @@ import { createServer as createHttpsServer } from 'node:https';
 import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -154,8 +154,27 @@ function stop() {
   const result = run('xcrun', ['simctl', 'terminate', args.udid, bundle], true);
   if (result.status !== 0) assert.match(`${result.stderr}\n${result.stdout}`, /not running|found nothing to terminate|No such process/i);
 }
-// The first launch on a busy hosted simulator has exceeded one minute.
-function launch() { run('xcrun', ['simctl', 'launch', args.udid, bundle, '-AppleLanguages', '(en)', '-AppleLocale', 'en_US'], false, 180000); }
+const launchArguments = ['simctl', 'launch', args.udid, bundle, '-AppleLanguages', '(en)', '-AppleLocale', 'en_US'];
+function launch() { run('xcrun', launchArguments); }
+// Hosted simulators sometimes never act on the first launch request: simctl hangs and no
+// application process exists. Restart the simulator once for that case only; an application
+// that started and then hung or crashed still fails.
+function firstLaunch() {
+  const result = run('xcrun', launchArguments, true);
+  if (result.status === 0) return;
+  const processes = run('/bin/ps', ['-axo', 'comm'], false, 5000).stdout;
+  const started = processes.split('\n').some((line) => line.includes(`/${basename(app)}/`));
+  if (result.error?.code !== 'ETIMEDOUT' || started) {
+    assert.fail(`First launch failed (application process ${started ? 'present' : 'absent'}):\n${result.stderr || result.stdout || result.error}`);
+  }
+  captureNativeFailure();
+  run('xcrun', ['simctl', 'shutdown', args.udid], true);
+  run('xcrun', ['simctl', 'boot', args.udid], false, 120000);
+  run('xcrun', ['simctl', 'bootstatus', args.udid, '-b'], false, 300000);
+  verifyOwnedContainer();
+  report.limitations.push('The simulator ignored the first launch request and was restarted once.');
+  launch();
+}
 async function restartFixture(nextMode = 'stable') {
   stop(); mode = nextMode; command = ''; reloaded = false;
   verifyOwnedContainer();
@@ -298,7 +317,7 @@ try {
   prefs = join(container, preferencesRelative);
   verifyOwnedContainer();
   assert.ok(!existsSync(prefs), 'Fresh install unexpectedly contains saved configuration');
-  launch();
+  firstLaunch();
   const first = await waitText('first-launch', isSettings);
   assert.match(first, /This\s+device\s+is\s+a\s+client/i);
   assert.ok(!/127\.0\.0\.1|4290|Local service mode|Start service/i.test(first));
