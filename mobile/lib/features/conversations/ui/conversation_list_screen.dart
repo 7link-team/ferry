@@ -6,6 +6,7 @@ import '../../../contracts/conversations.dart';
 import '../../../contracts/routes.dart';
 import '../../../core/design/design.dart';
 import 'chat_common.dart';
+import '../worktrees/field.dart';
 
 /// Keys are server IDs. Only offer hosts and project directories allowed for
 /// this agent. API agents have no placement choices.
@@ -19,9 +20,11 @@ class ConversationListScreen extends ConsumerWidget {
   const ConversationListScreen({
     super.key,
     this.agents = const {},
+    this.treeHosts = const {},
     this.onOpen,
   });
   final Map<String, ChatAgent> agents;
+  final Set<(String, String)> treeHosts;
   final ValueChanged<String>? onOpen;
   @override
   Widget build(BuildContext context, WidgetRef ref) =>
@@ -104,6 +107,8 @@ class _RoomsState extends State<_Rooms> {
       context,
       child: _Choices(
         widget.options.agents,
+        scope: widget.access.scope,
+        treeHosts: widget.options.treeHosts,
         create: create,
         state: state,
         agent: agent,
@@ -111,6 +116,10 @@ class _RoomsState extends State<_Rooms> {
       ),
     );
     if (!mounted || result == null) return;
+    if (result.created != null) {
+      open(result.created!);
+      return;
+    }
     if (!create) {
       state = result.state;
       agent = result.agent;
@@ -441,6 +450,7 @@ class _Summary extends StatelessWidget {
 }
 
 typedef _Selection = ({
+  String? created,
   String agent,
   String state,
   String host,
@@ -450,6 +460,8 @@ typedef _Selection = ({
 class _Choices extends StatefulWidget {
   const _Choices(
     this.agents, {
+    required this.scope,
+    required this.treeHosts,
     required this.create,
     required this.agent,
     required this.state,
@@ -457,6 +469,8 @@ class _Choices extends StatefulWidget {
   });
   final Map<String, ChatAgent> agents;
   final bool create, hosts;
+  final ServerScope scope;
+  final Set<(String, String)> treeHosts;
   final String state, agent;
   @override
   State<_Choices> createState() => _ChoicesState();
@@ -465,10 +479,15 @@ class _Choices extends StatefulWidget {
 class _ChoicesState extends State<_Choices> {
   late String agent = widget.agent, state = widget.state;
   String host = '', project = '';
+  bool tree = false, locked = false;
   @override
   Widget build(BuildContext context) {
     final t = AppStrings.of(context).t;
     final selected = widget.agents[agent];
+    final eligible =
+        widget.create &&
+        widget.hosts &&
+        widget.treeHosts.contains((agent, host));
     final all = t('collaboration.filter.all');
     final title = t(widget.create ? 'mobile.newConversation' : 'mobile.filter');
     return Padding(
@@ -490,30 +509,36 @@ class _ChoicesState extends State<_Choices> {
             ),
           if (widget.agents.isNotEmpty) ...[
             Text(t('mobile.agent')),
-            SegmentedControl(
+            SegmentedControl<String>(
               options: {
                 if (!widget.create) '': all,
                 for (final entry in widget.agents.entries)
                   entry.key: entry.value.name,
               },
               value: agent,
-              onChanged: (id) => setState(() {
-                agent = id;
-                host = project = '';
-              }),
+              onChanged: locked
+                  ? null
+                  : (id) => setState(() {
+                      tree = false;
+                      agent = id;
+                      host = project = '';
+                    }),
             ),
           ] else if (widget.create)
             Text(t('conversations.noAgents')),
           if (widget.create && selected != null) ...[
             if (widget.hosts && selected.hosts.isNotEmpty) ...[
               Text(t('mobile.host')),
-              SegmentedControl(
+              SegmentedControl<String>(
                 options: selected.hosts,
                 value: host,
-                onChanged: (id) => setState(() {
-                  host = host == id ? '' : id;
-                  project = '';
-                }),
+                onChanged: locked
+                    ? null
+                    : (id) => setState(() {
+                        tree = false;
+                        host = host == id ? '' : id;
+                        project = '';
+                      }),
               ),
             ],
             if (selected.projects.isNotEmpty) ...[
@@ -526,17 +551,43 @@ class _ChoicesState extends State<_Choices> {
               ),
             ],
           ],
-          AppButton(
-            label: widget.create ? title : t('mobile.confirm'),
-            onPressed: widget.create && selected == null
-                ? null
-                : () => Navigator.pop<_Selection>(context, (
-                    agent: agent,
-                    state: state,
-                    host: host,
-                    project: project,
-                  )),
-          ),
+          if (eligible)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(t('mobile.worktree.tree')),
+              value: tree,
+              onChanged: locked
+                  ? null
+                  : (value) => setState(() => tree = value),
+            ),
+          if (eligible && tree)
+            WorktreeField(
+              key: ValueKey((agent, host)),
+              scope: widget.scope,
+              agent: agent,
+              host: host,
+              onLock: (value) => setState(() => locked = value),
+              onCreated: (id) => Navigator.pop<_Selection>(context, (
+                agent: agent,
+                state: state,
+                host: host,
+                project: project,
+                created: id,
+              )),
+            )
+          else
+            AppButton(
+              label: widget.create ? title : t('mobile.confirm'),
+              onPressed: widget.create && selected == null
+                  ? null
+                  : () => Navigator.pop<_Selection>(context, (
+                      created: null,
+                      agent: agent,
+                      state: state,
+                      host: host,
+                      project: project,
+                    )),
+            ),
         ],
       ),
     );

@@ -10,6 +10,8 @@ import '../../../core/design/design.dart';
 import '../../../rendering/rendering.dart' show commandText, toolLabel;
 import '../data/timeline.dart';
 import 'chat_common.dart';
+import '../worktrees/panel.dart';
+import '../worktrees/worktrees.dart';
 
 part 'requests.dart';
 part 'history.dart';
@@ -271,12 +273,20 @@ class _RoomState extends State<_Room> {
     final nodes = forest
         .where((n) => n.children.isNotEmpty || n.node.kind == 'subagent')
         .toList();
-    return AppScaffold(
+    final supported =
+        !shared && current != null && supportsTrees(current.detail.map('host'));
+    final chat = AppScaffold(
       appBar: pageHeader(
         context,
         title,
         subtitle: info,
         actions: [
+          if (supported)
+            IconButton(
+              tooltip: t('mobile.worktree.tree'),
+              icon: const Icon(Icons.fork_right),
+              onPressed: showTrees,
+            ),
           if (!shared && nodes.isNotEmpty)
             IconButton(
               tooltip: t('mobile.execution'),
@@ -392,7 +402,39 @@ class _RoomState extends State<_Room> {
               ),
             ),
     );
+    if (!supported) return chat;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Offstage(offstage: trees != null, child: chat),
+        Offstage(
+          offstage: trees == null,
+          child: WorktreePanel(
+            scope: widget.access.scope,
+            detail: current.detail,
+            live: trees != null && live,
+            onClose: () => trees?.remove(),
+          ),
+        ),
+      ],
+    );
   }
 
   bool execution = false;
+  LocalHistoryEntry? trees;
+
+  void showTrees() {
+    if (trees != null) return;
+    FocusScope.of(context).unfocus();
+    final entry = LocalHistoryEntry(
+      onRemove: () {
+        if (mounted) {
+          FocusScope.of(context).unfocus();
+          setState(() => trees = null);
+        }
+      },
+    );
+    ModalRoute.of(context)!.addLocalHistoryEntry(entry);
+    setState(() => trees = entry);
+  }
 }

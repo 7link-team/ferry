@@ -26,39 +26,51 @@ import '../rendering/rendering.dart';
 
 /// Agents the user may start a private chat with. Hosts are offered only to
 /// people who may place a conversation on one.
-final _agents = FutureProvider.autoDispose<({Map<String, ChatAgent> agents, Set<(String,String)> trees})>((ref) async {
-  final scope = ref.watch(activeScopeProvider);
-  final permissions = ref.watch(activeWorkspaceProvider)?.permissions;
-  if (scope == null ||
-      permissions == null ||
-      !permissions.contains('conversations.create') ||
-      !permissions.contains('ai-agents.read')) {
-    return (agents: const {}, trees: const {});
-  }
-  final api = ref.watch(apiClientProvider(scope.serverId));
-  final base = '/workspaces/${scope.workspaceId}';
-  const page = {'page': '1', 'page_size': '100'};
-  final agents = await api.get('$base/ai-agents', query: page);
-  final nodes =
-      permissions.contains('hosts.read') && permissions.contains('hosts.update')
-      ? await api.get('$base/nodes', query: page)
-      : const <String, dynamic>{};
-  final trees = <(String,String)>{};
-  if (permissions.containsAll(createPermissions)) {
-    for (final node in asJsonList(nodes['items'])) {
-      if (!supportsTrees(node) || node['state'] != 'online') continue;
-      for (final agent in asJsonList(agents['items'])) {
-        final runtime = agent['runtime'];
-        final host = agent['host_id']?.toString();
-        if (runtime is String && runtime.isNotEmpty && runtime != 'api' &&
-            (host == null || host == '0' || host == '' || host == node['id'])) {
-          trees.add((agent['id'].toString(),node['id'].toString()));
+final _agents =
+    FutureProvider.autoDispose<
+      ({Map<String, ChatAgent> agents, Set<(String, String)> trees})
+    >((ref) async {
+      final scope = ref.watch(activeScopeProvider);
+      final permissions = ref.watch(activeWorkspaceProvider)?.permissions;
+      if (scope == null ||
+          permissions == null ||
+          !permissions.contains('conversations.create') ||
+          !permissions.contains('ai-agents.read')) {
+        return (
+          agents: const <String, ChatAgent>{},
+          trees: const <(String, String)>{},
+        );
+      }
+      final api = ref.watch(apiClientProvider(scope.serverId));
+      final base = '/workspaces/${scope.workspaceId}';
+      const page = {'page': '1', 'page_size': '100'};
+      final agents = await api.get('$base/ai-agents', query: page);
+      final nodes =
+          permissions.contains('hosts.read') &&
+              permissions.contains('hosts.update')
+          ? await api.get('$base/nodes', query: page)
+          : const <String, dynamic>{};
+      final trees = <(String, String)>{};
+      if (permissions.containsAll(createPermissions)) {
+        for (final node in asJsonList(nodes['items'])) {
+          if (!supportsTrees(node) || node['state'] != 'online') continue;
+          for (final agent in asJsonList(agents['items'])) {
+            final runtime = agent['runtime'];
+            final host = agent['host_id']?.toString();
+            if (runtime is String &&
+                runtime.isNotEmpty &&
+                runtime != 'api' &&
+                (host == null ||
+                    host == '0' ||
+                    host == '' ||
+                    host == node['id'])) {
+              trees.add((agent['id'].toString(), node['id'].toString()));
+            }
+          }
         }
       }
-    }
-  }
-  return (agents: chatAgents(agents, nodes), trees: trees);
-});
+      return (agents: chatAgents(agents, nodes), trees: trees);
+    });
 
 /// Enabled agents and online hosts out of the server's list answers.
 @visibleForTesting
