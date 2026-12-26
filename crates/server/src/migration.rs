@@ -22,6 +22,7 @@ mod chat_external_agents;
 mod chat_interactions;
 mod chat_messages;
 mod chat_reminders;
+mod cluster_leases;
 mod cluster_members;
 mod collaboration_goals;
 pub(crate) mod conversation_worktrees;
@@ -304,6 +305,7 @@ impl MigratorTrait for Migrator {
             Box::new(notification_service::Migration),
             Box::new(conversation_worktrees::Migration),
             Box::new(cluster_members::Migration),
+            Box::new(cluster_leases::Migration),
         ]
     }
 }

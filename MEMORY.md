@@ -192,7 +192,7 @@
 | T105-B | 待验证（已推送 feat/ferry-ha，未合并，CI run 51918802965；复杂度 4 / 优先级 5） | 相邻版本兼容，支持滚动升级与回退 | Codex 复核通过；三种数据库实测旧副本在运行时拒绝升级且不改库；首个含此功能的版本升级仍需停机；真实上一版程序混跑须等过渡版本发布后测 |
 | T105-C | 待验证（已推送 feat/ferry-ha，未合并，CI run 51918802965；复杂度 4 / 优先级 5） | 存活/就绪检查、停机前摘流量、停机顺序 | e2e/cluster/test-probes-shutdown.mjs 本机通过；SIGTERM 与 test-cluster.mjs 待 CI；实现未经 Codex 复核 |
 | T105-D | 待验证（已推送 feat/ferry-ha，未合并，CI run 51918802965；复杂度 3 / 优先级 5） | NATS 多地址、TLS、副本数 1→3 | Codex 复核通过；真实三节点加密集群 e2e/cluster/test-nats-replicas.mjs 通过 |
-| T105-CI | 待验证（复杂度 2 / 优先级 5） | 完整 CI 51959455199 的两项失败：NATS 三节点测试、macOS Runner 单测 | 均为测试问题。NATS：逐个取空闲端口会取到重复的，监控请求打到另一台的集群端口；已用真实 NATS 复现相同日志，改为 e2e/lib/env.mjs 的 freePort 不重复给出。macOS：没有 127.0.0.2，改用 ::1。此前的 Windows 超时与源码缺文件已由 df449c06 修复。本机验证：Runner 集群单测 56 项、test-nats-replicas、test-probes-shutdown 通过（Windows）；cluster-start 与 node-plan 只能在 Linux 跑。待推送后的 CI |
+| T105-CI | 待验证（复杂度 2 / 优先级 5） | 完整 CI 51959455199 的两项失败：NATS 三节点测试、macOS Runner 单测 | 均为测试问题。NATS：逐个取空闲端口会取到重复的，监控请求打到另一台的集群端口；已用真实 NATS 复现相同日志，改为 e2e/lib/env.mjs 的 freePort 不重复给出。macOS：没有 127.0.0.2，改用 ::1。此前的 Windows 超时与源码缺文件已由 df449c06 修复。本机验证：Runner 集群单测 56 项、test-nats-replicas、test-probes-shutdown 通过（Windows）；cluster-start 与 node-plan 只能在 Linux 跑。CI 51981528308 中 NATS 三节点通过；macOS 因未分配到机器未验证。build-ui 超过 45 分钟，集群测试已拆为独立任务 e2e-cluster（9f78af33），待 51992840931 |
 | T105-E | 待验证（51938098998 主机及容器安装通过，未发布；复杂度 5 / 优先级 5） | 一条命令安装第一台：PostgreSQL、服务端、网页入口，主机与 Docker 两种方式 | docs/design/ferry-cluster-bootstrap.md 第 9 版 第 2–5 节；e2e/cluster/test-cluster-start.mjs。未做：--database-url、域名证书上传；Docker 方式下对本机执行命令进入的是节点容器 |
 | T105-J | 已取消（由 T105-L 取代） | 新集群接管自己 | 第一台即自管，不再需要种子接管 |
 | T105-F | 待处理（复杂度 4 / 优先级 5） | 1→2→3 台扩展，目标不停机 | docs/design/ferry-cluster-bootstrap.md 第 6 版 第 5 节 |
@@ -204,7 +204,7 @@
 | T105-H | 待处理（复杂度 3 / 优先级 3） | 不依赖 Ferry 的离线恢复 | 第四阶段 |
 | T105-I | 待处理（复杂度 3 / 优先级 5） | 三台真实机器逐台断电验收 | 第四阶段，届时需要三台测试机 |
 | T105-O | 待处理（用户 2026-12-27 确认加入；复杂度 4 / 优先级 4） | 在现有 Ferry 网页上部署新集群：选目标机器，由 Ferry 远程执行安装和加入命令，显示进度和结果 | 复用 `cluster start` / `--join`，不另做安装逻辑；新集群仍从第一台起自管。界面设计须先过评审。排在数据库三份与人工切换之后 |
-| T105-P | 进行中：方案已通过，编码中（复杂度 5 / 优先级 5） | 服务端直连，替代 NATS：租约表、控制连接、每会话一条连接 | docs/design/ferry-cluster-bootstrap.md 第 7 节“服务端互连的实现”。第 1 稿独立评审不通过（数据库中断丢归属、缺本机回环、套接字权限、移除成员的连接）；第 2 稿有条件通过，7 项修改已并入第 3 稿。已对齐 main（fb1110ea）：表结构核对放在迁移互斥之后，普通主机的握手消息不再带 supports_cluster；本机相关单测通过。租约表代码已写，待接入，单测与三种数据库未跑，并纳入 feat/live-delivery 的 conversation.changed 主题 |
+| T105-P | 进行中：方案已通过，编码中（复杂度 5 / 优先级 5） | 服务端直连，替代 NATS：租约表、控制连接、每会话一条连接 | docs/design/ferry-cluster-bootstrap.md 第 7 节“服务端互连的实现”。第 1 稿独立评审不通过（数据库中断丢归属、缺本机回环、套接字权限、移除成员的连接）；第 2 稿有条件通过，7 项修改已并入第 3 稿。已对齐 main（fb1110ea）：表结构核对放在迁移互斥之后，普通主机的握手消息不再带 supports_cluster；本机相关单测通过。第一块“租约表”完成（尚无调用方）：前三版靠数据库时钟判断到期，评审均不通过，改为 Kubernetes 选主式（随机版本号 + 观察方单调时钟 30 秒 + 持有者 25 秒自停），gpt-6.2-sol 复审通过；SQLite、PostgreSQL 16、MySQL 8.4 单测通过，PXC 未测。下一步：控制连接与会话连接，并纳入 feat/live-delivery 的 conversation.changed 主题 |
 | T105-Q | 待处理（复杂度 5 / 优先级 5） | 文件存两份，替代 S3；完成后备用服务端才能开始工作 | docs/design/ferry-cluster-bootstrap.md 第 7 节。依赖 T105-P |
 | T106 | 待验证（v0.20.0-alpha 已上线，待用户验收） | 所有列表操作列统一：查看/编辑/克隆/删除；详情页编辑+克隆；编辑页取消+保存 | 设计与例外表 docs/superpowers/specs/2026-12-25-list-actions-design.md；克隆=打开创建表单并按 id 预填，不带 id/密钥（用户已确认此定义）；智能体/模型新增删除（被引用 409）；守护测试 standard-actions.test.ts，浏览器 test-standard-actions-ui.mjs（8 类资源真实克隆）+list-fill/templates/maintenance/workspace-admin/platform/crud-detail 通过 |
 | T107 | 待验证（v0.20.0-alpha 已上线，待用户验收） | 平台管理员重置平台用户密码，查看/维护其个人资料与登录安全 | 改邮箱/密码/关二步验证需管理员本人密码；重置后退出全部设备并作废令牌；审计不含密码；Rust 5 例、前端 4 例、浏览器真实登录验证 |

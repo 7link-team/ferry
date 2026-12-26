@@ -267,7 +267,7 @@ pub(crate) fn definite(error: &DbErr) -> bool {
     }
 }
 /// MySQL rolled the statement back in favour of a concurrent one.
-fn conflict(error: &DbErr) -> bool {
+pub(crate) fn conflict(error: &DbErr) -> bool {
     mysql_code(error).is_some_and(|code| matches!(code, 1205 | 1213))
 }
 fn mysql_code(error: &DbErr) -> Option<u16> {

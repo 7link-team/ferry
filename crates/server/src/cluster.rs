@@ -28,6 +28,9 @@ use std::{
 use tokio::sync::{mpsc, oneshot};
 use tracing::Instrument;
 
+// Used once the servers talk to each other directly.
+#[allow(dead_code)]
+pub(crate) mod leases;
 pub(crate) mod nats;
 pub(crate) mod replicas;
 
