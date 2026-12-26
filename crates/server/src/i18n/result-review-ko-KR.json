@@ -1,0 +1,6 @@
+{
+  "resultReview.commentInvalid": "1~2,000자의 댓글을 입력하세요.",
+  "resultReview.anchorInvalid": "최대 200줄, 8 KiB 이내의 유효한 범위를 선택하세요.",
+  "resultReview.commentLimit": "이 검토에는 이미 댓글이 200개 있습니다.",
+  "resultReview.revisionLimit": "이 검토에는 이미 버전이 100개 있습니다."
+}

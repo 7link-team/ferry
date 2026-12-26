@@ -1,0 +1,314 @@
+//! Session-only HTTP handlers. The workspace router registers these after the
+//! review migration and delivery handlers are ready.
+use super::{comments, detail, revisions, service, snapshot};
+use crate::{
+    accounts::{auth::Account, workspace::Scope},
+    artifact_store::ArtifactStore,
+    definitions::access,
+    error::{ApiError, Json, Path, Query, Result},
+    platform_tools::{DelegatedScope, current_agent},
+    snowflake::Id,
+    state::AppState,
+};
+use axum::{
+    extract::{FromRequestParts, State},
+    http::{StatusCode, request::Parts},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub(super) struct ReviewerScope(Scope);
+
+impl FromRequestParts<AppState> for ReviewerScope {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, s: &AppState) -> Result<Self> {
+        if parts.extensions.get::<DelegatedScope>().is_some() || current_agent().is_some() {
+            return Err(ApiError::forbidden());
+        }
+        let account = Account::from_request_parts(parts, s).await?;
+        let scope = Scope::from_request_parts(parts, s).await?;
+        if account.user.id != scope.user.id {
+            return Err(ApiError::forbidden());
+        }
+        Ok(Self(scope))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CreateBody {
+    subject_kind: String,
+    subject_id: Id,
+    work_item_id: Option<Id>,
+}
+
+pub(super) async fn create(
+    State(s): State<AppState>,
+    ReviewerScope(scope): ReviewerScope,
+    Json(body): Json<CreateBody>,
+) -> Result<(StatusCode, Json<Value>)> {
+    if body.subject_kind != service::KNOWLEDGE_DOC {
+        return Err(super::super::api::invalid());
+    }
+    let (review, created) = service::create(&s, &scope, body.subject_id, body.work_item_id).await?;
+    let id = Id::from(review.id);
+    Ok((
+        if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        Json(json!({"id": id})),
+    ))
+}
+
+#[derive(Deserialize)]
+pub(super) struct GetQuery {
+    known_version: Option<i64>,
+}
+
+pub(super) async fn get(
+    State(s): State<AppState>,
+    ReviewerScope(scope): ReviewerScope,
+    Path((_, id)): Path<(Id, Id)>,
+    Query(query): Query<GetQuery>,
+) -> Result<Json<Value>> {
+    let tx = access::snapshot(&s.db).await?;
+    let scope = service::current_scope(&tx, &scope).await?;
+    let (review, doc) = service::document_review(&tx, &scope, id).await?;
+    let view = detail::detail(&tx, &scope, &review, &doc, query.known_version).await?;
+    tx.commit().await?;
+    Ok(Json(view))
+}
+
+pub(super) async fn text(
+    State(s): State<AppState>,
+    ReviewerScope(scope): ReviewerScope,
+    Path((_, id, number)): Path<(Id, Id, i32)>,
+) -> Result<Json<Value>> {
+    let tx = access::snapshot(&s.db).await?;
+    let current = service::current_scope(&tx, &scope).await?;
+    let (review, _) = service::document_review(&tx, &current, id).await?;
+    let revision = service::revision(&tx, &review, number).await?;
+    tx.commit().await?;
+
+    let backend = ArtifactStore::for_state(&s).await?;
+    let text = snapshot::read(
+        &s,
+        &backend,
+        &current,
+        Id::from(review.subject_id),
+        Id::from(revision.asset_id),
+    )
+    .await?;
+
+    // A review may be removed independently of its document while reading the asset.
+    let current = service::current_scope(&s.db, &current).await?;
+    service::document_review(&s.db, &current, id).await?;
+    Ok(Json(json!({ "text": text })))
+}
+
+pub(super) async fn load_revision(
+    State(s): State<AppState>,
+    ReviewerScope(scope): ReviewerScope,
+    Path((_, id)): Path<(Id, Id)>,
+    Json(body): Json<revisions::LoadRevision>,
+) -> Result<(StatusCode, Json<Value>)> {
+    let (status, value) = revisions::load(&s, &scope, id, body).await?;
+    Ok((status, Json(value)))
+}
+
+pub(super) async fn add_comment(
+    State(s): State<AppState>,
+    ReviewerScope(scope): ReviewerScope,
+    Path((_, id)): Path<(Id, Id)>,
+    Json(body): Json<comments::CreateComment>,
+) -> Result<(StatusCode, Json<Value>)> {
+    let (comment, created) = comments::create(&s, &scope, id, body).await?;
+    Ok((
+        if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        Json(detail::comment(&comment)?),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        agents::tests::{admin, setup},
+        collaboration::{knowledge, tests::id_of},
+        entities::workspace_roles,
+    };
+    use sea_orm::{EntityTrait, Set};
+    use sea_orm_migration::{MigrationTrait, SchemaManager};
+
+    #[tokio::test]
+    async fn result_review_creates_one_readable_immutable_document_snapshot() {
+        let (_dir, s) = setup().await;
+        workspace_roles::Entity::insert(workspace_roles::ActiveModel {
+            id: Set(1),
+            workspace_id: Set(1),
+            name: Set("Review editor".into()),
+            builtin: Set(0),
+            permissions: Set(json!(["collaboration.read", "collaboration.update"]).to_string()),
+            created_at: Set(0),
+            updated_at: Set(0),
+            version: Set(1),
+        })
+        .exec(&s.db)
+        .await
+        .unwrap();
+        super::super::migration::Migration
+            .up(&SchemaManager::new(&s.db))
+            .await
+            .unwrap();
+        let (_, Json(doc)) = knowledge::create(
+            State(s.clone()),
+            admin(1),
+            Json(serde_json::from_value(json!({"title":"Plan","body":"Old\r\ntext"})).unwrap()),
+        )
+        .await
+        .unwrap();
+        let subject = id_of(&doc);
+        let open = || {
+            create(
+                State(s.clone()),
+                ReviewerScope(admin(1)),
+                Json(CreateBody {
+                    subject_kind: service::KNOWLEDGE_DOC.into(),
+                    subject_id: subject,
+                    work_item_id: None,
+                }),
+            )
+        };
+        let (one, two) = tokio::join!(open(), open());
+        let (one_status, Json(one)) = one.unwrap();
+        let (two_status, Json(two)) = two.unwrap();
+        assert!(matches!(
+            (one_status, two_status),
+            (StatusCode::CREATED, StatusCode::OK) | (StatusCode::OK, StatusCode::CREATED)
+        ));
+        assert_eq!(one, two);
+        let id = id_of(&one);
+
+        knowledge::update(
+            State(s.clone()),
+            admin(1),
+            Path(("1".into(), subject)),
+            Json(serde_json::from_value(json!({"body":"New text"})).unwrap()),
+        )
+        .await
+        .unwrap();
+        let Json(view) = get(
+            State(s.clone()),
+            ReviewerScope(admin(1)),
+            Path((1.into(), id)),
+            Query(GetQuery {
+                known_version: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(view["revisions"].as_array().unwrap().len(), 1);
+        assert_eq!(view["source_changed"], true);
+        let Json(short) = get(
+            State(s.clone()),
+            ReviewerScope(admin(1)),
+            Path((1.into(), id)),
+            Query(GetQuery {
+                known_version: Some(1),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(short["unchanged"], true);
+        assert!(short.get("revisions").is_none());
+        let anchor_revision = view["revisions"][0]["id"].clone();
+        let comment = |key: &str, body: &str| {
+            add_comment(
+                State(s.clone()),
+                ReviewerScope(admin(1)),
+                Path((1.into(), id)),
+                Json(
+                    serde_json::from_value(json!({
+                        "client_key": key, "revision_id": anchor_revision, "body": body,
+                        "anchor": {"path": "", "side": "new", "start": 2, "end": 2}
+                    }))
+                    .unwrap(),
+                ),
+            )
+        };
+        let (status, Json(created)) = comment("same", "Check the text").await.unwrap();
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(created["anchor"]["quote"], "text");
+        let (status, Json(replay)) = comment("same", "Check the text").await.unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(replay, created);
+        let different = comment("same", "Different").await.unwrap_err();
+        assert_eq!(different.0, StatusCode::CONFLICT);
+
+        let Json(first) = text(
+            State(s.clone()),
+            ReviewerScope(admin(1)),
+            Path((1.into(), id, 1)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(first["text"], "Old\ntext");
+        let (status, Json(next)) = load_revision(
+            State(s.clone()),
+            ReviewerScope(admin(1)),
+            Path((1.into(), id)),
+            Json(serde_json::from_value(json!({"version": 2})).unwrap()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(next["revision"]["number"], 2);
+        assert_eq!(next["comments"][0]["position_state"], "lost");
+        assert_eq!(
+            next["comments"][0]["position_revision_id"],
+            next["revision"]["id"]
+        );
+        assert_eq!(next["comments"][0]["version"], 2);
+        assert_eq!(next["comments"][0]["anchor"], created["anchor"]);
+        let stale_comment = comment("different", "New draft").await.unwrap_err();
+        assert_eq!(stale_comment.0, StatusCode::CONFLICT);
+        let stale = load_revision(
+            State(s.clone()),
+            ReviewerScope(admin(1)),
+            Path((1.into(), id)),
+            Json(serde_json::from_value(json!({"version": 1})).unwrap()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(stale.0, StatusCode::CONFLICT);
+        let (status, Json(same)) = load_revision(
+            State(s.clone()),
+            ReviewerScope(admin(1)),
+            Path((1.into(), id)),
+            Json(serde_json::from_value(json!({"version": 3})).unwrap()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(same, json!({"unchanged": true}));
+        let Json(second) = text(
+            State(s.clone()),
+            ReviewerScope(admin(1)),
+            Path((1.into(), id, 2)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(second["text"], "New text");
+        let denied = text(State(s), ReviewerScope(admin(2)), Path((2.into(), id, 1)))
+            .await
+            .unwrap_err();
+        assert_eq!(denied.0, StatusCode::NOT_FOUND);
+    }
+}

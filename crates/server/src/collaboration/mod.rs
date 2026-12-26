@@ -24,6 +24,8 @@ pub(crate) mod release;
 pub(crate) mod reports;
 #[cfg(test)]
 mod reports_tests;
+#[allow(dead_code)] // The review service that uses it follows; nothing is registered yet.
+mod reviews;
 pub(crate) mod rule_text;
 mod scheme_text;
 pub(crate) mod schemes;

@@ -1,0 +1,6 @@
+{
+  "resultReview.commentInvalid": "請輸入 1–2000 個字元的批註。",
+  "resultReview.anchorInvalid": "請選取有效範圍，最多 200 行且不超過 8 KiB。",
+  "resultReview.commentLimit": "此審查已有 200 則批註。",
+  "resultReview.revisionLimit": "此審查已有 100 個版本。"
+}

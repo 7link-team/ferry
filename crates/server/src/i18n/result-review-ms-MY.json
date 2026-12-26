@@ -1,0 +1,6 @@
+{
+  "resultReview.commentInvalid": "Masukkan ulasan sepanjang 1 hingga 2,000 aksara.",
+  "resultReview.anchorInvalid": "Pilih julat yang sah sehingga 200 baris dan 8 KiB.",
+  "resultReview.commentLimit": "Semakan ini sudah mempunyai 200 ulasan.",
+  "resultReview.revisionLimit": "Semakan ini sudah mempunyai 100 versi."
+}

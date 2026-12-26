@@ -1,0 +1,6 @@
+{
+  "resultReview.commentInvalid": "Enter a comment of 1–2,000 characters.",
+  "resultReview.anchorInvalid": "Select a valid range of up to 200 lines and 8 KiB.",
+  "resultReview.commentLimit": "This review already has 200 comments.",
+  "resultReview.revisionLimit": "This review already has 100 versions."
+}

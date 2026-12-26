@@ -1,0 +1,6 @@
+{
+  "resultReview.commentInvalid": "1～2,000 文字のコメントを入力してください。",
+  "resultReview.anchorInvalid": "200 行以内かつ 8 KiB 以下の有効な範囲を選択してください。",
+  "resultReview.commentLimit": "このレビューにはすでに 200 件のコメントがあります。",
+  "resultReview.revisionLimit": "このレビューにはすでに 100 個のバージョンがあります。"
+}

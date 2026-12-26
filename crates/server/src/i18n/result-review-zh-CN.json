@@ -1,0 +1,6 @@
+{
+  "resultReview.commentInvalid": "请输入 1–2000 个字符的批注。",
+  "resultReview.anchorInvalid": "请选择有效范围，最多 200 行且不超过 8 KiB。",
+  "resultReview.commentLimit": "此审查已有 200 条批注。",
+  "resultReview.revisionLimit": "此审查已有 100 个版本。"
+}

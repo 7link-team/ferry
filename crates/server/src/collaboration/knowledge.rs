@@ -144,7 +144,7 @@ impl Access {
 
 /// A node the caller may read, or "not found" (a restricted node's existence
 /// is not revealed).
-async fn readable(
+pub(super) async fn readable(
     conn: &impl ConnectionTrait,
     scope: &Scope,
     id: Id,
