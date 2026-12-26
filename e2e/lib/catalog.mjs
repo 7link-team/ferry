@@ -37,6 +37,7 @@ const account = 'uses the signed-in Claude Code on this computer';
 const edits = 'temporarily edits source files; run alone';
 const given = 'needs arguments or prepared files, see its header';
 export const BY_NAME = {
+  'agents/test-conversation-backpressure.mjs': 'requires an isolated machine for RSS and latency measurement',
   'account/test-account-otp.mjs': outdated,
   'agents/test-agent-platform-tools.mjs': outdated,
   'agents/test-agent-runtime.mjs': outdated,
