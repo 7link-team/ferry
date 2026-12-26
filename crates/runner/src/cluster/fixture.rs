@@ -1,0 +1,303 @@
+//! Plans, and a host that exists only in memory.
+
+use super::{
+    container::Spec,
+    host::{Container, Host},
+    journal::{Journal, Volume},
+};
+use ferry_protocol::cluster::{File, Mount, Plan, Port, Ready, Role, Secret};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+fn role(name: &str, volume: Option<&str>) -> Role {
+    let mounts = volume.into_iter().map(|volume| Mount {
+        volume: volume.into(),
+        path: "/data".into(),
+    });
+    Role {
+        name: name.into(),
+        image: format!("{name}@sha256:{}", "a".repeat(64)),
+        args: vec![],
+        env: BTreeMap::new(),
+        files: vec![],
+        ports: vec![],
+        volumes: mounts.collect(),
+        seccomp: None,
+        stop_grace_seconds: 30,
+        ready: Ready::Process,
+    }
+}
+
+/// A database, Ferry and an entry in front of it, in this order.
+pub(crate) fn plan(generation: u64) -> Plan {
+    let mut ferry = role("ferry", Some("data-1"));
+    ferry.args = vec!["--privileged".into(), "$(id); 'x".into()];
+    let key = Secret("secret-master".into());
+    ferry.env.insert("FERRY_MASTER_KEY".into(), key);
+    ferry.files.push(File {
+        path: "/etc/ferry/key.pem".into(),
+        content: Secret("secret-key".into()),
+        user: 10001,
+        group: 10001,
+        mode: 0o400,
+    });
+    ferry.ports = ["10.0.0.1:4290", "[fd00::1]:4290"]
+        .map(|bind| Port {
+            bind: bind.parse().unwrap(),
+            container: 4290,
+        })
+        .into();
+    ferry.seccomp = Some("{}".into());
+    Plan {
+        cluster_id: "c-1".into(),
+        generation,
+        ready_timeout_seconds: 20,
+        roles: vec![role("db", Some("db-1")), ferry, role("entry", None)],
+    }
+}
+
+/// The plan after growing: the database on a new volume, Ferry with another
+/// variable, the entry untouched.
+pub(crate) fn grown(mut plan: Plan) -> Plan {
+    plan.roles[0].volumes[0].volume = format!("db-{}", plan.generation);
+    let value = Secret("3".into());
+    plan.roles[1].env.insert("REPLICAS".into(), value);
+    plan
+}
+
+/// What is on the host. Outlives the executor, like the real one.
+#[derive(Default)]
+pub(crate) struct World {
+    pub(crate) dir: PathBuf,
+    pub(crate) containers: BTreeMap<String, (Container, Vec<String>)>,
+    pub(crate) volumes: BTreeMap<String, Option<String>>,
+    pub(crate) created_volumes: Vec<String>,
+    pub(crate) files: BTreeSet<String>,
+    /// Every call that changed something, in order.
+    pub(crate) actions: Vec<String>,
+    /// Generation whose containers never become ready, per role.
+    pub(crate) broken: Option<(&'static str, u64)>,
+    pub(crate) offline: bool,
+    /// The next create or start fails this many times.
+    pub(crate) failures: u32,
+    /// Distinct journals seen on disk, as phase and volume states.
+    pub(crate) journals: Vec<(String, Vec<(String, Volume)>)>,
+    calls: usize,
+    /// Stop the process before (even) or after (odd) this call.
+    pub(crate) stop_at: Option<usize>,
+    pub(crate) stopped: bool,
+}
+
+#[derive(Clone)]
+pub(crate) struct Fake(pub(crate) Arc<Mutex<World>>);
+
+impl Fake {
+    pub(crate) fn new(dir: PathBuf) -> Self {
+        Self(Arc::new(Mutex::new(World {
+            dir,
+            ..Default::default()
+        })))
+    }
+
+    pub(crate) fn with<T>(&self, use_it: impl FnOnce(&mut World) -> T) -> T {
+        use_it(&mut self.0.lock().unwrap())
+    }
+
+    pub(crate) fn calls(&self) -> usize {
+        self.with(|world| world.calls)
+    }
+
+    /// Every use of the host goes through here. A stop is a call that never
+    /// returns; the test then drops the executor.
+    async fn call<T>(
+        &self,
+        use_it: impl FnOnce(&mut World) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        let before = self.with(|world| {
+            world.see_journal();
+            let point = 2 * world.calls;
+            world.calls += 1;
+            world.stopped |= world.stop_at == Some(point);
+            (world.stopped, point)
+        });
+        if before.0 {
+            std::future::pending::<()>().await;
+        }
+        let (stopped, result) = self.with(|world| {
+            let result = if world.offline {
+                Err(anyhow::anyhow!("Cannot connect to the Docker daemon"))
+            } else {
+                use_it(world)
+            };
+            world.stopped |= world.stop_at == Some(before.1 + 1);
+            (world.stopped, result)
+        });
+        if stopped {
+            std::future::pending::<()>().await;
+        }
+        tokio::task::yield_now().await;
+        result
+    }
+}
+
+impl World {
+    fn see_journal(&mut self) {
+        if let Some(journal) = Journal::load(&self.dir).unwrap() {
+            let seen = (
+                format!("{:?}", journal.phase),
+                journal.volumes.into_iter().collect(),
+            );
+            if self.journals.last() != Some(&seen) {
+                self.journals.push(seen);
+            }
+        }
+    }
+
+    fn act(&mut self, action: String) {
+        self.actions.push(action);
+    }
+
+    fn may_fail(&mut self) -> anyhow::Result<()> {
+        if self.failures > 0 {
+            self.failures -= 1;
+            anyhow::bail!("port is already allocated");
+        }
+        Ok(())
+    }
+
+    /// The rule everything here is about.
+    fn demand_volumes(&self, volumes: &[String]) {
+        for volume in volumes {
+            let journal = Journal::load(&self.dir).unwrap().expect("a journal");
+            assert_eq!(
+                journal.volumes.get(volume),
+                Some(&Volume::Established),
+                "a container would use {volume} before it is recorded"
+            );
+            assert!(self.volumes.contains_key(volume), "{volume} is missing");
+        }
+    }
+
+    pub(crate) fn generations(&self) -> Vec<(&str, u64, bool)> {
+        let each = self.containers.iter();
+        each.map(|(name, (found, _))| (name.as_str(), found.generation.unwrap(), found.running))
+            .collect()
+    }
+}
+
+impl Host for Fake {
+    async fn available(&self) -> bool {
+        !self.with(|world| world.offline)
+    }
+    async fn pull(&self, _: &str) -> anyhow::Result<()> {
+        self.call(|_| Ok(())).await
+    }
+    async fn write_files(&self, spec: &Spec<'_>) -> anyhow::Result<()> {
+        let name = super::container::files_name(&spec.role.name, spec.generation);
+        self.call(|world| {
+            world.files.insert(name);
+            Ok(())
+        })
+        .await
+    }
+    async fn forget_files(&self, keep: &BTreeSet<String>) -> anyhow::Result<()> {
+        self.call(|world| {
+            world.files.retain(|name| keep.contains(name));
+            Ok(())
+        })
+        .await
+    }
+    async fn container(&self, name: &str) -> anyhow::Result<Option<Container>> {
+        self.call(|world| Ok(world.containers.get(name).map(|(found, _)| found.clone())))
+            .await
+    }
+    async fn create(&self, spec: &Spec<'_>) -> anyhow::Result<()> {
+        self.call(|world| {
+            world.may_fail()?;
+            let name = super::container::name(&spec.role.name);
+            let volumes: Vec<_> = spec.role.volumes.iter().map(|m| m.volume.clone()).collect();
+            world.demand_volumes(&volumes);
+            assert!(!world.containers.contains_key(&name), "{name} exists");
+            let files = super::container::files_name(&spec.role.name, spec.generation);
+            assert!(world.files.contains(&files), "{files} missing");
+            let found = Container {
+                cluster_id: Some(spec.cluster_id.into()),
+                generation: Some(spec.generation),
+                running: false,
+            };
+            world.containers.insert(name.clone(), (found, volumes));
+            world.act(format!("create {name} {}", spec.generation));
+            Ok(())
+        })
+        .await
+    }
+    async fn start(&self, name: &str) -> anyhow::Result<()> {
+        self.call(|world| {
+            world.may_fail()?;
+            let volumes = world.containers[name].1.clone();
+            world.demand_volumes(&volumes);
+            world.containers.get_mut(name).unwrap().0.running = true;
+            world.act(format!("start {name}"));
+            Ok(())
+        })
+        .await
+    }
+    async fn stop(&self, name: &str) -> anyhow::Result<()> {
+        self.call(|world| {
+            world.containers.get_mut(name).unwrap().0.running = false;
+            world.act(format!("stop {name}"));
+            Ok(())
+        })
+        .await
+    }
+    async fn rename(&self, from: &str, to: &str) -> anyhow::Result<()> {
+        self.call(|world| {
+            assert!(!world.containers.contains_key(to), "{to} exists");
+            let moved = world.containers.remove(from).unwrap();
+            world.containers.insert(to.into(), moved);
+            world.act(format!("rename {from} {to}"));
+            Ok(())
+        })
+        .await
+    }
+    async fn remove(&self, name: &str) -> anyhow::Result<()> {
+        self.call(|world| {
+            world.containers.remove(name).unwrap();
+            world.act(format!("remove {name}"));
+            Ok(())
+        })
+        .await
+    }
+    async fn volume(&self, name: &str) -> anyhow::Result<Option<Option<String>>> {
+        self.call(|world| Ok(world.volumes.get(name).cloned()))
+            .await
+    }
+    async fn create_volume(&self, name: &str, cluster_id: &str) -> anyhow::Result<()> {
+        self.call(|world| {
+            // Like Docker: an existing volume is left as it is.
+            if !world.volumes.contains_key(name) {
+                world.created_volumes.push(name.into());
+                world.volumes.insert(name.into(), Some(cluster_id.into()));
+            }
+            Ok(())
+        })
+        .await
+    }
+    async fn ready(&self, role: &Role) -> Result<(), String> {
+        self.call(|world| {
+            let found = world.containers.get(&super::container::name(&role.name));
+            let (found, _) = found.ok_or_else(|| anyhow::anyhow!("missing"))?;
+            anyhow::ensure!(found.running, "stopped");
+            let broken = world
+                .broken
+                .is_some_and(|broken| broken == (role.name.as_str(), found.generation.unwrap()));
+            anyhow::ensure!(!broken, "not ready");
+            Ok(())
+        })
+        .await
+        .map_err(|error| error.to_string())
+    }
+}

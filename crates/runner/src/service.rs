@@ -454,6 +454,17 @@ fn write_registration(path: &Path, content: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Where the machine-wide service of this name keeps its state by default.
+pub(crate) fn system_state_dir(name: &str) -> anyhow::Result<PathBuf> {
+    validate_name(name)?;
+    let mut service = Identity {
+        name: name.to_owned(),
+        user: false,
+    };
+    service.resolve_legacy()?;
+    service.default_state_dir()
+}
+
 impl Identity {
     fn resolve_legacy(&mut self) -> anyhow::Result<()> {
         if self.name == "ferry-runner-agent" {

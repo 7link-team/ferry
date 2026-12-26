@@ -830,6 +830,7 @@ async fn fake_runner(s: &AppState, address: SocketAddr, host: i64, key: &str, fo
             supports_agent_reconnect: false,
             supports_native_sessions: false,
             supports_agent_tree: false,
+            supports_cluster: false,
         },
     )
     .await;

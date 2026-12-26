@@ -467,6 +467,8 @@ async fn pump_control(
                                 let _ = waiting.socket.send(Err(session_failed(error, message)));
                             }
                         }
+                        // Nothing here sends a cluster plan yet, so none is answered.
+                        Ok(wire::Report::ClusterStatus { .. }) => {}
                         Err(error) => tracing::warn!(%host_id, %error, "无法解析 runner 上报帧"),
                     },
                     // The control connection carries no bulk data, by design.

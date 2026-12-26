@@ -76,6 +76,7 @@ async fn a_reported_rollback_reason_is_kept_with_the_failed_version() {
         supports_agent_reconnect: false,
         supports_native_sessions: false,
         supports_agent_tree: false,
+        supports_cluster: false,
     };
     socket
         .send(WsMessage::Text(

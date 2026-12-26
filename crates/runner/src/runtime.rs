@@ -2,6 +2,7 @@
 
 use crate::{
     cli::Config,
+    cluster::Cluster,
     enrollment::Enrolment,
     service, session,
     transport::{dial, next_frame, send, ws_url},
@@ -108,7 +109,16 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
 
 pub(super) async fn run_with_shutdown(
     cfg: Config,
+    stopped: tokio::sync::watch::Receiver<bool>,
+) -> anyhow::Result<()> {
+    let cluster = Cluster::start(&cfg.state_dir);
+    run_with_cluster(cfg, stopped, cluster).await
+}
+
+pub(super) async fn run_with_cluster(
+    cfg: Config,
     mut stopped: tokio::sync::watch::Receiver<bool>,
+    cluster: Cluster,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
         cfg.token.is_some() || Enrolment::load(&cfg.state_dir).is_some(),
@@ -131,7 +141,7 @@ pub(super) async fn run_with_shutdown(
         let result = tokio::select! {
             biased;
             _ = stopped.wait_for(|value| *value) => break,
-            result = hold(&cfg, &control_url, &mut sessions, &mut forwards) => result,
+            result = hold(&cfg, &cluster, &control_url, &mut sessions, &mut forwards) => result,
         };
         // A connection that worked for a while and then broke (e.g. TLS cut by
         // the network) is a fresh incident: start the schedule again.
@@ -149,6 +159,11 @@ pub(super) async fn run_with_shutdown(
             }
             Err(error) if error.is::<Rejected>() => {
                 tracing::error!(%error, "接入被拒绝，不再重试");
+                // The host finishes its plan whatever this server thinks of it.
+                tokio::select! {
+                    _ = stopped.wait_for(|value| *value) => {},
+                    _ = cluster.settled() => {},
+                }
                 return Err(error);
             }
             Err(_) => {}
@@ -182,16 +197,27 @@ pub(super) async fn run_with_shutdown(
 /// One life of the control connection: handshake, then forward until it ends.
 async fn hold(
     cfg: &Config,
+    cluster: &Cluster,
     control_url: &str,
     sessions: &mut tokio::task::JoinSet<()>,
     forwards: &mut tokio::task::JoinSet<()>,
 ) -> anyhow::Result<()> {
     static SAMPLER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-    hold_sampled(cfg, control_url, sessions, forwards, metrics, &SAMPLER).await
+    hold_sampled(
+        cfg,
+        cluster,
+        control_url,
+        sessions,
+        forwards,
+        metrics,
+        &SAMPLER,
+    )
+    .await
 }
 
 async fn hold_sampled(
     cfg: &Config,
+    cluster: &Cluster,
     control_url: &str,
     sessions: &mut tokio::task::JoinSet<()>,
     forwards: &mut tokio::task::JoinSet<()>,
@@ -245,6 +271,7 @@ async fn hold_sampled(
             supports_agent_reconnect: true,
             supports_native_sessions: true,
             supports_agent_tree: true,
+            supports_cluster: cluster.supported(),
         },
     )
     .await?;
@@ -295,6 +322,11 @@ async fn hold_sampled(
     let mut preparing = tokio::task::JoinSet::new();
     let mut policy = wire::resources::ResourcePolicy::default();
     let mut sampler = tokio::task::JoinSet::new();
+    // Older servers do not know the status frame: a plan received on this
+    // connection is what shows that this one does.
+    let mut plans = tokio::task::JoinSet::new();
+    let mut cluster_asked = false;
+    let mut cluster_changes = cluster.watch();
     let mut report = tokio::time::interval(Duration::from_secs(metrics_seconds.max(5)));
     // Report once immediately so the dashboard is populated before the first
     // interval elapses.
@@ -355,6 +387,12 @@ async fn hold_sampled(
                                 }
                             });
                         }
+                        wire::Control::ClusterPlan { plan } => {
+                            cluster_asked = true;
+                            let cluster = cluster.clone();
+                            // Taking on a plan asks Docker first; heartbeats go on.
+                            plans.spawn(async move { cluster.plan(*plan).await });
+                        }
                         wire::Control::Rejected { reason } => return Err(Rejected(reason).into()),
                         wire::Control::Welcome { .. } => {}
                     },
@@ -380,6 +418,13 @@ async fn hold_sampled(
             },
             result = sampler.join_next(), if !sampler.is_empty() => {
                 send(&mut socket, &result.context("metrics sampler disappeared")??).await?;
+            },
+            answered = plans.join_next(), if !plans.is_empty() => {
+                let status = answered.context("cluster plan disappeared")??;
+                send(&mut socket, &wire::Report::ClusterStatus { status }).await?;
+            },
+            status = cluster_changes.changed(), if cluster_asked => {
+                send(&mut socket, &wire::Report::ClusterStatus { status }).await?;
             },
             _ = sessions.join_next(), if !sessions.is_empty() => {},
             _ = forwards.join_next(), if !forwards.is_empty() => {},
@@ -469,6 +514,7 @@ mod tests {
         let running = tokio::spawn(async move {
             hold_sampled(
                 &cfg,
+                &Cluster::start(&cfg.state_dir),
                 &url,
                 &mut tokio::task::JoinSet::new(),
                 &mut tokio::task::JoinSet::new(),
