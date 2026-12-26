@@ -1224,6 +1224,16 @@ fn initialized_main_submodule_does_not_belong_to_the_linked_tree() {
 
 #[test]
 fn reftable_uses_git_for_head_and_receipts_and_checks_table_locks() {
+    let version = raw(Path::new("/"), &["--version"]);
+    let mut parts = version
+        .trim_start_matches("git version ")
+        .split('.')
+        .map(|part| part.parse::<u32>().unwrap_or(0));
+    // Older Git cannot create such a repository, so it cannot meet one either.
+    if (parts.next(), parts.next()) < (Some(2), Some(45)) {
+        eprintln!("skipped: {version} has no reftable support");
+        return;
+    }
     let mut f = Fixture::init(&["init", "-q", "--ref-format=reftable"]);
     let book = journal::load(&f.state).unwrap();
     assert_eq!(
