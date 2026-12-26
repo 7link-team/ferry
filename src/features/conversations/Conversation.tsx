@@ -95,6 +95,7 @@ interface Turn {
   error: string;
   /** Identity of the error message, for the action that answers it. */
   error_key?: string | null;
+  error_reset_at?: number;
   usage: import("./TurnActivity").TokenUsage | null;
   decisions: Record<string, Decision>;
   created_at?: number;
@@ -1579,7 +1580,12 @@ export function Conversation({
                             {(["failed", "interrupted", "timed_out", "cancelled"].includes(turn.state) || (turn.error && turn.state !== "waiting")) && (
                               <div data-turn-failure={turn.id} className="space-y-1.5">
                                 <p role="status" className="break-words text-sm text-destructive">
-                                  {turn.error || t(turn.state)}
+                                  {turn.error && turn.error_reset_at
+                                    ? commonText("conversations:usageLimitReset", {
+                                      error: turn.error,
+                                      time: formatDate(turn.error_reset_at * 1000, timezone, "datetime", i18n.language),
+                                    })
+                                    : turn.error || t(turn.state)}
                                 </p>
                                 {/* A conversation in a chosen directory does not move by itself; the user may. */}
                                 {turn.error_key === "conversations.hostUnavailable" && permissions.has("conversations.run") && turn.id === (data.kind === "group" ? data.turns.filter(item => item.agent_id === turn.agent_id).at(-1)?.id : lastTurn?.id) && (

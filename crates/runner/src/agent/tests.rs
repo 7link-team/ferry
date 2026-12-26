@@ -651,6 +651,78 @@ fn claude_limits_win_over_the_general_status() {
 }
 
 #[test]
+fn claude_usage_reset_belongs_to_the_rejected_session_window() {
+    let now = protocol::unix_seconds();
+    for (meter, status, reset, expected) in [
+        ("five_hour", "rejected", now + 3600, Some(now + 3600)),
+        ("seven_day", "rejected", now + 3600, None),
+        ("five_hour", "allowed", now + 3600, None),
+        ("five_hour", "rejected", now - 1, None),
+        ("five_hour", "rejected", now + 9 * 86400, None),
+    ] {
+        let mut p = protocol::Protocol::new(request(Runtime::Claude), "limits".into());
+        p.receive(json!({"type":"control_response","response":{"request_id":"initialize","subtype":"success"}})).unwrap();
+        for session in ["other-session", "session-a"] {
+            let frame = p
+                .receive(json!({"type":"rate_limit_event","session_id":session,
+                "rate_limit_info":{"status":status,"rateLimitType":meter,"resetsAt":reset}}))
+                .unwrap();
+            assert!(frame.events.is_empty());
+            if session == "other-session" {
+                p.receive(json!({"type":"system","subtype":"init","session_id":"session-a"}))
+                    .unwrap();
+            }
+        }
+        let end = p
+            .receive(
+                json!({"type":"result","session_id":"session-a","is_error":true,
+            "result":"You've hit your session limit"}),
+            )
+            .unwrap();
+        assert_eq!(end.done, Some(Outcome::Failed));
+        assert_eq!(p.cause, Some(FailureCause::UsageLimit));
+        assert_eq!(p.usage_reset(), expected, "{meter} {status} {reset}");
+    }
+}
+
+#[test]
+fn claude_usage_reset_line_requires_an_exact_time_and_zone() {
+    let now = 1_768_478_400; // 2026-01-15 12:00 UTC.
+    let reset = now + 5400;
+    for (line, expected) in [
+        ("Claude AI usage limit reached|1768483800", Some(reset)),
+        (
+            "You’ve hit your 5-hour limit · resets 1:30pm (UTC)",
+            Some(reset),
+        ),
+        (
+            "API Error: Request rejected (429) · Example Gateway: You've hit your session limit · resets Jan 15, 2026 at 1:30pm (UTC) (HTTP 429, rate_limit_error)",
+            Some(reset),
+        ),
+        ("You've hit your session limit · resets 1:30pm", None),
+        ("You've hit your session limit · resets 1:30pm (EST)", None),
+        (
+            "You've hit your session limit · resets Jan 14 at 1:30pm (UTC)",
+            None,
+        ),
+        (
+            "You've hit your session limit · resets Jan 24 at 1:30pm (UTC)",
+            None,
+        ),
+        (
+            "You've hit your session limit · resets 1:30pm (UTC) is just an example",
+            None,
+        ),
+        (
+            "API Error: Request rejected (429) · You've hit your session limit · resets 1:30pm (UTC) (HTTP 503)",
+            None,
+        ),
+    ] {
+        assert_eq!(protocol::claude_line_reset(line, now), expected, "{line}");
+    }
+}
+
+#[test]
 fn claude_late_retry_does_not_classify_the_current_turn() {
     let mut p = protocol::Protocol::new(request(Runtime::Claude), "current".into());
     p.receive(json!({"type":"control_response","response":{"request_id":"initialize","subtype":"success"}}))
@@ -695,6 +767,64 @@ fn codex() -> protocol::Protocol {
     )
     .unwrap();
     p
+}
+
+#[test]
+fn codex_usage_reset_requires_current_turn_and_an_exact_exhausted_window() {
+    let now = protocol::unix_seconds();
+    for (thread, turn, limit, primary, secondary, expected) in [
+        ("thread-a", "turn-a", "codex", 100, 99, Some(now + 3600)),
+        ("thread-a", "turn-a", "codex", 99, 90, None),
+        ("thread-a", "turn-a", "codex", 100, 100, None),
+        ("thread-a", "turn-a", "other", 100, 0, None),
+        ("thread-a", "turn-old", "codex", 100, 0, None),
+        ("thread-old", "turn-a", "codex", 100, 0, None),
+    ] {
+        let mut p = codex();
+        let step = p.receive(json!({"method":"account/rateLimits/updated","params":{
+            "threadId":thread,"turnId":turn,"rateLimits":{"limitId":limit,
+                "primary":{"usedPercent":primary,"windowDurationMins":300,"resetsAt":now+3600},
+                "secondary":{"usedPercent":secondary,"windowDurationMins":10080,"resetsAt":now+7200}}
+        }})).unwrap();
+        assert!(step.events.is_empty() && step.writes.is_empty());
+        let step = p
+            .receive(
+                json!({"method":"error","params":{"threadId":"thread-a","turnId":"turn-a",
+            "willRetry":false,"error":{"codexErrorInfo":"usageLimitExceeded"}}}),
+            )
+            .unwrap();
+        assert_eq!(step.done, Some(Outcome::Failed));
+        assert_eq!(p.cause, Some(FailureCause::UsageLimit));
+        assert_eq!(
+            p.usage_reset(),
+            expected,
+            "{thread} {turn} {limit} {primary} {secondary}"
+        );
+    }
+}
+
+#[test]
+fn codex_usage_reset_does_not_take_the_account_snapshot_before_the_turn() {
+    let mut p = protocol::Protocol::new(request(Runtime::Codex), "invocation".into());
+    p.receive(json!({"id":0,"result":{}})).unwrap();
+    p.receive(json!({"id":1,"result":{"thread":{"id":"thread-a"}}}))
+        .unwrap();
+    p.receive(json!({"method":"account/rateLimits/updated","params":{
+        "rateLimits":{"primary":{"usedPercent":100,"resetsAt":protocol::unix_seconds()+3600}}
+    }}))
+    .unwrap();
+    p.receive(
+        json!({"method":"turn/started","params":{"threadId":"thread-a","turn":{"id":"turn-a"}}}),
+    )
+    .unwrap();
+    p.receive(
+        json!({"method":"turn/completed","params":{"threadId":"thread-a","turn":{
+            "id":"turn-a","status":"failed","error":{"codexErrorInfo":"usageLimitExceeded"}
+        }}}),
+    )
+    .unwrap();
+    assert_eq!(p.cause, Some(FailureCause::UsageLimit));
+    assert_eq!(p.usage_reset(), None);
 }
 
 #[test]
@@ -1228,6 +1358,40 @@ fn fixture(mode: &str) -> Command {
     )
     .arg(mode);
     c
+}
+
+#[tokio::test]
+async fn codex_usage_reset_reaches_finished_without_native_error_text() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut req = request(Runtime::Codex);
+    req.cwd = directory.path().to_str().unwrap().into();
+    let (events, mut received) = mpsc::channel(8);
+    let (_input, inputs) = mpsc::channel(2);
+    let (_stop, cancel) = watch::channel(false);
+    let start = protocol::unix_seconds();
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(20),
+        run_command(req, fixture("usage-limit"), events, inputs, cancel),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(outcome, Outcome::Failed);
+    let mut last = None;
+    while let Some(event) = received.recv().await {
+        assert!(
+            !serde_json::to_string(&event)
+                .unwrap()
+                .contains("fixture-private")
+        );
+        last = Some(event);
+    }
+    assert!(matches!(last, Some(Event::Finished {
+        outcome: Outcome::Failed,
+        cause: Some(FailureCause::UsageLimit),
+        resets_at: Some(at),
+        ..
+    }) if (start + 3600..=protocol::unix_seconds() + 3600).contains(&at)));
 }
 
 #[tokio::test]

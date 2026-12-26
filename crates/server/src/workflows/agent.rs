@@ -700,6 +700,7 @@ impl Session<'_> {
                 outcome: value,
                 usage,
                 cause,
+                ..
             } => {
                 self.log.event(
                     "model_usage",

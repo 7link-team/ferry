@@ -824,6 +824,19 @@ async fn run_bound_command(
     } else {
         None
     };
+    let codex_clock_offset = (request.runtime == Runtime::Codex)
+        .then(|| {
+            let tz = command.as_std().get_envs().find(|(key, _)| *key == "TZ");
+            let host = || protocol::fixed_offset(&crate::timezone::detected());
+            match tz {
+                Some((_, Some(zone))) => {
+                    let offset = protocol::fixed_offset(zone.to_str()?)?;
+                    (!cfg!(windows) || host() == Some(offset)).then_some(offset)
+                }
+                Some((_, None)) | None => host(),
+            }
+        })
+        .flatten();
     let mut mcp = None;
     let mut _extension = None;
     let mut _runtime_policy = None;
@@ -1023,6 +1036,7 @@ async fn run_bound_command(
     let scope = uuid::Uuid::new_v4().to_string();
     let mut driver = protocol::Protocol::new(request.clone(), scope);
     driver.mcp_server = mcp;
+    driver.codex_clock_offset = codex_clock_offset;
     let result = {
         let execution = drive(
             &mut driver,
@@ -1093,6 +1107,9 @@ async fn run_bound_command(
                 usage: driver.usage(),
                 cause: (outcome == Outcome::Failed)
                     .then(|| driver.cause.unwrap_or(FailureCause::Unknown)),
+                resets_at: (outcome == Outcome::Failed)
+                    .then(|| driver.usage_reset())
+                    .flatten(),
             }),
         )
         .await;

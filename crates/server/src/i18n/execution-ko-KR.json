@@ -216,6 +216,7 @@
   "workflow.agentApproval": "AI 에이전트가 승인을 요청했습니다. 이 노드는 무인 읽기 전용 실행이므로 중지되었습니다.",
   "workflow.agentFailedCause": "AI 에이전트 실행이 완료되지 않았습니다: {cause}",
   "execution.cliFailed": "CLI 실행에 실패했습니다. 원인: {cause}",
+  "execution.cliFailedWithReset": "CLI 실행에 실패했습니다. 원인: {cause}. 초기화 시간은 {resets_at}입니다.",
   "workflow.agentCause.sign_in_required": "Runner 호스트에서 CLI에 로그인한 후 다시 시도하세요",
   "workflow.agentCause.organisation_denied": "조직이 모델 서비스에 대한 액세스를 거부했습니다",
   "workflow.agentCause.gateway_denied": "설정된 게이트웨이 또는 키가 거부되었습니다",

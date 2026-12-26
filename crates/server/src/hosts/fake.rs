@@ -409,6 +409,7 @@ impl HostChannel for Channel {
                     outcome: Outcome::Cancelled,
                     usage: None,
                     cause: None,
+                    resets_at: None,
                 })
                 .await;
         }

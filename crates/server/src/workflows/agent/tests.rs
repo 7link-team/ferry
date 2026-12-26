@@ -281,6 +281,7 @@ fn finished() -> AgentStep {
             ..Default::default()
         }),
         cause: None,
+        resets_at: None,
     })
 }
 
@@ -1315,6 +1316,7 @@ async fn an_approval_request_or_an_unfinished_run_fails_the_node() {
             outcome: Outcome::Failed,
             usage: None,
             cause: None,
+            resets_at: None,
         }),
     ]);
     let error = fixture.execute().await.unwrap_err();
@@ -1327,6 +1329,7 @@ fn turn_failure(cause: Option<FailureCause>) -> Vec<AgentStep> {
         outcome: Outcome::Failed,
         usage: None,
         cause,
+        resets_at: None,
     })]
 }
 
@@ -1375,6 +1378,7 @@ async fn retries_stop_at_the_limit_and_skip_lasting_failures() {
         outcome: Outcome::Cancelled,
         usage: None,
         cause: None,
+        resets_at: None,
     })]);
     assert!(fixture.execute().await.is_err());
     assert_eq!(fixture.requests().len(), 1);

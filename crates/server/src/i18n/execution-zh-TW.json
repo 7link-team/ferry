@@ -216,6 +216,7 @@
   "workflow.agentApproval": "智能體請求人工審批；該節點為無人值守唯讀執行，已終止。",
   "workflow.agentFailedCause": "智慧體執行未完成：{cause}",
   "execution.cliFailed": "CLI 執行失敗。原因：{cause}",
+  "execution.cliFailedWithReset": "CLI 執行失敗。原因：{cause}。重設時間為 {resets_at}。",
   "workflow.agentCause.sign_in_required": "請在 Runner 主機上登入 CLI 後重試",
   "workflow.agentCause.organisation_denied": "組織拒絕存取模型服務",
   "workflow.agentCause.gateway_denied": "設定的閘道或金鑰遭到拒絕",

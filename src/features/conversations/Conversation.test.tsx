@@ -4,7 +4,8 @@ import { createRoot } from "react-dom/client";
 import { Conversation, conversationTimeline } from "./Conversation";
 import * as apiModule from "../../shared/api/api";
 import { conversationText } from "./resource-config";
-import { workflowText } from "../../shared/i18n/i18n";
+import { WorkspaceTimezoneContext, formatDate } from "../../shared/timezone";
+import { commonText, i18n, workflowText } from "../../shared/i18n/i18n";
 
 type Message = Parameters<typeof conversationTimeline>[0][number];
 type Turn = Parameters<typeof conversationTimeline>[1][number];
@@ -244,6 +245,47 @@ it.each(["retry", "answer"])("recovers an interrupted conversation before %s wit
     await act(async()=>root.unmount());host.remove();mocked.mockRestore();
   }
 });
+
+it.each([{ reported: false, language: "en-US" }, { reported: true, language: "ms-MY" }])(
+  "shows only a reported usage reset in the conversation time zone ($reported, $language)",
+  async ({ reported, language }) => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    const resetAt = 1_800_000_000;
+    const timezone = "Asia/Kuala_Lumpur";
+    const failure = "The account reached its usage limit";
+    const failed = { ...turn("10"), state: "failed", prompt: "request", error: failure,
+      ...(reported ? { error_reset_at: resetAt } : {}) };
+    const row = {
+      id: "2", title: "Usage limit", kind: "private", state: "interrupted", viewer_id: "2", owner_id: "2",
+      can_manage: true, members: [], agents: [], messages: [], turns: [failed], version: 1,
+      config: { name: "Agent", runtime: "codex", model: "", cwd: "/tmp/test" },
+      binding: { execution_user: "user", canonical_directory: "/tmp/test" },
+    };
+    const mocked = vi.spyOn(apiModule, "api").mockImplementation(async path => /\/(events|live)\?|\/runs$/.test(String(path))
+      ? { items: [], next: 0, has_more: false } as never : structuredClone(row) as never);
+    const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+    const previousLanguage = i18n.language;
+    try {
+      await act(async () => {
+        await i18n.changeLanguage(language);
+        root.render(
+          <WorkspaceTimezoneContext.Provider value={timezone}>
+            <Conversation workspace="1" id="2" permissions={new Set(["conversations.read", "conversations.run"])} />
+          </WorkspaceTimezoneContext.Provider>,
+        );
+      });
+      const error = host.querySelector('[data-turn-failure="10"] p[role="status"]');
+      const time = formatDate(resetAt * 1000, timezone, "datetime", i18n.language);
+      expect(error?.textContent).toBe(reported ? commonText("conversations:usageLimitReset", { error: failure, time }) : failure);
+      if (reported) expect(error?.textContent).toContain(time);
+      expect(mocked.mock.calls.every(([, options]) => !options?.method || options.method === "GET")).toBe(true);
+    } finally {
+      await act(async () => { root.unmount(); await i18n.changeLanguage(previousLanguage); });
+      host.remove(); mocked.mockRestore(); vi.unstubAllGlobals();
+    }
+  },
+);
 
 it("shows the bound host, platform notices, and offers another host when a chosen directory's host is down", async () => {
   Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT:true});

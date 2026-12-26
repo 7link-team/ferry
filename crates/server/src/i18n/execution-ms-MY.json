@@ -216,6 +216,7 @@
   "workflow.agentApproval": "Ejen AI meminta kelulusan. Nod ini berjalan tanpa pengawasan dan baca sahaja, jadi ia dihentikan.",
   "workflow.agentFailedCause": "Pelaksanaan ejen AI tidak selesai: {cause}",
   "execution.cliFailed": "Pelaksanaan CLI gagal. Sebab: {cause}",
+  "execution.cliFailedWithReset": "Pelaksanaan CLI gagal. Sebab: {cause}. Had ditetapkan semula pada {resets_at}.",
   "workflow.agentCause.sign_in_required": "log masuk ke CLI pada hos Runner dan cuba lagi",
   "workflow.agentCause.organisation_denied": "organisasi menolak akses kepada perkhidmatan model",
   "workflow.agentCause.gateway_denied": "get laluan atau kunci yang dikonfigurasikan telah ditolak",

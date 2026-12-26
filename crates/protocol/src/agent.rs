@@ -474,6 +474,9 @@ pub enum Event {
         /// absent on success and from older Runners.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cause: Option<FailureCause>,
+        /// Unix seconds for the usage limit that ended this turn.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resets_at: Option<u64>,
     },
 }
 
@@ -497,6 +500,44 @@ impl Event {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn finished_reset_is_backward_compatible() {
+        #[derive(Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum OldEvent {
+            Finished {
+                outcome: Outcome,
+                cause: Option<FailureCause>,
+            },
+        }
+
+        let old = serde_json::json!({"type":"finished","outcome":"failed","usage":null,"cause":"usage_limit"});
+        let event: Event = serde_json::from_value(old.clone()).unwrap();
+        assert!(matches!(
+            event,
+            Event::Finished {
+                resets_at: None,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_value(&event).unwrap(), old);
+
+        let mut new = old;
+        new["resets_at"] = serde_json::json!(1_800_000_000);
+        let event: Event = serde_json::from_value(new.clone()).unwrap();
+        assert!(matches!(
+            event,
+            Event::Finished {
+                resets_at: Some(1_800_000_000),
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_value(event).unwrap(), new);
+        let OldEvent::Finished { outcome, cause } = serde_json::from_value(new).unwrap();
+        assert_eq!(outcome, Outcome::Failed);
+        assert_eq!(cause, Some(FailureCause::UsageLimit));
+    }
 
     #[test]
     fn approval_parent_is_optional() {

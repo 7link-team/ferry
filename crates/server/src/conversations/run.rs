@@ -1311,14 +1311,34 @@ pub(super) fn mark_ended_undecided(turn: &mut turns::Model) {
     }
 }
 
-fn cli_failure(cause: Option<FailureCause>) -> Option<String> {
+fn cli_failure(cause: Option<FailureCause>, resets_at: Option<u64>) -> Option<String> {
     let cause = cause.filter(|cause| *cause != FailureCause::Unknown)?;
-    Some(crate::i18n::store_message(
-        &Message::new("execution.cliFailed").with_message(
-            "cause",
-            Message::new(format!("workflow.agentCause.{}", cause.key())),
-        ),
-    ))
+    let mut message = Message::new("execution.cliFailed").with_message(
+        "cause",
+        Message::new(format!("workflow.agentCause.{}", cause.key())),
+    );
+    if let Some(at) = resets_at
+        .filter(|_| cause == FailureCause::UsageLimit)
+        .and_then(|at| i64::try_from(at).ok())
+        .and_then(|at| chrono::DateTime::from_timestamp(at, 0))
+    {
+        message.key = "execution.cliFailedWithReset".into();
+        message = message.with(
+            "resets_at",
+            at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        );
+    }
+    Some(crate::i18n::store_message(&message))
+}
+
+pub(super) fn cli_failure_reset(message: &Message) -> Option<u64> {
+    if message.key != "execution.cliFailedWithReset"
+        || message.children.get("cause")?.key != "workflow.agentCause.usage_limit"
+    {
+        return None;
+    }
+    let at = chrono::DateTime::parse_from_rfc3339(message.params.get("resets_at")?).ok()?;
+    u64::try_from(at.timestamp()).ok()
 }
 
 pub(super) async fn finish(
@@ -1360,9 +1380,12 @@ pub(super) async fn finish(
     }
     .into();
     let unexplained = failure.is_empty() && matches!(outcome, Some(Outcome::Failed));
-    current.error = if crate::i18n::decode_stored(failure)
-        .is_some_and(|message| message.key == "execution.cliFailed")
-    {
+    current.error = if crate::i18n::decode_stored(failure).is_some_and(|message| {
+        matches!(
+            message.key.as_str(),
+            "execution.cliFailed" | "execution.cliFailedWithReset"
+        )
+    }) {
         failure.into()
     } else if managed && (!failure.is_empty() || unexplained) {
         crate::i18n::store_message(&Message::new("conversationExecution.failed"))
@@ -1994,10 +2017,10 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                 }
                 continue;
             }
-            if let Event::Finished { outcome: value, cause, .. } = &event {
+            if let Event::Finished { outcome: value, cause, resets_at, .. } = &event {
                 outcome = Some(*value);
                 if *value == Outcome::Failed && failure.is_empty()
-                    && let Some(message) = cli_failure(*cause)
+                    && let Some(message) = cli_failure(*cause, *resets_at)
                 {
                     failure = message;
                 }
@@ -2232,14 +2255,50 @@ mod write_tests {
 
     #[test]
     fn typed_cli_failure_is_localized_before_conversation_storage() {
-        let stored = cli_failure(Some(FailureCause::HandshakeTimeout)).unwrap();
+        let stored = cli_failure(Some(FailureCause::HandshakeTimeout), None).unwrap();
         let message = crate::i18n::decode_stored(&stored).unwrap();
         assert_eq!(message.key, "execution.cliFailed");
         assert_eq!(
             message.children["cause"].key,
             "workflow.agentCause.handshake_timeout"
         );
-        assert!(cli_failure(Some(FailureCause::Unknown)).is_none());
+        assert!(cli_failure(Some(FailureCause::Unknown), None).is_none());
+    }
+
+    #[tokio::test]
+    async fn usage_reset_uses_existing_failure_storage_and_turn_view() {
+        let (_dir, s, id) = seeded().await;
+        let turn = sent(&s, id, "usage reset").await;
+        let (row, _, owner) = claim(&s, turn).await.unwrap().unwrap();
+        let reset = 1_800_000_000;
+        let usage_error = cli_failure(Some(FailureCause::UsageLimit), Some(reset)).unwrap();
+        finish(&s, &row, &owner, Some(Outcome::Failed), &usage_error, true)
+            .await
+            .unwrap();
+        let mut row = turns::Entity::find_by_id(row.id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        let view = super::super::view_turn(&row);
+        assert_eq!(view["error_reset_at"], reset);
+        let current_error = cli_failure(Some(FailureCause::UsageLimit), None).unwrap();
+        assert_eq!(
+            view["error"],
+            crate::i18n::render_stored(crate::i18n::current_locale(), &current_error)
+        );
+        row.error = current_error;
+        assert!(
+            super::super::view_turn(&row)
+                .get("error_reset_at")
+                .is_none()
+        );
+        row.error = cli_failure(Some(FailureCause::RateLimited), Some(reset)).unwrap();
+        assert!(
+            super::super::view_turn(&row)
+                .get("error_reset_at")
+                .is_none()
+        );
     }
 
     fn delta(text: &str, parent: Option<&str>) -> Event {
@@ -2356,6 +2415,7 @@ mod write_tests {
             outcome: Outcome::Completed,
             usage: None,
             cause: None,
+            resets_at: None,
         });
         for event in pieces {
             if buffered {
