@@ -1,0 +1,26 @@
+{
+  "name": "node-not-found",
+  "input": {
+    "turn": {
+      "id": "1",
+      "state": "running"
+    },
+    "events": [
+      {
+        "sequence": 1,
+        "turn_id": "1",
+        "created_at": 1000,
+        "event": {
+          "type": "tool",
+          "item_id": "a",
+          "state": "finished",
+          "name": "Agent"
+        }
+      }
+    ],
+    "node_id": "sub:1:missing"
+  },
+  "expected": {
+    "found": false
+  }
+}

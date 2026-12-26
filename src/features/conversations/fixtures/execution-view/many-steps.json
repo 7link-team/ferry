@@ -1,0 +1,31 @@
+{
+  "name": "many-steps",
+  "input": {
+    "turn": {
+      "id": "1",
+      "state": "completed"
+    },
+    "events": [],
+    "node_id": "turn:1",
+    "generate": {
+      "count": 5000,
+      "template": {
+        "sequence": "{n}",
+        "turn_id": "1",
+        "created_at": "{n}",
+        "event": {
+          "type": "tool",
+          "item_id": "c{n}",
+          "state": "finished",
+          "name": "Bash"
+        }
+      }
+    }
+  },
+  "expected": {
+    "counts": {
+      "command": 5000
+    },
+    "row_count": 1
+  }
+}

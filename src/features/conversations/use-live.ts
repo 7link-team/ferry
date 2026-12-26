@@ -39,14 +39,37 @@ interface LiveResponse {
   has_more: boolean;
 }
 
+/** Pages are conversation-wide. A finished turn from a complete prefix stays complete. */
+export function turnHasMoreEvents(
+  turn: { created_at?: number },
+  events: readonly LiveEvent[],
+  oldest: LiveEvent | undefined,
+  paging: boolean,
+  alreadyComplete: boolean,
+) {
+  const missingPrefix = !!oldest && oldest.sequence > 1
+    && (turn.created_at == null || oldest.created_at == null || turn.created_at <= oldest.created_at);
+  if (missingPrefix) return true;
+  if (alreadyComplete || events.some(({ event }) => event.type === "finished")) return false;
+  return paging;
+}
+
 /** Active run nodes and new events from `/live`; details only when they change. */
-export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNode[]; connection: string; truncated: boolean } {
+export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNode[]; connection: string; truncated: boolean; historyPending: boolean } {
   const [nodes, setNodes] = useState<RunNode[]>([]);
   const [truncated, setTruncated] = useState(false);
   const [connection, setConnection] = useState("");
+  const [history, setHistory] = useState({ endpoint, pending: true });
   const latest = useRef(options);
   latest.current = options;
   useEffect(() => {
+    let historyPending = true;
+    setHistory({ endpoint, pending: true });
+    const paging = (pending: boolean) => {
+      if (historyPending === pending) return;
+      historyPending = pending;
+      setHistory({ endpoint, pending });
+    };
     let controller = new AbortController();
     let stream: EventSource | undefined;
     let poll: ReturnType<typeof setTimeout> | undefined;
@@ -107,6 +130,7 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
       }
       if (fresh.length) onEvents(fresh);
       if (next > cursor.current) {
+        paging(true);
         fillThrough = Math.max(fillThrough, next);
         if (!filling) void fill();
       }
@@ -115,6 +139,7 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
     async function fill() {
       if (filling) return;
       filling = true;
+      paging(true);
       const { signal } = controller;
       try {
         while (true) {
@@ -123,7 +148,11 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
           if (signal.aborted) return;
           take(page.items, page.next);
           const current = latest.current.cursor.current;
-          if (current === after || (!page.has_more && current >= fillThrough)) break;
+          if (!page.has_more && current >= fillThrough) {
+            paging(false);
+            break;
+          }
+          if (current === after) break;
         }
       } catch (cause) {
         if (!signal.aborted) failure(cause);
@@ -154,6 +183,7 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
       try {
         const live = await api<LiveResponse>(`${endpoint}/live?after=${latest.current.cursor.current}`, { signal });
         if (signal.aborted) return;
+        if (live.has_more) paging(true);
         const active = live.nodes ?? [];
         running = active.some(node => RUNNING.includes(node.state));
         // An unchanged answer keeps the same array, so nothing re-renders.
@@ -170,6 +200,7 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
         }
         take(live.items ?? [], live.next);
         if (live.has_more) void fill();
+        else if (!filling && latest.current.cursor.current >= live.next) paging(false);
         setConnection("");
         if (!stream && typeof EventSource !== "undefined" && reconnect === undefined) {
           reconnect = setTimeout(connect, backoff);
@@ -231,13 +262,17 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
             cancelReads();
             revision = null;
             latest.current.cursor.current = 0;
+            paging(true);
             latest.current.onReset();
             void refresh();
             return;
           }
           if (!reading) schedule();
         } else if (page.reset) return;
+        if (page.has_more) paging(true);
         const fresh = take(page.items, page.next);
+        // The stream sends its next page while has_more is true. Only a gap needs an HTTP fill.
+        if (!page.has_more && !filling && latest.current.cursor.current >= page.next) paging(false);
         if (tools === undefined && fresh.some(item => item.event.type !== "text")) {
           tools = setTimeout(refresh, 2000);
         }
@@ -259,5 +294,5 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
       close();
     };
   }, [endpoint]);
-  return { nodes, connection, truncated };
+  return { nodes, connection, truncated, historyPending: history.endpoint !== endpoint || history.pending };
 }

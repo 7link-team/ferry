@@ -52,7 +52,8 @@ it("loads the whole tree, shows the selected node and switches on click", async 
   expect(calls).toHaveBeenCalledWith(expect.stringMatching(/\/runs\?root=m1$/), expect.anything());
   expect(host.querySelector('[data-thread-node="turn:1"]')!.getAttribute("aria-current")).toBe("true");
   expect(host.textContent).toContain("main thread words");
-  expect(host.textContent).not.toContain("inner.rs");
+  expect(host.textContent).toContain("inner.rs");
+  expect(host.querySelector('[data-execution-step="t:s1"]')).toBeNull();
   await act(async () => (host.querySelector('[data-thread-node="sub:1:task"]') as HTMLButtonElement).click());
   expect(props.onSelect).toHaveBeenCalledWith("sub:1:task");
 });
@@ -173,6 +174,26 @@ it("stops following when the reader scrolls up and offers a way back", async () 
   await act(async () => back.click());
   expect(top).toBe(1000);
   expect(button(text("backToLatest"))).toBeUndefined();
+});
+
+it("V5 restores each node's scroll position when switching threads", async () => {
+  api(() => ({ items: [], next: null, has_more: false }));
+  const props = await mount();
+  const body = host.querySelector<HTMLElement>("[data-thread-body]")!;
+  Object.defineProperty(body, "scrollHeight", { value: 1000 });
+  Object.defineProperty(body, "clientHeight", { value: 300 });
+  const switchTo = (node: string) => act(async () => root.render(<RunThreadPanel {...props} node={node} />));
+  const scrollTo = (top: number) => act(async () => {
+    body.scrollTop = top;
+    body.dispatchEvent(new Event("scroll"));
+  });
+  await scrollTo(655);
+  await switchTo("sub:1:task");
+  await scrollTo(123);
+  await switchTo("turn:1");
+  expect(body.scrollTop).toBe(655);
+  await switchTo("sub:1:task");
+  expect(body.scrollTop).toBe(123);
 });
 
 it("closes from its close button", async () => {
