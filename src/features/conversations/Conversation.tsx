@@ -16,9 +16,13 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type R
 import { addEarlier, beforeMessage, readEarlier, withEarlier, type EarlierPages } from "./history-pages";
 import { MessageSearch, type SearchHit } from "./MessageSearch";
 import { api, ApiError, errorText } from "../../shared/api/api";
-import { useLive } from "./use-live";
+import { turnHasMoreEvents, useLive } from "./use-live";
 import { NodeTimeline } from "./NodeTimeline";
 import { buildForest, withApprovers, type LiveEvent, type RunNode } from "./run-tree";
+import { createExecutionViewCache } from "./execution-view";
+import { executionRunNodes, type ExecutionTarget } from "./ExecutionRows";
+import { executionOpenKey, useExecutionOpen } from "./execution-open";
+import { BackgroundStrip, backgroundItems } from "./BackgroundStrip";
 import { RunTreeBlock } from "./RunTreeBlock";
 import { RunStatusBar } from "./RunStatusBar";
 import { RunThreadPanel } from "./RunThreadPanel";
@@ -195,11 +199,7 @@ const runUrl = (view: { root: string; node: string } | undefined) => {
 };
 const fetchConversation = (endpoint: string, init?: RequestInit) =>
   api<ConversationData>(endpoint, init).then(row => normalizeRoom(row));
-interface Event {
-  sequence: number;
-  turn_id: string;
-  event: ActivityEvent & { text?: string; replace?: boolean };
-}
+type Event = LiveEvent;
 export interface ConversationSnapshot {
   id: string;
   data: ConversationData;
@@ -539,6 +539,15 @@ export function Conversation({
   }, [id, data, attention.count, onPendingChange]);
   const scroll = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
+  const followPaused = useRef(false);
+  const stopExecutionFollow = () => {
+    followPaused.current = true;
+    follow.current = false;
+  };
+  const executionCache = useMemo(() => createExecutionViewCache(), [endpoint, data?.viewer_id]);
+  const completeTurns = useMemo(() => new Set<string>(), [executionCache]);
+  const executionOpen = useExecutionOpen(data ? executionOpenKey(data.viewer_id, endpoint) : undefined);
+  const runScroll = useMemo(() => new Map<string, number>(), [executionCache]);
   const readCursor = useRef("");
   const lastMessage = data?.messages.at(-1)?.id;
   const executing = !!data?.turns.some((turn) => active(turn.state));
@@ -612,8 +621,12 @@ export function Conversation({
       const contiguous = withEarlier(row, bridge);
       setRawData((current) => withEarlier(contiguous, earlier.current, current?.id === row.id ? current : undefined));
     },
-    onEvents: (fresh) => setEvents((old) => [...old, ...(fresh as Event[])]),
-    onReset: () => setEvents([]),
+    onEvents: (fresh) => setEvents((old) => [...old, ...fresh]),
+    onReset: () => {
+      executionCache.clear();
+      completeTurns.clear();
+      setEvents([]);
+    },
     onLost: () => {
       earlierRequest.current?.abort();
       earlierRequest.current = undefined;
@@ -624,6 +637,8 @@ export function Conversation({
       setDestination(undefined);
       setSearchOpen(false);
       earlier.current = undefined;
+      executionCache.clear();
+      completeTurns.clear();
       setData(undefined);
       setEvents([]);
       cursor.current = 0;
@@ -667,35 +682,102 @@ export function Conversation({
     () => (data ? withApprovers(liveFeed.nodes, data.turns, data.members ?? [], data.viewer_id) : liveFeed.nodes),
     [liveFeed.nodes, data],
   );
+  const indexes = useMemo(() => {
+    const nodes = new Map<string, RunNode[]>();
+    for (const node of [...listed, ...liveNodes]) {
+      let list = nodes.get(node.turn_id);
+      if (!list) nodes.set(node.turn_id, list = []);
+      list.push(node);
+    }
+    return new Map((data?.turns ?? []).map(turn => {
+      const items = turnLive.get(turn.id) ?? [];
+      const has_more = turnHasMoreEvents(turn, items, events[0], liveFeed.historyPending, completeTurns.has(turn.id));
+      return [turn.id, executionCache.index({ turn, events: items, has_more, nodes: nodes.get(turn.id) ?? [] })];
+    }));
+  }, [completeTurns, data?.turns, events, executionCache, listed, liveFeed.historyPending, liveNodes, turnLive]);
+  useEffect(() => {
+    if (liveFeed.historyPending) return;
+    for (const turn of data?.turns ?? []) {
+      if (turnLive.get(turn.id)?.length && !active(turn.state) && turn.state !== "held" && !indexes.get(turn.id)?.partial) {
+        completeTurns.add(turn.id);
+      }
+    }
+  }, [completeTurns, data?.turns, indexes, liveFeed.historyPending, turnLive]);
+  const knownNodes = useMemo(() => {
+    const server = new Map([...listed, ...liveNodes].map(node => [node.id, node]));
+    const nodes = new Map(server);
+    for (const turn of data?.turns ?? []) {
+      const index = indexes.get(turn.id);
+      if (!index || !turnLive.get(turn.id)?.length) continue;
+      const serverRoot = nodes.get(index.root);
+      const root = serverRoot ? { ...serverRoot, state: turn.state } : {
+        id: index.root, kind: "turn" as const, parent: null, turn_id: turn.id,
+        root_message_id: data?.kind === "private" ? turn.id : turn.message_id ?? turn.id,
+        agent_name: data?.agents.find(agent => agent.id === turn.agent_id)?.name ?? data?.config.name ?? "",
+        state: turn.state, current: null, waiting: null,
+        steps: index.nodes.get(index.root)?.steps.length ?? 0, steer: false,
+        started_at: turn.created_at ?? 0, updated_at: turn.updated_at ?? turn.created_at ?? 0,
+      };
+      nodes.set(root.id, root);
+      if (!index.partial) {
+        for (const [id, child] of nodes) if (child.kind === "subagent" && child.turn_id === turn.id) nodes.delete(id);
+      }
+      for (const child of executionRunNodes(index, root, server)) nodes.set(child.id, child);
+    }
+    return nodes;
+  }, [data?.agents, data?.config.name, data?.kind, data?.turns, indexes, listed, liveNodes, turnLive]);
   const forest = useMemo(() => {
-    const live = new Set(liveNodes.map((node) => node.root_message_id));
-    return buildForest([...listed.filter((node) => !live.has(node.root_message_id)), ...liveNodes]);
-  }, [listed, liveNodes]);
+    return buildForest([...knownNodes.values()]);
+  }, [knownNodes]);
+  const background = useMemo(() => [...indexes.values()].flatMap(backgroundItems), [indexes]);
   // The open run thread lives in the address (?run=<root>&node=<node>), so
   // reload, share and the phone's back button all work.
   const [runView, setRunView] = useState(readRunView);
+  const [runTarget, setRunTarget] = useState<ExecutionTarget>();
+  const runAnchor = useRef<{ top: number; focus: HTMLElement | null }>(undefined);
   useEffect(() => {
-    const sync = () => setRunView(readRunView());
+    const sync = () => {
+      setRunTarget(undefined);
+      setRunView(readRunView());
+    };
     window.addEventListener("popstate", sync);
     return () => window.removeEventListener("popstate", sync);
   }, []);
-  const openRun = (nodeId: string) => {
-    const node = [...listed, ...liveFeed.nodes].find((item) => item.id === nodeId);
+  useLayoutEffect(() => {
+    const anchor = runAnchor.current;
+    if (runView || !anchor) return;
+    runAnchor.current = undefined;
+    if (scroll.current) scroll.current.scrollTop = anchor.top;
+    if (anchor.focus?.isConnected) anchor.focus.focus({ preventScroll: true });
+    else scroll.current?.focus({ preventScroll: true });
+  }, [runView]);
+  const openRun = (nodeId: string, step?: string) => {
+    const node = knownNodes.get(nodeId);
     if (!node) return;
     const view = { root: node.root_message_id, node: nodeId };
     if (runView) history.replaceState(history.state, "", runUrl(view));
-    else history.pushState({ ...(history.state ?? {}), ferryRun: true }, "", runUrl(view));
+    else {
+      runAnchor.current = {
+        top: scroll.current?.scrollTop ?? 0,
+        focus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+      };
+      stopExecutionFollow();
+      history.pushState({ ...(history.state ?? {}), ferryRun: true }, "", runUrl(view));
+    }
+    setRunTarget(step ? { node: nodeId, step } : undefined);
     setRunView(view);
   };
   const selectRunNode = (nodeId: string) => {
     if (!runView) return;
     const view = { root: runView.root, node: nodeId };
     history.replaceState(history.state, "", runUrl(view));
+    setRunTarget(undefined);
     setRunView(view);
   };
   const closeRun = () => {
     if ((history.state as { ferryRun?: boolean } | null)?.ferryRun) history.back();
     else history.replaceState(history.state, "", runUrl(undefined));
+    setRunTarget(undefined);
     setRunView(undefined);
   };
   useEffect(() => {
@@ -1106,6 +1188,36 @@ export function Conversation({
     <div className="flex shrink-0 items-center gap-2 border-b px-2 py-1 md:hidden">{navigationAction}<div className="ml-auto flex min-w-0 flex-wrap items-center gap-1">{appActions}</div></div>
     {connection ? <p role="alert">{connection}</p> : <LoadingSkeleton variant="form" />}
   </>;
+  const executionApproval = (turn: Turn) => (request: string) => {
+    const decision = turn.decisions[request];
+    if (!decision || decision.tool === "ferry_ask_user" || !liveDecision(turn, decision)) return null;
+    return <PendingDecisionCard key={request} request={request} decision={decision}
+      canDecide={runnable && turn.owner_id === data.viewer_id}
+      ownerName={data.members.find(member => member.id === turn.owner_id)?.name || t("member")}
+      busy={busy}
+      onDecide={allow => void act(`/turns/${turn.id}/decisions`, { request_id: request, allow },
+        () => updateDecision(turn.id, request, { decision: allow }))} />;
+  };
+  const executionQuestion = (turn: Turn) => (request: string) => {
+    const decision = turn.decisions[request];
+    if (!decision || decision.tool !== "ferry_ask_user") return null;
+    return <QuestionCard key={request} request={request} decision={decision}
+      canAnswer={turn.owner_id === data.viewer_id && permissions.has("conversations.run")}
+      busy={busy} executing={active(turn.state)} onAnswer={async response => {
+        setBusy(true);
+        try {
+          if (response.action === "continue") await recoverInterruptedConversation();
+          await api(endpoint + `/turns/${turn.id}/question-answers`, {
+            method: "POST", body: JSON.stringify({ request_id: request, ...response }),
+          });
+          decisionRevision.current++;
+        } finally {
+          const latest = await fetchConversation(endpoint).catch(() => undefined);
+          if (latest) setData(latest);
+          setBusy(false);
+        }
+      }} />;
+  };
   const managementActions = <>
             <ConversationApproval showLabel endpoint={endpoint} mode={data.config.approval_mode??"request"} version={data.version} canManage={!!data.can_manage&&permissions.has("conversations.update")} executing={executing} onSaved={(mode,version)=>setData(old=>old?{...old,version,config:{...old.config,approval_mode:mode}}:old)}/>
             {data.can_manage && permissions.has("conversations.update") && <ConversationAppearance showLabel endpoint={endpoint} value={data.config.appearance} canUpload={permissions.has("conversations.run") && data.state === "active"} onSaved={appearance => setData(old => old ? { ...old, config: { ...old.config, appearance } } : old)} />}
@@ -1349,11 +1461,15 @@ export function Conversation({
         ref={scroll}
         onScroll={() => {
           const node = scroll.current!;
+          if (followPaused.current) return;
           follow.current =
             node.scrollHeight - node.scrollTop - node.clientHeight < 80;
           if (follow.current) setNewBelow(false);
         }}
-        className="conversation-feed min-h-0 flex-1 overflow-auto overscroll-contain [overflow-anchor:none] px-2 pb-6 pt-3 sm:px-6"
+        onWheel={() => { followPaused.current = false; }}
+        onTouchMove={() => { followPaused.current = false; }}
+        tabIndex={-1}
+        className="conversation-feed min-h-0 flex-1 overflow-auto overscroll-contain [overflow-anchor:none] px-2 pb-6 pt-3 motion-reduce:[&_svg]:animate-none [&_[data-run-tree]_button]:min-h-11 [&_[data-run-done]]:min-h-11 [&_[data-run-node]_.tabular-nums]:inline sm:px-6"
         aria-label={t("messages")}
       >
         <div className={`mx-auto w-full max-w-4xl ${!data.turns.length && !data.messages.length ? "flex min-h-full flex-col" : ""}`}>
@@ -1457,6 +1573,17 @@ export function Conversation({
               const reply = m?.role === "assistant" ? m : undefined;
               // While a reply runs and its events are here, show them as they happen.
               const running = !!turn && m?.role !== "user" && active(turn.state) && !!turnLive.get(turn.id)?.length;
+              const turnIndex = turn ? indexes.get(turn.id) : undefined;
+              const turnHistory = turn ? turnLive.get(turn.id) : undefined;
+              const compactExecution = !!turn && !active(turn.state) && turn.state !== "held";
+              const inlineText = running && turnIndex?.nodes.get(turnIndex.root)?.breaks.some(row => row.type === "text");
+              const execution = turn && m?.role !== "user" && turnIndex && !!turnHistory?.length ? (
+                <NodeTimeline nodeId={turnIndex.root} index={turnIndex} events={turnHistory} endpoint={endpoint}
+                  streaming={running} compact={compactExecution}
+                  excerptText={!running && !!reply && !reply.retracted_at}
+                  openState={executionOpen} onInteraction={stopExecutionFollow} onOpenNode={openRun}
+                  renderApproval={compactExecution ? undefined : executionApproval(turn)} renderQuestion={executionQuestion(turn)} />
+              ) : null;
               const items =
                 (m?.role !== "user" && turn ? turnItems.get(turn.id) : undefined) ?? NO_ITEMS;
               return (
@@ -1595,7 +1722,8 @@ export function Conversation({
                       )}
                       <div className="space-y-3">
                         {turn?.purpose === "introduction" && <p data-model-introduction className="text-xs text-muted-foreground">{t("modelIntroduction")}</p>}
-                        {reply && !reply.retracted_at && !running && (
+                        {!running && execution}
+                        {reply && !reply.retracted_at && !inlineText && (
                           <div
                             data-agent-text
                             className="min-w-0 text-sm leading-relaxed break-words"
@@ -1625,42 +1753,16 @@ export function Conversation({
                           const turnActivity = turnEvents.get(turn.id) ?? NO_EVENTS;
                           const hasDetails = !!turnActivity.length || !!items.size || !!turn.usage || Object.values(turn.decisions).some((decision) => decision.decision !== null || turn.state !== "running");
                           const counts = timelineSummary(turnActivity, turn.decisions, turn);
-                          const card = ([request, decision]: (typeof live)[number]) => (
-                            <PendingDecisionCard
-                              key={request}
-                              request={request}
-                              decision={decision}
-                              canDecide={runnable && owner}
-                              ownerName={ownerName}
-                              busy={busy}
-                              onDecide={(allow) => void act(`/turns/${turn.id}/decisions`, { request_id: request, allow }, () => updateDecision(turn.id, request, { decision: allow }))}
-                            />
-                          );
-                          const placed = running
-                            ? new Set((turnLive.get(turn.id) ?? []).flatMap(({ event }) => event.type === "approval" && event.request_id ? [event.request_id] : []))
+                          const placed = execution && !compactExecution
+                            ? new Set(turnIndex?.nodes.get(turnIndex.root)?.waiting.map(id => id.slice(2)))
                             : new Set<string>();
                           return (
                             <>
-                              {running && (
-                                <NodeTimeline nodeId={`turn:${turn.id}`} events={turnLive.get(turn.id)!} endpoint={endpoint} streaming
-                                  renderApproval={(request) => { const found = live.find(([id]) => id === request); return found ? card(found) : null; }} />
-                              )}
-                              {questions.map(([request,decision])=><QuestionCard key={request} request={request} decision={decision} canAnswer={owner&&permissions.has("conversations.run")} busy={busy} executing={active(turn.state)} onAnswer={async response=>{
-                                setBusy(true);
-                                try {
-                                  if (response.action === "continue") await recoverInterruptedConversation();
-                                  await api(endpoint + `/turns/${turn.id}/question-answers`, {
-                                    method: "POST",
-                                    body: JSON.stringify({ request_id: request, ...response }),
-                                  });
-                                  decisionRevision.current++;
-                                } finally {
-                                  const latest = await fetchConversation(endpoint).catch(() => undefined);
-                                  if (latest) setData(latest);
-                                  setBusy(false);
-                                }
-                              }}/>) }
-                              {live.filter(([request]) => !placed.has(request)).map(card)}
+                              {running && execution}
+                              {questions.filter(([request]) => !execution || !turnIndex?.nodes.get(turnIndex.root)?.steps.some(
+                                ({ id, step }) => id === "r:" + request && step.kind === "question",
+                              )).map(([request]) => executionQuestion(turn)(request))}
+                              {live.filter(([request]) => !placed.has(request)).map(([request]) => executionApproval(turn)(request))}
                               {ended.map(([request, decision]) => (
                                 <EndedDecisionCard
                                   key={request}
@@ -1914,6 +2016,7 @@ export function Conversation({
           size="sm"
           className="shrink-0 self-center shadow-sm"
           onClick={() => {
+            followPaused.current = false;
             follow.current = true;
             setNewBelow(false);
             scroll.current?.scrollTo({
@@ -1937,8 +2040,16 @@ export function Conversation({
           endpoint={endpoint}
           root={runView.root}
           node={runView.node}
-          nodes={[...listed, ...liveNodes]}
-          events={events as LiveEvent[]}
+          nodes={[...knownNodes.values()]}
+          events={events}
+          indexes={indexes}
+          turnEvents={turnLive}
+          openState={executionOpen}
+          target={runTarget}
+          scrollPositions={runScroll}
+          onOpenNode={openRun}
+          approval={turnId => { const turn = data.turns.find(item => item.id === turnId); return turn ? executionApproval(turn) : () => null; }}
+          question={turnId => { const turn = data.turns.find(item => item.id === turnId); return turn ? executionQuestion(turn) : () => null; }}
           canAct={(turnId) => permissions.has("conversations.run") && data.turns.find((turn) => turn.id === turnId)?.owner_id === data.viewer_id}
           reassignAgents={data.agents.filter(agent => agent.state === "active" && !blockedTargets([agent.id])).map(agent => ({ id: agent.room_agent_id ?? agent.id, name: agent.name }))}
           onSelect={selectRunNode}
@@ -1955,13 +2066,14 @@ export function Conversation({
           onMessage={runMessage}
         />
       )}
-      <div className="shrink-0 px-3 pb-3 pt-2 sm:px-6 sm:pb-5">
+      <div className={`shrink-0 px-3 pb-3 pt-2 sm:px-6 sm:pb-5 ${background.length ? "[&_[data-composer-queue]]:max-h-[15dvh] [&_[data-composer-queue]]:overflow-auto" : ""}`}>
         <ConversationWork workspace={workspace} conversation={id} me={data.viewer_id} permissions={permissions} refreshKey={`${data.turns.length}:${data.turns.at(-1)?.state ?? ""}`} />
         {error && (
           <InlineAlert className="mb-2" onDismiss={() => setError("")}>
             {error}
           </InlineAlert>
         )}
+        <BackgroundStrip key={endpoint} items={background} onOpen={openRun} queued={!!queue && data.kind !== "group"} />
         {!permissions.has("conversations.run") ? (
           // Like messaging apps: say plainly that this member cannot send, instead of an inert input.
           <p data-read-only-composer role="status" className="rounded-2xl border bg-muted px-4 py-3 text-center text-sm text-muted-foreground">{t("readOnlyComposer")}</p>

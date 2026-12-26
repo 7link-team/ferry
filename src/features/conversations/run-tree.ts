@@ -44,6 +44,7 @@ export interface ToolOutput { text: string; truncated: boolean; exit_code?: numb
 export interface LiveEvent {
   sequence: number;
   turn_id: string;
+  created_at?: number;
   event: ActivityEvent & {
     text?: string;
     replace?: boolean;
@@ -51,6 +52,8 @@ export interface LiveEvent {
     output?: ToolOutput;
     duration_ms?: number;
     steer_id?: string;
+    tool?: string;
+    allowed?: boolean;
   };
 }
 export type TimelineEntry =

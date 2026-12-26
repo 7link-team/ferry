@@ -27,6 +27,7 @@ let root: Root;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  sessionStorage.clear();
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -48,6 +49,61 @@ const runNode = (id: string, extra: Record<string, unknown> = {}) => ({
   current: null, waiting: null, steps: 1, started_at: 0, updated_at: 0, steer: false, ...extra,
 });
 const permissions = new Set(["conversations.read", "conversations.run"]);
+
+it.each(["completed", "running"])("V4 keeps a %s turn partial while its terminal page is in flight", async state => {
+  vi.useFakeTimers();
+  try {
+    let status = state;
+    let startHistory = false;
+    let stream!: EventTarget;
+    vi.stubGlobal("EventSource", class extends EventTarget {
+      constructor() { super(); stream = this; }
+      close() {}
+    });
+    const pages = [
+      { items: [{ sequence: 1, turn_id: "10", event: { type: "tool", item_id: "cmd", name: "Bash", state: "running" } }], next: 1, has_more: true },
+      { items: [{ sequence: 2, turn_id: "10", event: { type: "text", item_id: "a", text: "Working" } }], next: 2, has_more: true },
+      { items: [
+        { sequence: 3, turn_id: "10", event: { type: "tool", item_id: "cmd", name: "Bash", state: "finished" } },
+        { sequence: 4, turn_id: "10", event: { type: "finished", state: "completed" } },
+      ], next: 4, has_more: false },
+    ];
+    vi.spyOn(apiModule, "api").mockImplementation(async path => {
+      const url = String(path);
+      if (url.includes("/live?")) {
+        const after = Number(url.split("after=")[1]);
+        return { items: [], next: after, has_more: startHistory && after === 0, revision: status, nodes: [] } as never;
+      }
+      if (url.includes("/events?")) {
+        const after = Number(url.split("after=")[1]);
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        return (pages.find(page => page.items[0]?.sequence === after + 1) ??
+          { items: [], next: after, has_more: false }) as never;
+      }
+      if (url.includes("/runs")) return { items: [] } as never;
+      return row(status) as never;
+    });
+    await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
+    const push = (type: string, data: unknown) => stream.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(data) }));
+    startHistory = true;
+    await act(async () => { push("changed", status); });
+    for (let i = 0; i < 3; i++) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      if (i < 2) expect(host.querySelector('[data-execution-node="turn:10"]')?.getAttribute("data-partial")).toBe("true");
+      expect(host.textContent).not.toContain(conversationText("execResultUnknown"));
+      if (i === 0 && state === "running") {
+        status = "completed";
+        await act(async () => { push("changed", status); });
+      }
+    }
+    expect(host.querySelector('[data-execution-node="turn:10"]')?.hasAttribute("data-partial")).toBe(false);
+    await act(async () => { push("events", { items: [{ sequence: 5, turn_id: "20",
+      event: { type: "text", item_id: "new", text: "Unrelated turn" } }], next: 5, has_more: true }); });
+    expect(host.querySelector('[data-execution-node="turn:10"]')?.hasAttribute("data-partial")).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it("replaces the cached event history on a stream reset without losing the conversation", async () => {
   vi.useFakeTimers();
@@ -120,13 +176,91 @@ it("shows the plain reply once the turn has finished", async () => {
   serve(() => row("completed"));
   await act(async () => root.render(<Conversation workspace="1" id="2" permissions={new Set(["conversations.read"])} />));
   const reply = host.querySelector('article[data-turn-id="10"]')!;
-  expect(reply.querySelector("[data-node-timeline]")).toBeNull();
+  expect(reply.querySelector("[data-node-timeline] button[aria-expanded=false]")).not.toBeNull();
   expect(reply.querySelector("[data-agent-text]")?.textContent).toContain("Checking. Done");
+});
+
+it("V5 remembers a group across live appends, approval decisions and remount, scoped to the viewer", async () => {
+  const command = (sequence: number) => ({
+    sequence, turn_id: "10",
+    event: { type: "tool", item_id: "cmd" + sequence, name: "Bash", state: "finished", input: { command: "echo " + sequence } },
+  });
+  let snapshot = row("running", { r1: write });
+  let stream!: EventTarget;
+  vi.stubGlobal("EventSource", class extends EventTarget {
+    constructor() { super(); stream = this; }
+    close() {}
+  });
+  let items = [command(1), command(2), events[2]!];
+  let revision = "1";
+  serve(() => snapshot, () => ({ items, revision }));
+  const render = () => act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
+  const group = () => host.querySelector<HTMLButtonElement>("[data-execution-group] > button")!;
+  await render();
+  expect(group().getAttribute("aria-expanded")).toBe("false");
+  await act(async () => group().click());
+  const extra = Array.from({ length: 200 }, (_, i) => command(i + 4));
+  items = [...items, ...extra];
+  await act(async () => {
+    stream.dispatchEvent(new MessageEvent("events", { data: JSON.stringify({ items: extra, next: 203, has_more: false }) }));
+  });
+  expect(group().getAttribute("aria-expanded")).toBe("true");
+  snapshot = row("running", { r1: { ...write, decision: true, sent: true } });
+  revision = "2";
+  await act(async () => { stream.dispatchEvent(new MessageEvent("changed")); });
+  expect(host.querySelector("[data-pending-decision]")).toBeNull();
+  expect(group().getAttribute("aria-expanded")).toBe("true");
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await render();
+  expect(group().getAttribute("aria-expanded")).toBe("true");
+  snapshot = { ...snapshot, viewer_id: "3" };
+  revision = "3";
+  await act(async () => { stream.dispatchEvent(new MessageEvent("changed")); });
+  expect(group().getAttribute("aria-expanded")).toBe("false");
+});
+
+it("keeps native questions out of closed groups and opens a background step in its own node", async () => {
+  const input = { questions: [
+    { question: "Which region?", header: "Region", options: [{ label: "East", description: "East region" }] },
+    { question: "Which tier?", header: "Tier", options: [{ label: "Free", description: "Free tier" }] },
+  ] };
+  const items = [
+    { type: "tool", item_id: "a", name: "Bash", state: "finished" },
+    { type: "tool", item_id: "b", name: "Bash", state: "finished" },
+    { type: "approval", request_id: "ask", tool: "ferry_ask_user", input },
+    { type: "tool", item_id: "child", name: "Agent", state: "running" },
+    { type: "tool", item_id: "nested", name: "Agent", state: "running", parent_item_id: "child" },
+    { type: "tool", item_id: "bg", name: "Bash", state: "finished", parent_item_id: "nested",
+      input: { command: "echo background", run_in_background: true } },
+  ].map((event, i) => ({ sequence: i + 1, turn_id: "10", event }));
+  serve(() => row("running", { ask: { ...write, tool: "ferry_ask_user", input } }), () => ({ items }));
+  await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
+  const question = host.querySelector("[data-user-question]")!;
+  expect(question.textContent).toContain("Which region?");
+  expect(question.textContent).toContain("Which tier?");
+  expect(question.closest("[data-execution-group]")).toBeNull();
+  const strip = host.querySelector("[data-execution-background]")!;
+  await act(async () => strip.querySelector("button")!.click());
+  const open = [...strip.querySelectorAll<HTMLButtonElement>("li button")].find(button => button.textContent?.includes("echo background"))!;
+  const feed = host.querySelector<HTMLElement>(".conversation-feed")!;
+  feed.scrollTop = 142;
+  open.focus();
+  await act(async () => open.click());
+  expect(document.querySelector('[data-thread-node="sub:10:nested"]')?.getAttribute("aria-current")).toBe("true");
+  const target = document.querySelector('[data-run-thread] [data-execution-step="t:bg"] button');
+  expect(target).not.toBeNull();
+  expect(document.activeElement).toBe(target);
+  await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(document.querySelector("[data-run-thread]")).toBeNull();
+  expect(document.activeElement).toBe(open);
+  expect(feed.scrollTop).toBe(142);
 });
 
 it("shows the run tree under its root message and a status bar above the composer", async () => {
   const nodes = [runNode("turn:10"), runNode("sub:10:t", { kind: "subagent", parent: "turn:10", agent_name: "explorer" })];
-  serve(() => row("running"), () => ({ nodes }));
+  serve(() => row("running"), () => ({ nodes, items: [...events, { sequence: 4, turn_id: "10",
+    event: { type: "tool", name: "Agent", item_id: "t", state: "running", input: { subagent_type: "explorer" } } }] }));
   await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
   const question = host.querySelector('article[data-message-id="10"]')!;
   expect([...question.querySelectorAll("[data-run-node]")].map(n => n.getAttribute("data-run-node"))).toEqual(["turn:10", "sub:10:t"]);
