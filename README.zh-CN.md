@@ -77,7 +77,10 @@ docker compose exec ferry cat /data/setup-token
 | `FERRY_TRUSTED_PROXIES` | 可信代理 CIDR，控制登录 IP 等记录是否采信转发头 |
 | `FERRY_GEOIP_URL_<NAME>` | 公共地址不可达时，IP 定位库的自有下载地址。`<NAME>` 为 `DBIP`、`IP2REGION_V4`、`IP2REGION_V6`、`GEOLITE2` 或 `IP2LOCATION`；文件压缩格式与原提供方一致 |
 | `FERRY_REDIS_URL` | 可选 Redis 连接，系统监控读取该实例 |
-| `FERRY_NATS_URL` | 可选 NATS JetStream 连接，启用多实例节点通信 |
+| `FERRY_NATS_URL` | 可选的 NATS JetStream 地址列表，用逗号分隔，用于多实例节点通信。仅可全用 `nats://` 或全用 `tls://`，各地址的凭据须一致，密码中的逗号写作 `%2C`。 |
+| `FERRY_NATS_CA_FILE` | 可选的 PEM CA 证书包，加入系统信任根。为整个连接强制启用 TLS，包括自动发现的服务器。 |
+| `FERRY_NATS_CERT_FILE` | 用于双向 TLS 的可选 PEM 客户端证书链，须与 `FERRY_NATS_KEY_FILE` 同时设置。 |
+| `FERRY_NATS_KEY_FILE` | 客户端证书的 PEM 私钥，须与 `FERRY_NATS_CERT_FILE` 同时设置。 |
 
 文件存储可在平台设置中选择 **本地文件（单机）** 或 **S3（单机 / 集群）**。多实例部署使用共享 PostgreSQL / MySQL、相同主密钥与集群命名空间、独立数据目录，并配置 NATS JetStream 和共享文件存储；不要跨机器共享 SQLite 文件。反向代理需要支持 WebSocket。
 

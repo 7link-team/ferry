@@ -77,7 +77,10 @@ Create a workspace, then choose **Runner Agent** or **SSH** on the Hosts page. T
 | `FERRY_TRUSTED_PROXIES` | Trusted proxy CIDRs, which decide whether forwarded headers are trusted for sign-in IPs and similar records |
 | `FERRY_GEOIP_URL_<NAME>` | Your own download address for an IP location database, when the public ones are unreachable. `<NAME>` is `DBIP`, `IP2REGION_V4`, `IP2REGION_V6`, `GEOLITE2` or `IP2LOCATION`; serve the same archive format as the provider |
 | `FERRY_REDIS_URL` | Optional Redis connection, shown in system monitoring |
-| `FERRY_NATS_URL` | Optional NATS JetStream connection for multi-instance node communication |
+| `FERRY_NATS_URL` | Optional comma-separated NATS JetStream addresses for multi-instance node communication. Use only `nats://` or only `tls://`, with identical credentials on every address. Encode commas in passwords as `%2C`. |
+| `FERRY_NATS_CA_FILE` | Optional PEM CA bundle added to the system trust roots. Requires TLS for the entire connection, including discovered servers. |
+| `FERRY_NATS_CERT_FILE` | Optional PEM client certificate chain for mutual TLS. Set together with `FERRY_NATS_KEY_FILE`. |
+| `FERRY_NATS_KEY_FILE` | PEM private key for the client certificate. Set together with `FERRY_NATS_CERT_FILE`. |
 
 File storage is chosen in platform settings: **Local files (single host)** or **S3 (single host or cluster)**. A multi-instance deployment needs a shared PostgreSQL or MySQL database, the same master key and cluster namespace, a separate data directory per instance, NATS JetStream and shared file storage; never share a SQLite file across machines. The reverse proxy must support WebSocket.
 

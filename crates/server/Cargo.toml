@@ -81,6 +81,7 @@ rust_xlsxwriter = { version = "0.101", features = ["constant_memory"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 quick-xml = "0.42"
 async-nats = { version = "0.51.0", default-features = false, features = ["ring", "jetstream", "kv"] }
+rustls-native-certs = "0.8"
 jsonschema = { version = "0.60.2", default-features = false }
 object_store = { version = "0.12", default-features = false, features = ["aws", "fs", "tls-webpki-roots"] }
 sysinfo = { version = "0.39", default-features = false, features = ["system", "disk", "network"] }

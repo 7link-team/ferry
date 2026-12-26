@@ -77,7 +77,10 @@ Cipta ruang kerja, kemudian pilih **Runner Agent** atau **SSH** pada halaman Hos
 | `FERRY_TRUSTED_PROXIES` | CIDR proksi dipercayai, yang menentukan sama ada pengepala yang dimajukan dipercayai untuk IP log masuk dan rekod seumpamanya |
 | `FERRY_GEOIP_URL_<NAME>` | Alamat muat turun anda sendiri untuk pangkalan data lokasi IP apabila alamat awam tidak dapat dicapai. `<NAME>` ialah `DBIP`, `IP2REGION_V4`, `IP2REGION_V6`, `GEOLITE2` atau `IP2LOCATION`; format arkib mesti sama dengan penyedia |
 | `FERRY_REDIS_URL` | Sambungan Redis (pilihan), dipaparkan dalam pemantauan sistem |
-| `FERRY_NATS_URL` | Sambungan NATS JetStream (pilihan) untuk komunikasi nod berbilang instans |
+| `FERRY_NATS_URL` | Senarai alamat NATS JetStream pilihan untuk komunikasi nod berbilang instans, dipisahkan dengan koma. Gunakan hanya `nats://` atau hanya `tls://` dan gunakan kelayakan yang sama pada setiap alamat. Kodkan koma dalam kata laluan sebagai `%2C`. |
+| `FERRY_NATS_CA_FILE` | Himpunan CA PEM pilihan yang ditambahkan pada akar amanah sistem. Mewajibkan TLS untuk seluruh sambungan, termasuk pelayan yang ditemui secara automatik. |
+| `FERRY_NATS_CERT_FILE` | Rantaian sijil klien PEM pilihan untuk TLS bersama. Tetapkan bersama `FERRY_NATS_KEY_FILE`. |
+| `FERRY_NATS_KEY_FILE` | Kunci peribadi PEM untuk sijil klien. Tetapkan bersama `FERRY_NATS_CERT_FILE`. |
 
 Storan fail dipilih dalam tetapan platform: **Fail tempatan (satu hos)** atau **S3 (satu hos atau kluster)**. Penggunaan berbilang instans memerlukan pangkalan data PostgreSQL atau MySQL yang dikongsi, kunci induk dan ruang nama kluster yang sama, direktori data berasingan bagi setiap instans, NATS JetStream dan storan fail yang dikongsi; jangan sekali-kali berkongsi fail SQLite merentas mesin. Proksi songsang mesti menyokong WebSocket.
 
