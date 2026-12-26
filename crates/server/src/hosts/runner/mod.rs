@@ -105,6 +105,7 @@ struct Live {
     supports_agent_worktree: bool,
     supports_agent_worktree_recycle: bool,
     supports_agent_worktree_evidence: bool,
+    supports_agent_worktree_search: bool,
     installation_id: Option<String>,
     /// Lists and reads the CLIs' own sessions (`SessionKind::NativeSessions`).
     supports_native_sessions: bool,

@@ -1,8 +1,8 @@
-import { commonText } from "../../shared/i18n/i18n";
+import { commonText, i18n, type TextValues } from "../../shared/i18n/i18n";
 import { api } from "../../shared/api/api";
 import { randomUUID } from "../../shared/uuid";
 
-export const wt = (key: string) => commonText("conversations:conversationExecution." + key);
+export const wt = (key: string, values?: TextValues) => commonText("conversations:conversationExecution." + key, values);
 const reasons = new Map<string,string>([
   ["host_offline", "dashboard.offline"], ["login_required", "agents:logged_out"], ["read_only", "agents:read_only"],
   ["stale_preview","common.refresh"],
@@ -32,8 +32,28 @@ export interface Preview {
   head_oid: string;
   refs: { name: string; oid: string }[];
   probe_token: string;
+  base_info?: {
+    refs_truncated: boolean;
+    default_ref?: string;
+    current_ref?: string;
+    commit_time?: number;
+    behind_default?: boolean;
+  };
 }
 const bytes = (text: string) => new TextEncoder().encode(text).length;
+export function refSearchPath(path: string, query: string) {
+  if (bytes(query) > 255 || /[\x00-\x1f\x7f\ud800-\udfff]/u.test(query)) return null;
+  return path + "?" + new URLSearchParams({ref_search:query});
+}
+export function commitAge(timestamp: number, now = Date.now(), locale = i18n.resolvedLanguage) {
+  const seconds = timestamp - now / 1000;
+  const age = Math.abs(seconds);
+  if (!Number.isFinite(age)) return undefined;
+  const [unit, size] = age >= 86400 ? ["day", 86400] as const
+    : age >= 3600 ? ["hour", 3600] as const
+    : age >= 60 ? ["minute", 60] as const : ["second", 1] as const;
+  return new Intl.RelativeTimeFormat(locale, {numeric:"auto"}).format(Math.trunc(seconds / size), unit);
+}
 const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export function probeInput(draft: Draft, host_id: string, cwd: string, start_ref: string) {
   const agent_ids = draft.kind === "group" ? draft.agent_ids : [draft.agent_id ?? ""];

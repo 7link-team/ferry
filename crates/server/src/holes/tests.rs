@@ -831,6 +831,7 @@ async fn fake_runner(s: &AppState, address: SocketAddr, host: i64, key: &str, fo
             supports_agent_worktree: false,
             supports_agent_worktree_recycle: false,
             supports_agent_worktree_evidence: false,
+            supports_agent_worktree_search: false,
             installation_id: None,
             supports_agent_reconnect: false,
             supports_native_sessions: false,

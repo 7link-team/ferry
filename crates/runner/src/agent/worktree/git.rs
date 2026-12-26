@@ -42,8 +42,8 @@ pub(super) fn branch(repo: &Repo, reference: &str) -> Result<String> {
 }
 use std::{
     collections::BTreeMap,
-    io::{Read, Write},
-    process::{Command, Stdio},
+    io::{BufRead, BufReader, Read, Write},
+    process::{Child, Command, Stdio},
 };
 
 // Validate the complete local configuration before invoking Git. Only an
@@ -187,6 +187,43 @@ fn run_at_limited(
     guard: Option<&Writer>,
     limit: Option<usize>,
 ) -> Result<(Vec<u8>, bool)> {
+    let mut child = spawn_at(cwd, common, args, input.is_some(), index, guard)?;
+    if let Some(limit) = limit {
+        let mut bytes = Vec::new();
+        let result = child
+            .stdout
+            .take()
+            .context("failed")?
+            .take(limit as u64 + 1)
+            .read_to_end(&mut bytes);
+        let clipped = bytes.len() > limit;
+        if clipped || result.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait()?;
+        result?;
+        ensure!(clipped || status.success(), "failed");
+        bytes.truncate(limit);
+        return Ok((bytes, clipped));
+    }
+    let written = if let Some(data) = input {
+        child.stdin.take().context("failed")?.write_all(data)
+    } else {
+        Ok(())
+    };
+    let out = child.wait_with_output()?;
+    written?;
+    ensure!(out.status.success(), "failed");
+    Ok((out.stdout, false))
+}
+fn spawn_at(
+    cwd: &Path,
+    common: &Path,
+    args: &[&str],
+    input: bool,
+    index: Option<&Path>,
+    guard: Option<&Writer>,
+) -> Result<Child> {
     safe_config(common)?;
     identity::id(cwd)?;
     let exe = Path::new("/usr/bin/git");
@@ -233,11 +270,7 @@ fn run_at_limited(
             "core.logAllRefUpdates=true",
         ])
         .args(args)
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
+        .stdin(if input { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     if let Some(path) = index {
@@ -251,34 +284,7 @@ fn run_at_limited(
     {
         inherit(&mut command, guard.context("unsafe")?)?;
     }
-    let mut child = command.spawn()?;
-    if let Some(limit) = limit {
-        let mut bytes = Vec::new();
-        let result = child
-            .stdout
-            .take()
-            .context("failed")?
-            .take(limit as u64 + 1)
-            .read_to_end(&mut bytes);
-        let clipped = bytes.len() > limit;
-        if clipped || result.is_err() {
-            let _ = child.kill();
-        }
-        let status = child.wait()?;
-        result?;
-        ensure!(clipped || status.success(), "failed");
-        bytes.truncate(limit);
-        return Ok((bytes, clipped));
-    }
-    let written = if let Some(data) = input {
-        child.stdin.take().context("failed")?.write_all(data)
-    } else {
-        Ok(())
-    };
-    let out = child.wait_with_output()?;
-    written?;
-    ensure!(out.status.success(), "failed");
-    Ok((out.stdout, false))
+    Ok(command.spawn()?)
 }
 pub(super) fn bytes(r: &Record, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
     run_at(&r.target, &r.repo.common, args, input, None, None)
@@ -351,6 +357,14 @@ pub(super) fn indexed_limited(
     )
 }
 pub(super) fn discover(state: &Path, cwd: &Path, start: &str) -> Result<Repo> {
+    Ok(discover_start(state, cwd, start, false)?.0)
+}
+pub(super) fn discover_start(
+    state: &Path,
+    cwd: &Path,
+    start: &str,
+    with_age: bool,
+) -> Result<(Repo, Option<i64>)> {
     ensure!(cwd.is_absolute() && cwd.is_dir(), "missing");
     let source_id = identity::id(cwd)?;
     ensure!(cwd.canonicalize()? == cwd, "unsafe");
@@ -396,10 +410,34 @@ pub(super) fn discover(state: &Path, cwd: &Path, start: &str) -> Result<Repo> {
         cmd(&["check-ref-format", start])?;
         cmd(&["show-ref", "--verify", "--hash", start])?
     };
-    ensure!(
-        hex(&oid, len) && cmd(&["cat-file", "-t", &oid])? == "commit",
-        "mismatch"
-    );
+    ensure!(hex(&oid, len), "mismatch");
+    let commit_time = if with_age {
+        let (out, clipped) = run_at_limited(
+            root,
+            &common,
+            &[
+                "log",
+                "--no-walk",
+                "--no-notes",
+                "--no-show-signature",
+                "--format=%H %ct",
+                &oid,
+                "--",
+            ],
+            None,
+            None,
+            None,
+            Some(128),
+        )?;
+        let line = text(out)?;
+        let (object, timestamp) = line.split_once(' ').context("mismatch")?;
+        // A tag can be peeled by log. Only accept the exact commit requested.
+        ensure!(!clipped && object == oid, "mismatch");
+        timestamp.parse().ok()
+    } else {
+        ensure!(cmd(&["cat-file", "-t", &oid])? == "commit", "mismatch");
+        None
+    };
     let relative = cwd.strip_prefix(root)?.to_str().context("unsafe")?;
     if !relative.is_empty() {
         identity::valid_name(relative)?;
@@ -437,7 +475,7 @@ pub(super) fn discover(state: &Path, cwd: &Path, start: &str) -> Result<Repo> {
         b.sources.insert(key, repo.clone());
         Ok(())
     })?;
-    Ok(repo)
+    Ok((repo, commit_time))
 }
 pub(super) fn source_key(identity: &str, relative: &str, oid: &str) -> String {
     w::digest(&json!([identity, relative, oid]))
@@ -472,6 +510,141 @@ pub(super) fn refs(repo: &Repo) -> Result<Vec<w::Reference>> {
     }
     Ok(refs)
 }
+pub(super) fn search_refs(
+    repo: &Repo,
+    query: &str,
+    start_ref: Option<&str>,
+) -> Result<(Vec<w::Reference>, w::BaseInfo)> {
+    ensure!(w::valid_ref_search(query), "mismatch");
+    repo.verify()?;
+    let mut child = spawn_at(
+        &repo.root,
+        &repo.common,
+        &[
+            "for-each-ref",
+            "--sort=refname",
+            "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(HEAD)%00%(symref)",
+            "refs/heads/",
+            "refs/remotes/",
+        ],
+        false,
+        None,
+        None,
+    )?;
+    let mut stdout = BufReader::new(child.stdout.take().context("failed")?);
+    let mut exact = Vec::new();
+    let mut partial = Vec::new();
+    let mut truncated = false;
+    let mut current_ref = None;
+    let mut current_is_start = false;
+    let mut remote_default = None;
+    let mut ambiguous_default = false;
+    let read = (|| -> std::io::Result<()> {
+        let mut row = Vec::new();
+        loop {
+            row.clear();
+            if (&mut stdout).take(1024).read_until(b'\n', &mut row)? == 0 {
+                return Ok(());
+            }
+            let Some(line) = row.strip_suffix(b"\n") else {
+                stdout.skip_until(b'\n')?;
+                continue;
+            };
+            let Ok(line) = std::str::from_utf8(line) else {
+                continue;
+            };
+            let mut fields = line.split('\0');
+            let (Some(name), Some(oid), Some("commit"), Some(head), Some(symref)) = (
+                fields.next(),
+                fields.next(),
+                fields.next(),
+                fields.next(),
+                fields.next(),
+            ) else {
+                continue;
+            };
+            let local = name.strip_prefix("refs/heads/");
+            let remote = name.strip_prefix("refs/remotes/");
+            let Some(short) = local.or(remote) else {
+                continue;
+            };
+            if name.len() > 255 || !hex(oid, repo.oid.len()) {
+                continue;
+            }
+            if local.is_some() && head == "*" {
+                current_ref = Some(name.to_owned());
+                current_is_start = oid == repo.oid;
+            }
+            if let Some(remote) = remote.and_then(|r| r.strip_suffix("/HEAD"))
+                && let Some(target) = symref.strip_prefix("refs/remotes/")
+                && target
+                    .strip_prefix(remote)
+                    .is_some_and(|r| r.starts_with('/'))
+                && symref.len() <= 255
+                && symref != name
+            {
+                ambiguous_default |= remote_default.is_some();
+                remote_default = Some((symref.to_owned(), oid.to_owned()));
+            }
+            let matches = if name == query || short == query {
+                &mut exact
+            } else if name.contains(query) {
+                &mut partial
+            } else {
+                continue;
+            };
+            if matches.len() < w::PROBE_REF_LIMIT {
+                matches.push(w::Reference {
+                    name: name.into(),
+                    oid: oid.into(),
+                });
+            } else {
+                truncated = true;
+            }
+        }
+    })();
+    if read.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    read?;
+    ensure!(status.success(), "failed");
+
+    exact.sort_by_key(|reference| reference.name != query);
+    exact.extend(partial);
+    truncated |= exact.len() > w::PROBE_REF_LIMIT;
+    exact.truncate(w::PROBE_REF_LIMIT);
+    // A repository can have multiple remote HEADs and Git gives no priority among them.
+    let remote_default = remote_default.filter(|_| !ambiguous_default);
+    let behind_default = remote_default.as_ref().and_then(|(_, oid)| {
+        start_ref.filter(|start| {
+            start.starts_with("refs/heads/") || (*start == "HEAD" && current_is_start)
+        })?;
+        let (out, clipped) = run_at_limited(
+            &repo.root,
+            &repo.common,
+            &["rev-list", "--max-count=1", oid, "--not", &repo.oid, "--"],
+            None,
+            None,
+            None,
+            Some(65),
+        )
+        .ok()?;
+        (!clipped).then_some(!out.is_empty())
+    });
+    repo.verify()?;
+    Ok((
+        exact,
+        w::BaseInfo {
+            refs_truncated: truncated,
+            default_ref: remote_default.map(|(name, _)| name),
+            current_ref,
+            commit_time: None,
+            behind_default,
+        },
+    ))
+}
+
 pub(super) fn manifest(r: &Record, oid: &str) -> Result<Vec<(String, String, String)>> {
     let out = run_at(
         &r.repo.root,

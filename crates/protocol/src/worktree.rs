@@ -60,6 +60,42 @@ pub struct Reference {
     pub oid: String,
 }
 
+pub const PROBE_REF_LIMIT: usize = 200;
+
+pub fn valid_ref_search(query: &str) -> bool {
+    query.len() <= 255 && !query.bytes().any(|b| b < 32 || b == 127)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BaseInfo {
+    pub refs_truncated: bool,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub default_ref: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub current_ref: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub commit_time: Option<i64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub behind_default: Option<bool>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileChange {
@@ -162,6 +198,12 @@ pub struct Response {
         skip_serializing_if = "Option::is_none"
     )]
     pub refs: Option<Vec<Reference>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub base_info: Option<BaseInfo>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -288,6 +330,12 @@ pub enum Request {
         source_cwd: String,
         runtimes: Vec<Runtime>,
         start_ref: String,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        ref_search: Option<String>,
     },
     Create {
         request_id: String,
@@ -527,6 +575,7 @@ pub(crate) fn response<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Respons
         r.relative_dir.is_some(),
         r.head_oid.is_some(),
         r.refs.is_some(),
+        r.base_info.is_some(),
         r.binding.is_some(),
         r.index_token.is_some(),
         r.files.is_some(),
@@ -557,11 +606,11 @@ pub(crate) fn response<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Respons
                     count == 2 && r.head_oid.is_some() && r.branch_kept == Some(true)
                 }
                 "probe" => {
-                    count == 4
+                    count == 4 + usize::from(r.base_info.is_some())
                         && r.repo_identity.is_some()
                         && r.relative_dir.is_some()
                         && r.head_oid.is_some()
-                        && r.refs.as_ref().is_some_and(|v| v.len() <= 200)
+                        && r.refs.as_ref().is_some_and(|v| v.len() <= PROBE_REF_LIMIT)
                 }
                 "diff" => {
                     count == 4 + usize::from(r.staged_complete.is_some())

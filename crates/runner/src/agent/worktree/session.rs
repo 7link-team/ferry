@@ -127,21 +127,35 @@ async fn execute(
         source_cwd,
         runtimes,
         start_ref,
+        ref_search,
         ..
     } = &q
     {
         ensure!(
-            (1..=8).contains(&runtimes.len()) && source_cwd.len() <= 4096,
+            (1..=8).contains(&runtimes.len())
+                && source_cwd.len() <= 4096
+                && ref_search.as_deref().is_none_or(w::valid_ref_search),
             "failed"
         );
         ordinary(state, Path::new(source_cwd), None)?;
-        let repo = git::discover(state, Path::new(source_cwd), start_ref)?;
+        let with_info = ref_search.as_deref() == Some("");
+        let (repo, commit_time) =
+            git::discover_start(state, Path::new(source_cwd), start_ref, with_info)?;
         ensure!(!provision::isolates_config(state)?, "unsupported");
         for runtime in runtimes {
             environment(state, *runtime, source_cwd, None, None, policy).await?;
         }
+        let (refs, base_info) = if let Some(query) = ref_search {
+            let (refs, mut info) =
+                git::search_refs(&repo, query, with_info.then_some(start_ref.as_str()))?;
+            info.commit_time = commit_time;
+            (refs, Some(info))
+        } else {
+            (git::refs(&repo)?, None)
+        };
         return Ok(Response {
-            refs: Some(git::refs(&repo)?),
+            refs: Some(refs),
+            base_info,
             relative_dir: Some(
                 repo.source
                     .strip_prefix(&repo.root)?

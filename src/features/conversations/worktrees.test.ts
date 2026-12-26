@@ -1,10 +1,20 @@
 import { expect, it } from "vitest";
-import { canCommit, canMutate, creation, probeInput, treeStatus, canManageTree, managementRequest, orphanEvidenceText, reasonText, wt, type Diff, type Tree } from "./worktrees";
+import { canCommit, canMutate, commitAge, creation, probeInput, refSearchPath, treeStatus, canManageTree, managementRequest, orphanEvidenceText, reasonText, wt, type Diff, type Tree } from "./worktrees";
 
 const draft = { kind: "private", title: " A ", agent_id: "2", state: "active", agent_ids: [], member_ids: [], native_session_id: "", permission: "on_request" };
 const head = "a".repeat(40);
 const input = { host_id: "5", cwd: "/repo", start_ref: "HEAD", agent_ids: ["2"] };
 const probe = { supported: true as const, head_oid: head, probe_token: "proof", relative_dir: "", refs: [] };
+it("encodes a literal search separately from the preview and bounds the query", () => {
+  const path = refSearchPath("/worktrees/probe", "-*[&x=y");
+  expect(new URL(path!, "https://example.invalid").searchParams.get("ref_search")).toBe("-*[&x=y");
+  expect(refSearchPath("/worktrees/probe", "界".repeat(86))).toBeNull();
+  expect(refSearchPath("/worktrees/probe", "line\nfeed")).toBeNull();
+});
+it("formats the age of the frozen commit in the active locale", () => {
+  expect(commitAge(0, 172_800_000, "en-US")).toBe("2 days ago");
+  expect(commitAge(120, 0, "en-US")).toBe("in 2 minutes");
+});
 it("sends only the frozen fields for each creation kind", () => {
   expect(probeInput(draft, "5", "/repo", "HEAD")).toEqual(input);
   const common = { title: "A", host_id: "5", cwd: "/repo", worktree: { probe_token: "proof", start_ref: "HEAD", start_oid: head } };

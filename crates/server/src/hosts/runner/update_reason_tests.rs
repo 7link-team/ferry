@@ -77,6 +77,7 @@ async fn a_reported_rollback_reason_is_kept_with_the_failed_version() {
         supports_agent_worktree: false,
         supports_agent_worktree_recycle: false,
         supports_agent_worktree_evidence: false,
+        supports_agent_worktree_search: false,
         installation_id: None,
         supports_agent_reconnect: false,
         supports_native_sessions: false,

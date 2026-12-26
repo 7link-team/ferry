@@ -68,6 +68,8 @@ pub struct Hello {
     pub supports_agent_worktree_recycle: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_agent_worktree_evidence: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_agent_worktree_search: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installation_id: Option<String>,
     pub version: u32,
@@ -561,6 +563,7 @@ mod tests {
             supports_agent_worktree: false,
             supports_agent_worktree_recycle: true,
             supports_agent_worktree_evidence: true,
+            supports_agent_worktree_search: true,
             installation_id: None,
             version: VERSION,
             auth: Auth::Enroll {

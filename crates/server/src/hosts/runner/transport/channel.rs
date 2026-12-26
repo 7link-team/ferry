@@ -985,6 +985,7 @@ mod tests {
                 supports_agent_worktree: false,
                 supports_agent_worktree_recycle: false,
                 supports_agent_worktree_evidence: false,
+                supports_agent_worktree_search: false,
                 installation_id: None,
                 supports_agent_reconnect: false,
                 supports_native_sessions: false,
@@ -1107,6 +1108,7 @@ mod tests {
             supports_agent_worktree: true,
             supports_agent_worktree_recycle: false,
             supports_agent_worktree_evidence: false,
+            supports_agent_worktree_search: false,
             installation_id: Some(installation.clone()),
             version: "fixture".into(),
             ready: true.into(),
@@ -1242,6 +1244,7 @@ mod tests {
                 supports_agent_worktree: false,
                 supports_agent_worktree_recycle: false,
                 supports_agent_worktree_evidence: false,
+                supports_agent_worktree_search: false,
                 installation_id: None,
                 supports_agent_reconnect: false,
                 supports_native_sessions: false,
@@ -1382,7 +1385,7 @@ impl WorktreeChannel {
     pub(crate) fn fence(&self) -> Option<&str> {
         self.fence.as_deref()
     }
-    async fn current(&mut self) -> Result<bool> {
+    async fn current(&mut self) -> Result<(bool, bool)> {
         let channel = &self._channel;
         let installation = Some(self.installation.as_str());
         if let Some(cluster) = &channel.cluster {
@@ -1399,23 +1402,29 @@ impl WorktreeChannel {
                 return Err(unsupported());
             }
             channel.check_owner(&owner, installation).await?;
-            Ok(owner
-                .info
-                .is_some_and(|i| i.worktree.supports_agent_worktree_evidence))
+            let info = owner.info.ok_or_else(unsupported)?;
+            Ok((
+                info.worktree.supports_agent_worktree_evidence,
+                info.worktree.supports_agent_worktree_search,
+            ))
         } else {
             let reg = self.registration.as_ref().ok_or_else(unsupported)?;
             channel
                 .check_local(reg, wire::SessionKind::AgentWorktree, installation)
                 .await?;
-            Ok(reg.supports_agent_worktree_evidence)
+            Ok((
+                reg.supports_agent_worktree_evidence,
+                reg.supports_agent_worktree_search,
+            ))
         }
     }
     pub(crate) async fn send(&mut self, mut frame: wire::Session) -> Result<()> {
         use wire::worktree::Request::*;
-        let evidence_supported = self.current().await?;
+        let (evidence_supported, search_supported) = self.current().await?;
         match &mut frame {
             wire::Session::AgentWorktree(req) => {
                 match req {
+                    Probe { ref_search, .. } if !search_supported => *ref_search = None,
                     Diff { evidence, .. } => *evidence = evidence_supported,
                     OrphanEvidence { .. } if !evidence_supported => return Err(unsupported()),
                     Commit { index_token, .. }
@@ -1454,10 +1463,15 @@ impl WorktreeChannel {
     }
     pub(crate) async fn receive(&mut self) -> Result<wire::Session> {
         let frame = next_frame(&mut self.socket).await?;
-        let evidence_supported = self.current().await?;
+        let (evidence_supported, search_supported) = self.current().await?;
         if !evidence_supported
             && matches!(&frame, wire::Session::AgentWorktreeResult(r)
                 if r.staged_complete.is_some() || r.orphan_evidence.is_some())
+        {
+            return Err(unsupported());
+        }
+        if !search_supported
+            && matches!(&frame, wire::Session::AgentWorktreeResult(r) if r.base_info.is_some())
         {
             return Err(unsupported());
         }

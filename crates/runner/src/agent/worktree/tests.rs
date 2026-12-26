@@ -3,6 +3,104 @@ use std::process::Command;
 use tempfile::{TempDir, tempdir};
 
 #[test]
+fn worktree_probe_search_ranks_exact_refs_past_the_first_page() {
+    let f = Fixture::init(&["init", "-q", "-b", "initial"]);
+    for n in 0..201 {
+        raw(&f.src, &["branch", &format!("a-topic-{n:03}")]);
+    }
+    raw(&f.src, &["branch", "topic"]);
+    raw(&f.src, &["tag", "topic"]);
+    let repo = &f.tree.repo;
+    let (initial, base) = git::search_refs(repo, "", None).unwrap();
+    assert_eq!(initial.len(), 200);
+    assert!(base.refs_truncated);
+    assert!(!initial.iter().any(|r| r.name == "refs/heads/topic"));
+    for needle in ["topic", "refs/heads/topic"] {
+        let (refs, base) = git::search_refs(repo, needle, None).unwrap();
+        assert_eq!(refs[0].name, "refs/heads/topic");
+        assert_eq!(base.refs_truncated, needle == "topic");
+        assert!(refs.iter().all(|r| r.name.starts_with("refs/heads/")));
+    }
+    let (literal, base) = git::search_refs(repo, "-*[", None).unwrap();
+    assert!(literal.is_empty());
+    assert!(!base.refs_truncated);
+}
+
+#[test]
+fn worktree_probe_search_reports_only_locally_proven_bases_and_last_fetch_status() {
+    let f = Fixture::init(&["init", "-q", "-b", "initial"]);
+    let branch = raw(&f.src, &["symbolic-ref", "HEAD"]);
+    let start = raw(&f.src, &["rev-parse", "HEAD"]);
+    let (_, age) = git::discover_start(&f.state, &f.src, "HEAD", true).unwrap();
+    assert_eq!(
+        age,
+        raw(&f.src, &["show", "-s", "--format=%ct", "HEAD"])
+            .parse::<i64>()
+            .ok()
+    );
+    raw(
+        &f.src,
+        &["update-ref", "refs/remotes/upstream/stable", &start],
+    );
+    raw(&f.src, &["branch", "selected"]);
+    let before = git::search_refs(&f.tree.repo, "", Some(&branch)).unwrap().1;
+    assert_eq!(before.current_ref.as_deref(), Some(branch.as_str()));
+    assert_eq!(before.default_ref, None);
+    raw(
+        &f.src,
+        &[
+            "symbolic-ref",
+            "refs/remotes/upstream/HEAD",
+            "refs/remotes/upstream/stable",
+        ],
+    );
+    let equal = git::search_refs(&f.tree.repo, "", Some(&branch)).unwrap().1;
+    assert_eq!(
+        equal.default_ref.as_deref(),
+        Some("refs/remotes/upstream/stable")
+    );
+    assert_eq!(equal.behind_default, Some(false));
+    raw(&f.src, &["update-ref", "refs/remotes/other/main", &start]);
+    raw(
+        &f.src,
+        &[
+            "symbolic-ref",
+            "refs/remotes/other/HEAD",
+            "refs/remotes/other/main",
+        ],
+    );
+    let ambiguous = git::search_refs(&f.tree.repo, "", Some(&branch)).unwrap().1;
+    assert_eq!(ambiguous.default_ref, None);
+    assert_eq!(ambiguous.behind_default, None);
+    raw(
+        &f.src,
+        &["symbolic-ref", "--delete", "refs/remotes/other/HEAD"],
+    );
+    raw(
+        &f.src,
+        &["commit", "--allow-empty", "-qm", "advance remote snapshot"],
+    );
+    let tip = raw(&f.src, &["rev-parse", "HEAD"]);
+    raw(
+        &f.src,
+        &["update-ref", "refs/remotes/upstream/stable", &tip],
+    );
+    raw(&f.src, &["checkout", "--detach", &start]);
+    let behind = git::search_refs(&f.tree.repo, "", Some("refs/heads/selected"))
+        .unwrap()
+        .1;
+    assert_eq!(behind.current_ref, None);
+    assert_eq!(behind.behind_default, Some(true));
+    raw(
+        &f.src,
+        &["update-ref", "-d", "refs/remotes/upstream/stable"],
+    );
+    let dangling = git::search_refs(&f.tree.repo, "", Some(&branch)).unwrap().1;
+    assert_eq!(dangling.default_ref, None);
+    assert_eq!(dangling.behind_default, None);
+}
+
+#[test]
 fn evidence_preview_omits_large_file_and_commits_the_complete_staged_list() {
     let mut f = Fixture::new();
     f.create();

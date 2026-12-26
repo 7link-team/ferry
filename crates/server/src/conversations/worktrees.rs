@@ -7,6 +7,7 @@ use crate::{
     },
     hosts::runner,
 };
+use axum::extract::Query;
 use ferry_protocol::{
     Session,
     worktree::{self, digest},
@@ -186,6 +187,10 @@ struct Probe {
     #[serde(default = "head")]
     start_ref: String,
 }
+#[derive(Deserialize)]
+struct ProbeSearch {
+    ref_search: Option<String>,
+}
 
 pub(super) async fn runtime(
     db: &impl ConnectionTrait,
@@ -290,6 +295,7 @@ struct Preview {
     relative: String,
     oid: String,
     refs: Vec<worktree::Reference>,
+    base_info: Option<worktree::BaseInfo>,
 }
 impl Preview {
     fn token(&self) -> String {
@@ -330,6 +336,24 @@ async fn preview_tree(
     scope: &Scope,
     p: &Probe,
 ) -> Result<std::result::Result<Preview, &'static str>> {
+    preview_start(s, scope, p, None).await
+}
+fn valid_base_info(base: &worktree::BaseInfo) -> bool {
+    base.default_ref
+        .as_deref()
+        .is_none_or(|name| name.starts_with("refs/remotes/") && valid_ref(name))
+        && base
+            .current_ref
+            .as_deref()
+            .is_none_or(|name| name.starts_with("refs/heads/") && valid_ref(name))
+        && (base.behind_default.is_none() || base.default_ref.is_some())
+}
+async fn preview_start(
+    s: &AppState,
+    scope: &Scope,
+    p: &Probe,
+    ref_search: Option<String>,
+) -> Result<std::result::Result<Preview, &'static str>> {
     let (host, state) = settings(&s.db, scope, p).await?;
     let installation = runner::worktree_installation(s, &host).await?;
     let runtimes = p
@@ -347,6 +371,7 @@ async fn preview_tree(
         source_cwd: p.cwd.clone(),
         runtimes,
         start_ref: p.start_ref.clone(),
+        ref_search,
     };
     let answer = worker::exchange(s, &host, request, None).await?;
     if answer.status != "ok" {
@@ -359,8 +384,12 @@ async fn preview_tree(
     if repo.len() != 64
         || !hex_id(&repo)
         || !oid(&oid_value)
-        || refs.len() > 200
+        || refs.len() > worktree::PROBE_REF_LIMIT
         || refs.iter().any(|r| !valid_ref(&r.name) || !oid(&r.oid))
+        || answer
+            .base_info
+            .as_ref()
+            .is_some_and(|base| !valid_base_info(base))
     {
         return Err(conflict());
     }
@@ -371,11 +400,13 @@ async fn preview_tree(
         relative,
         oid: oid_value,
         refs,
+        base_info: answer.base_info,
     }))
 }
 async fn probe(
     State(s): State<AppState>,
     scope: Scope,
+    Query(search): Query<ProbeSearch>,
     Json(p): Json<Probe>,
 ) -> Result<Json<Value>> {
     scope.require("conversations.create")?;
@@ -386,7 +417,11 @@ async fn probe(
     if !enabled() {
         return Ok(Json(json!({"supported":false,"reason":"unsupported"})));
     }
-    let result = match preview_tree(&s, &scope, &p).await {
+    let search = search.ref_search.unwrap_or_default();
+    if !worktree::valid_ref_search(&search) {
+        return Err(invalid());
+    }
+    let result = match preview_start(&s, &scope, &p, Some(search)).await {
         Ok(Ok(v)) => {
             let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
             let fresh = refresh(&tx, &scope).await?;
@@ -394,9 +429,11 @@ async fn probe(
             if settings(&tx, &fresh, &p).await?.1 != v.settings {
                 return Err(conflict());
             }
-            return Ok(Json(
-                json!({"supported":true,"relative_dir":v.relative,"head_oid":v.oid,"refs":v.refs,"probe_token":v.token()}),
-            ));
+            let mut answer = json!({"supported":true,"relative_dir":v.relative,"head_oid":v.oid,"refs":v.refs,"probe_token":v.token()});
+            if let Some(base_info) = v.base_info {
+                answer["base_info"] = json!(base_info);
+            }
+            return Ok(Json(answer));
         }
         Ok(Err(reason)) => reason,
         Err(e) if e.0 == StatusCode::SERVICE_UNAVAILABLE => "host_offline",

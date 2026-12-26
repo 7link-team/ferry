@@ -278,6 +278,27 @@ fn worktrees_wg9_reject_foreign_fields_and_revision_expressions() {
     assert!(valid_ref("refs/remotes/origin/main"));
 }
 
+#[test]
+fn worktree_probe_search_validates_literal_queries_and_typed_base_refs() {
+    assert!(worktree::valid_ref_search(""));
+    assert!(worktree::valid_ref_search("--*["));
+    assert!(!worktree::valid_ref_search("a\n"));
+    assert!(!worktree::valid_ref_search(&"界".repeat(86)));
+    let mut base = worktree::BaseInfo {
+        refs_truncated: true,
+        default_ref: Some("refs/remotes/origin/main".into()),
+        current_ref: Some("refs/heads/main".into()),
+        commit_time: Some(0),
+        behind_default: Some(false),
+    };
+    assert!(valid_base_info(&base));
+    base.current_ref = Some("refs/tags/main".into());
+    assert!(!valid_base_info(&base));
+    base.current_ref = None;
+    base.default_ref = None;
+    assert!(!valid_base_info(&base));
+}
+
 pub(in crate::conversations) async fn registered_tree(s: &AppState, room: Id) {
     let tree = protected(s, room).await;
     let registration = source(&tree).unwrap()["registration"]
