@@ -81,6 +81,7 @@ docker compose exec ferry cat /data/setup-token
 | `FERRY_NATS_CA_FILE` | 選填的 PEM CA 憑證組合，加入系統信任根。對整個連線強制使用 TLS，包括自動探索的伺服器。 |
 | `FERRY_NATS_CERT_FILE` | 用於雙向 TLS 的選填 PEM 用戶端憑證鏈，須與 `FERRY_NATS_KEY_FILE` 一起設定。 |
 | `FERRY_NATS_KEY_FILE` | 用戶端憑證的 PEM 私密金鑰，須與 `FERRY_NATS_CERT_FILE` 一起設定。 |
+| `FERRY_DRAIN_SECONDS` | 預設 `0`。收到停止訊號後繼續提供服務的秒數，供負載平衡器移走流量；期間 `/api/ready` 回傳 503，不再領取新的背景工作。容器停止寬限時間必須大於該值、執行中工作的收尾時間與 20 秒之和 |
 
 檔案儲存可在平台設定中選擇 **本機檔案（單機）** 或 **S3（單機或叢集）**。多執行個體部署需要共用的 PostgreSQL 或 MySQL 資料庫、相同的主金鑰與叢集命名空間、每個執行個體各自獨立的資料目錄、NATS JetStream 和共用檔案儲存；切勿跨機器共用 SQLite 檔案。反向代理必須支援 WebSocket。
 

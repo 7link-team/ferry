@@ -104,6 +104,18 @@ pub async fn acquire(db: &impl ConnectionTrait, handle: &Handle) -> Result<Optio
     }))
 }
 
+/// Give the lease up. Expire rather than delete: the next leader measures the
+/// hand-over gap from this row, so a planned hand-over is not mistaken for
+/// downtime.
+pub async fn release(db: &impl ConnectionTrait, handle: &Handle) {
+    let _ = locks::Entity::update_many()
+        .col_expr(locks::Column::ExpiresAt, Expr::value(crate::db::now()))
+        .filter(locks::Column::Name.eq(LEASE))
+        .filter(locks::Column::Owner.eq(owner(handle)))
+        .exec(db)
+        .await;
+}
+
 /// True only while `owner` still holds an unexpired lease.
 pub fn fence(owner: &str) -> SimpleExpr {
     Expr::exists(
@@ -129,7 +141,7 @@ pub async fn tick(
     let now = crate::db::now();
     let nodes: Vec<i64> = live
         .iter()
-        .filter(|node| node.protocol >= super::nodes::PROTOCOL)
+        .filter(|node| node.protocol >= super::nodes::PROTOCOL && !node.draining())
         .map(|node| node.worker_id)
         .collect();
     let rows: HashMap<String, tasks::Model> = tasks::Entity::find()
@@ -399,7 +411,8 @@ async fn assign(
     Ok(())
 }
 
-/// Built-in runs on a node that is gone (or restarted) go elsewhere or end.
+/// Built-in runs on a node that is gone (or restarted): running ones are lost,
+/// queued ones go elsewhere, or wait while no node can take them.
 async fn reassign_lost(db: &impl ConnectionTrait, live: &[Executor], nodes: &[i64]) -> Result<()> {
     let open = runs::Entity::find()
         .filter(runs::Column::TaskKind.eq("builtin"))
@@ -415,6 +428,9 @@ async fn reassign_lost(db: &impl ConnectionTrait, live: &[Executor], nodes: &[i6
             .then(|| nodes.first())
             .flatten()
             .and_then(|node| live.iter().find(|executor| executor.worker_id == *node));
+        if run.state == "queued" && target.is_none() {
+            continue;
+        }
         let mut update = runs::Entity::update_many()
             .filter(runs::Column::Id.eq(run.id))
             .filter(runs::Column::State.eq(&run.state))
@@ -700,6 +716,115 @@ pub(crate) mod tests {
         );
         let running = runs::Entity::find_by_id(2).one(&db).await.unwrap().unwrap();
         assert_eq!(running.state, "lost");
+    }
+
+    async fn insert_run(db: &sea_orm::DatabaseConnection, id: i64, node: i64, state: &str) {
+        runs::Entity::insert(runs::ActiveModel {
+            id: Set(id),
+            task_kind: Set("builtin".into()),
+            task_key: Set("retention.prune".into()),
+            node: Set(node),
+            node_boot: Set("x".into()),
+            state: Set(state.into()),
+            ..blank()
+        })
+        .exec(db)
+        .await
+        .unwrap();
+    }
+
+    fn stopping(id: i64) -> Executor {
+        Executor {
+            info: serde_json::json!({"draining":true}),
+            ..executor(id, "x")
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stopping_node_keeps_its_work_and_gets_nothing_new() {
+        let (_dir, db) = crate::lock::tests::database().await;
+        seed(&db).await.unwrap();
+        let a = Handle::new(7, "x".into());
+        let lease = acquire(&db, &a).await.unwrap().unwrap();
+        insert_run(&db, 1, 3, "queued").await;
+        insert_run(&db, 2, 3, "running").await;
+        let due = crate::db::now() - 1;
+        tasks::Entity::update_many()
+            .col_expr(tasks::Column::NextTriggerAt, Expr::value(due))
+            .filter(tasks::Column::Key.eq("collaboration.automation"))
+            .exec(&db)
+            .await
+            .unwrap();
+        // Node 3 sorts first, so failover routing would pick it.
+        let live = [stopping(3), executor(7, "x")];
+        tick(&db, &a, None, &lease, &live, &mut Timers::new())
+            .await
+            .unwrap();
+        for (id, state) in [(1, "queued"), (2, "running")] {
+            let run = runs::Entity::find_by_id(id)
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!((run.node, run.state.as_str()), (3, state));
+        }
+        let new = runs::Entity::find()
+            .filter(runs::Column::TaskKey.eq("collaboration.automation"))
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(new.node, 7);
+        let row = tasks::Entity::find_by_id("health.checks")
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        let assignment: serde_json::Value = serde_json::from_str(&row.assignment).unwrap();
+        assert_eq!(assignment["nodes"], serde_json::json!([7]));
+    }
+
+    #[tokio::test]
+    async fn a_queued_run_waits_for_a_node_that_can_take_it() {
+        let (_dir, db) = crate::lock::tests::database().await;
+        seed(&db).await.unwrap();
+        let a = Handle::new(7, "x".into());
+        let lease = acquire(&db, &a).await.unwrap().unwrap();
+        insert_run(&db, 1, 9, "queued").await;
+        insert_run(&db, 2, 9, "running").await;
+        let read = |id| {
+            let db = db.clone();
+            async move {
+                let run = runs::Entity::find_by_id(id)
+                    .one(&db)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                (run.node, run.state)
+            }
+        };
+        // Node 9 is gone and the only other one is stopping as well.
+        tick(&db, &a, None, &lease, &[stopping(7)], &mut Timers::new())
+            .await
+            .unwrap();
+        assert_eq!(read(1).await, (9, "queued".into()));
+        assert_eq!(read(2).await, (9, "lost".into()));
+        // Any node that comes back takes it over.
+        tick(
+            &db,
+            &a,
+            None,
+            &lease,
+            &[executor(9, "restarted")],
+            &mut Timers::new(),
+        )
+        .await
+        .unwrap();
+        let run = runs::Entity::find_by_id(1).one(&db).await.unwrap().unwrap();
+        assert_eq!(
+            (run.node, run.node_boot.as_str(), run.state.as_str()),
+            (9, "restarted", "queued")
+        );
     }
 
     pub(crate) fn blank() -> runs::ActiveModel {

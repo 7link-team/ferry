@@ -1263,7 +1263,12 @@ pub async fn scheduler(
             }
             next_cleanup = std::time::Instant::now() + Duration::from_secs(60);
         }
-        match claim(&s, &boot).await {
+        let claimed = if s.scheduler.claiming() {
+            claim(&s, &boot).await
+        } else {
+            Ok(None)
+        };
+        match claimed {
             Ok(Some((r, lease, interrupted))) => {
                 let (s, stop) = (s.clone(), stop.clone());
                 running.spawn(async move {

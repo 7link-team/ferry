@@ -26,6 +26,7 @@ mod geoip;
 mod holes;
 mod hosts;
 mod i18n;
+mod lifecycle;
 mod lock;
 mod maintenance;
 mod marketplace;
@@ -56,6 +57,7 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{any, delete, get, patch, post},
+    serve::ListenerExt,
 };
 use clap::Parser;
 use fs2::FileExt;
@@ -107,9 +109,16 @@ struct Config {
     /// Trusted reverse-proxy networks allowed to supply X-Forwarded-For.
     #[arg(long, env = "FERRY_TRUSTED_PROXIES")]
     trusted_proxies: Option<String>,
+    /// Seconds to keep serving after a stop signal while a load balancer moves
+    /// traffic away; no new background work is taken meanwhile.
+    #[arg(long, env = "FERRY_DRAIN_SECONDS", default_value_t = 0)]
+    drain_seconds: u64,
     #[command(subcommand)]
     command: Option<Command>,
 }
+
+/// How long open HTTP requests may still run once all tasks have finished.
+const HTTP_DRAIN: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(clap::Subcommand)]
 enum Command {
@@ -192,7 +201,12 @@ async fn main() -> anyhow::Result<()> {
     let heartbeat_worker = worker.clone();
     let heartbeat_db = db.clone();
     let heartbeat_task = tokio::spawn(async move {
-        heartbeat_worker.run(&heartbeat_db, heartbeat_rx).await;
+        if let Err(error) = heartbeat_worker.run(&heartbeat_db, heartbeat_rx).await {
+            // Nothing here may be written or finished under a worker ID that
+            // belongs to someone else: end like a crash, others recover it.
+            tracing::error!(%error, "worker 编号已被其他进程占用，服务退出");
+            std::process::exit(1);
+        }
     });
 
     let cluster = match cfg.nats_url.as_deref().filter(|url| !url.is_empty()) {
@@ -289,10 +303,16 @@ async fn main() -> anyhow::Result<()> {
     let (drain, drain_rx) = tokio::sync::watch::channel(false);
     let conversation_task = tokio::spawn(conversations::scheduler(s.clone(), drain_rx.clone()));
     let (cluster_stop, cluster_rx) = tokio::sync::watch::channel(false);
-    let cluster_task = s
-        .cluster
-        .as_ref()
-        .map(|cluster| tokio::spawn(cluster.clone().serve(s.clone(), cluster_rx)));
+    let (cluster_ended, mut cluster_ends) = tokio::sync::watch::channel(false);
+    let cluster_task = s.cluster.as_ref().map(|cluster| {
+        let serving = tokio::spawn(cluster.clone().serve(s.clone(), cluster_rx));
+        let ended = cluster_ended.clone();
+        tokio::spawn(async move {
+            let result = serving.await;
+            ended.send_replace(true);
+            result
+        })
+    });
     let (pipeline_stop, pipeline_rx) = tokio::sync::watch::channel(false);
     let pipeline_task = tokio::spawn(pipelines::runs::scheduler(
         s.clone(),
@@ -350,6 +370,9 @@ async fn main() -> anyhow::Result<()> {
             tokio::select! {
                 _ = recovery_stop.changed() => break,
                 _ = tick.tick() => {
+                    if !recovery_state.scheduler.claiming() {
+                        continue;
+                    }
                     tokio::select! {
                         _ = recovery_stop.changed() => break,
                         result = hosts::runner::recover_updates(&recovery_state) => {
@@ -384,6 +407,7 @@ async fn main() -> anyhow::Result<()> {
         .collect::<Result<Vec<ipnet::IpNet>, _>>()?;
     let app = Router::new()
         .route("/api/status", get(status))
+        .route("/api/ready", get(lifecycle::ready))
         .merge(conversations::external::ingress())
         // A runner is not a browser: it proves itself with the protocol's Hello
         // frame, so these two sit outside the session cookie.
@@ -507,13 +531,16 @@ async fn main() -> anyhow::Result<()> {
         .layer(middleware::from_fn(i18n::middleware))
         .layer(middleware::from_fn_with_state(s.clone(),platform_monitor::middleware))
         .layer(TraceLayer::new_for_http().make_span_with(|request: &Request| tracing::debug_span!("http", method=%request.method(), path=%holes::redact(request.uri().path()))))
+        .layer(middleware::from_fn_with_state(s.clone(), lifecycle::probes))
         .with_state(s.clone());
 
     tracing::info!(address=%listener.local_addr()?, "Ferry 服务已启动");
     let (http_stop, http_rx) = tokio::sync::oneshot::channel();
+    let (http_close, http_closed) = tokio::sync::watch::channel(false);
     let mut http_task = tokio::spawn(async move {
         axum::serve(
-            listener,
+            // Tapping is what gives a custom listener axum's peer address.
+            lifecycle::Closable::new(listener, http_closed).tap_io(|_| {}),
             app.into_make_service_with_connect_info::<SocketAddr>(),
         )
         .with_graceful_shutdown(async {
@@ -521,20 +548,42 @@ async fn main() -> anyhow::Result<()> {
         })
         .await
     });
-    let early_result = tokio::select! {
-        result = &mut http_task => Some(result),
+    let mut early_result = None;
+    // Whether running tasks are interrupted rather than waited for.
+    let mut interrupt = false;
+    let mut requested = false;
+    tokio::select! {
+        result = &mut http_task => early_result = Some(result),
+        _ = cluster_ends.wait_for(|ended| *ended) => interrupt = true,
         _ = shutdown() => {
-            let _ = cron_stop.send(true);
-            let _ = deployment_stop.send(true);
-            let _ = pipeline_stop.send(true);
-            let _ = workflow_stop.send(true);
-            None
+            interrupt = true;
+            requested = true;
         }
         _ = desktop_shutdown(cfg.desktop_control) => {
             tracing::info!("桌面服务正在等待执行中的任务完成");
-            None
+            requested = true;
         }
-    };
+    }
+    // Take no new work and tell the load balancer and the other nodes so.
+    s.scheduler.stop_claiming();
+    worker.report();
+    if requested && cfg.drain_seconds > 0 {
+        tracing::info!(
+            seconds = cfg.drain_seconds,
+            "正在等待流量移走，期间照常提供服务"
+        );
+        tokio::select! {
+            _ = tokio::time::sleep(std::time::Duration::from_secs(cfg.drain_seconds)) => {}
+            result = &mut http_task => early_result = Some(result),
+            _ = cluster_ends.wait_for(|ended| *ended) => interrupt = true,
+        }
+    }
+    if interrupt {
+        let _ = cron_stop.send(true);
+        let _ = deployment_stop.send(true);
+        let _ = pipeline_stop.send(true);
+        let _ = workflow_stop.send(true);
+    }
     let _ = drain.send(true);
     alerts_task.await?;
     geoip_task.await?;
@@ -554,15 +603,33 @@ async fn main() -> anyhow::Result<()> {
     deployment_task.await?;
     deployment_reconciler.await?;
     pipeline_task.await?;
-    let _ = cluster_stop.send(true);
-    if let Some(task) = cluster_task {
-        task.await?
-            .map_err(|error| anyhow::anyhow!("{}", error.1))?;
-    }
     let _ = http_stop.send(());
     let served = match early_result {
         Some(result) => result?,
-        None => http_task.await?,
+        None => match tokio::time::timeout(HTTP_DRAIN, &mut http_task).await {
+            Ok(result) => result?,
+            Err(_) => {
+                tracing::warn!("仍有客户端连接未结束，强制关闭");
+                let _ = http_close.send(true);
+                match tokio::time::timeout(std::time::Duration::from_secs(1), &mut http_task).await
+                {
+                    Ok(result) => result?,
+                    Err(_) => {
+                        http_task.abort();
+                        Ok(())
+                    }
+                }
+            }
+        },
+    };
+    let cluster_lost = *cluster_ends.borrow();
+    let _ = cluster_stop.send(true);
+    let coordinated = match cluster_task {
+        Some(task) => match task.await? {
+            Ok(result) => result.map_err(|error| anyhow::anyhow!("{}", error.1)),
+            Err(error) => Err(error.into()),
+        },
+        None => Ok(()),
     };
     let _ = metrics_stop.send(true);
     metrics_task.await?;
@@ -573,6 +640,8 @@ async fn main() -> anyhow::Result<()> {
     let released = worker.release(&s.db).await;
     let closed = s.db.clone().close().await;
     served?;
+    coordinated?;
+    anyhow::ensure!(!cluster_lost, "集群通信循环意外结束");
     heartbeat_result?;
     released?;
     closed?;

@@ -1020,7 +1020,7 @@ pub async fn scheduler(s: AppState, mut drain: watch::Receiver<bool>) {
                 let started = std::time::Instant::now();
                 let mut ok = true;
                 for row in owned_rules(&s.scheduler, rows) {
-                    if *drain.borrow() {
+                    if *drain.borrow() || !s.scheduler.claiming() {
                         break;
                     }
                     if let Err(error) = evaluate(&s, row).await {

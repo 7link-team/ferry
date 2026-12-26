@@ -563,6 +563,7 @@ jobs:
           python3 .github/scripts/annotate-failures.py --run cargo test --locked -p ferry-server cluster::tests -- --include-ignored
           python3 .github/scripts/annotate-failures.py --run cargo test --locked -p ferry-server cluster_update_recovery -- --include-ignored
           python3 .github/scripts/annotate-failures.py --run node e2e/cluster/test-cluster.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/cluster/test-probes-shutdown.mjs
       - name: Marketplace and browser repository authorization
         if: matrix.harness == 'build-ui'
         run: |

@@ -81,6 +81,7 @@ Create a workspace, then choose **Runner Agent** or **SSH** on the Hosts page. T
 | `FERRY_NATS_CA_FILE` | Optional PEM CA bundle added to the system trust roots. Requires TLS for the entire connection, including discovered servers. |
 | `FERRY_NATS_CERT_FILE` | Optional PEM client certificate chain for mutual TLS. Set together with `FERRY_NATS_KEY_FILE`. |
 | `FERRY_NATS_KEY_FILE` | PEM private key for the client certificate. Set together with `FERRY_NATS_CERT_FILE`. |
+| `FERRY_DRAIN_SECONDS` | Default `0`. Seconds an instance keeps serving after a stop signal while the load balancer moves traffic away; `/api/ready` returns 503 and no new background work is taken. The container stop grace period must exceed this value plus the time running tasks need to finish plus 20 seconds |
 
 File storage is chosen in platform settings: **Local files (single host)** or **S3 (single host or cluster)**. A multi-instance deployment needs a shared PostgreSQL or MySQL database, the same master key and cluster namespace, a separate data directory per instance, NATS JetStream and shared file storage; never share a SQLite file across machines. The reverse proxy must support WebSocket.
 

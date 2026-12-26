@@ -1318,6 +1318,10 @@ pub async fn scheduler(
                 tracing::error!(%error,"定时任务执行器异常");
             }
         }
+        if !s.scheduler.claiming() {
+            tokio::select! {_=stop.changed()=>{},_=drain.changed()=>{},_=tokio::time::sleep(Duration::from_millis(200))=>{}}
+            continue;
+        }
         if std::time::Instant::now() >= next_cleanup && !s.scheduler.active() {
             if let Err(error) = prune(&s).await {
                 tracing::error!(%error,"定时任务历史清理失败");
@@ -2275,5 +2279,39 @@ mod scheduler_tests {
                 .unwrap(),
             0
         );
+    }
+
+    #[tokio::test]
+    async fn a_stopping_server_leaves_the_queue_to_others() {
+        let (_dir, s) = crate::agents::tests::setup().await;
+        // `running` inserts one row; put it back into the queue.
+        running(&s, 104, "", None).await;
+        runs::Entity::update_many()
+            .col_expr(runs::Column::State, Expr::value("queued"))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        let state = || async {
+            runs::Entity::find_by_id(104)
+                .one(&s.db)
+                .await
+                .unwrap()
+                .unwrap()
+                .state
+        };
+        for (claiming, taken) in [(false, false), (true, true)] {
+            let handle = crate::scheduler::Handle::default();
+            if !claiming {
+                handle.stop_claiming();
+            }
+            let s = crate::scheduler::handle::tests::with_handle(&s, handle);
+            let (stop, stopped) = watch::channel(false);
+            let (_drain, drain) = watch::channel(false);
+            let task = tokio::spawn(scheduler(s, stopped, drain));
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            stop.send(true).unwrap();
+            task.await.unwrap();
+            assert_eq!(state().await != "queued", taken, "claiming = {claiming}");
+        }
     }
 }

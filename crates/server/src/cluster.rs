@@ -34,6 +34,8 @@ const TTL: Duration = Duration::from_secs(30);
 /// Host ownership is renewed this often: three chances within one TTL.
 pub const RENEW_EVERY: Duration = Duration::from_secs(10);
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long accepted requests of other nodes may still run at shutdown.
+const RPC_DRAIN: Duration = Duration::from_secs(10);
 const MAX_FRAME: usize = 256 * 1024;
 use ferry_protocol::resources::allows;
 
@@ -80,6 +82,8 @@ pub struct Cluster {
     db: sea_orm::DatabaseConnection,
     /// When this node last renewed each collected host's ownership.
     renewed: Arc<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>>,
+    /// Start of the last heartbeat write JetStream acknowledged.
+    confirmed: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -512,6 +516,7 @@ impl Cluster {
             node: uuid::Uuid::new_v4().simple().to_string(),
             db,
             renewed: Default::default(),
+            confirmed: Default::default(),
         });
         cluster
             .coordination
@@ -787,6 +792,17 @@ impl Cluster {
         Ok(())
     }
 
+    /// Whether the last acknowledged heartbeat write is at most `limit` old.
+    pub fn confirmed_within(&self, limit: Duration) -> bool {
+        self.confirmed
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_some_and(|started| started.elapsed() <= limit)
+    }
+
+    /// Answers other nodes until `stop`, then finishes the requests it has
+    /// accepted. One failing request never ends the loop: without it this node
+    /// would keep running but be unreachable for the others.
     pub async fn serve(
         self: Arc<Self>,
         s: AppState,
@@ -800,22 +816,30 @@ impl Cluster {
         self.client.flush().await.map_err(failed)?;
         let mut heartbeat = tokio::time::interval(Duration::from_secs(5));
         let mut fragments: BTreeMap<String, RpcAssembly> = BTreeMap::new();
+        let mut accepted = tokio::task::JoinSet::new();
         loop {
             tokio::select! {
                 _ = stop.changed() => break,
                 _ = heartbeat.tick() => {
                     fragments.retain(|_, assembly| assembly.last_progress.elapsed() < IO_TIMEOUT);
+                    let started = std::time::Instant::now();
                     if self.coordination.put(format!("node.{}", self.node), Bytes::from_static(b"alive")).await.is_err() {
                         tracing::warn!("NATS cluster heartbeat unavailable");
+                    } else {
+                        *self.confirmed.lock().unwrap_or_else(|error| error.into_inner()) = Some(started);
                     }
                 },
+                Some(_) = accepted.join_next(), if !accepted.is_empty() => {},
                 message = requests.next() => {
                     let Some(message) = message else { break; };
                     let Some(reply) = message.reply else { continue; };
                     let key = reply.to_string();
                     let (payload, received_at, limit) = if matches!(message.payload.first(), Some(6 | 7)) {
                         if !fragments.contains_key(&key) {
-                            let policy = crate::accounts::resource_policy::load(&s.db).await?;
+                            let Ok(policy) = crate::accounts::resource_policy::load(&s.db).await else {
+                                diagnostic("nats", "rpc", "policy_unavailable");
+                                continue;
+                            };
                             fragments.insert(key.clone(), RpcAssembly { bytes: Vec::new(), received_at: crate::db::now(), last_progress: tokio::time::Instant::now(), limit: policy.cluster_message_bytes });
                         }
                         let assembly = fragments.get_mut(&key).unwrap();
@@ -825,7 +849,10 @@ impl Cluster {
                         match append_packet(&mut assembly.bytes, &message.payload, assembly.limit) {
                             Ok(false) => {
                                 assembly.last_progress = tokio::time::Instant::now();
-                                self.client.publish(reply, Bytes::from_static(&[5])).await.map_err(failed)?;
+                                if self.client.publish(reply, Bytes::from_static(&[5])).await.is_err() {
+                                    diagnostic("nats", "rpc", "acknowledgement_failed");
+                                    fragments.remove(&key);
+                                }
                                 continue;
                             }
                             Ok(true) => {
@@ -835,12 +862,15 @@ impl Cluster {
                             Err(_) => { fragments.remove(&key); continue; }
                         }
                     } else {
-                        let policy = crate::accounts::resource_policy::load(&s.db).await?;
+                        let Ok(policy) = crate::accounts::resource_policy::load(&s.db).await else {
+                            diagnostic("nats", "rpc", "policy_unavailable");
+                            continue;
+                        };
                         if !allows(policy.cluster_message_bytes, message.payload.len()) { continue; }
                         (message.payload.to_vec(), crate::db::now(), policy.cluster_message_bytes)
                     };
                     let this = self.clone(); let s = s.clone();
-                    tokio::spawn(async move {
+                    accepted.spawn(async move {
                         let decoded = serde_json::from_slice::<Envelope<Request>>(&payload);
                         let acknowledged = decoded.as_ref().is_ok_and(|envelope| envelope.reply_acknowledgements);
                         let operation = async {
@@ -870,6 +900,17 @@ impl Cluster {
                     });
                 }
             }
+        }
+        let _ = requests.unsubscribe().await;
+        let finished = tokio::time::timeout(RPC_DRAIN, async {
+            while accepted.join_next().await.is_some() {}
+        })
+        .await;
+        if finished.is_err() {
+            tracing::warn!(
+                requests = accepted.len(),
+                "cluster requests did not finish before shutdown"
+            );
         }
         Ok(())
     }
@@ -1874,6 +1915,105 @@ mod tests {
         stop.send(true).unwrap();
         serving.await.unwrap().unwrap();
         drop(sa);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires NATS_TEST_URL pointing at an isolated JetStream server"]
+    async fn serving_survives_a_database_error_and_finishes_accepted_requests() {
+        use sea_orm::ConnectionTrait;
+        let url = std::env::var("NATS_TEST_URL").expect("isolated NATS URL");
+        let (dir, db) = crate::lock::tests::database().await;
+        let prefix = format!("serve_test_{}", uuid::Uuid::new_v4().simple());
+        let cluster = Cluster::connect(&url, &prefix, 1, db.clone())
+            .await
+            .unwrap();
+        let s = Arc::new(crate::state::State {
+            ids: Arc::new(crate::snowflake::Generator::new(1, std::time::Instant::now()).unwrap()),
+            db: db.clone(),
+            data_dir: dir.path().into(),
+            instance_id: uuid::Uuid::new_v4().to_string(),
+            server_mode: false,
+            secure_cookie: false,
+            bind: "127.0.0.1:0".parse().unwrap(),
+            vault: crate::vault::Vault::open(dir.path(), false).unwrap(),
+            host_monitor: Default::default(),
+            geoip: Default::default(),
+            scheduler: Default::default(),
+            monitor: Default::default(),
+            cluster: Some(cluster.clone()),
+        });
+        assert!(!cluster.confirmed_within(Duration::from_secs(15)));
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let serving = tokio::spawn(cluster.clone().serve(s, stopped));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !cluster.confirmed_within(Duration::from_secs(15)) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("an acknowledged heartbeat is recorded");
+
+        let client = async_nats::connect(&url).await.unwrap();
+        let subject = format!("{prefix}.rpc.{}", cluster.node);
+        let inbox = client.new_inbox();
+        let mut answers = client.subscribe(inbox.clone()).await.unwrap();
+        let ask = || async {
+            let request = serde_json::to_vec(&Envelope {
+                expires_at: crate::db::now() + 15_000,
+                reply_acknowledgements: true,
+                request: Request::Open {
+                    host: "missing".into(),
+                    fence: "fixture".into(),
+                    session: "fixture".into(),
+                    kind: ferry_protocol::SessionKind::Agent,
+                    resource_policy: None,
+                    timezone: None,
+                },
+            })
+            .unwrap();
+            client
+                .publish_with_reply(subject.clone(), inbox.clone(), request.into())
+                .await
+                .unwrap();
+            client.flush().await.unwrap();
+        };
+        // The policy cannot be read: this request is dropped, nothing else.
+        db.execute_unprepared("ALTER TABLE platform_state RENAME TO platform_state_away")
+            .await
+            .unwrap();
+        ask().await;
+        client
+            .publish_with_reply(subject.clone(), inbox.clone(), packet(b"part", false))
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), answers.next())
+                .await
+                .is_err()
+        );
+        assert!(!serving.is_finished());
+        db.execute_unprepared("ALTER TABLE platform_state_away RENAME TO platform_state")
+            .await
+            .unwrap();
+        ask().await;
+        let answer = tokio::time::timeout(Duration::from_secs(5), answers.next())
+            .await
+            .expect("requests are answered again")
+            .unwrap();
+        // The answer is not acknowledged yet, so the request is still running.
+        stop.send(true).unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!serving.is_finished(), "waits for the accepted request");
+        client
+            .publish(answer.reply.unwrap(), Bytes::from_static(&[4]))
+            .await
+            .unwrap();
+        client.flush().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), serving)
+            .await
+            .expect("ends once the request is done")
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]

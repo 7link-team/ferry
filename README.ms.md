@@ -81,6 +81,7 @@ Cipta ruang kerja, kemudian pilih **Runner Agent** atau **SSH** pada halaman Hos
 | `FERRY_NATS_CA_FILE` | Himpunan CA PEM pilihan yang ditambahkan pada akar amanah sistem. Mewajibkan TLS untuk seluruh sambungan, termasuk pelayan yang ditemui secara automatik. |
 | `FERRY_NATS_CERT_FILE` | Rantaian sijil klien PEM pilihan untuk TLS bersama. Tetapkan bersama `FERRY_NATS_KEY_FILE`. |
 | `FERRY_NATS_KEY_FILE` | Kunci peribadi PEM untuk sijil klien. Tetapkan bersama `FERRY_NATS_CERT_FILE`. |
+| `FERRY_DRAIN_SECONDS` | Lalai `0`. Bilangan saat instans terus memberi perkhidmatan selepas isyarat berhenti sementara pengimbang beban mengalihkan trafik; `/api/ready` memulangkan 503 dan tiada kerja latar baharu diambil. Tempoh ihsan henti kontena mesti melebihi nilai ini, masa untuk menamatkan tugas yang sedang berjalan dan 20 saat |
 
 Storan fail dipilih dalam tetapan platform: **Fail tempatan (satu hos)** atau **S3 (satu hos atau kluster)**. Penggunaan berbilang instans memerlukan pangkalan data PostgreSQL atau MySQL yang dikongsi, kunci induk dan ruang nama kluster yang sama, direktori data berasingan bagi setiap instans, NATS JetStream dan storan fail yang dikongsi; jangan sekali-kali berkongsi fail SQLite merentas mesin. Proksi songsang mesti menyokong WebSocket.
 

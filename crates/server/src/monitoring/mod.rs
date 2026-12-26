@@ -924,6 +924,9 @@ pub async fn scheduler(s: AppState, mut drain: tokio::sync::watch::Receiver<bool
                     let s = &s;
                     let client = &client;
                     async move {
+                        if !s.scheduler.claiming() {
+                            return;
+                        }
                         if let Err(error) = collect_one(s, client, row).await {
                             tracing::warn!(error=%error.1,"health observation failed");
                         }

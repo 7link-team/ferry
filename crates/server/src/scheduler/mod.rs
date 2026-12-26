@@ -71,6 +71,7 @@ pub async fn run(s: AppState, mut drain: watch::Receiver<bool>) {
     for timer in [&mut refresh, &mut tick, &mut poll] {
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     }
+    let mut claiming = handle.claiming_changes();
     let mut lease: Option<leader::Lease> = None;
     let mut live = Vec::new();
     let mut timers = leader::Timers::new();
@@ -80,6 +81,14 @@ pub async fn run(s: AppState, mut drain: watch::Receiver<bool>) {
     loop {
         tokio::select! {
             _ = drain.changed() => break,
+            // Stopping: another node schedules from now on. What this node was
+            // already given is still taken and run.
+            _ = claiming.changed(), if lease.is_some() => {
+                if !handle.claiming() {
+                    leader::release(&s.db, &handle).await;
+                    lease = None;
+                }
+            },
             _ = refresh.tick() => {
                 let read = nodes::live(&s.db, crate::db::now()).await;
                 // A failed read keeps the previous state and decides nothing.
@@ -89,7 +98,7 @@ pub async fn run(s: AppState, mut drain: watch::Receiver<bool>) {
                 };
                 live = read.unwrap_or_default();
                 handle.set_active(on);
-                lease = if on {
+                lease = if on && handle.claiming() {
                     match leader::acquire(&s.db, &handle).await {
                         Ok(Some(next)) => {
                             if lease.is_none() {
@@ -159,15 +168,7 @@ pub async fn run(s: AppState, mut drain: watch::Receiver<bool>) {
         forward.abort();
     }
     if lease.is_some() {
-        // Expire rather than delete: the next leader measures the hand-over gap
-        // from this row, so a planned hand-over is not mistaken for downtime.
-        use crate::entities::locks;
-        let _ = locks::Entity::update_many()
-            .col_expr(locks::Column::ExpiresAt, Expr::value(crate::db::now()))
-            .filter(locks::Column::Name.eq(leader::LEASE))
-            .filter(locks::Column::Owner.eq(leader::owner(&handle)))
-            .exec(&s.db)
-            .await;
+        leader::release(&s.db, &handle).await;
     }
     if !running.is_empty() {
         let mut keys: Vec<_> = running.values().cloned().collect();
@@ -178,13 +179,15 @@ pub async fn run(s: AppState, mut drain: watch::Receiver<bool>) {
         while work.join_next().await.is_some() {}
     })
     .await;
+    work.shutdown().await;
     // Whatever is still running here will not finish: let another node know.
+    // Runs not yet taken stay queued for the next node that can take them.
     let _ = runs::Entity::update_many()
         .col_expr(runs::Column::State, Expr::value("lost"))
         .col_expr(runs::Column::FinishedAt, Expr::value(crate::db::now()))
         .filter(runs::Column::Node.eq(handle.worker_id()))
         .filter(runs::Column::NodeBoot.eq(handle.boot()))
-        .filter(runs::Column::State.is_in(["queued", "running"]))
+        .filter(runs::Column::State.eq("running"))
         .filter(runs::Column::TaskKind.eq("builtin"))
         .exec(&s.db)
         .await;
@@ -279,6 +282,111 @@ mod tests {
                 .unwrap()
                 .is_none_or(|row| row.expires_at <= crate::db::now())
         );
+    }
+
+    async fn wait(what: &str, mut done: impl AsyncFnMut() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while !done().await {
+            assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn stopping_hands_scheduling_over_but_runs_what_was_assigned() {
+        use crate::entities::{locks, scheduler_runs as runs};
+        use sea_orm::EntityTrait;
+        let (_dir, s) = crate::agents::tests::setup().await;
+        // Its own boot: the default handle has none.
+        let handle = Handle::new(1, "boot".into());
+        let s = handle::tests::with_handle(&s, handle.clone());
+        nodes::tests::node(
+            &s.db,
+            1,
+            crate::db::now(),
+            Some(serde_json::json!({"boot":"boot","scheduler_protocol":1})),
+        )
+        .await;
+        let leads = async || {
+            locks::Entity::find_by_id(leader::LEASE)
+                .one(&s.db)
+                .await
+                .unwrap()
+                .is_some_and(|row| row.expires_at > crate::db::now())
+        };
+        let queue = async |id: i64| {
+            runs::Entity::insert(runs::ActiveModel {
+                id: sea_orm::ActiveValue::Set(id),
+                task_kind: sea_orm::ActiveValue::Set("builtin".into()),
+                task_key: sea_orm::ActiveValue::Set("retention.prune".into()),
+                trigger: sea_orm::ActiveValue::Set("manual".into()),
+                node: sea_orm::ActiveValue::Set(1),
+                node_boot: sea_orm::ActiveValue::Set("boot".into()),
+                state: sea_orm::ActiveValue::Set("queued".into()),
+                ..leader::tests::blank()
+            })
+            .exec(&s.db)
+            .await
+            .unwrap();
+        };
+        let state = async |id: i64| {
+            runs::Entity::find_by_id(id)
+                .one(&s.db)
+                .await
+                .unwrap()
+                .unwrap()
+                .state
+        };
+        let (stop, drain) = watch::channel(false);
+        let task = tokio::spawn(run(s.clone(), drain));
+        wait("the node leads", &leads).await;
+        handle.stop_claiming();
+        wait("the lease is given up", async || !leads().await).await;
+        // Assigned just before the leader learned that this node is stopping.
+        queue(1).await;
+        wait("the assigned run is executed", async || {
+            state(1).await == "succeeded"
+        })
+        .await;
+        assert!(!leads().await, "the lease is not taken again");
+        stop.send(true).unwrap();
+        task.await.unwrap();
+        assert!(!leads().await);
+    }
+
+    #[tokio::test]
+    async fn stopping_leaves_untaken_runs_queued() {
+        use crate::entities::scheduler_runs as runs;
+        use sea_orm::{ActiveValue::Set, EntityTrait};
+        let (_dir, s) = crate::agents::tests::setup().await;
+        for (id, state) in [(1, "queued"), (2, "running")] {
+            runs::Entity::insert(runs::ActiveModel {
+                id: Set(id),
+                task_kind: Set("builtin".into()),
+                task_key: Set("retention.prune".into()),
+                node: Set(s.scheduler.worker_id()),
+                node_boot: Set(s.scheduler.boot().into()),
+                state: Set(state.into()),
+                ..leader::tests::blank()
+            })
+            .exec(&s.db)
+            .await
+            .unwrap();
+        }
+        // No live node row, so the scheduler stays off and takes nothing.
+        let (stop, drain) = watch::channel(false);
+        let task = tokio::spawn(run(s.clone(), drain));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        stop.send(true).unwrap();
+        task.await.unwrap();
+        for (id, expected) in [(1, "queued"), (2, "lost")] {
+            let run = runs::Entity::find_by_id(id)
+                .one(&s.db)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(run.state, expected);
+        }
     }
 
     use std::time::Duration;

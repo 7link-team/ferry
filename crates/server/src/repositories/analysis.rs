@@ -929,6 +929,9 @@ pub async fn scheduler(
             break;
         }
         let round = async {
+            if !s.scheduler.claiming() {
+                return Ok(());
+            }
             // The scheduler runs these on one node once it is active.
             if !s.scheduler.active() {
                 insights::schedule_due(&s).await?;

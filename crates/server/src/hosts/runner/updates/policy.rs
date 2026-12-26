@@ -109,6 +109,7 @@ pub(crate) async fn automatic_updates(s: AppState, mut stopped: watch::Receiver<
         tokio::select! {
             _ = stopped.changed() => break,
             _ = tick.tick() => {
+                if !s.scheduler.claiming() { continue; }
                 tokio::select! {
                     _ = stopped.changed() => break,
                     result = automatic_update_cycle(&s, &mut catalog) => {

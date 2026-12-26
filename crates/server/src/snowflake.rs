@@ -120,6 +120,14 @@ impl Generator {
             .expect("generator mutex poisoned")
             .heartbeat = None;
     }
+    /// Whether the last confirmed heartbeat write is at most `limit` old.
+    pub fn renewed_within(&self, limit: Duration) -> bool {
+        self.state
+            .lock()
+            .expect("generator mutex poisoned")
+            .heartbeat
+            .is_some_and(|started| started.elapsed() <= limit)
+    }
     pub fn next_id(&self) -> anyhow::Result<Id> {
         loop {
             // Release between waits so a successful heartbeat can restore the lease.
