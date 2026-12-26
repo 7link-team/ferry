@@ -87,7 +87,10 @@ async function sample({ room, pageFor, origin, db, send, api }, kind, slow) {
     assert(ms >= 0, 'render preceded commit');
     if (kind === 'approval') await page.getByRole('button', { name: 'Allow this request', exact: true }).click();
     return ms;
-  } finally { await page.close(); }
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await page.close();
+  }
 }
 
 await acceptance(async env => {
