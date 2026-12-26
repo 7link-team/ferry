@@ -1382,24 +1382,22 @@ fn local_locks_release_even_with_a_pre_exec_duplicate() {
 
 #[test]
 fn early_return_keeps_descendant_writer_locked_until_last_close() {
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::{fd::OwnedFd, unix::net::UnixStream};
+    use std::io::{BufRead, BufReader};
     use std::process::Stdio;
     let mut f = Fixture::new();
     f.create();
     let output = f.src.join("child-write");
-    // A background shell redirects stdin to /dev/null. Use fd 2 as the
-    // input pipe so no shell redirection can overwrite the writer's fd.
-    let (mut input, pipe) = UnixStream::pair().unwrap();
+    // A file as signal: no descriptor of the shell can replace the writer's.
+    let go = f.src.join("go");
     let mut child = None;
     let launch = || -> Result<()> {
         let writer = git::writer(&f.tree)?;
         let mut cmd = Command::new("/bin/sh");
         cmd.arg("-c")
-            .arg(r#"(echo ready; cat <&2 > "$1") & exit 0"#)
+            .arg(r#"(echo ready; while [ ! -e "$2" ]; do sleep 0.05; done; printf 'still writing' > "$1") & exit 0"#)
             .arg("writer")
             .arg(&output)
-            .stderr(Stdio::from(OwnedFd::from(pipe)))
+            .arg(&go)
             .stdout(Stdio::piped());
         git::inherit(&mut cmd, &writer)?;
         child = Some(cmd.spawn()?);
@@ -1413,8 +1411,7 @@ fn early_return_keeps_descendant_writer_locked_until_last_close() {
     reader.read_line(&mut line).unwrap();
     assert_eq!(line, "ready\n");
     assert!(git::writer(&f.tree).is_err());
-    input.write_all(b"still writing").unwrap();
-    drop(input);
+    fs::write(&go, "").unwrap();
     assert_eq!(reader.read_line(&mut line).unwrap(), 0);
     assert_eq!(fs::read(output).unwrap(), b"still writing");
     git::writer(&f.tree).unwrap();
