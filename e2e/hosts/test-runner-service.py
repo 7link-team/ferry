@@ -529,6 +529,8 @@ jobs:
             print(replaced.stdout, flush=True)
             assert 5 <= took < 40, f'stop deadline was not kept: {took:.1f}s'
             assert '强制结束' in replaced.stdout and '[1/3] 停止旧 Runner 服务：已强制停止' in replaced.stdout, replaced.stdout
+            # The service manager itself must have left the whole wait to the installer.
+            assert re.search(rf'强制结束该服务自己的进程：.*\b{stuck}\(', replaced.stdout), ('main process ended early', replaced.stdout)
             assert '[3/3] 启动 Runner 服务：已启动' in replaced.stdout, replaced.stdout
             assert '\r' not in replaced.stdout and '\x1b' not in replaced.stdout, 'plain output must not contain terminal codes'
             assert fresh not in replaced.stdout + replaced.stderr, 'token printed'

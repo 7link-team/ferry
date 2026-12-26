@@ -63,6 +63,9 @@ const HINT_AFTER: Duration = Duration::from_secs(10);
 struct Tree {
     system: System,
     main: Option<(Pid, u64)>,
+    /// The Runner's own processes seen so far, with their level: they still
+    /// count after the main process is gone and they have a new parent.
+    own: Vec<(Owned, usize)>,
 }
 
 impl Tree {
@@ -70,6 +73,7 @@ impl Tree {
         Self {
             system: System::new(),
             main: None,
+            own: Vec::new(),
         }
     }
 
@@ -88,18 +92,24 @@ impl Tree {
             });
         }
         let mut found: Vec<Owned> = Vec::new();
-        let Some((main, started)) = self.main else {
-            return found;
+        let mut levels = Vec::new();
+        let current = |pid: Pid, started: u64| {
+            self.system
+                .process(pid)
+                .filter(|process| process.start_time() == started && alive(process))
         };
-        let Some(process) = self
-            .system
-            .process(main)
-            .filter(|process| process.start_time() == started && alive(process))
-        else {
-            return found;
-        };
-        found.push(owned(process, false));
-        let mut levels = vec![0];
+        if let Some(process) = self.main.and_then(|(pid, started)| current(pid, started)) {
+            found.push(owned(process, false));
+            levels.push(0);
+        }
+        for (known, level) in &self.own {
+            if current(known.pid, known.started).is_some()
+                && !found.iter().any(|process| process.pid == known.pid)
+            {
+                found.push(known.clone());
+                levels.push(*level);
+            }
+        }
         let mut next = 0;
         while next < found.len() {
             let (parent, since) = (found[next].pid, found[next].started);
@@ -118,6 +128,12 @@ impl Tree {
             }
             next += 1;
         }
+        self.own = found
+            .iter()
+            .cloned()
+            .zip(levels)
+            .filter(|(process, _)| !process.job)
+            .collect();
         found
     }
 }
@@ -198,13 +214,13 @@ fn describe(processes: &[Owned]) -> String {
 /// was needed; an error means the service is still there and nothing changed.
 fn wait<W: Write>(
     progress: &mut Progress<W>,
+    mut tree: Tree,
     limits: &Limits,
     mut state: impl FnMut() -> anyhow::Result<ServiceState>,
     force: impl FnOnce(&[Owned]) -> anyhow::Result<()>,
     force_hint: Option<&str>,
     inspect: &str,
 ) -> anyhow::Result<bool> {
-    let mut tree = Tree::new();
     let mut hint = force_hint;
     let mut last_job = Duration::ZERO;
     let started = Instant::now();
@@ -296,12 +312,23 @@ impl Identity {
         required: bool,
         program: &Path,
     ) -> anyhow::Result<()> {
+        let limits = self.stop_limits(timeout);
+        // Look before asking: launchd forgets a service at once, although its
+        // processes may still be running.
+        let mut tree = Tree::new();
+        if let Ok(state) = self.service_state() {
+            tree.observe(
+                state.pid.or_else(|| main_process(program)),
+                limits.own_levels,
+            );
+        }
         match self.request_stop() {
             Ok(true) => {
                 let mut main = None;
                 let forced = wait(
                     progress,
-                    &self.stop_limits(timeout),
+                    tree,
+                    &limits,
                     || {
                         let mut state = self.service_state()?;
                         if !state.stopped && state.pid.is_none() {
@@ -644,6 +671,7 @@ mod tests {
         let started = Instant::now();
         let result = wait(
             &mut Progress::new(&mut out, None, 3),
+            Tree::new(),
             limits,
             || state(&mut service),
             force,
@@ -700,12 +728,53 @@ mod tests {
         assert!(elapsed < Duration::from_secs(10));
     }
 
+    /// launchd reports a service as gone right after `bootout`.
+    #[test]
+    fn a_service_reported_gone_is_not_stopped_while_its_processes_live() {
+        for main_dies in [false, true] {
+            let mut service = stubborn(1);
+            let mut tree = Tree::new();
+            let end = Instant::now() + Duration::from_secs(10);
+            while tree
+                .observe(Some(service.id()), 1)
+                .iter()
+                .filter(|p| p.name != "conhost.exe")
+                .count()
+                < 2
+            {
+                assert!(Instant::now() < end, "fixture processes did not start");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if main_dies {
+                service.kill().unwrap();
+                service.wait().unwrap();
+            }
+            let mut out = Vec::new();
+            let forced = wait(
+                &mut Progress::new(&mut out, None, 3),
+                tree,
+                &limits(20_000, 300, 10_000),
+                || Ok(launchd_state(None)),
+                |processes| {
+                    kill(processes);
+                    Ok(())
+                },
+                None,
+                "",
+            );
+            let _ = service.kill();
+            let _ = service.wait();
+            assert!(forced.unwrap(), "main_dies={main_dies}");
+        }
+    }
+
     #[test]
     fn a_service_that_exits_in_time_is_not_forced() {
         let mut calls = 0;
         let mut out = Vec::new();
         let forced = wait(
             &mut Progress::new(&mut out, None, 0),
+            Tree::new(),
             &limits(5_000, 5_000, 0),
             || {
                 calls += 1;
