@@ -472,6 +472,14 @@ it("offers every conversation that can take comments, also past the first page",
   expect(names).not.toContain("Broken group");
 });
 
+it("lets the starter reopen someone's unsent comment only as it is", async () => {
+  await open(review({ comments: [comment(1, anchor(3, 3), { created_by: "2", state: "resolved" })] }));
+  await click([...document.querySelectorAll("button")].find(item => item.textContent?.includes("Resolved (1)"))!);
+  await click(button("Reopen", card("c1"))!);
+  expect(document.querySelector("textarea")).toBeNull();
+  expect(server.of("PATCH", "/comments/c1").map(call => call.body)).toEqual([{ version: 1, state: "open" }]);
+});
+
 it("names the person who replaced the text of a comment", async () => {
   await open(review({ comments: [comment(1, anchor(3, 3), { body_by: "2", body_by_name: "Mei" }), comment(2, anchor(5, 5), { body_by: "1", body_by_name: "Lin" })] }));
   expect(card("c1").querySelector("[data-review-text-by]")?.textContent).toBe("Text by Mei");

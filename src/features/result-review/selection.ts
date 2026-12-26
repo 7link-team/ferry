@@ -32,7 +32,7 @@ export function placeOn(comment: ReviewComment, revisionId: string, latest: bool
 }
 
 export const everSent = (review: Review, comment: ReviewComment) =>
-  comment.state !== "open" || review.rounds.some(round => round.items.some(item => item.comment_id === comment.id));
+  comment.state === "sent" || comment.state === "replied" || review.rounds.some(round => round.items.some(item => item.comment_id === comment.id));
 /** Unsent comments, and sent ones whose round ended without an answer. */
 export const sendable = (review: Review) => review.comments.filter(comment => comment.state === "open" || comment.state === "sent");
 export const newestRevision = (review: Review) => review.revisions.reduce<Review["revisions"][number] | undefined>((a, b) => (!a || b.number > a.number ? b : a), undefined);

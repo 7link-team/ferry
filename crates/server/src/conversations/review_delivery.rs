@@ -367,6 +367,12 @@ async fn unrecorded(
         .filter(chat::Column::ClientId.eq(client_id))
         .one(conn)
         .await?
+        // The person could have used this client ID for another message.
+        .filter(|message| {
+            item["input"]["question"]
+                .as_str()
+                .is_some_and(|question| message.prompt.starts_with(&format!("{question}\n\n")))
+        })
         .map(|message| message.id))
 }
 
@@ -418,7 +424,7 @@ pub(super) async fn answers_round(
     let earlier = here()
         .filter(rounds::Column::TurnId.lt(turn.id))
         .order_by_desc(rounds::Column::Id)
-        .limit(50)
+        .limit(500)
         .all(conn)
         .await?;
     if earlier.is_empty() {

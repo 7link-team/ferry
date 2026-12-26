@@ -77,11 +77,15 @@ pub async fn content(
         .filter(crate::entities::asset_refs::Column::AssetId.eq(asset.id))
         .all(&s.db)
         .await?;
-    if !holders.is_empty()
-        && holders
+    // Its origin still tells while nothing refers to it: before the review is saved and after it
+    // was deleted.
+    let snapshot = match holders.as_slice() {
+        [] => asset.node_id.as_deref() == Some("result_review"),
+        held => held
             .iter()
-            .all(|holder| holder.owner_kind == "result_review")
-    {
+            .all(|holder| holder.owner_kind == "result_review"),
+    };
+    if snapshot {
         return Err(ApiError::forbidden());
     }
     crate::workflows::media::content_response(&s, asset, headers).await

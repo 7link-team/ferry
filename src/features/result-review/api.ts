@@ -120,13 +120,15 @@ export const reviewApi = {
   decide: (workspace: string, id: string, body: Decision) => api<unknown>(`${one(workspace, id)}/decisions`, json("POST", body)),
   /** Every conversation that could take comments; an interrupted private one is recovered with the send. */
   conversations: async (workspace: string) => {
-    const found = new Map<string, TargetConversation & { state?: string }>();
+    // Read in the order they were made, which nobody changes meanwhile; shown with the newest activity first.
+    const found = new Map<string, TargetConversation & { state?: string; updated_at?: number }>();
     for (let page = 1; ; page++) {
-      const result = await api<{ items: (TargetConversation & { state?: string })[]; total: number }>(`${base(workspace)}/conversations?page=${page}&page_size=100`);
+      const result = await api<{ items: (TargetConversation & { state?: string; updated_at?: number })[]; total: number }>(`${base(workspace)}/conversations?sort=-created_at&page=${page}&page_size=100`);
       for (const item of result.items) found.set(item.id, item);
       if (!result.items.length || page * 100 >= (result.total ?? 0)) break;
     }
-    return [...found.values()].filter(item => item.state !== "archived" && (item.state !== "interrupted" || item.kind === "private"));
+    return [...found.values()].filter(item => item.state !== "archived" && (item.state !== "interrupted" || item.kind === "private"))
+      .sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0));
   },
   conversation: (workspace: string, id: string) =>
     api<TargetConversation & { agents?: TargetAgent[] }>(`${base(workspace)}/conversations/${encodeURIComponent(id)}`),

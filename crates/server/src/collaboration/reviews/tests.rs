@@ -887,4 +887,9 @@ async fn result_review_snapshots_are_not_downloaded_from_the_file_catalog() {
         )
     };
     refused(download().await, StatusCode::FORBIDDEN);
+    // Deleted, but not collected yet.
+    knowledge::remove(State(s.clone()), admin(1), Path(("1".into(), f.doc)))
+        .await
+        .unwrap();
+    refused(download().await, StatusCode::FORBIDDEN);
 }
