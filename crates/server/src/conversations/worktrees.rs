@@ -1522,6 +1522,10 @@ fn with_secrets<T>(
         .unwrap_or(cwd)
         .trim_end_matches(['/', '\\']);
     let normalized = root.replace('\\', "/");
+    let origin = field(&src, "cwd")?;
+    // Tools on Windows also print these with forward slashes.
+    let cwd_slashes = cwd.replace('\\', "/");
+    let origin_slashes = origin.replace('\\', "/");
     // Match the reserved names only for redaction. These strings are never
     // used as an execution location or sent to the Runner.
     let suffix = format!("/worktrees/{}/{}", t.workspace_id, t.id);
@@ -1538,13 +1542,15 @@ fn with_secrets<T>(
         &recycled_cwd,
         &recycled,
         cwd,
+        &cwd_slashes,
         root,
         &normalized,
         field(&src, "registration")?,
         &t.installation_id,
         &row.native_session_id,
         &row.candidate_session,
-        field(&src, "cwd")?,
+        origin,
+        &origin_slashes,
     ]))
 }
 pub(super) fn public_event(v: &mut Value, t: &trees::Model, row: &turns::Model) -> Result<()> {

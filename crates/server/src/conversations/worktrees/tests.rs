@@ -1042,6 +1042,33 @@ fn worktrees_wg9_clipped_output_every_split() {
     }
 }
 
+#[tokio::test]
+async fn worktrees_wg9_windows_directories_match_either_slash() {
+    let (_dir, s, room) = crate::conversations::tests::seeded().await;
+    let turn = crate::conversations::tests::sent(&s, room, "slashes").await;
+    let (row, _, _) = run::claim(&s, turn).await.unwrap().unwrap();
+    let mut t = protected(&s, room).await;
+    let mut src = source(&t).unwrap();
+    src["relative_dir"] = json!("nested\\leaf");
+    src["cwd"] = json!("D:\\private\\origin");
+    t.source_json = src.to_string();
+    let mut bound: Value = serde_json::from_str(t.binding_json.as_ref().unwrap()).unwrap();
+    bound["binding"]["canonical_directory"] = json!("C:\\hidden\\root\\nested\\leaf");
+    t.binding_json = Some(bound.to_string());
+    let marker = "\n…[省略 1032192 字节]…\n";
+    let tail = "root/nested/leaf";
+    let clipped = format!(
+        "{}{marker}{tail}{}",
+        "!".repeat(8192),
+        "!".repeat(8192 - tail.len())
+    );
+    let mut event = json!({"output":{"truncated":true,"text":clipped},"input":"C:/hidden/root/nested/leaf D:/private/origin"});
+    public_event(&mut event, &t, &row).unwrap();
+    assert_eq!(event["input"], "… …");
+    let text = event["output"]["text"].as_str().unwrap();
+    assert!(!text.contains("root") && !text.contains("leaf"));
+}
+
 #[test]
 fn worktrees_wg9_clipped_output_marker_and_overlap() {
     let marker = "\n…[省略 27 字节]…\n";

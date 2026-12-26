@@ -45,6 +45,7 @@ pub(super) struct Step {
 struct CodexChild {
     spawn: String,
     turn: Option<String>,
+    ended: bool,
     // Legacy collab calls have their own completion events.
     name: Option<String>,
     parent: Option<String>,
@@ -243,9 +244,18 @@ impl Protocol {
                 input: input.clone(),
             },
         );
+        let parent_item_id = self.codex_parent(&input);
+        let mut input = input;
+        if parent_item_id.is_some()
+            && let Some(fields) = input.as_object_mut()
+        {
+            // The server can only redact the main session's id, not a child's.
+            fields.remove("threadId");
+            fields.remove("turnId");
+        }
         Ok(Step {
             events: vec![Event::Approval {
-                parent_item_id: self.codex_parent(&input),
+                parent_item_id,
                 request_id,
                 tool: tool.into(),
                 input,
@@ -450,11 +460,12 @@ impl Protocol {
                     let child = slot.insert(CodexChild {
                         spawn: id.into(),
                         turn: None,
+                        ended: false,
                         name: activity.then(|| {
                             item["agentPath"]
                                 .as_str()
                                 .and_then(|path| path.rsplit('/').find(|part| !part.is_empty()))
-                                .unwrap_or(thread)
+                                .unwrap_or("agent")
                                 .into()
                         }),
                         parent: parent.clone(),
@@ -677,7 +688,15 @@ impl Protocol {
                         !id.is_empty() && child.turn.as_deref().is_none_or(|old| old == id),
                         "invalid child turn"
                     );
+                    // A follow-up task puts a finished sub-agent back to work.
+                    let resumed = (child.ended && child.turn.is_none())
+                        .then(|| child.activity("running"))
+                        .flatten();
                     self.codex_children.get_mut(thread).unwrap().turn = Some(id.into());
+                    return Ok(Step {
+                        events: resumed.into_iter().collect(),
+                        ..Step::default()
+                    });
                 }
                 "turn/completed" | "error" if method != "error" || params["willRetry"] != true => {
                     if child.turn.is_none() {
@@ -697,7 +716,9 @@ impl Protocol {
                         Some("interrupted") => "cancelled",
                         _ => "failed",
                     });
-                    self.codex_children.get_mut(thread).unwrap().turn = None;
+                    let ended = self.codex_children.get_mut(thread).unwrap();
+                    ended.turn = None;
+                    ended.ended = true;
                     let mut step = self.expire_codex(thread, None);
                     step.events.extend(terminal);
                     return Ok(step);

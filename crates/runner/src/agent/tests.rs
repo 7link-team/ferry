@@ -2019,6 +2019,32 @@ fn codex_subagent_checks_turn_and_refuses_unsupported_requests() {
 }
 
 #[test]
+fn codex_subagent_can_work_again_and_keeps_native_ids_private() {
+    let mut p = codex_with_child();
+    let end = json!({"method":"turn/completed","params":{"threadId":"child","turn":{"id":"turn-b","status":"completed"}}});
+    p.receive(end).unwrap();
+    let step = p
+        .receive(
+            json!({"method":"turn/started","params":{"threadId":"child","turn":{"id":"turn-c"}}}),
+        )
+        .unwrap();
+    assert!(
+        matches!(&step.events[0], Event::Tool {item_id, state, ..} if item_id == "spawn" && state == "running")
+    );
+    let step = p.receive(json!({"id":4,"method":"item/fileChange/requestApproval","params":{"threadId":"child","turnId":"turn-c","itemId":"edit"}})).unwrap();
+    let Event::Approval { input, .. } = &step.events[0] else {
+        panic!()
+    };
+    assert_eq!(input, &json!({"itemId":"edit"}));
+    let step = p
+        .receive(
+            json!({"method":"serverRequest/resolved","params":{"threadId":"child","requestId":4}}),
+        )
+        .unwrap();
+    assert_eq!(step.events.len(), 1, "the private ids still route it");
+}
+
+#[test]
 fn codex_subagent_of_an_earlier_turn_is_known_once_messaged() {
     let mut p = codex();
     let step = p.receive(json!({"method":"item/started","params":{"threadId":"thread-a","turnId":"turn-a","item":{"type":"subAgentActivity","kind":"interacted","id":"message","agentThreadId":"old","agentPath":"/root/old"}}})).unwrap();
