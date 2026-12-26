@@ -1037,6 +1037,51 @@ impl Scope {
     }
 }
 
+/// Stable row identity only. Refresh rotates the secrets on the same session.
+#[derive(Clone, Copy)]
+pub(crate) enum StreamCredential {
+    Session(Id),
+    Token(Id),
+}
+
+impl StreamCredential {
+    pub(crate) async fn recheck(&self, s: &AppState, workspace: Id, actor: Id) -> Result<Scope> {
+        use crate::entities::{api_tokens, sessions};
+
+        match *self {
+            Self::Session(id) => {
+                sessions::Entity::find_by_id(i64::from(id))
+                    .filter(sessions::Column::UserId.eq(i64::from(actor)))
+                    .select_only()
+                    .column(sessions::Column::ExpiresAt)
+                    .into_tuple::<i64>()
+                    .one(&s.db)
+                    .await?
+                    .filter(|expires| *expires > db::now())
+                    .ok_or_else(ApiError::unauthorized)?;
+            }
+            Self::Token(id) => {
+                api_tokens::Entity::find_by_id(i64::from(id))
+                    .filter(api_tokens::Column::UserId.eq(i64::from(actor)))
+                    .filter(api_tokens::Column::WorkspaceId.eq(i64::from(workspace)))
+                    .filter(api_tokens::Column::RevokedAt.eq(0))
+                    .select_only()
+                    .column(api_tokens::Column::ExpiresAt)
+                    .into_tuple::<i64>()
+                    .one(&s.db)
+                    .await?
+                    .filter(|expires| *expires == 0 || *expires > db::now())
+                    .ok_or_else(ApiError::unauthorized)?;
+                // Personal tokens require membership even for super administrators.
+                if !super::api_tokens::is_member(&s.db, actor, workspace).await? {
+                    return Err(ApiError::unauthorized());
+                }
+            }
+        }
+        Scope::for_actor(s, workspace, actor).await
+    }
+}
+
 impl FromRequestParts<AppState> for Scope {
     type Rejection = ApiError;
 
@@ -1075,7 +1120,12 @@ impl FromRequestParts<AppState> for Scope {
         {
             return Err(ApiError::forbidden());
         }
-        Self::for_user(&s.db, workspace, account.user).await
+        let scope = Self::for_user(&s.db, workspace, account.user).await?;
+        parts.extensions.insert(match account.token_id {
+            Some(id) => StreamCredential::Token(id),
+            None => StreamCredential::Session(account.session_id),
+        });
+        Ok(scope)
     }
 }
 
@@ -1451,6 +1501,7 @@ mod tests {
                 is_superadmin: false,
             },
             session_id: Id::default(),
+            token_id: None,
             token_workspace: None,
         };
         let body = serde_json::from_value(json!({"name":"Busy","slug":"busy"})).unwrap();

@@ -70,6 +70,7 @@ fn admin(id: i64) -> Admin {
     Admin(auth::Account {
         user: crate::agents::tests::admin(id).user,
         session_id: 10.into(),
+        token_id: None,
         token_workspace: None,
     })
 }

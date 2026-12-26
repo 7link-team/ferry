@@ -1356,6 +1356,7 @@ mod resource_policy_tests {
         let admin = Admin(auth::Account {
             user: crate::agents::tests::admin(1).user,
             session_id: 0.into(),
+            token_id: None,
             token_workspace: None,
         });
         let row = platform_state::Entity::find_by_id(1)
@@ -1498,6 +1499,7 @@ mod resource_policy_tests {
             Admin(auth::Account {
                 user: crate::agents::tests::admin(1).user,
                 session_id: 0.into(),
+                token_id: None,
                 token_workspace: None,
             })
         };

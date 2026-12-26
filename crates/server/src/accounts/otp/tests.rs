@@ -138,6 +138,7 @@ fn account(id: i64) -> Account {
             is_superadmin: false,
         },
         session_id: Id::from(id + 10),
+        token_id: None,
         token_workspace: None,
     }
 }
