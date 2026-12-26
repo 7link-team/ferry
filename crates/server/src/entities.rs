@@ -529,6 +529,8 @@ pub mod ai_chat_files {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+pub mod ai_chat_queue;
+
 pub mod ai_conversations {
     use sea_orm::entity::prelude::*;
     #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]

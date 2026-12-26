@@ -151,7 +151,7 @@ impl Worker {
             .collect::<Vec<_>>();
         // A node whose report fails still counts as alive.
         let geoip = crate::geoip::report(s).await.unwrap_or_default();
-        let info = serde_json::json!({"geoip":geoip,"hostname":hostname,"addresses":addresses,"bind":s.bind.to_string(),"version":env!("CARGO_PKG_VERSION"),"os":std::env::consts::OS,"arch":std::env::consts::ARCH,"started_at":self.started_at,"cluster":s.cluster.is_some(),"resources":resources,"database_pool":crate::platform_monitor::database::pool(&s.db),"sql":sql,"boot":self.boot,"scheduler_protocol":crate::scheduler::nodes::PROTOCOL,"scheduler":s.scheduler.counters()});
+        let info = serde_json::json!({"geoip":geoip,"hostname":hostname,"addresses":addresses,"bind":s.bind.to_string(),"version":env!("CARGO_PKG_VERSION"),"os":std::env::consts::OS,"arch":std::env::consts::ARCH,"started_at":self.started_at,"cluster":s.cluster.is_some(),"resources":resources,"database_pool":crate::platform_monitor::database::pool(&s.db),"sql":sql,"boot":self.boot,"scheduler_protocol":crate::scheduler::nodes::PROTOCOL,"scheduler":s.scheduler.counters(),"conversation_queue":1});
         Entity::update_many()
             .col_expr(Column::Info, Expr::value(Some(info.to_string())))
             .filter(Column::WorkerId.eq(self.id))
@@ -227,6 +227,7 @@ mod tests {
         assert_eq!(me.boot, worker.boot());
         assert_eq!(me.protocol, crate::scheduler::nodes::PROTOCOL);
         assert!(me.info["scheduler"].is_object());
+        assert_eq!(me.info["conversation_queue"], 1);
     }
     use super::*;
     use crate::lock::tests::database;

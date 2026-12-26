@@ -279,6 +279,10 @@ pub(crate) async fn dispatch_as_agent(
 
 pub(crate) async fn dispatch(s: &AppState, scope: Scope, mut call: Call) -> Result<Value> {
     call.validate()?;
+    let path = call.path.split('?').next().unwrap_or("");
+    if let ["", "conversations", _, "queue", ..] = path.split('/').collect::<Vec<_>>().as_slice() {
+        return Err(ApiError::forbidden());
+    }
     let policy = crate::accounts::resource_policy::load(&s.db).await?;
     // The editor consumes the full catalog, but MCP must stay below its bounded
     // response size. Preserve explicit pagination while making an unfiltered

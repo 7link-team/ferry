@@ -54,13 +54,11 @@ pub(crate) struct Target {
     trees: Vec<trees::Model>,
 }
 
-/// The message queue will answer here whether a waiting message goes first (`queue::blocks_send`).
-/// There is no queue yet, so nothing does.
 async fn queued_message_goes_first(
-    _conn: &impl ConnectionTrait,
-    _c: &conversations::Model,
+    conn: &impl ConnectionTrait,
+    c: &conversations::Model,
 ) -> Result<bool> {
-    Ok(false)
+    queue::blocks_send(conn, c).await
 }
 
 /// Reads the conversation and Agent a round would go to, with every reason against it. Without
@@ -247,6 +245,9 @@ pub(crate) async fn deliver(
     check_message(&prompt, &client_id, &[])?;
     check_message_resources(&prompt, &[], resources)?;
     let id = target.conversation;
+    if !target.group && queued_message_goes_first(tx, &find(tx, scope, id).await?).await? {
+        return Err(error(StatusCode::CONFLICT, "conversations.busy"));
+    }
     if target.recover {
         Box::pin(recover_in(tx, scope, id)).await?;
         crate::hosts::activity_in(
@@ -268,6 +269,7 @@ pub(crate) async fn deliver(
         .map_err(|_| invalid())?;
         Box::pin(groups::send_in(s, tx, scope, id, body, None)).await?
     } else {
+        queue::lift_stopped(tx, id.into()).await?;
         let body = Send {
             prompt,
             client_id,

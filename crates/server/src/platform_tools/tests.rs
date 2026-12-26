@@ -7,6 +7,45 @@ use crate::{
 use axum::extract::State;
 use sea_orm::{ActiveModelTrait, IntoActiveModel};
 
+#[tokio::test]
+async fn conversation_queue_is_neither_advertised_nor_callable() {
+    let (_dir, s) = base_setup().await;
+    for (method, suffix) in [
+        ("GET", ""),
+        ("POST", ""),
+        ("PATCH", "/2"),
+        ("DELETE", "/2"),
+        ("POST", "/2/editing"),
+        ("DELETE", "/2/editing"),
+        ("PUT", "/order"),
+        ("POST", "/2/steer"),
+        ("POST", "/merge"),
+        ("POST", "/resume"),
+    ] {
+        let path = format!("/conversations/1/queue{suffix}");
+        assert!(!read_path(&path));
+        let error = dispatch_as_agent(
+            &s,
+            admin(1),
+            Call {
+                method: method.into(),
+                path,
+                ..Default::default()
+            },
+            1.into(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.0, axum::http::StatusCode::FORBIDDEN);
+    }
+    assert!(!routes().iter().any(|row| {
+        row["path"]
+            .as_str()
+            .unwrap()
+            .starts_with("/conversations/{id}/queue")
+    }));
+}
+
 #[test]
 fn preview_failures_explain_node_paths_and_batch_inputs() {
     let call = Call {

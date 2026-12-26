@@ -14,6 +14,7 @@ mod introductions;
 pub(crate) mod messages;
 mod placement;
 mod questions;
+mod queue;
 mod relay;
 mod reminders;
 pub(crate) mod review_delivery;
@@ -109,7 +110,8 @@ pub fn routes() -> Router<AppState> {
             "/{workspace}/conversations/{id}/approval-mode",
             axum::routing::put(approval::update),
         )
-        .route("/{workspace}/conversations/{id}/turns", post(send))
+        .route("/{workspace}/conversations/{id}/turns", post(send_human))
+        .nest("/{workspace}/conversations/{id}/queue", queue::routes())
         .merge(introductions::routes())
         .route(
             "/{workspace}/conversations/{id}/turns/{turn}/question-answers",
@@ -1581,7 +1583,35 @@ async fn send(
     State(s): State<AppState>,
     scope: Scope,
     Path((_, id)): Path<(String, Id)>,
-    Json(mut body): Json<Send>,
+    Json(body): Json<Send>,
+) -> Result<(StatusCode, Json<Value>)> {
+    send_turn(s, scope, id, body, false).await
+}
+
+async fn send_human(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id)): Path<(String, Id)>,
+    Json(body): Json<Send>,
+) -> Result<(StatusCode, Json<Value>)> {
+    scope.require("conversations.run")?;
+    scope.require("conversations.read")?;
+    send_turn(
+        s,
+        scope,
+        id,
+        body,
+        crate::platform_tools::current_agent().is_none(),
+    )
+    .await
+}
+
+async fn send_turn(
+    s: AppState,
+    scope: Scope,
+    id: Id,
+    mut body: Send,
+    human: bool,
 ) -> Result<(StatusCode, Json<Value>)> {
     scope.require("conversations.run")?;
     find(&s.db, &scope, id).await?;
@@ -1595,6 +1625,9 @@ async fn send(
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
     let sent = send_in(&s, &tx, &scope, id, body, &resources).await?;
     let status = if sent.created {
+        if human {
+            queue::lift_stopped(&tx, id.into()).await?;
+        }
         tx.commit().await?;
         s.wake_conversation(id.into(), WakeKind::State).await;
         StatusCode::ACCEPTED
