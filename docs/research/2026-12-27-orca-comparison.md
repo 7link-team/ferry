@@ -8,10 +8,10 @@
 
 | 批次 | 事项 | 来源 | 状态 |
 |---|---|---|---|
-| 一 | 全会话搜索，可跳到未加载的消息，区分“没找到”和“没搜完” | 会话 3 | 实施中（feat/conversation-search） |
+| 一 | 全会话搜索，可跳到未加载的消息，区分“没找到”和“没搜完” | 会话 3 | 代码完成（feat/conversation-search ac158f05），网页 219 项通过，Rust 测试待跑 |
 | 一 | 插话结果不明时不自动重发，迟到回执可结算；旧“继续”请求不解除新的暂停；立即发送时已等待的插话先行 | 会话 1、2、5 | 写入队列设计 Q19–Q21，随 Q 期实施 |
 | — | 主动停止与真实故障分开显示 | 会话 4 | **核实后不需要**：`crates/runner/src/agent/mod.rs:984` 收到停止即以“已取消”结束，不等 CLI 上报；原生会话保留（`run.rs` 的 `finish`）。停止之前已发生的故障仍显示为失败 |
-| 二 | 上下文剩余量 | 会话 6 | 代码完成（feat/context-usage 2e926975），Rust 测试待跑；压缩是否完成待实施 |
+| 二 | 上下文剩余量；较早内容是否被压缩 | 会话 6 | 代码完成（feat/context-usage 338a197d），网页 217 项通过，Rust 测试待跑 |
 | — | 回执显示处理人和答案 | 会话 7 | **核实后不需要**：审批已显示处理人，提问已显示答案（`TurnActivity.tsx` 的 `UserQuestion`、`decisionBy`）；提问只能由发起人回答，不必再写回答者 |
 | 二 | 重复启动、查询回包、旧代误停三类故障；输入限长分块；草稿识别 | 终端 1–4、9 | 写入终端视图设计第 14 节，随 T123 实施 |
 | 二 | 历史按字节分页；原生记录按文件代次和行边界读取 | 会话 8、9 | 待实施；后者随 T123 |
@@ -25,7 +25,15 @@
 | 二 | 界面内暂存与取消暂存；差异打不开时仍显示有无冲突、暂存、未跟踪 | 工作树 5、7 | 待设计 |
 | 三 | `.worktreeinclude`、PR 关联的细则并入 T131；LFS 指针识别；冲突只读展示；初始化脚本；Windows 支持 | 工作树 6、8–12 | 并入 T131 或单独立项 |
 
-CLI 驱动领域完成后补入本表。
+| 一 | Claude 用自带工具提问时可在会话里回答，不再使回合失败 | CLI 9 | 已写任务书，排队中 |
+| 一 | Claude 登录、网关、组织错误分开说明；Codex 启动失败分类；CLI 启动阶段假死检测 | CLI 1–3 | 已写任务书，排队中 |
+| 二 | 可选参数三态探测；模型支持的推理强度；供应商额度与恢复时间 | CLI 4、5、10 | 待设计；与会话 11 合并 |
+| 二 | 上下文总量按实际答复的模型精确匹配，不取最大值兜底 | CLI 18 | 已随 feat/context-usage 实现 |
+| 三 | 流式块归属、后台任务终态、子智能体唤醒的回放用例 | CLI 6、12、17 | 并入 T127 P2、T135 |
+| 三 | 终端启动引号、退出证明、钩子归属；WSL 诊断 | CLI 7、8、11、14 | 并入 T123；WSL 单独立项 |
+| 三 | 换账号后续接的识别；接收与入库之间崩溃的恢复 | CLI 15、16 | 先做故障注入确认，再设计 |
+
+**合计**：四个领域 73 条，建议采用或改造 57 条；核实后有 2 条 Ferry 已覆盖（会话 4、7），实际吸收 55 条。其余 16 条不采用，理由见各节。
 
 ## 2. 会话
 
@@ -163,3 +171,68 @@ Orca 对照提交为 `3a03665daa935c4ad60e339295e480e0b48ff496`。最值得带�
 - **不采用的理由**。13 的分支复用触及托管归属，保留现有 ID 命名。14 的预建、CoW 与 sparse checkout 暂无 Ferry 性能数据支撑，先做 04。15 要把子仓库纳入权限、生命周期和恢复契约，当前 gitlink 拒绝规则有明确保护作用。16 的自动删除与现行人工确认及保留规则不相容。17 应沿用 Ferry 的持久凭据与进程持锁。18 按 T128 交付，**交 App 任务**处理原生批注与重审交互。
 - **本地缺件**。本报告用到但 checkout 缺少的 Orca 文件包括 `LICENSE`、`src/main/workspace-hooks/created-worktree-setup-trust.ts`、`src/shared/git/compatibility/windows-long-path-git-args.ts`、`src/main/github/client/create/{create-github-pull-request,submit-pr-review,add-pr-review-comment}.ts`、`src/main/github/pull-requests/start-points/pr-head-tracking-ref.ts`、`src/renderer/src/components/editor/review-note-delivery/{SendNotesButton,NotesSendMenu}.tsx`，以及 `mobile/src/source-control/review/pull-request/sheets/PrCreateSheet.tsx` 和 `mobile/src/source-control/review/review-notes/MobileSessionDiffLineRow.tsx`。PR 写入、批注重定位和 App 行为的细节仍待源码核实。
 - **执行与验收**。直接执行，只读源码、设计、待办和测试。未运行测试或构建，未拉取缺件，未启动子代理。已核对主题覆盖、证据与推断的标记，以及 T122、T128、T131 的交付边界。工作树状态检查为空。
+
+## 5. 驱动智能体 CLI
+
+表中路径按目录缩写。Orca 的 `C`、`D`、`H`、`Q` 分别为 `src/main/codex`、`src/main/claude`、`src/main/agent-hooks`、`src/main/rate-limits`，`L`、`S` 分别为 `src/shared/agent-launch`、`src/shared/agent-status`。Ferry 的 `R`、`P`、`F` 分别为 `crates/runner/src`、`crates/protocol/src/agent.rs`、`crates/server/src`。表内行为是代码所见，测试描述是已阅读的断言。价值、工作量、方案和预期效果是推断，按价值÷工作量排序。
+
+| 编号 | Orca 做法（文件:行） | Ferry 现状（文件:行，或“没有”） | 用户能感受到的差别 | 结论 | 价值 1–5 | 工作量 1–5 | 风险 |
+|---:|---|---|---|---|---:|---:|---|
+| 1 | 区分 Claude 本地未登录、组织拒绝、第三方网关 401、上游非鉴权错误。兼容 `apiErrorStatus` 和旧字段，隔离前一回合的凭证重试。`D/structured/journal/claude-auth-error-classification.ts:122–155`、`claude-auth-retry.test.ts:75,134` | 预检读 `auth status --json`。回合失败主要用 `result` 文本分类。`R/agent/probe.rs:299–319`、`R/agent/protocol.rs:967–1059` | 公司网关 403、子智能体 403 或配额错误有明确提示，减少无效重登 | 改造后采用 | 5 | 2 | 把组织策略误判为可重试错误 |
+| 2 | 按 RPC 方法、错误码和结构化原因识别 Codex 临时启动失败。覆盖过载、关闭中的线程、工作区变化、云策略超时，同时区分明确要求重登。`C/app-server/codex-startup-outcome.ts:41–95` | `initialize`、`thread/start`、`thread/resume` 的 RPC 错误走通用拒绝；已有完成事件的结构化失败分类。`R/agent/protocol.rs:552–595,999–1029` | 原生线程正在关闭时，用户能看到原因，明确未发出提示词时可以有限重试 | 改造后采用 | 5 | 2 | 不确定是否送达时重试会重复执行 |
+| 3 | Codex 有未应答请求且 120 秒无任何帧才回收；计时扣除读端暂停。清理后下一条消息用新进程。`C/app-server/shared-servers/codex-shared-server-hang-watch.ts:8–95` | 已有 Runner 连接保活、取消、整回合时限和清理。CLI 驱动循环未见按 RPC 阶段判定静默。`R/agent/mod.rs:634–699,969–1015`、`R/session/agent_reconnect.rs:366–382` | Runner 在线但 CLI 卡在握手时，能识别卡点并回收目录占用 | 改造后采用 | 5 | 2 | 人工审批、安静长命令、背压被误杀 |
+| 4 | Claude 能力分支持、拒绝、未知。版本探测有短等待及硬截止，按二进制修改时间、cwd、启动前缀缓存；组织禁用按账号过期。另有钩子事件版本表。`D/cli-capabilities/claude-cli-flag-support.ts:54–86,152–194,225–251,271–331`、`claude-hook-event-versions.ts:12–55,85–120` | 已有二进制版本探测、固定版本安装、`--thinking-display` 支持检查。`R/agent/probe.rs:272–296`、`R/agent/provision.rs:70–94`、`R/agent/mod.rs:445–458,487–515` | 升级或切账号后，参数兼容结果能恢复，未知版本也有明确状态 | 改造后采用 | 4 | 2 | 降级丢失必要权限或工具配置 |
+| 5 | Codex 模型目录保留每模型默认及支持的 effort、服务档、隐藏项和完整性。Claude 通过控制帧读模型、设置和登录状态，回复可分批到达。`C/structured/catalog/codex-structured-model-catalog.ts:56–150`、`D/model-catalog/claude-model-catalog-probe.ts:214–284` | Codex 已读本地缓存或分页 RPC，能挡重复游标，返回 ID 列表。Claude 无原生模型目录。自定义 Codex 上游已有主／子智能体 effort 配置。`R/agent/probe.rs:421–523`、`R/agent/provider.rs:192–238` | 配置时可辨认该模型真正支持的推理强度，目录探测不完整时有提示 | 改造后采用 | 4 | 2 | 把缓存或另一账号的能力当成当前事实 |
+| 6 | Claude 流式块按消息和块索引归属，处理续接、索引漂移和最终消息覆盖。测试覆盖硬崩溃、ACK 前刷新和合并缓存淘汰。`D/structured/journal/claude-streamed-block-identity.ts:68–79,161–275`、`claude-streamed-text-checkpoints.test.ts:75,104` | 当前按 `assistant` 全量文本替换。流式已列 T127 P2。`R/agent/protocol.rs:867–903`、`MEMORY.md:222` | 流式持续追加，最终帧到达时避免重复一段、挂错子任务或丢尾字 | 改造后采用 | 4 | 2 | 流式块与最终回复对应错误 |
+| 7 | PowerShell 5.1 对末尾引号参数专门处理，识别 `.cmd` 引号奇偶、末尾反斜杠、`--%` 及解析不一致。`L/startup/windows-powershell-prompt-quotes.ts:51–105` | 结构化驱动用 argv、stdio 和 Node 直启，已有 UTF-8。T123 的交互式 PTY 是另外的入口。`R/agent/mod.rs:162–209,289–334`、终端视图设计 §13 | Windows 交互启动遇到引号、空格和中文时，提示词仍按原文交付 | 改造后采用 | 4 | 2 | 把一段数据误变成 shell 语法 |
+| 8 | 退出证明区分根退出、后代退出与无法观察；测试覆盖 PID 重用、后代换进程组、快照时间倒退。信号退出保留续接，明确退出钩子可退休续接身份。`D/child-process/claude-child-exit-proof-ladder.ts:8–26`、`claude-child-tree-reaper-unobservable.test.ts:31,45,89`、`H/server/testing/presence/server-signal-exit-keeps-resume.test.ts:114,209` | 已有 Job Object／进程组、锁、退出诊断，工作树有恢复日志。T76、T78 已登记。`R/agent/mod.rs:405–424,943–1025`、`F/conversations/worktrees/worker.rs:793–874` | 异常退出后能区分可续接和清理尚未证实，减少目录被活进程占用时再次启动 | 改造后采用 | 4 | 2 | 误认旧 PID、过早释放运行记录 |
+| 9 | `AskUserQuestion`、`ExitPlanMode` 和 `requiresUserInteraction` 必须人工答。按回调请求登记，撤回时关闭卡片且不写响应；MCP 表单单列。`D/structured/permissions/claude-prompt-registry.ts:105–158`、`claude-structured-inbound-control.ts:55–63,111–153` | Claude 原生 `AskUserQuestion` 明确拒绝，Codex 不支持的原生输入也会失败。服务端已有平台提问记录和作答。`R/agent/protocol.rs:652–678,848–865`、`F/conversations/questions.rs:68–138` | Agent 原生提问可以在会话里回答，自动审批模式也不会替人选答案 | 改造后采用 | 5 | 3 | 回答发往错误回合，或被自动审批吞掉 |
+| 10 | Codex 用 `account/rateLimits/read`，按窗口时长归类。Claude 合并实时与轮询读数，区分 OAuth 缺 scope，保留同账号未过期窗口；请求合并、凭证变化、`Retry-After` 参与调度。`Q/providers/codex/codex-rpc-rate-limit-probe.ts:258–280`、`codex-rate-limit-window-classification.ts:41–84`、`Q/service/service-live-merge.ts:15–99`、`failure-backoff.ts:19–32` | 当前上报回合 token、缓存和上下文量，失败分类能识别限额。按凭证限额已有 T35 未覆盖项。`P:260–296,374–380`、`R/agent/protocol.rs:973–987`、`MEMORY.md:117` | 看得到供应商额度何时恢复，切账号后旧读数不会覆盖新账号，多个页面打开也不会多次探测 | 改造后采用 | 5 | 3 | 串账号额度、重复轮询、扩大令牌暴露面 |
+| 11 | 钩子先查归属、再接纳。落盘回放拒绝旧 launch token、忽略能证明在退出前的旧记录、等待完整行。Windows 测试拒绝嵌套 Agent 或重用 PID 冒充根。`H/server/ingest/spool-hook-replay.ts:62–118`、`H/server/testing/replay/spool.test.ts:22,51,74`、`H/observations/windows-hook-root-evidence.test.ts:32` | 结构化回合已校验 thread、turn；T123 已有 PTY 钩子证明记录归属的实验，仍是设计。`R/agent/protocol.rs:630–670`、终端视图设计 §13 | 终端恢复后，旧 `StopFailure` 或同目录另一个 Agent 不会覆盖当前会话状态 | 改造后采用 | 5 | 3 | 伪造状态、错误绑定记录、权限旁路 |
+| 12 | Claude 后台任务迟到的普通 `task_updated` 不能复活终态，权威 roster 可以，另测 Monitor/Bash 重用 task ID。Codex 对照终端清单，仅结算发查询前已圈定的命令，保留可能仍在等审批的迟到启动。`D/background-tasks/claude-background-task-tracker.test.ts:5,45`、`claude-monitor-task-admission.test.ts:82`、`C/structured/background-work/codex-background-command-tracker.ts:54–104,135–176` | Claude 主要投影 tool use/result，收到 `result` 即结束本轮。T135 E2 已计划后台状态，跨回合存活另待定。`R/agent/protocol.rs:905–991`、执行过程设计 §5.1、§9 | 后台命令不会在结束后重新转圈，新任务也不会被旧清单误结算 | 改造后采用 | 5 | 3 | 按错任务结算、误把待批当运行 |
+| 13 | 移动端分屏拒绝整标签的状态回退，Claude 管理标题隐藏旧 Agent 状态。`S/mobile-terminal-status-shaping.ts:5–22` | 当前工作树无受 Git 跟踪的 `mobile/`，T121/T123 已登记。`MEMORY.md:215,217` | 切分屏或进入登录管理页时，不显示另一会话的工作状态 | 改造后采用 · **交 App 任务** | 3 | 2 | 移动端取错 pane 或会话 |
+| 14 | WSL 续接优先用原始 cwd 判断 OS，区分 Git Bash `/c/`、钩子 `/C:/`、WSL UNC。WSL relay 检查发行版停止与任务销毁，避免后台安装把它唤醒。`L/startup/agent-resume-recorded-os.ts:7–47`、`H/wsl-relay/wsl-hook-relay-launch.ts:149–230` | Runner 按本机执行身份、可执行文件、规范目录绑定续接。指定区域未见原生 Windows Runner 按发行版代理 CLI。`R/agent/mod.rs:395–423`、`R/agent/native_sessions.rs:207–243` | 同时有 Windows、Git Bash 和 WSL 时，续接失败能指出实际运行环境 | 改造后采用 | 4 | 3 | 错投其他发行版、误启动、路径别名串会话 |
+| 15 | 续接钉住实际 `CODEX_HOME`，按运行环境选择并查实际归属；Claude 检查被登出账号、当前 home 及登录归属。`C/configuration/homes/codex-pane-launch-account.ts:22–85`、`D/structured/launch/claude-launch-account.ts:105–172` | 已有隔离 home、工作空间 API 凭证和执行身份校验。原生 probe 的身份哈希基于系统用户／home，未绑定供应商登录身份。`R/agent/provision.rs:18–46`、`R/agent/probe.rs:202–227,299–319`、`F/models.rs:883–931` | 管理员在同一主机切账号后，旧会话能识别账号变化，用户能理解为何续接暂停 | 改造后采用 | 5 | 4 | 续接跨账号历史，撤权后旧节点仍可执行 |
+| 16 | Claude relay 保留未闭合工具和输出块的重放下界，避免重放旧 `result` 结束新流。落盘测试覆盖半行、长多字节行、重连与中途压缩。`D/relay/claude-relay-ack-floor.ts:142–174,195–284`、`claude-relay-ack-floor.test.ts:23–78`、`provider-relay-spool.test.ts:17–121` | Runner 已有序号、输入去重与有界重放。服务端 ACK 在送入内存通道后发出，代码未在该点确认入库。`R/session/agent_reconnect.rs:277–340,374–409`、`F/hosts/runner/transport/channel/agent_reconnect.rs:204–218` | 节点在接收与提交之间崩溃时，能识别哪段需要恢复，降低尾部或终态丢失 | 改造后采用 | 5 | 4 | 重放重复审批／工具副作用，混淆传输与提交水位 |
+| 17 | Claude 子任务通知后推测已结束的父子智能体被唤醒，限时等待真实运行证据，超时恢复。Codex 对含糊的子智能体 effort 有界查询 `thread/read`。`D/child-work/claude-child-wake-lease.ts:52–93`、`C/structured/background-work/codex-subagent-effort.ts:52–69` | 当前工作树已有 T138 新旧子线程格式及审批路由；执行过程展示属 T135。`R/agent/protocol.rs:439–478,630–681`、`R/agent/tests.rs:2050–2079`、`MEMORY.md:228–229` | 父子智能体不会因一次通知永久显示运行，可区分配置值与实际已知的 effort | 改造后采用 | 3 | 3 | 推测状态被当成事实，探测挤占原生会话 |
+| 18 | Claude 区分真实主线程模型与 init 模型，处理 `opusplan` 和 `[1m]`，从 `modelUsage` 匹配窗口。`D/context-usage/claude-context-usage.ts:59–111` | 已避免使用子线程的 token 更新主线程占用，统计主线程输入及缓存。`R/agent/protocol.rs:872–882,973–982` | 计划模型与实际答复模型不同时，上下文占用比例更可信 | 改造后采用 | 3 | 3 | 模型匹配失败却给出精确百分比 |
+| 19 | POSIX shell 家目录探测只补 `GROK_HOME`、`KIRO_HOME` 缺项，区分 `sh/dash -c` 与其他 shell `-lc`。Claude 启动还清理 Windows 大小写变体的继承凭据和其他会话环境。`H/installation/agent-home-login-shell.ts:39–83`、`D/child-process/claude-child-process-environment.ts:21–81` | 已有有限时的登录 shell PATH 探测与 `env_clear` 白名单。`R/agent/paths.rs:17–48,171–208`、`R/agent/mod.rs:289–334` | CLI 可发现性已有相应机制，Ferry 服务进程的环境边界更明确 | 不采用 | 2 | 3 | shell 初始化副作用、继承错误凭据 |
+| 20 | Codex 在明确启用自动切换且符合历史共享条件时，可按额度／登出换账号；迁移处理压缩与未压缩记录、回退分段、失败还原。`C/history/resume/codex-resume-account-eligibility.ts:120–151,225–300`、`codex-thread-account-move.test.ts:44–99` | 已有绑定主机、导入权限和受保护记录。`F/conversations/placement.rs:350–377`、`R/agent/native_sessions.rs:36–113,167–205` | 不会因生产账号耗尽而自动用另一身份执行原会话 | 不采用 | 2 | 4 | 跨租户历史、账单与审计归属错误 |
+| 21 | Codex 共享 app-server 按启动规格分池，Orca 可保持进程和多个线程。Claude、Codex 的额度重置另有会扣用 grant／credit 的请求。`C/app-server/shared-servers/codex-shared-server-key.ts:84–124,164–193`、`Q/providers/claude/claude-reset-grant-client.ts:85,200`、`Q/providers/codex/codex-reset-credit-client.ts:226–250` | Runner 以回合启动和回收 CLI，已有受限重连。未见供应商额度重置入口。`R/agent/mod.rs:385–480,989–1043`、`R/session/agent_reconnect.rs:366–409` | 共享池可能缩短冷启动，跨回合任务能继续；额度重置会改变外部账号状态 | 不采用 | 2 | 5 | 进程、权限、配置和账单边界扩大 |
+
+## 落地与验收
+
+所有建议维护 Ferry 现有权限模型。Runner 做原生解码和进程归属验证，服务端按工作空间、主机、执行身份、会话及当前租约验收结果，Web/App 只读授权后的投影。扩展协议优先用可选字段或能力协商，禁止把原始 stderr、登录材料、原生文件路径或任意 launch 参数送到客户端。以下验收均为建议，**本次未执行**。
+
+1. **Claude 错误分类。** 在 `R/agent/protocol.rs` 先实现有类型字段的分类，兼容旧拼写，通过 `P` 的粗粒度原因交给现有错误展示。用本地主登录 401、网关 401、组织 403、子智能体 403、上一回合迟到的重试各跑一条回放，只有真实缺登录的主会话出登录指引。**分类规则和测试可近移，需 MIT 声明。**
+2. **Codex 启动拒绝。** 在 `protocol.rs` 给 `initialize`、`thread/start|resume`、`turn/start` 分阶段记录，先做诊断和明确发送前的有限重试。复用服务端当前执行归属，节点切换后旧节点不能再投递。验收临时拒绝及 `turn/start` 已写出但回执丢失两组，后者投递一次并标未确认。**错误匹配规则可近移，需 MIT 声明。**
+3. **假死检测。** `R/agent/mod.rs::drive` 先覆盖等待 `initialize` 应答，复用 trace、任务时限和回收；Runner 上报类别，服务端保留已认可的会话绑定。验收 Runner 保活正常但 CLI 静默、审批等待、长 Bash、输出阻塞，只有首例触发握手超时。**借思路。**
+4. **能力探测。** 扩 `R/agent/probe.rs`，统一已有 Claude thinking 探测，先加一个可选旗标的三态缓存。按实际二进制、启动前缀、配置作用域和账号代次隔离，权限相关字段拒绝时关闭该路径。验收旧版、进程超时、同路径升级、同二进制的两账号策略不同、策略恢复。**版本表和拒绝解析可近移，需 MIT 声明。**
+5. **模型与 effort。** 给 `P::Probe` 增可选的模型能力元数据，先用 Codex RPC 补 `defaultEffort`、候选档和 `complete`，挂在已有模型检查入口，按获授权的主机与账户读取。Claude 控制目录随后复用该形状。能力展示和保存沿用模型配置，遵守 T127 已定的配置版本语义。验收隐藏行、重复游标、坏页、账号切换与旧 Runner。**Codex 行映射可近移，需 MIT 声明。**
+6. **T127 P2 的回放增量。** 先给 `R/agent/protocol.rs` 加块漂移、断线重放、最终消息替换和缓存淘汰样本。Runner 形成稳定事件键，服务端沿用入库后发布及会话权限。验收同一片段晚到、重复到、先于最终帧到达，各投影一次且保留完整正文。**只借块归属和测试设计。**
+7. **T123 的 Windows 启动增量。** 先用现有 argv 入口和新 PTY 的交付边界验证 PowerShell 5.1、7 和 `.cmd` shim；可走专用 stdin/PTY 输入时让用户文字作为输入数据。验收空格、嵌套引号、`--`、尾反斜杠、中英文均逐字到达，`&` 等字符不形成额外命令。**边界样例可近移，需 MIT 声明。**
+8. **T76/T78/T123 的退出增量。** 在 Runner 现有退出／恢复记录里证明根与后代清理，先补三态诊断和 PID 重用用例。跨实例仍按原目录锁及执行代次核验，能力不足时保持“未证实”。验收根先退、采样失败、PID 重用和明确退出，核对误判与续接记录。**借思路。**
+9. **结构化人工答复。** 复用 `F/conversations/questions.rs` 的权限与审计，在 `P::Input/Event` 区分“回答”“批准”“已撤回”，由 Runner 绑定原生请求 ID、父步骤和运行代次。首步只做 Claude `AskUserQuestion`，实际帧和回答形状先以录制核实。验收自动审批开启仍等人、未经授权用户答不了、撤回和节点换主后旧答复不触达 CLI。**借思路。**
+10. **T35 的额度增量。** 首步让 Runner 在选定 Codex 原生账号上走一次只读 RPC。按被授权的凭证引用、运行环境和凭证代次汇报窗口、来源、时间及错误类别，服务端同账号请求去重，额度与实际 token 用量分别存取。Claude 实时读数和轮询合并随后进入同一接口。验收双节点并查、账号轮换故意晚回、缺 scope、窗口翻转和 429；手动刷新也受服务端预算约束。**窗口归类和 `Retry-After` 上界规则可近移，需 MIT 声明。**
+11. **T123 的钩子增量。** 先给专用 PTY 接入补启动代次、根进程归属和单一 `StopFailure` 回放用例。钩子配置限 Runner 管理范围，沿用 T123 的会话/主机权限。若需写持久配置，吸收 Orca 的 CAS、原子发布和原字节备份，覆盖并发编辑、Windows 文件占用、`.bak` 为目录。另验旧回放、双 CLI 同目录、半行和 PID 重用。**测试与原子发布规则可借，桌面安装器重写。**
+12. **T135 的后台增量。** 从现有 E2 录制开始，把 `task_id → tool_use_id`、发生次序与来源权威性固定到回放，用公开事件投影“未证实”。Codex 的清单结果仅结算发请求时已存在的那批。验收迟到 `task_updated`、ID 重用、清单在途新增、回合结束时仍待批。跨回合存活继续走 T135 X1 的产品决策。**状态转移与夹具可近移，需 MIT 声明。**
+13. **交 App 任务。** 在 T121/T123 的 `mobile/` 会话视图用确切的会话和 pane 身份读公开状态，先补分屏和管理界面的降级规则。验收切换前后快速连发旧状态、退出登录后状态归属不越界。**条件判断可近移，需 MIT 声明。**
+14. **WSL 诊断。** 先在 `R/agent/native_sessions.rs` 的续接入口识别 Windows／MSYS／WSL 路径和运行域，提示选择正确 Runner。WSL 运行保持发行版内 Runner 的权限边界，服务端绑定主机与执行域。验收 `C:\…`、`/C:/…`、`/c/…`、两种 UNC 和两个发行版，纯探测不拉起停止的发行版。**路径用例可近移，需 MIT 声明。**
+15. **账号绑定。** 在 `Probe` 和会话绑定上先增加 Runner 提供的不可逆、不可跨工作空间关联的账号标识，启动前复核。规则沿 `F/models.rs` 的凭证可用性与主机授权，账号变更给明确诊断。验收同一 OS 用户的 A/B 登录、会话切换、旧节点迟到、用户失权。发起登录的交互流程待补证据。**借思路。**
+16. **提交与确认边界。** 先针对 `events.send` 成功到 DB 提交之间杀进程做故障注入。若证实会丢，保留现有传输 ACK，另研究由当前租约确认的提交水位、有限本机保留和幂等提交。验收跨节点接手时工具结果和终态不重放成第二次决定，撤权后旧执行者不能接回。**借思路，工作量取决于跨节点恢复范围。**
+17. **T135 子智能体增量。** 保留 T138 审批路由。先加父任务被通知、未真正醒来和到期恢复的回放；子线程 effort 只在授权的绑定会话内查询，超时显示未知。验收工作树已删、孙任务迟到、原生会话被替换三种情形。**借思路。**
+18. **Claude 上下文窗口。** `protocol.rs` 先提取可精确匹配到主线程模型的上限，通过 `P::Usage` 可选字段输出。保留 Orca 的模型匹配，舍弃匹配失败时取最大窗口的兜底。验收 `opusplan`、`[1m]`、同一回合子智能体窗口更大、旧 Runner 四组。**匹配逻辑可近移，需 MIT 声明。**
+19. **保留 Ferry 环境构造。** Orca 的登录 shell 补探只针对两个供应商的 home。Ferry 的直接启动和环境白名单适合服务部署，Windows 引号边界已经纳入第 7 项。
+20. **保留账号显式边界。** Orca 的迁移防护适合一个人控制的多个 home。Ferry 若允许历史换账号，需要先定义授权、计费和审计归属。当前只吸收第 15 项的实际账号核验。
+21. **共享池和供应商写操作各自暂缓。** 共享池要证明进程内权限、配置、目录和生命周期能逐会话隔离，跨回合后台存活另有 X1。额度重置需要明确账号操作者、授权和外部副作用，先落地只读额度。
+
+### 验收与未知
+
+- **已核实。** 指定 Orca 目录中用于表格的实现和测试均从本地读取。`LICENSE` 在 Git 本地对象可读，含 `Copyright (c) 2026 Lovecast Inc.`。近移实现或测试时保留版权与完整 MIT 许可声明。
+- **缺失。** 下列登录实现既不在工作目录，也无法从已有本地对象读取。未抓取。设备码、浏览器回调、刷新暂存和取消行为因此仍未知。
+  - `src/main/codex-accounts/login/codex-login-session.ts`
+  - `src/main/codex-accounts/login/codex-device-auth-prompt.ts`
+  - `src/main/claude-accounts/sign-in/claude-login-session.ts`
+  - `src/main/claude-accounts/sign-in/claude-reauth-staging.ts`
+  - `src/main/claude-accounts/sign-in/claude-sign-in-browser.ts`
+- **自审与交付。** 直接执行，只读，未改文件、未运行构建或测试、未启动子代理。已复核现有事项和代码引用。排序是静态评估，线上故障频率、真实 CLI 版本兼容和双节点恢复仍待实测。
