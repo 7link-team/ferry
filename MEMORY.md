@@ -192,11 +192,11 @@
 | T105-B | 待验证（已推送 feat/ferry-ha，未合并，CI run 51918802965；复杂度 4 / 优先级 5） | 相邻版本兼容，支持滚动升级与回退 | Codex 复核通过；三种数据库实测旧副本在运行时拒绝升级且不改库；首个含此功能的版本升级仍需停机；真实上一版程序混跑须等过渡版本发布后测 |
 | T105-C | 待验证（已推送 feat/ferry-ha，未合并，CI run 51918802965；复杂度 4 / 优先级 5） | 存活/就绪检查、停机前摘流量、停机顺序 | e2e/cluster/test-probes-shutdown.mjs 本机通过；SIGTERM 与 test-cluster.mjs 待 CI；实现未经 Codex 复核 |
 | T105-D | 待验证（已推送 feat/ferry-ha，未合并，CI run 51918802965；复杂度 3 / 优先级 5） | NATS 多地址、TLS、副本数 1→3 | Codex 复核通过；真实三节点加密集群 e2e/cluster/test-nats-replicas.mjs 通过 |
-| T105-CI | 待重跑（复杂度 2 / 优先级 5） | Windows 等待超时、Linux/macOS 最小源码缺文件 | 51938098998 三项失败，修复在 feat/ferry-ha df449c06，与加入功能无文件冲突，验收三平台 Runner CI |
+| T105-CI | CI 运行中（复杂度 2 / 优先级 5） | Windows 等待超时，Linux/macOS 最小源码缺文件 | 修复提交 df449c06，重跑 51954266344。逐平台核对结果，发现失败先定位再修复。 |
 | T105-E | 待验证（51938098998 主机及容器安装通过，未发布；复杂度 5 / 优先级 5） | 一条命令安装第一台：PostgreSQL、服务端、网页入口，主机与 Docker 两种方式 | docs/design/ferry-cluster-bootstrap.md 第 9 版 第 2–5 节；e2e/cluster/test-cluster-start.mjs。未做：--database-url、域名证书上传；Docker 方式下对本机执行命令进入的是节点容器 |
 | T105-J | 已取消（由 T105-L 取代） | 新集群接管自己 | 第一台即自管，不再需要种子接管 |
 | T105-F | 待处理（复杂度 4 / 优先级 5） | 1→2→3 台扩展，目标不停机 | docs/design/ferry-cluster-bootstrap.md 第 6 版 第 5 节 |
-| T105-L | ? Linux Docker ?????? 5 / ??? 5? | ???????????????????????/?? IP ????`--join` ??????????????????? | docs/design/ferry-cluster-bootstrap.md ? 9 ?? 2?5 ??????????????56 ? Runner ???6 ?????????????????????Windows ??????? PostgreSQL ????????????????????????????? 0.6 ??? 502????????????????????? e2e/cluster/test-cluster-join.mjs |
+| T105-L | Linux Docker CI 修复中（复杂度 5 / 优先级 5） | 单命令安装与加入，支持多个公网/内网 IP 和端口、从已有地址加入、成员同步和证书续期 | 0a630cca 的 51955412891 中单机安装和节点计划通过。三节点用例在就绪后抢读后台尚未发布的 recovery.json，日志随后记录文件就绪。无生产代码和其他工作流文件冲突。用现有等待机制等文件写入，保留读取、解析和后续验证，下一步重跑 Docker 三节点用例。 |
 | T105-N | 待处理（方案已通过两方评审，编码前再核对一次；复杂度 5 / 优先级 5） | 每台只有 Ferry 与 PostgreSQL，故障转移由 Ferry 内置，不引入 Patroni、etcd、NATS、HAProxy、SeaweedFS | docs/design/ferry-cluster-bootstrap.md 第 9 版 第 6、7 节；规则模型 docs/design/models 三组边界约 2200 万状态零违反，去掉 16 条规则均能抓到，已进 CI；自动切换须先通过第 9 节故障测试 |
 | T105-M | 待处理（用户 2026-12-26：现阶段不做；优先级 1） | Kubernetes：现状为先有 K8s 再部署 Ferry、由 Ferry 导入管理；以后可考虑由 Ferry 部署 K8s | 仅记录，不进入当前方案 |
 | T105-K | 待处理（复杂度 5 / 优先级 5） | 自带数据库与文件存储：PostgreSQL 三份、文件两份，不用 PXC 与外部 S3 | docs/design/ferry-cluster-bootstrap.md 第 6 版 第 6、7 节 |

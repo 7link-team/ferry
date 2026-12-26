@@ -169,7 +169,12 @@ ENTRYPOINT ["/start.sh"]
   await until(() => one.exec('docker', 'version').status === 0, 'Docker runs in the first', 60);
   one.start(['--private-ip', at('private', 11), '--public-ip', at('public', 11)]);
   await one.ready(400);
-  const recovery = one.must('cat', '/var/lib/ferry-cluster/recovery.json');
+  // The foreground process writes the recovery file after reporting ready.
+  const recovery = await until(
+    () => one.must('cat', '/var/lib/ferry-cluster/recovery.json'),
+    'the recovery file is written',
+    30,
+  );
   ca = JSON.parse(recovery).ca_certificate;
   const token = () => {
     const result = one.ferry('token');
