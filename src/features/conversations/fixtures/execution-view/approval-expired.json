@@ -1,0 +1,80 @@
+{
+  "name": "approval-expired",
+  "input": {
+    "turn": {
+      "id": "1",
+      "state": "running",
+      "decisions": {
+        "q": {
+          "tool": "ferry_ask_user",
+          "decision": null,
+          "resolved": "abandoned",
+          "parent_item_id": "a"
+        }
+      }
+    },
+    "node_id": "sub:1:a",
+    "events": [
+      {
+        "sequence": 1,
+        "turn_id": "1",
+        "created_at": 1000,
+        "event": {
+          "type": "tool",
+          "item_id": "a",
+          "name": "Agent",
+          "state": "running"
+        }
+      },
+      {
+        "sequence": 2,
+        "turn_id": "1",
+        "created_at": 2000,
+        "event": {
+          "type": "approval",
+          "request_id": "q",
+          "tool": "ferry_ask_user",
+          "parent_item_id": "a",
+          "input": {
+            "questions": [
+              {
+                "header": "Choice",
+                "question": "Which option?",
+                "options": []
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sequence": 3,
+        "turn_id": "1",
+        "created_at": 3000,
+        "event": {
+          "type": "approval_expired",
+          "request_id": "q",
+          "parent_item_id": "a"
+        }
+      }
+    ]
+  },
+  "expected": {
+    "rows": [
+      {
+        "type": "step",
+        "id": "r:q",
+        "sequence": 2
+      }
+    ],
+    "steps": {
+      "r:q": {
+        "kind": "question",
+        "name": "ferry_ask_user",
+        "state": "finished",
+        "sequence": 2,
+        "started_at": 2000,
+        "finished_at": 3000
+      }
+    }
+  }
+}

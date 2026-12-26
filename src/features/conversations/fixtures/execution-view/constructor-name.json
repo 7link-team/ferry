@@ -1,0 +1,45 @@
+{
+  "name": "constructor-name",
+  "input": {
+    "turn": {
+      "id": "1",
+      "state": "completed"
+    },
+    "events": [
+      {
+        "sequence": 1,
+        "turn_id": "1",
+        "created_at": 1000,
+        "event": {
+          "type": "tool",
+          "item_id": "constructor",
+          "state": "finished",
+          "name": "constructor"
+        }
+      }
+    ],
+    "node_id": "turn:1"
+  },
+  "expected": {
+    "rows": [
+      {
+        "type": "step",
+        "id": "t:constructor",
+        "sequence": 1
+      }
+    ],
+    "steps": {
+      "t:constructor": {
+        "sequence": 1,
+        "kind": "other",
+        "name": "constructor",
+        "state": "finished",
+        "started_at": 1000,
+        "finished_at": 1000
+      }
+    },
+    "counts": {
+      "other": 1
+    }
+  }
+}
