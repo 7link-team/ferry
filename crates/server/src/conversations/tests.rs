@@ -1162,6 +1162,7 @@ async fn yolo_approves_the_clis_own_commands_but_still_asks_questions() {
             &row,
             &owner,
             Event::Approval {
+                parent_item_id: None,
                 request_id: request_id.into(),
                 tool: tool.into(),
                 input: json!({"command":"git status"}),
@@ -1199,6 +1200,7 @@ async fn disabled_agent_blocks_new_admission_but_preserves_running_approval_and_
         &row,
         &owner,
         Event::Approval {
+            parent_item_id: None,
             request_id: "pending".into(),
             tool: "Write".into(),
             input: json!({}),
@@ -1388,6 +1390,68 @@ async fn messages_are_idempotent_frozen_and_serialized_without_duplicate_runs() 
     );
 }
 #[tokio::test]
+async fn codex_subagent_expiry_rejects_late_decision_without_ending_turn() {
+    let (_dir, s, id) = seeded().await;
+    let turn = sent(&s, id, "child-expiry").await;
+    let (row, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
+    for event in [
+        tool(
+            "spawn",
+            "Agent",
+            "running",
+            json!({"subagent_type":"worker"}),
+            None,
+        ),
+        tool(
+            "nested",
+            "Agent",
+            "finished",
+            json!({"subagent_type":"leaf"}),
+            Some("spawn"),
+        ),
+        Event::Approval {
+            parent_item_id: Some("nested".into()),
+            request_id: "child".into(),
+            tool: "item/fileChange/requestApproval".into(),
+            input: json!({}),
+        },
+        Event::approval_expired("child".into(), Some("nested".into())),
+    ] {
+        run::append(&s, &row, &owner, event).await.unwrap();
+    }
+    for allow in [true, false] {
+        let err = decide(
+            State(s.clone()),
+            admin(1),
+            Path(("1".into(), id, turn)),
+            Json(Decision {
+                request_id: "child".into(),
+                allow,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.0, StatusCode::CONFLICT);
+    }
+    let live = live_of(&s, admin(1), id).await.unwrap();
+    let nested = node(&live, &format!("sub:{turn}:nested"));
+    assert_eq!(nested["parent"], json!(format!("sub:{turn}:spawn")));
+    assert_eq!(nested["steps"], 0);
+    assert_eq!(nested["state"], "finished");
+    let current = turns::Entity::find_by_id(turn)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.state, "running");
+    assert_eq!(pending_in(&current), 0);
+    assert_eq!(runs::waiting_kind(&current), None);
+    assert_eq!(public_decisions(&current)["child"]["resolved"], "dismissed");
+    let (stop, inputs) = run::heartbeat(&s, &row, &owner).await.unwrap();
+    assert!(!stop && inputs.is_empty());
+}
+
+#[tokio::test]
 async fn decisions_persist_once_and_only_native_receipt_marks_them_sent() {
     let (_dir, s, id) = seeded().await;
     let turn = sent(&s, id, "request-1").await;
@@ -1407,6 +1471,7 @@ async fn decisions_persist_once_and_only_native_receipt_marks_them_sent() {
         &row,
         &owner,
         Event::Approval {
+            parent_item_id: None,
             request_id: "native-a:permission-1".into(),
             tool: "Write".into(),
             input: json!({"file":"test.txt"}),
@@ -2021,6 +2086,7 @@ async fn an_approval_left_undecided_when_its_turn_ends_stays_pending_until_resol
             native_session_id: "native-b".into(),
         },
         Event::Approval {
+            parent_item_id: None,
             request_id: "platform-1".into(),
             tool: "ferry_request".into(),
             input: json!({"method":"POST","path":"/workflows","body":{"name":"Weekly"}}),
@@ -2097,6 +2163,7 @@ async fn dismissing_an_ended_approval_clears_pending_without_executing_or_replay
         &row,
         &owner,
         Event::Approval {
+            parent_item_id: None,
             request_id: "old".into(),
             tool: "ferry_request".into(),
             input: json!({"method":"POST","path":"/workflows","body":{"name":"Never create"}}),

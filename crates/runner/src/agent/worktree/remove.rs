@@ -52,7 +52,7 @@ pub(super) fn unrecorded(
         "unknown"
     );
     let _common = identity::lock(state, &repo.identity)?;
-    let _writer = identity::lock(state, &format!("git-writer/{}", repo.identity))?;
+    let _writer = DirectoryLock(identity::writer_file(state, &repo.identity)?);
     for _ in 0..2 {
         absent(state, owner, repo)?;
         ensure!(

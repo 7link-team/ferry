@@ -245,15 +245,34 @@ pub(super) fn mkdir(path: &Path) -> Result<Id> {
     ensure!(open(path)?.metadata()?.is_dir(), "unsafe");
     id(path)
 }
-pub(super) fn lock(state: &Path, key: &str) -> Result<File> {
-    let f = lock_file(state, key)?;
-    f.try_lock().context("busy")?;
-    Ok(f)
+pub(super) fn lock(state: &Path, key: &str) -> Result<DirectoryLock> {
+    Ok(DirectoryLock(acquire(state, key, 0)?))
 }
-pub(super) fn journal_lock(state: &Path) -> Result<File> {
-    let f = lock_file(state, "journal")?;
-    f.lock()?;
-    Ok(f)
+pub(super) fn journal_lock(state: &Path) -> Result<DirectoryLock> {
+    Ok(DirectoryLock(acquire(state, "journal", 2000)?))
+}
+// Only Git writers can outlive the Runner. A successful lock acquisition
+// is required even after waiting for an inherited descriptor to close.
+pub(super) fn writer_file(state: &Path, repo: &str) -> Result<File> {
+    acquire(state, &format!("git-writer/{repo}"), 150)
+}
+fn acquire(state: &Path, key: &str, wait_ms: u64) -> Result<File> {
+    use std::{
+        fs::TryLockError,
+        time::{Duration, Instant},
+    };
+    let f = lock_file(state, key)?;
+    let deadline = Instant::now() + Duration::from_millis(wait_ms);
+    loop {
+        match f.try_lock() {
+            Ok(()) => return Ok(f),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(TryLockError::WouldBlock) => bail!("busy"),
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+        }
+    }
 }
 fn lock_file(state: &Path, key: &str) -> Result<File> {
     let dir = state.join("worktree-locks");

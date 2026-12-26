@@ -80,6 +80,22 @@ mod tests {
     }
 
     #[test]
+    fn clip_output_keeps_both_halves_of_one_long_line() {
+        let raw = format!("{}{}", "a".repeat(524288), "z".repeat(524288));
+        assert_eq!(
+            clip_output(&raw),
+            (
+                format!(
+                    "{}\n…[省略 1032192 字节]…\n{}",
+                    "a".repeat(8192),
+                    "z".repeat(8192)
+                ),
+                true
+            )
+        );
+    }
+
+    #[test]
     fn short_output_is_kept_whole_without_escapes() {
         assert_eq!(clip_output("ok\x1b[1m!\x1b[0m\n"), ("ok!\n".into(), false));
     }

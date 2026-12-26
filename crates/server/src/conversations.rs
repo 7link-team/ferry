@@ -1827,6 +1827,9 @@ async fn decide(
     let item = decisions
         .get_mut(&body.request_id)
         .ok_or_else(|| error(StatusCode::CONFLICT, "conversations.staleDecision"))?;
+    if item["resolved"].is_string() {
+        return Err(error(StatusCode::CONFLICT, "conversations.staleDecision"));
+    }
     if !item["decision"].is_null() {
         if item["decision"] == json!(body.allow) {
             return Ok(Json(json!({"ok":true})));

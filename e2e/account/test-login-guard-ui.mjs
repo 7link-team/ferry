@@ -118,12 +118,15 @@ try {
   await api(member,'/sessions/challenge',{email});assert.equal(sql("SELECT count(*) FROM login_guards WHERE id='expired-fixture'")[0][0],0);
   report.checks.push('Concurrent account/IP limits are exact, persist after restart, and recover after expiry; expired rows cleaned');
 
+  const patchSettings=(client,patch,status=200)=>api(client,'/platform/settings/1',{
+    version:settings.version,registration_enabled:settings.registration_enabled,...patch,
+  },status,'PATCH');
   reset();settings=await api(admin,'/platform/settings/1');
-  await api(member,'/platform/settings/1',{...settings,login_guard_mode:'turnstile'},403,'PATCH');
-  await api(admin,'/platform/settings/1',{...settings,login_guard_mode:'turnstile',login_turnstile_site_key:'fixture-public-site-key',login_turnstile_secret_key:'fixture-private-secret',login_turnstile_hostname:'example.invalid'},200,'PATCH');
+  await patchSettings(member,{login_guard_mode:'turnstile'},403);
+  await patchSettings(admin,{login_guard_mode:'turnstile',login_turnstile_site_key:'fixture-public-site-key',login_turnstile_secret_key:'fixture-private-secret',login_turnstile_hostname:'example.invalid'});
   settings=await api(admin,'/platform/settings/1');assert(settings.login_turnstile_has_secret);assert(!JSON.stringify(settings).includes('fixture-private-secret'));
   assert(!sql('SELECT login_security FROM platform_state')[0][0].includes('fixture-private-secret'));
-  await api(admin,'/platform/settings/1',{...settings,login_turnstile_secret_key:''},200,'PATCH');
+  await patchSettings(admin,{login_turnstile_secret_key:''});
   settings=await api(admin,'/platform/settings/1');assert(settings.login_turnstile_has_secret);
   for(let i=0;i<5;i++)await api(member,'/sessions',{email,password:'bad'},i===4?428:401);
   challenge=await api(member,'/sessions/challenge',{email});assert.equal(challenge.kind,'turnstile');assert.equal(challenge.site_key,'fixture-public-site-key');assert(!JSON.stringify(challenge).includes('fixture-private-secret'));
@@ -139,7 +142,7 @@ try {
   await page.evaluate(()=>window.guardComplete());assert(await page.getByRole('button',{name:'验证并继续',exact:true}).isEnabled());
   await page.screenshot({path:join(work,'turnstile.png')});
   await page.getByRole('button',{name:'取消',exact:true}).click();assert.equal(await page.getByRole('dialog').count(),0);
-  settings=await api(admin,'/platform/settings/1');await api(admin,'/platform/settings/1',{...settings,login_guard_mode:'local'},200,'PATCH');resetRates();
+  settings=await api(admin,'/platform/settings/1');await patchSettings(admin,{login_guard_mode:'local'});resetRates();
   await page.goto(origin+'/zh-CN/login');await page.getByLabel('邮箱',{exact:true}).fill(email);await page.getByLabel('密码',{exact:true}).fill('bad');await page.getByRole('button',{name:'登录',exact:true}).click();
   await page.getByText('安全验证',{exact:true}).waitFor();
   const image=page.locator('img[src^="data:image/bmp;base64,"]');await image.waitFor();assert(await image.evaluate(el=>el.complete&&el.naturalWidth===280));

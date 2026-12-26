@@ -515,7 +515,8 @@ async fn claude_shows_thinking(executable: &std::path::Path) -> bool {
     supported
 }
 
-struct DirectoryLock(std::fs::File);
+#[derive(Debug)]
+pub(crate) struct DirectoryLock(std::fs::File);
 
 impl Drop for DirectoryLock {
     fn drop(&mut self) {
@@ -668,6 +669,11 @@ async fn drive(
                     Ok(step)=>step,
                     Err(error)=>{ tracing::warn!(%error, "插话未送达"); protocol::Step::default() }
                 },
+                // Native resolution can race a decision already in transit.
+                Some(Input::Decision { ref request_id, .. }) if driver.stale_codex_decision(request_id) => {
+                    tracing::warn!("Codex approval no longer pending");
+                    continue;
+                },
                 Some(input)=>driver.input(input)?,
             },
         };
@@ -751,7 +757,7 @@ async fn run_bound_command(
     );
     if *cancel.borrow() || events.is_closed() {
         if let Some(t) = turn {
-            t.finish()?;
+            t.not_spawned()?;
         }
         return Ok(Outcome::Cancelled);
     }
@@ -857,8 +863,12 @@ async fn run_bound_command(
     command.creation_flags(0x0800_0000);
     #[cfg(unix)]
     command.process_group(0);
-    if let Some(t) = turn {
-        t.start()?;
+    if let Some(t) = turn
+        && let Err(error) = t.start()
+    {
+        // A shared receipt may already be durable, but spawn has not run.
+        t.not_spawned()?;
+        return Err(error);
     }
     #[cfg(target_os = "linux")]
     let (mut child, group, mut stdin, stdout, mut stderr) = if let Some(t) = turn {
@@ -866,7 +876,7 @@ async fn run_bound_command(
         let mut process = match command.as_std_mut().spawn() {
             Ok(child) => child,
             Err(error) => {
-                t.finish()?;
+                t.not_spawned()?;
                 return Err(error).context("cannot start native Agent runtime");
             }
         };

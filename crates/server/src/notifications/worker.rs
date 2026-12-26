@@ -52,13 +52,15 @@ mod tests {
 
     #[tokio::test]
     async fn invalidation_above_bind_limit_closes_all_siblings() {
+        // Preparing this many rows can outlast an ordinary lease on a busy computer.
         let (_dir, s) = crate::agents::tests::setup().await;
         let dispatch = dispatch_fixture(&s).await;
         s.db.execute_unprepared("CREATE TEMP TABLE numbers AS WITH RECURSIVE seq(n) AS (VALUES(2) UNION ALL SELECT n+1 FROM seq WHERE n<65536) SELECT n FROM seq;
             INSERT INTO notification_requests(id,workspace_id,kind,source_id,dedup_key,created_at) SELECT n,1,'conversation',n,printf('%064x',n),1 FROM numbers;
             INSERT INTO push_outbox(id,workspace_id,device_id,binding_id,channel_epoch,event_id,notification_id,member_id,user_id,provider,state,next_at,expires_at,created_at,updated_at) SELECT 65538-n,1,1,printf('%032x',1),channel_epoch,printf('%032x',n),n,1,1,'apns','pending',1,expires_at,1,1 FROM numbers CROSS JOIN push_outbox WHERE id=1;
             UPDATE push_outbox SET state='leased',attempts=1,lease_owner='other',lease_until=2 WHERE id=501;
-            INSERT INTO notification_attempts(outbox_id,attempt_no,token_version,outcome,started_at) VALUES(501,1,1,'started',1)").await.unwrap();
+            INSERT INTO notification_attempts(outbox_id,attempt_no,token_version,outcome,started_at) VALUES(501,1,1,'started',1);
+            UPDATE push_outbox SET lease_until=lease_until+3600000 WHERE id=1").await.unwrap();
         complete(&s, &dispatch, Report::new("invalid_token"), 1)
             .await
             .unwrap();

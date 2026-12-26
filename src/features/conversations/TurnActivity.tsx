@@ -70,7 +70,7 @@ interface TurnLike {
 /** Waiting for someone now, or ended undecided and not yet continued/dismissed. */
 export const awaitingDecision = (turn: TurnLike, decision: Decision) =>
   liveDecision(turn, decision) || endedDecision(turn, decision);
-export const liveDecision = (turn: TurnLike, decision: Decision) => decision.decision === null && turn.state === "running";
+export const liveDecision = (turn: TurnLike, decision: Decision) => decision.decision === null && !decision.resolved && turn.state === "running";
 export const endedDecision = (turn: TurnLike, decision: Decision) =>
   decision.decision === null && !["queued", "running", "stopping"].includes(turn.state) && !decision.resolved;
 

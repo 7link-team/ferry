@@ -1010,6 +1010,111 @@ async fn worktrees_wg6_remove_cannot_acknowledge_an_unconfirmed_oid() {
 }
 
 #[test]
+fn worktrees_wg9_clipped_output_every_split() {
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let dir = format!("C:\\路径\\{id}/🦀");
+    let marker = "\n…[省略 1032192 字节]…\n";
+    for spelling in [
+        dir.clone(),
+        format!(r"C:\\路径\\{id}\/🦀"),
+        format!(r"\u0043:\u005C\u8DEF\u5f84\\{id}\u002f\uD83E\uDD80"),
+    ] {
+        for at in spelling
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([spelling.len()])
+        {
+            let (left, right) = spelling.split_at(at);
+            let before = "!".repeat(8192 - left.len());
+            let after = "!".repeat(8192 - right.len());
+            let old = format!("{before}{left}{marker}{right}{after}");
+            let expected = format!(
+                "{before}{}{marker}{}{after}",
+                if left.is_empty() { "" } else { "…" },
+                if right.is_empty() { "" } else { "…" }
+            );
+            let mut event = json!({"output":{"text":old,"diff":old,"truncated":true}});
+            scrub(&mut event, &["", "C:", &dir]);
+            for key in ["text", "diff"] {
+                assert!(event["output"][key] == expected, "{key} split {at}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn worktrees_wg9_windows_directories_match_either_slash() {
+    let (_dir, s, room) = crate::conversations::tests::seeded().await;
+    let turn = crate::conversations::tests::sent(&s, room, "slashes").await;
+    let (row, _, _) = run::claim(&s, turn).await.unwrap().unwrap();
+    let mut t = protected(&s, room).await;
+    let mut src = source(&t).unwrap();
+    src["relative_dir"] = json!("nested\\leaf");
+    src["cwd"] = json!("D:\\private\\origin");
+    t.source_json = src.to_string();
+    let mut bound: Value = serde_json::from_str(t.binding_json.as_ref().unwrap()).unwrap();
+    bound["binding"]["canonical_directory"] = json!("C:\\hidden\\root\\nested\\leaf");
+    t.binding_json = Some(bound.to_string());
+    let marker = "\n…[省略 1032192 字节]…\n";
+    let tail = "root/nested/leaf";
+    let clipped = format!(
+        "{}{marker}{tail}{}",
+        "!".repeat(8192),
+        "!".repeat(8192 - tail.len())
+    );
+    let mut event = json!({"output":{"truncated":true,"text":clipped},"input":"C:/hidden/root/nested/leaf D:/private/origin"});
+    public_event(&mut event, &t, &row).unwrap();
+    assert_eq!(event["input"], "… …");
+    let text = event["output"]["text"].as_str().unwrap();
+    assert!(!text.contains("root") && !text.contains("leaf"));
+}
+
+#[test]
+fn worktrees_wg9_clipped_output_marker_and_overlap() {
+    let marker = "\n…[省略 27 字节]…\n";
+    let literal = format!("ab{marker}yz");
+    let before = format!("{literal}{}", "!".repeat(8189 - literal.len() - 4));
+    let after = "!".repeat(8191 - 4);
+    let clipped = format!("{before}abcd{marker}wxyz{after}");
+    let mut output = json!({"truncated":true,"text":literal,"diff":clipped});
+    scrub(&mut output, &["abc", "cde", "vwx", "xyz", "7", ""]);
+    assert_eq!(output["text"], literal.replace('7', "…"));
+    assert_eq!(
+        output["diff"],
+        format!("{}…{marker}…{after}", before.replace('7', "…"))
+    );
+
+    let mut unchanged = json!({"truncated":true,"text":clipped,"diff":literal});
+    let original = unchanged.clone();
+    scrub(&mut unchanged, &["/private", "q"]);
+    assert_eq!(unchanged, original);
+
+    let mut short = json!({"truncated":true,"text":clipped});
+    scrub(&mut short, &["d", "w"]);
+    assert_eq!(short["text"], format!("{before}abc…{marker}…xyz{after}"));
+}
+
+#[test]
+fn worktrees_wg9_long_unclipped_text_is_preserved() {
+    let line = "!".repeat(1024 * 1024);
+    let mut output = json!({"text":line,"truncated":false});
+    scrub(&mut output, &["/private", "q", ""]);
+    assert_eq!(output["text"], line);
+}
+
+#[test]
+fn worktrees_wg9_escaped_text_every_stream_split() {
+    let text = r"start C:\\a\/\u8Def\uD83E\uDD80!";
+    for at in 0..=text.len() {
+        let mut pending = text[..at].to_owned();
+        let mut visible = filter_text(&mut pending, &["C:\\a/路🦀"], false);
+        pending.push_str(&text[at..]);
+        visible.push_str(&filter_text(&mut pending, &["C:\\a/路🦀"], true));
+        assert_eq!(visible, "start …!");
+    }
+}
+
+#[test]
 fn worktrees_wg9_every_split_of_overlapping_unicode_secrets() {
     let secrets = ["/路径/服务", "/路径", "native-session"];
     let original = "start /路径/服务 and native-session then /路";
@@ -1630,6 +1735,7 @@ async fn worktrees_r7_frozen_denial_archive_and_unknown_occupancy() {
         &row,
         &owner,
         ferry_protocol::agent::Event::Approval {
+            parent_item_id: None,
             request_id: "pending".into(),
             tool: "Write".into(),
             input: json!({}),

@@ -360,6 +360,8 @@ pub enum Event {
         duration_ms: Option<u64>,
     },
     Approval {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_item_id: Option<String>,
         request_id: String,
         tool: String,
         input: Value,
@@ -379,10 +381,41 @@ pub enum Event {
     },
 }
 
+impl Event {
+    /// Keep the wire shape readable by older servers. This closes an approval,
+    /// not the underlying command, and is never a DecisionSent receipt.
+    pub fn approval_expired(request_id: String, parent_item_id: Option<String>) -> Self {
+        Self::Tool {
+            item_id: request_id,
+            name: "approval".into(),
+            state: "expired".into(),
+            parent_item_id,
+            input: None,
+            output: None,
+            duration_ms: None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn approval_parent_is_optional() {
+        let mut wire = json!({"type":"approval","request_id":"r","tool":"edit","input":{}});
+        for parent in [None, Some("spawn")] {
+            if let Some(id) = parent {
+                wire["parent_item_id"] = json!(id);
+            }
+            let parsed: Event = serde_json::from_value(wire.clone()).unwrap();
+            assert!(
+                matches!(&parsed, Event::Approval {parent_item_id, ..} if parent_item_id.as_deref() == parent)
+            );
+            assert_eq!(serde_json::to_value(parsed).unwrap(), wire);
+        }
+    }
 
     #[test]
     fn tool_arguments_are_optional_and_round_trip_when_present() {

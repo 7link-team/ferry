@@ -109,6 +109,7 @@ pub(super) async fn record(
         row,
         owner,
         ferry_protocol::agent::Event::Approval {
+            parent_item_id: None,
             request_id: request.into(),
             tool: "ferry_ask_user".into(),
             input: serde_json::to_value(question).map_err(|_| invalid())?,
