@@ -1390,7 +1390,7 @@ fn early_return_keeps_descendant_writer_locked_until_last_close() {
     // A file as signal: no descriptor of the shell can replace the writer's.
     let go = f.src.join("go");
     let mut child = None;
-    let launch = || -> Result<()> {
+    let mut launch = || -> Result<()> {
         let writer = git::writer(&f.tree)?;
         let mut cmd = Command::new("/bin/sh");
         cmd.arg("-c")
