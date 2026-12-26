@@ -167,6 +167,11 @@ pub(super) async fn answer(
     } else {
         groups::execution(&tx, &row, c.clone()).await?
     };
+    // The room Agent that asked: several members may each have added the same Agent.
+    let asker = crate::entities::ai_chat_turns::Entity::find_by_id(row.id)
+        .one(&tx)
+        .await?
+        .map(|link| Id::from(link.chat_agent_id));
     let mut decisions: Value = serde_json::from_str(&row.decisions).map_err(|_| invalid())?;
     let item = decisions
         .get_mut(&body.request_id)
@@ -289,10 +294,13 @@ pub(super) async fn answer(
     // Existing send endpoints own admission, group targeting and idempotency.
     // Persisting the response first makes a retry after a network failure safe.
     let (_, Json(receipt)) = if groups::is_group(&s.db, id).await? {
-        let message = serde_json::from_value(
-            json!({"prompt":prompt,"client_id":client_id,"targets":[Id::from(execution.agent_id)]}),
-        )
-        .map_err(|_| invalid())?;
+        let mut message = json!({"prompt":prompt,"client_id":client_id});
+        match asker {
+            Some(asker) => message["agents"] = json!([asker]),
+            // A turn from before the room became a group belongs to no room Agent.
+            None => message["targets"] = json!([Id::from(execution.agent_id)]),
+        }
+        let message = serde_json::from_value(message).map_err(|_| invalid())?;
         groups::send_from(s.clone(), scope.clone(), id, message, origin).await?
     } else {
         super::send(
