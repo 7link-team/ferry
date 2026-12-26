@@ -83,6 +83,8 @@ pub(super) async fn decide_automatically(
     crate::hosts::activity_in(s,&tx,&scope,"decision","conversations",&Id::from(row.conversation_id),
         json!({"turn_id":Id::from(row.id),"request_id":request,"allow":true,"automatic":true,"approval_mode":expected_mode})).await?;
     tx.commit().await?;
+    s.wake_conversation(row.conversation_id, WakeKind::State)
+        .await;
     Ok(())
 }
 

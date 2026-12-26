@@ -176,8 +176,10 @@ pub(super) async fn delivered(s: &AppState, id: i64) -> Result<()> {
     c.into_active_model().reset_all().update(&tx).await?;
     steer.state = "delivered".into();
     steer.updated_at = db::now();
+    let conversation_id = steer.conversation_id;
     steer.into_active_model().reset_all().update(&tx).await?;
     tx.commit().await?;
+    s.wake_conversation(conversation_id, WakeKind::State).await;
     Ok(())
 }
 
@@ -295,6 +297,8 @@ pub(crate) async fn settle(s: &AppState) -> Result<()> {
         record(&tx, &mut c, &steer, s.next_id()?, state).await?;
         c.into_active_model().reset_all().update(&tx).await?;
         tx.commit().await?;
+        s.wake_conversation(steer.conversation_id, WakeKind::State)
+            .await;
     }
     Ok(())
 }

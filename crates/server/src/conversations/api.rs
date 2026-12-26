@@ -277,6 +277,10 @@ async fn checkpoint(
         notify_ended(s, &tx, turn).await?;
     }
     tx.commit().await?;
+    if final_text.is_some() {
+        s.wake_conversation(turn.conversation_id, WakeKind::State)
+            .await;
+    }
     session.version += 1;
     session.encrypted_history = encrypted;
     session.last_turn_id = turn.id;
@@ -713,6 +717,8 @@ pub(super) async fn execute(
         room.into_active_model().reset_all().update(&tx).await?;
         notify_ended(&s, &tx, &row).await?;
         tx.commit().await?;
+        s.wake_conversation(row.conversation_id, WakeKind::State)
+            .await;
         return Ok(());
     }
     // API turns complete in `checkpoint`, not `run::finish`. Mirror the outcome
@@ -740,9 +746,80 @@ pub(super) async fn execute(
 mod tests {
     use super::*;
     use crate::agents::tests::admin;
-    use crate::conversations::tests::{seeded, sent};
+    use crate::conversations::tests::{assert_wakes, seeded, sent};
     use sea_orm::sea_query::Expr;
     use std::sync::{Arc, Mutex};
+
+    #[tokio::test]
+    async fn p1_commit_api_checkpoint() {
+        let (_dir, s, room) = fixture("http://127.0.0.1:9").await;
+        let turn = sent(&s, room, "checkpoint").await;
+        let (row, c, owner) = run::claim(&s, turn).await.unwrap().unwrap();
+        let mut wakes = s.subscribe_conversation(room.into());
+        let (mut session, history, _) = load(&s, &row, &c, &owner).await.unwrap();
+        assert_wakes(&mut wakes, 0);
+        for (text, expected) in [(None, 0), (Some("done"), 1)] {
+            checkpoint(&s, &row, &c, &owner, &mut session, &history, text, None)
+                .await
+                .unwrap();
+            assert_wakes(&mut wakes, expected);
+        }
+        assert!(
+            checkpoint(
+                &s,
+                &row,
+                &c,
+                &owner,
+                &mut session,
+                &history,
+                Some("again"),
+                None
+            )
+            .await
+            .is_err()
+        );
+        assert_wakes(&mut wakes, 0);
+    }
+
+    #[tokio::test]
+    async fn p1_commit_api_terminal_error() {
+        for state in ["failed", "cancelled", "timed_out"] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (_dir, s, room) =
+                fixture(&format!("http://{}", listener.local_addr().unwrap())).await;
+            let turn = sent(&s, room, state).await;
+            let (row, c, owner) = run::claim(&s, turn).await.unwrap().unwrap();
+            let (stop, signal) = watch::channel(false);
+            match state {
+                "cancelled" => {
+                    cancel(State(s.clone()), admin(1), Path(("1".into(), room, turn)))
+                        .await
+                        .unwrap();
+                    stop.send(true).unwrap();
+                }
+                "failed" => stop.send(true).unwrap(),
+                _ => resource_policy(&s, json!({"task_timeout_seconds":1})).await,
+            }
+            let mut wakes = s.subscribe_conversation(room.into());
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                execute(s.clone(), row, c, owner, signal),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_wakes(&mut wakes, 1);
+            assert_eq!(
+                turns::Entity::find_by_id(turn)
+                    .one(&s.db)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .state,
+                state
+            );
+        }
+    }
 
     async fn upstream(
         responses: Vec<Value>,

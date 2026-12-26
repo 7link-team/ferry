@@ -773,6 +773,7 @@ pub(super) async fn send_from(
     )
     .await?;
     tx.commit().await?;
+    s.wake_conversation(id.into(), WakeKind::State).await;
     Ok((StatusCode::ACCEPTED, Json(json!({"id":message}))))
 }
 /// Sends `prompt` to one Agent of a group room, naming it through the room
