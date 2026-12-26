@@ -225,6 +225,23 @@ fn worktrees_wg9_reject_foreign_fields_and_revision_expressions() {
     assert!(valid_ref("refs/remotes/origin/main"));
 }
 
+pub(in crate::conversations) async fn registered_tree(s: &AppState, room: Id) {
+    let tree = protected(s, room).await;
+    let registration = source(&tree).unwrap()["registration"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    hosts::Entity::update_many()
+        .col_expr(
+            hosts::Column::RunnerKeyHash,
+            sea_orm::sea_query::Expr::value(registration),
+        )
+        .filter(hosts::Column::Id.eq(tree.host_id))
+        .exec(&s.db)
+        .await
+        .unwrap();
+}
+
 pub(in crate::conversations) async fn protected(s: &AppState, room: Id) -> trees::Model {
     let c = conversations::Entity::find_by_id(room)
         .one(&s.db)
