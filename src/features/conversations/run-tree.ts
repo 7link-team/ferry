@@ -150,8 +150,12 @@ export function mergeReads(entries: TimelineEntry[]): TimelineEntry[] {
 }
 
 /** The command, the file, or the first text argument; at most 80 characters. */
-export function stepSummary(_name: string, input: unknown): string {
+export function stepSummary(name: string, input: unknown): string {
   let text = "";
+  if (name === "compaction") {
+    const { before, after } = (input ?? {}) as { before?: number; after?: number };
+    return [before, after].filter(size => typeof size === "number").map(size => size!.toLocaleString()).join(" → ");
+  }
   if (typeof input === "string") text = input;
   else if (input && typeof input === "object") {
     const record = input as Record<string, unknown>;

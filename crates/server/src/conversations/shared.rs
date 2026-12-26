@@ -499,8 +499,10 @@ async fn send(
     .await?;
     c.version += 1;
     c.updated_at = now;
+    let conversation_id = c.id;
     c.into_active_model().reset_all().update(&tx).await?;
     tx.commit().await?;
+    s.wake_conversation(conversation_id, WakeKind::State).await;
     Ok(Json(json!({"id":id})))
 }
 
@@ -557,9 +559,11 @@ pub(super) async fn delete(conn: &impl ConnectionTrait, room: Id) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::conversations::tests::assert_wakes;
 
     #[tokio::test]
-    async fn shared_channel_restricts_history_send_and_reads_to_selected_target_members() {
+    async fn p1_commit_shared_channel_restricts_history_send_and_reads_to_selected_target_members()
+    {
         let (_dir, s, room_id, mut owner, mut guest, _, _) =
             super::super::tests::running_caller_and_target().await;
         owner
@@ -645,9 +649,11 @@ mod tests {
                 attachments: vec![],
             })
         };
+        let mut wakes = s.subscribe_conversation(room_id.into());
         let Json(first) = send(State(s.clone()), guest.clone(), target_path(), request())
             .await
             .unwrap();
+        assert_wakes(&mut wakes, 1);
         assert_eq!(
             send(State(s.clone()), guest.clone(), target_path(), request())
                 .await
@@ -655,6 +661,7 @@ mod tests {
                 .0,
             first
         );
+        assert_wakes(&mut wakes, 0);
         let Json(snapshot) = history(State(s.clone()), guest.clone(), target_path())
             .await
             .unwrap();
@@ -687,6 +694,7 @@ mod tests {
         assert!(
             matches!(send(State(s.clone()), guest.clone(), target_path(), request()).await, Err(error) if error.0 == StatusCode::NOT_FOUND)
         );
+        assert_wakes(&mut wakes, 0);
         assert!(
             matches!(history(State(s.clone()), guest, target_path()).await, Err(error) if error.0 == StatusCode::NOT_FOUND)
         );

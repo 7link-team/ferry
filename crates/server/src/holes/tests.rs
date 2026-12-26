@@ -1323,6 +1323,7 @@ fn own_ids((dir, s): (tempfile::TempDir, AppState)) -> (tempfile::TempDir, AppSt
         bind: s.bind,
         vault: s.vault.clone(),
         cluster: None,
+        conversation_changed: Default::default(),
         host_monitor: Default::default(),
         geoip: Default::default(),
         scheduler: Default::default(),

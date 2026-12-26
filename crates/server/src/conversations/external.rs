@@ -387,6 +387,7 @@ async fn event(
     c.updated_at = now;
     c.into_active_model().reset_all().update(&tx).await?;
     tx.commit().await?;
+    s.wake_conversation(room.into(), WakeKind::State).await;
     Ok(Json(json!({"message_id":message})))
 }
 
@@ -401,9 +402,10 @@ pub(super) async fn delete(conn: &impl ConnectionTrait, room: Id) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::conversations::tests::assert_wakes;
 
     #[tokio::test]
-    async fn external_identity_replays_events_and_revokes_each_access_path() {
+    async fn p1_commit_external_identity_replays_events_and_revokes_each_access_path() {
         let (_dir, s, room, mut owner, mut member, _, _) =
             super::super::tests::running_caller_and_target().await;
         owner
@@ -447,18 +449,23 @@ mod tests {
         assert!(
             matches!(change_grant(s.clone(), member, room, id, true).await, Err(error) if error.0 == StatusCode::NOT_FOUND)
         );
+        let mut wakes = s.subscribe_conversation(room.into());
         assert!(
             matches!(submit(token, room, "Ready").await, Err(error) if error.0 == StatusCode::NOT_FOUND)
         );
+        assert_wakes(&mut wakes, 0);
         change_grant(s.clone(), owner.clone(), room, id, true)
             .await
             .unwrap();
         let Json(first) = submit(token, room, "Ready").await.unwrap();
+        assert_wakes(&mut wakes, 1);
         let Json(retry) = submit(token, room, "Ready").await.unwrap();
+        assert_wakes(&mut wakes, 0);
         assert_eq!(first, retry);
         assert!(
             matches!(submit(token, room, "Changed").await, Err(error) if error.0 == StatusCode::CONFLICT)
         );
+        assert_wakes(&mut wakes, 0);
         assert!(
             matches!(submit(token, 1.into(), "Ready").await, Err(error) if error.0 == StatusCode::NOT_FOUND)
         );

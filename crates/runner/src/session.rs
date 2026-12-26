@@ -1106,6 +1106,52 @@ fn terminal_command(timezone: Option<&str>) -> anyhow::Result<portable_pty::Comm
     Ok(command)
 }
 
+/// Input waiting for a program that does not read it. Typing never comes near
+/// the limit; a huge paste into a stuck program would otherwise fill the memory.
+const TERMINAL_INPUT_LIMIT: usize = 16 * 1024 * 1024;
+
+struct Keystrokes {
+    sender: std::sync::mpsc::Sender<Vec<u8>>,
+    waiting: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+struct KeystrokeReader {
+    receiver: std::sync::mpsc::Receiver<Vec<u8>>,
+    waiting: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Keystrokes {
+    fn new() -> (Self, KeystrokeReader) {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let waiting = std::sync::Arc::default();
+        let reader = KeystrokeReader {
+            receiver,
+            waiting: std::sync::Arc::clone(&waiting),
+        };
+        (Self { sender, waiting }, reader)
+    }
+
+    /// False when the shell is gone or the limit is reached. Part of an input is
+    /// never dropped silently: what follows could then mean something else.
+    fn push(&self, data: &[u8]) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.waiting.load(Relaxed) + data.len() > TERMINAL_INPUT_LIMIT {
+            return false;
+        }
+        self.waiting.fetch_add(data.len(), Relaxed);
+        self.sender.send(data.to_vec()).is_ok()
+    }
+}
+
+impl KeystrokeReader {
+    fn next(&self) -> Option<Vec<u8>> {
+        let data = self.receiver.recv().ok()?;
+        self.waiting
+            .fetch_sub(data.len(), std::sync::atomic::Ordering::Relaxed);
+        Some(data)
+    }
+}
+
 async fn terminal(
     socket: &mut Socket,
     cols: u16,
@@ -1142,9 +1188,9 @@ async fn terminal(
             }
         }
     });
-    let (to_shell, keystrokes) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (to_shell, keystrokes) = Keystrokes::new();
     std::thread::spawn(move || {
-        while let Ok(data) = keystrokes.recv() {
+        while let Some(data) = keystrokes.next() {
             if writer.write_all(&data).is_err() || writer.flush().is_err() {
                 break;
             }
@@ -1196,7 +1242,10 @@ async fn terminal(
                 },
                 message = incoming.next() => match { liveness.heard(); message } {
                     Some(Ok(Message::Binary(bytes))) => {
-                        if to_shell.send(bytes.to_vec()).is_err() { break false; }
+                        if !to_shell.push(&bytes) {
+                            tracing::warn!("终端程序不读取输入，积压超过上限，结束会话");
+                            break false;
+                        }
                     }
                     Some(Ok(Message::Text(text))) => {
                         if let Ok(wire::Session::TerminalResize { cols, rows }) =
@@ -1239,6 +1288,25 @@ async fn terminal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_input_waiting_for_a_stuck_program_is_bounded() {
+        let (keys, reader) = Keystrokes::new();
+        let paste = vec![b'x'; TERMINAL_INPUT_LIMIT / 2];
+        assert!(keys.push(&paste));
+        assert!(keys.push(&paste));
+        assert!(!keys.push(b"y"), "the limit is exact");
+        // Once the program reads again, typing works again and in order.
+        assert_eq!(reader.next().unwrap().len(), paste.len());
+        assert!(keys.push(b"\x03"));
+        assert_eq!(reader.next().unwrap().len(), paste.len());
+        assert_eq!(reader.next().unwrap(), b"\x03");
+        drop(keys);
+        assert!(reader.next().is_none());
+        let (keys, reader) = Keystrokes::new();
+        drop(reader);
+        assert!(!keys.push(b"a"), "the shell has ended");
+    }
 
     #[tokio::test]
     async fn ordinary_history_file_can_be_created_and_deleted_via_dispatch() {

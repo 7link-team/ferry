@@ -276,6 +276,7 @@ pub(super) async fn answer(
     crate::hosts::activity_in(&s,&tx,&scope,"decision","conversations",&id,
         if managed {json!({"turn_id":turn,"action":body.action})} else {json!({"kind":"question","turn_id":turn,"request_id":body.request_id,"action":body.action,"answer":body.answer,"option_id":body.option_id})}).await?;
     tx.commit().await?;
+    s.wake_conversation(id.into(), WakeKind::State).await;
     if let Some(receipt) = delegated_receipt {
         return Ok(Json(receipt));
     }
@@ -319,5 +320,6 @@ pub(super) async fn answer(
     row.updated_at = db::now();
     row.into_active_model().reset_all().update(&tx).await?;
     tx.commit().await?;
+    s.wake_conversation(id.into(), WakeKind::State).await;
     Ok(Json(receipt))
 }

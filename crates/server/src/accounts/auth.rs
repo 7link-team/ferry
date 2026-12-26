@@ -133,6 +133,7 @@ pub struct Account {
     pub user: User,
     /// `0` when the request authenticated with a personal API token.
     pub session_id: Id,
+    pub token_id: Option<Id>,
     /// The only workspace a personal API token may act in; `None` for a
     /// browser session.
     pub token_workspace: Option<Id>,
@@ -274,6 +275,7 @@ impl Account {
                 is_superadmin: row.is_superadmin != 0,
             },
             session_id,
+            token_id: None,
             token_workspace: None,
         })
     }

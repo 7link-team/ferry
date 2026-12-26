@@ -19,6 +19,7 @@ mod reminders;
 mod room_agents;
 pub(crate) mod run;
 mod runs;
+mod search;
 mod shared;
 mod steers;
 #[cfg(test)]
@@ -36,7 +37,7 @@ use crate::{
     error::{ApiError, Json, Path, Query, Result},
     i18n::Message,
     snowflake::Id,
-    state::AppState,
+    state::{AppState, WakeKind},
 };
 use axum::{
     Router,
@@ -69,6 +70,10 @@ pub fn routes() -> Router<AppState> {
             get(detail).patch(update).delete(remove),
         )
         .route("/{workspace}/conversations/{id}/earlier", get(earlier))
+        .route(
+            "/{workspace}/conversations/{id}/message-search",
+            get(message_search),
+        )
         .merge(worktrees::routes())
         .merge(files::routes())
         .merge(groups::routes())
@@ -478,6 +483,23 @@ async fn page_turns(
 }
 
 #[derive(Deserialize)]
+struct SearchQuery {
+    q: String,
+    before: Option<String>,
+}
+
+/// Find visible messages, newest first. Pass next as before to continue.
+async fn message_search(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id)): Path<(String, Id)>,
+    Query(query): Query<SearchQuery>,
+) -> Result<Json<Value>> {
+    let c = find(&s.db, &scope, id).await?;
+    search::page(&s.db, c.id, query).await.map(Json)
+}
+
+#[derive(Deserialize)]
 struct EarlierQuery {
     before: Id,
 }
@@ -500,6 +522,9 @@ async fn earlier(
         "has_earlier": page.has_earlier,
     });
     groups::view_messages(&s.db, &c, &mut value, &page).await?;
+    if let Some(rows) = value["messages"].as_array_mut() {
+        search::attach_threads(&s.db, c.id, rows).await?;
+    }
     groups::link_turns(&s.db, &c, &mut value).await?;
     interactions::decorate(&s.db, &scope, &c, &mut value).await?;
     Ok(Json(value))
@@ -1349,6 +1374,7 @@ async fn send(
     )
     .await?;
     tx.commit().await?;
+    s.wake_conversation(id.into(), WakeKind::State).await;
     Ok((StatusCode::ACCEPTED, Json(json!({"id":turn}))))
 }
 #[derive(Deserialize)]
@@ -1511,6 +1537,9 @@ async fn cancel_all(
         .await?;
     }
     tx.commit().await?;
+    if count > 0 {
+        s.wake_conversation(conversation.id, WakeKind::State).await;
+    }
     Ok(Json(json!({"ok":true,"count":count})))
 }
 
@@ -1579,7 +1608,8 @@ async fn cancel(
     if !owns_turn && !delegated {
         return Err(ApiError::missing());
     }
-    if active(&row.state) || matches!(row.state.as_str(), "waiting" | "held") {
+    let changed = active(&row.state) || matches!(row.state.as_str(), "waiting" | "held");
+    if changed {
         let handed_back = relay::revoke(&tx, row.id, scope.user.id).await?;
         if let Some(id) = apply_cancellation(&s, &tx, row).await? {
             use crate::notifications::events::{Event, publish_in};
@@ -1597,6 +1627,9 @@ async fn cancel(
         .await?;
     }
     tx.commit().await?;
+    if changed {
+        s.wake_conversation(c.id, WakeKind::State).await;
+    }
     Ok(Json(json!({"ok":true})))
 }
 #[derive(Deserialize)]
@@ -1660,6 +1693,7 @@ async fn resolve_decision(
     )
     .await?;
     tx.commit().await?;
+    s.wake_conversation(id.into(), WakeKind::State).await;
     Ok(Json(json!({"ok":true})))
 }
 async fn owned_execution(
@@ -1856,5 +1890,6 @@ async fn decide(
     )
     .await?;
     tx.commit().await?;
+    s.wake_conversation(id.into(), WakeKind::State).await;
     Ok(Json(json!({"ok":true})))
 }
