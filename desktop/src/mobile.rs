@@ -140,12 +140,45 @@ pub(crate) mod native {
     };
     use tauri::Manager;
 
+    // Android and WebKit can schedule the main-frame callback on either
+    // side of the initialization script. Neither order exposes installation IPC.
+    const SHELL_INIT: &str = r#"
+(() => {
+    if (window !== top || !/^https?:$/.test(location.protocol) || location.hostname === 'tauri.localhost'
+        || Object.prototype.hasOwnProperty.call(window,'__CLIENT_SHELL__')) return;
+    let info = null;
+    Object.defineProperty(window,'__CLIENT_SHELL__',{get:()=>info});
+    const documentId = window.__CLIENT_DOCUMENT_ID__;
+    const bind = event => {
+        if (!documentId || event.detail?.document !== documentId) return;
+        info = Object.freeze(event.detail.info);
+        removeEventListener('client-shell:bind',bind);
+    };
+    addEventListener('client-shell:bind',bind);
+    addEventListener('pagehide',()=>{info=null; removeEventListener('client-shell:bind',bind);},{once:true});
+})();
+"#;
+
+    const SHELL_BIND: &str = r#"
+(() => {
+    if (top !== window || !/^https?:$/.test(location.protocol) || location.origin !== __ORIGIN__) return;
+    let info = Object.freeze(__INFO__);
+    if (Object.prototype.hasOwnProperty.call(window,'__CLIENT_SHELL__')) {
+        dispatchEvent(new CustomEvent('client-shell:bind',{detail:{document:window.__CLIENT_DOCUMENT_ID__,info}}));
+        return;
+    }
+    Object.defineProperty(window,'__CLIENT_SHELL__',{get:()=>info});
+    addEventListener('pagehide',()=>{info=null;},{once:true});
+})();
+"#;
+
     struct Connection {
         creation: url::Url,
         bundled: Mutex<Option<url::Url>>,
         remote: Mutex<Option<url::Url>>,
         generation: AtomicU64,
         readiness: Mutex<NavigationReadiness>,
+        notice: Mutex<Option<crate::release::StartupNotice>>,
         restore_once: AtomicBool,
         opening: tokio::sync::Mutex<()>,
     }
@@ -310,6 +343,7 @@ pub(crate) mod native {
     async fn open_workspace(
         window: tauri::WebviewWindow,
         server_url: String,
+        notice: Option<crate::release::StartupNotice>,
     ) -> Result<(), String> {
         require_settings(&window)?;
         let state = window.state::<Connection>();
@@ -339,6 +373,8 @@ pub(crate) mod native {
             },
         )
         .map_err(|_| "settings_unavailable")?;
+        window.state::<crate::release::Checks>().invalidate();
+        *state.notice.lock().unwrap() = notice;
         *state.remote.lock().unwrap() = Some(url.clone());
         window.navigate(url).map_err(|_| "navigation_failed".into())
     }
@@ -370,12 +406,14 @@ pub(crate) mod native {
             );
         }
         tauri::Builder::default()
+            .manage(crate::release::Checks::default())
             .manage(Connection {
                 creation,
                 bundled: Mutex::default(),
                 remote: Mutex::default(),
                 generation: AtomicU64::new(0),
                 readiness: Mutex::default(),
+                notice: Mutex::default(),
                 restore_once: AtomicBool::new(true),
                 opening: tokio::sync::Mutex::default(),
             })
@@ -400,7 +438,12 @@ pub(crate) mod native {
                         Ok(())
                     })
                     // This adds a plain navigation control, never an IPC bridge or ACL grant.
-                    .js_init_script(include_str!("../ui/mobile-navigation.js"))
+                    .js_init_script(format!(
+                        "{}\n{}\n{}",
+                        crate::release::launcher_script(context.config()),
+                        include_str!("../ui/mobile-navigation.js"),
+                        SHELL_INIT
+                    ))
                     .on_navigation(|webview, target| {
                         let Some(window) = webview.app_handle().get_webview_window("launcher")
                         else {
@@ -440,6 +483,24 @@ pub(crate) mod native {
                             return;
                         };
                         let state = window.state::<Connection>();
+                        let remote = state.remote.lock().unwrap().clone();
+                        if let Some(remote) =
+                            remote.filter(|r| r.origin() == payload.url().origin())
+                        {
+                            // Recheck the live document inside the main frame. A redirect can
+                            // win the race between a native page callback and its evaluation.
+                            let script = SHELL_BIND
+                                .replace(
+                                    "__ORIGIN__",
+                                    &serde_json::to_string(&remote.origin().ascii_serialization())
+                                        .unwrap(),
+                                )
+                                .replace(
+                                    "__INFO__",
+                                    &crate::release::shell_info(window.app_handle()).to_string(),
+                                );
+                            let _ = window.eval(script);
+                        }
                         match payload.event() {
                             tauri::webview::PageLoadEvent::Started => {
                                 capture_bundled_document(
@@ -508,6 +569,18 @@ pub(crate) mod native {
                             tauri::webview::PageLoadEvent::Finished => {
                                 let generation = state.generation.load(Ordering::SeqCst);
                                 state.readiness.lock().unwrap().finish(generation);
+                                let remote = state.remote.lock().unwrap().clone();
+                                if let Some(base) =
+                                    remote.filter(|r| r.origin() == payload.url().origin())
+                                {
+                                    if let Some(notice) = state.notice.lock().unwrap().take() {
+                                        tauri::async_runtime::spawn(crate::release::mobile_notice(
+                                            window.clone(),
+                                            base,
+                                            notice,
+                                        ));
+                                    }
+                                }
                                 request_readiness(&window, state.generation.load(Ordering::SeqCst));
                             }
                         }
@@ -532,6 +605,8 @@ pub(crate) mod native {
                 Ok(())
             })
             .invoke_handler(tauri::generate_handler![
+                crate::release::client_updates,
+                crate::release::clear_update,
                 connection_settings,
                 open_workspace,
                 crate::mobile_update::native::mobile_check_update,

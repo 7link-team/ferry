@@ -1,3 +1,4 @@
+import { useUpdateGuard } from "../../app/updateSafety";
 import { EditorContent, useEditor, useEditorState, type Editor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Image from "@tiptap/extension-image";
@@ -46,7 +47,9 @@ export default function RichTextEditor({ id, workspace, value, onChange, label, 
   const [linking, setLinking] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const initial = useRef(value);
   const latest = useRef(value);
+  useUpdateGuard(() => uploading > 0 || picking || linking !== null || latest.current !== initial.current);
   const uploadRef = useRef<(files: File[], editor: Editor | null) => void>(() => {});
 
   const editor = useEditor({

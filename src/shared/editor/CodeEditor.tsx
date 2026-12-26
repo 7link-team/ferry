@@ -1,3 +1,4 @@
+import { useUpdateGuard } from "../../app/updateSafety";
 import { LoadingSkeleton } from "../ui/loading-skeleton";
 import Editor, { DiffEditor } from "@monaco-editor/react";
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, type Ref } from "react";
@@ -11,6 +12,8 @@ export function CodeEditor({ value, language, path, label, readOnly = false, ori
   insertRef?: Ref<{ insertText(value: string): void }>;
 }) {
   const { resolved } = useTheme();
+  const initial = useRef(value);
+  useUpdateGuard(() => !readOnly && value !== (originalValue ?? initial.current));
   const change = useRef(onChange);
   change.current = onChange;
   const subscription = useRef<{ dispose(): void } | undefined>(undefined);

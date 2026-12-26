@@ -1,3 +1,5 @@
+import { VersionButton } from "./ClientUpdates";
+import { useUpdateGuard } from "./updateSafety";
 import { detectedTimezone } from "../shared/timezone";
 import { TimezoneField, validTimeZone } from "../shared/forms/TimezoneField";
 import { AutoField,AutoForm } from "../shared/forms/auto-form";
@@ -76,6 +78,11 @@ export function Entry({ onReady, error: outerError, signedIn = false, initialize
   const [codeRetryAt,setCodeRetryAt]=useState(0);
   const [codeSeconds,setCodeSeconds]=useState(0);
   const [codeSent,setCodeSent]=useState(false);
+  const entry = useRef<HTMLDivElement>(null);
+  useUpdateGuard(() => !entry.current || !setup || busy || codeBusy || resetting || !!pendingLogin || !!otpToken ||
+    !!challenge?.required || !!desktopSetupToken || verificationInFlight.current ||
+    Array.from(entry.current.querySelectorAll("input")).some(input => !!input.value),
+    step === "sign-in" && route.workspace === "_login" && !signedIn);
   useEffect(()=>{if(!codeRetryAt)return;const update=()=>setCodeSeconds(Math.max(0,Math.ceil((codeRetryAt-Date.now())/1000)));update();const timer=setInterval(update,1000);return()=>clearInterval(timer);},[codeRetryAt]);
 
   const run = async (work: () => Promise<void>) => {
@@ -129,7 +136,7 @@ export function Entry({ onReady, error: outerError, signedIn = false, initialize
   };
 
   return (
-    <div className="grid h-full min-w-0 grid-cols-1 place-items-center p-6">
+    <div ref={entry} className="grid h-full min-w-0 grid-cols-1 place-items-center overflow-y-auto p-6">
       <div className="min-w-0 w-full max-w-sm space-y-5">
         <div>
           <BrandIcon className="mx-auto mb-5 size-32 sm:size-40" />
@@ -348,6 +355,7 @@ export function Entry({ onReady, error: outerError, signedIn = false, initialize
             </AutoForm>
           </div>
         )}
+        {step === "sign-in" && <VersionButton />}
       </div>
     </div>
   );

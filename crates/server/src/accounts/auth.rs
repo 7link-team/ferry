@@ -4,6 +4,7 @@
 #[cfg(test)]
 mod tests;
 
+use super::sessions::client_info::Snapshot;
 use crate::snowflake::Id;
 
 use crate::error::Json;
@@ -482,7 +483,7 @@ pub async fn register(
     }
     let ip = login_ip(peer.ip(), &headers, &proxies).to_string();
     let agent = user_agent(&headers);
-    let session = start_session_with(&s, &id, &tx, &ip, &agent).await?;
+    let session = start_session_with(&s, &id, &tx, &ip, &agent, &headers).await?;
     tx.commit().await?;
     super::logins::succeeded(&s, attempt(id.into(), "register", &ip, &agent)).await;
     Ok((session.headers(&s), Json(json!({"id": id, "email": email}))))
@@ -557,7 +558,7 @@ pub async fn login(
     }
     super::login_guard::succeeded(&tx, &email).await?;
     let agent = user_agent(&headers);
-    let session = start_session_with(&s, &id, &tx, &ip, &agent).await?;
+    let session = start_session_with(&s, &id, &tx, &ip, &agent, &headers).await?;
     users::Entity::update_many()
         .col_expr(users::Column::LastLoginAt, Expr::value(db::now()))
         .col_expr(
@@ -579,7 +580,7 @@ pub(crate) async fn start_session(
     user_id: &Id,
     conn: &impl sea_orm::ConnectionTrait,
 ) -> Result<SessionCookies> {
-    start_session_with(s, user_id, conn, "", "").await
+    start_session_with(s, user_id, conn, "", "", &HeaderMap::new()).await
 }
 
 /// Longest stored User-Agent; the session list only needs a summary.
@@ -614,6 +615,7 @@ pub(crate) async fn start_session_with(
     conn: &impl sea_orm::ConnectionTrait,
     ip: &str,
     user_agent: &str,
+    headers: &HeaderMap,
 ) -> Result<SessionCookies> {
     let (id, now) = (s.next_id()?, db::now());
     let policy = super::session_policy::Configuration::load(conn).await?;
@@ -630,6 +632,7 @@ pub(crate) async fn start_session_with(
         expires_at: Set(now + access_ms),
         ip: Set(ip.chars().take(64).collect()),
         user_agent: Set(user_agent.chars().take(USER_AGENT_CHARS).collect()),
+        ..Snapshot::initial(headers, user_agent, now, (*user_id).into())
     })
     .exec(conn)
     .await?;
@@ -801,13 +804,18 @@ pub async fn refresh(
     if changed.rows_affected != 1 {
         return Err(ApiError::unauthorized());
     }
-    let updated = sessions::Entity::update_many()
+    let mut update = sessions::Entity::update_many()
         .col_expr(
             sessions::Column::TokenHash,
             Expr::value(crate::tokens::fingerprint(&token)),
         )
         .col_expr(sessions::Column::SeenAt, Expr::value(now))
-        .col_expr(sessions::Column::ExpiresAt, Expr::value(expires_at))
+        .col_expr(sessions::Column::ExpiresAt, Expr::value(expires_at));
+    if let Some(report) = Snapshot::reported(&headers) {
+        use sea_orm::ConnectionTrait;
+        update = report.merge(update, tx.get_database_backend(), now, user.id);
+    }
+    let updated = update
         .filter(sessions::Column::Id.eq(grant.session_id))
         .filter(sessions::Column::UserId.eq(user.id))
         .exec(&tx)
@@ -834,7 +842,25 @@ pub async fn refresh(
 }
 
 /// Who am I, and which workspaces can I open. The shell calls this on load.
-pub async fn me(State(s): State<AppState>, account: Account) -> Result<Json<Value>> {
+pub async fn me(
+    State(s): State<AppState>,
+    account: Account,
+    headers: HeaderMap,
+) -> Result<Json<Value>> {
+    if let Some(token) = cookie(&headers, COOKIE)
+        && let Some(report) = Snapshot::reported(&headers)
+    {
+        // A stale cookie, concurrent revocation or busy database cannot break identity recovery.
+        let _ = report
+            .restore(
+                &s,
+                account.user.id.into(),
+                account.session_id.into(),
+                crate::tokens::fingerprint(&token),
+                SEEN_EVERY_MS,
+            )
+            .await;
+    }
     #[derive(FromQueryResult)]
     struct WorkspaceRole {
         id: i64,

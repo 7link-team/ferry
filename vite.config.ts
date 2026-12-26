@@ -1,10 +1,36 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { fileURLToPath } from "node:url";
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), {
+    name: "client-build",
+    apply: "build",
+    enforce: "post",
+    generateBundle: {
+      order: "post",
+      handler(_, bundle) {
+        const index = bundle["index.html"];
+        if (index?.type !== "asset") this.error("Missing index.html");
+        const hash = createHash("sha256");
+        for (const path of Object.keys(bundle).filter(path => /\.(?:js|css)$/.test(path)).sort()) {
+          const file = bundle[path]!;
+          for (const bytes of [Buffer.from(path), Buffer.from(file.type === "chunk" ? file.code : file.source)]) {
+            const length = Buffer.alloc(8);
+            length.writeBigUInt64BE(BigInt(bytes.length));
+            hash.update(length).update(bytes);
+          }
+        }
+        const { version } = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
+        if (!/^[a-zA-Z0-9.+-]+$/.test(version)) this.error("Invalid package version");
+        const meta = `<meta name="client-version" content="${version}">\n    <meta name="client-build" content="${hash.digest("hex")}">`;
+        index.source = Buffer.from(index.source).toString().replace("</head>", meta + "\n  </head>");
+      },
+    },
+  }],
   resolve: { alias: {
     "@": fileURLToPath(new URL("./src", import.meta.url)),
     // pdf.js requires its Node canvas only outside browsers; keep the native binary out of the bundle.

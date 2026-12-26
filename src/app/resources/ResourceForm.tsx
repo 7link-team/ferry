@@ -1,3 +1,4 @@
+import { useUpdateGuard } from "../updateSafety";
 import { useWorkspaceTimezone, localDateTime } from "../../shared/timezone";
 import { useQueryValue, useScrollSync } from "../router";
 import { ResourceHeading } from "../../shared/ui/resource-heading";
@@ -184,19 +185,27 @@ export function ResourceForm<T extends Record<string, unknown>>({
   const reportOptions = useCallback((key: string, blocked: boolean) => {
     setUnavailableOptions(current => current[key] === blocked ? current : { ...current, [key]: blocked });
   }, []);
+  const baseline = useRef<Partial<T>>(blankDraft);
+  const acceptDraft = (row: Partial<T>) => { baseline.current = row; setDraft(row); };
   const optionsBlocked = !!templateDialog || Object.values(unavailableOptions).some(Boolean) || (!readOnly && incompleteFields(config.sections.flatMap(section => section.fields), draft));
   const [error, setError] = useState("");
+
+  useUpdateGuard(() => loading || saving || (workspace === "_account" && (!scrollRef.current ||
+    Array.from(scrollRef.current.querySelectorAll<HTMLInputElement>("input[name]")).some(input =>
+      ["name", "email", "new_password", "current_password"].includes(input.name) && input.value !== String(draft[input.name] ?? "")))) || templateBusy || !!templateDialog || !!pendingAction || !!pendingDelete ||
+    !!pendingWorkflow || !!error || (!readOnly && (optionsBlocked || JSON.stringify(draft) !== JSON.stringify(baseline.current))),
+    workspace === "_account" && config.resource === "profile" && /^\/(?:[a-z]{2}-[A-Z]{2}\/)?account\/?$/.test(location.pathname));
 
   useEffect(() => {
     if (record) { setLoading(false); return; }
     const id = creating ? copyId : route.id;
-    if (!id) { setDraft(blankDraft); setLoading(false); return; }
+    if (!id) { acceptDraft(blankDraft); setLoading(false); return; }
     let live = true;
     setLoading(true);
     getResource<T>(workspace, config.resource, id, config.endpoint)
       .then((row) => {
         if (config.resource === "credentials" && findItem(route.group, route.item)?.params?.scope && row.scope !== config.blank.scope) throw new Error(commonText("form.wrongScope"));
-        if (live) { setSecretsLeft(creating && hasStoredSecret(config, row)); setDraft(creating ? cloneDraft(config, row) : route.mode === "edit" && config.editValues ? { ...row, ...config.editValues(row) } : row); setError(""); }
+        if (live) { setSecretsLeft(creating && hasStoredSecret(config, row)); acceptDraft(creating ? cloneDraft(config, row) : route.mode === "edit" && config.editValues ? { ...row, ...config.editValues(row) } : row); setError(""); }
       })
       .catch((cause: unknown) => live && setError(errorText(cause)))
       .finally(() => live && setLoading(false));
@@ -295,14 +304,14 @@ export function ResourceForm<T extends Record<string, unknown>>({
       }
       if (config.editor && savedId) {
         const row = await getResource<T>(workspace, config.resource, savedId, config.endpoint);
-        setDraft(row);
+        acceptDraft(row);
         if (creating) navigate({ ...route, id: savedId, mode: "edit" }, {});
         toast.success(commonText("common.save"));
         return row;
       }
       if (createInPlace) return;
       if (editInPlace) {
-        setDraft(await getResource<T>(workspace, config.resource, route.id!, config.endpoint));
+        acceptDraft(await getResource<T>(workspace, config.resource, route.id!, config.endpoint));
         toast.success(commonText("common.save"));
         return;
       }

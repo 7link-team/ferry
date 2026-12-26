@@ -869,6 +869,12 @@ pub mod sessions {
         pub seen_at: i64,
         pub expires_at: i64,
         pub ip: String,
+        pub client_kind: Option<String>,
+        pub client_version: Option<String>,
+        pub client_build: Option<String>,
+        pub client_info: Option<String>,
+        pub client_changed_at: i64,
+        pub client_changed_by: i64,
         pub user_agent: String,
     }
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

@@ -1,3 +1,4 @@
+import { useUpdateGuard } from "../../app/updateSafety";
 import {
   CheckCircle2,
   ChevronDown,
@@ -111,6 +112,7 @@ export function useUploadQueue(
     patch(id, { state: "queued", loaded: 0, error: undefined })
   }
   const uploading = tasks.some(uploadActive)
+  useUpdateGuard(() => uploading || tasks.some(task => task.state === "failed"))
   useEffect(() => {
     if (!uploading) return
     const unload = (event: BeforeUnloadEvent) => {

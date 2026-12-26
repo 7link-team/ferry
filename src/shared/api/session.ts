@@ -1,3 +1,4 @@
+import { prepareReport, resetReport } from "./clientInfo";
 import { localeHeaders } from "../i18n/locale";
 
 interface Snapshot {
@@ -47,6 +48,7 @@ export function observeSession(value: unknown) {
 }
 
 export function clearSession() {
+  resetReport();
   snapshot = undefined;
   initialIdentity = false;
   resumeOnForeground = false;
@@ -75,12 +77,16 @@ export async function waitForSessionRenewal(path: string) {
 async function rotate() {
   // A second tab acquiring the lock sees the first tab's cookies. Reuse that
   // success instead of rotating the same stale refresh credential again.
-  const identity = await fetch("/api/me", {
+  const initial: RequestInit = {
     credentials: "same-origin",
     headers: localeHeaders({ "X-Ferry-Request": "1" }),
-  });
+  };
+  const finishReport = prepareReport("/me", initial);
+  const identity = await fetch("/api/me", initial).catch(error => { finishReport?.(false); throw error; });
+  if (!identity.ok) finishReport?.(false);
   if (identity.ok) {
-    const data = await identity.json();
+    const data = await identity.json().catch(error => { finishReport?.(false); throw error; });
+    finishReport?.(!!data?.user?.id);
     observeSession(data.session);
     if (
       !snapshot?.autoRenew ||
@@ -93,11 +99,13 @@ async function rotate() {
   } else if (identity.status !== 401) {
     throw new Error("Session identity request failed");
   }
-  const response = await fetch("/api/sessions/refresh", {
+  const refresh: RequestInit = {
     method: "POST",
     credentials: "same-origin",
     headers: localeHeaders({ "X-Ferry-Request": "1" }),
-  });
+  };
+  prepareReport("/sessions/refresh", refresh);
+  const response = await fetch("/api/sessions/refresh", refresh);
   if (response.ok) {
     observeSession(await response.json());
     resumeOnForeground = false;

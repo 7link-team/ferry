@@ -1,3 +1,4 @@
+import { useUpdateGuard } from "../../app/updateSafety";
 import { useEffect, useRef, useState } from "react";
 import { Dialog } from "radix-ui";
 import { Check, File, Folder, Loader2, Upload, X } from "lucide-react";
@@ -62,6 +63,7 @@ export function HostUpload({
     [error, setError] = useState("");
   const [page, setPage] = useState(0),
     [started, setStarted] = useState(false);
+  useUpdateGuard(() => preparing || running || rows.some(row => row.state !== "succeeded" && row.state !== "cancelled"));
   const picker = useRef<HTMLInputElement>(null),
     folder = useRef<HTMLInputElement>(null),
     request = useRef<XMLHttpRequest | null>(null);
