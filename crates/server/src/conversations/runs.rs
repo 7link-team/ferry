@@ -372,7 +372,7 @@ async fn revision(
         .unwrap_or_default();
     let newest = newest.unwrap_or(0);
     let changed = edited.max(retracted).unwrap_or(0);
-    let turned: Vec<(i64, String, String)> = turns::Entity::find()
+    let mut turned: Vec<(i64, String, String)> = turns::Entity::find()
         .select_only()
         .column(turns::Column::Id)
         .column(turns::Column::State)
@@ -382,6 +382,22 @@ async fn revision(
         .into_tuple()
         .all(conn)
         .await?;
+    // Handing a made decision to the CLI changes nothing a reader sees, and every
+    // change of the revision makes each of them read the whole conversation.
+    for (_, state, decisions) in &mut turned {
+        if !ACTIVE.contains(&state.as_str()) || decisions.len() <= 2 {
+            continue;
+        }
+        if let Ok(Value::Object(mut items)) = serde_json::from_str(decisions) {
+            for item in items.values_mut().filter_map(Value::as_object_mut) {
+                if item.get("decision").is_some_and(|made| !made.is_null()) {
+                    item.remove("dispatching");
+                    item.remove("sent");
+                }
+            }
+            *decisions = Value::Object(items).to_string();
+        }
+    }
     let turned = {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -527,10 +543,32 @@ async fn fresh<T>(started: Instant, check: impl Future<Output = Option<T>>) -> O
 }
 
 impl Push {
+    /// When the check that currently allows this reader started; renewed when
+    /// it gets old. None ends the stream, also when nothing new is written.
+    async fn allowed(&mut self) -> Option<Instant> {
+        if let Some(at) = self.checked.filter(|at| at.elapsed() < RECHECK_GAP) {
+            return Some(at);
+        }
+        let at = Instant::now();
+        self.scope = fresh(at, async {
+            let scope = self
+                .credential
+                .recheck(&self.s, self.scope.workspace_id, self.scope.user.id)
+                .await
+                .ok()?;
+            find(&self.s.db, &scope, self.id).await.ok()?;
+            Some(scope)
+        })
+        .await?;
+        self.checked = Some(at);
+        Some(at)
+    }
+
     async fn next(&mut self) -> Option<Vec<u8>> {
         use futures::FutureExt;
         loop {
             if std::mem::take(&mut self.changed) {
+                self.allowed().await?;
                 return Some(format!("event: changed\ndata: {}\n\n", self.revision).into_bytes());
             }
             let first = std::mem::take(&mut self.first);
@@ -584,6 +622,7 @@ impl Push {
                     && items.iter().all(|row| row["event"]["type"] == "text");
                 if !self.skipped {
                     self.revised = Instant::now();
+                    self.allowed().await?;
                     let c = find(&self.s.db, &self.scope, self.id).await.ok()?;
                     let current = revision(&self.s.db, &c, self.scope.user.id).await.ok()?;
                     self.changed = current != self.revision;
@@ -602,24 +641,7 @@ impl Push {
             serde_json::to_writer(&mut event, &page).ok()?;
             event.extend_from_slice(b"\n\n");
             drop(page);
-            let started = match self.checked {
-                Some(at) if at.elapsed() < RECHECK_GAP => at,
-                _ => {
-                    let at = Instant::now();
-                    self.scope = fresh(at, async {
-                        let scope = self
-                            .credential
-                            .recheck(&self.s, self.scope.workspace_id, self.scope.user.id)
-                            .await
-                            .ok()?;
-                        find(&self.s.db, &scope, self.id).await.ok()?;
-                        Some(scope)
-                    })
-                    .await?;
-                    self.checked = Some(at);
-                    at
-                }
-            };
+            let started = self.allowed().await?;
             return (started.elapsed() < CHECK_LIFE).then_some(event);
         }
     }
@@ -1156,6 +1178,57 @@ mod stream_tests {
         assert_eq!(frame(&mut body).await, "event: ping\ndata:\n\n");
         jump(590000).await;
         assert!(body.frame().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn p1_stream_revocation_ends_an_idle_stream() {
+        let (_dir, s, id) = seeded().await;
+        let auth = session(&s).await;
+        let mut body = open(&s, id, Some(0), None, Some(auth))
+            .await
+            .unwrap()
+            .into_body();
+        frame(&mut body).await;
+        page(&mut body).await;
+        sessions::Entity::delete_many().exec(&s.db).await.unwrap();
+        // Nothing is written; the periodic read alone must notice.
+        jump(1500).await;
+        assert!(
+            timeout(Duration::from_secs(5), body.frame())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn p1_stream_revision_ignores_the_delivery_of_a_made_decision() {
+        let (_dir, s, id) = seeded().await;
+        let turn = crate::conversations::tests::sent(&s, id, "decisions").await;
+        let mut seen = vec![];
+        for item in [
+            json!({"decision":null,"dispatching":false,"sent":false}),
+            json!({"decision":true,"dispatching":false,"sent":false}),
+            json!({"decision":true,"dispatching":true,"sent":false}),
+            json!({"decision":true,"dispatching":true,"sent":true}),
+            json!({"decision":true,"dispatching":true,"sent":true,"resolved":"dismissed"}),
+        ] {
+            turns::Entity::update_many()
+                .col_expr(
+                    turns::Column::Decisions,
+                    sea_orm::sea_query::Expr::value(json!({"r":item}).to_string()),
+                )
+                .filter(turns::Column::Id.eq(turn))
+                .exec(&s.db)
+                .await
+                .unwrap();
+            let c = find(&s.db, &admin(1), id).await.unwrap();
+            seen.push(revision(&s.db, &c, 1.into()).await.unwrap());
+        }
+        assert_ne!(seen[0], seen[1], "a decision is shown at once");
+        assert_eq!(seen[1], seen[2]);
+        assert_eq!(seen[2], seen[3]);
+        assert_ne!(seen[3], seen[4], "an expiry is shown at once");
     }
 
     #[tokio::test(start_paused = true)]

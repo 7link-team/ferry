@@ -45,7 +45,7 @@ async function boundaries({ db, room, stream, api }) {
 }
 
 async function replay({ db, room, stream, status, send, pageFor, origin }) {
-  const path = await room(), page = await pageFor();
+  const path = await room(), page = await pageFor(), view = page;
   const turn = await send(path, { fragments: [{ marker: 0, text: 'start' }], interval_ms: 0, tail_ms: 60000 });
   await wait('active reply', () => rows(db, path).some(x => x.event.type === 'text'));
   // Feed the real hook the raw pages below, including overlap on each reconnect.
@@ -64,6 +64,8 @@ async function replay({ db, room, stream, status, send, pageFor, origin }) {
   }, path);
   await page.goto(origin + '/en-US' + path, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => window.replay && document.querySelector('.conversation-feed')?.innerText.includes('start'));
+  // From here on only the pages fed below can complete the text: the page's own reads never answer.
+  await page.route(url => url.pathname.startsWith('/api' + path + '/') && /\/(live|events)$/.test(url.pathname), () => {});
   const expected = seed(db, path, turn.id, 10000, false);
   assert.equal(expected.length, 10000);
   await Promise.all([['bad', '1'], [-1, '1'], [0, '-1'], [0, 'bad'], ['9223372036854775808', '0']]
@@ -91,6 +93,8 @@ async function replay({ db, room, stream, status, send, pageFor, origin }) {
         assert.equal(page.has_more, count === 200 || page.next < 10000);
         compare(page.items, expected.slice(cursor, page.next));
         applied.push(...page.items.slice(0, stop - cursor));
+        // The whole page, also the part that the cut makes the next connection send again.
+        await view.evaluate(data => window.replay.dispatchEvent(new MessageEvent('events', { data })), JSON.stringify(page));
         if (applied.length === stop) break;
         page = (await s.until('events')).page;
       }

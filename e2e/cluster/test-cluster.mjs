@@ -1,5 +1,7 @@
 // Real three-server/JetStream/ordinary Runner acceptance. No installed services.
 import { launchBrowser } from '../lib/env.mjs';
+import { compare, openStream, percentile } from '../lib/conversation-stream.mjs';
+import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {mkdtemp,mkdir,readFile,writeFile,rm,open,copyFile} from 'node:fs/promises';
@@ -32,6 +34,113 @@ const dependency=async(component,operation)=>{
   const child=spawn(command[0],[...command.slice(1),component,operation],{stdio:'inherit',windowsHide:true});
   await new Promise((done,reject)=>{child.once('error',reject);child.once('exit',code=>code===0?done():reject(new Error(`Dependency ${component} ${operation} failed: ${code}`)));});
 };
+
+// A11. Observe the actual Core NATS subject. PONG fences both subscription and inspection.
+async function observeWakes(port,namespace,id){
+  const subject=namespace+'.conversation.changed';
+  const socket=createConnection({host:'127.0.0.1',port});
+  sockets.add(socket);
+  let size=null,count=0,pongs=0,invalid=false;
+  socket.on('error',()=>{invalid=true;});
+  createInterface({input:socket,crlfDelay:Infinity}).on('line',line=>{
+    if(size!==null){
+      if(Buffer.byteLength(line)!==size||!(line===id+'e'||line===id+'s'))invalid=true;
+      count++;size=null;
+    }else if(line.startsWith('MSG '+subject+' 1 ')){
+      const parts=line.split(' ');
+      if(parts.length!==4)invalid=true;
+      size=Number(parts[3]);
+    }else if(line==='PING')socket.write('PONG\r\n');
+    else if(line==='PONG')pongs++;
+    else if(!line.startsWith('INFO ')&&line!=='+OK')invalid=true;
+  });
+  socket.write(`CONNECT {"verbose":false}\r\nSUB ${subject} 1\r\nPING\r\n`);
+  await until(()=>pongs===1,'conversation subject subscribed',5);
+  return async()=>{
+    socket.write('PING\r\n');
+    await until(()=>pongs===2,'conversation subject drained',5);
+    socket.destroy();
+    assert(!invalid&&size===null&&count>0,'expected only conversation id and e/s on NATS');
+    console.log('PASS A11 wake payloads',count);
+  };
+}
+
+// A local model makes real API turns independent of Runner control during the outage.
+let heldAnswer;
+const model=httpServer((req,res)=>{
+  req.resume();
+  req.on('end',async()=>{
+    if(!req.url.endsWith('/chat/completions')){res.writeHead(404);res.end();return;}
+    if(heldAnswer){
+      heldAnswer.requested=true;
+      await heldAnswer.promise;
+    }
+    res.writeHead(200,{'content-type':'application/json'});
+    res.end(JSON.stringify({id:'answer',object:'chat.completion',choices:[{index:0,finish_reason:'stop',
+      message:{role:'assistant',content:'cluster receipt'}}],usage:{prompt_tokens:5,completion_tokens:5}}));
+  });
+});
+const viewers=new Set();
+async function conversation(writer,ws){
+  await new Promise(done=>model.listen(0,'127.0.0.1',done));
+  const root='/workspaces/'+ws;
+  const {version,registration_enabled}=await api(writer,'/platform/settings/1');
+  await api(writer,'/platform/settings/1',{version,registration_enabled,conversation_introduction_enabled:false},'PATCH');
+  const role=await api(writer,root+'/roles',{name:'Cluster reader',permissions:['conversations.read']});
+  const profile=await api(writer,root+'/ai-models',{name:'Cluster model',kind:'api',skip_check:true,state:'enabled',
+    default_model:'m',connection:{name:'Cluster fixture',api_key:randomBytes(16).toString('hex'),protocol:'openai',
+      base_url:`http://127.0.0.1:${model.address().port}/v1`,qps:1000,concurrency:10,monthly_limit_micros:0,prices:[]}},'POST',201);
+  const agent=await api(writer,root+'/ai-agents',{name:'Cluster agent',model_profile_id:profile.id,model:'m',
+    platform_role_id:role.id,owner_id:(await api(writer,'/me')).user.id,visibility:'workspace',state:'enabled',system_prompt:''},'POST',201);
+  const {id}=await api(writer,root+'/conversations',{agent_id:agent.id,title:'Cross-node delivery'},'POST',201);
+  const path=root+'/conversations/'+id;
+  async function watch(origin,items=[]){
+    const s=await openStream(origin+'/api'+path+'/changes?after='+items.length,{Cookie:cookie},AbortSignal.timeout(180000));
+    viewers.add(s);
+    function apply(page,at){
+      assert(!page.reset);
+      const times=[];
+      for(const row of page.items){
+        assert.equal(row.sequence,items.length+1,'A11 gap or duplicate');
+        items.push(row);times.push(at-row.created_at);
+      }
+      assert.equal(page.next,items.length);
+      return times;
+    }
+    apply(s.first,Date.now());
+    async function receive(){
+      const times=[];
+      do{
+        const {page,at}=await s.until('events',10000);
+        times.push(...apply(page,at));
+      }while(items.at(-1)?.event.type!=='finished');
+      return times;
+    }
+    return {items,receive,close:s.close};
+  }
+  const send=(origin=writer)=>api(origin,path+'/turns',{prompt:'Reply briefly',attachments:[],client_id:crypto.randomUUID()},'POST',202);
+  async function measure(peers){
+    // Any scheduler can win the turn. At least one of two readers is always remote.
+    const [turn,...samples]=await Promise.all([send(),...peers.map(p=>p.receive())]);
+    for(const p of peers){
+      assert.equal(p.items.at(-1).turn_id,turn.id);
+      assert.equal(p.items.at(-2)?.event.text,'cluster receipt');
+    }
+    return samples[0].map((_,i)=>Math.max(...samples.map(t=>t[i])));
+  }
+  const history=cursor=>api(writer,path+'/events?after='+cursor);
+  async function verify(items){
+    const expected=[];
+    for(;;){
+      const page=await history(expected.length);
+      expected.push(...page.items);
+      if(!page.has_more)break;
+      assert(page.items.length);
+    }
+    compare(items,expected);
+  }
+  return {id,watch,send,measure,verify,history};
+}
 try {
   const suffix=process.platform==='win32'?'.exe':'';
   const serverBinary=join(work,'server'+suffix),runnerBinary=join(work,'runner'+suffix);
@@ -282,25 +391,86 @@ try {
     return false;
   }),'actual terminal shell recovers before full broker outage',90);
   console.log('PASS fresh terminal executes real shell after dependency recovery; attempts',await page.evaluate(()=>window.recoveryAttempt));
+  const chat=await conversation(B,ws);
+  const inspect=await observeWakes(np,namespace,chat.id);
+  const peers=await Promise.all([chat.watch(A),chat.watch(origins[2])]);
+  const normal=[];
+  for(let i=0;i<20;i++)normal.push(...await chat.measure(peers));
+  await inspect();
+  const p95=percentile(normal,95);
+  assert(p95<=250,`A11 remote p95 ${p95} ms`);
+  console.log('PASS A11 remote p95 ms',p95);
   await page.evaluate(()=>{window.terminalClosed=false;});
   for(const broker of brokers)await stop(broker);
-  await until(()=>page.evaluate(()=>window.terminalClosed),'terminal closes on broker failure',35);
+  assert(brokers.every(b=>b.exitCode!==null||b.signalCode!==null));
+  async function offlineDelivery(){
+    const offline=Date.now(),fallback=[];
+    do{fallback.push(...await chat.measure(peers));}while(Date.now()-offline<30000);
+    const worst=percentile(fallback,100);
+    assert(worst<=2000,`A11 offline max ${worst} ms`);
+    console.log('PASS A11 NATS offline ms, max delay ms',Date.now()-offline,worst);
+    for(const peer of peers)await chat.verify(peer.items);
+    peers[1].close();
+  }
+  await Promise.all([offlineDelivery(),until(()=>page.evaluate(()=>window.terminalClosed),'terminal closes on broker failure',35)]);
   for(let n=0;n<natsCount;n++)brokers[n]=await startBroker(n,'-restarted');
   if(natsCount===3)await until(replicated,'three-node broker full restart restores replicated KV stores',90);
   await until(async()=>{try{return(await api(B,root+'/connection-tests',{})).ok;}catch{return false;}},'broker restart and Runner control recovery',90);
   assert.equal(runner.exitCode,null);
   console.log('PASS broker failure closes live streams; broker restart restores commands with the same Runner identity');
+  await chat.measure([peers[0]]);
   await page.evaluate(path=>{window.terminalClosed=false;window.terminal=new WebSocket(path);window.terminal.onclose=()=>{window.terminalClosed=true;};},B.replace('http:','ws:')+'/api'+root+'/terminal-sessions');
   await until(()=>page.evaluate(()=>window.terminal.readyState===WebSocket.OPEN),'new terminal after broker recovery');
   // Owner failover: only this isolated server process is stopped.
-  controlPort=ports[1];await stop(servers[0]);
+  controlPort=ports[1];
+  const stopping=stop(servers[0]);
+  // On Unix graceful shutdown waits for open HTTP bodies to drain.
+  peers[0].close();
+  await stopping;
+  assert(servers[0].exitCode!==null||servers[0].signalCode!==null);
   await until(()=>page.evaluate(()=>window.terminalClosed),'terminal visibly closes after owner loss',35);
   await until(async()=>{try{return(await api(B,root+'/connection-tests',{})).ok;}catch{return false;}},'Runner reconnects to B after owner lease expiry',75);
   assert.equal(runner.exitCode,null);assert(counts.control>=2&&counts.sessions>=4);
   console.log('PASS owner process failure closes terminal; Runner reconnects and commands recover without affinity');
+  const cursor=peers[0].items.length;
+  const missed=await chat.send();
+  await until(async()=>(await chat.history(cursor))
+    .items.some(row=>row.turn_id===missed.id&&row.event.type==='finished'),'commit during viewer outage');
+  const resumed=await chat.watch(origins[2],peers[0].items);
+  assert(resumed.items.length>cursor,'A11 initial replay missing');
+  await chat.measure([resumed]);
+  await chat.verify(resumed.items);
+  resumed.close();
+  console.log('PASS A11 A to C cursor replay and subsequent live delivery',cursor);
   await api(B,root+'/connection-credentials',{},'POST');
   await until(async()=>(await api(B,root)).state==='offline','cross-instance credential reset');
   console.log('PASS credential rotation disconnects the old Runner');
+  if(process.env.OLD_SERVER_BINARY){
+    // Only P0 can claim this turn. Hold its upstream answer until a P1 reader is live.
+    await Promise.all(servers.slice(1).map(stop));
+    assert(servers.every(s=>s.exitCode!==null||s.signalCode!==null));
+    const restart=async(binary,n)=>{
+      const dir=join(work,'mixed-'+n);await mkdir(dir);
+      const child=await launch(binary,['--data-dir',dir,'--bind',`127.0.0.1:${ports[n]}`],env,'mixed-'+n);
+      await until(async()=>child.exitCode===null&&(await api(origins[n],'/status')).ok,'mixed node '+n);
+    };
+    await restart(process.env.OLD_SERVER_BINARY,1);
+    heldAnswer=Promise.withResolvers();
+    try{
+      const turn=await chat.send();
+      await until(()=>heldAnswer.requested,'P0 scheduler executing turn',10);
+      await restart(serverBinary,2);
+      const mixed=await chat.watch(origins[2],resumed.items);
+      heldAnswer.resolve();
+      const max=percentile(await mixed.receive(),100);
+      assert(max<=2000,`A11 P0 writer max ${max} ms`);
+      assert.equal(mixed.items.at(-1).turn_id,turn.id);
+      assert.equal(mixed.items.at(-2)?.event.text,'cluster receipt');
+      await chat.verify(mixed.items);
+      mixed.close();
+      console.log('PASS A11 old writer to new viewer max ms',max);
+    }finally{heldAnswer.resolve();}
+  }else console.log('A11 mixed version not run (set OLD_SERVER_BINARY)');
   console.log('PASS cluster acceptance');
 } catch(error) {
   failed=true;
@@ -310,6 +480,8 @@ try {
   }
   console.error('Cluster acceptance failed; isolated logs:',work);throw error;
 } finally {
+  for(const viewer of viewers)viewer.close();
+  if(model.listening){model.close();model.closeAllConnections();}
   if(browser)await browser.close();
   for(const socket of sockets)socket.destroy();
   if(gateway)await new Promise(done=>gateway.close(done));

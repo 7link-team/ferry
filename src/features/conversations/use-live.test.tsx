@@ -362,3 +362,27 @@ it("does not bypass recovery backoff on session renewal", async () => {
   await advance(1);
   expect(FakeStream.last).not.toBe(stream);
 });
+
+it("gives up a read that never answers so later changes are still read", async () => {
+  let reads = 0;
+  const load = vi.fn(async () => {});
+  vi.spyOn(apiModule, "api").mockImplementation(path => {
+    if (!String(path).includes("/live?")) return Promise.resolve({ items: [], next: 0, has_more: false } as never);
+    reads++;
+    return reads === 2 ? new Promise(() => {}) : Promise.resolve({ nodes: [], revision: `r${reads}`, items: [], next: 0, has_more: false } as never);
+  });
+  await act(async () => root.render(<Probe load={load} />));
+  const source = FakeStream.last!;
+  await act(async () => { source.emit("ready", "r1"); source.emit("events", JSON.stringify({ items: [], next: 0, has_more: false })); });
+  await act(async () => source.emit("changed", "r2"));
+  expect(reads).toBe(2);
+  for (let i = 0; i < 2; i++) { await advance(10_000); await act(async () => source.emit("ping", "")); }
+  expect(reads).toBe(2);
+  await advance(10_000);
+  expect(reads).toBe(3);
+  expect(load).toHaveBeenCalledTimes(2);
+  await act(async () => root.unmount());
+  await advance(60_000);
+  expect(reads).toBe(3);
+  root = createRoot(host);
+});

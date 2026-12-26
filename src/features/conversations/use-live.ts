@@ -9,6 +9,8 @@ export const FAST_POLL = 500;
 export const IDLE_POLL = 3000;
 /** Once the first event page arrives, polling only reconciles the snapshot. */
 export const STREAMED_POLL = 20000;
+/** A read that takes longer is given up, or it would hold back every later change. */
+export const READ_LIMIT = 30000;
 const RUNNING = ["queued", "running", "stopping"];
 
 export interface LiveOptions {
@@ -144,6 +146,11 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
       reading = true;
       clearTimeout(poll);
       const { signal } = controller;
+      const limit = setTimeout(() => {
+        if (signal.aborted) return;
+        cancelReads();
+        void refresh();
+      }, READ_LIMIT);
       try {
         const live = await api<LiveResponse>(`${endpoint}/live?after=${latest.current.cursor.current}`, { signal });
         if (signal.aborted) return;
@@ -171,6 +178,7 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
       } catch (cause) {
         if (!signal.aborted) failure(cause);
       } finally {
+        clearTimeout(limit);
         if (!signal.aborted) {
           reading = false;
           if (pending) {

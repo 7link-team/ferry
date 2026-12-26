@@ -39,6 +39,7 @@ const given = 'needs arguments or prepared files, see its header';
 export const BY_NAME = {
   'agents/test-conversation-backpressure.mjs': 'requires an isolated machine for RSS and latency measurement',
   'agents/test-conversation-compat.mjs': given,
+  'agents/test-conversation-load.mjs': 'requires an isolated machine for SQLite load measurement',
   'account/test-account-otp.mjs': outdated,
   'agents/test-agent-platform-tools.mjs': outdated,
   'agents/test-agent-runtime.mjs': outdated,
