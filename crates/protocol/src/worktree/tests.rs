@@ -3,6 +3,39 @@ use crate::{Session, SessionKind};
 use serde_json::json;
 
 #[test]
+fn worktree_evidence_frames_round_trip_and_reject_mixed_payloads() {
+    let mut diff = json!({"type":"agent_worktree_result","operation":"diff","request_id":"r","installation_id":"i","status":"ok","head_oid":"o","index_token":"t","truncated":false,"files":[{"path":"a","kind":"staged","binary":false}]});
+    let round = |v: &serde_json::Value| {
+        let frame = serde_json::from_value::<Session>(v.clone()).unwrap();
+        assert_eq!(json!(frame), *v);
+    };
+    let mut q = json!({"type":"agent_worktree","operation":"diff","request_id":"r","installation_id":"i","workspace_id":"1","host_id":"2","conversation_id":"3","agent_id":"4","chat_agent_id":"0","tree":{"worktree_id":"5","repo_identity":"r","relative_dir":"","branch":"worktree/c3-w5"},"runtime":"codex","start_oid":"o","binding":{"execution_user":"u","execution_identity":"i","canonical_directory":"/a","executable":"e"}});
+    round(&q);
+    q["evidence"] = json!(true);
+    round(&q);
+    q["operation"] = json!("orphan_evidence");
+    assert!(serde_json::from_value::<Session>(q.clone()).is_err());
+    q.as_object_mut().unwrap().remove("evidence");
+    q.as_object_mut().unwrap().remove("binding");
+    round(&q);
+    q["recorded_head"] = json!("head");
+    round(&q);
+
+    round(&diff);
+    diff["staged_complete"] = json!(true);
+    diff["files"][0]["size_bytes"] = json!(1000);
+    diff["files"][0]["omitted"] = json!("file_limit");
+    round(&diff);
+    diff["files"][0]["patch"] = json!("unexpected");
+    assert!(serde_json::from_value::<Session>(diff).is_err());
+
+    let mut orphan = json!({"type":"agent_worktree_result","operation":"orphan_evidence","request_id":"r","installation_id":"i","status":"ok","orphan_evidence":{"branch":"ahead","place":"vacant"}});
+    round(&orphan);
+    orphan["orphan_evidence"]["place"] = json!("probably_empty");
+    assert!(serde_json::from_value::<Session>(orphan).is_err());
+}
+
+#[test]
 fn recycle_frames_are_strict_and_bind_confirmation() {
     let mut q = json!({"type":"agent_worktree","operation":"head","request_id":"r","installation_id":"i","workspace_id":"1","host_id":"2","conversation_id":"3","agent_id":"4","chat_agent_id":"0","tree":{"worktree_id":"5","repo_identity":"r","relative_dir":"","branch":"worktree/c3-w5"},"runtime":"codex","start_oid":"o","binding":{"execution_user":"u","execution_identity":"i","canonical_directory":"/a","executable":"e"}});
     let round = |v: &serde_json::Value| {

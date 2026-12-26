@@ -6,8 +6,8 @@ import { watchPageResume } from "../../shared/api/use-auto-refresh";
 import { commonText } from "../../shared/i18n/i18n";
 import { Button } from "../../shared/ui/button";
 import { AutoField } from "../../shared/forms/auto-form";
-import { canCommit, canManageTree, canMutate, kinds, managementRequest, reasonText, send, treeStatus, writeRequest, wt,
-  type Diff, type ManagementAction, type Operation, type Tree } from "./worktrees";
+import { canCommit, canManageTree, canMutate, kinds, managementRequest, orphanEvidenceText, reasonText, send, treeStatus, writeRequest, wt,
+  type Diff, type ManagementAction, type Operation, type OrphanEvidence, type Tree } from "./worktrees";
 
 interface Props {
   workspace: string;
@@ -269,11 +269,15 @@ export function ConversationWorktrees({ workspace, endpoint, permissions, data, 
             {reason ? (reason !== "stale_preview" || stale) && <p role="alert">{reasonText(reason)}</p>
               : tree.operation?.state === "failed" && <p role="alert">{wt("failed")}</p>}
             {!treeStatus(tree) && <p>{reasonText("read_only")}</p>}
+            {open && !loading && !listError && hostAccess && tree.state === "orphaned" &&
+              tree.orphan_evidence_supported === true &&
+              <OrphanDetails key={path + "/" + tree.version} path={path} />}
           </div>
           {(busy || loading) && <p role="status">{commonText("common.loading")}</p>}
           {(listError || error) && <p role="alert">{listError || error}</p>}
           {listError && <Button className={button} disabled={loading} onClick={() => void refresh()}>{retryLabel()}</Button>}
-          {retry && <Button data-worktree-resend className={button} disabled={frozen || offline || busy || loading || !!listError || !treeStatus(tree) || retry.id !== tree.id ||
+          {retry && !(tree.state === "orphaned" && tree.orphan_evidence_supported) &&
+            <Button data-worktree-resend className={button} disabled={frozen || offline || busy || loading || !!listError || !treeStatus(tree) || retry.id !== tree.id ||
             (retry.action === "commit" || retry.action === "retry" ? !run : !cleanup)}
             onClick={() => void submit(retry.action,retry.request)}>{retryLabel()} · {label(retry.action)}</Button>}
           {diff && hostAccess && sponsor && <Changes diff={diff} />}
@@ -326,17 +330,39 @@ export function ConversationWorktrees({ workspace, endpoint, permissions, data, 
   </Dialog.Root>;
 }
 
+function OrphanDetails({path}: {path:string}) {
+  const [evidence, setEvidence] = useState<OrphanEvidence>();
+  const [pending, setPending] = useState(true);
+  useEffect(() => {
+    const controller = new AbortController();
+    void api<OrphanEvidence>(path + "/orphan-evidence", {signal:controller.signal})
+      .then(result => { if (!controller.signal.aborted) setEvidence(result); })
+      .catch(() => { if (!controller.signal.aborted) setEvidence(undefined); })
+      .finally(() => { if (!controller.signal.aborted) setPending(false); });
+    return () => controller.abort();
+  }, [path]);
+  if (pending) return <p role="status">{commonText("common.loading")}</p>;
+  return evidence && <div data-worktree-orphan-evidence role="status">
+    {orphanEvidenceText(evidence).map((line, index) => <p key={index}>{line}</p>)}
+  </div>;
+}
+
 function Changes({diff}: {diff:Diff}) {
   return <section data-worktree-files className="min-w-0 space-y-2">
     <h3>{wt("diff")} · {diff.files.length}</h3>
-    {(diff.truncated || diff.files.length > 200) && <p role="alert">{wt("truncated")}</p>}
+    {(diff.truncated || diff.files.length > 200) &&
+      <p role="alert">{wt(diff.staged_complete === true ? "partialChangeList" : "truncated")}</p>}
     {kinds.map(kind => {
       const files = diff.files.filter(file => file.kind === kind);
       return files.length > 0 && <div key={kind}>
         <h4 className="font-semibold">{wt(kind)} · {files.length}</h4>
         {files.map(file => <div key={file.path} className="border-b py-2">
           <bdi className="block whitespace-pre-wrap font-mono">{file.path}</bdi>
-          {file.binary ? commonText("collaboration:okr.binary") : kind !== "untracked" && file.patch &&
+          {file.omitted === "file_limit" || file.omitted === "response_limit"
+            ? <p>{wt(file.omitted === "file_limit" ? "patchFileLimit" : "patchResponseLimit")}
+              {file.size_bytes !== undefined && <> · <bdi>{file.size_bytes.toLocaleString()} B</bdi></>}
+            </p>
+            : file.binary ? commonText("collaboration:okr.binary") : kind !== "untracked" && file.patch &&
             <pre tabIndex={0} className="max-w-full overflow-x-auto rounded-md bg-muted p-2 text-xs">{file.patch}</pre>}
         </div>)}
       </div>;

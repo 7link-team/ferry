@@ -2292,6 +2292,21 @@
     "permission_checks": []
   },
   {
+    "path": "/conversations/{id}/worktrees/{wt}/orphan-evidence",
+    "method": "GET",
+    "handler": "orphan_evidence",
+    "source": "crates/server/src/conversations/worktrees.rs",
+    "signature": "async fn orphan_evidence(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, room, wt)): Path<Target>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "conversations.read",
+      "conversations.run",
+      "conversations.update",
+      "hosts.files",
+      "hosts.update"
+    ]
+  },
+  {
     "path": "/conversations/{id}/worktrees/{wt}/recycle",
     "method": "POST",
     "handler": "recycle",

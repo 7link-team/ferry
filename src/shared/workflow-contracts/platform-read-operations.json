@@ -755,6 +755,9 @@
     "path": "/conversations/{id}/worktrees/{wt}/operations/{op}"
   },
   {
+    "path": "/conversations/{id}/worktrees/{wt}/orphan-evidence"
+  },
+  {
     "path": "/credentials",
     "permission": "credentials.read",
     "query": [

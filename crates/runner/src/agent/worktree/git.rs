@@ -42,7 +42,7 @@ pub(super) fn branch(repo: &Repo, reference: &str) -> Result<String> {
 }
 use std::{
     collections::BTreeMap,
-    io::Write,
+    io::{Read, Write},
     process::{Command, Stdio},
 };
 
@@ -176,6 +176,17 @@ fn run_at(
     index: Option<&Path>,
     guard: Option<&Writer>,
 ) -> Result<Vec<u8>> {
+    Ok(run_at_limited(cwd, common, args, input, index, guard, None)?.0)
+}
+fn run_at_limited(
+    cwd: &Path,
+    common: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    index: Option<&Path>,
+    guard: Option<&Writer>,
+    limit: Option<usize>,
+) -> Result<(Vec<u8>, bool)> {
     safe_config(common)?;
     identity::id(cwd)?;
     let exe = Path::new("/usr/bin/git");
@@ -241,6 +252,24 @@ fn run_at(
         inherit(&mut command, guard.context("unsafe")?)?;
     }
     let mut child = command.spawn()?;
+    if let Some(limit) = limit {
+        let mut bytes = Vec::new();
+        let result = child
+            .stdout
+            .take()
+            .context("failed")?
+            .take(limit as u64 + 1)
+            .read_to_end(&mut bytes);
+        let clipped = bytes.len() > limit;
+        if clipped || result.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait()?;
+        result?;
+        ensure!(clipped || status.success(), "failed");
+        bytes.truncate(limit);
+        return Ok((bytes, clipped));
+    }
     let written = if let Some(data) = input {
         child.stdin.take().context("failed")?.write_all(data)
     } else {
@@ -249,7 +278,7 @@ fn run_at(
     let out = child.wait_with_output()?;
     written?;
     ensure!(out.status.success(), "failed");
-    Ok(out.stdout)
+    Ok((out.stdout, false))
 }
 pub(super) fn bytes(r: &Record, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
     run_at(&r.target, &r.repo.common, args, input, None, None)
@@ -304,6 +333,22 @@ pub(super) fn index_copy(r: &Record, index: &[u8]) -> Result<tempfile::NamedTemp
 }
 pub(super) fn indexed(r: &Record, index: &Path, args: &[&str]) -> Result<Vec<u8>> {
     run_at(&r.target, &r.repo.common, args, None, Some(index), None)
+}
+pub(super) fn indexed_limited(
+    r: &Record,
+    index: &Path,
+    args: &[&str],
+    limit: usize,
+) -> Result<(Vec<u8>, bool)> {
+    run_at_limited(
+        &r.target,
+        &r.repo.common,
+        args,
+        None,
+        Some(index),
+        None,
+        Some(limit),
+    )
 }
 pub(super) fn discover(state: &Path, cwd: &Path, start: &str) -> Result<Repo> {
     ensure!(cwd.is_absolute() && cwd.is_dir(), "missing");

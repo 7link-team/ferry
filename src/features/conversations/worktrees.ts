@@ -79,6 +79,7 @@ export interface Tree {
   current: boolean;
   removing?: boolean;
   recycle_supported?: boolean;
+  orphan_evidence_supported?: boolean;
   state: string;
   version: number;
   operation?: Operation;
@@ -90,7 +91,22 @@ export interface Diff {
   head_oid: string;
   index_token: string;
   truncated: boolean;
-  files: { path: string; kind: string; binary: boolean; patch?: string }[];
+  staged_complete?: boolean;
+  files: { path: string; kind: string; binary: boolean; patch?: string;
+    size_bytes?: number; omitted?: "file_limit" | "response_limit" }[];
+}
+export interface OrphanEvidence {
+  branch: "same" | "ahead" | "unknown";
+  place: "vacant" | "other_directory" | "original_directory" | "unknown" | "runner_unreachable";
+}
+export function orphanEvidenceText(evidence: OrphanEvidence) {
+  const branch = evidence.branch === "same" ? "orphanBranchSame"
+    : evidence.branch === "ahead" ? "orphanBranchAhead" : "orphanBranchUnknown";
+  const place = evidence.place === "vacant" ? "orphanPlaceVacant"
+    : evidence.place === "other_directory" ? "orphanPlaceOther"
+    : evidence.place === "original_directory" ? "orphanPlaceOriginal"
+    : evidence.place === "runner_unreachable" ? "orphanRunnerUnreachable" : "orphanPlaceUnknown";
+  return [wt(branch), wt(place)];
 }
 export const kinds = ["cumulative","staged","unstaged","untracked"];
 export function treeStatus(tree: Tree) {
@@ -128,8 +144,9 @@ export function managementRequest(path:string, version:number, action:Management
 }
 export function canCommit(tree: Tree, diff: Diff, message: string) {
   const text = message.trim();
+  const complete = diff.staged_complete === undefined ? diff.truncated === false : diff.staged_complete === true;
   return tree.current && canMutate(tree) && tree.state === "ready" && oid.test(diff.head_oid) && tree.head_oid === diff.head_oid &&
-    !!diff.index_token && diff.truncated === false && diff.files.length <= 200 &&
+    !!diff.index_token && complete && diff.files.length <= 200 &&
     diff.files.every(file => kinds.includes(file.kind)) && diff.files.some(file => file.kind === "staged") &&
     text.length > 0 && !/[\0\ud800-\udfff]/u.test(text) && Array.from(text).length <= 500;
 }

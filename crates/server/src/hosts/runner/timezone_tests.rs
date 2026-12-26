@@ -75,6 +75,7 @@ async fn connect_runner(
         supports_agent_steer: false,
         supports_agent_worktree: false,
         supports_agent_worktree_recycle: false,
+        supports_agent_worktree_evidence: false,
         installation_id: None,
         supports_agent_reconnect: false,
         supports_native_sessions: false,

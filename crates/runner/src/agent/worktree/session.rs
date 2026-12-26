@@ -172,6 +172,15 @@ async fn execute(
     {
         return journal::inspect(state, &owner, original, id, generation, *seal_if_absent);
     }
+    if let Request::OrphanEvidence { recorded_head, .. } = &q {
+        return Ok(Response {
+            orphan_evidence: Some(orphan_evidence(
+                book.trees.get(&owner.key()),
+                recorded_head.as_deref(),
+            )),
+            ..Default::default()
+        });
+    }
     if let Request::Head { binding, .. } = &q {
         let _lock = identity::lock(state, &owner.key())?;
         let book = journal::load(state)?;
@@ -200,14 +209,21 @@ async fn execute(
         ),
         "unsafe"
     );
-    if let Request::Diff { binding, .. } = &q {
+    if let Request::Diff {
+        binding, evidence, ..
+    } = &q
+    {
         let _lock = identity::lock(state, &owner.key())?;
         let book = journal::load(state)?;
         book.idle(&owner)?;
         let mut r = book.record(&owner)?;
         r.check_binding(binding)?;
         r.verify_environment()?;
-        let p = diff::preview(&r)?;
+        let p = if *evidence {
+            diff::evidence_preview(&r)?
+        } else {
+            diff::preview(&r)?
+        };
         r.head = p.head_oid.clone().context("unknown")?;
         journal::update(state, |b| {
             b.trees.insert(owner.key(), r);
@@ -366,6 +382,72 @@ async fn execute(
     }
     .await;
     complete(&j, result)
+}
+
+pub(super) fn orphan_evidence(r: Option<&Record>, recorded: Option<&str>) -> w::OrphanEvidence {
+    let branch = || -> Result<w::OrphanBranch> {
+        let r = r.context("missing")?;
+        let recorded = recorded.context("missing")?;
+        ensure!(hex(recorded, r.repo.oid.len()), "missing");
+        let reference = r.reference();
+        let read_ref = || {
+            git::source(
+                r,
+                &[
+                    "for-each-ref",
+                    "--count=2",
+                    "--format=%(refname) %(objectname) %(symref)",
+                    &reference,
+                ],
+            )
+        };
+        let before = read_ref()?;
+        let current = before
+            .strip_prefix(&format!("{reference} "))
+            .and_then(|s| s.strip_suffix(' '))
+            .context("missing")?;
+        ensure!(
+            hex(current, r.repo.oid.len())
+                && git::source(r, &["cat-file", "-t", current])? == "commit",
+            "missing"
+        );
+        let result = if current == recorded {
+            w::OrphanBranch::Same
+        } else {
+            git::source(r, &["merge-base", "--is-ancestor", recorded, current])?;
+            w::OrphanBranch::Ahead
+        };
+        ensure!(read_ref()? == before, "mismatch");
+        Ok(result)
+    };
+    let place = || -> Result<w::OrphanPlace> {
+        let r = r.context("missing")?;
+        let parent = r.target.parent().context("missing")?;
+        let verify_parent = || -> Result<()> {
+            ensure!(identity::id(parent)? == r.parent, "mismatch");
+            Ok(())
+        };
+        verify_parent()?;
+        let place = if identity::absent(&r.target)? {
+            w::OrphanPlace::Vacant
+        } else {
+            ensure!(identity::open(&r.target)?.metadata()?.is_dir(), "mismatch");
+            let found = identity::id(&r.target)?;
+            if r.root.as_ref() == Some(&found) {
+                w::OrphanPlace::OriginalDirectory
+            } else if r.root.is_some() {
+                w::OrphanPlace::OtherDirectory
+            } else {
+                w::OrphanPlace::Unknown
+            }
+        };
+        verify_parent()?;
+        Ok(place)
+    };
+    w::OrphanEvidence {
+        branch: branch().unwrap_or(w::OrphanBranch::Unknown),
+        place: place().unwrap_or(w::OrphanPlace::Unknown),
+    }
 }
 
 pub(super) fn bind_checkout(
