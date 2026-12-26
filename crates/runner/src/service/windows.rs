@@ -200,7 +200,9 @@ impl Identity {
                 | ServiceAccess::CHANGE_CONFIG
                 | ServiceAccess::START,
         )?;
-        let Some(pid) = service.query_status()?.process_id.filter(|pid| *pid != 0) else {
+        // The main process comes first. The service manager's own answer has no
+        // process id any more once the service is stopping.
+        let Some(pid) = processes.first().map(|process| process.pid.as_u32()) else {
             return Ok(());
         };
         // SCM treats a killed service as crashed and would restart the old

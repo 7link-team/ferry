@@ -1,7 +1,8 @@
 //! Bounded stop of the service being replaced by an installation.
 //!
-//! Installed units allow unlimited time to stop (`TimeoutStopSec=infinity`,
-//! `ExitTimeOut=0`), because a stopping Runner waits for its sessions. A
+//! Installed systemd units allow unlimited time to stop, and on macOS the
+//! service is asked to exit before launchd is told to remove it, because a
+//! stopping Runner waits for its sessions. A
 //! session whose connection vanished without closing never ends, so the
 //! installer keeps its own, visible deadline instead of the unit's.
 
@@ -25,7 +26,7 @@ pub(super) struct ServiceState {
 /// be reused by an unrelated process while the installer waits.
 #[derive(Clone)]
 pub(super) struct Owned {
-    pid: Pid,
+    pub(super) pid: Pid,
     started: u64,
     name: String,
     /// Started by the worker for a command, terminal or agent.
@@ -63,6 +64,9 @@ const HINT_AFTER: Duration = Duration::from_secs(10);
 struct Tree {
     system: System,
     main: Option<(Pid, u64)>,
+    /// The Runner's own processes seen so far, with their level: they still
+    /// count after the main process is gone and they have a new parent.
+    own: Vec<(Owned, usize)>,
 }
 
 impl Tree {
@@ -70,6 +74,7 @@ impl Tree {
         Self {
             system: System::new(),
             main: None,
+            own: Vec::new(),
         }
     }
 
@@ -88,18 +93,24 @@ impl Tree {
             });
         }
         let mut found: Vec<Owned> = Vec::new();
-        let Some((main, started)) = self.main else {
-            return found;
+        let mut levels = Vec::new();
+        let current = |pid: Pid, started: u64| {
+            self.system
+                .process(pid)
+                .filter(|process| process.start_time() == started && alive(process))
         };
-        let Some(process) = self
-            .system
-            .process(main)
-            .filter(|process| process.start_time() == started && alive(process))
-        else {
-            return found;
-        };
-        found.push(owned(process, false));
-        let mut levels = vec![0];
+        if let Some(process) = self.main.and_then(|(pid, started)| current(pid, started)) {
+            found.push(owned(process, false));
+            levels.push(0);
+        }
+        for (known, level) in &self.own {
+            if current(known.pid, known.started).is_some()
+                && !found.iter().any(|process| process.pid == known.pid)
+            {
+                found.push(known.clone());
+                levels.push(*level);
+            }
+        }
         let mut next = 0;
         while next < found.len() {
             let (parent, since) = (found[next].pid, found[next].started);
@@ -118,6 +129,12 @@ impl Tree {
             }
             next += 1;
         }
+        self.own = found
+            .iter()
+            .cloned()
+            .zip(levels)
+            .filter(|(process, _)| !process.job)
+            .collect();
         found
     }
 }
@@ -198,13 +215,13 @@ fn describe(processes: &[Owned]) -> String {
 /// was needed; an error means the service is still there and nothing changed.
 fn wait<W: Write>(
     progress: &mut Progress<W>,
+    mut tree: Tree,
     limits: &Limits,
     mut state: impl FnMut() -> anyhow::Result<ServiceState>,
     force: impl FnOnce(&[Owned]) -> anyhow::Result<()>,
     force_hint: Option<&str>,
     inspect: &str,
 ) -> anyhow::Result<bool> {
-    let mut tree = Tree::new();
     let mut hint = force_hint;
     let mut last_job = Duration::ZERO;
     let started = Instant::now();
@@ -296,12 +313,23 @@ impl Identity {
         required: bool,
         program: &Path,
     ) -> anyhow::Result<()> {
+        let limits = self.stop_limits(timeout);
+        // Look before asking: a service manager may forget the service while
+        // its processes are still running.
+        let mut tree = Tree::new();
+        if let Ok(state) = self.service_state() {
+            tree.observe(
+                state.pid.or_else(|| main_process(program)),
+                limits.own_levels,
+            );
+        }
         match self.request_stop() {
             Ok(true) => {
                 let mut main = None;
                 let forced = wait(
                     progress,
-                    &self.stop_limits(timeout),
+                    tree,
+                    &limits,
                     || {
                         let mut state = self.service_state()?;
                         if !state.stopped && state.pid.is_none() {
@@ -314,6 +342,8 @@ impl Identity {
                     self.force_command().as_deref(),
                     &self.inspect_command(),
                 )?;
+                #[cfg(target_os = "macos")]
+                self.unload()?;
                 progress.finish(if forced {
                     "已强制停止"
                 } else {
@@ -480,43 +510,83 @@ impl Identity {
             String::from_utf8_lossy(&output.stdout).as_ref(),
         )))
     }
-    fn request_stop(&self) -> anyhow::Result<bool> {
+    fn signal(&self, name: &str) -> anyhow::Result<bool> {
         use anyhow::Context;
+        Ok(std::process::Command::new("launchctl")
+            .args(["kill", name, &self.target()])
+            .output()
+            .context("无法调用系统服务管理器")?
+            .status
+            .success())
+    }
+    /// Asks the Runner to finish its sessions and exit. Not with `bootout`:
+    /// launchd then kills everything at once, whatever `ExitTimeOut=0` in the
+    /// plist of installed services is documented to mean. A clean exit is not
+    /// restarted (`KeepAlive.SuccessfulExit=false`).
+    fn request_stop(&self) -> anyhow::Result<bool> {
         if self.service_state()?.stopped {
+            self.unload()?;
             return Ok(false);
         }
-        // bootout can wait for the process as long as ExitTimeOut allows, so it
-        // runs beside the polling; only an immediate refusal is an error here.
+        anyhow::ensure!(
+            self.signal("SIGTERM")? || self.service_state()?.stopped,
+            "无法通知旧 Runner 服务停止"
+        );
+        Ok(true)
+    }
+    /// Removes the service from launchd, which also ends what is left of it.
+    fn unload(&self) -> anyhow::Result<()> {
+        let loaded = || {
+            std::process::Command::new("launchctl")
+                .args(["print", &self.target()])
+                .output()
+                .map(|output| output.status.success())
+        };
+        if !loaded()? {
+            return Ok(());
+        }
+        let result = std::process::Command::new("launchctl")
+            .args(["bootout", &self.target()])
+            .output()?;
+        // 36 (EINPROGRESS) means accepted, so the outcome is what counts.
+        let end = Instant::now() + Duration::from_secs(30);
+        while loaded()? {
+            anyhow::ensure!(
+                Instant::now() < end,
+                "系统服务命令执行失败：{}，{}",
+                result.status,
+                String::from_utf8_lossy(&result.stderr).trim()
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        Ok(())
+    }
+    /// Stops the service for good, however long its sessions still take.
+    pub(super) fn stop_and_unload(&self) -> anyhow::Result<()> {
+        let running = self.service_state()?.pid;
+        if self.request_stop()? {
+            while running.is_some() && self.service_state()?.pid == running {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+        self.unload()
+    }
+    fn force_stop(&self, processes: &[Owned]) -> anyhow::Result<()> {
+        // Unload first, or launchd would restart the killed service.
         let mut bootout = std::process::Command::new("launchctl")
             .args(["bootout", &self.target()])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .spawn()
-            .context("无法调用系统服务管理器")?;
-        for _ in 0..20 {
-            if let Some(status) = bootout.try_wait()? {
-                // 36 (EINPROGRESS): accepted, the process is still exiting.
-                anyhow::ensure!(
-                    status.success() || status.code() == Some(36) || self.service_state()?.stopped,
-                    "系统服务命令执行失败：{status}"
-                );
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        Ok(true)
-    }
-    fn force_stop(&self, processes: &[Owned]) -> anyhow::Result<()> {
+            .spawn()?;
+        std::thread::sleep(Duration::from_millis(500));
         // launchd signals only the main process; its descendants are ours to end.
-        let _ = std::process::Command::new("launchctl")
-            .args(["kill", "SIGKILL", &self.target()])
-            .output();
         kill(processes);
+        let _ = bootout.wait();
         Ok(())
     }
     fn force_command(&self) -> Option<String> {
-        Some(format!("launchctl kill SIGKILL {}", self.target()))
+        Some(format!("launchctl bootout {}", self.target()))
     }
     fn inspect_command(&self) -> String {
         format!("launchctl print {}", self.target())
@@ -536,11 +606,13 @@ fn launchd_state(text: Option<&str>) -> ServiceState {
     } else {
         "未加载"
     });
+    let pid = field("pid").and_then(|pid| pid.parse().ok());
     ServiceState {
-        stopped: text.is_none(),
+        // Without a process it is stopped, although launchd may still list it.
+        stopped: pid.is_none() && state != "running",
         running: state == "running",
         text: state.to_owned(),
-        pid: field("pid").and_then(|pid| pid.parse().ok()),
+        pid,
     }
 }
 
@@ -568,7 +640,9 @@ mod tests {
         assert!(systemd_state("ActiveState=active\nSubState=running\nMainPID=9\n").running);
         let state = launchd_state(Some("system/x = {\n\tstate = running\n\n\tpid = 42\n}"));
         assert!(state.running && !state.stopped && state.pid == Some(42));
+        assert!(!state.stopped);
         assert!(launchd_state(None).stopped);
+        assert!(launchd_state(Some("system/x = {\n\tstate = not running\n}")).stopped);
     }
 
     /// A process that ignores the stop request, optionally with a child job.
@@ -644,6 +718,7 @@ mod tests {
         let started = Instant::now();
         let result = wait(
             &mut Progress::new(&mut out, None, 3),
+            Tree::new(),
             limits,
             || state(&mut service),
             force,
@@ -700,12 +775,53 @@ mod tests {
         assert!(elapsed < Duration::from_secs(10));
     }
 
+    /// launchd reports a service as gone right after `bootout`.
+    #[test]
+    fn a_service_reported_gone_is_not_stopped_while_its_processes_live() {
+        for main_dies in [false, true] {
+            let mut service = stubborn(1);
+            let mut tree = Tree::new();
+            let end = Instant::now() + Duration::from_secs(10);
+            while tree
+                .observe(Some(service.id()), 1)
+                .iter()
+                .filter(|p| p.name != "conhost.exe")
+                .count()
+                < 2
+            {
+                assert!(Instant::now() < end, "fixture processes did not start");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if main_dies {
+                service.kill().unwrap();
+                service.wait().unwrap();
+            }
+            let mut out = Vec::new();
+            let forced = wait(
+                &mut Progress::new(&mut out, None, 3),
+                tree,
+                &limits(20_000, 300, 10_000),
+                || Ok(launchd_state(None)),
+                |processes| {
+                    kill(processes);
+                    Ok(())
+                },
+                None,
+                "",
+            );
+            let _ = service.kill();
+            let _ = service.wait();
+            assert!(forced.unwrap(), "main_dies={main_dies}");
+        }
+    }
+
     #[test]
     fn a_service_that_exits_in_time_is_not_forced() {
         let mut calls = 0;
         let mut out = Vec::new();
         let forced = wait(
             &mut Progress::new(&mut out, None, 0),
+            Tree::new(),
             &limits(5_000, 5_000, 0),
             || {
                 calls += 1;

@@ -1232,6 +1232,8 @@ RUN sed -i 's|http://archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu
                 def remote(script): return command(['docker','exec',name,'sh','-c',script]).decode()
                 repo_path='/tmp/native-repo-'+kind
                 remote(f'mkdir -p {repo_path}; cd {repo_path}; git init -b main; git config user.email test@example.invalid; git config user.name test; echo seed > README; git add README; git commit -m seed; git update-server-info; systemd-run --unit=fixture-git /usr/bin/python3 -m http.server 9418 --bind 127.0.0.1 --directory /tmp' if kind=='runner' else f'mkdir -p {repo_path}; cd {repo_path}; git init -b main; git config user.email test@example.invalid; git config user.name test; echo seed > README; git add README; git commit -m seed; git update-server-info')
+                # systemd-run returns before the server listens; a clone that comes first fails the build.
+                eventually(lambda:remote(f'curl -fsS http://127.0.0.1:9418/native-repo-{kind}/.git/info/refs || true').strip())
                 repo=create('repositories',{'name':'native-'+kind,'url':'http://127.0.0.1:9418/native-repo-'+kind+'/.git','branch':'main'})
                 def executable(version):
                     return '#!/usr/bin/python3\nimport http.server,os\nclass Handler(http.server.BaseHTTPRequestHandler):\n def do_GET(self):\n  self.send_response(200 if self.path == "/" else 404); self.end_headers(); self.wfile.write('+repr(version)+'.encode())\nopen("/tmp/native-env-'+kind+'","w").write(os.environ["TOKEN"])\nopen("/tmp/native-config-'+kind+'","w").write(open("/etc/native-runtime.conf").read())\nhttp.server.HTTPServer(("0.0.0.0",18081),Handler).serve_forever()\n'
@@ -1243,6 +1245,8 @@ RUN sed -i 's|http://archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu
                         run=api(f'/workspaces/{workspace_ops}/pipeline-runs/'+rid)
                         return run if run['state'] not in ('queued','running') else None
                     run=eventually(finished)
+                    if run['state']!='succeeded':
+                        print(json.dumps(api(f'/workspaces/{workspace_ops}/pipeline-runs/'+rid+'/logs'),ensure_ascii=False)[-4000:],flush=True)
                     check(kind+' native executable archived',run['state']=='succeeded' and len(run['artifacts'])==1)
                     return rid
                 if native_template is not None:

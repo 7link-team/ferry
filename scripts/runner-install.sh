@@ -11,11 +11,12 @@ steps=6
 title=
 job=
 live=
-# Descriptor 3 stays the terminal where standard output is captured below.
-if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; then live=1; exec 3>&1; fi
+# Descriptor 4 stays the terminal where standard output is captured below;
+# 3 reads the release metadata.
+if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; then live=1; exec 4>&1; fi
 elapsed() { echo $(($(date +%s) - started)); }
 draw() {
-    width=$(stty size <&3 2>/dev/null) || width=
+    width=$(stty size <&4 2>/dev/null) || width=
     width=${width#* }
     case "$width" in ''|0|*[!0-9]*) width=80 ;; esac
     # One column short of the edge, so that the line never wraps.
