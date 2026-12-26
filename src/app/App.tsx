@@ -267,6 +267,8 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
     const canReadDocs = permissions.has("collaboration.read");
     const canRead = canReadDocs || permissions.has("conversations.read");
     const back = () => {
+      // The page may hold unsaved text; it answers by cancelling this.
+      if (!window.dispatchEvent(new Event("ferry:confirm-leave", { cancelable: true }))) return;
       if (history.state?.resultReviewBack) {
         window.dispatchEvent(new Event("ferry:before-navigate"));
         history.back();

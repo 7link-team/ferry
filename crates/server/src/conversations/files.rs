@@ -227,11 +227,24 @@ pub(crate) async fn withdrawn_among(
     wanted: &std::collections::HashSet<i64>,
 ) -> Result<std::collections::HashSet<i64>> {
     use crate::entities::ai_chat_messages as chat;
+    if wanted.is_empty() {
+        return Ok(Default::default());
+    }
     let rows: Vec<(String, Option<i64>)> = chat::Entity::find()
         .select_only()
         .columns([chat::Column::Attachments, chat::Column::RetractedAt])
         .filter(chat::Column::ConversationId.eq(id))
-        .filter(chat::Column::Attachments.contains("\"file_id\""))
+        .filter(if wanted.len() <= 20 {
+            // Few files, as for almost every review: only their messages leave the database.
+            wanted.iter().fold(sea_orm::Condition::any(), |any, file| {
+                any.add(
+                    chat::Column::Attachments
+                        .contains(format!("\"file_id\":\"{}\"", Id::from(*file))),
+                )
+            })
+        } else {
+            sea_orm::Condition::all().add(chat::Column::Attachments.contains("\"file_id\""))
+        })
         .into_tuple()
         .all(conn)
         .await?;

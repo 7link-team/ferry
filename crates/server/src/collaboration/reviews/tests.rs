@@ -479,6 +479,15 @@ async fn result_review_limits_changes_to_the_author_and_the_starter() {
     f.change(colleague(), theirs, json!({"version": 2, "state": "open"}))
         .await
         .unwrap();
+    // Until a comment was sent, its author's text exists nowhere else.
+    f.change(admin(1), theirs, json!({"version": 3, "state": "resolved"}))
+        .await
+        .unwrap();
+    let own_text = json!({"version": 4, "state": "open", "body": "My words"});
+    refused(f.change(admin(1), theirs, own_text).await, forbidden);
+    f.change(admin(1), theirs, json!({"version": 4, "state": "open"}))
+        .await
+        .unwrap();
     // Someone who neither wrote it nor started the review changes nothing.
     refused(
         f.change(
@@ -490,7 +499,7 @@ async fn result_review_limits_changes_to_the_author_and_the_starter() {
         forbidden,
     );
     assert_eq!(
-        f.delete(colleague(), theirs, 3).await.unwrap(),
+        f.delete(colleague(), theirs, 5).await.unwrap(),
         StatusCode::NO_CONTENT
     );
     assert_eq!(f.view().await["comments"].as_array().unwrap().len(), 1);
@@ -832,4 +841,50 @@ async fn result_review_concurrent_changes_have_one_winner() {
         Err(error) => assert_eq!(error.2.unwrap().key, "execution.versionConflict"),
     }
     assert_eq!(f.view().await["revisions"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn result_review_shows_who_wrote_a_replaced_text() {
+    let (_dir, s) = workspace().await;
+    let f = Fixture::new(&s, None).await;
+    let c = id_of(&f.comment(colleague(), "a", 3).await.unwrap());
+    assert_eq!(f.view().await["comments"][0]["body_by"], json!(Id::from(2)));
+    f.round(c, "completed").await;
+    let version = f.put(c, "replied").await;
+    let reopen = json!({"version": version, "state": "open", "body": "Shorter, please"});
+    f.change(admin(1), c, reopen).await.unwrap();
+    let view = f.view().await;
+    let comment = &view["comments"][0];
+    assert_eq!(comment["body"], "Shorter, please");
+    assert_eq!(comment["created_by"], json!(Id::from(2)));
+    assert_eq!(comment["body_by"], json!(Id::from(1)));
+    assert_eq!(comment["body_by_name"], "Owner 1");
+    // The text that was sent stays with its round.
+    assert_eq!(view["rounds"][0]["items"][0]["body"], "Please change");
+}
+
+#[tokio::test]
+async fn result_review_snapshots_are_not_downloaded_from_the_file_catalog() {
+    let (_dir, s) = workspace().await;
+    let f = Fixture::new(&s, None).await;
+    let revision = result_review_revisions::Entity::find()
+        .filter(result_review_revisions::Column::ReviewId.eq(f.id))
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let download = || {
+        crate::platform_monitor::catalog::content(
+            State(s.clone()),
+            crate::accounts::platform::Admin(crate::accounts::auth::Account {
+                user: admin(1).user,
+                session_id: 0.into(),
+                token_id: None,
+                token_workspace: None,
+            }),
+            Path(revision.asset_id.into()),
+            Default::default(),
+        )
+    };
+    refused(download().await, StatusCode::FORBIDDEN);
 }

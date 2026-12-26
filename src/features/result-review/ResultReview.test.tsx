@@ -382,7 +382,7 @@ it("clears a withdrawn second chat-file version while idle and leaves the first 
   }), { 2: "# Withdrawable second version" });
   expect(document.querySelector("[data-review-content]")?.textContent).toContain("Withdrawable second version");
   server.state = { ...server.state, hidden_revisions: [2] };
-  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
   await settle();
   expect(document.body.textContent).toContain("This version was withdrawn");
   expect(document.querySelector("[data-review-content]")).toBeNull();
@@ -427,6 +427,55 @@ it("uses taps for a range and separate tabs on a phone", async () => {
   expect(card("c1")).toBeNull();
   await click(document.querySelector('[data-review-mark="c1"]')!);
   expect(document.activeElement).toBe(card("c1"));
+});
+
+it("asks before the page's back button drops a comment being written", async () => {
+  await open(review());
+  const leaves = () => window.dispatchEvent(new Event("ferry:confirm-leave", { cancelable: true }));
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  expect(leaves()).toBe(true);
+  expect(confirm).not.toHaveBeenCalled();
+  await press(block(3), "Enter");
+  await type("Half a thought");
+  expect(leaves()).toBe(false);
+  confirm.mockReturnValue(true);
+  expect(leaves()).toBe(true);
+  confirm.mockRestore();
+});
+
+it("closes an outdated delete confirmation and deletes after a new one", async () => {
+  await open(review({ comments: [comment(1, anchor(3, 3))] }));
+  const mock = server;
+  await click(button("Delete", card("c1"))!);
+  // Someone loaded a new version meanwhile, which raises the version of every comment.
+  mock.state = { ...mock.state, version: 9, comments: [{ ...mock.state.comments[0]!, version: 4 }] };
+  const confirmDelete = () => document.querySelector<HTMLElement>('[role="dialog"] .dialog-footer button:last-child')!;
+  await click(confirmDelete());
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.body.textContent).toContain("Changed by someone else.");
+  await click(button("Delete", card("c1"))!);
+  await click(confirmDelete());
+  expect(mock.state.comments).toEqual([]);
+});
+
+it("offers every conversation that can take comments, also past the first page", async () => {
+  await open(review({ comments: [comment(1, anchor(3, 3))] }));
+  const mock = server;
+  const rooms = [...Array(100)].map((_, index) => ({ id: String(index + 1), title: `Room ${index + 1}`, kind: "private", state: index === 5 ? "archived" : "active" }));
+  mock.overrides.set("GET /conversations", ({ path }) => ({ body: { total: 102, items: new URL(path, "http://mock.invalid").searchParams.get("page") === "1" ? rooms
+    : [{ id: "201", title: "Oldest", kind: "private", state: "interrupted" }, { id: "202", title: "Broken group", kind: "group", state: "interrupted" }] } }));
+  await click(document.querySelector("[data-review-open-send]")!);
+  const names = [...document.querySelectorAll("[data-review-send-dialog] option")].map(option => option.textContent);
+  expect(names).toContain("Oldest");
+  expect(names).toContain("Room 100");
+  expect(names).not.toContain("Room 6");
+  expect(names).not.toContain("Broken group");
+});
+
+it("names the person who replaced the text of a comment", async () => {
+  await open(review({ comments: [comment(1, anchor(3, 3), { body_by: "2", body_by_name: "Mei" }), comment(2, anchor(5, 5), { body_by: "1", body_by_name: "Lin" })] }));
+  expect(card("c1").querySelector("[data-review-text-by]")?.textContent).toBe("Text by Mei");
+  expect(card("c2").querySelector("[data-review-text-by]")).toBeNull();
 });
 
 it("has every text in six languages with the same parameters", () => {

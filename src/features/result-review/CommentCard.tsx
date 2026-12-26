@@ -80,6 +80,7 @@ export function CommentCard({ review, comment, me, writable, active, draft, onDr
       <Badge variant={comment.state === "replied" ? "default" : comment.state === "open" ? "outline" : "secondary"}>{known ? rt(comment.state) : rt("unknownState")}</Badge>
       {lines && POSITIONS.includes(comment.position_state) && <Badge variant="outline" className={cn((lost || comment.position_state === "changed") && "border-warning")}>{rt(comment.position_state)}</Badge>}
       <span className="ml-auto min-w-0 truncate text-xs text-muted-foreground">{comment.created_by_name ?? ""} {formatDate(comment.created_at, timezone)}</span>
+      {comment.body_by && comment.body_by !== comment.created_by && <span data-review-text-by className="basis-full text-xs text-muted-foreground">{rt("textBy", { name: comment.body_by_name ?? "" })}</span>}
     </header>
 
     {!comment.anchor ? <p className="text-xs text-muted-foreground">{rt("quoteHidden")}</p> : <>

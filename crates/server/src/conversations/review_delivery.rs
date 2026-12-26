@@ -315,12 +315,14 @@ pub(crate) async fn progress(
         found.turns.push(turn.id);
         let decisions: HashMap<String, Value> =
             serde_json::from_str(&turn.decisions).unwrap_or_default();
-        for item in decisions
-            .values()
-            .filter(|item| item["tool"] == "ferry_ask_user")
+        for (request, item) in decisions
+            .iter()
+            .filter(|(_, item)| item["tool"] == "ferry_ask_user")
         {
             if let Ok(receipt) = serde_json::from_value::<Id>(item["receipt"]["id"].clone()) {
                 next.extend(continuation(conn, round, receipt.into()).await?);
+            } else if let Some(receipt) = unrecorded(conn, &turn, request, item).await? {
+                next.extend(continuation(conn, round, receipt).await?);
             } else if item["resolved"].is_null() || item["resolved"] == "paused" {
                 open = true;
                 found.unrecorded |= item["resolved"].is_null() && !item["response"].is_null();
@@ -340,6 +342,32 @@ pub(crate) async fn progress(
         found.state = "waiting".into();
     }
     Ok(found)
+}
+
+/// What an answer sent, when the server stopped between sending it and writing the receipt.
+async fn unrecorded(
+    conn: &impl ConnectionTrait,
+    turn: &turns::Model,
+    request: &str,
+    item: &Value,
+) -> Result<Option<i64>> {
+    if !item["resolved"].is_null() || item["response"].is_null() {
+        return Ok(None);
+    }
+    let Ok(person) = serde_json::from_value::<Id>(item["decided_by"].clone()) else {
+        return Ok(None);
+    };
+    let client_id = questions::follow_up_id(person, turn.id.into(), request, &item["response"]);
+    use crate::entities::ai_chat_messages as chat;
+    // A private message has the ID of its turn; both kinds are found here.
+    Ok(chat::Entity::find()
+        .filter(chat::Column::ConversationId.eq(turn.conversation_id))
+        .filter(chat::Column::Role.eq("user"))
+        .filter(chat::Column::OwnerId.eq(person))
+        .filter(chat::Column::ClientId.eq(client_id))
+        .one(conn)
+        .await?
+        .map(|message| message.id))
 }
 
 /// The turn an answer started: its receipt names it in a private conversation, and in a group the

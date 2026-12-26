@@ -36,5 +36,6 @@
   "resultReview.message.lost": "Ulasan {number} · kedudukan asalnya tidak lagi wujud",
   "resultReview.message.changed": "Teks telah berubah sejak itu. Kini berbunyi:",
   "resultReview.message.comment": "Ulasan:",
-  "resultReview.message.reply": "Apabila selesai, panggil ferry_request dengan POST /conversations/{conversation}/review-replies dan berikan hasil bagi setiap ulasan di atas. Jelaskan sebab bagi perkara yang tidak diubah. outcome ialah fixed, not_fixed atau question; note mengandungi 1 hingga 2000 aksara. Contoh kandungan:"
+  "resultReview.message.reply": "Apabila selesai, panggil ferry_request dengan POST /conversations/{conversation}/review-replies dan berikan hasil bagi setiap ulasan di atas. Jelaskan sebab bagi perkara yang tidak diubah. outcome ialah fixed, not_fixed atau question; note mengandungi 1 hingga 2000 aksara. Contoh kandungan:",
+  "resultReview.authorText": "Hanya penulis boleh mengubah teks ulasan yang belum pernah dihantar. Anda boleh membukanya semula seadanya."
 }

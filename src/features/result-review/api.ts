@@ -27,6 +27,8 @@ export interface ReviewComment {
   /** The current anchor, or `{reason}` when lost. */
   position: Anchor | LostPosition | null;
   created_at: number; created_by: string; created_by_name?: string | null | undefined;
+  /** Who wrote the current text, when someone else reopened the comment with a new one. */
+  body_by?: string | undefined; body_by_name?: string | null | undefined;
 }
 export interface RoundItem { comment_id: string; body: string; outcome: string; reply: string; replied_at: number }
 export interface ReviewRound {
@@ -96,10 +98,11 @@ export const reviewApi = {
   },
   create: (workspace: string, body: { subject_kind: "knowledge_doc" | "chat_file"; subject_id: string; start_new?: boolean }, signal: AbortSignal | null = null) =>
     api<Pick<Review, "id">>(reviews(workspace), { ...json("POST", body), signal }),
-  fileAvailable: async (workspace: string, id: string, signal: AbortSignal) =>
-    (await api<{ file_review_available?: boolean }>(
+  /** What the person may do with a delivered file; undefined on a server without file reviews. */
+  file: async (workspace: string, id: string, signal: AbortSignal) =>
+    (await api<{ file?: { write: boolean; review_id: string | null } | null }>(
       `${reviews(workspace)}?${new URLSearchParams({ subject_kind: "chat_file", subject_id: id })}`, { signal },
-    )).file_review_available === true,
+    )).file ?? undefined,
   forWorkItem: async (workspace: string, id: string, signal: AbortSignal) =>
     (await api<{ items: Pick<Review, "id" | "title" | "state">[] }>(
       `${reviews(workspace)}?${new URLSearchParams({ work_item_id: id })}`, { signal })).items,
@@ -115,8 +118,16 @@ export const reviewApi = {
   preview: (workspace: string, id: string, body: RoundTarget) => api<RoundPreview>(`${one(workspace, id)}/rounds/preview`, json("POST", body)),
   send: (workspace: string, id: string, body: RoundTarget & { request_id: string }) => api<unknown>(`${one(workspace, id)}/rounds`, json("POST", body)),
   decide: (workspace: string, id: string, body: Decision) => api<unknown>(`${one(workspace, id)}/decisions`, json("POST", body)),
-  conversations: async (workspace: string) =>
-    (await api<{ items: TargetConversation[] }>(`${base(workspace)}/conversations?state=active&page_size=100`)).items,
+  /** Every conversation that could take comments; an interrupted private one is recovered with the send. */
+  conversations: async (workspace: string) => {
+    const found = new Map<string, TargetConversation & { state?: string }>();
+    for (let page = 1; ; page++) {
+      const result = await api<{ items: (TargetConversation & { state?: string })[]; total: number }>(`${base(workspace)}/conversations?page=${page}&page_size=100`);
+      for (const item of result.items) found.set(item.id, item);
+      if (!result.items.length || page * 100 >= (result.total ?? 0)) break;
+    }
+    return [...found.values()].filter(item => item.state !== "archived" && (item.state !== "interrupted" || item.kind === "private"));
+  },
   conversation: (workspace: string, id: string) =>
     api<TargetConversation & { agents?: TargetAgent[] }>(`${base(workspace)}/conversations/${encodeURIComponent(id)}`),
 };

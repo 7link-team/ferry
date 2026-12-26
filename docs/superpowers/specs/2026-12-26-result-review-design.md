@@ -114,7 +114,7 @@ Orca 只参考交互：选行弹出输入框，未发送数量常驻，发送前
 | chat_file | `conversations.read` 且是会话成员；会话文件各版本单独判断撤回（见下） | 读 + `conversations.run` |
 | worktree | 复用 `C/worktrees.rs::manage(…,"diff")`：仅树的发起人，且有 `hosts.update`、`hosts.files` | 读 + `conversations.run` |
 - 每次请求都按上表重新鉴权，快照不能绕过后来收紧的权限。无权时返回“不存在”。
-- 编辑正文、删除仅限作者。解决、重开、重新选行限批注作者或审查发起人。接受限有写权限的人。
+- 编辑正文、删除仅限作者。发起人重开时可填写新的说明，界面注明“正文由谁填写”；从未发送过的批注没有其他副本，非作者只能按原文重开。解决、重开、重新选行限批注作者或审查发起人。接受限有写权限的人。
 - **撤回**：对每个版本的 `source_id` 做 `C/files.rs::download` 同样的检查。引用它的消息全部撤回后，隐藏该版本正文，以及取自它的引用、位置和对应轮次的条目（M8）。最新版本被隐藏时不能新建、发送、接受。
 - 发送另需 `conversations.run` 和目标会话成员身份；知识库文档只能选自己可用的会话。关联（含发起时）、更换、完成工作项都需 `collaboration.update`，且工作项须属于本空间、未删除。
 - 全部接口只接受登录会话。复用 T122 `notifications/preferences.rs::Personal` 的做法，拒绝平台委托、智能体和个人令牌；它限制查询参数，所以另写提取器 `ReviewerScope`，不直接用。
@@ -193,7 +193,7 @@ CREATE TABLE IF NOT EXISTS result_review_revisions (
 CREATE UNIQUE INDEX ux_rrv_number ON result_review_revisions(review_id,number); CREATE INDEX ix_rrv_source ON result_review_revisions(workspace_id,source_id);
 CREATE TABLE IF NOT EXISTS result_review_comments (
  id BIGINT NOT NULL PRIMARY KEY, workspace_id BIGINT NOT NULL, review_id BIGINT NOT NULL, number INTEGER NOT NULL, -- 审查内编号，给人和智能体看
- client_key VARCHAR(36) NOT NULL, state VARCHAR(16) NOT NULL DEFAULT 'open', body TEXT NOT NULL, -- 防重键；open | sent | replied | resolved
+ client_key VARCHAR(36) NOT NULL, state VARCHAR(16) NOT NULL DEFAULT 'open', body TEXT NOT NULL, body_by BIGINT NOT NULL DEFAULT 0, -- 防重键；open | sent | replied | resolved；当前正文的填写人
  anchor_kind VARCHAR(24) NOT NULL, anchor_revision_id BIGINT NOT NULL, anchor_json TEXT NOT NULL, -- 原始锚点，不变
  position_revision_id BIGINT NOT NULL, position_state VARCHAR(16) NOT NULL, -- exact | moved | changed | manual | lost
  position_json TEXT NOT NULL, version BIGINT NOT NULL DEFAULT 1, -- 当前锚点；lost 时为 {"reason":…}
@@ -243,7 +243,7 @@ CREATE UNIQUE INDEX ux_rri_comment ON result_review_round_items(round_id,comment
 | Pad 768–1199 | 内容满宽；文件与批注为抽屉，横竖屏切换保留草稿和选择 | 点行号选起点，再点选终点；按钮 ≥44×44 | 抽屉内滚动；底栏随键盘上移 |
 | Phone 320–767 | 单列；“内容 / 批注 (N)”两个标签；文件用底部选择器；长路径换行 | 同 Pad；输入用底部弹层，显示引用前 6 行；发送、接受固定在底栏 | 代码默认折行，可切换横滚；避开安全区与键盘 |
 - 批注卡片：编号、状态、位置状态、引用、正文、各轮答复，以及解决/重开。顶部依次为“位置已丢失”和未解决；已解决折叠。
-- 全状态：加载骨架；空态说明怎样选择；差异截断时提示“仅显示部分文件”；主机离线仍可看旧快照，只有载入新版本不可用；发送失败保留批注并给原因；无权限不显示内容。批注一保存就在服务端成为“待发送”，刷新、换设备不丢。正在输入的文字只留在页面内存，离开前提示，不写浏览器存储（与现有会话草稿约定一致）。有轮次进行时每 3 秒重读，页面隐藏时停止。T127 推送可用（收到首个 `events`）且用户是该会话成员时，改为在 `changed` 或含工具结果的批次后重读，推送中断恢复轮询；不另建通道，也不推送审查正文。
+- 全状态：加载骨架；空态说明怎样选择；差异截断时提示“仅显示部分文件”；主机离线仍可看旧快照，只有载入新版本不可用；发送失败保留批注并给原因；无权限不显示内容。批注一保存就在服务端成为“待发送”，刷新、换设备不丢。正在输入的文字只留在页面内存，离开前提示，不写浏览器存储（与现有会话草稿约定一致）。有轮次进行时每 3 秒重读，会话文件在空闲时每 15 秒重读（发现撤回），页面隐藏时停止。T127 推送可用（收到首个 `events`）且用户是该会话成员时，改为在 `changed` 或含工具结果的批次后重读，推送中断恢复轮询；不另建通道，也不推送审查正文。
 - Markdown 用对象自己的渲染组件：文档用 `RichText`，会话文件用 `ConversationMarkdown`，两者加同一个可选属性标出源行号。1 MiB 文档渲染约 2 秒（评审实测），先显示骨架。差异逐文件展开才渲染；补丁按纯文本显示，不执行 HTML。
 
 | 键 `resultReview.` | zh-CN | zh-TW | en-US | ja-JP | ko-KR | ms-MY |

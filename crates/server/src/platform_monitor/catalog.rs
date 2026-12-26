@@ -72,5 +72,17 @@ pub async fn content(
         .one(&s.db)
         .await?
         .ok_or_else(ApiError::missing)?;
+    // A review snapshot can hold a restricted document; only the review itself decides who reads it.
+    let holders = crate::entities::asset_refs::Entity::find()
+        .filter(crate::entities::asset_refs::Column::AssetId.eq(asset.id))
+        .all(&s.db)
+        .await?;
+    if !holders.is_empty()
+        && holders
+            .iter()
+            .all(|holder| holder.owner_kind == "result_review")
+    {
+        return Err(ApiError::forbidden());
+    }
     crate::workflows::media::content_response(&s, asset, headers).await
 }

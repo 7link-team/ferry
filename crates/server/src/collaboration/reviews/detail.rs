@@ -69,13 +69,20 @@ pub(super) async fn detail(
         .order_by_asc(comments::Column::Number)
         .all(conn)
         .await?;
-    let authors = rounds::names(conn, comment_rows.iter().map(|row| row.created_by)).await?;
+    let authors = rounds::names(
+        conn,
+        comment_rows
+            .iter()
+            .flat_map(|row| [row.created_by, row.body_by]),
+    )
+    .await?;
     let comments = comment_rows
         .iter()
         .map(|row| {
             let mut view = comment(row)?;
             redact(&mut view, row, &hidden);
             view["created_by_name"] = json!(authors.get(&row.created_by));
+            view["body_by_name"] = json!(authors.get(&row.body_by));
             Ok(view)
         })
         .collect::<Result<Vec<_>>>()?;
@@ -136,20 +143,37 @@ pub(super) async fn visible_comment(
     review: &reviews::Model,
     row: &comments::Model,
 ) -> Result<Value> {
-    let mut view = comment(row)?;
-    if review.subject_kind == service::CHAT_FILE {
-        let rows = revisions::Entity::find()
+    Ok(visible_comments(conn, review, std::slice::from_ref(row))
+        .await?
+        .remove(0))
+}
+
+/// Several at once: what is withdrawn is read one time for all of them.
+pub(super) async fn visible_comments(
+    conn: &impl ConnectionTrait,
+    review: &reviews::Model,
+    rows: &[comments::Model],
+) -> Result<Vec<Value>> {
+    let mut hidden = std::collections::HashSet::new();
+    if review.subject_kind == service::CHAT_FILE && !rows.is_empty() {
+        let ids: std::collections::HashSet<i64> = rows
+            .iter()
+            .flat_map(|row| [row.anchor_revision_id, row.position_revision_id])
+            .collect();
+        let taken_from = revisions::Entity::find()
             .filter(revisions::Column::ReviewId.eq(review.id))
-            .filter(revisions::Column::Id.is_in([row.anchor_revision_id, row.position_revision_id]))
+            .filter(revisions::Column::Id.is_in(ids))
             .all(conn)
             .await?;
-        redact(
-            &mut view,
-            row,
-            &service::hidden_revisions(conn, review, &rows).await?,
-        );
+        hidden = service::hidden_revisions(conn, review, &taken_from).await?;
     }
-    Ok(view)
+    rows.iter()
+        .map(|row| {
+            let mut view = comment(row)?;
+            redact(&mut view, row, &hidden);
+            Ok(view)
+        })
+        .collect()
 }
 
 pub(super) fn revision(row: &revisions::Model) -> Value {
@@ -206,6 +230,7 @@ pub(super) fn comment(row: &comments::Model) -> Result<Value> {
         "version": row.version,
         "state": row.state,
         "body": row.body,
+        "body_by": Id::from(row.body_by),
         "anchor_kind": row.anchor_kind,
         "anchor_revision_id": Id::from(row.anchor_revision_id),
         "anchor": anchor,

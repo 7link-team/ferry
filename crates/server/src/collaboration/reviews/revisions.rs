@@ -236,8 +236,9 @@ pub(super) async fn load(
         update.updated_at = Set(now);
         update.updated_by = Set(actor);
         let row = update.update(&tx).await?;
-        relocated.push(detail::visible_comment(&tx, &review, &row).await?);
+        relocated.push(row);
     }
+    let relocated = detail::visible_comments(&tx, &review, &relocated).await?;
     let mut update = review.into_active_model();
     update.version = Set(input.version + 1);
     update.updated_at = Set(now);

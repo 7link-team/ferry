@@ -66,7 +66,7 @@ it.each([false, true])("offers the existing review and a separate new review (ne
   const requests: unknown[] = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
     expect(url).toMatch(/^\/api\/workspaces\/1\/result-reviews/);
-    if (init.method !== "POST") return Response.json({ file_review_available: true });
+    if (init.method !== "POST") return Response.json({ file: { write: true, review_id: null } });
     const body = JSON.parse(String(init.body));
     requests.push(body);
     if (body.start_new) return Response.json({ id: "52" }, { status: 201 });
@@ -81,4 +81,14 @@ it.each([false, true])("offers the existing review and a separate new review (ne
     ...(startNew ? [{ subject_kind: "chat_file", subject_id: "31", start_new: true }] : []),
   ]);
   expect(location.pathname).toBe(`/en-US/workspaces/1/result-reviews/${startNew ? "52" : "51"}`);
+});
+
+it.each([null, "51"])("leads someone who may only read to the review of the file (%s)", async review => {
+  const fetch = vi.fn(async () => Response.json({ file: { write: false, review_id: review } }));
+  vi.stubGlobal("fetch", fetch);
+  await open(true);
+  if (!review) { expect(button("Review result")).toBeUndefined(); return; }
+  await click("Review result");
+  expect(location.pathname).toBe("/en-US/workspaces/1/result-reviews/51");
+  expect(fetch).toHaveBeenCalledTimes(1);
 });
