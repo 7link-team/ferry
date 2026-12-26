@@ -38,6 +38,7 @@ pub(crate) async fn setup() -> (tempfile::TempDir, AppState) {
         secure_cookie: false,
         bind: "127.0.0.1:0".parse().unwrap(),
         vault: crate::vault::Vault::open(dir.path(), false).unwrap(),
+        conversation_changed: Default::default(),
         host_monitor: Default::default(),
         geoip: Default::default(),
         scheduler: Default::default(),

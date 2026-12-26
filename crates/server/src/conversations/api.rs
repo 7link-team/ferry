@@ -1229,6 +1229,7 @@ mod tests {
             server_mode: false,
             secure_cookie: false,
             bind: "127.0.0.1:0".parse().unwrap(),
+            conversation_changed: Default::default(),
             host_monitor: Default::default(),
             geoip: Default::default(),
             scheduler: Default::default(),

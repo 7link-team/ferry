@@ -746,6 +746,7 @@ mod tests {
             .unwrap();
         }
         let state = Arc::new(crate::state::State {
+            conversation_changed: Default::default(),
             host_monitor: Default::default(),
             geoip: Default::default(),
             scheduler: Default::default(),

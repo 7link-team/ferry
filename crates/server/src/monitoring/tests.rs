@@ -136,6 +136,7 @@ async fn fixture(address: String) -> (tempfile::TempDir, AppState, checks::Model
         bind: "127.0.0.1:0".parse().unwrap(),
         vault: crate::vault::Vault::open(directory.path(), true).unwrap(),
         cluster: None,
+        conversation_changed: Default::default(),
         host_monitor: Default::default(),
         geoip: Default::default(),
         scheduler: Default::default(),

@@ -130,6 +130,7 @@ impl Fixture {
         let db = Database::connect(options).await.unwrap();
         crate::migration::Migrator::up(&db, None).await.unwrap();
         let s = Arc::new(crate::state::State {
+            conversation_changed: Default::default(),
             host_monitor: Default::default(),
             geoip: Default::default(),
             scheduler: Default::default(),

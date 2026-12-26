@@ -469,6 +469,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let scratch = scratch_db().await;
         let s = Arc::new(crate::state::State {
+            conversation_changed: Default::default(),
             host_monitor: Default::default(),
             geoip: Default::default(),
             scheduler: Default::default(),

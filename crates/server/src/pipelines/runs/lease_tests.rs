@@ -40,6 +40,7 @@ pub(crate) fn run(id: i64) -> runs::Model {
 
 fn state(db: DatabaseConnection, dir: &std::path::Path, node: u16) -> AppState {
     std::sync::Arc::new(crate::state::State {
+        conversation_changed: Default::default(),
         host_monitor: Default::default(),
         geoip: Default::default(),
         scheduler: Default::default(),

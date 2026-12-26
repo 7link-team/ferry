@@ -3,7 +3,7 @@
 use crate::{
     error::{ApiError, Result},
     snowflake::Id,
-    state::AppState,
+    state::{AppState, WakeKind},
 };
 use async_nats::jetstream::{
     self,
@@ -14,7 +14,7 @@ use axum::{
     http::StatusCode,
 };
 use bytes::Bytes;
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
@@ -65,6 +65,30 @@ fn local_failed(phase: Option<&'static str>, _: axum::Error) -> ApiError {
         StatusCode::BAD_GATEWAY,
         crate::i18n::Message::new("runner.transportFailed"),
     )
+}
+
+fn parse_conversation(payload: &[u8]) -> Option<(i64, WakeKind)> {
+    let (kind, digits) = payload.split_last()?;
+    let kind = match kind {
+        b'e' => WakeKind::Event,
+        b's' => WakeKind::State,
+        _ => return None,
+    };
+    if !(1..=19).contains(&digits.len())
+        || digits[0] == b'0'
+        || !digits.iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    Some((std::str::from_utf8(digits).ok()?.parse().ok()?, kind))
+}
+
+// Core NATS only needs to enqueue the hint. Drop it on backpressure rather
+// than blocking a turn or accumulating tasks while the broker is down.
+fn try_publish_conversation<E>(publish: impl Future<Output = std::result::Result<(), E>>) {
+    if !matches!(publish.now_or_never(), Some(Ok(()))) {
+        tracing::warn!("NATS conversation wake publish failed");
+    }
 }
 
 #[derive(Clone)]
@@ -822,6 +846,48 @@ impl Cluster {
         Ok(())
     }
 
+    fn conversation_subject(&self) -> String {
+        format!("{}.conversation.changed", self.prefix)
+    }
+
+    pub(crate) fn publish_conversation(&self, id: i64, kind: WakeKind) {
+        if self.client.connection_state() != async_nats::connection::State::Connected {
+            // The connection itself is reported once; this runs for every output.
+            tracing::debug!("NATS conversation wake broker disconnected");
+            return;
+        }
+        let suffix = match kind {
+            WakeKind::Event => 'e',
+            WakeKind::State => 's',
+        };
+        try_publish_conversation(
+            self.client
+                .publish(self.conversation_subject(), format!("{id}{suffix}").into()),
+        );
+    }
+
+    pub async fn serve_conversations(
+        self: Arc<Self>,
+        s: AppState,
+        mut stop: tokio::sync::watch::Receiver<bool>,
+    ) {
+        tokio::select! {
+            _ = stop.changed() => {}
+            _ = async {
+                let Ok(mut changes) = self.client.subscribe(self.conversation_subject()).await else {
+                    tracing::warn!("NATS conversation wake subscription failed");
+                    return;
+                };
+                while let Some(message) = changes.next().await {
+                    if let Some((id, kind)) = parse_conversation(&message.payload) {
+                        s.wake_conversation_local(id, kind);
+                    }
+                }
+                tracing::warn!("NATS conversation wake subscription closed");
+            } => {}
+        }
+    }
+
     pub async fn serve(
         self: Arc<Self>,
         s: AppState,
@@ -1459,6 +1525,141 @@ fn append_packet(output: &mut Vec<u8>, bytes: &[u8], limit: Option<u64>) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::WakeKind::{Event, State};
+
+    #[tokio::test]
+    async fn p1_bus_local_filters_and_fans_out_without_replay() {
+        let (_dir, s) = crate::agents::tests::setup().await;
+        s.wake_conversation(7, State).await;
+        let mut a = s.subscribe_conversation(7);
+        let mut b = s.clone().subscribe_conversation(7);
+        s.wake_conversation(8, State).await;
+        s.wake_conversation(7, Event).await;
+        s.wake_conversation(7, State).await;
+        drop(s);
+        for receiver in [&mut a, &mut b] {
+            assert_eq!(receiver.recv().await, Some(Event));
+            assert_eq!(receiver.recv().await, Some(State));
+            assert_eq!(receiver.recv().await, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn p1_bus_lag_forces_state_even_when_other_rooms_fill_the_channel() {
+        let (_dir, s) = crate::agents::tests::setup().await;
+        let mut slow = s.subscribe_conversation(7);
+        let mut current = s.subscribe_conversation(7);
+        s.wake_conversation(7, Event).await;
+        for _ in 1..1024 {
+            s.wake_conversation(8, Event).await;
+        }
+        assert_eq!(current.recv().await, Some(Event));
+        s.wake_conversation(8, Event).await;
+        assert_eq!(slow.recv().await, Some(State));
+        drop(s);
+        assert_eq!(slow.recv().await, None);
+    }
+
+    #[test]
+    fn p1_bus_strict_wire_format() {
+        assert_eq!(parse_conversation(b"1e"), Some((1, Event)));
+        assert_eq!(
+            parse_conversation(b"9223372036854775807s"),
+            Some((i64::MAX, State))
+        );
+        for payload in [
+            b"".as_slice(),
+            b"s",
+            b"0e",
+            b"01s",
+            b"+1e",
+            b"-1s",
+            b" 1s",
+            b"1 e",
+            b"1",
+            b"1x",
+            b"1E",
+            b"1es",
+            b"1s\n",
+            b"\xffe",
+            b"9223372036854775808e",
+        ] {
+            assert_eq!(parse_conversation(payload), None);
+        }
+    }
+
+    #[test]
+    fn p1_bus_publish_failure_and_backpressure_do_not_wait() {
+        if capture_logs_in_child(
+            "cluster::tests::p1_bus_publish_failure_and_backpressure_do_not_wait",
+        ) {
+            return;
+        }
+        let capture = Capture::default();
+        let writer = capture.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            try_publish_conversation(std::future::ready(Err("private-test-marker")));
+            try_publish_conversation(std::future::pending::<std::result::Result<(), ()>>());
+            try_publish_conversation(std::future::ready(Ok::<_, ()>(())));
+        });
+        let logs = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            logs.matches("NATS conversation wake publish failed")
+                .count(),
+            2
+        );
+        assert!(!logs.contains("private-test-marker"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires NATS_TEST_URL pointing at an isolated JetStream server"]
+    async fn p1_bus_cross_node_without_republish() {
+        let url = std::env::var("NATS_TEST_URL").unwrap();
+        let prefix = format!("wake_test_{}", uuid::Uuid::new_v4().simple());
+        let (_dir, mut a) = crate::agents::tests::setup().await;
+        let (_other, mut b) = crate::agents::tests::setup().await;
+        for s in [&mut a, &mut b] {
+            let cluster = Cluster::connect(&url, &prefix, 1, s.db.clone())
+                .await
+                .unwrap();
+            Arc::get_mut(s).unwrap().cluster = Some(cluster);
+        }
+        let reader = b.cluster.as_ref().unwrap();
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let mut changes = b.subscribe_conversation(7);
+        // Enqueue SUB before flushing this otherwise idle connection.
+        tokio::task::yield_now().await;
+        let mut serving = Box::pin(reader.clone().serve_conversations(b.clone(), stopped));
+        assert!(futures::poll!(&mut serving).is_pending());
+        reader.client.flush().await.unwrap();
+        let task = tokio::spawn(serving);
+        let client = &a.cluster.as_ref().unwrap().client;
+        let mut wire = client
+            .subscribe(format!("{prefix}.conversation.changed"))
+            .await
+            .unwrap();
+        client.flush().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for (kind, bytes) in [(Event, b"7e"), (State, b"7s")] {
+                a.wake_conversation(7, kind).await;
+                assert_eq!(&wire.next().await.unwrap().payload[..], bytes);
+                assert_eq!(changes.recv().await, Some(kind));
+            }
+            reader.client.flush().await.unwrap();
+            stop.send(true).unwrap();
+            task.await.unwrap();
+        })
+        .await
+        .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), wire.next())
+                .await
+                .is_err()
+        );
+    }
 
     // Wire snapshots from main fdc1936747. Compare bytes, not parsed objects:
     // new fields (including null or false) and changes in ordering matter.
@@ -1813,6 +2014,7 @@ mod tests {
                 secure_cookie: false,
                 bind: "127.0.0.1:0".parse().unwrap(),
                 vault: crate::vault::Vault::open(dir.path(), false).unwrap(),
+                conversation_changed: Default::default(),
                 host_monitor: Default::default(),
                 geoip: Default::default(),
                 scheduler: Default::default(),
@@ -2051,6 +2253,7 @@ mod tests {
                 secure_cookie: false,
                 bind: "127.0.0.1:0".parse().unwrap(),
                 vault: crate::vault::Vault::open(dir.path(), false).unwrap(),
+                conversation_changed: Default::default(),
                 host_monitor: Default::default(),
                 geoip: Default::default(),
                 scheduler: Default::default(),
