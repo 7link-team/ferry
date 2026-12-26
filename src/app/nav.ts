@@ -126,6 +126,8 @@ export const nav: NavGroup[] = [
       { key: "notification-platforms", get label() { return commonText("notifications:platformChannels"); }, resource: "notification-channels", permission: "notifications.read", params: {scope:"platforms"}, section:"nav.sections.notifications" },
       { key: "notification-templates", get label() { return commonText("notifications:notification-templates"); }, resource: "notification-templates", permission: "notifications.read", hidden: true, parent: "notification-channels", section:"nav.sections.notifications" },
       { key: "notification-deliveries", get label() { return commonText("notifications:notification-deliveries"); }, resource: "notification-deliveries", permission: "notifications.read", hidden: true, parent: "notification-channels", section:"nav.sections.notifications" },
+      { key: "notification-inbox", get label() { return commonText("notifications:notification.inbox"); }, resource: "notification-inbox", section:"nav.sections.notifications" },
+      { key: "notification-push-deliveries", get label() { return commonText("notifications:notification.delivery"); }, resource: "notification-push-deliveries", permission: "notifications.read", section:"nav.sections.notifications" },
       { key: "ai-agents", get label() { return commonText("agents:title"); }, resource: "ai-agents", permission: "ai-agents.read", section: "nav.sections.access" },
       { key: "members", get label() { return commonText("nav.members"); }, resource: "members", permission: "members.read", section: "nav.sections.access" },
       { key: "roles", get label() { return commonText("nav.roles"); }, resource: "roles", permission: "roles.read", section: "nav.sections.access" },

@@ -33,7 +33,7 @@ describe("standard list actions", () => {
 
   it("covers every list in the menu", () => {
     const known = new Set([...Object.keys(lists), ...Object.values(lists).map(list => list.resource)]);
-    const own = ["dashboard", "work-items", "okr-objectives", "workspace-settings"];
+    const own = ["dashboard", "work-items", "okr-objectives", "workspace-settings", "notification-inbox", "notification-push-deliveries"];
     expect(nav.flatMap(group => group.items).map(item => item.resource).filter(resource => !known.has(resource) && !own.includes(resource))).toEqual([]);
   });
 

@@ -245,21 +245,33 @@ async fn scoped(conn: &impl ConnectionTrait, scope: &Scope, id: Id) -> Result<ru
         .await?
         .ok_or_else(ApiError::missing)
 }
+async fn read_snapshot(
+    s: &AppState,
+    scope: &Scope,
+) -> Result<(sea_orm::DatabaseTransaction, Scope)> {
+    let tx = crate::definitions::access::snapshot(&s.db).await?;
+    let current = super::preferences::rebuild_scope(&tx, scope).await?;
+    current.require("alerts.read")?;
+    Ok((tx, current))
+}
+
 pub async fn list(
     State(s): State<AppState>,
     scope: Scope,
     Query(raw): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>> {
     scope.require("alerts.read")?;
+    let (tx, scope) = read_snapshot(&s, &scope).await?;
     let q = ListQuery::parse(&RULES, &raw)?;
     let (rows, total) = resource::list::<rules::Entity, rules::Model>(
-        &s.db,
+        &tx,
         &RULES,
         rules::Entity::find(),
         &scope.workspace_id,
         &q,
     )
     .await?;
+    tx.commit().await?;
     Ok(Json(
         json!({"items":rows.into_iter().map(public).collect::<Vec<_>>(),"total":total,"page":q.page,"page_size":q.page_size}),
     ))
@@ -270,7 +282,10 @@ pub async fn get(
     Path((_, id)): Path<(String, Id)>,
 ) -> Result<Json<Value>> {
     scope.require("alerts.read")?;
-    Ok(Json(public(scoped(&s.db, &scope, id).await?)))
+    let (tx, scope) = read_snapshot(&s, &scope).await?;
+    let row = scoped(&tx, &scope, id).await?;
+    tx.commit().await?;
+    Ok(Json(public(row)))
 }
 pub async fn create(
     State(s): State<AppState>,
@@ -416,18 +431,137 @@ pub async fn history(
     Query(raw): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>> {
     scope.require("alerts.read")?;
+    let (tx, scope) = read_snapshot(&s, &scope).await?;
     let q = ListQuery::parse(&EVENTS, &raw)?;
     let (rows, total) = resource::list::<events::Entity, events::Model>(
-        &s.db,
+        &tx,
         &EVENTS,
         events::Entity::find(),
         &scope.workspace_id,
         &q,
     )
     .await?;
+    tx.commit().await?;
     Ok(Json(
         json!({"items":rows.into_iter().map(event).collect::<Vec<_>>(),"total":total,"page":q.page,"page_size":q.page_size}),
     ))
+}
+#[tokio::test]
+async fn alert_reads_recheck_scope_after_extraction() {
+    use crate::entities::{workspace_members, workspace_roles};
+    use sea_orm::IntoActiveModel;
+    let (_dir, s) = crate::agents::tests::setup().await;
+    workspace_roles::Entity::delete_by_id(1)
+        .exec(&s.db)
+        .await
+        .unwrap();
+    workspace_roles::Entity::insert(
+        workspace_roles::Model {
+            id: 1,
+            workspace_id: 1,
+            name: "Viewer".into(),
+            permissions: json!(["alerts.read"]).to_string(),
+            builtin: 0,
+            created_at: 1,
+            updated_at: 1,
+            version: 1,
+        }
+        .into_active_model(),
+    )
+    .exec(&s.db)
+    .await
+    .unwrap();
+    let scope = Scope::for_actor_in(&s.db, 1.into(), 1.into())
+        .await
+        .unwrap();
+    scope.require("alerts.read").unwrap();
+    let mut restricted = scope.clone();
+    restricted.permissions.clear();
+    let event = |id| {
+        events::Model {
+            id,
+            workspace_id: 1,
+            rule_id: 1,
+            rule_name: String::new(),
+            target_kind: "application-health".into(),
+            target_ref: 1,
+            state: "firing".into(),
+            message: String::new(),
+            triggered_at: 1,
+            recovered_at: 0,
+            trigger_delivery: String::new(),
+            recovery_delivery: String::new(),
+            version: 1,
+            created_at: 1,
+            updated_at: 1,
+            delivery_node: 0,
+            delivery_boot: String::new(),
+        }
+        .into_active_model()
+    };
+    events::Entity::insert(event(81)).exec(&s.db).await.unwrap();
+    let read = |scope| detail(State(s.clone()), scope, Path(("1".into(), 81.into())));
+    assert!(read(scope.clone()).await.is_ok());
+    assert!(read(restricted).await.is_err());
+    workspace_roles::Entity::update_many()
+        .col_expr(workspace_roles::Column::Permissions, Expr::value("[]"))
+        .filter(workspace_roles::Column::Id.eq(1))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let tx = crate::definitions::access::snapshot(&s.db).await.unwrap();
+    assert!(visible_event(&tx, &scope, 81.into()).await.is_err());
+    tx.commit().await.unwrap();
+    assert!(read(scope.clone()).await.is_err());
+    workspace_roles::Entity::update_many()
+        .col_expr(
+            workspace_roles::Column::Permissions,
+            Expr::value(json!(["alerts.read"]).to_string()),
+        )
+        .filter(workspace_roles::Column::Id.eq(1))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    assert!(read(scope.clone()).await.is_ok());
+    workspace_members::Entity::delete_by_id(1)
+        .exec(&s.db)
+        .await
+        .unwrap();
+    events::Entity::insert(event(82)).exec(&s.db).await.unwrap();
+    assert!(
+        detail(
+            State(s.clone()),
+            scope.clone(),
+            Path(("1".into(), 82.into()))
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        history(State(s.clone()), scope.clone(), Query(HashMap::new()))
+            .await
+            .is_err()
+    );
+    assert!(
+        list(State(s.clone()), scope.clone(), Query(HashMap::new()))
+            .await
+            .is_err()
+    );
+    assert!(read(scope).await.is_err());
+}
+
+pub(crate) async fn visible_event(
+    conn: &sea_orm::DatabaseTransaction,
+    scope: &Scope,
+    id: Id,
+) -> Result<events::Model> {
+    let scope = super::preferences::rebuild_scope(conn, scope).await?;
+    scope.require("alerts.read")?;
+    events::Entity::find_by_id(i64::from(id))
+        .filter(events::Column::WorkspaceId.eq(scope.workspace_id))
+        .one(conn)
+        .await?
+        .ok_or_else(ApiError::missing)
 }
 pub async fn detail(
     State(s): State<AppState>,
@@ -435,11 +569,9 @@ pub async fn detail(
     Path((_, id)): Path<(String, Id)>,
 ) -> Result<Json<Value>> {
     scope.require("alerts.read")?;
-    let row = events::Entity::find_by_id(i64::from(id))
-        .filter(events::Column::WorkspaceId.eq(scope.workspace_id))
-        .one(&s.db)
-        .await?
-        .ok_or_else(ApiError::missing)?;
+    let tx = crate::definitions::access::snapshot(&s.db).await?;
+    let row = visible_event(&tx, &scope, id).await?;
+    tx.commit().await?;
     Ok(Json(event(row)))
 }
 async fn abnormal(
@@ -869,6 +1001,12 @@ async fn evaluate(s: &AppState, r: rules::Model) -> Result<()> {
             "alert-events",
             id,
             json!({"rule_id":Id::from(r.id)}),
+        )
+        .await?;
+        super::events::publish_in(
+            s,
+            &tx,
+            super::events::Event::Alert(r.workspace_id, id.into(), recovered),
         )
         .await?;
     }

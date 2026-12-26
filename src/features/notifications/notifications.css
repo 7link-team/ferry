@@ -1,0 +1,72 @@
+form:has([data-push]) {
+  max-width: 76rem;
+  padding-bottom: max(2rem, env(safe-area-inset-bottom));
+  overflow-wrap: anywhere;
+}
+form:has([data-push]) textarea {
+  min-width: 0;
+  width: 100%;
+  max-height: 12rem;
+  overflow: auto;
+  -webkit-text-security: disc;
+}
+@supports not (-webkit-text-security: disc) {
+  form:has([data-push]) textarea {
+    color: transparent;
+    caret-color: var(--foreground);
+    text-shadow: none;
+  }
+  form:has([data-push]) textarea::selection {
+    color: transparent;
+  }
+}
+.notification-center,
+.notification-panel {
+  overflow-wrap: anywhere;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.notification-panel {
+  max-height: 100dvh;
+  padding-bottom: max(1rem, env(safe-area-inset-bottom));
+}
+.notification-center [data-resource-list] {
+  min-height: 0;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.notification-center [data-phone-list] {
+  min-height: 0;
+  overflow-y: auto;
+}
+.notification-center [data-phone-list] > ul {
+  flex-shrink: 0;
+}
+/* ResourceTable's incremental page size cannot cross the server's 200-row cap. */
+.notification-center [data-phone-list] > ul + button {
+  display: none;
+}
+.notification-center [data-phone-row] .truncate {
+  white-space: normal;
+}
+:is(.notification-center, .notification-panel, form:has([data-push])) button:not([role="switch"], [role="checkbox"]) {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  min-height: 2.25rem;
+}
+@media (max-width: 1199px) {
+  :is(.notification-center, .notification-panel, form:has([data-push])) button:not([role="switch"], [role="checkbox"]) {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  form:has([data-push]) label:has([role="checkbox"]) {
+    min-height: 44px;
+  }
+}
+@media (max-width: 767px) {
+  :is(form:has([data-push]), [data-inbox-preferences]) [data-auto-fields] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  :is(form:has([data-push]), [data-inbox-preferences]) [data-auto-fields] > * {
+    grid-column: 1;
+  }
+}

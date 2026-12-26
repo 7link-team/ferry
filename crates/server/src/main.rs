@@ -333,6 +333,12 @@ async fn main() -> anyhow::Result<()> {
     });
     let knowledge_task = tokio::spawn(collaboration::search::indexer(s.clone(), drain_rx.clone()));
     let geoip_task = tokio::spawn(geoip::run(s.clone(), drain_rx.clone()));
+    use tracing::instrument::WithSubscriber;
+    // Keep transport debug spans out of the provider task, even under RUST_LOG=trace.
+    let push_task = tokio::spawn(
+        notifications::worker::scheduler(s.clone(), drain_rx.clone())
+            .with_subscriber(tracing::Dispatch::none()),
+    );
     let alerts_task = tokio::spawn(notifications::alerts::scheduler(s.clone(), drain_rx));
 
     let access_state = s.clone();
@@ -392,7 +398,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .route(
             "/api/platform/settings/1",
-            get(accounts::platform::get_settings).patch(accounts::platform::update_settings),
+            get(accounts::platform::get_settings).patch(accounts::platform::patch_settings),
         )
         .route("/api/platform/marketplace-sources",get(marketplace::platform::list).post(marketplace::platform::create))
         .route("/api/platform/marketplace-sources/{id}",get(marketplace::platform::get).patch(marketplace::platform::update).delete(marketplace::platform::delete))
@@ -424,7 +430,19 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/users", post(accounts::auth::register))
         .route("/api/registration-code", post(accounts::mail::request_code))
         .route("/api/password-reset/code", post(accounts::password::request_code))
-        .route("/api/password-reset", post(accounts::password::reset))
+        .route(
+            "/api/password-reset",
+            post(accounts::password::reset).layer(middleware::from_fn_with_state(
+                s.clone(),
+                |axum::extract::State(s): axum::extract::State<state::AppState>,
+                 req: Request,
+                 next: Next| async move {
+                    accounts::sessions::RESET
+                        .scope((s, false), next.run(req))
+                        .await
+                },
+            )),
+        )
         .route("/api/platform/mail-test", post(accounts::mail::test))
         .route("/api/sessions", post(accounts::auth::login).delete(accounts::auth::logout))
         .route("/api/sessions/refresh", post(accounts::auth::refresh))
@@ -468,6 +486,11 @@ async fn main() -> anyhow::Result<()> {
                         .into_response();
                 }
                 match holes::dispatch(&access_state, req).await {
+                    Ok(req) if notification_path(req.uri().path()) => {
+                        guard(req, next)
+                            .with_subscriber(tracing::Dispatch::none())
+                            .await
+                    }
                     Ok(req) => guard(req, next).await,
                     Err(response) => response,
                 }
@@ -475,7 +498,7 @@ async fn main() -> anyhow::Result<()> {
         }))
         .layer(middleware::from_fn(i18n::middleware))
         .layer(middleware::from_fn_with_state(s.clone(),platform_monitor::middleware))
-        .layer(TraceLayer::new_for_http().make_span_with(|request: &Request| tracing::debug_span!("http", method=%request.method(), path=%holes::redact(request.uri().path()))))
+        .layer(TraceLayer::new_for_http().make_span_with(|request: &Request| tracing::debug_span!("http", method=%request.method(), path=%if notification_path(request.uri().path()) { std::borrow::Cow::Borrowed("notification") } else { holes::redact(request.uri().path()) })))
         .with_state(s.clone());
 
     tracing::info!(address=%listener.local_addr()?, "Ferry 服务已启动");
@@ -506,6 +529,7 @@ async fn main() -> anyhow::Result<()> {
     };
     let _ = drain.send(true);
     alerts_task.await?;
+    push_task.await?;
     geoip_task.await?;
     knowledge_task.await?;
     host_monitor_task.await?;
@@ -602,7 +626,12 @@ async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
         vault: vault::Vault::open(&cfg.data_dir, cfg.server_mode)?,
         ids: worker.generator.clone(),
     });
-    let outcome = accounts::admin_cli::reset_password(&s, &email, &password).await;
+    let outcome = accounts::sessions::RESET
+        .scope(
+            (s.clone(), true),
+            accounts::admin_cli::reset_password(&s, &email, &password),
+        )
+        .await;
     worker.release(&db).await?;
     match outcome.map_err(|error| anyhow::anyhow!("{}", error.1))? {
         accounts::admin_cli::Outcome::Reset => {
@@ -773,9 +802,66 @@ pub async fn channel_open(
     Ok(channel)
 }
 
+fn notification_path(path: &str) -> bool {
+    path == "/api/platform/settings/1"
+        || path.starts_with("/api/workspaces/")
+            && [
+                "/push-devices/",
+                "/push-events/",
+                "/push-capabilities",
+                "/notification-inbox",
+                "/notification-preferences/",
+                "/notification-push-deliveries",
+            ]
+            .iter()
+            .any(|part| path.contains(*part))
+}
+
 /// Shared by authenticated HTTP and permission-scoped Agent tools.
 fn workspace_routes() -> Router<state::AppState> {
     let workspace_api = Router::new()
+        .route(
+            "/{workspace}/push-capabilities",
+            get(notifications::devices::capabilities),
+        )
+        .route(
+            "/{workspace}/push-devices/{installation_id}",
+            get(notifications::devices::get)
+                .put(notifications::devices::put)
+                .delete(notifications::devices::delete),
+        )
+        .route(
+            "/{workspace}/push-events/{event_id}",
+            get(notifications::devices::event),
+        )
+        .route(
+            "/{workspace}/notification-preferences/1",
+            get(notifications::preferences::get).put(notifications::preferences::put),
+        )
+        .route(
+            "/{workspace}/notification-inbox",
+            get(notifications::inbox::list),
+        )
+        .route(
+            "/{workspace}/notification-inbox/{id}",
+            get(notifications::inbox::detail).delete(notifications::inbox::delete),
+        )
+        .route(
+            "/{workspace}/notification-inbox-count/1",
+            get(notifications::inbox::count),
+        )
+        .route(
+            "/{workspace}/notification-inbox-reads",
+            post(notifications::inbox::reads),
+        )
+        .route(
+            "/{workspace}/notification-push-deliveries",
+            get(notifications::records::list),
+        )
+        .route(
+            "/{workspace}/notification-push-deliveries/{id}",
+            get(notifications::records::detail),
+        )
         .route(
             "/{workspace}/code-insights",
             get(repositories::analysis::insights::list)

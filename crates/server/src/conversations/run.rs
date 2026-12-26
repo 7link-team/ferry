@@ -277,9 +277,10 @@ async fn platform_call_with_slots(
             let mut display = arguments;
             crate::platform_tools::redact(&mut display);
             display["_sealed"] = json!(sealed);
-            append(&s, &row, &owner, Event::Approval { request_id:request_id.clone(), tool:"ferry_request".into(), input:display }).await?;
             let mode=super::approval::mode(&execution.config)?;
-            if super::approval::automatic(&mode,&call) {
+            let automatic=super::approval::automatic(&mode,&call);
+            append_with_policy(&s,&row,&owner,Event::Approval { request_id:request_id.clone(), tool:"ferry_request".into(), input:display },!automatic).await?;
+            if automatic {
                 super::approval::decide_automatically(&s,&row,&owner,&request_id,&mode).await?;
                 approved=Some(true);
             } else { return Ok(None); }
@@ -474,8 +475,9 @@ pub(super) async fn claim(
                 c.native_session_id.clear();
             }
             c.version += 1;
-            row.into_active_model().reset_all().update(&tx).await?;
+            let ended = row.into_active_model().reset_all().update(&tx).await?;
             c.into_active_model().reset_all().update(&tx).await?;
+            notify_ended(s, &tx, &ended).await?;
             tx.commit().await?;
         }
         return Ok(None);
@@ -489,7 +491,8 @@ pub(super) async fn claim(
         row.error = crate::i18n::store_message(&Message::new("conversations.introductionDisabled"));
         row.version += 1;
         row.updated_at = db::now();
-        row.into_active_model().reset_all().update(&tx).await?;
+        let ended = row.into_active_model().reset_all().update(&tx).await?;
+        notify_ended(s, &tx, &ended).await?;
         tx.commit().await?;
         return Ok(None);
     }
@@ -498,7 +501,8 @@ pub(super) async fn claim(
         row.error = e.stored();
         row.version += 1;
         row.updated_at = db::now();
-        row.into_active_model().reset_all().update(&tx).await?;
+        let ended = row.into_active_model().reset_all().update(&tx).await?;
+        notify_ended(s, &tx, &ended).await?;
         tx.commit().await?;
         return Ok(None);
     }
@@ -553,7 +557,8 @@ pub(super) async fn claim(
             row.state = "failed".into();
             row.error = e.stored();
             row.version += 1;
-            row.into_active_model().reset_all().update(&tx).await?;
+            let ended = row.into_active_model().reset_all().update(&tx).await?;
+            notify_ended(s, &tx, &ended).await?;
             tx.commit().await?;
             return Ok(None);
         }
@@ -652,11 +657,41 @@ pub(super) async fn api_authorized_in(
     usable(conn, &scope, execution.agent_id.into()).await?;
     Ok(scope)
 }
+#[test]
+fn only_manual_undecided_items_notify() {
+    let mut item = json!({"tool":"command","decision":null});
+    assert!(manual_item(&item));
+    for flag in ["automatic", "ended_undecided", "decision"] {
+        let mut copy = item.clone();
+        copy[flag] = json!(true);
+        assert!(!manual_item(&copy));
+    }
+    item["tool"] = json!("ferry_ask_user");
+    assert!(!manual_item(&item));
+}
+pub(super) fn manual_item(item: &Value) -> bool {
+    item["tool"]
+        .as_str()
+        .is_some_and(|tool| !tool.is_empty() && tool != "ferry_ask_user")
+        && item.get("decision") == Some(&Value::Null)
+        && item["automatic"] != true
+        && item["ended_undecided"] != true
+}
 pub(super) async fn append(
     s: &AppState,
     row: &turns::Model,
     owner: &str,
+    event: Event,
+) -> Result<()> {
+    let manual = matches!(&event,Event::Approval{tool,..} if !tool.starts_with("ferry_"));
+    append_with_policy(s, row, owner, event, manual).await
+}
+async fn append_with_policy(
+    s: &AppState,
+    row: &turns::Model,
+    owner: &str,
     mut event: Event,
+    manual: bool,
 ) -> Result<()> {
     if let Event::Tool {
         input: Some(input), ..
@@ -671,6 +706,7 @@ pub(super) async fn append(
     let payload = serde_json::to_string(&public_event).map_err(|_| invalid())?;
     let (tx, mut current, mut c) = leased(s, row, owner).await?;
     let event_id = s.next_id()?;
+    let mut approval = None;
     match &event {
         // A sub-agent's words are part of its own process, not the reply.
         Event::Text {
@@ -730,6 +766,9 @@ pub(super) async fn append(
                         json!({"turn_id":Id::from(row.id),"request_id":request_id,"allow":true,"automatic":true,"approval_mode":"yolo"})).await?;
                 }
             }
+            if manual && manual_item(&decisions[request_id]) {
+                approval = Some(request_id.clone());
+            }
             current.decisions = decisions.to_string();
         }
         Event::DecisionSent {
@@ -768,6 +807,10 @@ pub(super) async fn append(
     current.updated_at = db::now();
     current.into_active_model().reset_all().update(&tx).await?;
     c.into_active_model().reset_all().update(&tx).await?;
+    if let Some(request) = approval {
+        use crate::notifications::events::{Event as Notice, publish_in};
+        publish_in(s, &tx, Notice::Approval(row.workspace_id, row.id, request)).await?;
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -922,6 +965,7 @@ pub(super) async fn finish(
     let reflected = current.purpose != "introduction";
     current.into_active_model().reset_all().update(&tx).await?;
     c.into_active_model().reset_all().update(&tx).await?;
+    notify_ended(s, &tx, row).await?;
     tx.commit().await?;
     // Work items handed to this room mirror its outcome; never fail the turn for it.
     if reflected

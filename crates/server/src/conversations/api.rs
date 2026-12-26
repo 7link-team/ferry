@@ -274,6 +274,7 @@ async fn checkpoint(
         room.updated_at = db::now();
         room.version += 1;
         room.into_active_model().reset_all().update(&tx).await?;
+        notify_ended(s, &tx, turn).await?;
     }
     tx.commit().await?;
     session.version += 1;
@@ -710,6 +711,7 @@ pub(super) async fn execute(
         room.updated_at = db::now();
         room.version += 1;
         room.into_active_model().reset_all().update(&tx).await?;
+        notify_ended(&s, &tx, &row).await?;
         tx.commit().await?;
         return Ok(());
     }

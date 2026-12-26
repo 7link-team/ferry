@@ -56,6 +56,23 @@ impl Question {
     }
 }
 
+#[test]
+fn question_filter_ignores_ended_but_not_pause() {
+    let mut item = json!({"tool":"ferry_ask_user","ended_undecided":true,"input":{"title":"a","question":"b"}});
+    assert!(answerable(&item));
+    for state in ["paused", "answered", "abandoned"] {
+        item["resolved"] = json!(state);
+        assert!(!answerable(&item));
+    }
+}
+pub(super) fn answerable(item: &Value) -> bool {
+    item["tool"] == "ferry_ask_user"
+        && item["resolved"].is_null()
+        && item["response"].is_null()
+        && serde_json::from_value::<Question>(item["input"].clone())
+            .is_ok_and(|q| q.validate().is_ok())
+}
+
 pub(super) fn pending(turn: &turns::Model) -> bool {
     serde_json::from_str::<Value>(&turn.decisions)
         .ok()
@@ -134,12 +151,7 @@ pub(super) async fn answer(
         return Err(bad("conversations.questionInvalid"));
     }
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
-    let c = find(&tx, &scope, id).await?;
-    let mut row = find_turn(&tx, &c, turn).await?;
-    if row.owner_id != i64::from(scope.user.id) {
-        return Err(ApiError::missing());
-    }
-    let execution = groups::execution(&tx, &row, c.clone()).await?;
+    let (c, mut row, execution) = owned_execution(&tx, &scope, id, turn).await?;
     let mut decisions: Value = serde_json::from_str(&row.decisions).map_err(|_| invalid())?;
     let item = decisions
         .get_mut(&body.request_id)

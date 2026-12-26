@@ -20,9 +20,11 @@ use crate::{
 };
 use axum::{extract::State, http::StatusCode};
 use bytes::Bytes;
+#[cfg(test)]
+use sea_orm::TransactionTrait;
 use sea_orm::{
     ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter,
-    QueryOrder, QuerySelect, Set, TransactionTrait,
+    QueryOrder, QuerySelect, Set,
     sea_query::{Expr, ExprTrait},
 };
 use serde_json::{Value, json};
@@ -122,7 +124,7 @@ fn operation_permission(operation: Operation) -> &'static str {
         _ => "pipelines.run",
     }
 }
-async fn scoped(
+pub(crate) async fn scoped(
     conn: &impl ConnectionTrait,
     scope: &Scope,
     id: &str,
@@ -1033,7 +1035,7 @@ pub async fn cancel(
 /// A queued run ends as cancelled; a running Actions run moves to
 /// cancelling so its scheduler stops workers and cleans up.
 pub(crate) async fn request_cancel(s: &AppState, r: &runs::Model) -> Result<()> {
-    let tx = s.db.begin().await?;
+    let tx = crate::variables::transaction(s, r.workspace_id.into()).await?;
     let revoked = request_cancel_in(&tx, r).await?;
     tx.commit().await?;
     crate::holes::close_all(&revoked);
@@ -1043,11 +1045,15 @@ pub(crate) async fn request_cancel(s: &AppState, r: &runs::Model) -> Result<()> 
 async fn request_cancel_in(conn: &impl ConnectionTrait, r: &runs::Model) -> Result<Vec<i64>> {
     if crate::pipelines::actions::snapshot(&r.definition).is_some() {
         if mark_cancelling(conn, r).await? {
-            return finish_in(conn, r.id, "cancelled").await;
+            return finish_in(conn, r.id, "cancelled")
+                .await
+                .map(|(revoked, _)| revoked);
         }
         Ok(Vec::new())
     } else {
-        finish_in(conn, r.id, "cancelled").await
+        finish_in(conn, r.id, "cancelled")
+            .await
+            .map(|(revoked, _)| revoked)
     }
 }
 /// Persist cancellation inside a caller's transaction; running Actions cleanup
@@ -1101,6 +1107,17 @@ async fn apply_concurrency(
     Ok(())
 }
 
+pub(crate) fn can_approve(run: &runs::Model, key: &str) -> Result<()> {
+    let snapshot =
+        crate::pipelines::actions::snapshot(&run.definition).ok_or_else(ApiError::missing)?;
+    if run.state != "running" || !snapshot.jobs.iter().any(|job| job.key == key) {
+        return Err(ApiError::localized(
+            StatusCode::BAD_REQUEST,
+            Message::new("execution.notWaitingApproval"),
+        ));
+    }
+    Ok(())
+}
 pub async fn approve(
     State(s): State<AppState>,
     scope: Scope,
@@ -1110,14 +1127,13 @@ pub async fn approve(
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
     let scope = workspace_admin::authorize(&tx, &scope, "pipelines.run").await?;
     let run = scoped(&tx, &scope, &id, Operation::Run).await?;
-    let snapshot =
-        crate::pipelines::actions::snapshot(&run.definition).ok_or_else(ApiError::missing)?;
-    if run.state != "running" || !snapshot.jobs.iter().any(|job| job.key == key) {
-        return Err(ApiError::localized(
-            StatusCode::BAD_REQUEST,
-            Message::new("execution.notWaitingApproval"),
-        ));
-    }
+    let run = runs::Entity::find_by_id(run.id)
+        .filter(runs::Column::WorkspaceId.eq(scope.workspace_id))
+        .lock_exclusive()
+        .one(&tx)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    can_approve(&run, &key)?;
     use crate::entities::pipeline_run_jobs as jobs;
     let changed = jobs::Entity::update_many()
         .col_expr(jobs::Column::State, Expr::value("approved"))
@@ -1146,16 +1162,310 @@ pub async fn approve(
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
+#[cfg(test)]
+pub(crate) mod notification_locks {
+    use super::*;
+    use crate::entities::{notification_requests, pipeline_run_jobs as jobs, push_outbox};
+    use sea_orm::DatabaseTransaction;
+    use std::sync::{Arc, Mutex};
+
+    // Keep the first business lock until a second transaction starts acquiring
+    // the workspace. Record only the lock target, never SQL or bind values.
+    pub(crate) async fn race<F, C>(
+        s: &mut AppState,
+        first: impl FnOnce(AppState) -> F,
+        second: impl FnOnce(DatabaseTransaction, AppState) -> C,
+    ) -> Vec<&'static str>
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+        C: std::future::Future<Output = ()>,
+    {
+        let tx = s.db.begin().await.unwrap();
+        let (ready, locked) = tokio::sync::oneshot::channel();
+        let (resume, go) = std::sync::mpsc::channel();
+        let gate = Mutex::new(Some((ready, go)));
+        let targets = Arc::new(Mutex::new(Vec::new()));
+        let trace = targets.clone();
+        let sqlite = s.db.get_database_backend() == sea_orm::DbBackend::Sqlite;
+        Arc::get_mut(s)
+            .unwrap()
+            .db
+            .set_metric_callback(move |info| {
+                let sql = info.statement.sql.trim_start().to_ascii_lowercase();
+                if info.failed {
+                    return;
+                }
+                let update = sql.starts_with("update ");
+                let locking_read = sql.contains(" for update");
+                if update || locking_read || (sqlite && sql.starts_with("select ")) {
+                    let table = if update {
+                        sql.split_whitespace().nth(1)
+                    } else {
+                        sql.split_once(" from ")
+                            .and_then(|(_, s)| s.split_whitespace().next())
+                    };
+                    let mut trace = trace.lock().unwrap();
+                    match table.map(|t| t.trim_matches(['"', '`'])) {
+                        Some("workspaces") if update => trace.push("workspace"),
+                        Some("pipeline_runs") if !trace.is_empty() => trace.push("run"),
+                        Some("pipeline_run_jobs") if !update => trace.push("job"),
+                        _ => {}
+                    }
+                }
+                if !update && !locking_read {
+                    return;
+                }
+                if let Some((ready, go)) = gate.lock().unwrap().take() {
+                    let workspace = sql.starts_with("update ")
+                        && sql
+                            .split_whitespace()
+                            .nth(1)
+                            .is_some_and(|t| t.trim_matches(['"', '`']) == "workspaces");
+                    ready.send(workspace).unwrap();
+                    tokio::task::block_in_place(|| {
+                        go.recv_timeout(Duration::from_secs(8)).unwrap()
+                    });
+                }
+            });
+        let task = tokio::spawn(first(s.clone()));
+        tokio::time::timeout(Duration::from_secs(15), async move {
+            let first_workspace = locked.await.unwrap();
+            {
+                let lock = workspace_admin::lock_workspace(&tx, 11.into());
+                tokio::pin!(lock);
+                let pending = futures::poll!(&mut lock).is_pending();
+                resume.send(()).unwrap();
+                assert!(pending, "workspace must be held by first transaction");
+                lock.await.unwrap();
+            }
+            second(tx, s.clone()).await;
+            task.await.unwrap();
+            assert!(first_workspace, "run or job locked before workspace");
+        })
+        .await
+        .expect("cancel and business transaction must both finish");
+        let locks = targets.lock().unwrap().clone();
+        locks
+    }
+
+    async fn cases(url: Option<String>) {
+        let (dir, mut s) = crate::agents::tests::setup().await;
+        // SeaORM defaults SQLite to one connection. Use a file and a pool for
+        // both participants, just as for the optional server backends.
+
+        {
+            use sea_orm_migration::MigratorTrait;
+            let mut options = match url {
+                Some(url) => sea_orm::ConnectOptions::new(url),
+                None => {
+                    let path = dir.path().join("locks.sqlite");
+                    let mut options = sea_orm::ConnectOptions::new("sqlite://locks");
+                    options.map_sqlx_sqlite_opts(move |opts| {
+                        opts.filename(&path).create_if_missing(true)
+                    });
+                    options
+                }
+            };
+            options.max_connections(4).sqlx_logging(false);
+            let db = sea_orm::Database::connect(options)
+                .await
+                .ok()
+                .expect("test database connection failed");
+            assert!(
+                !sea_orm_migration::SchemaManager::new(&db)
+                    .has_table("workspaces")
+                    .await
+                    .unwrap(),
+                "use an empty test database"
+            );
+            crate::migration::Migrator::up(&db, None).await.unwrap();
+            Arc::get_mut(&mut s).unwrap().db = db;
+        }
+        workspaces::Entity::insert(
+            workspaces::Model {
+                id: 11,
+                slug: "lock-test".into(),
+                name: "Locks".into(),
+                owner_id: 1,
+                join_code: "lock-test".into(),
+                avatar: None,
+                timezone: None,
+                pipeline_run_number: 0,
+                workflow_execution_number: 0,
+                created_at: 1,
+                updated_at: 1,
+            }
+            .into_active_model(),
+        )
+        .exec(&s.db)
+        .await
+        .unwrap();
+        for id in [81, 82] {
+            let mut run = lease_tests::run(id);
+            run.state = "running".into();
+            runs::Entity::insert(run.into_active_model())
+                .exec(&s.db)
+                .await
+                .unwrap();
+            jobs::Entity::insert(
+                jobs::Model {
+                    id,
+                    run_id: id,
+                    job_key: "gate".into(),
+                    host_id: 0,
+                    state: "queued".into(),
+                    outputs: None,
+                    concurrency_group: String::new(),
+                    started_at: 0,
+                    finished_at: 0,
+                }
+                .into_active_model(),
+            )
+            .exec(&s.db)
+            .await
+            .unwrap();
+            let locks = race(
+                &mut s,
+                move |state| async move {
+                    if id == 81 {
+                        assert!(
+                            crate::pipelines::actions_run::enter_test_gate(&state, id)
+                                .await
+                                .unwrap()
+                        )
+                    } else {
+                        finish(&state, id, "failed").await.unwrap()
+                    }
+                },
+                move |tx, _| async move {
+                    let row = runs::Entity::find_by_id(id)
+                        .one(&tx)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    let job = jobs::Entity::find_by_id(id)
+                        .one(&tx)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(row.state, if id == 81 { "running" } else { "failed" });
+                    assert_eq!(job.state, if id == 81 { "waiting" } else { "skipped" });
+                    request_cancel_in(&tx, &row).await.unwrap();
+                    tx.commit().await.unwrap();
+                },
+            )
+            .await;
+            assert!(locks.starts_with(&["workspace", "run", "job"]), "{locks:?}");
+            let row = runs::Entity::find_by_id(id)
+                .one(&s.db)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.state, if id == 81 { "cancelled" } else { "failed" });
+        }
+        crate::workflows::run::notification_lock_case(&mut s).await;
+        assert_eq!(
+            notification_requests::Entity::find()
+                .count(&s.db)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(push_outbox::Entity::find().count(&s.db).await.unwrap(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sqlite_zero_subscribers() {
+        cases(None).await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn server_databases_zero_subscribers() {
+        for (key, prefix) in [
+            ("FERRY_TEST_POSTGRES", "postgres"),
+            ("FERRY_TEST_MYSQL", "mysql"),
+        ] {
+            match std::env::var(key) {
+                Ok(url) => {
+                    assert!(url.starts_with(prefix));
+                    cases(Some(url)).await
+                }
+                Err(_) => {
+                    assert!(
+                        std::env::var("FERRY_REQUIRE_ALL").as_deref() != Ok("1"),
+                        "missing {key}"
+                    );
+                    eprintln!("skipped {key}");
+                }
+            }
+        }
+    }
+}
+
+// The first read is only a routing hint. Recheck ownership under the workspace
+// lock before any run or job write; keep the execution fence on the actual CAS.
+pub(super) async fn lock_run(
+    s: &AppState,
+    id: i64,
+    job_key: Option<&str>,
+) -> Result<Option<(sea_orm::DatabaseTransaction, runs::Model)>> {
+    let Some(workspace) = runs::Entity::find_by_id(id)
+        .select_only()
+        .column(runs::Column::WorkspaceId)
+        .into_tuple::<i64>()
+        .one(&s.db)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let tx = crate::variables::transaction(s, workspace.into()).await?;
+    let run = runs::Entity::find_by_id(id)
+        .filter(runs::Column::WorkspaceId.eq(workspace))
+        .filter(crate::executions::pipeline_condition(id))
+        .lock_exclusive()
+        .one(&tx)
+        .await?;
+    let Some(run) = run else { return Ok(None) };
+    if matches!(run.state.as_str(), "queued" | "running" | "cancelling") {
+        use crate::entities::pipeline_run_jobs as jobs;
+        let jobs = jobs::Entity::find()
+            .select_only()
+            .column(jobs::Column::Id)
+            .filter(jobs::Column::RunId.eq(id));
+        let jobs = match job_key {
+            Some(key) => jobs.filter(jobs::Column::JobKey.eq(key)),
+            None => {
+                jobs.filter(jobs::Column::State.is_in(["queued", "running", "waiting", "approved"]))
+            }
+        };
+        jobs.order_by_asc(jobs::Column::Id)
+            .lock_exclusive()
+            .into_tuple::<i64>()
+            .all(&tx)
+            .await?;
+    }
+    Ok(Some((tx, run)))
+}
+
 pub(crate) async fn finish(s: &AppState, id: i64, state: &str) -> Result<()> {
-    let tx = s.db.begin().await?;
-    let revoked = finish_in(&tx, id, state).await?;
+    let Some((tx, run)) = lock_run(s, id, None).await? else {
+        if crate::executions::current().is_some() {
+            return Err(crate::executions::ownership_lost());
+        }
+        return Ok(());
+    };
+    let (revoked, changed) = finish_in(&tx, id, state).await?;
+    if changed && state == "failed" {
+        use crate::notifications::events::{Event, publish_in};
+        publish_in(s, &tx, Event::PipelineFailure(run.workspace_id, id)).await?;
+    }
     tx.commit().await?;
     crate::holes::close_all(&revoked);
     Ok(())
 }
 /// Returns the previews it revoked; the caller cuts their connections once
 /// the transaction has committed.
-async fn finish_in(conn: &impl ConnectionTrait, id: i64, state: &str) -> Result<Vec<i64>> {
+async fn finish_in(conn: &impl ConnectionTrait, id: i64, state: &str) -> Result<(Vec<i64>, bool)> {
     let changed = runs::Entity::update_many()
         .col_expr(runs::Column::State, Expr::value(state))
         .col_expr(runs::Column::FinishedAt, Expr::value(db::now()))
@@ -1215,9 +1525,12 @@ async fn finish_in(conn: &impl ConnectionTrait, id: i64, state: &str) -> Result<
             .filter(steps::Column::State.eq("queued"))
             .exec(conn)
             .await?;
-        return crate::holes::revoke_source(conn, "pipeline", id, None).await;
+        return Ok((
+            crate::holes::revoke_source(conn, "pipeline", id, None).await?,
+            true,
+        ));
     }
-    Ok(Vec::new())
+    Ok((Vec::new(), false))
 }
 pub(crate) async fn active(s: &AppState, id: i64) -> Result<bool> {
     Ok(runs::Entity::find_by_id(id)

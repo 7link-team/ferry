@@ -5,7 +5,7 @@ use crate::{
     accounts::auth::{self, Account},
     db,
     entities::{
-        account_email_verifications, api_tokens, platform_state, sessions, user_otp, users,
+        account_email_verifications, api_tokens, platform_state, user_otp, users,
         workspace_members, workspace_roles, workspaces,
     },
     error::{ApiError, Result},
@@ -127,7 +127,7 @@ pub async fn initialize(
     Json(body): Json<Setup>,
 ) -> Result<impl axum::response::IntoResponse> {
     let email = auth::check(&body.credentials, false)?;
-    let tx = s.db.begin().await?;
+    let tx = crate::notifications::devices::begin_change(&s.db).await?;
     let state = lock(&tx).await?;
     if state.initialized != 0 {
         return Err(ApiError::localized(
@@ -169,10 +169,7 @@ pub async fn initialize(
             .filter(users::Column::Id.eq(row.id))
             .exec(&tx)
             .await?;
-        sessions::Entity::delete_many()
-            .filter(sessions::Column::UserId.eq(row.id))
-            .exec(&tx)
-            .await?;
+        super::sessions::revoke_in(Some(&s), &tx, row.id.into(), None, row.id.into()).await?;
         (Id::from(row.id), row.name)
     } else {
         auth::check(&body.credentials, true)?;
@@ -458,7 +455,7 @@ pub async fn update_user(
     if !body.admin_password.is_empty() {
         super::otp::management_rate(&s, admin.0.user.id.into()).await?;
     }
-    let tx = s.db.begin().await?;
+    let tx = crate::notifications::devices::begin_change(&s.db).await?;
     lock(&tx).await?;
     check_admin(&tx, &admin).await?;
     let old = public_users()
@@ -542,7 +539,7 @@ pub async fn update_user(
     if access_changed || email_changed || password_changed {
         // An administrator editing their own account stays signed in here.
         let keep = (!access_changed && id == admin.0.user.id).then_some(admin.0.session_id);
-        super::sessions::revoke_all(&tx, id, keep).await?;
+        super::sessions::revoke_in(Some(&s), &tx, id, keep, admin.0.user.id).await?;
     }
     if password_changed {
         super::api_tokens::revoke_all(&tx, id, admin.0.user.id).await?;
@@ -649,7 +646,7 @@ pub async fn update_user_security(
     if matches!(body, SecurityAction::DisableOtp { .. }) {
         super::otp::management_rate(&s, admin.0.user.id.into()).await?;
     }
-    let tx = s.db.begin().await?;
+    let tx = crate::notifications::devices::begin_change(&s.db).await?;
     lock(&tx).await?;
     check_admin(&tx, &admin).await?;
     existing_user(&tx, id).await?;
@@ -660,17 +657,19 @@ pub async fn update_user_security(
             user_otp::Entity::delete_by_id(i64::from(id))
                 .exec(&tx)
                 .await?;
-            super::sessions::revoke_all(&tx, id, own).await?;
+            super::sessions::revoke_in(Some(&s), &tx, id, own, admin.0.user.id).await?;
             json!({"security": "otp-disable"})
         }
         SecurityAction::RevokeSessions { session_id: None } => {
-            let revoked = super::sessions::revoke_all(&tx, id, own).await?;
+            let revoked =
+                super::sessions::revoke_in(Some(&s), &tx, id, own, admin.0.user.id).await?;
             json!({"security": "sessions-revoke", "count": revoked})
         }
         SecurityAction::RevokeSessions {
             session_id: Some(session),
         } => {
-            super::sessions::revoke_one(&tx, id, session, admin.0.session_id).await?;
+            super::sessions::revoke_one(&s, admin.0.user.id, &tx, id, session, admin.0.session_id)
+                .await?;
             json!({"security": "sessions-revoke", "count": 1})
         }
         SecurityAction::RevokeToken { token_id } => {
@@ -976,6 +975,8 @@ pub async fn get_settings(State(s): State<AppState>, _: Admin) -> Result<Json<Va
         .unwrap()
         .extend(addresses.view().as_object().unwrap().clone());
     view["id"] = json!("1");
+    view["push"] =
+        crate::notifications::settings::Config::read(&s, row.push_config.as_deref()).view();
     view.as_object_mut().unwrap().extend(
         super::session_policy::Configuration::read(row.session_config.as_deref())?
             .view()
@@ -1100,6 +1101,8 @@ pub async fn server_nodes(
 }
 #[derive(Deserialize)]
 pub struct SettingsUpdate {
+    #[serde(default, deserialize_with = "crate::notifications::settings::present")]
+    push: Option<crate::notifications::settings::Patch>,
     version: i64,
     registration_enabled: bool,
     #[serde(default)]
@@ -1109,12 +1112,23 @@ pub struct SettingsUpdate {
     #[serde(flatten)]
     oauth: serde_json::Map<String, Value>,
 }
+pub async fn patch_settings(
+    state: State<AppState>,
+    admin: Admin,
+    body: crate::notifications::Sensitive<SettingsUpdate, true>,
+) -> Result<Json<Value>> {
+    update_settings(state, admin, Json(body.0)).await
+}
 pub async fn update_settings(
     State(s): State<AppState>,
     admin: Admin,
     Json(body): Json<SettingsUpdate>,
 ) -> Result<Json<Value>> {
-    let tx = s.db.begin().await?;
+    let tx = if body.push.is_some() {
+        crate::notifications::devices::begin_change(&s.db).await?
+    } else {
+        s.db.begin().await?
+    };
     let row = lock(&tx).await?;
     check_admin(&tx, &admin).await?;
     if row.version != body.version {
@@ -1209,7 +1223,26 @@ pub async fn update_settings(
         config.update(&s, &patch)?;
         repository_oauth = Some(config.seal(&s)?);
     }
-    platform_state::Entity::update_many()
+    // Storage may probe a remote backend. Finish that work before taking device or outbox locks.
+    let push = if let Some(patch) = body.push {
+        Some(
+            crate::notifications::settings::update(
+                &s,
+                &tx,
+                row.push_config.as_deref(),
+                patch,
+                admin.0.user.id.into(),
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    let mut change = platform_state::Entity::update_many();
+    if let Some((raw, _)) = &push {
+        change = change.col_expr(platform_state::Column::PushConfig, Expr::value(raw.clone()));
+    }
+    change
         .col_expr(
             platform_state::Column::AccessConfig,
             Expr::value(access_config),
@@ -1267,7 +1300,12 @@ pub async fn update_settings(
         )
         .filter(platform_state::Column::Id.eq(1))
         .exec(&tx)
-        .await?;
+        .await
+        .map_err(crate::notifications::settings::database)?;
+    let mut details = json!({"registration_enabled": body.registration_enabled, "runner_auto_update":runner_auto_update != 0, "repository_oauth_updated": oauth_changed, "geoip_updated": geoip_changed, "footer_updated":body.footer_html.is_some(), "scripts_updated":body.oauth.keys().any(|key|key.starts_with("analytics_")), "site_updated":body.oauth.keys().any(|key|key.starts_with("site_")), "otp_settings_updated":body.oauth.contains_key("otp_enabled"), "resource_policy_updated":resource_changed, "resource_policy":if resource_changed {json!({"before":resource_before,"after":resource_after})} else {Value::Null}, "conversation_policy_updated":conversation_changed, "conversation_policy":if conversation_changed {json!({"before":conversation_before,"after":conversation_after})} else {Value::Null}, "session_policy_updated":session_changed, "session_policy":if session_changed {json!({"before":session_before,"after":session_after})} else {Value::Null}});
+    if let Some((_, audit)) = push {
+        details["push"] = audit;
+    }
     audit(
         &s,
         &tx,
@@ -1275,7 +1313,7 @@ pub async fn update_settings(
         "update",
         "platform-settings",
         Id::from(1),
-        json!({"registration_enabled": body.registration_enabled, "runner_auto_update":runner_auto_update != 0, "repository_oauth_updated": oauth_changed, "geoip_updated": geoip_changed, "footer_updated":body.footer_html.is_some(), "scripts_updated":body.oauth.keys().any(|key|key.starts_with("analytics_")), "site_updated":body.oauth.keys().any(|key|key.starts_with("site_")), "otp_settings_updated":body.oauth.contains_key("otp_enabled"), "resource_policy_updated":resource_changed, "resource_policy":if resource_changed {json!({"before":resource_before,"after":resource_after})} else {Value::Null}, "conversation_policy_updated":conversation_changed, "conversation_policy":if conversation_changed {json!({"before":conversation_before,"after":conversation_after})} else {Value::Null}, "session_policy_updated":session_changed, "session_policy":if session_changed {json!({"before":session_before,"after":session_after})} else {Value::Null}}),
+        details,
     )
     .await?;
     tx.commit().await?;
@@ -1306,6 +1344,138 @@ mod user_tests;
 #[cfg(test)]
 mod resource_policy_tests {
     use super::*;
+    #[tokio::test]
+    async fn storage_failure_precedes_notification_locks() {
+        let (_dir, s) = crate::agents::tests::setup().await;
+        users::Entity::update_many()
+            .col_expr(users::Column::IsSuperadmin, Expr::value(1))
+            .filter(users::Column::Id.eq(1))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        let admin = Admin(auth::Account {
+            user: crate::agents::tests::admin(1).user,
+            session_id: 0.into(),
+            token_workspace: None,
+        });
+        let row = platform_state::Entity::find_by_id(1)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        // A device lookup would fail before storage validation if the lock order regresses.
+        s.db.execute_unprepared("ALTER TABLE push_devices RENAME TO unavailable_devices")
+            .await
+            .unwrap();
+        let body: SettingsUpdate = serde_json::from_value(json!({
+            "version": row.version,
+            "registration_enabled": true,
+            "storage_kind": "s3",
+            "storage_endpoint": false,
+            "push": {"fcm":{"clear":true,"enabled":false}}
+        }))
+        .unwrap();
+        let expected = crate::artifact_store::Configuration::update(
+            &s,
+            &s.db,
+            row.file_storage.as_deref(),
+            &body.oauth,
+        )
+        .await
+        .unwrap_err();
+        let err = update_settings(State(s.clone()), admin, Json(body))
+            .await
+            .unwrap_err();
+        assert_eq!((err.0, err.1), (expected.0, expected.1));
+        let after = platform_state::Entity::find_by_id(1)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(after.version, row.version);
+        assert!(after.push_config == row.push_config);
+    }
+
+    #[tokio::test]
+    async fn settings_extraction_keeps_legacy_errors_without_diagnostics() {
+        use axum::{
+            body::{Body, to_bytes},
+            extract::{FromRequest, Request},
+            response::IntoResponse,
+        };
+        let oversized = " ".repeat(2 * 1024 * 1024 + 1);
+        for (mime, raw) in [
+            ("application/json", oversized.as_str()),
+            ("text/plain", r#"{"version":1,"registration_enabled":true}"#),
+            (
+                "application/json",
+                r#"{"version":"private-value","registration_enabled":true}"#,
+            ),
+            (
+                "application/json",
+                r#"{"version":1,"registration_enabled":true"#,
+            ),
+            ("application/json", "[]"),
+            ("application/problem+json", "{}"),
+            ("application/json; broken", "{}"),
+        ] {
+            let req = || {
+                Request::builder()
+                    .header("content-type", mime)
+                    .body(Body::from(raw.to_owned()))
+                    .unwrap()
+            };
+            let old = Json::<SettingsUpdate>::from_request(req(), &())
+                .await
+                .err()
+                .unwrap()
+                .into_response();
+            let new =
+                crate::notifications::Sensitive::<SettingsUpdate, true>::from_request(req(), &())
+                    .await
+                    .err()
+                    .unwrap()
+                    .into_response();
+            assert_eq!(new.status(), old.status());
+            let summary: Value =
+                serde_json::from_slice(&to_bytes(old.into_body(), 4096).await.unwrap()).unwrap();
+            let actual: Value =
+                serde_json::from_slice(&to_bytes(new.into_body(), 4096).await.unwrap()).unwrap();
+            assert_eq!(actual, json!({"error":summary["error"]}));
+        }
+        for raw in [
+            r#"{"version":1,"registration_enabled":true,"push":null}"#,
+            r#"{"version":1,"registration_enabled":true,"push":{"private-value":true}}"#,
+        ] {
+            let req = Request::builder()
+                .header("content-type", "application/json")
+                .body(Body::from(raw))
+                .unwrap();
+            let error =
+                crate::notifications::Sensitive::<SettingsUpdate, true>::from_request(req, &())
+                    .await
+                    .err()
+                    .unwrap();
+            assert_eq!(error.0, axum::http::StatusCode::BAD_REQUEST);
+            assert!(!format!("{error:?}").contains("private-value"));
+        }
+    }
+
+    #[test]
+    fn push_is_never_forwarded_to_oauth() {
+        let valid = r#"{"version":1,"registration_enabled":true,"push":{"enabled":false},"oauth_public_url":""}"#;
+        let input = serde_json::from_str::<SettingsUpdate>(valid).unwrap();
+        assert!(input.push.is_some());
+        assert!(!input.oauth.contains_key("push"));
+        assert!(input.oauth.contains_key("oauth_public_url"));
+        for raw in [
+            r#"{"version":1,"registration_enabled":true,"push":null}"#,
+            r#"{"version":1,"registration_enabled":true,"push":{},"push":{}}"#,
+            r#"{"version":1,"registration_enabled":true,"push":{"fcm":{"paused":true}}}"#,
+        ] {
+            assert!(serde_json::from_str::<SettingsUpdate>(raw).is_err());
+        }
+    }
     #[tokio::test]
     async fn resource_policy_defaults_and_admin_persistence_preserve_legacy_settings() {
         let (_dir, s) = crate::agents::tests::setup().await;

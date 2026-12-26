@@ -25,9 +25,11 @@ use crate::{
 };
 use axum::{extract::State, http::StatusCode};
 use ferry_protocol::sandbox::{InputData, Item, NodeOutput, Paired};
+#[cfg(test)]
+use sea_orm::TransactionTrait;
 use sea_orm::{
     ColumnTrait, EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect, TransactionTrait, sea_query::Expr,
+    QuerySelect, sea_query::Expr,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -516,7 +518,7 @@ async fn create_as(
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(summary(&run))))
 }
-async fn authorized(
+pub(crate) async fn authorized(
     tx: &sea_orm::DatabaseTransaction,
     scope: &Scope,
     id: Id,
@@ -944,13 +946,123 @@ pub(super) fn failure_reason(error: &ApiError) -> &'static str {
         _ => "node_failed",
     }
 }
+#[cfg(test)]
+pub(crate) async fn notification_lock_case(s: &mut AppState) {
+    use crate::pipelines::runs::notification_locks::race;
+    let run = crate::migration::workflow_tests::execution(83);
+    runs::Entity::insert(run.into_active_model())
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let lease = Lease::claim(
+        &s.db,
+        Execution {
+            kind: Kind::Workflow,
+            workspace: 11,
+            id: 83,
+        },
+        0,
+        "notification-test",
+        db::now(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    race(
+        s,
+        move |state| async move {
+            finish_execution(&state, &lease, "failed", "node_failed")
+                .await
+                .unwrap();
+        },
+        |tx, _| async move {
+            let run = runs::Entity::find_by_id(83)
+                .one(&tx)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(run.state, "failed");
+            assert!(request_cancel_in(&tx, &run, 3).await.unwrap().is_none());
+            tx.commit().await.unwrap();
+        },
+    )
+    .await;
+    let run = current(s, 83).await.unwrap();
+    assert_eq!(run.state, "failed");
+    assert_eq!(run.end_reason, "node_failed");
+
+    // Cancellation wins the workspace first. Finishing must observe the
+    // committed cancelling state and preserve the user cancellation reason.
+    let mut run = crate::migration::workflow_tests::execution(84);
+    run.number = 2;
+    runs::Entity::insert(run.into_active_model())
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let lease = Lease::claim(
+        &s.db,
+        Execution {
+            kind: Kind::Workflow,
+            workspace: 11,
+            id: 84,
+        },
+        0,
+        "notification-test",
+        db::now(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    race(
+        s,
+        |state| async move {
+            let tx = crate::variables::transaction(&state, 11.into())
+                .await
+                .unwrap();
+            let run = runs::Entity::find_by_id(84)
+                .one(&tx)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(run.state, "running");
+            assert!(request_cancel_in(&tx, &run, 3).await.unwrap().is_none());
+            tx.commit().await.unwrap();
+        },
+        move |tx, state| async move {
+            finish_in(tx, Some(&state), &lease, "failed", "node_failed")
+                .await
+                .unwrap();
+        },
+    )
+    .await;
+    let run = current(s, 84).await.unwrap();
+    assert_eq!(run.state, "cancelled");
+    assert_eq!(run.end_reason, "user_cancelled");
+}
+
+// Lease fixtures exercise the same fenced transition with a database only.
+#[cfg(test)]
 async fn finish(
     db: &sea_orm::DatabaseConnection,
     lease: &Lease,
     state: &str,
     reason: &str,
 ) -> Result<()> {
-    let tx = db.begin().await?;
+    finish_in(db.begin().await?, None, lease, state, reason).await
+}
+
+async fn finish_execution(s: &AppState, lease: &Lease, state: &str, reason: &str) -> Result<()> {
+    let tx = crate::variables::transaction(s, lease.execution().workspace.into()).await?;
+    finish_in(tx, Some(s), lease, state, reason).await
+}
+
+async fn finish_in(
+    tx: sea_orm::DatabaseTransaction,
+    s: Option<&AppState>,
+    lease: &Lease,
+    state: &str,
+    reason: &str,
+) -> Result<()> {
     let run = current_in(&tx, lease).await?;
     let (state, reason) = if run.state == "cancelling" {
         ("cancelled", "user_cancelled")
@@ -999,6 +1111,12 @@ async fn finish(
         return Err(executions::ownership_lost());
     }
     let revoked = crate::holes::revoke_source(&tx, "workflow", run.id, None).await?;
+    if state == "failed"
+        && let Some(s) = s
+    {
+        use crate::notifications::events::{Event, publish_in};
+        publish_in(s, &tx, Event::WorkflowFailure(run.workspace_id, run.id)).await?;
+    }
     tx.commit().await?;
     super::preview::ended(run.id, &revoked);
     Ok(())
@@ -1089,6 +1207,7 @@ async fn finish_nodes(
 async fn current_in(tx: &sea_orm::DatabaseTransaction, lease: &Lease) -> Result<runs::Model> {
     runs::Entity::find_by_id(lease.execution().id)
         .filter(runs::Column::WorkspaceId.eq(lease.execution().workspace))
+        .lock_exclusive()
         .one(tx)
         .await?
         .ok_or_else(ApiError::missing)
@@ -1165,7 +1284,7 @@ async fn dispatch_inner(
     };
     let mut run = current(s, lease.execution().id).await?;
     if run.state == "cancelling" {
-        return finish(&s.db, lease, "cancelled", "user_cancelled").await;
+        return finish_execution(s, lease, "cancelled", "user_cancelled").await;
     }
     let context: Value = serde_json::from_str(&s.vault.open_secret(
         run.context.as_deref().ok_or_else(ApiError::missing)?,
@@ -1624,7 +1743,7 @@ async fn dispatch_inner(
         return Ok(());
     }
     if completed.len() == start.plan.nodes.len() {
-        finish(&s.db, lease, "succeeded", "").await?;
+        finish_execution(s, lease, "succeeded", "").await?;
     } else if waiting {
         journal.park(run.version).await?;
     } else {
@@ -1734,7 +1853,7 @@ pub(crate) async fn scheduler(
                                         tracing::warn!(execution=token.execution().id,%failure,"workflow diagnostic could not be persisted");
                                     }
                                     record_failure(&s.db, token.execution().id, &error.to_string()).await;
-                                    finish(&s.db, &token, "failed", failure_reason(&error)).await?;
+                                    finish_execution(&s, &token, "failed", failure_reason(&error)).await?;
                                 }
                             }
                             Ok(())

@@ -1,5 +1,5 @@
 use super::*;
-use crate::entities::activity;
+use crate::entities::{activity, sessions};
 use axum::http::StatusCode;
 use sea_orm::Set;
 

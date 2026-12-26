@@ -46,6 +46,7 @@ mod model_host_mode;
 mod model_hosts;
 mod monitoring;
 mod notification_center;
+mod notification_service;
 mod plan_versions;
 mod planning;
 mod platform_conversation;
@@ -287,6 +288,7 @@ impl MigratorTrait for Migrator {
             Box::new(work_item_import_instances::Migration),
             Box::new(collaboration_goals::Migration),
             Box::new(login_records::Migration),
+            Box::new(notification_service::Migration),
         ]
     }
 }

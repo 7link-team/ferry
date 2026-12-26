@@ -1396,9 +1396,16 @@ async fn cancel_all(
         .all(&tx)
         .await?;
     let count = rows.len();
+    let mut ended = Vec::new();
     for row in rows {
         relay::revoke(&tx, row.id, scope.user.id).await?;
-        apply_cancellation(&tx, row).await?;
+        if let Some(id) = apply_cancellation(&tx, row).await? {
+            ended.push(id)
+        }
+    }
+    if !ended.is_empty() {
+        use crate::notifications::events::{Event, publish_in};
+        publish_in(&s, &tx, Event::Ended(scope.workspace_id.into(), ended)).await?;
     }
     if count > 0 {
         crate::hosts::activity_in(
@@ -1416,7 +1423,10 @@ async fn cancel_all(
     Ok(Json(json!({"ok":true,"count":count})))
 }
 
-async fn apply_cancellation(conn: &impl ConnectionTrait, mut row: turns::Model) -> Result<()> {
+async fn apply_cancellation(
+    conn: &impl ConnectionTrait,
+    mut row: turns::Model,
+) -> Result<Option<i64>> {
     if row.state == "waiting" {
         row.error.clear();
     }
@@ -1428,8 +1438,9 @@ async fn apply_cancellation(conn: &impl ConnectionTrait, mut row: turns::Model) 
     .into();
     row.version += 1;
     row.updated_at = db::now();
+    let ended = (row.state == "cancelled").then_some(row.id);
     row.into_active_model().reset_all().update(conn).await?;
-    Ok(())
+    Ok(ended)
 }
 
 async fn cancel(
@@ -1461,7 +1472,10 @@ async fn cancel(
     }
     if active(&row.state) || matches!(row.state.as_str(), "waiting" | "held") {
         let handed_back = relay::revoke(&tx, row.id, scope.user.id).await?;
-        apply_cancellation(&tx, row).await?;
+        if let Some(id) = apply_cancellation(&tx, row).await? {
+            use crate::notifications::events::{Event, publish_in};
+            publish_in(&s, &tx, Event::Ended(scope.workspace_id.into(), vec![id])).await?;
+        }
         crate::hosts::activity_in(
             &s,
             &tx,
@@ -1536,6 +1550,136 @@ async fn resolve_decision(
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
+async fn owned_execution(
+    conn: &impl ConnectionTrait,
+    scope: &Scope,
+    id: Id,
+    turn: Id,
+) -> Result<(conversations::Model, turns::Model, conversations::Model)> {
+    let c = find(conn, scope, id).await?;
+    let row = find_turn(conn, &c, turn).await?;
+    if row.owner_id != i64::from(scope.user.id) || row.workspace_id != i64::from(scope.workspace_id)
+    {
+        return Err(ApiError::missing());
+    }
+    let execution = groups::execution(conn, &row, c.clone()).await?;
+    Ok((c, row, execution))
+}
+
+async fn notify_ended(
+    s: &AppState,
+    tx: &sea_orm::DatabaseTransaction,
+    row: &turns::Model,
+) -> Result<()> {
+    use crate::notifications::events::{Event, publish_in};
+    if row.purpose != "message" {
+        return Ok(());
+    }
+    publish_in(s, tx, Event::Ended(row.workspace_id, vec![row.id])).await
+}
+
+pub(crate) fn pending_questions(row: &turns::Model) -> Result<Vec<String>> {
+    let items: serde_json::Map<String, Value> =
+        serde_json::from_str(&row.decisions).map_err(|_| invalid())?;
+    Ok(items
+        .into_iter()
+        .filter_map(|(id, item)| questions::answerable(&item).then_some(id))
+        .collect())
+}
+
+pub(crate) async fn notification_target(
+    conn: &impl ConnectionTrait,
+    scope: &Scope,
+    row: &turns::Model,
+    kind: &str,
+    request: Option<&str>,
+    view: bool,
+) -> Result<Value> {
+    use crate::entities::{ai_chat_messages as chat, ai_chat_turns as links};
+    if row.purpose != "message"
+        || row.conversation_id <= 0
+        || row.workspace_id != i64::from(scope.workspace_id)
+    {
+        return Err(ApiError::missing());
+    }
+    let id = Id::from(row.conversation_id);
+    let turn = Id::from(row.id);
+    let mut target = json!({"conversation_id":id,"turn_id":turn});
+    if view {
+        find(conn, scope, id).await?;
+        if let Some(key) = request {
+            target["request_id"] = json!(key)
+        }
+        return Ok(target);
+    }
+    if kind == "conversation" {
+        find(conn, scope, id).await?;
+        if !matches!(row.state.as_str(), "completed" | "failed" | "timed_out")
+            || !pending_questions(row)?.is_empty()
+        {
+            return Err(ApiError::missing());
+        }
+        let messages = chat::Entity::find()
+            .filter(chat::Column::WorkspaceId.eq(row.workspace_id))
+            .filter(chat::Column::ConversationId.eq(row.conversation_id))
+            .filter(chat::Column::Role.eq("user"))
+            .filter(chat::Column::AgentId.eq(0));
+        let messages = if let Some(link) = links::Entity::find_by_id(row.id)
+            .filter(links::Column::WorkspaceId.eq(row.workspace_id))
+            .filter(links::Column::ConversationId.eq(row.conversation_id))
+            .one(conn)
+            .await?
+        {
+            if link.caller_chat_agent_id != 0 || link.caller_turn_id != 0 || link.hop != 0 {
+                return Err(ApiError::missing());
+            }
+            messages
+                .filter(chat::Column::Id.eq(link.message_id))
+                .filter(chat::Column::TurnId.is_null())
+        } else {
+            if groups::is_group(conn, id).await? {
+                return Err(ApiError::missing());
+            }
+            messages.filter(chat::Column::TurnId.eq(row.id))
+        };
+        let rows = messages.all(conn).await?;
+        if rows.len() != 1
+            || rows[0].role != "user"
+            || rows[0].owner_id <= 0
+            || rows[0].owner_id != i64::from(scope.user.id)
+        {
+            return Err(ApiError::missing());
+        }
+    } else {
+        scope.require("conversations.run")?;
+        let (_, current, execution) = owned_execution(conn, scope, id, turn).await?;
+        usable(conn, scope, execution.agent_id.into()).await?;
+        let key = request.ok_or_else(ApiError::missing)?;
+        let decisions: Value = serde_json::from_str(&current.decisions).map_err(|_| invalid())?;
+        let item = decisions.get(key).ok_or_else(ApiError::missing)?;
+        let valid = match kind {
+            "approval" => {
+                current.state == "running"
+                    && current.expires_at > db::now()
+                    && !current.lease_owner.is_empty()
+                    && run::manual_item(item)
+            }
+            "question" => {
+                matches!(
+                    current.state.as_str(),
+                    "completed" | "failed" | "timed_out" | "cancelled" | "interrupted"
+                ) && questions::answerable(item)
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err(ApiError::missing());
+        }
+        target["request_id"] = json!(key);
+    }
+    Ok(target)
+}
+
 async fn decide(
     State(s): State<AppState>,
     scope: Scope,
@@ -1543,13 +1687,9 @@ async fn decide(
     Json(body): Json<Decision>,
 ) -> Result<Json<Value>> {
     scope.require("conversations.run")?;
+    scope.require("conversations.read")?;
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
-    let c = find(&tx, &scope, id).await?;
-    let mut row = find_turn(&tx, &c, turn).await?;
-    if row.owner_id != i64::from(scope.user.id) {
-        return Err(ApiError::missing());
-    }
-    let execution = groups::execution(&tx, &row, c).await?;
+    let (_, mut row, execution) = owned_execution(&tx, &scope, id, turn).await?;
     usable(&tx, &scope, execution.agent_id.into()).await?;
     if row.state != "running" || row.expires_at <= db::now() {
         return Err(error(StatusCode::CONFLICT, "conversations.staleDecision"));
