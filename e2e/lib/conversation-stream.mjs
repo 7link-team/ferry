@@ -280,7 +280,8 @@ export async function acceptance(run, plans = {}, {
       await wait('server startup', async () => {
         assert.equal(child.exitCode, null, 'server exited');
         return (await fetch('http://' + address + '/api/status', { signal: AbortSignal.timeout(2000) }).catch(() => null))?.ok;
-      }, 30000);
+      // Creating every table takes about half a minute on an idle MySQL.
+      }, external ? 180000 : 30000);
       return child;
     }
     const server = await startServer(bind, data, legacyServer);
