@@ -2393,7 +2393,7 @@ fn p2_claude_recorded_partials_match_whole_frames() {
             vec![("main", "Delegating."), ("reply", "Finished.")],
         ),
     ] {
-        let replay = |partials| {
+        let replay = |partials: bool| {
             let mut driver = claude_partials_driver();
             driver
                 .receive(json!({"type":"system","session_id":"session"}))
