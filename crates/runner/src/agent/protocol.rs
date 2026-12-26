@@ -9,6 +9,13 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 mod acp;
 mod pi;
+mod usage_reset;
+
+pub(super) use usage_reset::{fixed_offset, unix_seconds};
+#[cfg(test)]
+pub(super) fn claude_line_reset(text: &str, now: u64) -> Option<u64> {
+    usage_reset::claude_line(text, now)?.1
+}
 
 /// CLIs driven through the Agent Client Protocol.
 /// JSON-RPC ids at and above this are steering requests, never lifecycle ones.
@@ -144,6 +151,13 @@ pub(super) struct Protocol {
     usage: Option<Usage>,
     /// Why the turn failed, once the runtime reported it.
     pub(super) cause: Option<FailureCause>,
+    resets_at: Option<u64>,
+    codex_reset: Option<u64>,
+    codex_credits_depleted: bool,
+    pub(super) codex_clock_offset: Option<i64>,
+    claude_rejections: HashMap<&'static str, Option<u64>>,
+    claude_pending_limit: Option<(String, Value)>,
+    claude_failure_line: Option<(Option<String>, Option<u64>)>,
     startup_retries: u8,
     claude_failure: Option<FailureCause>,
     claude_subagent_failed: bool,
@@ -179,6 +193,13 @@ impl Protocol {
             held: Vec::new(),
             usage: None,
             cause: None,
+            resets_at: None,
+            codex_reset: None,
+            codex_credits_depleted: false,
+            codex_clock_offset: None,
+            claude_rejections: HashMap::new(),
+            claude_pending_limit: None,
+            claude_failure_line: None,
             startup_retries: 0,
             claude_failure: None,
             claude_subagent_failed: false,
@@ -212,6 +233,82 @@ impl Protocol {
 
     pub fn usage(&self) -> Option<Usage> {
         self.usage.clone()
+    }
+
+    pub(super) fn usage_reset(&self) -> Option<u64> {
+        if self.cause != Some(FailureCause::UsageLimit) {
+            return None;
+        }
+        usage_reset::future(self.resets_at?, unix_seconds())
+    }
+
+    fn record_claude_rejection(&mut self, info: &Value) {
+        let meter = match info["rateLimitType"].as_str() {
+            Some("five_hour") => "five_hour",
+            Some("seven_day") => "seven_day",
+            Some("seven_day_overage_included") => "seven_day_overage_included",
+            Some("seven_day_opus") => "seven_day_opus",
+            Some("seven_day_sonnet") => "seven_day_sonnet",
+            Some("overage") => "overage",
+            _ => "",
+        };
+        let overage = matches!(
+            info["overageStatus"].as_str(),
+            Some("allowed" | "allowed_warning")
+        ) || info["isUsingOverage"] == true
+            || info["overageInUse"] == true;
+        match info["status"].as_str() {
+            Some("rejected") if !overage => {
+                let reset = (!meter.is_empty())
+                    .then(|| usage_reset::future(info["resetsAt"].as_u64()?, unix_seconds()))
+                    .flatten();
+                self.claude_rejections.insert(meter, reset);
+            }
+            Some("allowed" | "allowed_warning" | "rejected") if !meter.is_empty() => {
+                self.claude_rejections.remove(meter);
+            }
+            _ => {}
+        }
+    }
+
+    fn claude_reset(&self, line: Option<&(Option<String>, Option<u64>)>) -> Option<u64> {
+        if let Some(meter) = line.and_then(|(meter, _)| meter.as_deref()) {
+            return self
+                .claude_rejections
+                .get(meter)
+                .copied()
+                .flatten()
+                .or_else(|| line.and_then(|(_, reset)| *reset));
+        }
+        match self.claude_rejections.len() {
+            0 => line.and_then(|(_, reset)| *reset),
+            1 => self.claude_rejections.values().next().copied().flatten(),
+            _ => None,
+        }
+    }
+
+    fn finish_codex_failure(&mut self, error: &Value, current_turn: bool) {
+        self.cause = Some(codex_cause(error));
+        if self.cause != Some(FailureCause::UsageLimit) {
+            return;
+        }
+        let info = &error["codexErrorInfo"];
+        // The account snapshot explains this typed quota error, not a general 429.
+        if info != "usageLimitExceeded"
+            && !info.as_object().is_some_and(|fields| {
+                fields.len() == 1 && fields.contains_key("usageLimitExceeded")
+            })
+        {
+            return;
+        }
+        if !current_turn || self.codex_credits_depleted {
+            return;
+        }
+        let now = unix_seconds();
+        self.resets_at = self
+            .codex_clock_offset
+            .and_then(|offset| usage_reset::codex_error_reset(error, now, offset))
+            .or(self.codex_reset);
     }
 
     pub(super) fn answers_handshake(&self, value: &Value) -> bool {
@@ -837,6 +934,23 @@ impl Protocol {
         let method = value["method"].as_str().unwrap_or("");
         let params = &value["params"];
         let thread = params["threadId"].as_str().unwrap_or("");
+        if method == "account/rateLimits/updated" && value.get("id").is_none() {
+            // Unscoped account notifications belong to this invocation only once
+            // its native turn starts. Scoped notifications must agree as well.
+            if self.turn.is_some()
+                && (params["threadId"].is_null() || self.session.as_deref() == Some(thread))
+                && (params["turnId"].is_null() || self.turn.as_deref() == params["turnId"].as_str())
+            {
+                let snapshot = &params["rateLimits"];
+                self.codex_reset = usage_reset::codex_snapshot_reset(snapshot, unix_seconds());
+                self.codex_credits_depleted = usage_reset::codex_credits_depleted(snapshot);
+            }
+            return Ok(Step::default());
+        }
+        if method == "account/updated" && value.get("id").is_none() {
+            self.codex_reset = None;
+            self.codex_credits_depleted = false;
+        }
         let child = self.codex_children.get(thread);
         if child.is_none()
             && (method.starts_with("turn/")
@@ -1015,7 +1129,7 @@ impl Protocol {
                 );
                 if params["turn"]["status"] == "failed" {
                     check_authentication_error(&params["turn"]["error"])?;
-                    self.cause = Some(codex_cause(&params["turn"]["error"]));
+                    self.finish_codex_failure(&params["turn"]["error"], self.turn.is_some());
                 }
                 step.done = Some(match params["turn"]["status"].as_str() {
                     Some("completed") => Outcome::Completed,
@@ -1024,8 +1138,15 @@ impl Protocol {
                 });
             }
             "error" if params["willRetry"] != true => {
+                if (!params["threadId"].is_null() && self.session.as_deref() != Some(thread))
+                    || (self.turn.is_some()
+                        && !params["turnId"].is_null()
+                        && self.turn.as_deref() != params["turnId"].as_str())
+                {
+                    return Ok(step);
+                }
                 check_authentication_error(&params["error"])?;
-                self.cause = Some(codex_cause(&params["error"]));
+                self.finish_codex_failure(&params["error"], self.turn.is_some());
                 step.done = Some(Outcome::Failed);
             }
             _ => {}
@@ -1035,10 +1156,37 @@ impl Protocol {
 
     fn claude(&mut self, value: Value) -> Result<Step> {
         let mut step = Step::default();
+        if value["type"] == "rate_limit_event" {
+            let session = self
+                .session
+                .as_deref()
+                .or(self.request.native_session_id.as_deref());
+            if self.ready
+                && parent_tool(&value).is_none()
+                && let Some(id) = value["session_id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty() && id.len() <= 256)
+            {
+                if session == Some(id) {
+                    self.record_claude_rejection(&value["rate_limit_info"]);
+                } else if session.is_none() {
+                    // The first rate event can precede the session's binding.
+                    self.claude_pending_limit = Some((id.into(), value["rate_limit_info"].clone()));
+                }
+            }
+            return Ok(step);
+        }
         if let Some(id) = value["session_id"].as_str().filter(|id| !id.is_empty()) {
             let first = self.session.is_none();
             let event = self.bind(id)?;
             if first {
+                if let Some((_, info)) = self
+                    .claude_pending_limit
+                    .take()
+                    .filter(|(session, _)| session == id)
+                {
+                    self.record_claude_rejection(&info);
+                }
                 step.events.push(event);
             }
         }
@@ -1130,11 +1278,15 @@ impl Protocol {
                             .join("\n");
                         self.claude_failure =
                             Some(claude_cause(&value, &text, self.claude_gateway));
+                        self.claude_failure_line =
+                            usage_reset::claude_error_line(&value, &text, unix_seconds());
                     }
                     return Ok(step);
                 }
                 if parent_tool(&value).is_none() {
                     self.claude_failure = None;
+                    self.claude_failure_line = None;
+                    self.claude_rejections.clear();
                 }
                 // Each assistant message is one model request; the last one
                 // shows how full the session is.
@@ -1268,7 +1420,24 @@ impl Protocol {
                         } else {
                             value["result"].as_str().unwrap_or_default()
                         };
+                        let raw_line = (!matches!(
+                            value["terminal_reason"].as_str(),
+                            Some("aborted_streaming" | "aborted_tools")
+                        ))
+                        .then(|| value["result"].as_str())
+                        .flatten()
+                        .unwrap_or_default();
+                        let line = usage_reset::claude_error_line(&value, raw_line, unix_seconds());
                         let result_cause = claude_cause(&value, text, self.claude_gateway);
+                        let result_cause = if line.is_some()
+                            && matches!(
+                                result_cause,
+                                FailureCause::Unknown | FailureCause::RateLimited
+                            ) {
+                            FailureCause::UsageLimit
+                        } else {
+                            result_cause
+                        };
                         self.cause = Some(
                             if claude_api_error(&value) && result_cause != FailureCause::Unknown {
                                 result_cause
@@ -1285,6 +1454,15 @@ impl Protocol {
                                 FailureCause::Unknown
                             },
                         );
+                        if self.cause == Some(FailureCause::RateLimited)
+                            && self.claude_rejections.keys().any(|meter| !meter.is_empty())
+                        {
+                            self.cause = Some(FailureCause::UsageLimit);
+                        }
+                        if self.cause == Some(FailureCause::UsageLimit) {
+                            self.resets_at = self
+                                .claude_reset(line.as_ref().or(self.claude_failure_line.as_ref()));
+                        }
                         Outcome::Failed
                     },
                 );
@@ -1402,7 +1580,8 @@ fn claude_cause(value: &Value, text: &str, gateway: bool) -> FailureCause {
                 };
             }
             "token_revoked" if !gateway => return FailureCause::SignInRequired,
-            "rate_limit_error" => return FailureCause::RateLimited,
+            "usage_limit_reached" => return FailureCause::UsageLimit,
+            "rate_limit_error" | "rate_limit" => return FailureCause::RateLimited,
             "overloaded_error" => return FailureCause::Overloaded,
             "api_error"
             | "server_error"

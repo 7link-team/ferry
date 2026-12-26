@@ -69,6 +69,7 @@ fn reply(session: &str, text: &str) -> Vec<AgentStep> {
             outcome: Outcome::Completed,
             usage: None,
             cause: None,
+            resets_at: None,
         }),
     ]
 }
@@ -600,6 +601,7 @@ fn producing(session: &str, writes: &[(&str, &str)], text: &str) -> Vec<AgentSte
         outcome: Outcome::Completed,
         usage: None,
         cause: None,
+        resets_at: None,
     }));
     steps
 }
@@ -795,6 +797,7 @@ async fn resource_policy_checks_final_queued_events_before_persisting_them() {
                     outcome: Outcome::Completed,
                     usage: None,
                     cause: None,
+                    resets_at: None,
                 }),
             ],
         ),

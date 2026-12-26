@@ -1285,6 +1285,7 @@ async fn p1_commit_worktrees_wg9_text_stream_fenced_flush_and_plain_wire() {
                 outcome: Outcome::Completed,
                 usage: None,
                 cause: None,
+                resets_at: None,
             });
         }
         let original = inputs.iter().map(|e| json!(e)).collect::<Vec<_>>();

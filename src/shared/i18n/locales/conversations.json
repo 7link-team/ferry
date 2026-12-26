@@ -1,4 +1,5 @@
 {
+  "usageLimitReset": ["{{error}}. Resets at {{time}}.","{{error}}。重置时间为 {{time}}。","{{error}}。重設時間為 {{time}}。","{{error}}。リセット時刻は {{time}} です。","{{error}}. 초기화 시간은 {{time}}입니다.","{{error}}. Had ditetapkan semula pada {{time}}."],
   "conversationExecution.removalPending": ["Agent removal pending","智能体移除尚未完成","智慧體移除尚未完成","エージェントの削除は未完了です","에이전트 제거 대기 중","Pengalihan keluar ejen belum selesai"],
   "conversationExecution.continueRemoval": ["Continue removal","继续移除","繼續移除","削除を続ける","제거 계속","Teruskan pengalihan keluar"],
   "conversationExecution.cancelRemoval": ["Cancel removal","撤销移除","撤銷移除","削除を取り消す","제거 취소","Batalkan pengalihan keluar"],

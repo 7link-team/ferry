@@ -216,6 +216,7 @@
   "workflow.agentApproval": "智能体请求人工审批；该节点为无人值守只读运行，已终止。",
   "workflow.agentFailedCause": "智能体运行未完成：{cause}",
   "execution.cliFailed": "CLI 运行失败。原因：{cause}",
+  "execution.cliFailedWithReset": "CLI 运行失败。原因：{cause}。重置时间为 {resets_at}。",
   "workflow.agentCause.sign_in_required": "请在 Runner 主机上登录 CLI 后重试",
   "workflow.agentCause.organisation_denied": "组织拒绝访问模型服务",
   "workflow.agentCause.gateway_denied": "配置的网关或密钥被拒绝",

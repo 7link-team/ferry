@@ -37,6 +37,19 @@ lines.on('line', line => {
     }
     send({ id: 2, result: { turn: { id: 'fixture-turn' } } });
     send({ method: 'turn/started', params: { threadId: 'fixture-thread', turn: { id: 'fixture-turn' } } });
+    if (mode === 'usage-limit') {
+      // Synthetic quota report using the account notification shape in Orca.
+      const now = Math.floor(Date.now() / 1000);
+      send({ method: 'account/rateLimits/updated', params: { rateLimits: {
+        limitId: 'codex',
+        primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: now + 3600 },
+        secondary: { usedPercent: 50, windowDurationMins: 10080, resetsAt: now + 7200 },
+      } } });
+      send({ method: 'turn/completed', params: { threadId: 'fixture-thread', turn: {
+        id: 'fixture-turn', status: 'failed',
+        error: { codexErrorInfo: 'usageLimitExceeded', message: 'fixture-private' },
+      } } });
+    }
     if (mode === 'descendant') {
       const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { windowsHide: true, stdio: 'ignore' });
       send({ method: 'item/agentMessage/delta', params: { threadId: 'fixture-thread', turnId: 'fixture-turn', itemId: 'child', delta: String(child.pid) } });

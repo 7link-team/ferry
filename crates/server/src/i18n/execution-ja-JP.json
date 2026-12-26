@@ -216,6 +216,7 @@
   "workflow.agentApproval": "AI エージェントが承認を求めました。このノードは無人の読み取り専用実行のため停止しました。",
   "workflow.agentFailedCause": "AI エージェントの実行が完了しませんでした：{cause}",
   "execution.cliFailed": "CLI の実行に失敗しました。理由：{cause}",
+  "execution.cliFailedWithReset": "CLI の実行に失敗しました。理由：{cause}。リセット時刻は {resets_at} です。",
   "workflow.agentCause.sign_in_required": "Runner ホストで CLI にログインしてから再試行してください",
   "workflow.agentCause.organisation_denied": "組織がモデルサービスへのアクセスを拒否しました",
   "workflow.agentCause.gateway_denied": "設定されたゲートウェイまたはキーが拒否されました",

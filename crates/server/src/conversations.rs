@@ -545,10 +545,24 @@ fn public_decisions(t: &turns::Model) -> Value {
 pub(super) fn view_turn(t: &turns::Model) -> Value {
     let decisions = public_decisions(t);
     // The message identity lets the page offer the matching action (e.g. another host).
-    let error_key = crate::i18n::decode_stored(&t.error).map(|message| message.key);
-    json!({"id":Id::from(t.id),"state":t.state,"prompt":t.prompt,"purpose":t.purpose,"introduction_id":Id::from(t.introduction_id),"introduction_locale":t.introduction_locale,"attachments":serde_json::from_str::<Value>(&t.attachments).unwrap_or(json!([])),
-        "error":crate::i18n::render_stored(crate::i18n::current_locale(),&t.error),"error_key":error_key,"usage":serde_json::from_str::<Value>(&t.usage).ok().filter(|v|v.get("_sealed_text").is_none()).unwrap_or(Value::Null),"decisions":decisions,
-        "owner_id":Id::from(t.owner_id),"created_at":t.created_at,"updated_at":t.updated_at})
+    let mut error_message = crate::i18n::decode_stored(&t.error);
+    let resets_at = error_message.as_ref().and_then(run::cli_failure_reset);
+    if let Some(message) = error_message.as_mut().filter(|_| resets_at.is_some()) {
+        message.key = "execution.cliFailed".into();
+        message.params.remove("resets_at");
+    }
+    let locale = crate::i18n::current_locale();
+    let (error_key, error) = match error_message.as_ref() {
+        Some(message) => (Some(&message.key), crate::i18n::render(locale, message)),
+        None => (None, crate::i18n::render_stored(locale, &t.error)),
+    };
+    let mut view = json!({"id":Id::from(t.id),"state":t.state,"prompt":t.prompt,"purpose":t.purpose,"introduction_id":Id::from(t.introduction_id),"introduction_locale":t.introduction_locale,"attachments":serde_json::from_str::<Value>(&t.attachments).unwrap_or(json!([])),
+        "error":error,"error_key":error_key,"usage":serde_json::from_str::<Value>(&t.usage).ok().filter(|v|v.get("_sealed_text").is_none()).unwrap_or(Value::Null),"decisions":decisions,
+        "owner_id":Id::from(t.owner_id),"created_at":t.created_at,"updated_at":t.updated_at});
+    if let Some(at) = resets_at {
+        view["error_reset_at"] = json!(at);
+    }
+    view
 }
 /// How many items need the decision of this turn's owner: approvals still
 /// waiting in an active turn, plus ones whose turn ended before a decision and

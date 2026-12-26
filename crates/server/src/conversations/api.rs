@@ -263,6 +263,7 @@ async fn checkpoint(
                     outcome: Outcome::Completed,
                     usage,
                     cause: None,
+                    resets_at: None,
                 })
                 .map_err(|_| invalid())?,
                 created_at: db::now(),

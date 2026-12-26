@@ -813,6 +813,7 @@ mod tests {
                         ..Default::default()
                     }),
                     cause: None,
+                    resets_at: None,
                 },
             },
         ] {
