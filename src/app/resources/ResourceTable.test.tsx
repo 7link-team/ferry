@@ -112,11 +112,33 @@ it("keeps the 15-second default selectable, spins only the refresh icon and rese
     await act(async () => { await vi.advanceTimersByTimeAsync(20000); });
     expect(listResource).toHaveBeenCalledTimes(2);
     await act(async () => fail(new Error("Refresh failed")));
+    expect(element.textContent).toContain("Alpha");
     expect(element.querySelector('[role="timer"]')?.textContent).toBe("15s");
     await act(async () => [...element.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.trim() === "刷新")!.click());
     expect(listResource).toHaveBeenCalledTimes(3);
     expect(element.querySelector('[role="timer"]')?.textContent).toBe("15s");
   } finally { localStorage.removeItem("ferry.refresh.clock"); visibility.mockRestore(); vi.useRealTimers(); }
+});
+
+it("removes old rows when a changed query fails and retries the new query", async () => {
+  const config: ListConfig<{ id: string; name: string }> = {
+    resource: "sessions", rowKey: row => row.id,
+    columns: [{ key: "name", label: "Name" }], toolbar: { create: false },
+  };
+  const render = (conditions: Record<string, string>) => root.render(
+    <ResourceTable config={config} workspace="ops" permissions={new Set()} conditions={conditions} />,
+  );
+  await act(async () => render({ version: "1.0.0" }));
+  expect(element.querySelector("tbody")?.textContent).toContain("Alpha");
+  vi.mocked(listResource).mockRejectedValueOnce(new Error("Invalid version"));
+  await act(async () => render({ version: "1.0" }));
+  expect(element.textContent).not.toContain("Alpha");
+  expect(element.textContent).toContain("Invalid version");
+  const retry = [...element.querySelectorAll("button")].find(button => button.textContent === commonText("common.retry"))!;
+  await act(async () => retry.click());
+  expect(listResource).toHaveBeenLastCalledWith("ops", "sessions", expect.objectContaining({ version: "1.0" }), undefined, undefined);
+  expect(element.textContent).not.toContain("Invalid version");
+  expect(element.querySelector("tbody")?.textContent).toContain("Alpha");
 });
 it("shows refresh failures even when a remote page already contains rows, then recovers", async () => {
   const first = { items: [{ id: "1", name: "Repository" }], total: 0, page: 1, page_size: 50, has_more: true };

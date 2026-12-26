@@ -312,7 +312,8 @@ async fn open_workspace_inner(
     } else {
         "workspace"
     };
-    let script = shell_script(&url.origin(), &crate::release::shell_info(app));
+    let expected_origin = url.origin();
+    let script = shell_script(&expected_origin, &crate::release::shell_info(app));
     let blank = url::Url::parse("about:blank").unwrap();
     let (loaded, load) = tokio::sync::oneshot::channel();
     let loaded = Mutex::new(Some(loaded));
@@ -324,7 +325,7 @@ async fn open_workspace_inner(
                     && page.url().as_str() != "about:blank"
                     && let Some(loaded) = loaded.lock().unwrap().take()
                 {
-                    let _ = loaded.send(());
+                    let _ = loaded.send(page.url().clone());
                 }
             })
             .title("Ferry")
@@ -336,30 +337,52 @@ async fn open_workspace_inner(
         if let Some(previous) = previous.as_ref() {
             check_workspace_leave(previous).await?;
         }
-        workspace.navigate(url).map_err(|_| "navigation_failed")?;
-        if let Some(previous) = previous.as_ref() {
-            let document_loaded = async {
-                load.await.map_err(|_| "navigation_failed")?;
-                let (send, receive) = tokio::sync::oneshot::channel();
-                let send = Mutex::new(Some(send));
-                // WebView2 also reports completion for its opaque error page.
-                workspace
-                    .eval_with_callback("/^https?:\\/\\//.test(window.origin)", move |result| {
-                        if let Some(send) = send.lock().unwrap().take() {
-                            let _ = send.send(result == "true");
-                        }
-                    })
-                    .map_err(|_| "navigation_failed")?;
-                receive.await.map_err(|_| "navigation_failed")
-            };
-            if !matches!(
-                tokio::time::timeout(Duration::from_secs(15), document_loaded).await,
-                Ok(Ok(true))
-            ) {
+        let document_loaded = async {
+            if !local {
+                verify_remote_server(&url).await?;
+            }
+            workspace.navigate(url).map_err(|_| "navigation_failed")?;
+            if previous.is_none() {
+                // No working window depends on how long this page takes. The server answered as
+                // Ferry, and the bundled one already passed its instance identity check.
+                return Ok(());
+            }
+            let loaded = load.await.map_err(|_| "navigation_failed")?;
+            if !workspace_origin_matches(&expected_origin, &loaded) {
                 return Err("navigation_failed".into());
             }
+            let (send, receive) = tokio::sync::oneshot::channel();
+            let send = Mutex::new(Some(send));
+            let origin = serde_json::to_string(&loaded.origin().ascii_serialization()).unwrap();
+            // WebView2 also reports completion for its opaque error page.
+            workspace
+                .eval_with_callback(format!("window.origin === {origin}"), move |result| {
+                    if let Some(send) = send.lock().unwrap().take() {
+                        let _ = send.send(result == "true");
+                    }
+                })
+                .map_err(|_| "navigation_failed")?;
+            if matches!(receive.await, Ok(true)) {
+                Ok::<_, String>(())
+            } else {
+                Err("navigation_failed".into())
+            }
+        };
+        if !matches!(
+            tokio::time::timeout(Duration::from_secs(15), document_loaded).await,
+            Ok(Ok(()))
+        ) {
+            return Err("navigation_failed".into());
+        }
+        if let Some(previous) = previous.as_ref() {
             // The old page can acquire a draft or start an upload during loading.
             check_workspace_leave(previous).await?;
+            if !workspace
+                .url()
+                .is_ok_and(|loaded| workspace_origin_matches(&expected_origin, &loaded))
+            {
+                return Err("navigation_failed".into());
+            }
             close_workspace(app, previous).await?;
         }
         Ok::<_, String>(())
@@ -409,6 +432,37 @@ async fn open_workspace_inner(
         .and_then(|_| window.hide().map_err(|e| e.to_string()))
         .err();
     Ok(WorkspaceOpened { changed, error })
+}
+
+/// The selected origin, or the same host after its server moved the visitor from HTTP to HTTPS.
+fn workspace_origin_matches(expected: &url::Origin, loaded: &url::Url) -> bool {
+    let actual = loaded.origin();
+    if &actual == expected {
+        return true;
+    }
+    matches!(
+        (expected, &actual),
+        (
+            url::Origin::Tuple(from, host, 80),
+            url::Origin::Tuple(to, same, 443),
+        ) if from == "http" && to == "https" && host == same
+    )
+}
+
+async fn verify_remote_server(target: &url::Url) -> Result<(), String> {
+    let expected = target.origin();
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            if workspace_origin_matches(&expected, attempt.url()) && attempt.previous().len() < 10 {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }))
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|_| "navigation_failed")?;
+    crate::connection::verify_server(&client, target).await
 }
 
 async fn check_workspace_leave(previous: &tauri::WebviewWindow) -> Result<(), String> {
@@ -466,6 +520,82 @@ fn shell_script(origin: &url::Origin, info: &serde_json::Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacement_requires_the_selected_origin() {
+        let target = url::Url::parse("https://server.example.invalid/base").unwrap();
+        for (loaded, matches) in [
+            ("https://server.example.invalid/sign-in", true),
+            ("https://other.example.invalid/", false),
+            ("http://server.example.invalid/", false),
+            ("https://server.example.invalid:8443/", false),
+            ("about:blank", false),
+        ] {
+            assert_eq!(
+                workspace_origin_matches(&target.origin(), &url::Url::parse(loaded).unwrap()),
+                matches,
+                "{loaded}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_saved_http_address_may_move_to_https_on_the_same_host() {
+        let saved = url::Url::parse("http://server.example.invalid/").unwrap();
+        for (loaded, matches) in [
+            ("https://server.example.invalid/sign-in", true),
+            ("https://www.server.example.invalid/", false),
+            ("https://server.example.invalid:8443/", false),
+        ] {
+            assert_eq!(
+                workspace_origin_matches(&saved.origin(), &url::Url::parse(loaded).unwrap()),
+                matches,
+                "{loaded}"
+            );
+        }
+        let custom = url::Url::parse("http://server.example.invalid:8080/").unwrap();
+        let secure = url::Url::parse("https://server.example.invalid/").unwrap();
+        assert!(!workspace_origin_matches(&custom.origin(), &secure));
+    }
+
+    #[tokio::test]
+    async fn remote_switch_requires_a_successful_status_from_the_selected_origin() {
+        use std::io::{BufRead, BufReader, Write};
+        for (status, body, matches) in [
+            ("200 OK", r#"{"ok":true}"#, true),
+            ("200 OK", r#"{"ok":false}"#, false),
+            ("404 Not Found", r#"{"ok":true}"#, false),
+            ("200 OK", "<html>Error</html>", false),
+            (
+                "302 Found\r\nLocation: http://localhost:1/api/status",
+                "",
+                false,
+            ),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let target = url::Url::parse(&format!(
+                "http://{}/base?query#fragment",
+                listener.local_addr().unwrap()
+            ))
+            .unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut request = String::new();
+                BufReader::new(&stream).read_line(&mut request).unwrap();
+                assert!(request.starts_with("GET /base/api/status "));
+                write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            });
+            assert_eq!(
+                verify_remote_server(&target).await.is_ok(),
+                matches,
+                "{status} {body}"
+            );
+            server.join().unwrap();
+        }
+    }
 
     #[test]
     fn connection_selection_survives_reload_and_migrates_update_resume() {

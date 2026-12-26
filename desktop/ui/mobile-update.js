@@ -111,8 +111,9 @@ function validate({ status, body, retry }, target, channel, current) {
   const desktop = target.kind === 'desktop';
   const url = desktop ? null : 'https://github.com/7link-team/ferry/releases/tag/v' + next.value;
   if (target.kind === 'ios' || body.action !== (desktop ? 'desktop_updater' : 'release_page') || body.url !== url) throw 'legacy';
-  return compare(next,current) > 0
-    ? { key:'available', server, version:next.value, notes:body.notes, url }
+  const androidCode = ({ parts: [major, minor, patch] }) => major * 1_000_000 + minor * 1_000 + patch;
+  return compare(next,current) > 0 && (target.kind !== 'android' || androidCode(next) > androidCode(current))
+    ? { key:'available', server, version:next.value, notes:body.notes }
     : { key:'latest', server };
 }
 
@@ -218,12 +219,12 @@ export function setupNotices(getLocale, version, reset, openUpdater) {
   el('notice-action').onclick = async () => {
     if (!result.version) return;
     const id = generation;
-    const { version, url } = result;
+    const { version } = result;
     result = { key:'checking', server:result.server };
     render();
     try {
       if (mobile) {
-        window.open(url,'_blank','noopener,noreferrer');
+        await invoke('mobile_open_release_page', { version });
       } else await openUpdater(channel,version,() => generation === id);
       if (generation === id) result = { server:result.server };
     } catch {

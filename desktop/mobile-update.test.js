@@ -110,6 +110,44 @@ const target = { kind: 'desktop', os: 'windows', arch: 'x86_64', package: 'nsis'
 const response = { schema: 1, state: 'ok', server_version: '2.0.0', channel: 'alpha', target,
   latest: '1.1.0-alpha', build: null, notes: '<img src=x>', action: 'desktop_updater', url: null };
 const el = id => document.getElementById(id);
+
+async function androidNotice(latest) {
+  document.body.innerHTML = readFileSync('desktop/ui/index.html', 'utf8');
+  const target = { kind: 'android', os: 'android', arch: 'aarch64', package: 'tauri' };
+  const invoke = vi.fn(async command => {
+    if (command === 'client_updates') return { status: 200, body: {
+      ...response, target, channel: 'stable', latest, action: 'release_page',
+      url: 'https://github.com/7link-team/ferry/releases/tag/v' + latest,
+    } };
+  });
+  vi.stubGlobal('__MOBILE_CLIENT__', true);
+  vi.stubGlobal('__TAURI__', { core: { invoke } });
+  vi.stubGlobal('__CLIENT_TARGET__', target);
+  vi.stubGlobal('confirm', () => true);
+  const { setupNotices } = await import('./ui/mobile-update.js');
+  setupNotices(() => 'en-US', '1.0.0-alpha', () => {}).select('https://example.invalid', false);
+  el('notice-channel').value = 'stable';
+  el('notice-channel').dispatchEvent(new Event('change'));
+  return invoke;
+}
+
+test('Android notices hide stable releases with the installed version code', async () => {
+  await androidNotice('1.0.0');
+  await vi.waitFor(() => expect(el('notice-status').textContent).not.toMatch(/checking/i));
+  expect(el('notice-status').textContent).toMatch(/up to date/i);
+  expect(el('notice-action').hidden).toBe(true);
+});
+
+test('the Android release button invokes the native browser command with only the version', async () => {
+  const open = vi.fn();
+  vi.stubGlobal('open', open);
+  const invoke = await androidNotice('1.0.1');
+  await vi.waitFor(() => expect(el('notice-action').hidden).toBe(false));
+  await el('notice-action').onclick();
+  expect(invoke).toHaveBeenCalledWith('mobile_open_release_page', { version: '1.0.1' });
+  expect(open).not.toHaveBeenCalled();
+});
+
 async function desktop(body = response) {
   vi.resetModules();
   document.body.innerHTML = readFileSync('desktop/ui/index.html', 'utf8');
@@ -182,6 +220,11 @@ test.each([null, 'Could not save the connection'])('a checked desktop update sur
   invoke.mockRejectedValueOnce('navigation_confirmation').mockRejectedValueOnce('navigation_blocked');
   el('open').click();
   await vi.waitFor(() => expect(el('connection-error').textContent).toContain('无法关闭当前工作空间'));
+  expect(el('install-update').hidden).toBe(false);
+
+  invoke.mockRejectedValueOnce('navigation_confirmation').mockRejectedValueOnce('navigation_failed');
+  el('open').click();
+  await vi.waitFor(() => expect(el('connection-error').textContent).toContain('无法打开服务页面'));
   expect(el('install-update').hidden).toBe(false);
 
   invoke.mockRejectedValueOnce('navigation_confirmation').mockResolvedValueOnce({ changed: true, error });
@@ -263,13 +306,17 @@ test('mobile checks only the saved service, never starts an APK download, and va
   expect(invoke).toHaveBeenCalledWith('client_updates',{channel:'alpha',startup:true});
   expect(el('notice-action').hidden).toBe(false);
   expect(window.open).not.toHaveBeenCalled();
-  el('notice-action').click();
-  expect(window.open).toHaveBeenCalledWith(url,'_blank','noopener,noreferrer');
+  expect(invoke).not.toHaveBeenCalledWith('mobile_open_release_page', expect.anything());
+  await el('notice-action').onclick();
+  expect(invoke).toHaveBeenCalledWith('mobile_open_release_page', { version: body.latest });
+  expect(window.open).not.toHaveBeenCalled();
   invoke.mockResolvedValueOnce({status:200,body:{...body,url:url+'?redirect=1'}});
   el('notice-check').click();
   await vi.waitFor(() => expect(el('notice-status').textContent).toContain('cannot check'));
   expect(el('notice-action').hidden).toBe(true);
-  expect(invoke.mock.calls.some(([cmd])=>cmd.startsWith('mobile_'))).toBe(false);
+  expect(invoke.mock.calls.filter(([cmd])=>cmd.startsWith('mobile_'))).toEqual([
+    ['mobile_open_release_page', { version: body.latest }],
+  ]);
 });
 
 test('mobile shell binds the approved top document in either callback order and revokes on pagehide', () => {

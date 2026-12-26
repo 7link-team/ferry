@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { clientHeader, compareVersions, normalizeVersion, prepareReport, resetReport } from "../shared/api/clientInfo";
 import { checkWeb, verifyEntry } from "./ClientUpdates";
 import { canReload, registerSafety } from "../shared/api/updateSafety";
+import { api } from "../shared/api/api";
 
 const build = "a".repeat(64);
 const target = { kind: "web", os: "any", arch: "any", package: "web" };
@@ -33,6 +34,35 @@ describe("version and device contract", () => {
       device: "x".repeat(81), os: "Android", serial: "never" });
     expect(read()).toEqual({ kind: "android", version: "2.0.0", arch: "aarch64", os: "Android", language: expect.any(String) });
   });
+
+  it("omits the sign-in client report from an older mobile shell", async () => {
+    document.head.innerHTML = html;
+    vi.stubGlobal("__MOBILE_CLIENT__", true);
+    const fetch = vi.fn(async (_url: string, _options: RequestInit) => Response.json({}));
+    vi.stubGlobal("fetch", fetch);
+    await api("/sessions", { method: "POST" });
+    const [url, options] = fetch.mock.calls[0]!;
+    expect(url).toBe("/api/sessions");
+    expect(new Headers(options.headers).has("X-Client-Info")).toBe(false);
+  });
+});
+
+it("blocks leaving the desktop workspace for open dialogs and guards, except the update notice", () => {
+  const canLeave = () => window.dispatchEvent(new Event("client-shell:before-leave", { cancelable: true }));
+  const dialog = document.createElement("div");
+  dialog.setAttribute("role", "dialog");
+  document.body.append(dialog);
+  try {
+    expect(canLeave()).toBe(false);
+    dialog.setAttribute("data-client-updates", "");
+    expect(canLeave()).toBe(true);
+    dialog.setAttribute("role", "alertdialog");
+    expect(canLeave()).toBe(false);
+    dialog.setAttribute("role", "dialog");
+    const unregister = registerSafety(() => true);
+    try { expect(canLeave()).toBe(false); } finally { unregister(); }
+  } finally { dialog.remove(); }
+  expect(canLeave()).toBe(true);
 });
 
 it("reserves a cold report until success and resets on identity changes", () => {

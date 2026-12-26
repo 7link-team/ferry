@@ -5,9 +5,14 @@ const guards = new Map<() => boolean, string | undefined>();
 const listeners = new Set<() => void>();
 function notify() { listeners.forEach(listener => listener()); }
 
+function hasBlockingDialog() {
+  return !!document.querySelector('[role="dialog"]:not([data-client-updates]), [role="alertdialog"], dialog[open]');
+}
+
 window.addEventListener("client-shell:before-leave", event => {
   try {
     if (activitySnapshot().some(activity => !activity.done) ||
+        hasBlockingDialog() ||
         [...guards.keys()].some(blocked => blocked())) event.preventDefault();
   } catch { event.preventDefault(); }
 });
@@ -23,7 +28,7 @@ export function canReload() {
   try {
     if (activitySnapshot().some(activity => !activity.done)) return false;
     if (history.state && Object.keys(history.state).length) return false;
-    if (document.querySelector('[role="dialog"]:not([data-client-updates]), [role="alertdialog"], dialog[open]')) return false;
+    if (hasBlockingDialog()) return false;
     let covered = false;
     for (const [blocked, path] of guards) {
       if (blocked()) return false;

@@ -49,6 +49,8 @@ export function clientHeader() {
   try {
     if (window.top !== window) return;
     const shell = "__CLIENT_SHELL__" in window;
+    // Mobile shells released before this report carry only their marker; their version is unknown here.
+    if (!shell && "__MOBILE_CLIENT__" in window && window.__MOBILE_CLIENT__ === true) return;
     const info: Record<string, unknown> | null | undefined = shell ? window.__CLIENT_SHELL__ : browserInfo();
     if (!info || (shell && !["desktop", "android", "ios"].includes(String(info.kind)))) return;
     const version = normalizeVersion(info.version);

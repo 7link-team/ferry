@@ -13,31 +13,11 @@ fn target_url(input: &str) -> Result<url::Url, String> {
 }
 
 async fn verify_server(target: &url::Url) -> Result<(), String> {
-    let mut status_url = target.clone();
-    status_url.set_path(&format!(
-        "{}/api/status",
-        target.path().trim_end_matches('/')
-    ));
-    status_url.set_query(None);
-    status_url.set_fragment(None);
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .map_err(|_| "server_unavailable")?;
-    let response = client
-        .get(status_url)
-        .send()
-        .await
-        .map_err(|_| "server_unavailable")?;
-    if !response.status().is_success() {
-        return Err("invalid_server".into());
-    }
-    let status: serde_json::Value = response.json().await.map_err(|_| "invalid_server")?;
-    if status["ok"] == true {
-        Ok(())
-    } else {
-        Err("invalid_server".into())
-    }
+    crate::connection::verify_server(&client, target).await
 }
 
 fn local_document(actual: &url::Url, bundled: &url::Url) -> bool {
@@ -610,6 +590,8 @@ pub(crate) mod native {
                 connection_settings,
                 open_workspace,
                 crate::mobile_update::native::mobile_check_update,
+                #[cfg(target_os = "android")]
+                crate::mobile_update::native::mobile_open_release_page,
                 crate::mobile_update::native::mobile_install_update
             ])
             .run(context)

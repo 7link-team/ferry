@@ -86,6 +86,26 @@ pub(crate) fn canonical(input: &str) -> Option<Version> {
     .then_some(version)
 }
 
+fn android_version_code(version: &Version) -> u128 {
+    // Tauri's default Android version code ignores the release channel.
+    u128::from(version.major) * 1_000_000
+        + u128::from(version.minor) * 1_000
+        + u128::from(version.patch)
+}
+
+#[cfg(any(mobile, test))]
+pub(crate) fn android_update_available(current: &Version, next: &Version) -> bool {
+    next > current && android_version_code(next) > android_version_code(current)
+}
+
+#[cfg(any(mobile, test))]
+pub(crate) fn official_release_page(input: &str) -> Option<String> {
+    let version = canonical(input)?;
+    Some(format!(
+        "https://github.com/7link-team/ferry/releases/tag/v{version}"
+    ))
+}
+
 pub(crate) fn matches_channel(tag: &str, prerelease: bool, selected: &str) -> bool {
     tag.starts_with('v')
         && canonical(tag).is_some_and(|v| {
@@ -127,7 +147,7 @@ fn native_build(config: &tauri::Config) -> Option<String> {
                 code.to_string()
             } else {
                 let v = canonical(config.version.as_deref()?)?;
-                let code = v.major * 1_000_000 + v.minor * 1_000 + v.patch;
+                let code = android_version_code(&v);
                 if !(1..=2_100_000_000).contains(&code) {
                     return None;
                 }
@@ -405,14 +425,14 @@ pub(crate) async fn mobile_notice(
     let Some(current) = canonical(&window.app_handle().package_info().version.to_string()) else {
         return;
     };
-    if next <= current
+    if !android_update_available(&current, &next)
         || body["schema"] != 1
         || body["state"] != "ok"
         || body["target"] != t
         || body["channel"] != notice.channel
         || !matches_channel(&format!("v{next}"), !next.pre.is_empty(), &notice.channel)
         || body["action"] != "release_page"
-        || body["url"] != format!("https://github.com/7link-team/ferry/releases/tag/v{next}")
+        || body["url"].as_str() != official_release_page(&next.to_string()).as_deref()
         || !body
             .get("notes")
             .is_some_and(|n| n.is_null() || n.as_str().is_some_and(|s| s.chars().count() <= 2000))
@@ -442,6 +462,36 @@ pub(crate) async fn mobile_notice(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn android_requires_an_increasing_default_version_code() {
+        let current = canonical("0.20.0-alpha").unwrap();
+        for version in ["0.20.0-beta", "0.20.0"] {
+            assert!(!android_update_available(
+                &current,
+                &canonical(version).unwrap()
+            ));
+        }
+        assert!(android_update_available(
+            &current,
+            &canonical("0.20.1").unwrap()
+        ));
+        let current = canonical("1.0.1000").unwrap();
+        assert!(!android_update_available(
+            &current,
+            &canonical("1.1.0").unwrap()
+        ));
+    }
+
+    #[test]
+    fn official_release_page_is_built_only_from_a_canonical_version() {
+        assert_eq!(
+            official_release_page("v1.2.3-beta").as_deref(),
+            Some("https://github.com/7link-team/ferry/releases/tag/v1.2.3-beta")
+        );
+        for invalid in ["https://example.invalid", "1.2.3?query=1", "1.2.3-alpha.1"] {
+            assert!(official_release_page(invalid).is_none());
+        }
+    }
     #[test]
     fn changed_service_or_channel_revokes_pending_generation() {
         let checks = Checks::default();

@@ -247,7 +247,15 @@ pub(crate) mod native {
         if exact && candidate.is_none() {
             return Err("unsupported".into());
         }
-        let Some((release, asset, version)) = candidate.filter(|(_, _, version)| version > current)
+        let can_update = |version: &Version| {
+            if platform == "android" {
+                crate::release::android_update_available(current, version)
+            } else {
+                version > current
+            }
+        };
+        let Some((release, asset, version)) =
+            candidate.filter(|(_, _, version)| can_update(version))
         else {
             if !exact
                 && releases.iter().any(|release| {
@@ -258,7 +266,7 @@ pub(crate) mod native {
                             .strip_prefix('v')
                             .and_then(|value| Version::parse(value).ok())
                             .is_some_and(|version| {
-                                version > *current
+                                can_update(&version)
                                     && (channel.include_prereleases || version.pre.is_empty())
                             })
                 })
@@ -297,6 +305,26 @@ pub(crate) mod native {
             distribution,
         });
         Ok(info)
+    }
+
+    #[cfg(target_os = "android")]
+    #[tauri::command]
+    pub async fn mobile_open_release_page(
+        window: tauri::WebviewWindow,
+        version: String,
+    ) -> Result<(), String> {
+        crate::release::require_launcher(&window)?;
+        let url = crate::release::official_release_page(&version).ok_or("update_invalid")?;
+        let native = window.state::<Native>();
+        native
+            .0
+            .run_mobile_plugin_async::<serde_json::Value>(
+                "openReleasePage",
+                serde_json::json!({ "url": url }),
+            )
+            .await
+            .map_err(|_| "install_failed".to_string())?;
+        Ok(())
     }
 
     #[tauri::command]

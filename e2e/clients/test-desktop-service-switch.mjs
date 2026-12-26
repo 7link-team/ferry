@@ -34,8 +34,12 @@ async function listen(handler) {
   return { server, url: `http://127.0.0.1:${server.address().port}` };
 }
 
-function fixture(name, beforeDocument) {
+function fixture(name, beforeDocument, isFerry = true) {
   return listen(async (request, response) => {
+    if (isFerry && request.url === '/api/status') {
+      response.writeHead(200, { 'Content-Type': 'application/json' }).end('{"ok":true}');
+      return;
+    }
     if (request.url.startsWith('/api/')) {
       response.writeHead(404).end();
       return;
@@ -75,6 +79,8 @@ try {
     await delayedResponse.promise;
   });
   services.push(delayed.server);
+  const website = await fixture('Ordinary website', undefined, false);
+  services.push(website.server);
   const endpoint = await listen();
   const port = endpoint.server.address().port;
   await new Promise(resolve => endpoint.server.close(resolve));
@@ -152,6 +158,14 @@ try {
   await replacement.getByRole('heading', { name: 'Second service' }).waitFor();
   assert.equal(JSON.parse(await readFile(preferences, 'utf8')).server_url, second.url);
   console.log('PASS failed destination retains the working webview');
+
+  const recovery = replacement.locator('#recovery');
+  await replacement.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<div id="recovery" role="status">kept</div>'));
+  await connect(website.url, true);
+  assert.ok(await error.textContent(), 'an address without Ferry must be refused');
+  assert.equal(await recovery.textContent(), 'kept', 'the working page was reloaded');
+  assert.equal(JSON.parse(await readFile(preferences, 'utf8')).server_url, second.url);
+  console.log('PASS an ordinary website does not replace the working webview');
 
   const newDraft = replacement.getByRole('textbox', { name: 'Draft' });
   await connect(delayed.url, true, async () => {

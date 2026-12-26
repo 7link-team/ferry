@@ -5,6 +5,33 @@ pub struct Preferences {
     pub server_url: String,
 }
 
+pub(crate) async fn verify_server(
+    client: &reqwest::Client,
+    target: &url::Url,
+) -> Result<(), String> {
+    let mut status_url = target.clone();
+    status_url.set_path(&format!(
+        "{}/api/status",
+        target.path().trim_end_matches('/')
+    ));
+    status_url.set_query(None);
+    status_url.set_fragment(None);
+    let response = client
+        .get(status_url)
+        .send()
+        .await
+        .map_err(|_| "server_unavailable")?;
+    if !response.status().is_success() {
+        return Err("invalid_server".into());
+    }
+    let status: serde_json::Value = response.json().await.map_err(|_| "invalid_server")?;
+    if status["ok"] == true {
+        Ok(())
+    } else {
+        Err("invalid_server".into())
+    }
+}
+
 pub(crate) fn read_preferences(data: &Path) -> Result<Option<Preferences>, String> {
     // Prefer the durable selection; the marker also migrates older updater resumes.
     for name in ["connection.json", "update-resume.json"] {
