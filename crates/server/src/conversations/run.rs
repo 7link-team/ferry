@@ -2323,6 +2323,90 @@ mod write_tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires CONVERSATION_WORKTREES=1"]
+    async fn p2_worktree_text_tail_releases_at_block_end_before_tool() {
+        let (_dir, s, id) = seeded().await;
+        let (row, _, owner) = claim(&s, sent(&s, id, "tail").await)
+            .await
+            .unwrap()
+            .unwrap();
+        worktrees::tests::registered_tree(&s, id).await;
+        let mut wakes = s.subscribe_conversation(id.into());
+        let mut buffer = TextBuffer::default();
+        buffer
+            .push(&s, &row, &owner, delta("before /", None))
+            .await
+            .unwrap();
+        assert_eq!(wakes.recv().now_or_never(), Some(Some(WakeKind::Event)));
+        assert_eq!(history(&s, &row).await, vec![json!(delta("before ", None))]);
+        let page = super::super::history_page(&s.db, id, 0).await.unwrap();
+        assert_eq!(page["items"][0]["event"]["text"], "before ");
+        let reply = chat::Entity::find()
+            .filter(chat::Column::TurnId.eq(row.id))
+            .filter(chat::Column::Role.eq("assistant"))
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.prompt, "before ");
+
+        let complete = Event::Text {
+            item_id: "a".into(),
+            text: "before /".into(),
+            replace: true,
+            parent_item_id: None,
+        };
+        buffer
+            .push(&s, &row, &owner, complete.clone())
+            .await
+            .unwrap();
+        assert_eq!(wakes.recv().now_or_never(), Some(Some(WakeKind::Event)));
+        assert_eq!(
+            history(&s, &row).await,
+            vec![json!(delta("before ", None)), json!(complete)]
+        );
+        let page = super::super::history_page(&s.db, id, 0).await.unwrap();
+        assert_eq!(page["items"][1]["event"]["text"], "before /");
+        assert_eq!(
+            turns::Entity::find_by_id(row.id)
+                .one(&s.db)
+                .await
+                .unwrap()
+                .unwrap()
+                .usage,
+            "null"
+        );
+        let tool = Event::Tool {
+            item_id: "tool".into(),
+            name: "Read".into(),
+            input: None,
+            state: "running".into(),
+            duration_ms: None,
+            output: None,
+            parent_item_id: None,
+        };
+        buffer.push(&s, &row, &owner, tool.clone()).await.unwrap();
+        assert_eq!(history(&s, &row).await[2], json!(tool));
+
+        buffer
+            .push(&s, &row, &owner, delta("safe /so", Some("child")))
+            .await
+            .unwrap();
+        let secret = Event::Text {
+            item_id: "a".into(),
+            text: "safe /source".into(),
+            replace: true,
+            parent_item_id: Some("child".into()),
+        };
+        buffer.push(&s, &row, &owner, secret).await.unwrap();
+        assert!(!history(&s, &row).await.iter().any(|event| {
+            event["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("/so"))
+        }));
+    }
+
+    #[tokio::test]
     async fn p1_write_buffer_deadline_and_bytes() {
         let (_dir, s, id) = seeded().await;
         let (row, _, owner) = claim(&s, sent(&s, id, "clock").await)
