@@ -123,6 +123,7 @@ pub(super) fn request(runtime: Runtime) -> Request {
         provider: None,
         timezone: None,
         write_workdir: false,
+        native_questions: false,
     }
 }
 
@@ -1044,6 +1045,87 @@ fn claude_tool_decisions_preserve_input_and_never_grant_a_session() {
             );
         }
     }
+}
+
+#[test]
+fn claude_questions_answer_once_and_ignore_withdrawn_or_foreign_requests() {
+    let mut req = request(Runtime::Claude);
+    req.native_questions = true;
+    let mut p = protocol::Protocol::new(req, "current".into());
+    p.receive(json!({"type":"control_response","response":{"request_id":"initialize","subtype":"success"}})).unwrap();
+    p.receive(json!({"type":"system","session_id":"session"}))
+        .unwrap();
+    let original = json!({"questions":[
+        {"header":"Target","question":"Where?","options":[{"label":"Here","description":"Local"}]},
+        {"header":"Parts","question":"Which?","multiSelect":true,"options":[{"label":"One"},{"label":"Two"}]},
+        {"header":"Skip","question":"Optional?","options":[]}
+    ],"metadata":{"preserve":true}});
+    let ask = |id: &str| {
+        json!({"type":"control_request","request_id":id,"request":{
+            "subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"tool-1","input":original
+        }})
+    };
+    let first = p.receive(ask("native-1")).unwrap();
+    let Event::Approval {
+        request_id, tool, ..
+    } = &first.events[0]
+    else {
+        panic!()
+    };
+    assert_eq!(tool, "ferry_ask_user");
+    let id = request_id.clone();
+    assert!(
+        p.input(Input::Decision {
+            request_id: id.clone(),
+            allow: true
+        })
+        .is_err()
+    );
+    let answer = |request_id: &str| Input::QuestionAnswer {
+        request_id: request_id.into(),
+        answers: serde_json::from_value(json!([
+            {"text":"Elsewhere"},{"options":[0,1],"text":" Three "},{}
+        ]))
+        .unwrap(),
+    };
+    assert!(p.input(answer("previous:1")).unwrap().writes.is_empty());
+    let step = p.input(answer(&id)).unwrap();
+    let mut updated = original.clone();
+    updated["answers"] = json!({"Where?":"Elsewhere","Which?":["One","Two","Three"]});
+    assert_eq!(
+        step.writes,
+        vec![json!({"type":"control_response","response":{
+            "subtype":"success","request_id":"native-1","response":{
+                "behavior":"allow","updatedInput":updated,"toolUseID":"tool-1"
+            }
+        }})]
+    );
+    assert!(p.input(answer(&id)).unwrap().writes.is_empty());
+    let second = p.receive(ask("native-2")).unwrap();
+    let Event::Approval { request_id, .. } = &second.events[0] else {
+        panic!()
+    };
+    let withdrawn = p
+        .receive(json!({"type":"control_cancel_request","request_id":"native-2"}))
+        .unwrap();
+    assert!(withdrawn.writes.is_empty());
+    assert!(
+        matches!(&withdrawn.events[0], Event::Tool { item_id, name, state, .. }
+        if item_id == request_id && name == "approval" && state == "expired")
+    );
+    assert!(p.input(answer(request_id)).unwrap().writes.is_empty());
+}
+
+#[test]
+fn claude_native_question_fails_when_the_turn_has_no_human_input() {
+    let mut p = protocol::Protocol::new(request(Runtime::Claude), "unattended".into());
+    p.receive(json!({"type":"control_response","response":{"request_id":"initialize","subtype":"success"}})).unwrap();
+    p.receive(json!({"type":"system","session_id":"session"}))
+        .unwrap();
+    let result = p.receive(json!({"type":"control_request","request_id":"native","request":{
+        "subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"tool","input":{"questions":[]}
+    }}));
+    assert!(matches!(result, Err(error) if error.to_string().contains("human owner")));
 }
 
 #[test]

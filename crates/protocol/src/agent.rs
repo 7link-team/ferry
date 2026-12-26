@@ -207,6 +207,9 @@ pub struct Request {
     /// runner's setting. Absent for older servers and models without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timezone: Option<String>,
+    /// Enable native questions only for a turn with an eligible human owner.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub native_questions: bool,
     /// Unattended file production: with `Permission::ReadOnly`, the CLI may
     /// write only inside `cwd` (OS sandbox for Codex, path-scoped edit tools for
     /// Claude) and is never asked for approval. Sent only to Runners whose probe
@@ -228,11 +231,83 @@ pub enum Input {
         request_id: String,
         allow: bool,
     },
+    QuestionAnswer {
+        request_id: String,
+        answers: Vec<QuestionAnswer>,
+    },
     /// A message for the running turn. Sent only to Runners advertising
     /// `supports_agent_steer`: older Runners reject unknown inputs.
     Steer {
         text: String,
     },
+}
+
+/// Claude's questions as shown in Ferry's question card. Choices use their
+/// position in the original question so labels never have to act as IDs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NativeQuestions {
+    pub questions: Vec<NativeQuestion>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NativeQuestion {
+    pub header: String,
+    pub question: String,
+    #[serde(default, rename = "multiSelect")]
+    pub multi_select: bool,
+    pub options: Vec<NativeQuestionOption>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NativeQuestionOption {
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuestionAnswer {
+    #[serde(default)]
+    pub options: Vec<usize>,
+    #[serde(default)]
+    pub text: String,
+}
+
+impl NativeQuestions {
+    pub fn valid(&self) -> bool {
+        let bounded = |s: &str, limit| {
+            !s.trim().is_empty() && !s.contains('\0') && s.chars().count() <= limit
+        };
+        let mut keys = std::collections::HashSet::new();
+        (1..=6).contains(&self.questions.len())
+            && self.questions.iter().all(|q| {
+                bounded(&q.header, 120)
+                    && bounded(&q.question, 2048)
+                    && keys.insert(&q.question)
+                    && q.options.len() <= 6
+                    && q.options
+                        .iter()
+                        .all(|o| bounded(&o.label, 160) && o.description.len() <= 2048)
+            })
+            && serde_json::to_vec(self).is_ok_and(|data| data.len() <= 24 * 1024)
+    }
+
+    pub fn valid_answers(&self, answers: &[QuestionAnswer]) -> bool {
+        self.questions.len() == answers.len()
+            && answers
+                .iter()
+                .any(|a| !a.options.is_empty() || !a.text.trim().is_empty())
+            && self.questions.iter().zip(answers).all(|(q, a)| {
+                a.text.len() <= 4096
+                    && !a.text.contains('\0')
+                    && (q.multi_select || a.options.len() <= 1)
+                    && a.options.len() <= q.options.len()
+                    && a.options.iter().enumerate().all(|(i, &option)| {
+                        option < q.options.len() && !a.options[..i].contains(&option)
+                    })
+            })
+    }
 }
 
 /// What a finished tool produced, already clipped by the Runner.

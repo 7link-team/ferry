@@ -200,7 +200,12 @@ fn command_with(request: &Request, environment: &provision::Environment) -> Comm
             // so nothing can write elsewhere, and anything else is refused
             // without asking (dontAsk).
             let (tools, allowed) = claude_tools(request);
-            c.args(["--tools", tools, "--allowedTools", allowed]);
+            let tools = if request.native_questions && request.permission == Permission::OnRequest {
+                std::borrow::Cow::Owned(format!("{tools},AskUserQuestion"))
+            } else {
+                std::borrow::Cow::Borrowed(tools)
+            };
+            c.args(["--tools", tools.as_ref(), "--allowedTools", allowed]);
             if let Some(model) = &request.model {
                 c.arg("--model").arg(model);
             }

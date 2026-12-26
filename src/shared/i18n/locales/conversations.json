@@ -1495,6 +1495,8 @@
   "automaticApproval": ["Automatically approved", "已自动批准", "已自動批准", "自動承認済み", "자동 승인됨", "Diluluskan secara automatik"],
   "questionWaiting": ["Waiting for your response", "等待你的回复", "等待你的回覆", "回答を待っています", "답변 대기 중", "Menunggu jawapan anda"],
   "questionAnswered": ["Answered", "已回复", "已回覆", "回答済み", "답변 완료", "Dijawab"],
+  "nativeQuestionPaused": ["Turn paused", "本轮已暂缓", "本輪已暫緩", "ターンを保留しました", "턴이 보류됨", "Giliran dijeda"],
+  "nativeQuestionSubmitting": ["Sending your response", "正在发送你的回复", "正在傳送你的回覆", "回答を送信中", "답변 전송 중", "Sedang menghantar jawapan anda"],
   "questionPaused": ["Paused · resume when ready", "已暂缓 · 可稍后继续", "已暫緩 · 可稍後繼續", "保留中・後で再開できます", "보류됨 · 준비되면 재개", "Ditangguhkan · sambung apabila bersedia"],
   "questionAbandoned": ["This task was abandoned", "已放弃此项任务", "已放棄此項任務", "このタスクを中止しました", "이 작업을 포기했습니다", "Tugas ini telah dibatalkan"],
   "questionSuggestions": ["Suggested choices", "建议方案", "建議方案", "提案された選択肢", "제안된 선택지", "Pilihan yang dicadangkan"],

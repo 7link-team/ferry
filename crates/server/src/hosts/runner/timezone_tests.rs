@@ -73,6 +73,7 @@ async fn connect_runner(
         supports_resource_policy: false,
         timezone: "Asia/Tokyo".into(),
         supports_agent_steer: false,
+        supports_native_questions: false,
         supports_agent_worktree: false,
         supports_agent_worktree_recycle: false,
         installation_id: None,

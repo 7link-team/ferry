@@ -1114,6 +1114,7 @@ async fn on_runner(
         timezone: timezone.clone(),
         execution: None,
         write_workdir: files.is_some(),
+        native_questions: false,
     };
     if files.is_some() {
         let output = super::agent_files::join(&directory, super::agent_files::OUTPUT_DIR);
