@@ -7,7 +7,7 @@ import type { LiveEvent, RunNode } from "./run-tree";
 /** While something runs, poll twice a second; otherwise every three seconds. */
 export const FAST_POLL = 500;
 export const IDLE_POLL = 3000;
-/** While the change stream is open it signals news, so idle polling only backs it up. */
+/** Once the first event page arrives, polling only reconciles the snapshot. */
 export const STREAMED_POLL = 20000;
 const RUNNING = ["queued", "running", "stopping"];
 
@@ -17,8 +17,15 @@ export interface LiveOptions {
   /** Re-reads the conversation; on the first poll and whenever the revision changes. */
   load: (signal: AbortSignal) => Promise<void>;
   onEvents: (fresh: LiveEvent[]) => void;
+  onReset: () => void;
   /** The conversation is gone or no longer visible. */
   onLost: () => void;
+}
+interface EventPage {
+  items: LiveEvent[];
+  next: number;
+  has_more: boolean;
+  reset?: boolean;
 }
 interface LiveResponse {
   nodes?: RunNode[];
@@ -39,27 +46,109 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
   latest.current = options;
   useEffect(() => {
     let controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let revision: string | undefined | null = null;
-    // Pushed "changed" signals; polling stays as the fallback when absent.
-    let streamed = false;
     let stream: EventSource | undefined;
+    let poll: ReturnType<typeof setTimeout> | undefined;
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    let reconnect: ReturnType<typeof setTimeout> | undefined;
+    let tools: ReturnType<typeof setTimeout> | undefined;
+    let backoff = 1000;
+    let recovering = false;
+    let streamed = false;
+    let running = false;
+    let reading = false;
+    let pending = false;
+    let filling = false;
+    let fillThrough = 0;
+    let revision: string | undefined | null = null;
     let shown = "[]";
-    const take = (items: LiveEvent[], next: number) => {
+
+    function cancelReads() {
+      controller.abort();
+      controller = new AbortController();
+      reading = pending = filling = false;
+      fillThrough = 0;
+      clearTimeout(poll);
+      clearTimeout(tools);
+      tools = undefined;
+    }
+    function close() {
+      stream?.close();
+      stream = undefined;
+      streamed = false;
+      clearTimeout(watchdog);
+      clearTimeout(reconnect);
+      reconnect = undefined;
+      cancelReads();
+    }
+    function failure(cause: unknown) {
+      if (cause instanceof ApiError && [401, 403, 404].includes(cause.status) && !(cause.status === 401 && canResumeSession())) {
+        close();
+        recovering = true;
+        revision = null;
+        shown = "[]";
+        setNodes([]);
+        setTruncated(false);
+        latest.current.onLost();
+      }
+      setConnection(errorText(cause));
+    }
+
+    // Only the contiguous prefix counts. A page's next can be stale or beyond a hole.
+    function take(items: LiveEvent[], next: number) {
       const { cursor, onEvents } = latest.current;
-      const previous = cursor.current;
-      cursor.current = next;
-      const fresh = items.filter(event => event.sequence > previous);
+      const fresh: LiveEvent[] = [];
+      for (const item of items) {
+        if (item.sequence <= cursor.current) continue;
+        if (item.sequence !== cursor.current + 1) break;
+        cursor.current = item.sequence;
+        fresh.push(item);
+      }
       if (fresh.length) onEvents(fresh);
-    };
-    async function refresh(controller: AbortController) {
+      if (next > cursor.current) {
+        fillThrough = Math.max(fillThrough, next);
+        if (!filling) void fill();
+      }
+      return fresh;
+    }
+    async function fill() {
+      if (filling) return;
+      filling = true;
+      const { signal } = controller;
+      try {
+        while (true) {
+          const after = latest.current.cursor.current;
+          const page = await api<EventPage>(`${endpoint}/events?after=${after}`, { signal });
+          if (signal.aborted) return;
+          take(page.items, page.next);
+          const current = latest.current.cursor.current;
+          if (current === after || (!page.has_more && current >= fillThrough)) break;
+        }
+      } catch (cause) {
+        if (!signal.aborted) failure(cause);
+      } finally {
+        if (!signal.aborted) filling = false;
+      }
+    }
+    function schedule() {
+      clearTimeout(poll);
+      poll = setTimeout(refresh, streamed ? STREAMED_POLL : running ? FAST_POLL : IDLE_POLL);
+    }
+    async function refresh() {
       if (document.hidden) return;
-      let delay = streamed ? STREAMED_POLL : IDLE_POLL;
+      clearTimeout(tools);
+      tools = undefined;
+      if (reading) {
+        pending = true;
+        return;
+      }
+      reading = true;
+      clearTimeout(poll);
       const { signal } = controller;
       try {
         const live = await api<LiveResponse>(`${endpoint}/live?after=${latest.current.cursor.current}`, { signal });
         if (signal.aborted) return;
         const active = live.nodes ?? [];
+        running = active.some(node => RUNNING.includes(node.state));
         // An unchanged answer keeps the same array, so nothing re-renders.
         const shape = JSON.stringify(active);
         if (shape !== shown) {
@@ -67,55 +156,99 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
           setNodes(active);
         }
         setTruncated(!!live.truncated);
-        if (active.some(node => RUNNING.includes(node.state))) delay = FAST_POLL;
         if (live.revision !== revision) {
           await latest.current.load(signal);
           if (signal.aborted) return;
           revision = live.revision;
         }
         take(live.items ?? [], live.next);
-        let more = live.has_more;
-        while (more && !signal.aborted) {
-          const page = await api<{ items: LiveEvent[]; next: number; has_more: boolean }>(
-            `${endpoint}/events?after=${latest.current.cursor.current}`, { signal });
-          if (signal.aborted) return;
-          take(page.items, page.next);
-          more = page.has_more;
-        }
+        if (live.has_more) void fill();
         setConnection("");
-      } catch (cause) {
-        if (signal.aborted) return;
-        if (cause instanceof ApiError && [401, 403, 404].includes(cause.status) && !(cause.status === 401 && canResumeSession())) {
-          revision = null;
-          shown = "[]";
-          setNodes([]);
-          latest.current.onLost();
+        if (!stream && typeof EventSource !== "undefined" && reconnect === undefined) {
+          reconnect = setTimeout(connect, backoff);
+          backoff = Math.min(30000, backoff * 2);
         }
-        setConnection(errorText(cause));
+      } catch (cause) {
+        if (!signal.aborted) failure(cause);
       } finally {
-        if (!signal.aborted && !document.hidden) timer = setTimeout(() => void refresh(controller), delay);
+        if (!signal.aborted) {
+          reading = false;
+          if (pending) {
+            pending = false;
+            void refresh();
+          } else schedule();
+        }
       }
     }
-    const resume = () => {
-      controller.abort();
-      clearTimeout(timer);
-      controller = new AbortController();
-      void refresh(controller);
-    };
-    const stop = watchPageResume(resume);
-    if (!document.hidden) void refresh(controller);
-    if (typeof EventSource !== "undefined") {
-      stream = new EventSource(`/api${endpoint}/changes`, { withCredentials: true });
-      stream.addEventListener("ready", () => { streamed = true; });
-      stream.addEventListener("changed", () => { streamed = true; if (!document.hidden) resume(); });
-      // The browser reconnects by itself; poll at the normal pace meanwhile.
-      stream.onerror = () => { streamed = false; };
+
+    function connect() {
+      reconnect = undefined;
+      if (document.hidden || typeof EventSource === "undefined") return;
+      const source = new EventSource(`/api${endpoint}/changes?after=${latest.current.cursor.current}`, { withCredentials: true });
+      stream = source;
+      recovering = false;
+      const dropped = () => {
+        if (stream !== source) return;
+        close();
+        recovering = true;
+        void refresh();
+      };
+      const arm = () => {
+        clearTimeout(watchdog);
+        watchdog = setTimeout(dropped, 25000);
+      };
+      arm();
+      source.onerror = dropped;
+      source.addEventListener("ready", event => {
+        if (stream !== source) return;
+        if (streamed) arm();
+        if (event.data !== revision) void refresh();
+      });
+      source.addEventListener("ping", () => {
+        if (stream === source && streamed) arm();
+      });
+      source.addEventListener("changed", () => {
+        if (stream !== source) return;
+        if (streamed) arm();
+        void refresh();
+      });
+      source.addEventListener("events", event => {
+        if (stream !== source) return;
+        const page: EventPage = JSON.parse(event.data);
+        arm();
+        if (!streamed) {
+          streamed = true;
+          backoff = 1000;
+          if (page.reset) {
+            cancelReads();
+            revision = null;
+            latest.current.cursor.current = 0;
+            latest.current.onReset();
+            void refresh();
+            return;
+          }
+          if (!reading) schedule();
+        } else if (page.reset) return;
+        const fresh = take(page.items, page.next);
+        if (tools === undefined && fresh.some(item => item.event.type !== "text")) {
+          tools = setTimeout(refresh, 2000);
+        }
+      });
     }
+    const resume = () => {
+      // A read suspended by sleep or a lost network may never answer.
+      cancelReads();
+      if (!stream && !recovering) connect();
+      void refresh();
+    };
+    const hide = () => { if (document.hidden) close(); };
+    const stop = watchPageResume(resume);
+    document.addEventListener("visibilitychange", hide);
+    if (!document.hidden) resume();
     return () => {
-      stream?.close();
       stop();
-      controller.abort();
-      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", hide);
+      close();
     };
   }, [endpoint]);
   return { nodes, connection, truncated };

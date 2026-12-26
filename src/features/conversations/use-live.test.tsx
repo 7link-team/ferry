@@ -1,4 +1,5 @@
-import { act, useRef } from "react";
+import { act } from "react";
+import * as session from "../../shared/api/session";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as apiModule from "../../shared/api/api";
@@ -10,12 +11,18 @@ let host: HTMLDivElement;
 let hidden: ReturnType<typeof vi.fn<() => boolean>>;
 beforeEach(() => {
   vi.useFakeTimers();
+  FakeStream.last = undefined;
+  vi.stubGlobal("EventSource", FakeStream);
+  cursor.current = 0;
+  received.length = 0;
+  lost.mockClear();
+  reset.mockClear();
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   hidden = vi.fn(() => false);
   vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden());
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.useRealTimers(); });
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 const running: RunNode = {
   id: "turn:1", kind: "turn", parent: null, root_message_id: "1", turn_id: "1", agent_name: "A", state: "running",
@@ -31,9 +38,14 @@ function mockLive(state: { nodes: RunNode[]; revision: string; truncated?: boole
 }
 const lives = (mock: ReturnType<typeof mockLive>) => mock.mock.calls.filter(([path]) => String(path).includes("/live?")).length;
 
-function Probe({ load }: { load: () => Promise<void> }) {
-  const cursor = useRef(0);
-  const { nodes, truncated } = useLive("/api/w/conversations/2", { cursor, load, onEvents: () => {}, onLost: () => {} });
+const cursor = { current: 0 };
+const received: number[] = [];
+const reset = vi.fn(() => { received.length = 0; });
+const lost = vi.fn();
+function Probe({ load, id = 2 }: { load: () => Promise<void>; id?: number }) {
+  const { nodes, truncated } = useLive(`/w/conversations/${id}`, {
+    cursor, load, onEvents: fresh => received.push(...fresh.map(item => item.sequence)), onLost: lost, onReset: reset,
+  });
   return <span data-nodes={nodes.length} data-truncated={String(truncated)} />;
 }
 
@@ -60,6 +72,7 @@ it("does not poll while hidden and refreshes at once on pageshow", async () => {
   await act(async () => root.render(<Probe load={async () => {}} />));
   await advance(10_000);
   expect(lives(mock)).toBe(0);
+  expect(FakeStream.last).toBeUndefined();
   hidden.mockReturnValue(false);
   await act(async () => { window.dispatchEvent(new Event("pageshow")); });
   expect(lives(mock)).toBe(1);
@@ -92,44 +105,260 @@ it("reports when the server left nodes out", async () => {
 
 class FakeStream {
   static last: FakeStream | undefined;
-  listeners = new Map<string, () => void>();
+  listeners = new Map<string, (message: MessageEvent) => void>();
   onerror: (() => void) | null = null;
   closed = false;
   constructor(public url: string) { FakeStream.last = this; }
-  addEventListener(name: string, listener: () => void) { this.listeners.set(name, listener); }
-  emit(name: string) { this.listeners.get(name)?.(); }
+  addEventListener(name: string, listener: (message: MessageEvent) => void) { this.listeners.set(name, listener); }
+  emit(name: string, data = "") { this.listeners.get(name)?.(new MessageEvent(name, { data })); }
+  send(page: object) { this.emit("events", JSON.stringify(page)); }
   close() { this.closed = true; }
 }
 
-it("polls slowly while the change stream is open and refreshes when it signals", async () => {
-  vi.stubGlobal("EventSource", FakeStream);
-  try {
-    const state = { nodes: [] as RunNode[], revision: "a" };
-    const mock = mockLive(state);
-    const load = vi.fn(async () => {});
-    await act(async () => root.render(<Probe load={load} />));
-    const stream = FakeStream.last!;
-    expect(stream.url).toBe("/api/api/w/conversations/2/changes");
-    await act(async () => stream.emit("ready"));
-    await advance(3100);
-    const settled = lives(mock);
-    await advance(6000);
-    expect(lives(mock)).toBe(settled);
-    state.revision = "b";
-    await act(async () => stream.emit("changed"));
-    await advance(10);
-    expect(lives(mock)).toBe(settled + 1);
-    expect(load).toHaveBeenCalledTimes(2);
-    // A dropped stream falls back to the normal idle pace.
+const page = (...ids: number[]) => ({
+  items: ids.map(sequence => ({ sequence, turn_id: "1", event: { type: "text" } })),
+  next: ids.at(-1) ?? 0, has_more: false,
+});
+function hold(mock: ReturnType<typeof mockLive>) {
+  let finish!: (value: object) => void;
+  mock.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  return (value: object) => act(async () => finish(value));
+}
+async function mount(load = vi.fn(async () => {})) {
+  await act(async () => root.render(<Probe load={load} />));
+  return FakeStream.last!;
+}
+
+it("keeps legacy polling through ready and ping until the first page", async () => {
+  const state = { nodes: [running], revision: "a" };
+  const mock = mockLive(state);
+  const stream = await mount();
+  expect(stream.url).toBe("/api/w/conversations/2/changes?after=0");
+  await act(async () => stream.emit("ready", "a"));
+  await advance(1000);
+  expect(lives(mock)).toBe(3);
+  state.nodes = [];
+  await advance(3500);
+  expect(lives(mock)).toBe(5);
+  await advance(15000);
+  stream.emit("ping");
+  await advance(5499);
+  expect(stream.closed).toBe(false);
+  await advance(1);
+  expect(stream.closed).toBe(true);
+});
+
+it("checks running snapshots every 20s during text pushes and times out 25s after ping", async () => {
+  const mock = mockLive({ nodes: [running], revision: "a" });
+  const stream = await mount();
+  await act(async () => stream.send(page()));
+  await advance(10000);
+  await act(async () => stream.send(page(1, 2)));
+  await advance(9999);
+  expect(lives(mock)).toBe(1);
+  await advance(1);
+  expect(lives(mock)).toBe(2);
+  stream.emit("ping");
+  await advance(24999);
+  expect(stream.closed).toBe(false);
+  await advance(1);
+  expect(stream.closed).toBe(true);
+  const count = lives(mock);
+  await advance(500);
+  expect(lives(mock)).toBe(count + 1);
+});
+
+it("coalesces mixed tool updates within two seconds without delaying changed", async () => {
+  const mock = mockLive({ nodes: [], revision: "a" });
+  const stream = await mount();
+  const tool = (id: number) => {
+    const batch = page(id, id + 1);
+    batch.items[1]!.event.type = "tool";
+    stream.send(batch);
+  };
+  await act(async () => tool(1));
+  await advance(2000);
+  const before = lives(mock);
+  expect(before).toBe(2);
+  await act(async () => { tool(3); tool(5); });
+  await advance(1999);
+  expect(lives(mock) - before).toBeLessThanOrEqual(1);
+  await advance(1);
+  expect(lives(mock)).toBe(before + 1);
+  await act(async () => stream.emit("changed", "b"));
+  expect(lives(mock)).toBe(before + 2);
+});
+
+it("compares reconnect ready with the applied revision and queues one read while busy", async () => {
+  const state = { nodes: [], revision: "a" };
+  const mock = mockLive(state);
+  const load = vi.fn(async () => {});
+  const old = await mount(load);
+  await act(async () => old.onerror?.());
+  await advance(1000);
+  const stream = FakeStream.last!;
+  expect(stream).not.toBe(old);
+  const before = lives(mock);
+  const finish = hold(mock);
+  await act(async () => stream.emit("ready", "b"));
+  expect(lives(mock)).toBe(before + 1);
+  await act(async () => { stream.emit("changed", "c"); stream.emit("changed", "d"); });
+  expect(mock.mock.calls.at(-1)![1]?.signal?.aborted).toBe(false);
+  expect(lives(mock)).toBe(before + 1);
+  state.revision = "d";
+  await finish({ ...page(), revision: "b" });
+  expect(lives(mock)).toBe(before + 2);
+  expect(load).toHaveBeenCalledTimes(3);
+});
+
+it("ignores old sequences and never resets on a slow live next", async () => {
+  const mock = mockLive({ nodes: [], revision: "a" });
+  const finish = hold(mock);
+  const stream = await mount();
+  await act(async () => stream.send(page(1, 1, 2, 3)));
+  await advance(3000);
+  await finish({ ...page(1), revision: "a" });
+  expect(cursor.current).toBe(3);
+  await act(async () => stream.emit("changed", "b"));
+  expect(mock.mock.calls.at(-1)![0]).toMatch(/live\?after=3$/);
+  expect(reset).not.toHaveBeenCalled();
+  expect(received).toEqual([1, 2, 3]);
+});
+
+it("stops at the first hole and shares one paginated repair across repeated pushes", async () => {
+  const mock = mockLive({ nodes: [], revision: "a" });
+  const stream = await mount();
+  const finish = hold(mock);
+  await act(async () => { stream.send(page(1, 3, 4)); stream.send(page(4)); });
+  expect(received).toEqual([1]);
+  expect(mock).toHaveBeenCalledTimes(2);
+  expect(mock.mock.calls[1]![0]).toMatch(/events\?after=1$/);
+  mock.mockResolvedValueOnce(page(3, 4) as never);
+  await finish({ ...page(2), has_more: true });
+  expect(mock.mock.calls[2]![0]).toMatch(/events\?after=2$/);
+  expect(received).toEqual([1, 2, 3, 4]);
+});
+
+it("resets once on the current first page, aborting the older snapshot", async () => {
+  cursor.current = 9;
+  const mock = mockLive({ nodes: [], revision: "a" });
+  const finish = hold(mock);
+  const load = vi.fn(async () => {});
+  const stream = await mount(load);
+  const rewind = { ...page(), next: 2, reset: true };
+  mock.mockResolvedValueOnce({ ...page(1, 2), revision: "b" } as never);
+  await act(async () => stream.send(rewind));
+  await act(async () => stream.send(rewind));
+  expect(reset).toHaveBeenCalledTimes(1);
+  expect(mock.mock.calls.map(([url]) => url)).toEqual(["/w/conversations/2/live?after=9", "/w/conversations/2/live?after=0"]);
+  await finish({ ...page(3), nodes: [running], revision: "old" });
+  expect(received).toEqual([1, 2]);
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(host.querySelector("span")!.dataset.nodes).toBe("0");
+});
+
+it("closes on hide and rejects old callbacks and repairs after resume, switch and unmount", async () => {
+  const mock = mockLive({ nodes: [], revision: "a" });
+  const old = await mount();
+  const finish = hold(mock);
+  await act(async () => old.send(page(1, 3)));
+  hidden.mockReturnValue(true);
+  await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+  expect(old.closed).toBe(true);
+  await advance(30000);
+  expect(mock).toHaveBeenCalledTimes(2);
+  hidden.mockReturnValue(false);
+  await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+  const resumed = FakeStream.last!;
+  expect(resumed.url).toMatch(/after=1$/);
+  await finish(page(2));
+  await act(async () => { old.send({ ...page(), reset: true }); old.send(page(2)); old.onerror?.(); });
+  expect(reset).not.toHaveBeenCalled();
+  expect(resumed.closed).toBe(false);
+  const switched = hold(mock);
+  await act(async () => resumed.emit("changed", "b"));
+  await act(async () => root.render(<Probe id={3} load={async () => {}} />));
+  await switched(page(2));
+  expect(resumed.closed).toBe(true);
+  const current = FakeStream.last!;
+  const unmounted = hold(mock);
+  await act(async () => current.emit("changed", "c"));
+  await act(async () => root.render(null));
+  await unmounted(page(2));
+  current.send(page(2));
+  expect(current.closed).toBe(true);
+  expect(received).toEqual([1]);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("waits for live recovery after a renewable 401 and backs off from 1 to 30s", async () => {
+  vi.spyOn(session, "canResumeSession").mockReturnValue(true);
+  const mock = mockLive({ nodes: [], revision: "a" });
+  let stream = await mount();
+  mock.mockRejectedValueOnce(new apiModule.ApiError("renew", 401));
+  await act(async () => stream.onerror?.());
+  await advance(3000);
+  expect(lost).not.toHaveBeenCalled();
+  for (const delay of [1, 2, 4, 8, 16, 30, 30]) {
+    await advance(delay * 1000 - 1);
+    expect(FakeStream.last).toBe(stream);
+    await advance(1);
+    expect(FakeStream.last).not.toBe(stream);
+    stream = FakeStream.last!;
     await act(async () => stream.onerror?.());
-    await advance(20000);
-    const after = lives(mock);
-    await advance(3100);
-    expect(lives(mock)).toBe(after + 1);
-    await act(async () => root.unmount());
-    root = createRoot(host);
-    expect(stream.closed).toBe(true);
-  } finally {
-    vi.unstubAllGlobals();
   }
+});
+
+it.each([401, 403, 404])("closes and clears on final %i", async status => {
+  vi.spyOn(session, "canResumeSession").mockReturnValue(false);
+  const mock = mockLive({ nodes: [], revision: "a" });
+  const stream = await mount();
+  mock.mockRejectedValueOnce(new apiModule.ApiError("lost", status));
+  await act(async () => stream.emit("changed", "b"));
+  expect(stream.closed).toBe(true);
+  expect(lost).toHaveBeenCalledTimes(1);
+  stream.send(page(1));
+  expect(received).toEqual([]);
+});
+
+it("repairs a live hole and catches a later push beyond the repair's snapshot", async () => {
+  const mock = mockLive({ nodes: [], revision: "a" });
+  mock.mockResolvedValueOnce({ ...page(1, 3), revision: "a" } as never);
+  const finish = hold(mock);
+  const stream = await mount();
+  expect(received).toEqual([1]);
+  await act(async () => stream.send(page(5)));
+  expect(mock).toHaveBeenCalledTimes(2);
+  mock.mockResolvedValueOnce(page(4, 5) as never);
+  await finish(page(2, 3));
+  expect(received).toEqual([1, 2, 3, 4, 5]);
+  expect(mock.mock.calls[2]![0]).toMatch(/events\?after=3$/);
+});
+
+it("drops a silent proxy even without ready and ignores its delayed snapshot and reset", async () => {
+  const mock = mockLive({ nodes: [], revision: "a" });
+  const finish = hold(mock);
+  const stream = await mount();
+  await advance(24999);
+  expect(stream.closed).toBe(false);
+  await advance(1);
+  expect(stream.closed).toBe(true);
+  await finish({ ...page(1), revision: "stale" });
+  stream.send({ ...page(), reset: true });
+  expect(received).toEqual([]);
+  expect(reset).not.toHaveBeenCalled();
+  expect(lives(mock)).toBe(2);
+});
+
+it("does not bypass recovery backoff on session renewal", async () => {
+  vi.spyOn(session, "canResumeSession").mockReturnValue(true);
+  const mock = mockLive({ nodes: [], revision: "a" });
+  const stream = await mount();
+  mock.mockRejectedValueOnce(new apiModule.ApiError("renew", 401));
+  await act(async () => stream.onerror?.());
+  await act(async () => { window.dispatchEvent(new Event("session:renewed")); });
+  await advance(999);
+  expect(FakeStream.last).toBe(stream);
+  await advance(1);
+  expect(FakeStream.last).not.toBe(stream);
 });
