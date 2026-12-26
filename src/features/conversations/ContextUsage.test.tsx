@@ -1,6 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { ContextUsage, contextUsage } from "./ContextUsage";
+import { StepRow } from "./StepRow";
+import { stepSummary } from "./run-tree";
 
 const usage = (context_tokens?: number, context_window?: number) => ({ input_tokens: 1, output_tokens: 1, ...(context_tokens ? { context_tokens } : {}), ...(context_window ? { context_window } : {}) });
 const turn = (state: string, value: ReturnType<typeof usage> | null, purpose?: string) => ({ state, usage: value, purpose });
@@ -21,4 +23,13 @@ it("warns near the limit and may read above it", () => {
   const over = renderToStaticMarkup(<ContextUsage turns={[turn("completed", usage(1100, 1000))]} />);
   expect(over).toContain('data-context-usage="110"');
   expect(over).toContain("amber");
+});
+
+it("names a compaction and shows the sizes only when they were reported", () => {
+  expect(stepSummary("compaction", { before: 379084, after: 26013 })).toBe(`${(379084).toLocaleString()} → ${(26013).toLocaleString()}`);
+  expect(stepSummary("compaction", { before: 5, after: null })).toBe("5");
+  expect(stepSummary("compaction", undefined)).toBe("");
+  const row = renderToStaticMarkup(<StepRow endpoint="/x" entry={{ kind: "step", itemId: "c", name: "compaction", summary: "", state: "finished" }} />);
+  expect(row).toContain("Earlier content was shortened");
+  expect(row).not.toContain(">compaction<");
 });
