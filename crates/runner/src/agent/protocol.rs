@@ -8,6 +8,7 @@ use ferry_protocol::agent::{
 use serde_json::{Value, json};
 use std::collections::HashMap;
 mod acp;
+mod claude_text;
 mod pi;
 mod usage_reset;
 
@@ -139,6 +140,7 @@ pub(super) struct Protocol {
     ready: bool,
     pending: HashMap<String, Pending>,
     streamed: HashMap<String, String>,
+    claude_text: claude_text::TextBlocks,
     /// Tools in flight: when each started and its name, for completion events.
     started: HashMap<String, (std::time::Instant, String)>,
     /// Codex sub-agent threads, each mapped to the call that spawned it.
@@ -186,6 +188,7 @@ impl Protocol {
             ready: false,
             pending: HashMap::new(),
             streamed: HashMap::new(),
+            claude_text: claude_text::TextBlocks::default(),
             started: HashMap::new(),
             codex_children: HashMap::new(),
             thoughts: 0,
@@ -673,7 +676,13 @@ impl Protocol {
         let kind = item["type"].as_str().unwrap_or("");
         if kind == "agentMessage" && method == "item/completed" {
             let text = item["text"].as_str().unwrap_or("");
-            if self.streamed.remove(id).as_deref() != Some(text) {
+            let flush_tail = self.request.execution.is_some()
+                && self
+                    .request
+                    .resource_policy
+                    .as_ref()
+                    .is_none_or(|p| p.agent_turn_output_bytes.is_none());
+            if self.streamed.remove(id).as_deref() != Some(text) || flush_tail {
                 step.events.push(self.text(id, text, true));
             }
             return Ok(step);
@@ -1156,6 +1165,9 @@ impl Protocol {
 
     fn claude(&mut self, value: Value) -> Result<Step> {
         let mut step = Step::default();
+        if value["type"] == "stream_event" && (!self.ready || parent_tool(&value).is_some()) {
+            return Ok(step);
+        }
         if value["type"] == "rate_limit_event" {
             let session = self
                 .session
@@ -1191,6 +1203,7 @@ impl Protocol {
             }
         }
         match value["type"].as_str() {
+            Some("stream_event") => step.events.extend(self.claude_text.partial(&value)),
             Some("control_response") => {
                 ensure!(
                     !self.ready && value["response"]["request_id"] == "initialize",
@@ -1310,17 +1323,13 @@ impl Protocol {
                         step.events
                             .extend(self.thinking(id, thought, parent.clone()));
                     }
-                    let text = content
+                    for text in content
                         .iter()
                         .filter(|v| v["type"] == "text")
                         .filter_map(|v| v["text"].as_str())
-                        .collect::<String>();
-                    if !text.is_empty() {
-                        let mut event = self.text(id, &text, true);
-                        if let Event::Text { parent_item_id, .. } = &mut event {
-                            *parent_item_id = parent.clone();
-                        }
-                        step.events.push(event);
+                    {
+                        step.events
+                            .extend(self.claude_text.complete(id, parent.clone(), text));
                     }
                     for item in content.iter().filter(|v| v["type"] == "tool_use") {
                         let item_id = item["id"].as_str().unwrap_or("").to_owned();

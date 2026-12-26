@@ -1,6 +1,11 @@
 //! Non-model CLI inspection; raw login output is never returned or logged.
 use super::*;
 use ferry_protocol::agent::Probe;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Instant, SystemTime};
+use tokio::sync::Mutex as AsyncMutex;
 
 /// The executable name each CLI installs on PATH.
 pub(super) fn binary(runtime: Runtime) -> &'static str {
@@ -128,6 +133,203 @@ fn first_line(text: &str) -> String {
         end -= 1;
     }
     line[..end].trim_end().to_owned()
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn p2_claude_help_is_cached_and_a_replaced_cli_is_reprobed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("claude.mjs");
+    let probe_log = dir.path().join("probes");
+    let write = |help: &str, status: u8| {
+        std::fs::write(
+            &path,
+            format!(
+                "import {{ appendFileSync }} from 'node:fs';\n\
+                 const log = new URL('./probes', import.meta.url);\n\
+                 if (process.argv[2] === '--help') {{\n\
+                   appendFileSync(log, 'x');\n\
+                   console.log({});\n\
+                   process.exitCode = {status};\n\
+                 }} else if (process.argv.slice(2).join(' ') === '--print --thinking-display summarized') {{\n\
+                   appendFileSync(log, 't');\n\
+                   console.error('Missing prompt');\n\
+                   process.exitCode = 1;\n\
+                 }} else {{ process.exitCode = 2; }}\n",
+                serde_json::to_string(help).unwrap()
+            ),
+        )
+        .unwrap();
+    };
+    let environment = provision::Environment {
+        executable: Some(path.clone()),
+        home: None,
+    };
+    write(
+        "  --include-partial-messages   Stream output\n  --thinking-display <mode>",
+        0,
+    );
+    let (a, b) = tokio::join!(
+        claude_options(&environment, true),
+        claude_options(&environment, false)
+    );
+    assert!(a.partial_messages && a.thinking_display && b.partial_messages);
+    assert_eq!(std::fs::read(&probe_log).unwrap(), b"x");
+
+    write("  --include-partial-messages-extra", 0);
+    assert!(!claude_options(&environment, false).await.partial_messages);
+    assert!(claude_options(&environment, true).await.thinking_display);
+    write("  --include-partial-messages   Unusable help", 1);
+    assert!(!claude_options(&environment, false).await.partial_messages);
+    assert!(!claude_options(&environment, false).await.partial_messages);
+    assert_eq!(std::fs::read(&probe_log).unwrap(), b"xxtx");
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct ClaudeOptions {
+    pub partial_messages: bool,
+    pub thinking_display: bool,
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn p2_claude_failed_probe_retries_after_a_minute_and_caches_an_answer() {
+    let mut check = ClaudeCheck::<bool>::default();
+    let before = Instant::now();
+    assert_eq!(check.answer(async { None }).await, None);
+    assert!(check.retry_at.unwrap().duration_since(before) >= Duration::from_secs(60));
+    assert_eq!(
+        check
+            .answer(async { panic!("retry before cooldown") })
+            .await,
+        None
+    );
+    check.retry_at = Some(before);
+    assert_eq!(check.answer(async { Some(false) }).await, Some(false));
+    check.retry_at = Some(before);
+    assert_eq!(
+        check
+            .answer(async { panic!("rechecked a definitive answer") })
+            .await,
+        Some(false)
+    );
+}
+
+struct CachedClaudeOptions {
+    size: u64,
+    modified: SystemTime,
+    options: Arc<ClaudeOptionChecks>,
+}
+
+#[derive(Default)]
+struct ClaudeOptionChecks {
+    help: AsyncMutex<ClaudeCheck<ClaudeOptions>>,
+    thinking: AsyncMutex<ClaudeCheck<bool>>,
+}
+
+#[derive(Default)]
+struct ClaudeCheck<T> {
+    answer: Option<T>,
+    retry_at: Option<Instant>,
+}
+
+impl<T: Copy> ClaudeCheck<T> {
+    async fn answer(&mut self, check: impl std::future::Future<Output = Option<T>>) -> Option<T> {
+        let now = Instant::now();
+        if self.answer.is_none() && self.retry_at.is_none_or(|retry| now >= retry) {
+            // Set this before waiting so a cancelled turn cannot cause an immediate retry.
+            self.retry_at = Some(now + Duration::from_secs(60));
+            self.answer = check.await;
+        }
+        self.answer
+    }
+}
+
+pub(super) async fn claude_options(
+    environment: &provision::Environment,
+    own_login: bool,
+) -> ClaudeOptions {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedClaudeOptions>>> = OnceLock::new();
+    let Some(path) = &environment.executable else {
+        return ClaudeOptions::default();
+    };
+    let Ok(metadata) = tokio::fs::metadata(path).await else {
+        return ClaudeOptions::default();
+    };
+    let Ok(modified) = metadata.modified() else {
+        return ClaudeOptions::default();
+    };
+    let options = {
+        let mut cache = CACHE.get_or_init(Default::default).lock().unwrap();
+        let entry = cache
+            .entry(path.clone())
+            .or_insert_with(|| CachedClaudeOptions {
+                size: metadata.len(),
+                modified,
+                options: Arc::default(),
+            });
+        if entry.size != metadata.len() || entry.modified != modified {
+            *entry = CachedClaudeOptions {
+                size: metadata.len(),
+                modified,
+                options: Arc::default(),
+            };
+        }
+        Arc::clone(&entry.options)
+    };
+    let mut found = options
+        .help
+        .lock()
+        .await
+        .answer(async {
+            let (true, help) = capture_with(path, &["--help"], environment).await.ok()? else {
+                return None;
+            };
+            if help.trim().is_empty() {
+                return None;
+            }
+            let has = |option| {
+                help.lines()
+                    .any(|line| line.split_whitespace().next() == Some(option))
+            };
+            Some(ClaudeOptions {
+                partial_messages: has("--include-partial-messages"),
+                thinking_display: has("--thinking-display"),
+            })
+        })
+        .await
+        .unwrap_or_default();
+    if own_login && !found.thinking_display {
+        // Some versions accept the summary flag without listing it in help.
+        // Keep the existing no-prompt check for those executables.
+        found.thinking_display = options
+            .thinking
+            .lock()
+            .await
+            .answer(async {
+                let (success, output) = capture_with(
+                    path,
+                    &["--print", "--thinking-display", "summarized"],
+                    environment,
+                )
+                .await
+                .ok()?;
+                let output = output.to_ascii_lowercase();
+                if output.contains("unknown option") {
+                    Some(false)
+                } else if success
+                    || output.contains("missing prompt")
+                    || output.contains("input must be provided either through stdin or as a prompt")
+                {
+                    Some(true)
+                } else {
+                    None
+                }
+            })
+            .await
+            .unwrap_or_default();
+    }
+    found
 }
 
 pub(super) async fn capture_with(

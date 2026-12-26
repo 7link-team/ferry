@@ -758,7 +758,11 @@ fn claude_gateway_account_takes_precedence_over_login_text() {
 }
 
 fn codex() -> protocol::Protocol {
-    let mut p = protocol::Protocol::new(request(Runtime::Codex), "invocation-a".into());
+    codex_with_request(request(Runtime::Codex))
+}
+
+fn codex_with_request(request: Request) -> protocol::Protocol {
+    let mut p = protocol::Protocol::new(request, "invocation-a".into());
     p.receive(json!({"id":0,"result":{}})).unwrap();
     p.receive(json!({"id":1,"result":{"thread":{"id":"thread-a"}}}))
         .unwrap();
@@ -767,6 +771,77 @@ fn codex() -> protocol::Protocol {
     )
     .unwrap();
     p
+}
+
+#[test]
+fn p2_claude_partials_flag_requires_an_unlimited_turn() {
+    for (limit, supported, expected) in [
+        (None, true, true),
+        (Some(1024), true, false),
+        (None, false, false),
+    ] {
+        let mut command = Command::new("claude");
+        let policy = ResourcePolicy {
+            agent_turn_output_bytes: limit,
+            ..Default::default()
+        };
+        apply_claude_options(
+            &mut command,
+            probe::ClaudeOptions {
+                partial_messages: supported,
+                thinking_display: false,
+            },
+            false,
+            &policy,
+        );
+        assert_eq!(
+            command
+                .as_std()
+                .get_args()
+                .any(|arg| arg == "--include-partial-messages"),
+            expected,
+        );
+    }
+}
+
+#[test]
+fn p2_codex_only_unlimited_worktrees_replace_matching_text_at_item_end() {
+    for (worktree, limit) in [(false, None), (true, None), (true, Some(1024))] {
+        let mut request = request(Runtime::Codex);
+        request.resource_policy = Some(ResourcePolicy {
+            agent_turn_output_bytes: limit,
+            ..Default::default()
+        });
+        if worktree {
+            request.execution = Some(serde_json::from_value(json!({
+                "operation_id":"op","generation":1,"fingerprint":"fingerprint",
+                "installation_id":"runner","workspace_id":"1","host_id":"1",
+                "conversation_id":"1","chat_agent_id":"1","agent_id":"1",
+                "tree":{"worktree_id":"1","repo_identity":"repo","branch":"branch","relative_dir":"."}
+            })).unwrap());
+        }
+        let mut p = codex_with_request(request);
+        let partial = p
+            .receive(json!({"method":"item/agentMessage/delta","params":{
+                "threadId":"thread-a","turnId":"turn-a","itemId":"a","delta":"before /"
+            }}))
+            .unwrap();
+        assert!(matches!(
+            &partial.events[..],
+            [Event::Text { replace: false, .. }]
+        ));
+        let complete = p.receive(json!({"method":"item/completed","params":{
+            "threadId":"thread-a","turnId":"turn-a","item":{"id":"a","type":"agentMessage","text":"before /"}
+        }})).unwrap();
+        if worktree && limit.is_none() {
+            assert!(
+                matches!(&complete.events[..], [Event::Text { item_id, text, replace:true, .. }]
+                if item_id == "a" && text == "before /")
+            );
+        } else {
+            assert!(complete.events.is_empty());
+        }
+    }
 }
 
 #[test]
@@ -2289,6 +2364,172 @@ fn claude_fixture() -> (protocol::Protocol, Vec<Event>) {
         events.extend(step.events);
     }
     (p, events)
+}
+
+fn claude_partials_driver() -> protocol::Protocol {
+    let mut driver = protocol::Protocol::new(request(Runtime::Claude), "partials".into());
+    driver
+        .receive(json!({"type":"control_response","response":{"request_id":"initialize","subtype":"success"}}))
+        .unwrap();
+    driver
+}
+
+#[test]
+fn p2_claude_recorded_partials_match_whole_frames() {
+    for (fixture, expected) in [
+        // Trimmed and anonymized from the Claude 2.1.358 recordings. The
+        // sub-agent run contains a nested user frame but no child text delta.
+        (
+            include_str!("fixtures/claude-partials-tools.jsonl"),
+            vec![
+                ("first", "Read "),
+                ("first", "this/"),
+                ("last", "All "),
+                ("last", "done."),
+            ],
+        ),
+        (
+            include_str!("fixtures/claude-partials-subagent.jsonl"),
+            vec![("main", "Delegating."), ("reply", "Finished.")],
+        ),
+    ] {
+        let replay = |partials| {
+            let mut driver = claude_partials_driver();
+            driver
+                .receive(json!({"type":"system","session_id":"session"}))
+                .unwrap();
+            let mut deltas = Vec::new();
+            let mut complete = Vec::new();
+            for line in fixture.lines() {
+                let value: serde_json::Value = serde_json::from_str(line).unwrap();
+                if !partials && value["type"] == "stream_event" {
+                    continue;
+                }
+                let step = driver.receive(value).unwrap();
+                for event in step.events {
+                    match event {
+                        Event::Text {
+                            item_id,
+                            text,
+                            replace: false,
+                            parent_item_id: None,
+                        } => {
+                            deltas.push((item_id, text));
+                        }
+                        event => complete.push(serde_json::to_value(event).unwrap()),
+                    }
+                }
+            }
+            (deltas, complete)
+        };
+        let (no_deltas, whole) = replay(false);
+        let (deltas, streamed) = replay(true);
+        assert!(no_deltas.is_empty());
+        assert_eq!(
+            deltas
+                .iter()
+                .map(|(id, text)| (id.as_str(), text.as_str()))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(streamed, whole);
+    }
+}
+
+#[test]
+fn p2_claude_whole_frames_repair_missing_repeated_and_reordered_partials() {
+    let mut driver = claude_partials_driver();
+    let stream = |uuid: &str, event| json!({"type":"stream_event","session_id":"session","uuid":uuid,"event":event});
+    let start = |id| stream(id, json!({"type":"message_start","message":{"id":id}}));
+    let block = |index| {
+        stream(
+            "block",
+            json!({"type":"content_block_start","index":index,"content_block":{"type":"text","text":""}}),
+        )
+    };
+    let delta = |id, index, text| {
+        stream(
+            id,
+            json!({"type":"content_block_delta","index":index,"delta":{"type":"text_delta","text":text}}),
+        )
+    };
+    let final_text = |id, text| json!({"type":"assistant","session_id":"session","message":{"id":id,"content":[{"type":"text","text":text}]}});
+    let mut child_delta = delta("child", 0, "ignored");
+    child_delta["parent_tool_use_id"] = json!("spawn");
+    let mut child_final = final_text("child", "Child whole.");
+    child_final["parent_tool_use_id"] = json!("spawn");
+    let mut items = std::collections::BTreeMap::<_, String>::new();
+    let mut appends = Vec::new();
+    for frame in [
+        start("first"),
+        block(0),
+        delta("2", 0, "two"),
+        delta("2", 0, "two"),
+        delta("1", 0, "one"),
+        child_delta,
+        child_final,
+        final_text("first", "one two"),
+        delta("late", 0, "ignored"),
+        // A second text block sharing the first message ID (synthetic).
+        block(2),
+        delta("3", 2, "sec"),
+        final_text("first", "second"),
+        // A whole frame arrives before the stream start for its block.
+        final_text("first", "third"),
+        block(3),
+        delta("4", 3, "ignored"),
+        // No message_stop preceded this message, and it has no stream deltas.
+        start("next"),
+        start("first"),
+        final_text("next", "whole only"),
+        final_text("legacy", "Old CLI."),
+        start("blank"),
+        block(0),
+        delta("blank text", 0, " "),
+        stream("blank stop", json!({"type":"message_stop"})),
+    ] {
+        for event in driver.receive(frame).unwrap().events {
+            if let Event::Text {
+                item_id,
+                text,
+                replace,
+                parent_item_id,
+            } = event
+            {
+                let item = items.entry((parent_item_id, item_id.clone())).or_default();
+                if replace {
+                    *item = text;
+                } else {
+                    item.push_str(&text);
+                    appends.push((item_id, text));
+                }
+            }
+        }
+    }
+    assert_eq!(
+        appends,
+        [
+            ("first".into(), "two".into()),
+            ("first".into(), "one".into()),
+            ("first:text:2".into(), "sec".into()),
+        ]
+    );
+    assert_eq!(
+        items,
+        [
+            ((None, "first".into()), "one two".into()),
+            ((None, "first:text:2".into()), "second".into()),
+            ((None, "first:text:3".into()), "third".into()),
+            ((None, "legacy".into()), "Old CLI.".into()),
+            ((None, "next".into()), "whole only".into()),
+            (
+                (Some("spawn".into()), "child".into()),
+                "Child whole.".into()
+            ),
+        ]
+        .into_iter()
+        .collect()
+    );
 }
 
 fn last_tool(
