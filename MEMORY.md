@@ -192,11 +192,11 @@
 | T105-B | 待验证（已推送 feat/ferry-ha，未合并，CI run 51918802965；复杂度 4 / 优先级 5） | 相邻版本兼容，支持滚动升级与回退 | Codex 复核通过；三种数据库实测旧副本在运行时拒绝升级且不改库；首个含此功能的版本升级仍需停机；真实上一版程序混跑须等过渡版本发布后测 |
 | T105-C | 待验证（已推送 feat/ferry-ha，未合并，CI run 51918802965；复杂度 4 / 优先级 5） | 存活/就绪检查、停机前摘流量、停机顺序 | e2e/cluster/test-probes-shutdown.mjs 本机通过；SIGTERM 与 test-cluster.mjs 待 CI；实现未经 Codex 复核 |
 | T105-D | 待验证（已推送 feat/ferry-ha，未合并，CI run 51918802965；复杂度 3 / 优先级 5） | NATS 多地址、TLS、副本数 1→3 | Codex 复核通过；真实三节点加密集群 e2e/cluster/test-nats-replicas.mjs 通过 |
-| T105-E | 进行中（执行器开发中；复杂度 5 / 优先级 5） | 一条命令安装第一台：节点计划执行器、网页入口、节点通道 | docs/design/ferry-cluster-bootstrap.md 第 6 版 第 2–5 节，评审中 |
+| T105-E | 进行中（第一台安装开发中；复杂度 5 / 优先级 5） | 一条命令安装第一台：PostgreSQL、服务端、网页入口 | docs/design/ferry-cluster-bootstrap.md 第 9 版 已定稿；节点计划执行器已完成并合并，208 项测试通过，真实 Docker 待 CI run 51931731007 |
 | T105-J | 已取消（由 T105-L 取代） | 新集群接管自己 | 第一台即自管，不再需要种子接管 |
 | T105-F | 待处理（复杂度 4 / 优先级 5） | 1→2→3 台扩展，目标不停机 | docs/design/ferry-cluster-bootstrap.md 第 6 版 第 5 节 |
-| T105-L | 进行中（方案；用户 2026-12-26 新增；复杂度 5 / 优先级 5） | 从零安装：各台同一条启动命令，可指定一个或多个公网/内网 IP 和端口；后续节点 `--join` 任意一个或多个已有地址，自动加入并同步成员的内外网 IP 与端口 | docs/design/ferry-cluster-bootstrap.md 第 0 节；第一台即自管，取代“种子 + 接管”（T105-J 随之简化）；须有加入令牌；重写合并后评审；用户 2026-12-26 再补充：同时支持 Docker 模式启动（与主机服务方式同一套参数） |
-| T105-N | 进行中（方案；用户 2026-12-26 新增；复杂度 5 / 优先级 5） | 尽量不依赖外部服务：每台只有 Ferry 与 PostgreSQL；故障恢复与转移由 Ferry 内置，不引入 Patroni、etcd、NATS、HAProxy、SeaweedFS | 倾向：节点程序内嵌成熟 Raft 库（openraft）选主，管理 PostgreSQL 同步复制与切换；文件复制、节点互连、连接主库由 Ferry 自写；已有 NATS/S3/外部数据库仍可用。放行条件：随机故障测试中已确认的写入零丢失、绝不出现双主；未达到前不启用自动切换。待写入方案并评审 |
+| T105-L | 待处理（方案已通过；复杂度 5 / 优先级 5） | 从零安装与加入：各台同一条命令，一个或多个公网/内网 IP 和端口，`--join` 任意已有地址，自动同步成员；主机与 Docker 两种方式 | docs/design/ferry-cluster-bootstrap.md 第 9 版 第 2–5 节；第一台安装完成后做 |
+| T105-N | 待处理（方案已通过两方评审，编码前再核对一次；复杂度 5 / 优先级 5） | 每台只有 Ferry 与 PostgreSQL，故障转移由 Ferry 内置，不引入 Patroni、etcd、NATS、HAProxy、SeaweedFS | docs/design/ferry-cluster-bootstrap.md 第 9 版 第 6、7 节；规则模型 docs/design/models 三组边界约 2200 万状态零违反，去掉 16 条规则均能抓到，已进 CI；自动切换须先通过第 9 节故障测试 |
 | T105-M | 待处理（用户 2026-12-26：现阶段不做；优先级 1） | Kubernetes：现状为先有 K8s 再部署 Ferry、由 Ferry 导入管理；以后可考虑由 Ferry 部署 K8s | 仅记录，不进入当前方案 |
 | T105-K | 待处理（复杂度 5 / 优先级 5） | 自带数据库与文件存储：PostgreSQL 三份、文件两份，不用 PXC 与外部 S3 | docs/design/ferry-cluster-bootstrap.md 第 6 版 第 6、7 节 |
 | T105-G | 待处理（复杂度 5 / 优先级 4） | 集群滚动自升级，中断可续 | 第四阶段 |
