@@ -38,6 +38,7 @@ mod report_pdf;
 mod repositories;
 mod resources;
 mod scheduler;
+mod schema;
 mod snowflake;
 mod state;
 mod templates;
@@ -112,6 +113,15 @@ enum Command {
 enum AdminCommand {
     /// 重置账号密码：新密码从标准输入读取一行，并使该账号所有会话失效。
     ResetPassword { email: String },
+    /// 只升级数据库然后退出，供集群在启动副本前执行。
+    Migrate {
+        /// 仅 MySQL：接管由指定进程留下的未完成升级。
+        #[arg(long, value_name = "OWNER")]
+        take_over: Option<String>,
+        /// 确认该进程已停止，且数据库中没有它留下的语句。
+        #[arg(long, requires = "take_over")]
+        confirm_stopped: bool,
+    },
 }
 
 #[tokio::main]
@@ -147,6 +157,7 @@ async fn main() -> anyhow::Result<()> {
 
     let instance_id = instance_id(&cfg.data_dir)?;
     let mut db = connect(&cfg).await?;
+    let _database_in_use = schema::migrate(&db, None).await?;
     let monitor = platform_monitor::Store::default();
     let sql_monitor = monitor.clone();
     db.set_metric_callback(move |info| sql_monitor.record(info));
@@ -162,6 +173,12 @@ async fn main() -> anyhow::Result<()> {
             .await
             .map_err(|error| anyhow::anyhow!("无法分配安全的 worker id，拒绝启动: {error}"))?,
     );
+    // Registered first, checked second: an upgrade raises the floor before it
+    // looks for registered replicas, so one side always notices the other.
+    if let Err(error) = schema::verify(&db).await {
+        worker.release(&db).await?;
+        return Err(error);
+    }
     let (heartbeat_stop, heartbeat_rx) = tokio::sync::watch::channel(false);
     let heartbeat_worker = worker.clone();
     let heartbeat_db = db.clone();
@@ -550,7 +567,7 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The configured database, migrated to this build's schema.
+/// The configured database, as it stands.
 async fn connect(cfg: &Config) -> anyhow::Result<sea_orm::DatabaseConnection> {
     let db = match &cfg.database_url {
         Some(url) => Database::connect(db::utc_options(ConnectOptions::new(url.clone()))).await?,
@@ -566,18 +583,34 @@ async fn connect(cfg: &Config) -> anyhow::Result<sea_orm::DatabaseConnection> {
             Database::connect(db::utc_options(options)).await?
         }
     };
-    migration::Migrator::up(&db, None).await?;
     Ok(db)
 }
 
 /// Operator commands share the database and master key with the server but
 /// start no HTTP listener or background work, so they run beside it.
 async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
-    let AdminCommand::ResetPassword { email } = command;
+    let email = match command {
+        AdminCommand::ResetPassword { email } => email,
+        AdminCommand::Migrate {
+            take_over,
+            confirm_stopped,
+        } => {
+            let db = connect(cfg).await?;
+            let request = take_over.map(|owner| schema::TakeOver {
+                owner,
+                confirmed: confirm_stopped,
+            });
+            schema::migrate(&db, request).await?;
+            println!("数据库已是当前版本。");
+            db.close().await?;
+            return Ok(());
+        }
+    };
     let mut password = String::new();
     std::io::stdin().read_line(&mut password)?;
     let password = password.trim_end_matches(['\r', '\n']).to_owned();
     let db = connect(cfg).await?;
+    schema::verify(&db).await?;
     let instance_id = instance_id(&cfg.data_dir)?;
     // Its own worker slot: the running server keeps issuing ids meanwhile.
     let worker =

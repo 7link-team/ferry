@@ -37,7 +37,23 @@ pub fn hostname() -> String {
 }
 
 impl Worker {
+    /// Replicas starting together can pick the same slot (MySQL snapshots) or
+    /// fail certification on a cluster; each retry sees the others' result.
     pub async fn allocate(db: &DatabaseConnection, instance: &str) -> anyhow::Result<Self> {
+        let mut attempt = 0;
+        loop {
+            match Self::try_allocate(db, instance).await {
+                Err(error) if attempt < 10 => {
+                    attempt += 1;
+                    tracing::debug!(%error, attempt, "retrying worker id allocation");
+                    let jitter = u64::from(uuid::Uuid::new_v4().as_bytes()[0]);
+                    tokio::time::sleep(Duration::from_millis(50 + jitter)).await;
+                }
+                result => return result,
+            }
+        }
+    }
+    async fn try_allocate(db: &DatabaseConnection, instance: &str) -> anyhow::Result<Self> {
         let started = Instant::now();
         let now = crate::db::now();
         let tx = db.begin().await?;
@@ -66,17 +82,20 @@ impl Worker {
                 anyhow::anyhow!("all 1024 worker id slots are occupied; refusing startup")
             })?;
         anyhow::ensure!((0..1024).contains(&id), "invalid stored worker id");
+        // A reused slot must not keep advertising the previous build's version.
+        let identity = serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"hostname":hostname(),crate::schema::WORKER_FLAG:true}).to_string();
         let model = Model {
             worker_id: id,
             instance_id: instance.into(),
             heartbeat_at: now,
-            info: None,
+            info: Some(identity.clone()),
         };
         if let Some(previous) = rows.iter().find(|r| r.worker_id == id) {
             let changed = Entity::update_many()
                 .set(ActiveModel {
                     instance_id: Set(instance.into()),
                     heartbeat_at: Set(now),
+                    info: Set(Some(identity)),
                     ..Default::default()
                 })
                 .filter(Column::WorkerId.eq(id))
@@ -151,7 +170,7 @@ impl Worker {
             .collect::<Vec<_>>();
         // A node whose report fails still counts as alive.
         let geoip = crate::geoip::report(s).await.unwrap_or_default();
-        let info = serde_json::json!({"geoip":geoip,"hostname":hostname,"addresses":addresses,"bind":s.bind.to_string(),"version":env!("CARGO_PKG_VERSION"),"os":std::env::consts::OS,"arch":std::env::consts::ARCH,"started_at":self.started_at,"cluster":s.cluster.is_some(),"resources":resources,"database_pool":crate::platform_monitor::database::pool(&s.db),"sql":sql,"boot":self.boot,"scheduler_protocol":crate::scheduler::nodes::PROTOCOL,"scheduler":s.scheduler.counters()});
+        let info = serde_json::json!({"geoip":geoip,"hostname":hostname,"addresses":addresses,"bind":s.bind.to_string(),"version":env!("CARGO_PKG_VERSION"),crate::schema::WORKER_FLAG:true,"os":std::env::consts::OS,"arch":std::env::consts::ARCH,"started_at":self.started_at,"cluster":s.cluster.is_some(),"resources":resources,"database_pool":crate::platform_monitor::database::pool(&s.db),"sql":sql,"boot":self.boot,"scheduler_protocol":crate::scheduler::nodes::PROTOCOL,"scheduler":s.scheduler.counters()});
         Entity::update_many()
             .col_expr(Column::Info, Expr::value(Some(info.to_string())))
             .filter(Column::WorkerId.eq(self.id))

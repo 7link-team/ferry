@@ -2303,6 +2303,38 @@ impl MigrationTrait for IdInfrastructure {
     }
 }
 
+/// What `schema.rs` needs before it may migrate: the lock table every release
+/// has, and the version floor, which must not appear as a migration.
+pub(crate) async fn create_guard_tables(m: &SchemaManager<'_>) -> Result<(), DbErr> {
+    let backend = m.get_database_backend();
+    let locks = id_infrastructure(backend).swap_remove(0);
+    execute_schema(m, locks).await?;
+    let mut updated_by = ColumnDef::new(Alias::new("updated_by"));
+    updated_by.big_integer().not_null().default(0);
+    m.create_table(
+        create_table("schema_state", backend)
+            .col(
+                ColumnDef::new(Alias::new("id"))
+                    .big_integer()
+                    .not_null()
+                    .primary_key(),
+            )
+            .col(
+                ColumnDef::new(Alias::new("oldest_version"))
+                    .string_len(64)
+                    .not_null(),
+            )
+            .col(
+                ColumnDef::new(Alias::new("updated_at"))
+                    .big_integer()
+                    .not_null(),
+            )
+            .col(updated_by)
+            .to_owned(),
+    )
+    .await
+}
+
 fn id_infrastructure(backend: DbBackend) -> Vec<SchemaStatement> {
     vec![
         SchemaStatement::Table(

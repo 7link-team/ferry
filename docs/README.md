@@ -92,6 +92,7 @@ The revision below is the documentation revision, not an application release. Da
 | [design/cluster-orchestration-and-self-healing.md](design/cluster-orchestration-and-self-healing.md) | 1.0 | 2026-11-13 |
 | [design/code-insights-design.md](design/code-insights-design.md) | 1.0 | 2026-11-07 |
 | [design/conversation-members-and-identity-avatars.md](design/conversation-members-and-identity-avatars.md) | 1.0 | 2026-11-11 |
+| [design/ferry-high-availability.md](design/ferry-high-availability.md) | 1.0 | 2026-12-26 |
 | [design/login-history-and-ip-location.md](design/login-history-and-ip-location.md) | 1.0 | 2026-12-26 |
 | [design/host-uploads-and-brand-icons.md](design/host-uploads-and-brand-icons.md) | 1.0 | 2026-11-10 |
 | [design/insight-reports-code-reviews-design.md](design/insight-reports-code-reviews-design.md) | 1.0 | 2026-11-04 |
