@@ -2,7 +2,8 @@
 //! Codex: https://developers.openai.com/codex/app-server/
 use anyhow::{Result, bail, ensure};
 use ferry_protocol::agent::{
-    Event, FailureCause, Input, Outcome, Permission, Request, Runtime, ToolOutput, Usage,
+    Event, FailureCause, Input, NativeQuestions, Outcome, Permission, QuestionAnswer, Request,
+    Runtime, ToolOutput, Usage,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -83,6 +84,44 @@ impl CodexChild {
 struct Pending {
     native_id: Value,
     input: Value,
+    question: Option<(String, NativeQuestions)>,
+}
+
+fn claude_question_response(
+    pending: &Pending,
+    tool_use_id: &str,
+    questions: &NativeQuestions,
+    replies: &[QuestionAnswer],
+) -> Value {
+    let mut answers = serde_json::Map::new();
+    for (question, reply) in questions.questions.iter().zip(replies) {
+        let text = reply.text.trim();
+        let selected = reply
+            .options
+            .iter()
+            .map(|&index| question.options[index].label.as_str());
+        if reply.options.is_empty() && text.is_empty() {
+            continue;
+        }
+        let answer = if question.multi_select {
+            json!(
+                selected
+                    .chain((!text.is_empty()).then_some(text))
+                    .collect::<Vec<_>>()
+            )
+        } else {
+            json!(if text.is_empty() {
+                selected.into_iter().next().unwrap()
+            } else {
+                text
+            })
+        };
+        answers.insert(question.question.clone(), answer);
+    }
+    let mut input = pending.input.clone();
+    input["answers"] = Value::Object(answers);
+    json!({"type":"control_response","response":{"subtype":"success",
+        "request_id":pending.native_id,"response":{"behavior":"allow","updatedInput":input,"toolUseID":tool_use_id}}})
 }
 
 pub(super) struct Protocol {
@@ -244,9 +283,22 @@ impl Protocol {
     pub fn input(&mut self, input: Input) -> Result<Step> {
         let (request_id, allow) = match input {
             Input::Decision { request_id, allow } => (request_id, allow),
+            Input::QuestionAnswer {
+                request_id,
+                answers,
+            } => {
+                return self.answer_claude_question(request_id, answers);
+            }
             Input::Steer { text } => return self.steer(text),
             _ => bail!("cancel is handled by the process owner"),
         };
+        ensure!(
+            !self
+                .pending
+                .get(&request_id)
+                .is_some_and(|p| p.question.is_some()),
+            "native questions require a human answer"
+        );
         let pending = self
             .pending
             .remove(&request_id)
@@ -308,6 +360,7 @@ impl Protocol {
             Pending {
                 native_id,
                 input: input.clone(),
+                question: None,
             },
         );
         let parent_item_id = self.codex_parent(&input);
@@ -325,6 +378,59 @@ impl Protocol {
                 request_id,
                 tool: tool.into(),
                 input,
+            }],
+            ..Step::default()
+        })
+    }
+
+    fn ask_claude_question(&mut self, id: &str, request: &Value) -> Result<Step> {
+        ensure!(
+            self.request.native_questions,
+            "structured user input is not supported yet for this turn; Claude AskUserQuestion requires a live conversation with a human owner and a compatible server"
+        );
+        let tool_use_id = request["tool_use_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("Claude question has no tool-use ID"))?;
+        let input = request["input"].clone();
+        let questions: NativeQuestions = serde_json::from_value(input.clone())
+            .map_err(|_| anyhow::anyhow!("invalid Claude questions"))?;
+        ensure!(questions.valid(), "invalid Claude questions");
+        let mut step = self.approval(json!(id), "ferry_ask_user", input)?;
+        let Event::Approval {
+            request_id, input, ..
+        } = &mut step.events[0]
+        else {
+            unreachable!("approval creates an approval event");
+        };
+        *input = serde_json::to_value(&questions)?;
+        self.pending.get_mut(request_id).unwrap().question = Some((tool_use_id.into(), questions));
+        Ok(step)
+    }
+
+    fn answer_claude_question(
+        &mut self,
+        request_id: String,
+        answers: Vec<QuestionAnswer>,
+    ) -> Result<Step> {
+        let Some(pending) = self.pending.get(&request_id) else {
+            // An answer can cross a native withdrawal in flight.
+            return Ok(Step::default());
+        };
+        let Some((tool_use_id, questions)) = &pending.question else {
+            bail!("answer does not belong to a native question");
+        };
+        ensure!(
+            questions.valid_answers(&answers),
+            "invalid Claude question answer"
+        );
+        let write = claude_question_response(pending, tool_use_id, questions, &answers);
+        self.pending.remove(&request_id);
+        Ok(Step {
+            writes: vec![write],
+            events: vec![Event::DecisionSent {
+                request_id,
+                allowed: true,
             }],
             ..Step::default()
         })
@@ -979,12 +1085,19 @@ impl Protocol {
                     !id.is_empty() && !tool.is_empty() && request["input"].is_object(),
                     "invalid Claude tool request"
                 );
-                // AskUserQuestion needs a structured answer, not a boolean permission.
-                ensure!(
-                    tool != "AskUserQuestion",
-                    "structured user input is not supported yet"
-                );
+                if tool == "AskUserQuestion" {
+                    return self.ask_claude_question(id, request);
+                }
                 return self.approval(json!(id), tool, request["input"].clone());
+            }
+            Some("control_cancel_request") => {
+                if let Some((id, _)) = self.pending.iter().find(|(_, pending)| {
+                    pending.question.is_some() && pending.native_id == value["request_id"]
+                }) {
+                    let id = id.clone();
+                    self.pending.remove(&id);
+                    step.events.push(Event::approval_expired(id, None));
+                }
             }
             Some("system")
                 if value["subtype"] == "compact_boundary" && parent_tool(&value).is_none() =>

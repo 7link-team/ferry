@@ -1789,7 +1789,7 @@ setTimeout(()=>process.exit(0),2500);
             execution: None,
             binding: None,
             runtime, cwd: dir.path().to_string_lossy().into_owned(), model: None,
-            native_session_id: None, permission: Permission::OnRequest, timeout_seconds: 120, resource_policy: None, platform_tools: false, provider: None, timezone: None, write_workdir: false,
+            native_session_id: None, permission: Permission::OnRequest, timeout_seconds: 120, resource_policy: None, platform_tools: false, provider: None, timezone: None, write_workdir: false, native_questions: false,
             prompt: if runtime == Runtime::Claude {
                 "Use only the Write tool to create wire-marker.txt containing CANCELLED.".into()
             } else {

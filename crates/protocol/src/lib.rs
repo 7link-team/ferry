@@ -107,6 +107,8 @@ pub struct Hello {
     /// Understands `agent::Input::Steer` for running turns.
     #[serde(default)]
     pub supports_agent_steer: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_native_questions: bool,
     /// Accepts sequenced Agent sessions with reattachment after a transport loss.
     #[serde(default)]
     pub supports_agent_reconnect: bool,
@@ -547,8 +549,10 @@ mod tests {
         assert!(
             !hello.supports_agent_tree
                 && !hello.supports_agent_steer
+                && !hello.supports_native_questions
                 && !hello.supports_agent_reconnect
         );
+        assert!(old.get("supports_native_questions").is_none());
     }
 
     #[test]
@@ -578,6 +582,7 @@ mod tests {
             supports_resource_policy: true,
             supports_agent_tree: false,
             supports_agent_steer: false,
+            supports_native_questions: false,
             supports_agent_reconnect: false,
             supports_native_sessions: false,
             timezone: "Asia/Shanghai".into(),
@@ -776,6 +781,7 @@ mod tests {
                     provider: None,
                     timezone: None,
                     write_workdir: false,
+                    native_questions: false,
                 },
             },
             Session::AgentInput {
@@ -882,10 +888,12 @@ mod tests {
             provider: None,
             timezone: None,
             write_workdir: false,
+            native_questions: false,
         };
         let text = serde_json::to_string(&request).unwrap();
         assert!(!text.contains("timezone"), "{text}");
         assert!(!text.contains("execution"), "{text}");
+        assert!(!text.contains("native_questions"), "{text}");
         assert!(
             serde_json::from_str::<agent::Request>(&text)
                 .unwrap()
@@ -894,11 +902,13 @@ mod tests {
         );
         let zoned = agent::Request {
             timezone: Some("Europe/Berlin".into()),
+            native_questions: true,
             ..request
         };
         let back: agent::Request =
             serde_json::from_str(&serde_json::to_string(&zoned).unwrap()).unwrap();
         assert_eq!(back.timezone.as_deref(), Some("Europe/Berlin"));
+        assert!(back.native_questions);
     }
 }
 

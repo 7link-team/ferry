@@ -214,7 +214,7 @@ async fn platform_call_with_slots(
             return Err(ApiError::forbidden());
         }
         let post_only = grant.is_some_and(|grant| grant.mode == "post_only");
-        if super::questions::pending(&current) { return Err(error(StatusCode::CONFLICT,"conversations.questionPending")); }
+        if super::questions::blocks_platform_calls(&current) { return Err(error(StatusCode::CONFLICT,"conversations.questionPending")); }
         let execution = groups::execution(&tx, &current, c).await?;
         tx.rollback().await?;
         let scope = actor(&s, &current, &execution).await?;
@@ -1013,10 +1013,13 @@ async fn persist_event(
         let mut decisions: Value =
             serde_json::from_str(&current.decisions).map_err(|_| invalid())?;
         let item = decisions.get_mut(item_id).ok_or_else(invalid)?;
-        if !matches!(
-            item["tool"].as_str(),
-            Some("item/commandExecution/requestApproval" | "item/fileChange/requestApproval")
-        ) || item["parent_item_id"].as_str() != parent_item_id.as_deref()
+        let question = super::questions::native(item);
+        if !(question
+            || matches!(
+                item["tool"].as_str(),
+                Some("item/commandExecution/requestApproval" | "item/fileChange/requestApproval")
+            ))
+            || item["parent_item_id"].as_str() != parent_item_id.as_deref()
             || item["sent"] == true
         {
             return Err(invalid());
@@ -1024,7 +1027,9 @@ async fn persist_event(
         if item["decision"].is_null() {
             item["ended_undecided"] = json!(true);
         }
-        item["resolved"] = json!("dismissed");
+        if !question || item["resolved"].is_null() {
+            item["resolved"] = json!(if question { "abandoned" } else { "dismissed" });
+        }
         current.decisions = decisions.to_string();
         public_event = json!({"type":"approval_expired","request_id":public_event["item_id"],"parent_item_id":public_event["parent_item_id"]});
     }
@@ -1067,6 +1072,13 @@ async fn persist_event(
             if tool == "ferry_ask_user" && super::questions::pending(&current) {
                 return Err(error(StatusCode::CONFLICT, "conversations.questionPending"));
             }
+            if tool == "ferry_ask_user"
+                && input.get("questions").is_some()
+                && !serde_json::from_value::<ferry_protocol::agent::NativeQuestions>(input.clone())
+                    .is_ok_and(|questions| questions.valid())
+            {
+                return Err(bad("conversations.questionInvalid"));
+            }
             let mut decisions: Value =
                 serde_json::from_str(&current.decisions).map_err(|_| invalid())?;
             if decisions.get(request_id).is_some() {
@@ -1074,6 +1086,10 @@ async fn persist_event(
             }
             decisions[request_id] =
                 json!({"tool":tool,"input":input,"decision":null,"dispatching":false,"sent":false});
+            if super::questions::native(&decisions[request_id]) {
+                decisions[request_id]["question_lease"] =
+                    json!(crate::hosts::runner::fingerprint(&current.lease_owner));
+            }
             if let Some(parent) = parent_item_id {
                 decisions[request_id]["parent_item_id"] = json!(parent);
             }
@@ -1109,7 +1125,18 @@ async fn persist_event(
             let mut decisions: Value =
                 serde_json::from_str(&current.decisions).map_err(|_| invalid())?;
             let item = decisions.get_mut(request_id).ok_or_else(invalid)?;
-            if item["decision"] != json!(allowed) || item["dispatching"] != true {
+            if item["dispatching"] != true {
+                return Err(invalid());
+            }
+            if super::questions::native(item) {
+                if !allowed
+                    || item["response"]["action"] != "continue"
+                    || !item["resolved"].is_null()
+                {
+                    return Err(invalid());
+                }
+                item["resolved"] = json!("answered");
+            } else if item["decision"] != json!(allowed) {
                 return Err(invalid());
             }
             item["sent"] = json!(true);
@@ -1167,6 +1194,22 @@ pub(super) async fn heartbeat(
     let mut inputs = vec![];
     if !cancel {
         for (id, item) in decisions.as_object_mut().ok_or_else(invalid)? {
+            if super::questions::native(item) {
+                if item["dispatching"] == false
+                    && item["resolved"].is_null()
+                    && item["response"]["action"] == "continue"
+                    && super::questions::lease_matches(item, owner)
+                {
+                    let answers = serde_json::from_value(item["response"]["answers"].clone())
+                        .map_err(|_| invalid())?;
+                    item["dispatching"] = json!(true);
+                    inputs.push(Input::QuestionAnswer {
+                        request_id: id.clone(),
+                        answers,
+                    });
+                }
+                continue;
+            }
             if let Some(allow) = item["decision"].as_bool() {
                 if item["dispatching"] == false && !item["resolved"].is_string() {
                     item["dispatching"] = json!(true);
@@ -1252,7 +1295,13 @@ pub(super) fn mark_ended_undecided(turn: &mut turns::Model) {
         .into_iter()
         .flat_map(|map| map.values_mut())
     {
-        if item["decision"].is_null() && item["ended_undecided"] != true {
+        if super::questions::native(item) && item["resolved"].is_null() {
+            item["resolved"] = json!("abandoned");
+            changed = true;
+        } else if item["decision"].is_null()
+            && item["ended_undecided"] != true
+            && !super::questions::native(item)
+        {
             item["ended_undecided"] = json!(true);
             changed = true;
         }
@@ -1720,6 +1769,27 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
         if !ferry_protocol::resources::allows(resources.agent_prompt_bytes, prompt.len()) {
             return Err(invalid());
         }
+        let runtime = config.runtime.cli()?;
+        let mut native_questions = runtime == ferry_protocol::agent::Runtime::Claude
+            && config.permission == Permission::OnRequest
+            && !post_only
+            && row.owner_id > 0
+            && row.purpose == "message"
+            && crate::hosts::runner::supports_native_questions(&s, config.host_id).await;
+        if native_questions {
+            let message_id = crate::entities::ai_chat_turns::Entity::find_by_id(row.id)
+                .one(&s.db)
+                .await?
+                .map_or(row.id, |link| link.message_id);
+            native_questions = crate::entities::ai_chat_messages::Entity::find_by_id(message_id)
+                .one(&s.db)
+                .await?
+                .is_some_and(|message| {
+                    message.conversation_id == row.conversation_id
+                        && message.role == "user"
+                        && message.owner_id > 0
+                });
+        }
         Ok((
             channel,
             files,
@@ -1727,7 +1797,7 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
             Request {
                 resource_policy: Some(resources),
                 binding: Some(binding),
-                runtime: config.runtime.cli()?,
+                runtime,
                 cwd: config.cwd,
                 prompt,
                 model: (!config.model.is_empty()).then_some(config.model),
@@ -1743,6 +1813,7 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                 timezone,
                 execution: None,
                 write_workdir: confined,
+                native_questions,
             },
         ))
     };

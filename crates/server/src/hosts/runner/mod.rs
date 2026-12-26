@@ -100,6 +100,7 @@ struct Live {
     supports_resource_policy: bool,
     /// Takes `agent::Input::Steer` for a running turn.
     supports_agent_steer: bool,
+    supports_native_questions: bool,
     supports_agent_reconnect: bool,
     supports_agent_worktree: bool,
     supports_agent_worktree_recycle: bool,
@@ -199,6 +200,22 @@ pub(crate) async fn supports_agent_steer(s: &crate::state::AppState, host_id: Id
             .flatten()
             .and_then(|owner| owner.info)
             .is_some_and(|info| info.supports_agent_steer),
+        None => false,
+    }
+}
+
+pub(crate) async fn supports_native_questions(s: &crate::state::AppState, host_id: Id) -> bool {
+    if let Some(registration) = live().get(&host_id.to_string()).cloned() {
+        return registration.supports_native_questions;
+    }
+    match &s.cluster {
+        Some(cluster) => cluster
+            .owner(&host_id.to_string())
+            .await
+            .ok()
+            .flatten()
+            .and_then(|owner| owner.info)
+            .is_some_and(|info| info.supports_native_questions),
         None => false,
     }
 }

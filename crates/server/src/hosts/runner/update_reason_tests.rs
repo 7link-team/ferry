@@ -73,6 +73,7 @@ async fn a_reported_rollback_reason_is_kept_with_the_failed_version() {
         supports_resource_policy: false,
         timezone: String::new(),
         supports_agent_steer: false,
+        supports_native_questions: false,
         supports_agent_worktree: false,
         supports_agent_worktree_recycle: false,
         supports_agent_worktree_evidence: false,

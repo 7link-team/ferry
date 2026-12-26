@@ -334,6 +334,22 @@ it("accepts a custom question response without any fixed choice and preserves it
   expect(answer).toHaveBeenLastCalledWith({ action: "continue", answer: input.value });
 });
 
+it("submits a grouped native response during execution and closes a withdrawn card", async () => {
+  const answer = vi.fn().mockResolvedValue(undefined);
+  const decision = { tool: "ferry_ask_user", input: { questions: [
+    { header: "Parts", question: "Which parts?", multiSelect: true, options: [{ label: "One" }, { label: "Two" }] },
+    { header: "Target", question: "Where?", options: [{ label: "Here" }] },
+  ] }, decision: null, dispatching: false, sent: false };
+  await act(async () => root.render(<QuestionCard request="native:1" decision={decision} canAnswer busy={false} executing onAnswer={answer} />));
+  for (const label of ["One", "Two", "Here"]) await act(async () => buttons(label)[0]!.click());
+  await act(async () => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+  expect(answer).toHaveBeenCalledOnce();
+  expect(answer).toHaveBeenCalledWith({ action: "continue", answers: [{ options: [0, 1], text: "" }, { options: [0], text: "" }] });
+  await act(async () => root.render(<QuestionCard request="native:1" decision={{ ...decision, resolved: "abandoned" }} canAnswer busy={false} executing onAnswer={answer} />));
+  expect(host.querySelector("form")).toBeNull();
+  expect(host.textContent).toContain(conversationText("questionAbandoned"));
+});
+
 it("lets users pause or abandon without selecting anything or typing an answer", async () => {
   const answer = vi.fn().mockResolvedValue(undefined);
   const decision = { tool: "ferry_ask_user", input: { title: "Need input", question: "What next?" }, decision: null, dispatching: false, sent: false };
