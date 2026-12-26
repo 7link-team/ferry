@@ -79,6 +79,7 @@
   "lost.size": ["Too much of the text was replaced.", "被替换的文字过多。", "被取代的文字過多。", "置き換えられた文が多すぎます。", "너무 많은 텍스트가 바뀌었습니다.", "Terlalu banyak teks telah diganti."],
   "lost.outside": ["The quoted lines are not part of this version.", "引用的行不在此版本中。", "引用的行不在此版本中。", "引用した行はこの版に含まれていません。", "인용한 행이 이 버전에 없습니다.", "Baris yang dipetik bukan sebahagian daripada versi ini."],
   "lost.other": ["The place could not be found for certain in this version.", "无法在此版本中确定原来的位置。", "無法在此版本中確定原來的位置。", "この版で元の位置を特定できませんでした。", "이 버전에서 원래 위치를 확실히 찾을 수 없습니다.", "Tempat asal tidak dapat dipastikan dalam versi ini."],
+  "textBy": ["Text by {{name}}", "正文由 {{name}} 填写", "正文由 {{name}} 填寫", "本文：{{name}}", "본문 작성: {{name}}", "Teks oleh {{name}}"],
   "editorNote": ["Saving in the document editor can rewrite list marks and other formatting. This alone can change or lose a position.", "文档编辑器保存时会改写列表符号等格式，仅此也可能使位置改变或丢失。", "文件編輯器儲存時會改寫清單符號等格式，僅此也可能使位置改變或遺失。", "文書エディターで保存すると、リスト記号などの書式が書き換わることがあります。それだけで位置が変わる、または見つからなくなる場合があります。", "문서 편집기에서 저장하면 목록 기호 등 서식이 바뀔 수 있습니다. 이것만으로도 위치가 바뀌거나 사라질 수 있습니다.", "Menyimpan dalam editor dokumen boleh menulis semula tanda senarai dan format lain. Ini sahaja boleh mengubah atau menghilangkan kedudukan."],
   "lostCount": ["Position lost ({{count}})", "位置已丢失 ({{count}})", "位置已遺失 ({{count}})", "位置が見つかりません ({{count}})", "위치를 찾을 수 없음 ({{count}})", "Kedudukan hilang ({{count}})"],
   "unresolvedCount": ["Unresolved ({{count}})", "未解决 ({{count}})", "未解決 ({{count}})", "未解決 ({{count}})", "미해결 ({{count}})", "Belum selesai ({{count}})"],

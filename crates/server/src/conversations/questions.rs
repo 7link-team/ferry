@@ -155,6 +155,15 @@ pub(super) struct Answer {
     answers: Option<Vec<QuestionAnswer>>,
 }
 
+/// The client ID of the message an answer sends. It depends on nothing else, so the message can be
+/// found again when the server stopped before it recorded the receipt.
+pub(super) fn follow_up_id(person: Id, turn: Id, request: &str, response: &Value) -> String {
+    format!(
+        "question-{}",
+        crate::hosts::runner::fingerprint(&format!("{person}:{turn}:{request}:{response}"))
+    )
+}
+
 /// Human-only response to a saved Agent question: continue with arbitrary text
 /// and/or a suggested option, pause, or abandon. Agents cannot answer themselves.
 pub(super) async fn answer(
@@ -327,13 +336,7 @@ pub(super) async fn answer(
         _ => body.answer.trim().to_owned(),
     };
     let prompt = format!("{}\n\n{text}", question.question);
-    let client_id = format!(
-        "question-{}",
-        crate::hosts::runner::fingerprint(&format!(
-            "{}:{}:{}:{}",
-            scope.user.id, turn, body.request_id, response
-        ))
-    );
+    let client_id = follow_up_id(scope.user.id, turn, &body.request_id, &response);
     item["response"] = response;
     item["decided_by"] = json!(scope.user.id);
     let mut receipt = None;

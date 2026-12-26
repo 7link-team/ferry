@@ -1,0 +1,69 @@
+{
+  "name": "background-command",
+  "input": {
+    "turn": {
+      "id": "1",
+      "state": "running"
+    },
+    "events": [
+      {
+        "sequence": 1,
+        "turn_id": "1",
+        "created_at": 1000,
+        "event": {
+          "type": "tool",
+          "item_id": "c1",
+          "state": "running",
+          "name": "Bash",
+          "input": {
+            "command": "npm run dev",
+            "run_in_background": true
+          }
+        }
+      },
+      {
+        "sequence": 2,
+        "turn_id": "1",
+        "created_at": 2000,
+        "event": {
+          "type": "tool",
+          "item_id": "c1",
+          "state": "finished",
+          "output": {
+            "text": "…with ID: x",
+            "truncated": false
+          }
+        }
+      }
+    ],
+    "node_id": "turn:1"
+  },
+  "expected": {
+    "rows": [
+      {
+        "type": "step",
+        "id": "t:c1",
+        "sequence": 1
+      }
+    ],
+    "steps": {
+      "t:c1": {
+        "sequence": 1,
+        "kind": "background_command",
+        "name": "Bash",
+        "state": "not_reported",
+        "started_at": 1000,
+        "finished_at": 2000,
+        "title": "npm run dev",
+        "background": true,
+        "output_sequence": 2
+      }
+    },
+    "active": [
+      "t:c1"
+    ],
+    "counts": {
+      "background_command": 1
+    }
+  }
+}

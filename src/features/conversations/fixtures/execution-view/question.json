@@ -1,0 +1,67 @@
+{
+  "name": "question",
+  "input": {
+    "turn": {
+      "id": "1",
+      "state": "running"
+    },
+    "events": [
+      {
+        "sequence": 1,
+        "turn_id": "1",
+        "created_at": 1000,
+        "event": {
+          "type": "approval",
+          "request_id": "q",
+          "tool": "ferry_ask_user",
+          "input": {
+            "questions": [
+              {
+                "header": "Environment",
+                "question": "Which environment?",
+                "multiSelect": false,
+                "options": []
+              }
+            ]
+          }
+        }
+      },
+      {
+        "sequence": 2,
+        "turn_id": "1",
+        "created_at": 2000,
+        "event": {
+          "type": "platform_result",
+          "request_id": "q",
+          "result": {
+            "status": 500
+          }
+        }
+      }
+    ],
+    "node_id": "turn:1"
+  },
+  "expected": {
+    "rows": [
+      {
+        "type": "step",
+        "id": "r:q",
+        "sequence": 1
+      }
+    ],
+    "steps": {
+      "r:q": {
+        "sequence": 1,
+        "kind": "question",
+        "name": "ferry_ask_user",
+        "state": "waiting",
+        "started_at": 1000,
+        "finished_at": null,
+        "output_sequence": 2
+      }
+    },
+    "waiting": [
+      "r:q"
+    ]
+  }
+}

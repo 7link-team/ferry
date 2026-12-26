@@ -36,5 +36,6 @@
   "resultReview.message.lost": "댓글 {number} · 원래 위치가 더 이상 없습니다",
   "resultReview.message.changed": "이후 원문이 변경되었습니다. 현재 내용:",
   "resultReview.message.comment": "의견:",
-  "resultReview.message.reply": "완료하면 ferry_request로 POST /conversations/{conversation}/review-replies를 호출하여 위의 모든 댓글에 결과를 답하세요. 수정하지 않은 항목은 이유를 설명하세요. outcome은 fixed, not_fixed, question 중 하나이고 note는 1~2000자입니다. 본문 예시:"
+  "resultReview.message.reply": "완료하면 ferry_request로 POST /conversations/{conversation}/review-replies를 호출하여 위의 모든 댓글에 결과를 답하세요. 수정하지 않은 항목은 이유를 설명하세요. outcome은 fixed, not_fixed, question 중 하나이고 note는 1~2000자입니다. 본문 예시:",
+  "resultReview.authorText": "한 번도 보내지 않은 댓글의 내용은 작성자만 바꿀 수 있습니다. 원래 내용으로 다시 열 수 있습니다."
 }

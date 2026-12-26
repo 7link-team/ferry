@@ -80,6 +80,7 @@ export function CommentCard({ review, comment, me, writable, active, draft, onDr
       <Badge variant={comment.state === "replied" ? "default" : comment.state === "open" ? "outline" : "secondary"}>{known ? rt(comment.state) : rt("unknownState")}</Badge>
       {lines && POSITIONS.includes(comment.position_state) && <Badge variant="outline" className={cn((lost || comment.position_state === "changed") && "border-warning")}>{rt(comment.position_state)}</Badge>}
       <span className="ml-auto min-w-0 truncate text-xs text-muted-foreground">{comment.created_by_name ?? ""} {formatDate(comment.created_at, timezone)}</span>
+      {comment.body_by && comment.body_by !== comment.created_by && <span data-review-text-by className="basis-full text-xs text-muted-foreground">{rt("textBy", { name: comment.body_by_name ?? "" })}</span>}
     </header>
 
     {!comment.anchor ? <p className="text-xs text-muted-foreground">{rt("quoteHidden")}</p> : <>
@@ -121,7 +122,9 @@ export function CommentCard({ review, comment, me, writable, active, draft, onDr
     {running && <p className="text-xs text-muted-foreground">{rt("lockedByRound")}</p>}
     {can && !draft && <footer className="flex flex-wrap gap-1.5">
       {comment.state !== "resolved" && governs && <Button variant="outline" size="sm" className={touch} disabled={busy} onClick={() => void run(() => actions.resolve(comment))}><Check aria-hidden />{rt("resolve")}</Button>}
-      {comment.state !== "open" && governs && <Button variant="outline" size="sm" className={touch} disabled={busy} onClick={() => onDraft({ mode: "reopen", text: needsText ? "" : comment.body, base: comment.body })}><RotateCcw aria-hidden />{rt("reopen")}</Button>}
+      {comment.state !== "open" && governs && <Button variant="outline" size="sm" className={touch} disabled={busy}
+        // Only its author may word a comment that was never sent; others reopen it as it is.
+        onClick={() => author || sent ? onDraft({ mode: "reopen", text: needsText ? "" : comment.body, base: comment.body }) : void run(() => actions.reopen(comment))}><RotateCcw aria-hidden />{rt("reopen")}</Button>}
       {lines && governs && comment.state !== "resolved" && (lost || comment.position_state === "changed" || comment.position_state === "moved") && <Button variant={lost ? "default" : "ghost"} size="sm" className={touch} disabled={busy} onClick={() => actions.reattach(comment)}><Crosshair aria-hidden />{rt("reattach")}</Button>}
       {comment.state === "open" && author && <Button variant="ghost" size="sm" className={touch} disabled={busy} onClick={() => onDraft({ mode: "edit", text: comment.body, base: comment.body })}><Pencil aria-hidden />{commonText("common.edit")}</Button>}
       {comment.state === "open" && author && !sent && <Button variant="ghost" size="sm" className={touch} disabled={busy} onClick={() => actions.remove(comment)}><Trash2 aria-hidden />{commonText("common.delete")}</Button>}

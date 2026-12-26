@@ -222,6 +222,7 @@ pub(super) async fn create(
         client_key: input.client_key,
         state: "open".into(),
         body: body.into(),
+        body_by: actor,
         anchor_kind: "lines".into(),
         anchor_revision_id: revision.id,
         anchor_json,
@@ -371,6 +372,7 @@ pub(super) async fn change(
     let action = match change {
         Change::Text(body) if state == "open" => {
             changed.body = Set(body);
+            changed.body_by = Set(actor);
             "edit"
         }
         Change::Resolve if matches!(state.as_str(), "open" | "sent" | "replied") => {
@@ -381,11 +383,15 @@ pub(super) async fn change(
         }
         Change::Reopen(body) if matches!(state.as_str(), "sent" | "replied" | "resolved") => {
             // An answered comment sent again unchanged would only repeat the question.
-            let needs_text = match state.as_str() {
-                "sent" => false,
-                "replied" => true,
-                _ => rounds::sent(&tx, comment).await?,
-            };
+            let was_sent = state != "resolved" || rounds::sent(&tx, comment).await?;
+            let needs_text = was_sent && state != "sent";
+            // The rounds keep every text that was sent; one that never was has no other copy.
+            if body.is_some() && !author && !was_sent {
+                return Err(ApiError::localized(
+                    StatusCode::FORBIDDEN,
+                    Message::new("resultReview.authorText"),
+                ));
+            }
             if needs_text && body.is_none() {
                 return Err(ApiError::localized(
                     StatusCode::BAD_REQUEST,
@@ -394,6 +400,7 @@ pub(super) async fn change(
             }
             if let Some(body) = body {
                 changed.body = Set(body);
+                changed.body_by = Set(actor);
             }
             changed.state = Set("open".into());
             changed.resolved_at = Set(0);

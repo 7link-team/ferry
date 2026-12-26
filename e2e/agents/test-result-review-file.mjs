@@ -292,7 +292,8 @@ async function reviewFile(harness, width, member, outsider, failures, withdraw =
       // still has to hide one that is withdrawn, as a file shared by a person's message can be.
       assert.equal(Number(harness.db.prepare('UPDATE ai_chat_messages SET retracted_at = ?, version = version + 1 WHERE id = CAST(? AS INTEGER)')
         .run(Date.now(), secondFile.message.id).changes), 1);
-      await visible(text(review, 'This version was withdrawn and can no longer be read.'));
+      // An idle page looks every 15 seconds.
+      await text(review, 'This version was withdrawn and can no longer be read.').waitFor({ state: 'visible', timeout: 25000 });
       await hidden(content);
       await hidden(review.locator('[data-review-open-accept]'));
       await selectComments(3);

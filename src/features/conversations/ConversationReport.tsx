@@ -9,19 +9,19 @@ import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
 import { conversationText as t } from "./resource-config";
 import { reviewApi, rt } from "../result-review/api";
 
-function FileReviewAction({ workspace, file }: { workspace: string; file: string }) {
+function FileReviewAction({ workspace, id: fileId }: { workspace: string; id: string }) {
   useCommonTranslation();
-  const [available, setAvailable] = useState(false);
+  const [file, setFile] = useState<Awaited<ReturnType<typeof reviewApi.file>>>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [existing, setExisting] = useState("");
   useEffect(() => {
     const controller = new AbortController();
-    void reviewApi.fileAvailable(workspace, file, controller.signal)
-      .then(value => { if (!controller.signal.aborted) setAvailable(value); })
-      .catch(() => { if (!controller.signal.aborted) setAvailable(false); });
+    void reviewApi.file(workspace, fileId, controller.signal)
+      .then(value => { if (!controller.signal.aborted) setFile(value); })
+      .catch(() => { if (!controller.signal.aborted) setFile(undefined); });
     return () => controller.abort();
-  }, [workspace, file]);
+  }, [workspace, fileId]);
   // The shell routes clicks on links, so a review that was just made opens through one too.
   const link = useRef<HTMLAnchorElement | null>(null);
   const reviewHref = (id: string) => localizedPath(`/workspaces/${encodeURIComponent(workspace)}/result-reviews/${encodeURIComponent(id)}`, currentLocale());
@@ -29,20 +29,22 @@ function FileReviewAction({ workspace, file }: { workspace: string; file: string
     setBusy(true);
     setError("");
     try {
-      const { id } = await reviewApi.create(workspace, { subject_kind: "chat_file", subject_id: file, ...(startNew ? { start_new: true } : {}) });
+      const { id } = await reviewApi.create(workspace, { subject_kind: "chat_file", subject_id: fileId, ...(startNew ? { start_new: true } : {}) });
       if (!link.current) return;
       link.current.href = reviewHref(id);
       link.current.click();
     } catch (cause) {
       const detail = cause instanceof ApiError ? cause.details as { code?: string; id?: string } | undefined : undefined;
-      if (cause instanceof ApiError && cause.status === 404) setAvailable(false);
+      if (cause instanceof ApiError && cause.status === 404) setFile(undefined);
       else if (cause instanceof ApiError && cause.status === 409 && detail?.code === "same_name" && detail.id) setExisting(detail.id);
       else setError(errorText(cause));
     } finally {
       setBusy(false);
     }
   }
-  if (!available) return null;
+  if (!file || (!file.write && !file.review_id)) return null;
+  // Someone who may only read goes straight to the review the file belongs to.
+  if (!file.write && file.review_id) return <Button asChild variant="outline" className="h-auto min-h-11 whitespace-normal"><a href={reviewHref(file.review_id)}>{rt("title")}</a></Button>;
   return <Dialog.Root open={!!existing} onOpenChange={open => { if (!open && !busy) { setExisting(""); setError(""); } }}>
     <a ref={link} hidden aria-hidden />
     <Dialog.Trigger asChild>
@@ -94,7 +96,7 @@ export function ConversationReport({ href, name, renderContent, agentDelivery = 
     <span className="my-3 flex min-w-0 flex-wrap items-center gap-3 rounded-xl border border-primary/25 bg-muted/60 p-3 text-foreground" data-report-card>
       <FileText aria-hidden className="size-8 shrink-0 text-primary" /><span className="min-w-0 flex-1"><span className="block text-xs text-muted-foreground">{t("reportFile")}</span><span className="block break-words font-medium">{name}</span></span>
       <span className="flex min-w-0 flex-wrap gap-2"><Dialog.Trigger asChild><Button variant="outline" className="min-h-11">{t("preview")}</Button></Dialog.Trigger><Button asChild className="min-h-11"><a href={`${href}?download=true`} download={name}><Download className="size-4" />{t("download")}</a></Button>
-        {reviewFile && <FileReviewAction key={href} workspace={decodeURIComponent(reviewFile[1]!)} file={reviewFile[2]!} />}
+        {reviewFile && <FileReviewAction key={href} workspace={decodeURIComponent(reviewFile[1]!)} id={reviewFile[2]!} />}
       </span>
     </span>
     <Dialog.Portal><Dialog.Overlay className="fixed inset-0 z-50 bg-black/50" /><Dialog.Content aria-describedby={undefined} className="fixed inset-3 z-50 flex min-w-0 flex-col overflow-hidden rounded-xl border bg-card text-card-foreground shadow-lg sm:inset-x-[8vw] sm:inset-y-8">

@@ -72,6 +72,8 @@ pub(crate) mod result_review_comments {
         pub client_key: String,
         pub state: String,
         pub body: String,
+        /// Who wrote the current text: reopening may replace the author's.
+        pub body_by: i64,
         pub anchor_kind: String,
         pub anchor_revision_id: i64,
         /// Where the comment was made; never changes.

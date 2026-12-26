@@ -60,7 +60,7 @@ const TABLES: &[&str] = &[
   id BIGINT NOT NULL PRIMARY KEY, workspace_id BIGINT NOT NULL, review_id BIGINT NOT NULL,
   number INTEGER NOT NULL,
   client_key VARCHAR(36) NOT NULL, state VARCHAR(16) NOT NULL DEFAULT 'open',
-  body TEXT NOT NULL,
+  body TEXT NOT NULL, body_by BIGINT NOT NULL DEFAULT 0,
   anchor_kind VARCHAR(24) NOT NULL, anchor_revision_id BIGINT NOT NULL,
   anchor_json TEXT NOT NULL,
   position_revision_id BIGINT NOT NULL, position_state VARCHAR(16) NOT NULL,

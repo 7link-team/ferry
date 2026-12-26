@@ -309,6 +309,24 @@ async fn forget_receipt(s: &AppState, id: Id) {
         .unwrap();
 }
 
+/// The exact answer of `answer`, saved by a server that stopped before sending it.
+async fn save_unsent_answer(s: &AppState, asked: Id) -> Value {
+    let saved = json!({
+        "request_id": "ask", "action": "continue", "answer": "The first", "option_id": null,
+    });
+    let mut row = turn(s, asked).await;
+    let mut decisions: Value = serde_json::from_str(&row.decisions).unwrap();
+    decisions["ask"]["response"] = saved.clone();
+    decisions["ask"]["decided_by"] = json!("1");
+    row.decisions = decisions.to_string();
+    row.into_active_model()
+        .reset_all()
+        .update(&s.db)
+        .await
+        .unwrap();
+    saved
+}
+
 async fn update_conversation(
     s: &AppState,
     room: Id,
@@ -968,42 +986,13 @@ async fn result_review_reply_continues_after_questions_in_a_private_conversation
     assert!(answers_round(&f.s.db, &third).await.unwrap());
     let good = json!([{"comment": 1, "outcome": "fixed", "note": "Done"}]);
 
-    // The receipt is written only after the answer was sent.
-    let complete = turn(&f.s, second.id.into()).await;
-    let mut pending = complete.clone();
-    let mut decisions: Value = serde_json::from_str(&pending.decisions).unwrap();
-    decisions["ask"].as_object_mut().unwrap().remove("receipt");
-    decisions["ask"]["resolved"] = Value::Null;
-    pending.decisions = decisions.to_string();
-    let store = |row: turns::Model| {
-        let s = f.s.clone();
-        async move {
-            row.into_active_model()
-                .reset_all()
-                .update(&s.db)
-                .await
-                .unwrap();
-        }
-    };
-    store(pending.clone()).await;
-    let missing = f.reply(&third, &owner, &round, good.clone()).await;
-    assert_eq!(missing["status"], 409, "{missing}");
-    assert!(
-        missing["error"].as_str().unwrap().contains("again"),
-        "{missing}"
-    );
-    let (saved, ()) = tokio::join!(f.reply(&third, &owner, &round, good), async {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        store(complete).await;
-    });
+    // The receipt is written only after the answer was sent; the follow-up does not need it.
+    forget_receipt(&f.s, second.id.into()).await;
+    let saved = f.reply(&third, &owner, &round, good).await;
     assert_eq!(saved["ok"], true, "{saved}");
     assert_eq!(f.replies().await[0], ("fixed".into(), "Done".into()));
     finish(&f.s, &third, &owner).await;
     assert_eq!(f.turn_state().await, "completed");
-
-    // With the receipt missing for good the round is still not over.
-    store(pending).await;
-    assert_eq!(f.turn_state().await, "waiting");
 }
 
 #[tokio::test]
@@ -1081,7 +1070,7 @@ async fn result_review_answer_reaches_the_copy_that_asked() {
     // The same answer again, also when its receipt was lost, sends nothing more.
     let count = messages::Entity::find().count(&f.s.db).await.unwrap();
     forget_receipt(&f.s, asked).await;
-    assert_eq!(f.turn_state().await, "waiting");
+    assert_eq!(f.turn_state().await, "queued");
     let again = answer_as(&f.s, member, room, asked, "continue")
         .await
         .unwrap();
@@ -1131,20 +1120,7 @@ async fn result_review_answers_saved_by_an_older_server_continue() {
         ask(&f.s, &row, &owner).await;
         let asked = Id::from(row.id);
 
-        // The exact answer an older server saved, before anything was sent.
-        let saved = json!({
-            "request_id": "ask", "action": "continue", "answer": "The first", "option_id": null,
-        });
-        let mut old = turn(&f.s, asked).await;
-        let mut decisions: Value = serde_json::from_str(&old.decisions).unwrap();
-        decisions["ask"]["response"] = saved.clone();
-        decisions["ask"]["decided_by"] = json!("1");
-        old.decisions = decisions.to_string();
-        old.into_active_model()
-            .reset_all()
-            .update(&f.s.db)
-            .await
-            .unwrap();
+        let saved = save_unsent_answer(&f.s, asked).await;
         let mut earlier = Value::Null;
         if sent_before {
             let client_id = format!(
@@ -1165,7 +1141,8 @@ async fn result_review_answers_saved_by_an_older_server_continue() {
             .unwrap();
             earlier = message;
         }
-        assert_eq!(f.turn_state().await, "waiting");
+        let state = if sent_before { "queued" } else { "waiting" };
+        assert_eq!(f.turn_state().await, state);
 
         let receipt = answer(&f.s, room, asked, "continue").await;
         if sent_before {
@@ -1182,6 +1159,125 @@ async fn result_review_answers_saved_by_an_older_server_continue() {
         assert_eq!(started[0].chat_agent_id, chat_agent.id);
         assert_eq!(f.turn_state().await, "queued");
     }
+}
+
+async fn group() -> Fixture {
+    let (dir, s, room, _, _) = sponsored_room().await;
+    let chat_agent = agents::Entity::find().one(&s.db).await.unwrap().unwrap().id;
+    Fixture::new(dir, s, room, chat_agent.into(), None).await
+}
+
+/// The server stopped after the answer started its turn, and nobody answers again.
+async fn follow_up_without_receipt(f: Fixture) {
+    let (round, row, owner) = f.running("one").await;
+    ask(&f.s, &row, &owner).await;
+    let asked = Id::from(row.id);
+    let receipt = answer(&f.s, f.room, asked, "continue").await;
+    let follow_up = if i64::from(f.chat_agent) == 0 {
+        id(&receipt["id"])
+    } else {
+        links::Entity::find()
+            .filter(links::Column::MessageId.eq(id(&receipt["id"])))
+            .one(&f.s.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .id
+            .into()
+    };
+    forget_receipt(&f.s, asked).await;
+    assert_eq!(f.turn_state().await, "queued");
+
+    let (next, owner) = start(&f.s, follow_up).await;
+    assert_eq!(f.turn_state().await, "running");
+    assert!(answers_round(&f.s.db, &next).await.unwrap());
+    let good = json!([{"comment": 1, "outcome": "fixed", "note": "Done"}]);
+    let saved = f.reply(&next, &owner, &round, good).await;
+    assert_eq!(saved["ok"], true, "{saved}");
+    assert_eq!(f.replies().await[0], ("fixed".into(), "Done".into()));
+    assert!(f.blocked().await.contains(&"round_active".to_owned()));
+    finish(&f.s, &next, &owner).await;
+    assert_eq!(f.turn_state().await, "completed");
+
+    // All of this without a receipt, and with the one answer.
+    let decisions: Value = serde_json::from_str(&turn(&f.s, asked).await.decisions).unwrap();
+    assert!(decisions["ask"]["receipt"].is_null() && decisions["ask"]["resolved"].is_null());
+    assert_eq!(messages::Entity::find().count(&f.s.db).await.unwrap(), 2);
+    let mut request = f.request("two").await;
+    request["comment_ids"] = json!([f.comments[1]]);
+    let (status, _) = page::send(&f.s, &admin(1), f.review, request)
+        .await
+        .unwrap();
+    assert_eq!(status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn result_review_follow_up_without_receipt_continues_a_private_round() {
+    follow_up_without_receipt(Fixture::private().await).await;
+}
+
+#[tokio::test]
+async fn result_review_follow_up_without_receipt_continues_a_group_round() {
+    follow_up_without_receipt(group().await).await;
+}
+
+/// The server stopped before sending the answer: the round waits, whatever else the Agent does.
+async fn unsent_answer(f: Fixture) {
+    let (round, row, owner) = f.running("one").await;
+    ask(&f.s, &row, &owner).await;
+    save_unsent_answer(&f.s, row.id.into()).await;
+    assert_eq!(f.turn_state().await, "waiting");
+
+    let other = if i64::from(f.chat_agent) == 0 {
+        say(&f.s, f.room, "other").await
+    } else {
+        let (_, Json(message)) = groups::send_message(
+            State(f.s.clone()),
+            admin(1),
+            Path(("1".into(), f.room)),
+            Json(
+                serde_json::from_value(
+                    json!({"prompt": "Hi", "client_id": "other", "agents": [f.chat_agent]}),
+                )
+                .unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+        links::Entity::find()
+            .filter(links::Column::MessageId.eq(id(&message["id"])))
+            .one(&f.s.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .id
+            .into()
+    };
+    let (other, owner) = start(&f.s, other).await;
+    assert_eq!(f.turn_state().await, "waiting");
+    assert!(!answers_round(&f.s.db, &other).await.unwrap());
+    let good = json!([{"comment": 1, "outcome": "fixed", "note": "Done"}]);
+    let refused = f.reply(&other, &owner, &round, good).await;
+    assert_eq!(refused["status"], 409, "{refused}");
+    assert_eq!(f.replies().await[0].0, "");
+    finish(&f.s, &other, &owner).await;
+
+    assert_eq!(f.turn_state().await, "waiting");
+    assert_eq!(f.blocked().await, ["round_active"]);
+    assert_eq!(
+        key(f.send("two").await.unwrap_err()),
+        (StatusCode::CONFLICT, "resultReview.roundActive".into())
+    );
+}
+
+#[tokio::test]
+async fn result_review_unsent_answer_keeps_a_private_round_waiting() {
+    unsent_answer(Fixture::private().await).await;
+}
+
+#[tokio::test]
+async fn result_review_unsent_answer_keeps_a_group_round_waiting() {
+    unsent_answer(group().await).await;
 }
 
 #[tokio::test]

@@ -72,5 +72,21 @@ pub async fn content(
         .one(&s.db)
         .await?
         .ok_or_else(ApiError::missing)?;
+    // A review snapshot can hold a restricted document; only the review itself decides who reads it.
+    let holders = crate::entities::asset_refs::Entity::find()
+        .filter(crate::entities::asset_refs::Column::AssetId.eq(asset.id))
+        .all(&s.db)
+        .await?;
+    // Its origin still tells while nothing refers to it: before the review is saved and after it
+    // was deleted.
+    let snapshot = match holders.as_slice() {
+        [] => asset.node_id.as_deref() == Some("result_review"),
+        held => held
+            .iter()
+            .all(|holder| holder.owner_kind == "result_review"),
+    };
+    if snapshot {
+        return Err(ApiError::forbidden());
+    }
     crate::workflows::media::content_response(&s, asset, headers).await
 }

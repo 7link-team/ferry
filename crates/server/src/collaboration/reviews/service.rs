@@ -362,6 +362,25 @@ async fn match_file(
     })
 }
 
+/// The review a file belongs to: an open one, or else the newest that has it as a version.
+async fn review_of_file(
+    conn: &impl ConnectionTrait,
+    file: &chat_files::Model,
+) -> Result<Option<i64>> {
+    if let FileMatch::Source(review) | FileMatch::Reply(review) =
+        match_file(conn, file, false).await?
+    {
+        return Ok(Some(review.id));
+    }
+    Ok(revisions::Entity::find()
+        .filter(revisions::Column::WorkspaceId.eq(file.workspace_id))
+        .filter(revisions::Column::SourceId.eq(file.id))
+        .order_by_desc(revisions::Column::ReviewId)
+        .one(conn)
+        .await?
+        .map(|revision| revision.review_id))
+}
+
 pub(super) async fn create_file(
     s: &AppState,
     original_scope: &Scope,
@@ -597,6 +616,14 @@ pub(super) async fn list(
     {
         scope.require("collaboration.read")?;
     }
+    // For the file's card: whether a review can be started, and which one can be read already.
+    let file = match &file_subject {
+        Some(file) => json!({
+            "write": writable(scope, CHAT_FILE).is_ok(),
+            "review_id": review_of_file(conn, file).await?.map(Id::from),
+        }),
+        None => Value::Null,
+    };
     let page = query.page.unwrap_or(1).max(1);
     let page_size = query.page_size.unwrap_or(20).clamp(1, 100);
     let base = reviews::Entity::find().filter(reviews::Column::WorkspaceId.eq(scope.workspace_id));
@@ -664,7 +691,7 @@ pub(super) async fn list(
                 "subject_id": Id::from(row.subject_id),
                 "title": title,
                 "conversation_id": Id::from(row.conversation_id),
-                "work_item_id": Id::from(row.work_item_id),
+                "work_item_id": Id::from(if access.is_some() { row.work_item_id } else { 0 }),
                 "state": row.state,
                 "version": row.version,
                 "created_at": row.created_at,
@@ -673,8 +700,7 @@ pub(super) async fn list(
             }))
             .collect::<Vec<_>>(),
         "total": readable.len(), "page": page, "page_size": page_size,
-        "file_review_available": file_subject.is_some()
-            && (writable(scope, CHAT_FILE).is_ok() || !readable.is_empty()),
+        "file": file,
     }))
 }
 

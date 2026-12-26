@@ -40,8 +40,10 @@ export interface ResultReviewProps {
 interface NewComment extends Lines { text: string; key: string; revision: string }
 
 const POLL_SECONDS = 3;
+/** With no round running, only a withdrawn file can change what is shown. */
+const IDLE_POLL_SECONDS = 15;
 const NO_COMMENTS: ReviewComment[] = [];
-function Poll({ load }: { load: () => Promise<void> }) { useAutoRefresh(POLL_SECONDS, load); return null; }
+function Poll({ load, seconds }: { load: () => Promise<void>; seconds: number }) { useAutoRefresh(seconds, load); return null; }
 
 /** Asks before leaving while something typed here is not saved. */
 function useLeaveGuard(dirty: boolean) {
@@ -57,9 +59,11 @@ function useLeaveGuard(dirty: boolean) {
       event.preventDefault();
       event.stopImmediatePropagation();
     };
+    const leave = (event: Event) => { if (!window.confirm(rt("leave"))) event.preventDefault(); };
     window.addEventListener("beforeunload", unload);
+    window.addEventListener("ferry:confirm-leave", leave);
     document.addEventListener("click", click, true);
-    return () => { window.removeEventListener("beforeunload", unload); document.removeEventListener("click", click, true); };
+    return () => { window.removeEventListener("beforeunload", unload); window.removeEventListener("ferry:confirm-leave", leave); document.removeEventListener("click", click, true); };
   }, [dirty]);
 }
 
@@ -336,7 +340,11 @@ function ReviewPage({ workspace, id, me, docHref, conversationHref, reviewHref }
     {dialog === "accept" && newest && <AcceptDialog workspace={workspace} review={review} revision={newest} change={change} onClose={() => setDialog("")} />}
     {removing && <DeleteConfirmDialog target={`#${removing.number}`} onClose={() => setRemoving(null)} onConfirm={async () => {
       try { await change(() => reviewApi.removeComment(workspace, id, removing.id, removing.version)); }
-      catch (cause) { throw new Error(problem(cause)); }
+      catch (cause) {
+        // The comment changed meanwhile, so this confirmation is about an old one: ask again.
+        if (cause instanceof ApiError && cause.status === 409) { setNotice(problem(cause)); return; }
+        throw new Error(problem(cause));
+      }
     }} />}
     {candidates && <Dialog open onOpenChange={open => { if (!open) setCandidates(undefined); }}><DialogContent className={cn("flex", closeTouch)}>
       <DialogTitle className="pr-10">{rt("chooseFile")}</DialogTitle>
@@ -344,6 +352,6 @@ function ReviewPage({ workspace, id, me, docHref, conversationHref, reviewHref }
         <span className="min-w-0 [overflow-wrap:anywhere]">{file.name}</span><span className="shrink-0 text-xs text-muted-foreground">{formatDate(file.created_at, timezone)}</span>
       </Button>)}</div>
     </DialogContent></Dialog>}
-    {(running || review.subject_kind === "chat_file") && <Poll load={load} />}
+    {(running || review.subject_kind === "chat_file") && <Poll key={String(running)} load={load} seconds={running ? POLL_SECONDS : IDLE_POLL_SECONDS} />}
   </div>;
 }
