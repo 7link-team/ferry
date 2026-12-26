@@ -826,11 +826,17 @@ pub(in crate::conversations) async fn recover_turn(s: &AppState, row: &turns::Mo
         .one(&tx)
         .await?
         .ok_or_else(conflict)?;
+    let mut flushed = false;
     if current.usage != "null" {
         Box::pin(run::flush_revoked(s, &tx, &mut current)).await?;
+        flushed = current.usage == "null";
         run::save_turn(&tx, current, true, &lease, generation).await?;
     }
     tx.commit().await?;
+    if flushed {
+        s.wake_conversation(row.conversation_id, WakeKind::Event)
+            .await;
+    }
     let h = admission::host(&s.db, &t).await?;
     let req = request(&t, "inspect", Some((row.id, generation, "turn")), None)?;
     let io = exchange(s, &h, req, None);
@@ -862,10 +868,22 @@ pub(in crate::conversations) async fn recover_turn(s: &AppState, row: &turns::Mo
     {
         return Ok(());
     }
+    finish_recovery(s, row, &t, &lease, generation, lost).await
+}
+
+pub(super) async fn finish_recovery(
+    s: &AppState,
+    row: &turns::Model,
+    t: &trees::Model,
+    lease: &str,
+    generation: i64,
+    lost: bool,
+) -> Result<()> {
+    use turns::Column as T;
     let tx = crate::variables::transaction(s, row.workspace_id.into()).await?;
     let mut current = turns::Entity::find_by_id(row.id)
         .filter(T::WorkspaceId.eq(row.workspace_id))
-        .filter(T::LeaseOwner.eq(&lease))
+        .filter(T::LeaseOwner.eq(lease))
         .filter(T::Version.eq(generation))
         .filter(T::State.eq(&row.state))
         .filter(ExprTrait::gt(
@@ -886,6 +904,8 @@ pub(in crate::conversations) async fn recover_turn(s: &AppState, row: &turns::Mo
         original.state = "orphaned".into();
         touch(&tx, &mut original, 0).await?;
         tx.commit().await?;
+        s.wake_conversation(row.conversation_id, WakeKind::State)
+            .await;
         return Ok(());
     }
     current.state = "interrupted".into();
@@ -906,9 +926,11 @@ pub(in crate::conversations) async fn recover_turn(s: &AppState, row: &turns::Mo
             .exec(&tx)
             .await?;
     }
-    run::save_turn(&tx, current.clone(), true, &lease, generation).await?;
+    run::save_turn(&tx, current.clone(), true, lease, generation).await?;
     crate::conversations::notify_ended(s, &tx, &current).await?;
     bump(&tx, row.conversation_id).await?;
     tx.commit().await?;
+    s.wake_conversation(row.conversation_id, WakeKind::State)
+        .await;
     Ok(())
 }

@@ -200,6 +200,7 @@ pub(in crate::conversations) async fn detach(
         return Err(ApiError::forbidden());
     }
     let mut targets = vec![];
+    let mut changed = false;
     let mut ids = vec![];
     for a in rows {
         if a.added_by != i64::from(scope.user.id) && c.owner_id != i64::from(scope.user.id) {
@@ -235,11 +236,22 @@ pub(in crate::conversations) async fn detach(
             src["turn_ids"] = json!(running.iter().map(|r| Id::from(r.id)).collect::<Vec<_>>());
             t.source_json = encode(&src)?;
             touch(&tx, &mut t, scope.user.id.into()).await?;
+            changed = true;
         }
         for row in running {
             if row.state == "running" {
                 apply_cancellation(s, &tx, row).await?;
+                changed = true;
             }
+        }
+        // An already frozen member can still have queued turns to cancel.
+        if !changed {
+            changed = turns::Entity::find()
+                .filter(turns::Column::Id.is_in(turns.clone()))
+                .filter(turns::Column::State.is_in(["queued", "held", "waiting"]))
+                .one(&tx)
+                .await?
+                .is_some();
         }
         run::cancel_queued_for(&tx, a.id.into(), "conversations.agentRemoved").await?;
         ids.extend(turns);
@@ -270,6 +282,9 @@ pub(in crate::conversations) async fn detach(
         return Ok(tx);
     }
     tx.commit().await?;
+    if changed {
+        s.wake_conversation(c.id, WakeKind::State).await;
+    }
     #[cfg(test)]
     if let Ok(resume) = RESUME_AFTER_FREEZE.try_with(Clone::clone) {
         resume.notified().await;

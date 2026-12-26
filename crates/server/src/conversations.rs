@@ -36,7 +36,7 @@ use crate::{
     error::{ApiError, Json, Path, Query, Result},
     i18n::Message,
     snowflake::Id,
-    state::AppState,
+    state::{AppState, WakeKind},
 };
 use axum::{
     Router,
@@ -1349,6 +1349,7 @@ async fn send(
     )
     .await?;
     tx.commit().await?;
+    s.wake_conversation(id.into(), WakeKind::State).await;
     Ok((StatusCode::ACCEPTED, Json(json!({"id":turn}))))
 }
 #[derive(Deserialize)]
@@ -1511,6 +1512,9 @@ async fn cancel_all(
         .await?;
     }
     tx.commit().await?;
+    if count > 0 {
+        s.wake_conversation(conversation.id, WakeKind::State).await;
+    }
     Ok(Json(json!({"ok":true,"count":count})))
 }
 
@@ -1579,7 +1583,8 @@ async fn cancel(
     if !owns_turn && !delegated {
         return Err(ApiError::missing());
     }
-    if active(&row.state) || matches!(row.state.as_str(), "waiting" | "held") {
+    let changed = active(&row.state) || matches!(row.state.as_str(), "waiting" | "held");
+    if changed {
         let handed_back = relay::revoke(&tx, row.id, scope.user.id).await?;
         if let Some(id) = apply_cancellation(&s, &tx, row).await? {
             use crate::notifications::events::{Event, publish_in};
@@ -1597,6 +1602,9 @@ async fn cancel(
         .await?;
     }
     tx.commit().await?;
+    if changed {
+        s.wake_conversation(c.id, WakeKind::State).await;
+    }
     Ok(Json(json!({"ok":true})))
 }
 #[derive(Deserialize)]
@@ -1660,6 +1668,7 @@ async fn resolve_decision(
     )
     .await?;
     tx.commit().await?;
+    s.wake_conversation(id.into(), WakeKind::State).await;
     Ok(Json(json!({"ok":true})))
 }
 async fn owned_execution(
@@ -1856,5 +1865,6 @@ async fn decide(
     )
     .await?;
     tx.commit().await?;
+    s.wake_conversation(id.into(), WakeKind::State).await;
     Ok(Json(json!({"ok":true})))
 }
