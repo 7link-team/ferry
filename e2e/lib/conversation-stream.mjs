@@ -139,6 +139,24 @@ function extraCli(input, readFileSync) {
       await response.json();
     };
     for (const path of plan.requests ?? []) await call('ferry_request', { method: 'GET', path });
+    if (plan.alternating) {
+      const { pieces, interval } = plan.alternating;
+      const children = [0, 1].map(i => ({ threadId: 'child-' + i, turnId: 'turn-' + i, itemId: 'reply-' + i }));
+      for (const [i, child] of children.entries()) {
+        const item = { type: 'subAgentActivity', kind: 'started', id: 'spawn-' + i,
+          agentThreadId: child.threadId, agentPath: '/root/' + child.threadId };
+        send('item/started', { item });
+        send('item/completed', { item });
+        send('turn/started', { threadId: child.threadId, turn: { id: child.turnId, status: 'inProgress' } });
+      }
+      for (let i = 0; i < pieces; i++) {
+        await at(i * interval);
+        send('item/agentMessage/delta', { ...children[i % 2], delta: i + ' ' });
+      }
+      for (const child of children) {
+        send('turn/completed', { threadId: child.threadId, turn: { id: child.turnId, status: 'completed' } });
+      }
+    }
     if (plan.tool) {
       if (plan.tool === 'finish') send('item/agentMessage/delta', { itemId: 'reply', delta: 'complete-marker' });
       await at(400);
@@ -180,7 +198,7 @@ import { readFileSync } from 'node:fs';
   return save;
 }
 
-export async function acceptance(run, plans = {}) {
+export async function acceptance(run, plans = {}, { baseline = false, timeout = 150000, captureLogs = false } = {}) {
   const work = await mkdtemp(join(tmpdir(), 'conversation-stream-'));
   const fake = join(work, 'bin'), data = join(work, 'server'), home = join(work, 'home');
   const children = [], clients = [];
@@ -203,12 +221,24 @@ export async function acceptance(run, plans = {}) {
     await rm(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   })();
   const stop = () => void close().finally(() => process.exit(130));
-  const deadline = setTimeout(() => { console.error('Conversation acceptance timed out after 150 s'); stop(); }, 150000);
+  const deadline = setTimeout(() => { console.error('Conversation acceptance timed out after ' + timeout + ' ms'); stop(); }, timeout);
+  let logFailure;
+  function checkLogs() { assert(!logFailure, logFailure); }
   for (const name of ['SIGINT', 'SIGTERM']) process.once(name, stop);
   async function start(name, args, set) {
     const taken = new Set(Object.keys(set).map(k => k.toUpperCase()));
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^FERRY_/i.test(key) && !taken.has(key.toUpperCase())));
-    const child = spawn(builtBinary(name), args, { env: { ...env, ...set }, windowsHide: true, stdio: 'ignore' });
+    const child = spawn(builtBinary(name), args, { env: { ...env, ...set }, windowsHide: true,
+      stdio: captureLogs ? ['ignore', 'pipe', 'pipe'] : 'ignore' });
+    if (captureLogs) for (const pipe of [child.stdout, child.stderr]) {
+      let tail = '';
+      pipe.setEncoding('utf8').on('data', chunk => {
+        const text = tail + chunk;
+        if (/SQLITE_(BUSY|LOCKED)|database(?: table| schema)? is locked|database is busy/i.test(text)) logFailure = 'SQLite lock error';
+        if (/leaseLost|lease expired|conversation execution interrupted/i.test(text)) logFailure = 'turn lease or execution failure';
+        tail = text.slice(-100);
+      });
+    }
     await once(child, 'spawn');
     children.push(child);
     return child;
@@ -262,13 +292,14 @@ export async function acceptance(run, plans = {}) {
     }, 30000);
     const role = await api(root + '/roles', { name: 'Stream reader', permissions: ['conversations.read'] });
     const model = await api(root + '/ai-models', { name: 'Stand-in CLI', kind: 'cli', runtime: 'codex', models: ['stand-in'], default_model: 'stand-in', hosts: [host.id], state: 'enabled' });
-    const agent = await api(root + '/ai-agents', { name: 'Stand-in', model_profile_id: model.id, runtime: 'codex', model: '', host_id: host.id,
+    const addAgent = async name => api(root + '/ai-agents', { name, model_profile_id: model.id, runtime: 'codex', model: '', host_id: host.id,
       platform_role_id: role.id, owner_id: (await api('/me')).user.id, cwd: '', permission: 'on_request', visibility: 'workspace', state: 'enabled' });
+    const agent = await addAgent('Stand-in');
     const probe = await api(root + '/ai-agents/' + agent.id + '/probes', {});
     assert(!probe.status.error && probe.status.version === 'codex-cli 0.0.0-latency-probe', 'stand-in CLI not found');
-    async function room(members) {
+    async function room(members, agents) {
       const c = await api(root + '/conversations', { title: 'Stream ' + crypto.randomUUID(), agent_id: agent.id,
-        ...(members ? { kind: 'group', member_ids: members } : {}) });
+        ...(members ? { kind: 'group', member_ids: members, agent_ids: agents } : {}) });
       return root + '/conversations/' + c.id;
     }
     const auth = await owner.headers();
@@ -281,9 +312,11 @@ export async function acceptance(run, plans = {}) {
       await response.body?.cancel();
       return response.status;
     };
-    const check = await stream(await room(), 0);
-    try { assert.deepEqual(check.first, { items: [], next: 0, has_more: false }); }
-    finally { check.close(); }
+    if (!baseline) {
+      const check = await stream(await room(), 0);
+      try { assert.deepEqual(check.first, { items: [], next: 0, has_more: false }); }
+      finally { check.close(); }
+    }
     async function login() {
       const user = await client();
       await user.api('/sessions', credentials);
@@ -308,7 +341,7 @@ export async function acceptance(run, plans = {}) {
       save();
       return api(path + '/turns', { prompt: 'probe-turn-' + number, attachments: [], client_id: crypto.randomUUID() });
     }
-    await run({ api, db, root, origin, agent, server, room, stream, status, login, member, pageFor, send });
+    await run({ api, db, root, origin, agent, server, room, stream, status, login, member, pageFor, send, addAgent, checkLogs });
   } finally {
     clearTimeout(deadline);
     for (const name of ['SIGINT', 'SIGTERM']) process.off(name, stop);
