@@ -43,7 +43,7 @@ pub(crate) async fn bootstrap_token(db: &sea_orm::DatabaseConnection, token: &st
     Ok(())
 }
 
-fn command_aad(workspace: Id, host: Id) -> String {
+pub(crate) fn command_aad(workspace: Id, host: Id) -> String {
     crate::vault::aad(&workspace.to_string(), "host-connection", &host.to_string())
 }
 
@@ -338,7 +338,7 @@ async fn consume_token(db: &impl sea_orm::ConnectionTrait, token: &str) -> Resul
 }
 
 /// A name for a host row the runner created itself.
-fn reported_name(hostname: &str) -> String {
+pub(crate) fn reported_name(hostname: &str) -> String {
     let name: String = hostname.trim().chars().take(60).collect();
     if name.is_empty() {
         "未命名主机".into()

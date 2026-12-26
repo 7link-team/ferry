@@ -73,7 +73,7 @@ pub async fn prepare(s: &AppState) -> Result<()> {
         .await?
         .ok_or_else(ApiError::missing)?;
     let path = s.data_dir.join("setup-token");
-    if row.initialized != 0 {
+    if row.initialized != 0 || crate::node::setup_token().is_some() {
         let _ = std::fs::remove_file(path);
         return Ok(());
     }
@@ -135,17 +135,7 @@ pub async fn initialize(
             crate::i18n::Message::new("platform.initialized"),
         ));
     }
-    let token = std::fs::read_to_string(s.data_dir.join("setup-token"))?;
-    // Compare fixed-length digests without data-dependent early exits.
-    let expected = crate::hosts::runner::fingerprint(token.trim());
-    let supplied = crate::hosts::runner::fingerprint(body.token.trim());
-    if token.trim().is_empty()
-        || expected
-            .bytes()
-            .zip(supplied.bytes())
-            .fold(0u8, |n, (a, b)| n | (a ^ b))
-            != 0
-    {
+    if !setup_allowed(&s.data_dir, crate::node::setup_token(), &body.token)? {
         return Err(ApiError::forbidden());
     }
     let existing = users::Entity::find()
@@ -214,6 +204,50 @@ pub async fn initialize(
     super::logins::succeeded(&s, auth::attempt(id.into(), "setup", &ip, &agent)).await;
     let _ = std::fs::remove_file(s.data_dir.join("setup-token"));
     Ok((session.headers(&s), Json(json!({"id": id, "email": email}))))
+}
+
+/// A token given by configuration is the only one that counts, even if this
+/// server had generated one before.
+fn setup_allowed(
+    data_dir: &std::path::Path,
+    given: Option<&std::path::Path>,
+    supplied: &str,
+) -> std::io::Result<bool> {
+    let token = match given {
+        Some(path) => std::fs::read_to_string(path)?,
+        None => std::fs::read_to_string(data_dir.join("setup-token"))?,
+    };
+    // Compare fixed-length digests without data-dependent early exits.
+    let expected = crate::hosts::runner::fingerprint(token.trim());
+    let supplied = crate::hosts::runner::fingerprint(supplied.trim());
+    let differs = expected
+        .bytes()
+        .zip(supplied.bytes())
+        .fold(0u8, |n, (a, b)| n | (a ^ b));
+    Ok(!token.trim().is_empty() && differs == 0)
+}
+
+#[cfg(test)]
+mod setup_token_tests {
+    #[test]
+    fn a_configured_setup_token_replaces_the_generated_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let given = dir.path().join("given");
+        std::fs::write(dir.path().join("setup-token"), "generated\n").unwrap();
+        std::fs::write(&given, "configured\n").unwrap();
+        let allowed = |given, token| super::setup_allowed(dir.path(), given, token).unwrap();
+        assert!(allowed(None, "generated"));
+        assert!(allowed(Some(given.as_path()), " configured "));
+        assert!(!allowed(Some(given.as_path()), "generated"));
+        assert!(!allowed(Some(given.as_path()), ""));
+        std::fs::write(&given, "\n").unwrap();
+        assert!(
+            !allowed(Some(given.as_path()), ""),
+            "an empty file opens nothing"
+        );
+        let missing = dir.path().join("missing");
+        assert!(super::setup_allowed(dir.path(), Some(&missing), "generated").is_err());
+    }
 }
 
 pub(crate) async fn audit(
