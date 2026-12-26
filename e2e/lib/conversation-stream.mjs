@@ -1,6 +1,7 @@
 /** Isolated real server + Runner, deterministic app-server and pull-based conversation SSE. */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { renameSync, writeFileSync } from 'node:fs';
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -180,7 +181,16 @@ import { readFileSync } from 'node:fs';
   return save;
 }
 
-export async function acceptance(run, plans = {}) {
+async function freeBind() {
+  const listener = createServer();
+  listener.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const bind = '127.0.0.1:' + listener.address().port;
+  await new Promise(done => listener.close(done));
+  return bind;
+}
+
+export async function acceptance(run, plans = {}, { legacyServer, runnerBinary, shared } = {}) {
   const work = await mkdtemp(join(tmpdir(), 'conversation-stream-'));
   const fake = join(work, 'bin'), data = join(work, 'server'), home = join(work, 'home');
   const children = [], clients = [];
@@ -205,27 +215,37 @@ export async function acceptance(run, plans = {}) {
   const stop = () => void close().finally(() => process.exit(130));
   const deadline = setTimeout(() => { console.error('Conversation acceptance timed out after 150 s'); stop(); }, 150000);
   for (const name of ['SIGINT', 'SIGTERM']) process.once(name, stop);
-  async function start(name, args, set) {
+  async function start(name, args, set, binary = builtBinary(name), cwd) {
     const taken = new Set(Object.keys(set).map(k => k.toUpperCase()));
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^FERRY_/i.test(key) && !taken.has(key.toUpperCase())));
-    const child = spawn(builtBinary(name), args, { env: { ...env, ...set }, windowsHide: true, stdio: 'ignore' });
-    await once(child, 'spawn');
+    const child = spawn(binary, args, { cwd, env: { ...env, ...set }, windowsHide: true, stdio: 'ignore' });
+    // Node's spawn error includes spawnargs, which can contain the Runner token.
+    await once(child, 'spawn').catch(error => { throw new Error(name + ' failed to start: ' + error.code); });
     children.push(child);
     return child;
   }
   try {
-    const listener = createServer();
-    listener.listen(0, '127.0.0.1');
-    await once(listener, 'listening');
-    const bind = '127.0.0.1:' + listener.address().port, origin = 'http://' + bind;
-    await new Promise(done => listener.close(done));
+    const bind = await freeBind(), origin = 'http://' + bind;
     for (const dir of [data, home, join(home, 'AppData/Roaming'), join(home, 'AppData/Local')]) await mkdir(dir, { recursive: true });
     const save = await install(fake, plans);
-    const server = await start('ferry-server', [], { FERRY_BIND: bind, FERRY_DATA_DIR: data });
-    await wait('server startup', async () => {
-      assert.equal(server.exitCode, null, 'server exited');
-      return (await fetch(origin + '/api/status', { signal: AbortSignal.timeout(2000) }).catch(() => null))?.ok;
-    }, 30000);
+    const common = shared ? { FERRY_MASTER_KEY: randomBytes(32).toString('hex') } : {};
+    async function startServer(address, directory, binary, extra = {}) {
+      const child = await start('ferry-server', [], { FERRY_BIND: address, FERRY_DATA_DIR: directory, ...common, ...extra }, binary);
+      await wait('server startup', async () => {
+        assert.equal(child.exitCode, null, 'server exited');
+        return (await fetch('http://' + address + '/api/status', { signal: AbortSignal.timeout(2000) }).catch(() => null))?.ok;
+      }, 30000);
+      return child;
+    }
+    const server = await startServer(bind, data, legacyServer);
+    async function startPeer() {
+      assert(shared, 'peer requires shared SQLite');
+      const address = await freeBind();
+      await startServer(address, join(work, 'peer'), undefined, {
+        FERRY_DATABASE_URL: 'sqlite://' + join(data, 'ferry.sqlite').replaceAll('\\', '/') + '?mode=rw',
+      });
+      return 'http://' + address;
+    }
     db = new DatabaseSync(join(data, 'ferry.sqlite'), { timeout: 5000 });
     const { request } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
     async function client() {
@@ -255,7 +275,7 @@ export async function acceptance(run, plans = {}) {
     const runner = await start('ferry-runner', ['--server', origin, '--token', token, '--state-dir', join(work, 'runner')], {
       PATH: [fake, dirname(process.execPath), ...system].join(delimiter), HOME: home, USERPROFILE: home,
       APPDATA: join(home, 'AppData/Roaming'), LOCALAPPDATA: join(home, 'AppData/Local'),
-    });
+    }, runnerBinary);
     await wait('Runner online', async () => {
       assert.equal(runner.exitCode, null, 'Runner exited');
       return (await api(root + '/nodes/' + host.id)).state === 'online';
@@ -281,9 +301,11 @@ export async function acceptance(run, plans = {}) {
       await response.body?.cancel();
       return response.status;
     };
-    const check = await stream(await room(), 0);
-    try { assert.deepEqual(check.first, { items: [], next: 0, has_more: false }); }
-    finally { check.close(); }
+    if (!legacyServer) {
+      const check = await stream(await room(), 0);
+      try { assert.deepEqual(check.first, { items: [], next: 0, has_more: false }); }
+      finally { check.close(); }
+    }
     async function login() {
       const user = await client();
       await user.api('/sessions', credentials);
@@ -298,9 +320,10 @@ export async function acceptance(run, plans = {}) {
       return { id: row.user_id, memberId: row.id, roleId: role.id, headers: await user.headers(),
         login: async () => { await user.api('/sessions', { email, password }); return user.headers(); } };
     }
-    async function pageFor() {
+    async function pageFor({ multiPage = false } = {}) {
       const b = await (browser ??= launchBrowser());
-      return b.newPage({ storageState: await owner.ctx.storageState(), locale: 'en-US', viewport: { width: 1440, height: 900 } });
+      const options = { storageState: await owner.ctx.storageState(), locale: 'en-US', viewport: { width: 1440, height: 900 } };
+      return multiPage ? (await b.newContext(options)).newPage() : b.newPage(options);
     }
     let number = Object.keys(plans).length;
     async function send(path, plan) {
@@ -308,7 +331,13 @@ export async function acceptance(run, plans = {}) {
       save();
       return api(path + '/turns', { prompt: 'probe-turn-' + number, attachments: [], client_id: crypto.randomUUID() });
     }
-    await run({ api, db, root, origin, agent, server, room, stream, status, login, member, pageFor, send });
+    async function record(n) {
+      const dir = windows ? join(fake, 'node_modules/@openai/codex') : fake;
+      try { return JSON.parse(await readFile(join(dir, n + '.json'), 'utf8')); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
+    await run({ api, db, root, origin, agent, server, room, stream, status, login, member, pageFor, send,
+      auth, startPeer, work, start, freeBind, record });
   } finally {
     clearTimeout(deadline);
     for (const name of ['SIGINT', 'SIGTERM']) process.off(name, stop);
