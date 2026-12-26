@@ -70,6 +70,48 @@ pub(super) async fn acquire_job_group(
     }
 }
 
+pub(super) async fn enter_waiting(s: &AppState, run: i64, key: &str) -> Result<bool> {
+    use sea_orm::QuerySelect;
+    let (tx, parent) = history::lock_run(s, run, Some(key))
+        .await?
+        .ok_or_else(crate::executions::ownership_lost)?;
+    if parent.state != "running" {
+        return Ok(false);
+    }
+    let changed = jobs::Entity::update_many()
+        .col_expr(jobs::Column::State, Expr::value("waiting"))
+        .col_expr(jobs::Column::StartedAt, Expr::value(db::now()))
+        .filter(crate::executions::pipeline_fence(run))
+        .filter(jobs::Column::RunId.eq(run))
+        .filter(jobs::Column::JobKey.eq(key))
+        .filter(jobs::Column::State.eq("queued"))
+        .exec(&tx)
+        .await?
+        .rows_affected;
+    let proceed = if changed == 1 {
+        use crate::notifications::events::{Event, publish_in};
+        publish_in(
+            s,
+            &tx,
+            Event::PipelineApproval(parent.workspace_id, run, key.into()),
+        )
+        .await?;
+        true
+    } else {
+        let job = jobs::Entity::find()
+            .filter(jobs::Column::RunId.eq(run))
+            .filter(jobs::Column::JobKey.eq(key))
+            .filter(crate::executions::pipeline_fence(run))
+            .lock_exclusive()
+            .one(&tx)
+            .await?
+            .ok_or_else(crate::executions::ownership_lost)?;
+        matches!(job.state.as_str(), "waiting" | "approved")
+    };
+    tx.commit().await?;
+    Ok(proceed)
+}
+
 /// A job whose environment requires approval waits until someone approves it
 /// (true) or the run is cancelled (false). Unlike a manual gate it then runs.
 pub(super) async fn wait_for_environment(
@@ -78,20 +120,25 @@ pub(super) async fn wait_for_environment(
     key: &str,
     stop: &mut tokio::sync::watch::Receiver<bool>,
 ) -> Result<bool> {
-    job_state(s, run, key, "waiting", None).await?;
+    if *stop.borrow() || !enter_waiting(s, run, key).await? {
+        return Ok(false);
+    }
     loop {
         if *stop.borrow() || !history::active(s, run).await? {
-            job_state(s, run, key, "cancelled", None).await?;
+            finish_gate(s, run, key, "cancelled").await?;
             return Ok(false);
         }
         let row = jobs::Entity::find()
             .filter(jobs::Column::RunId.eq(run))
             .filter(jobs::Column::JobKey.eq(key))
+            .filter(crate::executions::pipeline_fence(run))
             .one(&s.db)
             .await?
-            .ok_or_else(ApiError::missing)?;
-        if row.state == "approved" {
-            return Ok(true);
+            .ok_or_else(crate::executions::ownership_lost)?;
+        match row.state.as_str() {
+            "approved" => return Ok(true),
+            "waiting" => {}
+            _ => return Ok(false),
         }
         tokio::select! {
             _ = stop.changed() => {},
@@ -100,49 +147,46 @@ pub(super) async fn wait_for_environment(
     }
 }
 
+async fn finish_gate(s: &AppState, run: i64, key: &str, state: &str) -> Result<bool> {
+    let mut update = jobs::Entity::update_many()
+        .col_expr(jobs::Column::State, Expr::value(state))
+        .col_expr(jobs::Column::FinishedAt, Expr::value(db::now()))
+        .filter(jobs::Column::RunId.eq(run))
+        .filter(jobs::Column::JobKey.eq(key))
+        .filter(crate::executions::pipeline_fence(run));
+    update = if state == "succeeded" {
+        update.filter(jobs::Column::State.eq("approved"))
+    } else {
+        update.filter(jobs::Column::State.is_in(["waiting", "approved"]))
+    };
+    if update.exec(&s.db).await?.rows_affected != 1 {
+        if crate::executions::current().is_some() {
+            return Err(crate::executions::ownership_lost());
+        }
+        return Ok(false);
+    }
+    let revoked = crate::holes::revoke_source(&s.db, "pipeline", run, Some(key)).await?;
+    crate::holes::close_all(&revoked);
+    Ok(true)
+}
+
 pub(super) async fn wait_for_approval(
     s: &AppState,
     run: i64,
     key: &str,
     stop: &mut tokio::sync::watch::Receiver<bool>,
 ) -> Result<Outcome> {
-    job_state(s, run, key, "waiting", None).await?;
-    loop {
-        if *stop.borrow() || !history::active(s, run).await? {
-            job_state(s, run, key, "cancelled", None).await?;
-            return Ok(Outcome {
-                state: "cancelled".into(),
-                steps: BTreeMap::new(),
-                artifacts: vec![],
-                outputs: BTreeMap::new(),
-                continue_on_error: false,
-                artifact_retention: BTreeMap::new(),
-                plan: Plan::default(),
-            });
-        }
-        let row = jobs::Entity::find()
-            .filter(jobs::Column::RunId.eq(run))
-            .filter(jobs::Column::JobKey.eq(key))
-            .one(&s.db)
-            .await?
-            .ok_or_else(ApiError::missing)?;
-        if row.state == "approved" {
-            job_state(s, run, key, "succeeded", None).await?;
-            return Ok(Outcome {
-                state: "success".into(),
-                steps: BTreeMap::new(),
-                artifacts: vec![],
-                outputs: BTreeMap::new(),
-                continue_on_error: false,
-                artifact_retention: BTreeMap::new(),
-                plan: Plan::default(),
-            });
-        }
-        tokio::select! {
-            _ = stop.changed() => {},
-            _ = tokio::time::sleep(Duration::from_millis(500)) => {},
-        }
-    }
+    let approved = wait_for_environment(s, run, key, stop).await?
+        && finish_gate(s, run, key, "succeeded").await?;
+    Ok(Outcome {
+        state: if approved { "success" } else { "cancelled" }.into(),
+        steps: BTreeMap::new(),
+        artifacts: vec![],
+        outputs: BTreeMap::new(),
+        continue_on_error: false,
+        artifact_retention: BTreeMap::new(),
+        plan: Plan::default(),
+    })
 }
 pub(super) async fn job_state(
     s: &AppState,

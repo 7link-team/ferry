@@ -10,8 +10,8 @@ use tokio::{
 use wire::agent::{RECONNECT_GRACE, RECONNECT_IO_TIMEOUT, RECONNECT_PING, RECONNECT_STALE};
 
 type Attachment = (Socket, u64);
-static RUNNING: LazyLock<Mutex<HashMap<String, mpsc::Sender<Attachment>>>> =
-    LazyLock::new(Default::default);
+type Live = (mpsc::Sender<Attachment>, Option<wire::worktree::Execution>);
+static RUNNING: LazyLock<Mutex<HashMap<String, Live>>> = LazyLock::new(Default::default);
 
 struct Registration(String);
 
@@ -31,7 +31,7 @@ pub(super) async fn start(
     let (attach, attachments) = mpsc::channel(1);
     match RUNNING.lock().unwrap().entry(execution.clone()) {
         Entry::Vacant(entry) => {
-            entry.insert(attach);
+            entry.insert((attach, request.execution.clone()));
         }
         Entry::Occupied(_) => anyhow::bail!("Agent execution already exists"),
     }
@@ -56,9 +56,16 @@ pub(super) async fn attach(
     mut socket: Socket,
     execution: String,
     after: u64,
+    state: &std::path::Path,
+    host: &str,
+    kind: wire::SessionKind,
 ) -> anyhow::Result<()> {
     let attach = RUNNING.lock().unwrap().get(&execution).cloned();
-    if let Some(attach) = attach {
+    if let Some((attach, managed)) = attach {
+        if let Some(expected) = managed {
+            anyhow::ensure!(kind == wire::SessionKind::Agent, "mismatch");
+            crate::agent::worktree::validate_attach(state, host, &expected)?;
+        }
         return attach
             .try_send((socket, after))
             .map_err(|_| anyhow::anyhow!("Agent attachment unavailable"));

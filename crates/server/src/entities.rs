@@ -136,6 +136,68 @@ pub mod ai_chat_saves {
     pub enum Relation {}
     impl ActiveModelBehavior for ActiveModel {}
 }
+pub mod ai_chat_worktrees {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "ai_chat_worktrees")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        pub conversation_id: i64,
+        pub chat_agent_id: i64,
+        pub agent_id: i64,
+        pub sponsor_id: i64,
+        pub current_slot: Option<i16>,
+        pub host_id: i64,
+        pub installation_id: String,
+        pub repo_identity: String,
+        pub branch: String,
+        pub source_json: String,
+        pub binding_json: Option<String>,
+        pub state: String,
+        pub version: i64,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+pub mod conversation_worktree_operations {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "conversation_worktree_operations")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub operation_id: i64,
+        pub workspace_id: i64,
+        pub conversation_id: i64,
+        pub actor_id: i64,
+        pub request_id: String,
+        pub fingerprint: String,
+        pub active_slot: Option<i16>,
+        pub state: String,
+        pub error_code: Option<String>,
+        pub version: i64,
+        pub lease_owner: Option<String>,
+        pub lease_until: i64,
+        pub worktree_id: i64,
+        pub batch_index: i32,
+        pub action: String,
+        pub intent_json: String,
+        pub result_json: Option<String>,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
 pub mod ai_chat_agents {
     use sea_orm::entity::prelude::*;
     #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
@@ -643,6 +705,7 @@ pub mod platform_state {
         pub mail_config: Option<String>,
         pub monitor_config: Option<String>,
         pub login_security: Option<String>,
+        pub push_config: Option<String>,
         pub geoip_config: Option<String>,
         #[sea_orm(default_value = 0)]
         pub geoip_requested_at: i64,
@@ -3710,6 +3773,170 @@ pub mod work_item_field_values {
         pub data: String,
         pub updated_at: i64,
         pub updated_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod notification_preferences {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "notification_preferences")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub workspace_id: i64,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub member_id: i64,
+        pub user_id: i64,
+        pub categories: i32,
+        pub version: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod notification_requests {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "notification_requests")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        pub kind: String,
+        pub source_id: i64,
+        pub source_ref: Option<String>,
+        pub dedup_key: String,
+        pub finished_at: Option<i64>,
+        pub finished_by: i64,
+        pub created_at: i64,
+        pub created_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod notification_recipients {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "notification_recipients")]
+    pub struct Model {
+        pub workspace_id: i64,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub notification_id: i64,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub member_id: i64,
+        pub user_id: i64,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub read_at: Option<i64>,
+        pub read_by: i64,
+        pub deleted_at: Option<i64>,
+        pub deleted_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod push_devices {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "push_devices")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        pub member_id: i64,
+        pub user_id: i64,
+        pub session_id: i64,
+        pub installation_id: String,
+        pub binding_id: String,
+        pub platform: Option<String>,
+        pub provider: Option<String>,
+        pub token_sealed: Option<String>,
+        pub token_hash: Option<String>,
+        pub token_version: i64,
+        pub version: i64,
+        pub locale: String,
+        pub timezone: String,
+        pub categories: i32,
+        pub quiet_start: Option<i32>,
+        pub quiet_end: Option<i32>,
+        pub state: String,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+        pub revoked_at: Option<i64>,
+        pub revoked_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod push_outbox {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "push_outbox")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        pub device_id: i64,
+        pub binding_id: String,
+        pub channel_epoch: i64,
+        pub event_id: String,
+        pub notification_id: i64,
+        pub member_id: i64,
+        pub user_id: i64,
+        pub provider: String,
+        pub state: String,
+        pub attempts: i32,
+        pub next_at: i64,
+        pub next_by: i64,
+        pub expires_at: i64,
+        pub expires_by: i64,
+        pub lease_owner: Option<String>,
+        pub lease_until: i64,
+        pub version: i64,
+        pub last_code: Option<String>,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+        pub sent_at: Option<i64>,
+        pub sent_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod notification_attempts {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "notification_attempts")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub outbox_id: i64,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub attempt_no: i32,
+        pub token_version: i64,
+        pub outcome: String,
+        pub http_status: Option<i32>,
+        pub reason_code: Option<String>,
+        pub duration_ms: Option<i32>,
+        pub started_at: i64,
+        pub started_by: i64,
+        pub finished_at: Option<i64>,
+        pub finished_by: i64,
     }
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}

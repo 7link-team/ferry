@@ -578,9 +578,22 @@ async fn real_database_migrations_identity_reports_and_cluster_queue() {
         .exec(&db)
         .await
         .unwrap();
+    // Simulate a process stopping after the second table, before its indexes.
+    crate::migration::conversation_worktrees::tests::partial_schema(&db, 5).await;
     crate::migration::Migrator::up(&db, None)
         .await
         .expect("execute every existing migration against real engine");
+    let worktrees = migrations
+        .iter()
+        .find(|m| m.name() == "conversation_worktrees")
+        .unwrap();
+    let manager = sea_orm_migration::SchemaManager::new(&db);
+    worktrees
+        .up(&manager)
+        .await
+        .expect("worktree DDL repeats safely");
+    assert!(worktrees.down(&manager).await.is_err());
+    drop(manager);
     migrations[delivery_upgrade]
         .up(&sea_orm_migration::SchemaManager::new(&db))
         .await
@@ -953,4 +966,35 @@ async fn real_database_migrations_identity_reports_and_cluster_queue() {
     );
     standalone_insight_runtime(&s, &facts).await;
     eprintln!("PASS real contribution runtime complete; test database retained for inspection");
+}
+
+#[tokio::test]
+#[ignore = "requires FERRY_CONTRIBUTION_TEST_DATABASE_URL pointing to a separate new empty local database"]
+async fn worktrees_wg1_real_database_registered_schema_and_regrouped_lease() {
+    let raw = std::env::var("FERRY_CONTRIBUTION_TEST_DATABASE_URL").unwrap();
+    dedicated_local_database(&raw);
+    let db = Database::connect(crate::db::utc_options(ConnectOptions::new(raw)))
+        .await
+        .unwrap();
+    let backend = db.get_database_backend();
+    let sql = match backend {
+        DbBackend::Postgres => {
+            "SELECT COUNT(*) AS total FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog','information_schema')"
+        }
+        DbBackend::MySql => {
+            "SELECT COUNT(*) AS total FROM information_schema.tables WHERE table_schema=DATABASE()"
+        }
+        _ => panic!(),
+    };
+    let row = db
+        .query_one_raw(Statement::from_string(backend, sql))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        row.try_get::<i64>("", "total").unwrap(),
+        0,
+        "refusing nonempty test database"
+    );
+    crate::migration::conversation_worktrees::tests::registered_schema(&db).await;
 }

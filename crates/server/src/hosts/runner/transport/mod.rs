@@ -3,7 +3,9 @@ use super::*;
 mod channel;
 mod control;
 mod pty;
-pub(crate) use channel::cluster_open;
+pub(crate) use channel::{
+    cluster_open, native_channel, recycle_installation, worktree_channel, worktree_installation,
+};
 pub use channel::{open, serving};
 pub use control::connect;
 use pty::{RunnerPty, pump_pty};
@@ -219,6 +221,33 @@ async fn hand_over(s: AppState, session: String, mut socket: Socket) {
 mod tests {
     use super::*;
     use crate::hosts::runner::test_support::scratch_db;
+
+    #[test]
+    fn r10_legacy_cluster_owners_do_not_negotiate_recycle() {
+        let mut info: crate::cluster::RunnerInfo = serde_json::from_value(json!({
+            "supports_agent_worktree":true, "supports_agent":true, "supports_resource_policy":true,
+            "managed":false, "ready":true, "version":"fixture"
+        }))
+        .unwrap();
+        assert!(!info.worktree.supports_agent_worktree_recycle);
+        assert!(json!(info).get("supports_agent_worktree_recycle").is_none());
+        info.worktree.supports_agent_worktree_recycle = true;
+        assert_eq!(json!(info)["supports_agent_worktree_recycle"], true);
+
+        let mut request =
+            json!({"Open":{"host":"7","fence":"f","session":"s","kind":"agent_worktree"}});
+        let legacy: crate::cluster::Request = serde_json::from_value(request.clone()).unwrap();
+        assert!(json!(legacy)["Open"].get("require_recycle").is_none());
+        request["Open"]["require_recycle"] = json!(true);
+        let current: crate::cluster::Request = serde_json::from_value(request).unwrap();
+        assert!(matches!(
+            current,
+            crate::cluster::Request::Open {
+                require_recycle: true,
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn connection_errors_preserve_local_and_cluster_classification_in_six_languages() {
@@ -532,6 +561,9 @@ mod tests {
                 supports_resource_policy: false,
                 timezone: String::new(),
                 supports_agent_steer: false,
+                supports_agent_worktree: false,
+                supports_agent_worktree_recycle: false,
+                installation_id: None,
                 supports_agent_reconnect: false,
                 supports_native_sessions: false,
                 supports_agent_tree: false,
@@ -629,6 +661,9 @@ mod tests {
             supports_resource_policy: false,
             timezone: String::new(),
             supports_agent_steer: false,
+            supports_agent_worktree: false,
+            supports_agent_worktree_recycle: false,
+            installation_id: None,
             supports_agent_reconnect: false,
             supports_native_sessions: false,
             supports_agent_tree: false,

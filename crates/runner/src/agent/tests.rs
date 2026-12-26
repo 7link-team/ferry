@@ -107,8 +107,9 @@ fn the_model_time_zone_reaches_the_cli_process_only() {
     assert_eq!(tz(&command(&request(Runtime::Codex))), None);
 }
 
-fn request(runtime: Runtime) -> Request {
+pub(super) fn request(runtime: Runtime) -> Request {
     Request {
+        execution: None,
         binding: None,
         runtime,
         cwd: std::env::temp_dir().to_string_lossy().into_owned(),
@@ -1003,6 +1004,68 @@ fn fixture(mode: &str) -> Command {
 }
 
 #[tokio::test]
+#[cfg(target_os = "linux")]
+async fn ordinary_agent_runs_with_damaged_journal_only_with_independent_empty_history_proof() {
+    let state = tempfile::tempdir().unwrap();
+    let _scope = worktree::TestRelease::new(state.path());
+    let directory = tempfile::tempdir().unwrap();
+    let _installation = worktree::installation(state.path()).unwrap();
+    let journal = state.path().join("worktree-journal.json");
+    std::fs::write(&journal, "broken").unwrap();
+    let mut req = request(Runtime::Codex);
+    req.cwd = directory.path().to_str().unwrap().into();
+    assert!(
+        worktree::Turn::reserve(state.path(), &req)
+            .unwrap()
+            .is_none()
+    );
+    let _held = directory_lock(directory.path()).unwrap();
+    let (events, mut received) = mpsc::channel(8);
+    let (input, inputs) = mpsc::channel(2);
+    let (_stop, cancel) = watch::channel(false);
+    let task = tokio::spawn(run_command(
+        req.clone(),
+        fixture("complete"),
+        events,
+        inputs,
+        cancel,
+    ));
+    let mut reply = String::new();
+    while let Some(event) = received.recv().await {
+        match event {
+            Event::Approval { request_id, .. } => input
+                .send(Input::Decision {
+                    request_id,
+                    allow: true,
+                })
+                .await
+                .unwrap(),
+            Event::Text { text, .. } => reply.push_str(&text),
+            _ => {}
+        }
+    }
+    assert_eq!(task.await.unwrap().unwrap(), Outcome::Completed);
+    assert_eq!(reply, "fixture reply");
+    assert_eq!(std::fs::read(&journal).unwrap(), b"broken");
+    let unknown = tempfile::tempdir().unwrap();
+    std::fs::write(unknown.path().join("worktree-journal.json"), "broken").unwrap();
+    // A journal alone can be a failed initial publication, not protected history.
+    assert!(
+        worktree::Turn::reserve(unknown.path(), &req)
+            .unwrap()
+            .is_none()
+    );
+    std::fs::create_dir(state.path().join("worktrees")).unwrap();
+    assert!(
+        worktree::Turn::reserve(state.path(), &req)
+            .unwrap()
+            .is_none()
+    );
+    std::fs::write(state.path().join("worktree-history"), "protected").unwrap();
+    assert!(worktree::Turn::reserve(state.path(), &req).is_err());
+}
+
+#[tokio::test]
 async fn process_requires_completion_and_cancellation_works_under_output_backpressure() {
     for mode in ["eof", "malformed", "hang", "flood"] {
         let req = request(Runtime::Codex);
@@ -1812,6 +1875,214 @@ fn steer_before_the_cli_is_ready_is_held_and_written_once_ready() {
     assert_eq!(sent.len(), 1, "{writes:?}");
 }
 
+// Sanitized Codex 0.179 capture. The wait call has no receivers.
+#[test]
+fn codex_subagent_replay() {
+    let mut p = codex();
+    let mut events = Vec::new();
+    let mut done = None;
+    for line in include_str!("fixtures/codex-subagent.jsonl").lines() {
+        assert!(done.is_none());
+        let step = p.receive(serde_json::from_str(line).unwrap()).unwrap();
+        done = step.done;
+        events.extend(step.events);
+    }
+    assert!(matches!(done, Some(Outcome::Completed)));
+    assert_eq!(p.usage().unwrap().input_tokens, 10);
+    let events = serde_json::to_value(events).unwrap();
+    let events = events.as_array().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| e["type"] == "approval" && e["parent_item_id"] == "spawn")
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| e["item_id"] == "cmd" && e["parent_item_id"] == "spawn")
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| e["item_id"] == "subagent-completed-turn-b")
+    );
+    let spawn: Vec<_> = events.iter().filter(|e| e["item_id"] == "spawn").collect();
+    assert_eq!(spawn.len(), 2);
+    assert_eq!(spawn[0]["input"]["subagent_type"], "worker");
+    assert_eq!(spawn[0]["state"], "running");
+    assert_eq!(spawn[1]["state"], "finished");
+}
+
+fn codex_with_child() -> protocol::Protocol {
+    let mut p = codex();
+    for line in include_str!("fixtures/codex-subagent.jsonl")
+        .lines()
+        .take(3)
+    {
+        p.receive(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    p
+}
+
+fn codex_file_request(p: &mut protocol::Protocol, id: i64, thread: &str, turn: &str) -> Input {
+    let step = p
+        .receive(json!({"id":id,"method":"item/fileChange/requestApproval",
+        "params":{"threadId":thread,"turnId":turn,"itemId":"edit"}}))
+        .unwrap();
+    let Event::Approval { request_id, .. } = &step.events[0] else {
+        panic!()
+    };
+    Input::Decision {
+        request_id: request_id.clone(),
+        allow: true,
+    }
+}
+
+#[test]
+fn codex_subagent_pending_requests_are_scoped_to_thread_and_native_id() {
+    let mut p = codex_with_child();
+    let main = codex_file_request(&mut p, 1, "thread-a", "turn-a");
+    let first = codex_file_request(&mut p, 2, "child", "turn-b");
+    let second = codex_file_request(&mut p, 3, "child", "turn-b");
+    for id in [1, 2] {
+        let step = p.receive(json!({"method":"serverRequest/resolved","params":{"threadId":"child","requestId":id}})).unwrap();
+        assert_eq!(step.events.len(), usize::from(id == 2));
+    }
+    assert!(p.input(first).is_err());
+    assert_eq!(
+        p.input(second).unwrap().writes[0],
+        json!({"id":3,"result":{"decision":"accept"}})
+    );
+    let end = json!({"method":"turn/completed","params":{"threadId":"thread-a","turn":{"id":"turn-a","status":"completed"}}});
+    assert!(
+        p.receive(end.clone())
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("unresolved approvals")
+    );
+    assert_eq!(p.input(main).unwrap().writes[0]["id"], 1);
+    assert!(matches!(
+        p.receive(end).unwrap().done,
+        Some(Outcome::Completed)
+    ));
+}
+
+#[test]
+fn codex_subagent_end_expires_only_its_approval() {
+    for status in ["completed", "failed", "interrupted"] {
+        let mut p = codex_with_child();
+        let main = codex_file_request(&mut p, 1, "thread-a", "turn-a");
+        let child = codex_file_request(&mut p, 2, "child", "turn-b");
+        let step = p.receive(json!({"method":"turn/completed","params":{"threadId":"child","turn":{"id":"turn-b","status":status}}})).unwrap();
+        assert!(step.done.is_none());
+        assert!(
+            matches!(&step.events[0], Event::Tool {state, item_id, ..} if state == "expired" && item_id == "invocation-a:2")
+        );
+        let Input::Decision { ref request_id, .. } = child else {
+            panic!()
+        };
+        assert!(p.stale_codex_decision(request_id));
+        assert!(p.input(child).is_err());
+        assert_eq!(p.input(main).unwrap().writes[0]["id"], 1);
+        assert!(matches!(p.receive(json!({"method":"turn/completed","params":{"threadId":"thread-a","turn":{"id":"turn-a","status":"completed"}}})).unwrap().done, Some(Outcome::Completed)));
+    }
+}
+
+#[test]
+fn codex_subagent_checks_turn_and_refuses_unsupported_requests() {
+    let mut p = codex_with_child();
+    for (thread, turn) in [("child", "turn-a"), ("unknown", "turn-b")] {
+        assert!(p.receive(json!({"id":9,"method":"item/fileChange/requestApproval","params":{"threadId":thread,"turnId":turn}})).is_err());
+    }
+    let step = p.receive(json!({"id":"unsupported","method":"item/permissions/requestApproval","params":{"threadId":"child","turnId":"turn-b"}})).unwrap();
+    assert_eq!(step.writes[0]["id"], "unsupported");
+    assert!(step.writes[0]["error"].is_object());
+    let mut request = json!({"id":"cmd","method":"item/commandExecution/requestApproval","params":{"threadId":"child","turnId":"turn-b","availableDecisions":["acceptForSession"]}});
+    assert!(p.receive(request.clone()).is_err());
+    request["params"]["availableDecisions"] = json!(["accept", "cancel"]);
+    let step = p.receive(request).unwrap();
+    let Event::Approval { request_id, .. } = &step.events[0] else {
+        panic!()
+    };
+    let response = p
+        .input(Input::Decision {
+            request_id: request_id.clone(),
+            allow: false,
+        })
+        .unwrap();
+    assert_eq!(
+        response.writes[0],
+        json!({"id":"cmd","result":{"decision":"decline"}}),
+        "cancel would interrupt the whole turn"
+    );
+}
+
+#[test]
+fn codex_subagent_can_work_again_and_keeps_native_ids_private() {
+    let mut p = codex_with_child();
+    let end = json!({"method":"turn/completed","params":{"threadId":"child","turn":{"id":"turn-b","status":"completed"}}});
+    p.receive(end).unwrap();
+    let step = p
+        .receive(
+            json!({"method":"turn/started","params":{"threadId":"child","turn":{"id":"turn-c"}}}),
+        )
+        .unwrap();
+    assert!(
+        matches!(&step.events[0], Event::Tool {item_id, state, ..} if item_id == "spawn" && state == "running")
+    );
+    let step = p.receive(json!({"id":4,"method":"item/fileChange/requestApproval","params":{"threadId":"child","turnId":"turn-c","itemId":"edit"}})).unwrap();
+    let Event::Approval { input, .. } = &step.events[0] else {
+        panic!()
+    };
+    assert_eq!(input, &json!({"itemId":"edit"}));
+    let step = p
+        .receive(
+            json!({"method":"serverRequest/resolved","params":{"threadId":"child","requestId":4}}),
+        )
+        .unwrap();
+    assert_eq!(step.events.len(), 1, "the private ids still route it");
+}
+
+#[test]
+fn codex_subagent_of_an_earlier_turn_is_known_once_messaged() {
+    let mut p = codex();
+    let step = p.receive(json!({"method":"item/started","params":{"threadId":"thread-a","turnId":"turn-a","item":{"type":"subAgentActivity","kind":"interacted","id":"message","agentThreadId":"old","agentPath":"/root/old"}}})).unwrap();
+    assert!(
+        matches!(&step.events[0], Event::Tool {item_id, state, ..} if item_id == "message" && state == "running")
+    );
+    p.receive(json!({"method":"turn/started","params":{"threadId":"old","turn":{"id":"turn-o"}}}))
+        .unwrap();
+}
+
+#[test]
+fn codex_main_turn_can_end_before_its_subagent() {
+    let mut p = codex_with_child();
+    codex_file_request(&mut p, 2, "child", "turn-b");
+    let step = p.receive(json!({"method":"turn/completed","params":{"threadId":"thread-a","turn":{"id":"turn-a","status":"completed"}}})).unwrap();
+    assert!(matches!(step.done, Some(Outcome::Completed)));
+    assert!(matches!(&step.events[0], Event::Tool {state, ..} if state == "expired"));
+    assert!(
+        matches!(&step.events[1], Event::Tool {item_id, state, ..} if item_id == "spawn" && state == "cancelled")
+    );
+}
+
+#[test]
+fn codex_subagent_nested_spawn_survives_wait() {
+    let mut p = codex_with_child();
+    let spawn = p.receive(json!({"method":"item/started","params":{"threadId":"child","turnId":"turn-b","item":{"type":"subAgentActivity","kind":"started","id":"nested","agentThreadId":"leaf","agentPath":"/root/worker/leaf"}}})).unwrap();
+    assert!(
+        matches!(&spawn.events[0],Event::Tool {parent_item_id:Some(parent), ..} if parent=="spawn")
+    );
+    p.receive(json!({"method":"turn/started","params":{"threadId":"leaf","turn":{"id":"turn-c"}}}))
+        .unwrap();
+    p.receive(json!({"method":"item/started","params":{"threadId":"child","turnId":"turn-b","item":{"type":"collabAgentToolCall","tool":"wait","id":"wait","receiverThreadIds":["leaf"]}}})).unwrap();
+    let step = p.receive(json!({"id":11,"method":"item/fileChange/requestApproval","params":{"threadId":"leaf","turnId":"turn-c"}})).unwrap();
+    assert!(
+        matches!(&step.events[0],Event::Approval {parent_item_id:Some(parent), ..} if parent=="nested")
+    );
+}
+
 fn codex_fixture() -> (protocol::Protocol, Vec<Event>) {
     let mut p = codex();
     let mut events = Vec::new();
@@ -2025,6 +2296,22 @@ fn discovers_skill_and_mcp_names() {
         probe::discover(Runtime::Codex, Some(empty.path())),
         (Vec::new(), Vec::new())
     );
+}
+
+#[test]
+fn recycle_history_cannot_be_reinitialized_or_imported() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(!super::worktree::supported(tmp.path()));
+    let _scope = super::worktree::TestRelease::new(tmp.path());
+    let b = tmp.path().join("worktree-recycle/2/5");
+    std::fs::create_dir_all(&b).unwrap();
+    let locks = tmp.path().join("worktree-locks");
+    std::fs::create_dir(&locks).unwrap();
+    let reservation = ferry_protocol::worktree::digest(&serde_json::json!("tree/2/5"));
+    std::fs::File::create_new(locks.join(reservation)).unwrap();
+    std::fs::write(tmp.path().join("worktree-history"), "protected").unwrap();
+    assert!(super::worktree::ordinary(tmp.path(), &b, None).is_err());
+    assert!(super::worktree::installation(tmp.path()).is_err());
 }
 
 #[test]

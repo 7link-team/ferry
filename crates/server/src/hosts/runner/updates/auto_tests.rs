@@ -194,6 +194,9 @@ impl Fixture {
             failed_reason: Mutex::new(None),
             update_error: Mutex::new(None),
             supports_agent_steer: false,
+            supports_agent_worktree: false,
+            supports_agent_worktree_recycle: false,
+            installation_id: None,
             supports_agent_reconnect: false,
             supports_native_sessions: false,
         });
@@ -539,6 +542,9 @@ async fn automatic_drain_holds_new_work_until_healthy_target_reconnects() {
         failed_reason: Mutex::new(None),
         update_error: Mutex::new(None),
         supports_agent_steer: false,
+        supports_agent_worktree: false,
+        supports_agent_worktree_recycle: false,
+        installation_id: None,
         supports_agent_reconnect: false,
         supports_native_sessions: false,
     });

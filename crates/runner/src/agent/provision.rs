@@ -591,10 +591,26 @@ pub(crate) async fn environment_with_policy(
     binding: Option<&ferry_protocol::agent::Binding>,
     resources: &ResourcePolicy,
 ) -> Result<Environment> {
+    configured(state, runtime, cwd, prepare, binding, resources, None).await
+}
+
+pub(super) async fn configured(
+    state: &Path,
+    runtime: Runtime,
+    cwd: &str,
+    prepare: bool,
+    binding: Option<&ferry_protocol::agent::Binding>,
+    resources: &ResourcePolicy,
+    registered_agent: Option<&str>,
+) -> Result<Environment> {
     let result: Result<Environment> = async {
         let policy = policy(state)?;
         ensure!(
-            !policy.isolate_config || cwd.is_empty() || prepare || binding.is_some(),
+            !policy.isolate_config
+                || cwd.is_empty()
+                || prepare
+                || binding.is_some()
+                || registered_agent.is_some(),
             "configuration isolation requires the default managed conversation directory"
         );
         let root =
@@ -630,7 +646,15 @@ pub(crate) async fn environment_with_policy(
             }
         }
         let home = if policy.isolate_config {
-            let key = if cwd.is_empty() {
+            let key = if let Some(agent) = registered_agent {
+                ensure!(
+                    agent
+                        .parse::<i64>()
+                        .is_ok_and(|v| v > 0 && v.to_string() == agent),
+                    "invalid Agent"
+                );
+                agent.to_owned()
+            } else if cwd.is_empty() {
                 format!("catalog-{}", name(runtime))
             } else {
                 let cwd = tokio::fs::canonicalize(cwd).await?;

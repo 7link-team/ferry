@@ -62,6 +62,12 @@ async fn enqueue(
     if !is_zero_id(&config.introduction_turn_id) {
         return Ok(());
     }
+    Box::pin(admission::enqueue(
+        tx,
+        id.into(),
+        snapshot.as_ref().map_or(0, |m| m.id),
+    ))
+    .await?;
     let turn = s.next_id()?;
     config.introduction_turn_id = turn;
     let locale = crate::i18n::current_locale().tag();
@@ -301,6 +307,9 @@ async fn retry(
     }
     if chain.iter().any(|t| active(&t.state)) || has_active(&tx, id).await? {
         return Err(error(StatusCode::CONFLICT, "conversations.busy"));
+    }
+    if let Some(t) = Box::pin(admission::turn(&tx, &original)).await? {
+        Box::pin(admission::admit(&tx, &t, true)).await?;
     }
     let next = s.next_id()?;
     let row = model(

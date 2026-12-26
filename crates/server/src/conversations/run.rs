@@ -206,6 +206,7 @@ async fn platform_call_with_slots(
         if request_id.is_empty() || request_id.len() > 128 || !["ferry_discover", "ferry_request", "ferry_ask_user"].contains(&name.as_str()) { return Err(invalid()); }
         let (tx, current, c) = leased(&s, &row, &owner).await?;
         if current.state != "running" { return Err(conflict()); }
+        Box::pin(admission::dispatch(&tx,&current)).await?;
         let grant = super::relay::delegation(&tx, current.id).await?;
         if grant.as_ref().is_some_and(|grant| grant.revoked_at != 0) {
             return Err(ApiError::forbidden());
@@ -277,9 +278,10 @@ async fn platform_call_with_slots(
             let mut display = arguments;
             crate::platform_tools::redact(&mut display);
             display["_sealed"] = json!(sealed);
-            append(&s, &row, &owner, Event::Approval { request_id:request_id.clone(), tool:"ferry_request".into(), input:display }).await?;
             let mode=super::approval::mode(&execution.config)?;
-            if super::approval::automatic(&mode,&call) {
+            let automatic=super::approval::automatic(&mode,&call);
+            append_with_policy(&s,&row,&owner,Event::Approval { parent_item_id:None, request_id:request_id.clone(), tool:"ferry_request".into(), input:display },!automatic).await?;
+            if automatic {
                 super::approval::decide_automatically(&s,&row,&owner,&request_id,&mode).await?;
                 approved=Some(true);
             } else { return Ok(None); }
@@ -355,7 +357,8 @@ pub(super) async fn approved_platform_call(
     owner: &str,
     id: &str,
 ) -> Result<Option<Value>> {
-    let (_tx, current, _) = leased(s, row, owner).await?;
+    let (tx, current, _) = leased(s, row, owner).await?;
+    Box::pin(admission::dispatch(&tx, &current)).await?;
     let decisions: Value = serde_json::from_str(&current.decisions).map_err(|_| invalid())?;
     let item = &decisions[id];
     if item["tool"] != "ferry_request" || !item["input"]["_sealed"].is_string() {
@@ -389,7 +392,7 @@ pub(crate) async fn housekeeping(s: &AppState, round: u64) {
         tracing::warn!(%error, "Cannot report stalled delegations");
     }
     if round % 6 == 3
-        && let Err(error) = resume_waiting(&s.db).await
+        && let Err(error) = resume_waiting(s).await
     {
         tracing::warn!(error = %error.1, "Cannot retry turns waiting for a host");
     }
@@ -397,6 +400,25 @@ pub(crate) async fn housekeeping(s: &AppState, round: u64) {
     if let Err(error) = super::steers::settle(s).await {
         tracing::warn!(error = %error.1, "Cannot queue undelivered steers");
     }
+}
+
+async fn verify_expired(s: &AppState) -> Result<()> {
+    use sea_orm::sea_query::{Expr, ExprTrait};
+    let expired=turns::Entity::find()
+        .filter(turns::Column::State.is_in(["running","stopping"]))
+        .filter(ExprTrait::lte(Expr::col(turns::Column::ExpiresAt),db::now_expr(s.db.get_database_backend())))
+        .filter(Expr::cust("EXISTS (SELECT 1 FROM ai_chat_worktrees wt WHERE wt.conversation_id=ai_turns.conversation_id)"))
+        .order_by_asc(turns::Column::Id)
+        .all(&s.db).await?;
+    for row in expired {
+        let s = s.clone();
+        tokio::spawn(async move {
+            if let Err(e) = Box::pin(worktrees::recover_turn(&s, &row)).await {
+                tracing::warn!(error=%e.1,"Cannot verify expired worktree turn");
+            }
+        });
+    }
+    Ok(())
 }
 
 pub async fn scheduler(s: AppState, mut stop: watch::Receiver<bool>) {
@@ -417,13 +439,12 @@ pub async fn scheduler(s: AppState, mut stop: watch::Receiver<bool>) {
                     housekeeping(&s, ticks / 10).await;
                 }
                 let policy = match crate::accounts::resource_policy::load(&s.db).await { Ok(policy) => policy, Err(error) => {tracing::warn!(%error,"Cannot read conversation resource policy");continue;} };
+                if ticks%2==0{
+                    if let Err(e)=Box::pin(worktrees::poll(&s)).await{tracing::warn!(error=%e.1,"Cannot poll worktree operations");}
+                    if let Err(e)=verify_expired(&s).await{tracing::warn!(error=%e.1,"Cannot scan expired worktree turns");}
+                }
                 if policy.conversation_concurrent_runs.is_some_and(|limit| tasks.len() as u64 >= limit) {continue;}
-                let mut query=turns::Entity::find().filter(sea_orm::Condition::any()
-                    .add(turns::Column::State.eq("queued"))
-                    .add(sea_orm::Condition::all().add(turns::Column::State.is_in(["running","stopping"])).add(turns::Column::ExpiresAt.lt(db::now()))))
-                    .order_by_asc(turns::Column::Id);
-                if let Some(limit)=policy.conversation_concurrent_runs { query=query.limit(limit.saturating_sub(tasks.len() as u64)); }
-                let rows=query.all(&s.db).await;
+                let rows=admission::candidates(&s,policy.conversation_concurrent_runs.map(|limit|limit.saturating_sub(tasks.len() as u64))).await;
                 match rows {
                     Ok(rows)=>for row in rows {
                         let s=s.clone();let stop=stop.clone();
@@ -456,6 +477,25 @@ pub(super) async fn claim(
         .one(&tx)
         .await?
         .ok_or_else(ApiError::missing)?;
+    let managed = Box::pin(admission::turn(&tx, &row)).await?.is_some();
+    if managed && row.state != "queued" {
+        tx.rollback().await?;
+        if matches!(row.state.as_str(), "running" | "stopping") {
+            Box::pin(worktrees::recover_turn(s, &row)).await?;
+        }
+        return Ok(None);
+    }
+    if managed {
+        Box::pin(admission::dispatch(&tx, &row)).await?;
+        if turns::Entity::find_by_id(row.id)
+            .filter(sea_orm::sea_query::Expr::cust(admission::SCHEDULABLE))
+            .one(&tx)
+            .await?
+            .is_none()
+        {
+            return Ok(None);
+        }
+    }
     if row.state != "queued" {
         if active(&row.state) && row.expires_at < db::now() {
             row.state = "interrupted".into();
@@ -475,8 +515,9 @@ pub(super) async fn claim(
                 c.native_session_id.clear();
             }
             c.version += 1;
-            row.into_active_model().reset_all().update(&tx).await?;
+            let ended = row.into_active_model().reset_all().update(&tx).await?;
             c.into_active_model().reset_all().update(&tx).await?;
+            notify_ended(s, &tx, &ended).await?;
             tx.commit().await?;
         }
         return Ok(None);
@@ -490,7 +531,8 @@ pub(super) async fn claim(
         row.error = crate::i18n::store_message(&Message::new("conversations.introductionDisabled"));
         row.version += 1;
         row.updated_at = db::now();
-        row.into_active_model().reset_all().update(&tx).await?;
+        let ended = row.into_active_model().reset_all().update(&tx).await?;
+        notify_ended(s, &tx, &ended).await?;
         tx.commit().await?;
         return Ok(None);
     }
@@ -499,7 +541,8 @@ pub(super) async fn claim(
         row.error = e.stored();
         row.version += 1;
         row.updated_at = db::now();
-        row.into_active_model().reset_all().update(&tx).await?;
+        let ended = row.into_active_model().reset_all().update(&tx).await?;
+        notify_ended(s, &tx, &ended).await?;
         tx.commit().await?;
         return Ok(None);
     }
@@ -554,7 +597,8 @@ pub(super) async fn claim(
             row.state = "failed".into();
             row.error = e.stored();
             row.version += 1;
-            row.into_active_model().reset_all().update(&tx).await?;
+            let ended = row.into_active_model().reset_all().update(&tx).await?;
+            notify_ended(s, &tx, &ended).await?;
             tx.commit().await?;
             return Ok(None);
         }
@@ -582,6 +626,7 @@ pub(super) async fn claim(
         tx.commit().await?;
         return Ok(None);
     }
+    let version = row.version;
     row.native_session_id = execution.native_session_id.clone();
     let owner = uuid::Uuid::new_v4().to_string();
     row.state = "running".into();
@@ -589,11 +634,41 @@ pub(super) async fn claim(
     row.expires_at = db::now() + LEASE;
     row.version += 1;
     row.updated_at = db::now();
-    row.clone()
-        .into_active_model()
-        .reset_all()
-        .update(&tx)
-        .await?;
+    if managed {
+        use sea_orm::sea_query::{Expr, ExprTrait};
+        use turns::Column as T;
+        if turns::Entity::update_many()
+            .col_expr(T::Version, Expr::value(row.version))
+            .col_expr(T::State, Expr::value("running"))
+            .col_expr(T::LeaseOwner, Expr::value(owner.clone()))
+            .col_expr(
+                T::NativeSessionId,
+                Expr::value(row.native_session_id.clone()),
+            )
+            .col_expr(
+                T::ExpiresAt,
+                db::now_expr(tx.get_database_backend()).add(LEASE),
+            )
+            .col_expr(T::UpdatedAt, db::now_expr(tx.get_database_backend()))
+            .filter(T::Id.eq(row.id))
+            .filter(T::State.eq("queued"))
+            .filter(T::Version.eq(version))
+            .filter(T::LeaseOwner.eq(""))
+            .exec(&tx)
+            .await?
+            .rows_affected
+            != 1
+        {
+            return Err(conflict());
+        }
+        Box::pin(worktrees::bump(&tx, row.conversation_id)).await?;
+    } else {
+        row.clone()
+            .into_active_model()
+            .reset_all()
+            .update(&tx)
+            .await?;
+    }
     tx.commit().await?;
     Ok(Some((row, execution, owner)))
 }
@@ -619,7 +694,21 @@ pub(super) async fn leased(
         .one(&tx)
         .await?
         .ok_or_else(ApiError::missing)?;
-    if current.lease_owner != owner || current.expires_at <= db::now() || !active(&current.state) {
+    let managed = Box::pin(admission::turn(&tx, &current)).await?.is_some();
+    let expired = if managed {
+        row.version != current.version
+            || turns::Entity::find_by_id(row.id)
+                .filter(sea_orm::sea_query::ExprTrait::gt(
+                    sea_orm::sea_query::Expr::col(turns::Column::ExpiresAt),
+                    db::now_expr(tx.get_database_backend()),
+                ))
+                .one(&tx)
+                .await?
+                .is_none()
+    } else {
+        current.expires_at <= db::now()
+    };
+    if current.lease_owner != owner || expired || !active(&current.state) {
         return Err(error(StatusCode::CONFLICT, "conversations.leaseLost"));
     }
     let c = conversations::Entity::find_by_id(row.conversation_id)
@@ -653,12 +742,122 @@ pub(super) async fn api_authorized_in(
     usable(conn, &scope, execution.agent_id.into()).await?;
     Ok(scope)
 }
+#[test]
+fn only_manual_undecided_items_notify() {
+    let mut item = json!({"tool":"command","decision":null});
+    assert!(manual_item(&item));
+    for flag in ["automatic", "ended_undecided", "decision"] {
+        let mut copy = item.clone();
+        copy[flag] = json!(true);
+        assert!(!manual_item(&copy));
+    }
+    item["tool"] = json!("ferry_ask_user");
+    assert!(!manual_item(&item));
+}
+pub(super) fn manual_item(item: &Value) -> bool {
+    item["tool"]
+        .as_str()
+        .is_some_and(|tool| !tool.is_empty() && tool != "ferry_ask_user")
+        && item.get("decision") == Some(&Value::Null)
+        && item["automatic"] != true
+        && item["ended_undecided"] != true
+}
+/// The workspace lock serializes events but cannot stop the database clock.
+/// Fence the write itself as well as the read in leased().
+pub(super) async fn save_turn(
+    tx: &sea_orm::DatabaseTransaction,
+    current: turns::Model,
+    managed: bool,
+    owner: &str,
+    generation: i64,
+) -> Result<()> {
+    if !managed {
+        current.into_active_model().reset_all().update(tx).await?;
+        return Ok(());
+    }
+    use sea_orm::sea_query::{Expr, ExprTrait};
+    use turns::Column as T;
+    let mut update = turns::Entity::update_many()
+        .col_expr(T::State, Expr::value(current.state))
+        .col_expr(T::CandidateSession, Expr::value(current.candidate_session))
+        .col_expr(T::Usage, Expr::value(current.usage))
+        .col_expr(T::Error, Expr::value(current.error))
+        .col_expr(T::Decisions, Expr::value(current.decisions))
+        .col_expr(T::Version, Expr::value(current.version))
+        .col_expr(T::UpdatedAt, db::now_expr(tx.get_database_backend()));
+    if current.lease_owner.is_empty() {
+        update = update
+            .col_expr(T::LeaseOwner, Expr::value(""))
+            .col_expr(T::ExpiresAt, Expr::value(0_i64));
+    }
+    if update
+        .filter(T::Id.eq(current.id))
+        .filter(T::WorkspaceId.eq(current.workspace_id))
+        .filter(T::ConversationId.eq(current.conversation_id))
+        .filter(T::State.is_in(["running", "stopping"]))
+        .filter(T::LeaseOwner.eq(owner))
+        .filter(T::Version.eq(generation))
+        .filter(ExprTrait::gt(
+            Expr::col(T::ExpiresAt),
+            db::now_expr(tx.get_database_backend()),
+        ))
+        .exec(tx)
+        .await?
+        .rows_affected
+        != 1
+    {
+        return Err(conflict());
+    }
+    Ok(())
+}
 pub(super) async fn append(
     s: &AppState,
     row: &turns::Model,
     owner: &str,
-    mut event: Event,
+    event: Event,
 ) -> Result<()> {
+    let manual = matches!(&event,Event::Approval{tool,..} if !tool.starts_with("ferry_"));
+    append_with_policy(s, row, owner, event, manual).await
+}
+async fn append_with_policy(
+    s: &AppState,
+    row: &turns::Model,
+    owner: &str,
+    event: Event,
+    manual: bool,
+) -> Result<()> {
+    let (tx, mut current, mut c) = leased(s, row, owner).await?;
+    let tree = Box::pin(admission::dispatch(&tx, &current)).await?;
+    let approval = Box::pin(record_event(
+        s,
+        &tx,
+        &mut current,
+        &mut c,
+        tree.as_ref(),
+        event,
+        manual,
+    ))
+    .await?;
+    save_turn(&tx, current, tree.is_some(), owner, row.version).await?;
+    c.into_active_model().reset_all().update(&tx).await?;
+    if let Some(request) = approval {
+        use crate::notifications::events::{Event as Notice, publish_in};
+        publish_in(s, &tx, Notice::Approval(row.workspace_id, row.id, request)).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Returns the approval that now waits for a person, if this event asks for one.
+pub(super) async fn record_event(
+    s: &AppState,
+    tx: &sea_orm::DatabaseTransaction,
+    current: &mut turns::Model,
+    c: &mut conversations::Model,
+    tree: Option<&crate::entities::ai_chat_worktrees::Model>,
+    mut event: Event,
+    manual: bool,
+) -> Result<Option<String>> {
     if let Event::Tool {
         input: Some(input), ..
     } = &mut event
@@ -669,9 +868,138 @@ pub(super) async fn append(
     if let Some(input) = public_event.get_mut("input").and_then(Value::as_object_mut) {
         input.remove("_sealed");
     }
+
+    if let Some(tree) = tree {
+        if matches!(event, Event::Finished { .. }) {
+            Box::pin(flush_text(s, tx, current, c, tree)).await?;
+        }
+        worktrees::public_event(&mut public_event, tree, current)?;
+        match &mut event {
+            Event::Text {
+                item_id,
+                parent_item_id,
+                text,
+                replace,
+            } => {
+                *text = worktrees::fragment(
+                    s,
+                    tree,
+                    current,
+                    item_id,
+                    parent_item_id.as_deref(),
+                    text,
+                    *replace,
+                )?;
+                public_event["text"] = json!(text);
+            }
+            Event::Approval { input, .. } => {
+                let sealed = input.get("_sealed").cloned();
+                *input = public_event["input"].clone();
+                if let Some(sealed) = sealed {
+                    input["_sealed"] = sealed;
+                }
+            }
+            _ => (),
+        }
+    }
+
+    persist_event(
+        s,
+        tx,
+        current,
+        c,
+        tree.is_some(),
+        event,
+        public_event,
+        manual,
+    )
+    .await
+}
+
+pub(super) async fn flush_text(
+    s: &AppState,
+    tx: &sea_orm::DatabaseTransaction,
+    current: &mut turns::Model,
+    c: &mut conversations::Model,
+    tree: &crate::entities::ai_chat_worktrees::Model,
+) -> Result<()> {
+    for event in worktrees::flush(s, tree, current)? {
+        let mut public = serde_json::to_value(&event).map_err(|_| invalid())?;
+        worktrees::public_event(&mut public, tree, current)?;
+        persist_event(s, tx, current, c, true, event, public, false).await?;
+    }
+    Ok(())
+}
+
+/// The transaction revoking the generation owns the last accepted text.
+pub(super) async fn flush_revoked(
+    s: &AppState,
+    tx: &sea_orm::DatabaseTransaction,
+    current: &mut turns::Model,
+) -> Result<()> {
+    if current.usage == "null" {
+        return Ok(());
+    }
+    let Some(tree) = admission::turn(tx, current).await? else {
+        return Ok(());
+    };
+    let mut c = conversations::Entity::find_by_id(current.conversation_id)
+        .filter(conversations::Column::WorkspaceId.eq(current.workspace_id))
+        .one(tx)
+        .await?
+        .ok_or_else(conflict)?;
+    let sequence = c.next_sequence;
+    Box::pin(flush_text(s, tx, current, &mut c, &tree)).await?;
+    if sequence != c.next_sequence {
+        c.into_active_model().reset_all().update(tx).await?;
+    }
+    Ok(())
+}
+
+async fn persist_event(
+    s: &AppState,
+    tx: &sea_orm::DatabaseTransaction,
+    current: &mut turns::Model,
+    c: &mut conversations::Model,
+    managed: bool,
+    event: Event,
+    public_event: Value,
+    manual: bool,
+) -> Result<Option<String>> {
+    // Older peers can decode this as a tool. Store it as an expiry, so it
+    // neither creates a second step nor pretends a decision was delivered.
+    let mut public_event = public_event;
+    if let Event::Tool {
+        item_id,
+        name,
+        state,
+        parent_item_id,
+        ..
+    } = &event
+        && name == "approval"
+        && state == "expired"
+    {
+        let mut decisions: Value =
+            serde_json::from_str(&current.decisions).map_err(|_| invalid())?;
+        let item = decisions.get_mut(item_id).ok_or_else(invalid)?;
+        if !matches!(
+            item["tool"].as_str(),
+            Some("item/commandExecution/requestApproval" | "item/fileChange/requestApproval")
+        ) || item["parent_item_id"].as_str() != parent_item_id.as_deref()
+            || item["sent"] == true
+        {
+            return Err(invalid());
+        }
+        if item["decision"].is_null() {
+            item["ended_undecided"] = json!(true);
+        }
+        item["resolved"] = json!("dismissed");
+        current.decisions = decisions.to_string();
+        public_event = json!({"type":"approval_expired","request_id":public_event["item_id"],"parent_item_id":public_event["parent_item_id"]});
+    }
     let payload = serde_json::to_string(&public_event).map_err(|_| invalid())?;
-    let (tx, mut current, mut c) = leased(s, row, owner).await?;
     let event_id = s.next_id()?;
+    let mut approval = None;
     match &event {
         // A sub-agent's words are part of its own process, not the reply.
         Event::Text {
@@ -684,9 +1012,9 @@ pub(super) async fn append(
             replace,
             ..
         } => {
-            let execution = groups::execution(&tx, &current, c.clone()).await?;
+            let execution = groups::execution(tx, current, c.clone()).await?;
             messages::append_text(
-                &tx,
+                tx,
                 &current,
                 &execution,
                 event_id.into(),
@@ -700,6 +1028,7 @@ pub(super) async fn append(
             current.candidate_session = native_session_id.clone()
         }
         Event::Approval {
+            parent_item_id,
             request_id,
             tool,
             input,
@@ -714,22 +1043,31 @@ pub(super) async fn append(
             }
             decisions[request_id] =
                 json!({"tool":tool,"input":input,"decision":null,"dispatching":false,"sent":false});
+            if let Some(parent) = parent_item_id {
+                decisions[request_id]["parent_item_id"] = json!(parent);
+            }
             // YOLO covers the CLI's own commands and edits too, not only platform
             // calls; questions to the user and platform calls keep their own paths.
             if !tool.starts_with("ferry_") {
-                let execution = groups::execution(&tx, &current, c.clone()).await?;
+                let execution = groups::execution(tx, current, c.clone()).await?;
                 if super::approval::mode(&execution.config)? == "yolo" {
                     let item = &mut decisions[request_id];
                     item["decision"] = json!(true);
                     item["automatic"] = json!(true);
                     item["approval_mode"] = json!("yolo");
-                    item["decided_by"] = json!(Id::from(row.owner_id));
-                    let scope =
-                        Scope::for_actor_in(&tx, row.workspace_id.into(), row.owner_id.into())
-                            .await?;
-                    crate::hosts::activity_in(s,&tx,&scope,"decision","conversations",&Id::from(row.conversation_id),
-                        json!({"turn_id":Id::from(row.id),"request_id":request_id,"allow":true,"automatic":true,"approval_mode":"yolo"})).await?;
+                    item["decided_by"] = json!(Id::from(current.owner_id));
+                    let scope = Scope::for_actor_in(
+                        tx,
+                        current.workspace_id.into(),
+                        current.owner_id.into(),
+                    )
+                    .await?;
+                    crate::hosts::activity_in(s,tx,&scope,"decision","conversations",&Id::from(current.conversation_id),
+                        json!({"turn_id":Id::from(current.id),"request_id":request_id,"allow":true,"automatic":true,"approval_mode":"yolo"})).await?;
                 }
+            }
+            if manual && manual_item(&decisions[request_id]) {
+                approval = Some(request_id.clone());
             }
             current.decisions = decisions.to_string();
         }
@@ -754,23 +1092,24 @@ pub(super) async fn append(
     events::Entity::insert(
         events::Model {
             id: event_id.into(),
-            workspace_id: row.workspace_id,
+            workspace_id: current.workspace_id,
             conversation_id: c.id,
-            turn_id: row.id,
+            turn_id: current.id,
             sequence: c.next_sequence,
             payload,
             created_at: db::now(),
         }
         .into_active_model(),
     )
-    .exec(&tx)
+    .exec(tx)
     .await?;
-    current.version += 1;
+    if managed {
+        c.version += 1;
+    } else {
+        current.version += 1;
+    }
     current.updated_at = db::now();
-    current.into_active_model().reset_all().update(&tx).await?;
-    c.into_active_model().reset_all().update(&tx).await?;
-    tx.commit().await?;
-    Ok(())
+    Ok(approval)
 }
 pub(super) async fn heartbeat(
     s: &AppState,
@@ -791,13 +1130,16 @@ pub(super) async fn heartbeat(
             Ok(c) => usable(&tx, &scope, c.agent_id.into()).await.is_ok(),
             Err(_) => false,
         };
-    let cancel = current.state == "stopping" || !permitted;
+    let managed = Box::pin(admission::turn(&tx, &current)).await?.is_some();
+    let cancel = current.state == "stopping"
+        || !permitted
+        || (managed && Box::pin(admission::dispatch(&tx, &current)).await.is_err());
     let mut decisions: Value = serde_json::from_str(&current.decisions).map_err(|_| invalid())?;
     let mut inputs = vec![];
     if !cancel {
         for (id, item) in decisions.as_object_mut().ok_or_else(invalid)? {
             if let Some(allow) = item["decision"].as_bool() {
-                if item["dispatching"] == false {
+                if item["dispatching"] == false && !item["resolved"].is_string() {
                     item["dispatching"] = json!(true);
                     inputs.push(Input::Decision {
                         request_id: id.clone(),
@@ -809,11 +1151,36 @@ pub(super) async fn heartbeat(
     }
     current.decisions = decisions.to_string();
     current.expires_at = db::now() + LEASE;
-    current.version += 1;
+    if !managed {
+        current.version += 1;
+    }
     if cancel {
         current.state = "stopping".into();
     }
-    current.into_active_model().reset_all().update(&tx).await?;
+    if managed {
+        use sea_orm::sea_query::{Expr, ExprTrait};
+        use turns::Column as T;
+        let now = db::now_expr(tx.get_database_backend());
+        if turns::Entity::update_many()
+            .col_expr(T::ExpiresAt, now.clone().add(LEASE))
+            .col_expr(T::UpdatedAt, now.clone())
+            .col_expr(T::Decisions, Expr::value(current.decisions))
+            .col_expr(T::State, Expr::value(current.state))
+            .filter(T::Id.eq(row.id))
+            .filter(T::State.is_in(["running", "stopping"]))
+            .filter(T::LeaseOwner.eq(owner))
+            .filter(T::Version.eq(row.version))
+            .filter(ExprTrait::gt(Expr::col(T::ExpiresAt), now))
+            .exec(&tx)
+            .await?
+            .rows_affected
+            != 1
+        {
+            return Err(conflict());
+        }
+    } else {
+        current.into_active_model().reset_all().update(&tx).await?;
+    }
     tx.commit().await?;
     Ok((cancel, inputs))
 }
@@ -875,6 +1242,24 @@ pub(super) async fn finish(
     started: bool,
 ) -> Result<()> {
     let (tx, mut current, mut c) = leased(s, row, owner).await?;
+    let tree = Box::pin(admission::turn(&tx, &current)).await?;
+    let managed = tree.is_some();
+    if let Some(tree) = tree {
+        Box::pin(flush_text(s, &tx, &mut current, &mut c, &tree)).await?;
+        if started && outcome.is_none() {
+            // Unknown execution still occupies the slot. The emitted stream
+            // is closed independently of the Runner's recovery evidence.
+            save_turn(&tx, current, true, owner, row.version).await?;
+            c.into_active_model().reset_all().update(&tx).await?;
+            tx.commit().await?;
+            return Err(conflict());
+        }
+        if matches!(outcome, Some(Outcome::Completed)) {
+            Box::pin(admission::dispatch(&tx, &current)).await?;
+        }
+        current.lease_owner.clear();
+    }
+    let started = started || managed;
     current.state = match outcome {
         Some(Outcome::Completed) => "completed",
         Some(Outcome::Cancelled) => "cancelled",
@@ -885,7 +1270,9 @@ pub(super) async fn finish(
     }
     .into();
     let unexplained = failure.is_empty() && matches!(outcome, Some(Outcome::Failed));
-    current.error = if unexplained {
+    current.error = if managed && (!failure.is_empty() || unexplained) {
+        crate::i18n::store_message(&Message::new("conversationExecution.failed"))
+    } else if unexplained {
         // The Runner gave no reason: name the CLI and host so the user knows where to look.
         let message = failed_on(&tx, &c).await;
         tracing::warn!(
@@ -914,15 +1301,18 @@ pub(super) async fn finish(
         c.native_session_id = current.candidate_session.clone();
     } else if !group && started && !matches!(outcome, Some(Outcome::Cancelled)) {
         // A failed/unknown turn may have modified native history or external data.
-        c.state = "interrupted".into();
+        if !managed || c.state != "archived" {
+            c.state = "interrupted".into();
+        }
         c.native_session_id.clear();
     }
     c.updated_at = db::now();
     c.version += 1;
     let (conversation, turn, state) = (c.id, current.id, current.state.clone());
     let reflected = current.purpose != "introduction";
-    current.into_active_model().reset_all().update(&tx).await?;
+    save_turn(&tx, current, managed, owner, row.version).await?;
     c.into_active_model().reset_all().update(&tx).await?;
+    notify_ended(s, &tx, row).await?;
     tx.commit().await?;
     // Work items handed to this room mirror its outcome; never fail the turn for it.
     if reflected
@@ -947,22 +1337,34 @@ async fn wait_for_host(
         drop(tx);
         return finish(s, row, owner, Some(Outcome::Cancelled), "", false).await;
     }
+    let managed = Box::pin(admission::dispatch(&tx, &current))
+        .await?
+        .is_some();
+    if managed {
+        Box::pin(worktrees::bump(&tx, current.conversation_id)).await?;
+    }
     current.state = "waiting".into();
     current.error = crate::i18n::store_message(message);
     current.expires_at = 0;
     current.lease_owner = String::new();
     current.version += 1;
     current.updated_at = db::now();
-    current.into_active_model().reset_all().update(&tx).await?;
+    save_turn(&tx, current, managed, owner, row.version).await?;
     tx.commit().await?;
     Ok(())
 }
 
-/// Queues every turn waiting for a host again; one whose host is still away
-/// returns to waiting at its next placement.
-pub(crate) async fn resume_waiting(conn: &impl ConnectionTrait) -> Result<u64> {
+pub(crate) async fn resume_waiting(s: &AppState) -> Result<u64> {
+    resume_waiting_while(s, || true).await
+}
+
+pub(crate) async fn resume_waiting_while(s: &AppState, active: impl Fn() -> bool) -> Result<u64> {
     use sea_orm::sea_query::{Expr, ExprTrait};
-    Ok(turns::Entity::update_many()
+    if !active() {
+        return Ok(0);
+    }
+    // Ordinary conversations retry in a single statement, including on the periodic sweep.
+    let mut count = turns::Entity::update_many()
         .col_expr(turns::Column::State, Expr::value("queued"))
         .col_expr(turns::Column::Error, Expr::value(""))
         .col_expr(
@@ -971,9 +1373,62 @@ pub(crate) async fn resume_waiting(conn: &impl ConnectionTrait) -> Result<u64> {
         )
         .col_expr(turns::Column::UpdatedAt, Expr::value(db::now()))
         .filter(turns::Column::State.eq("waiting"))
-        .exec(conn)
+        .filter(Expr::cust("NOT EXISTS (SELECT 1 FROM ai_chat_worktrees wt WHERE wt.conversation_id=ai_turns.conversation_id)"))
+        .exec(&s.db)
         .await?
-        .rows_affected)
+        .rows_affected;
+
+    // Advance past refused rows too. Only managed turns need workspace serialization.
+    let mut after = 0_i64;
+    while active() {
+        let page = turns::Entity::find()
+            .select_only()
+            .columns([turns::Column::Id, turns::Column::WorkspaceId, turns::Column::Version])
+            .filter(turns::Column::State.eq("waiting"))
+            .filter(Expr::cust("EXISTS (SELECT 1 FROM ai_chat_worktrees wt WHERE wt.conversation_id=ai_turns.conversation_id)"))
+            .filter(turns::Column::Id.gt(after))
+            .order_by_asc(turns::Column::Id)
+            .limit(100)
+            .into_tuple::<(i64, i64, i64)>()
+            .all(&s.db)
+            .await?;
+        let last = page.len() < 100;
+        for (id, workspace, version) in page {
+            if !active() {
+                return Ok(count);
+            }
+            after = id;
+            let tx = crate::variables::transaction(s, workspace.into()).await?;
+            let Some(mut current) = turns::Entity::find_by_id(id)
+                .filter(turns::Column::WorkspaceId.eq(workspace))
+                .filter(turns::Column::Version.eq(version))
+                .filter(turns::Column::State.eq("waiting"))
+                .one(&tx)
+                .await?
+            else {
+                continue;
+            };
+            match Box::pin(admission::dispatch(&tx, &current)).await {
+                Err(_) => continue,
+                Ok(Some(_)) => Box::pin(worktrees::bump(&tx, current.conversation_id)).await?,
+                Ok(None) => continue,
+            }
+            current.state = "queued".into();
+            current.error.clear();
+            current.version += 1;
+            current.updated_at = db::now();
+            current.into_active_model().reset_all().update(&tx).await?;
+            if !active() {
+                return Ok(count);
+            }
+            tx.commit().await?;
+            count += 1;
+        }
+        if last {
+            break;
+        }
+    }
+    Ok(count)
 }
 
 fn account_event(
@@ -1148,6 +1603,7 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                 platform_tools: true,
                 provider,
                 timezone,
+                execution: None,
                 write_workdir: confined,
             },
         ))
@@ -1155,7 +1611,7 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
     // Admission is bounded; choosing a host may probe several Runners, so the
     // lease is renewed meanwhile and it cannot dispatch after losing it.
     let prepared = tokio::time::timeout(ADMISSION, renewing(&s, &row, &owner, prepare)).await;
-    let (channel, files, cli_host, request) = match prepared {
+    let (channel, files, cli_host, mut request) = match prepared {
         Ok(Ok(value)) => value,
         Ok(Err(e)) => {
             match e.2.as_ref().filter(|m| m.key == placement::WAITING_HOST) {
@@ -1177,6 +1633,8 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
             return Ok(());
         }
     };
+    Box::pin(worktrees::attach(&s, &row, &mut request)).await?;
+    let protected = request.execution.is_some();
     let policy = request.resource_policy.clone().unwrap_or_default();
     let tool_slots = policy.agent_tool_concurrency.map(|limit| {
         std::sync::Arc::new(tokio::sync::Semaphore::new(
@@ -1306,6 +1764,9 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
     .await?;
     if files && failure.is_empty() && matches!(outcome, Some(Outcome::Completed)) {
         deliver_files(&s, &row, &owner, channel.as_ref(), &workdir).await?;
+    }
+    if protected && (outcome.is_none() || resource_limited) {
+        return finish(&s, &row, &owner, None, &failure, true).await;
     }
     finish(&s, &row, &owner, outcome, &failure, true).await
 }

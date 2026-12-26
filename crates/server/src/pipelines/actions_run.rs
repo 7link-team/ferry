@@ -28,6 +28,10 @@ mod checkout;
 mod context;
 mod events;
 mod job;
+#[cfg(test)]
+pub(crate) async fn enter_test_gate(s: &AppState, id: i64) -> Result<bool> {
+    job::enter_waiting(s, id, "gate").await
+}
 mod notification;
 mod scheduler;
 
@@ -474,6 +478,7 @@ mod tests {
             schema.create_table_from_entity(runs::Entity),
             schema.create_table_from_entity(jobs::Entity),
             schema.create_table_from_entity(steps::Entity),
+            schema.create_table_from_entity(crate::entities::workspaces::Entity),
             schema.create_table_from_entity(crate::entities::holes::Entity),
         ] {
             db.execute(&statement).await.unwrap();
@@ -495,6 +500,25 @@ mod tests {
             bind: "127.0.0.1:0".parse().unwrap(),
             vault: crate::vault::Vault::open(dir.path(), true).unwrap(),
         });
+        crate::entities::workspaces::Entity::insert(
+            crate::entities::workspaces::Model {
+                id: 1,
+                slug: "gate".into(),
+                name: "Gate".into(),
+                owner_id: 1,
+                join_code: "gate".into(),
+                avatar: None,
+                timezone: None,
+                pipeline_run_number: 0,
+                workflow_execution_number: 0,
+                created_at: 0,
+                updated_at: 0,
+            }
+            .into_active_model(),
+        )
+        .exec(&s.db)
+        .await
+        .unwrap();
         let run = runs::Model {
             id: 1,
             workspace_id: 1,
@@ -620,33 +644,7 @@ mod tests {
 
     #[tokio::test]
     async fn manual_gate_waits_for_approval_without_a_host() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
-        let schema = Schema::new(db.get_database_backend());
-        for statement in [
-            schema.create_table_from_entity(runs::Entity),
-            schema.create_table_from_entity(jobs::Entity),
-            schema.create_table_from_entity(crate::entities::holes::Entity),
-        ] {
-            db.execute(&statement).await.unwrap();
-        }
-        let s = std::sync::Arc::new(crate::state::State {
-            host_monitor: Default::default(),
-            geoip: Default::default(),
-            scheduler: Default::default(),
-            monitor: Default::default(),
-            cluster: None,
-            ids: std::sync::Arc::new(
-                crate::snowflake::Generator::new(1, std::time::Instant::now()).unwrap(),
-            ),
-            db,
-            data_dir: dir.path().into(),
-            instance_id: "approval-test".into(),
-            server_mode: true,
-            secure_cookie: false,
-            bind: "127.0.0.1:0".parse().unwrap(),
-            vault: crate::vault::Vault::open(dir.path(), true).unwrap(),
-        });
+        let (_dir, s) = crate::agents::tests::setup().await;
         runs::Model {
             id: 1,
             workspace_id: 1,
@@ -715,6 +713,22 @@ mod tests {
         .await
         .unwrap();
         assert!(!waiting.is_finished());
+        let entered = jobs::Entity::find_by_id(2)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(entered.started_at > 0);
+        assert!(job::enter_waiting(&s, 1, "gate").await.unwrap());
+        assert_eq!(
+            jobs::Entity::find_by_id(2)
+                .one(&s.db)
+                .await
+                .unwrap()
+                .unwrap()
+                .started_at,
+            entered.started_at
+        );
         jobs::Entity::update_many()
             .col_expr(jobs::Column::State, Expr::value("approved"))
             .filter(jobs::Column::Id.eq(2))

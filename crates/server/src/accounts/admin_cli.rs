@@ -2,7 +2,7 @@
 //! the same database. There is deliberately no HTTP equivalent.
 use super::{auth, password, platform, sessions};
 use crate::{db, entities::users, error::Result, snowflake::Id, state::AppState};
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, TransactionTrait, sea_query::Expr};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, sea_query::Expr};
 
 /// How `admin reset-password` ended; the process exit code follows from it.
 #[derive(Debug, PartialEq, Eq)]
@@ -16,7 +16,7 @@ pub(crate) enum Outcome {
 pub(crate) async fn reset_password(s: &AppState, email: &str, new: &str) -> Result<Outcome> {
     let email = auth::email(email)?;
     auth::password(new)?;
-    let tx = s.db.begin().await?;
+    let tx = crate::notifications::devices::begin_change(&s.db).await?;
     platform::lock(&tx).await?;
     let Some(user) = users::Entity::find()
         .filter(users::Column::Email.eq(email))

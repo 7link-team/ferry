@@ -710,6 +710,29 @@
     "path": "/conversations/{id}/shared-channels"
   },
   {
+    "path": "/conversations/{id}/worktrees",
+    "query": [
+      {
+        "name": "page",
+        "kind": "param"
+      },
+      {
+        "name": "page_size",
+        "kind": "param"
+      },
+      {
+        "name": "refresh_head",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/conversations/{id}/worktrees/{wt}/diff"
+  },
+  {
+    "path": "/conversations/{id}/worktrees/{wt}/operations/{op}"
+  },
+  {
     "path": "/credentials",
     "permission": "credentials.read",
     "query": [
@@ -1288,6 +1311,10 @@
   },
   {
     "path": "/holes/{id}"
+  },
+  {
+    "path": "/inbox",
+    "permission": "conversations.read"
   },
   {
     "path": "/iterations",

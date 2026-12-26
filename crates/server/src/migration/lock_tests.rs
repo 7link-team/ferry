@@ -130,6 +130,30 @@ fn migration_lock_matches_published_migrations() {
 }
 
 #[test]
+fn worktrees_wg1_migration_lock_covers_recycle_checks() {
+    let source = schema_part(include_str!("conversation_worktrees.rs"));
+    for literal in [
+        "'recycling'",
+        "'recycled'",
+        "'restoring'",
+        "'purging'",
+        "'recycle'",
+        "'restore'",
+        "'purge'",
+    ] {
+        assert!(source.contains(literal));
+        let locked = BTreeMap::from([("conversation_worktrees".into(), digest(source))]);
+        let changed = BTreeMap::from([(
+            "conversation_worktrees".into(),
+            digest(&source.replace(literal, "")),
+        )]);
+        let (broken, added) = compare(&locked, &changed);
+        assert_eq!(broken.len(), 1);
+        assert!(added.is_empty());
+    }
+}
+
+#[test]
 fn lock_detects_changes_removals_and_additions() {
     let source = "impl MigrationName for A {\n    fn name(&self) -> &str {\n        \"a_v1\"\n    }\n}\n#[async_trait::async_trait]\nimpl MigrationTrait for A {\n    async fn up() {}\n}\n";
     let blocks_found = blocks(source, "impl MigrationTrait for ");

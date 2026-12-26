@@ -70,7 +70,14 @@ pub(super) async fn decide_automatically(
     item["approval_mode"] = json!(expected_mode);
     item["decided_by"] = json!(Id::from(row.owner_id));
     current.decisions = decisions.to_string();
-    current.version += 1;
+    if Box::pin(admission::dispatch(&tx, &current))
+        .await?
+        .is_none()
+    {
+        current.version += 1;
+    } else {
+        Box::pin(worktrees::bump(&tx, current.conversation_id)).await?;
+    }
     current.into_active_model().reset_all().update(&tx).await?;
     let scope = Scope::for_actor_in(&tx, row.workspace_id.into(), row.owner_id.into()).await?;
     crate::hosts::activity_in(s,&tx,&scope,"decision","conversations",&Id::from(row.conversation_id),
@@ -102,6 +109,12 @@ pub(super) async fn update(
     let mut c = find(&tx, &scope, id).await?;
     if c.owner_id != i64::from(scope.user.id) {
         return Err(ApiError::missing());
+    }
+    if Box::pin(admission::managed(&tx, c.id)).await? {
+        let fresh = Scope::for_actor_in(&tx, scope.workspace_id, scope.user.id).await?;
+        fresh.require("conversations.update")?;
+        find(&tx, &fresh, id).await?;
+        Box::pin(admission::change(&tx, c.id)).await?;
     }
     if c.version != body.version || has_active(&tx, id).await? {
         return Err(conflict());

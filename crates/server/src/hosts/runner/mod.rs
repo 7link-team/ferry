@@ -35,7 +35,9 @@ pub use enrollment::{
     connection_command, create_token, fingerprint, reset_connection_command, secret, token_status,
 };
 use enrollment::{enrol, reported_address, verify_key};
-pub(crate) use transport::cluster_open;
+pub(crate) use transport::{
+    cluster_open, native_channel, recycle_installation, worktree_channel, worktree_installation,
+};
 pub use transport::{connect, open, serving, session};
 pub(crate) use updates::older_version;
 use updates::stored_update_failure;
@@ -99,6 +101,9 @@ struct Live {
     /// Takes `agent::Input::Steer` for a running turn.
     supports_agent_steer: bool,
     supports_agent_reconnect: bool,
+    supports_agent_worktree: bool,
+    supports_agent_worktree_recycle: bool,
+    installation_id: Option<String>,
     /// Lists and reads the CLIs' own sessions (`SessionKind::NativeSessions`).
     supports_native_sessions: bool,
     version: String,

@@ -56,6 +56,23 @@ impl Question {
     }
 }
 
+#[test]
+fn question_filter_ignores_ended_but_not_pause() {
+    let mut item = json!({"tool":"ferry_ask_user","ended_undecided":true,"input":{"title":"a","question":"b"}});
+    assert!(answerable(&item));
+    for state in ["paused", "answered", "abandoned"] {
+        item["resolved"] = json!(state);
+        assert!(!answerable(&item));
+    }
+}
+pub(super) fn answerable(item: &Value) -> bool {
+    item["tool"] == "ferry_ask_user"
+        && item["resolved"].is_null()
+        && item["response"].is_null()
+        && serde_json::from_value::<Question>(item["input"].clone())
+            .is_ok_and(|q| q.validate().is_ok())
+}
+
 pub(super) fn pending(turn: &turns::Model) -> bool {
     serde_json::from_str::<Value>(&turn.decisions)
         .ok()
@@ -92,6 +109,7 @@ pub(super) async fn record(
         row,
         owner,
         ferry_protocol::agent::Event::Approval {
+            parent_item_id: None,
             request_id: request.into(),
             tool: "ferry_ask_user".into(),
             input: serde_json::to_value(question).map_err(|_| invalid())?,
@@ -139,7 +157,16 @@ pub(super) async fn answer(
     if row.owner_id != i64::from(scope.user.id) {
         return Err(ApiError::missing());
     }
-    let execution = groups::execution(&tx, &row, c.clone()).await?;
+    let managed = Box::pin(admission::managed(&tx, c.id)).await?;
+    if managed {
+        Box::pin(admission::sender(&tx, c.workspace_id, c.id, row.owner_id)).await?;
+    }
+    // A question can be abandoned even when its interrupted member can no longer execute.
+    let execution = if managed && body.action != "continue" {
+        c.clone()
+    } else {
+        groups::execution(&tx, &row, c.clone()).await?
+    };
     let mut decisions: Value = serde_json::from_str(&row.decisions).map_err(|_| invalid())?;
     let item = decisions
         .get_mut(&body.request_id)
@@ -180,9 +207,13 @@ pub(super) async fn answer(
     if body.action == "continue" && active(&row.state) {
         return Err(error(StatusCode::CONFLICT, "conversations.questionPending"));
     }
-    if body.action == "continue" {
+    let origin = if body.action == "continue" {
+        let tree = Box::pin(admission::dispatch(&tx, &row)).await?;
         usable(&tx, &scope, execution.agent_id.into()).await?;
-    }
+        tree.map(|t| (row.id, t.id))
+    } else {
+        None
+    };
     let selected = option
         .map(|option| option.label.clone())
         .unwrap_or_default();
@@ -231,12 +262,19 @@ pub(super) async fn answer(
         // otherwise another answer could replace it and enqueue a second task.
         item["resolved"] = Value::Null;
     }
+    if managed {
+        if row.state == "stopping" {
+            Box::pin(run::flush_revoked(&s, &tx, &mut row)).await?;
+            row.expires_at = 0;
+        }
+        Box::pin(worktrees::bump(&tx, c.id)).await?;
+    }
     row.decisions = decisions.to_string();
     row.version += 1;
     row.updated_at = db::now();
     row.into_active_model().reset_all().update(&tx).await?;
     crate::hosts::activity_in(&s,&tx,&scope,"decision","conversations",&id,
-        json!({"kind":"question","turn_id":turn,"request_id":body.request_id,"action":body.action,"answer":body.answer,"option_id":body.option_id})).await?;
+        if managed {json!({"turn_id":turn,"action":body.action})} else {json!({"kind":"question","turn_id":turn,"request_id":body.request_id,"action":body.action,"answer":body.answer,"option_id":body.option_id})}).await?;
     tx.commit().await?;
     if let Some(receipt) = delegated_receipt {
         return Ok(Json(receipt));
@@ -254,13 +292,7 @@ pub(super) async fn answer(
             json!({"prompt":prompt,"client_id":client_id,"targets":[Id::from(execution.agent_id)]}),
         )
         .map_err(|_| invalid())?;
-        groups::send_message(
-            State(s.clone()),
-            scope.clone(),
-            Path((String::new(), id)),
-            Json(message),
-        )
-        .await?
+        groups::send_from(s.clone(), scope.clone(), id, message, origin).await?
     } else {
         super::send(
             State(s.clone()),

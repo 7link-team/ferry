@@ -260,6 +260,13 @@ async fn relay(s: &AppState, turn: &turns::Model, body: RelayBody) -> Result<Val
         return Ok(json!({"message_id":Id::from(previous.id),"queued":queued,"held":held}));
     }
     let current = find_turn(&tx, &c, Id::from(turn.id)).await?;
+    if Box::pin(admission::dispatch(&tx, &current))
+        .await?
+        .is_some()
+        && (current.version != turn.version || current.lease_owner != turn.lease_owner)
+    {
+        return Err(conflict());
+    }
     if current.state != "running" {
         return Err(error(StatusCode::CONFLICT, "conversations.interrupted"));
     }
@@ -649,7 +656,9 @@ async fn summarize(s: &AppState, batch: &summaries::Model) -> Result<()> {
             }
             results.push((branch, child.state));
         }
-        let coordinator = if caller.state == "completed" {
+        let coordinator = if caller.state == "completed"
+            && Box::pin(admission::dispatch(&tx, &caller)).await.is_ok()
+        {
             agents::Entity::find_by_id(link.chat_agent_id)
                 .filter(agents::Column::ConversationId.eq(c.id))
                 .filter(agents::Column::State.eq("active"))
@@ -997,6 +1006,15 @@ async fn participant_room(
     id: Id,
 ) -> Result<conversations::Model> {
     let c = find(tx, scope, id).await?;
+    if Box::pin(admission::managed(tx, c.id)).await? {
+        Box::pin(admission::sender(
+            tx,
+            c.workspace_id,
+            c.id,
+            scope.user.id.into(),
+        ))
+        .await?;
+    }
     if !groups::is_group(tx, id).await? {
         return Err(ApiError::missing());
     }
@@ -1022,6 +1040,7 @@ pub(super) async fn switch(
     }
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
     let mut c = participant_room(&tx, &scope, id).await?;
+    Box::pin(admission::change(&tx, c.id)).await?;
     let mut config: Value = serde_json::from_str(&c.config).map_err(|_| invalid())?;
     config["relay_enabled"] = json!(body.enabled);
     c.config = config.to_string();
@@ -1066,6 +1085,16 @@ pub(super) async fn resume(
         .all(&tx)
         .await?;
     if !held.is_empty() {
+        if Box::pin(admission::managed(&tx, id.into())).await? {
+            for turn in &held {
+                let link = links::Entity::find_by_id(*turn)
+                    .filter(links::Column::ConversationId.eq(id))
+                    .one(&tx)
+                    .await?
+                    .ok_or_else(conflict)?;
+                Box::pin(admission::enqueue(&tx, id.into(), link.chat_agent_id)).await?;
+            }
+        }
         turns::Entity::update_many()
             .col_expr(
                 turns::Column::State,

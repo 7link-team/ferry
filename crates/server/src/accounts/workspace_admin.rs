@@ -550,7 +550,21 @@ pub async fn delete_member(
     let tx = s.db.begin().await?;
     let workspace = lock_workspace(&tx, scope.workspace_id).await?;
     let scope = authorize(&tx, &scope, "members.delete").await?;
-    mutable_member(&tx, &scope, &workspace, id).await?;
+    let member = mutable_member(&tx, &scope, &workspace, id).await?;
+    use crate::entities::notification_preferences as prefs;
+    members::Entity::find_by_id(member.id)
+        .filter(members::Column::WorkspaceId.eq(scope.workspace_id))
+        .lock_exclusive()
+        .one(&tx)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    prefs::Entity::delete_many()
+        .filter(prefs::Column::WorkspaceId.eq(scope.workspace_id))
+        .filter(prefs::Column::MemberId.eq(id))
+        .filter(prefs::Column::UserId.eq(member.user_id))
+        .exec(&tx)
+        .await?;
+    crate::notifications::devices::depart(&s, &tx, &member, scope.user.id.into()).await?;
     members::Entity::delete_many()
         .filter(members::Column::Id.eq(id))
         .filter(members::Column::WorkspaceId.eq(scope.workspace_id))

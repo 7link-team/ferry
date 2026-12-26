@@ -37,7 +37,12 @@ pub(crate) fn forward_unsupported() -> ApiError {
 }
 
 fn require_resource_policy(kind: wire::SessionKind, supported: bool) -> Result<()> {
-    if !supported && matches!(kind, wire::SessionKind::Agent | wire::SessionKind::Exec) {
+    if !supported
+        && matches!(
+            kind,
+            wire::SessionKind::Agent | wire::SessionKind::AgentWorktree | wire::SessionKind::Exec
+        )
+    {
         return Err(ApiError::localized(
             StatusCode::CONFLICT,
             crate::i18n::Message::new(if kind == wire::SessionKind::Agent {
@@ -64,7 +69,12 @@ fn note_process_timezone(kind: wire::SessionKind, zone: Option<&str>, supported:
     }
 }
 
+#[derive(Clone)]
 pub struct RunnerChannel {
+    db: sea_orm::DatabaseConnection,
+    workspace: Id,
+    require_recycle: bool,
+    native_installation: Option<String>,
     _lease: crate::hosts::runner::reservations::Lease,
     cluster: Option<Arc<crate::cluster::Cluster>>,
     host_id: String,
@@ -80,11 +90,18 @@ pub(crate) async fn cluster_open(
     kind: wire::SessionKind,
     resource_policy: Option<wire::resources::ResourcePolicy>,
     timezone: Option<&str>,
+    installation: Option<&str>,
+    fence: Option<&str>,
+    require_recycle: bool,
 ) -> Result<()> {
     let registration = live().get(host).cloned().ok_or_else(|| {
         crate::cluster::diagnostic("websocket", "open", "registration_missing");
         crate::cluster::unavailable()
     })?;
+    check_registration(&registration, kind, installation, fence, require_recycle)?;
+    if installation.is_some() && resource_policy.is_none() {
+        return Err(unsupported());
+    }
     if !registration
         .ready
         .load(std::sync::atomic::Ordering::Acquire)
@@ -189,6 +206,10 @@ pub async fn open(s: &AppState, host: &Host) -> Result<Box<dyn HostChannel>> {
             .await?;
     Ok(Box::new(RunnerChannel {
         _lease: lease,
+        db: s.db.clone(),
+        workspace: host.workspace_id,
+        require_recycle: false,
+        native_installation: None,
         policy: crate::accounts::resource_policy::load(&s.db).await?,
         cluster: s.cluster.clone(),
         host_id: host.id.to_string(),
@@ -198,6 +219,54 @@ pub async fn open(s: &AppState, host: &Host) -> Result<Box<dyn HostChannel>> {
 }
 
 impl RunnerChannel {
+    async fn check_host(&self, registration: &str, fence: Option<&str>) -> Result<()> {
+        let mut query =
+            hosts::Entity::find_by_id(self.host_id.parse::<i64>().map_err(|_| unsupported())?)
+                .filter(hosts::Column::WorkspaceId.eq(self.workspace))
+                .filter(hosts::Column::Connection.eq("runner"))
+                .filter(hosts::Column::RunnerKeyHash.eq(registration));
+        if let Some(fence) = fence {
+            query = query.filter(crate::cluster::fence_condition(&self.host_id, fence));
+        }
+        if registration.is_empty() || !self._lease.valid() || query.one(&self.db).await?.is_none() {
+            return Err(unsupported());
+        }
+        Ok(())
+    }
+
+    async fn check_owner(
+        &self,
+        owner: &crate::cluster::Owner,
+        installation: Option<&str>,
+    ) -> Result<()> {
+        let info = owner.info.as_ref().ok_or_else(unsupported)?;
+        if owner.workspace != self.workspace
+            || installation.is_none()
+            || installation != info.worktree.installation_id.as_deref()
+            || !remote_supported(info, self.require_recycle)
+        {
+            return Err(unsupported());
+        }
+        self.check_host(&info.worktree.registration, Some(&owner.fence))
+            .await
+    }
+
+    async fn check_local(
+        &self,
+        registration: &Arc<Live>,
+        kind: wire::SessionKind,
+        installation: Option<&str>,
+    ) -> Result<()> {
+        self.check_host(&registration.key_hash, None).await?;
+        if !live()
+            .get(&self.host_id)
+            .is_some_and(|current| Arc::ptr_eq(current, registration))
+        {
+            return Err(unsupported());
+        }
+        check_registration(registration, kind, installation, None, self.require_recycle)
+    }
+
     fn note_process_timezone(&self, kind: wire::SessionKind, supported: bool) {
         note_process_timezone(kind, self.timezone.as_deref(), supported);
     }
@@ -205,6 +274,14 @@ impl RunnerChannel {
     /// Asks the runner to dial a dedicated connection and waits for it.
     #[tracing::instrument(skip(self), fields(host_id = %self.host_id))]
     async fn session(&self, kind: wire::SessionKind) -> Result<Socket> {
+        self.checked_session(kind, self.native_installation.as_deref())
+            .await
+    }
+    async fn checked_session(
+        &self,
+        kind: wire::SessionKind,
+        installation: Option<&str>,
+    ) -> Result<Socket> {
         if !self._lease.valid() {
             crate::cluster::diagnostic("reservation", "open", "lease_invalid");
             return Err(crate::cluster::unavailable());
@@ -220,6 +297,9 @@ impl RunnerChannel {
                     crate::cluster::diagnostic("nats", "open", "owner_missing");
                     offline(&self.name)
                 })?;
+            if installation.is_some() || kind == wire::SessionKind::AgentWorktree {
+                self.check_owner(&owner, installation).await?;
+            }
             self.note_process_timezone(
                 kind,
                 owner
@@ -255,7 +335,9 @@ impl RunnerChannel {
                     &owner.node,
                     &crate::cluster::Request::Open {
                         host: self.host_id.clone(),
-                        fence: owner.fence,
+                        fence: owner.fence.clone(),
+                        installation_id: installation.map(str::to_owned),
+                        require_recycle: self.require_recycle,
                         session: id.clone(),
                         kind,
                         resource_policy: Some(self.policy.clone()),
@@ -269,12 +351,32 @@ impl RunnerChannel {
             cluster.wait_session(&id).await.inspect_err(|_| {
                 crate::cluster::diagnostic("nats", "wait", "session_not_ready");
             })?;
+            if installation.is_some() {
+                let current = cluster
+                    .owner(&self.host_id)
+                    .await?
+                    .ok_or_else(unsupported)?;
+                if current.fence != owner.fence {
+                    return Err(unsupported());
+                }
+                self.check_owner(&current, installation).await?;
+            }
             return Ok(socket);
         }
         let registration = live()
             .get(&self.host_id)
             .cloned()
             .ok_or_else(|| offline(&self.name))?;
+        check_registration(
+            &registration,
+            kind,
+            installation,
+            None,
+            self.require_recycle,
+        )?;
+        if installation.is_some() {
+            self.check_host(&registration.key_hash, None).await?;
+        }
         if kind == wire::SessionKind::Monitor && !registration.supports_monitor {
             return Err(ApiError::localized(
                 StatusCode::CONFLICT,
@@ -321,7 +423,12 @@ impl RunnerChannel {
             return Err(offline(&self.name));
         }
         match tokio::time::timeout(DIAL_TIMEOUT, dialled).await {
-            Ok(Ok(Ok(socket))) => Ok(socket),
+            Ok(Ok(Ok(socket))) => {
+                if installation.is_some() {
+                    self.check_local(&registration, kind, installation).await?;
+                }
+                Ok(socket)
+            }
             Ok(Ok(Err(error))) => {
                 crate::cluster::diagnostic("websocket", "wait", "session_rejected");
                 Err(error)
@@ -386,12 +493,42 @@ impl HostChannel for RunnerChannel {
                 .get(&self.host_id)
                 .is_some_and(|registration| registration.supports_agent_reconnect)
         };
+        // Carry the same requirement into every recoverable attach. An
+        // outstanding execution prevents a concurrent move of this tree.
+        let managed;
+        let channel = if let Some(execution) = &request.execution {
+            if execution.host_id != self.host_id
+                || execution.workspace_id != self.workspace.to_string()
+            {
+                return Err(unsupported());
+            }
+            let tree_id = execution
+                .tree
+                .worktree_id
+                .parse::<i64>()
+                .map_err(|_| unsupported())?;
+            managed = Self {
+                require_recycle: crate::conversations::requires_recycle(&self.db, tree_id).await?,
+                ..self.clone()
+            };
+            &managed
+        } else {
+            self
+        };
         if recoverable {
-            return self
+            return channel
                 .recoverable_agent(request, events, inputs, cancel)
                 .await;
         }
-        let mut socket = self.session(wire::SessionKind::Agent).await?;
+        let mut socket = channel
+            .checked_session(
+                wire::SessionKind::Agent,
+                request
+                    .execution
+                    .as_ref()
+                    .map(|e| e.installation_id.as_str()),
+            )
+            .await?;
         let within = request
             .resource_policy
             .as_ref()
@@ -923,11 +1060,18 @@ mod tests {
                 failed_reason: Mutex::new(None),
                 update_error: Mutex::new(None),
                 supports_agent_steer: false,
+                supports_agent_worktree: false,
+                supports_agent_worktree_recycle: false,
+                installation_id: None,
                 supports_agent_reconnect: false,
                 supports_native_sessions: false,
             }),
         );
         let channel = RunnerChannel {
+            db: Default::default(),
+            workspace: 1_i64.into(),
+            require_recycle: false,
+            native_installation: None,
             policy: Default::default(),
             _lease: crate::hosts::runner::reservations::lease(&host).await,
             cluster: None,
@@ -940,9 +1084,44 @@ mod tests {
             .await
             .err()
             .expect("legacy local runner must refuse Agent");
-        let remote = cluster_open(&host, "unused", wire::SessionKind::Agent, None, None)
+        assert!(
+            channel
+                .checked_session(wire::SessionKind::AgentWorktree, Some("unnegotiated"))
+                .await
+                .is_err()
+        );
+        assert!(
+            channel
+                .checked_session(wire::SessionKind::Agent, Some("unnegotiated"))
+                .await
+                .is_err()
+        );
+        assert!(
+            cluster_open(
+                &host,
+                "unused",
+                wire::SessionKind::AgentWorktree,
+                None,
+                None,
+                Some("unnegotiated"),
+                None,
+                false
+            )
             .await
-            .unwrap_err();
+            .is_err()
+        );
+        let remote = cluster_open(
+            &host,
+            "unused",
+            wire::SessionKind::Agent,
+            None,
+            None,
+            None,
+            None,
+            false,
+        )
+        .await
+        .unwrap_err();
         assert!(
             commands.try_recv().is_err(),
             "unsupported work must never be dispatched"
@@ -957,6 +1136,147 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn r10_cluster_recycle_requires_a_ready_capable_owner() {
+        let mut info: crate::cluster::RunnerInfo = serde_json::from_value(json!({
+            "supports_agent_worktree":true, "supports_agent":true, "supports_resource_policy":true,
+            "managed":false, "ready":true, "version":"fixture"
+        }))
+        .unwrap();
+        assert!(remote_supported(&info, false));
+        assert!(!remote_supported(&info, true));
+        info.worktree.supports_agent_worktree_recycle = true;
+        assert!(remote_supported(&info, true));
+        info.ready = false;
+        assert!(!remote_supported(&info, true));
+        info.ready = true;
+        info.worktree.supports_agent_worktree = false;
+        assert!(!remote_supported(&info, true));
+    }
+
+    #[tokio::test]
+    async fn r10_recycle_checks_negotiation_and_fence_before_dispatch() {
+        let host = secret();
+        let installation = uuid::Uuid::new_v4().to_string();
+        let (control, mut commands) = mpsc::channel(2);
+        let (disconnect, _rx) = watch::channel(false);
+        let mut reg = Live {
+            owner: None,
+            owner_revision: 0.into(),
+            key_hash: secret(),
+            control,
+            disconnect,
+            managed: false,
+            installation_scope: None,
+            supports_monitor: false,
+            supports_agent: true,
+            supports_agent_probe: false,
+            supports_forward: false,
+            supports_timezone: false,
+            supports_process_timezone: false,
+            supports_resource_policy: true,
+            supports_agent_steer: false,
+            supports_agent_reconnect: true,
+            supports_native_sessions: false,
+            supports_agent_worktree: true,
+            supports_agent_worktree_recycle: false,
+            installation_id: Some(installation.clone()),
+            version: "fixture".into(),
+            ready: true.into(),
+            failed_version: Mutex::new(None),
+            failed_reason: Mutex::new(None),
+            update_error: Mutex::new(None),
+        };
+        reg.supports_agent_worktree = false;
+        let owner = crate::cluster::Owner {
+            node: "n".into(),
+            fence: "f".into(),
+            workspace: 1.into(),
+            info: Some(reg.cluster_info()),
+        };
+        assert_eq!(
+            serde_json::to_string(&owner).unwrap(),
+            r#"{"node":"n","fence":"f","workspace":"1","info":{"supports_process_timezone":false,"supports_resource_policy":true,"supports_agent_steer":false,"supports_agent_reconnect":true,"managed":false,"installation_scope":null,"ready":true,"version":"fixture","failed_version":null,"failed_reason":null}}"#
+        );
+        reg.supports_agent_worktree = true;
+        let negotiated = json!(reg.cluster_info());
+        assert_eq!(negotiated["registration"], reg.key_hash);
+        assert_eq!(negotiated["installation_id"], installation);
+        assert_eq!(negotiated["supports_agent_worktree"], true);
+        assert_eq!(negotiated["supports_agent"], true);
+        assert!(negotiated.get("supports_agent_worktree_recycle").is_none());
+        let kind = wire::SessionKind::AgentWorktree;
+        check_registration(&reg, kind, Some(&installation), None, false).unwrap();
+        assert!(check_registration(&reg, kind, Some(&installation), None, true).is_err());
+        assert!(
+            check_registration(
+                &reg,
+                wire::SessionKind::Agent,
+                Some(&installation),
+                None,
+                true
+            )
+            .is_err()
+        );
+        reg.supports_agent_worktree_recycle = true;
+        let native = wire::SessionKind::NativeSessions;
+        assert!(check_registration(&reg, native, Some(&installation), None, true).is_err());
+        reg.supports_native_sessions = true;
+        assert!(check_registration(&reg, native, Some("other"), None, true).is_err());
+        check_registration(&reg, native, Some(&installation), None, true).unwrap();
+        reg.supports_agent_worktree = false;
+        assert!(check_registration(&reg, kind, Some(&installation), None, true).is_err());
+        reg.supports_agent_worktree = true;
+        check_registration(&reg, kind, Some(&installation), None, true).unwrap();
+        reg.supports_resource_policy = false;
+        assert!(check_registration(&reg, kind, Some(&installation), None, true).is_err());
+        reg.supports_resource_policy = true;
+        reg.owner = Some(crate::cluster::Owner {
+            node: "node".into(),
+            fence: "current".into(),
+            workspace: 1_i64.into(),
+            info: None,
+        });
+        live().insert(host.clone(), Arc::new(reg));
+        for (id, fence) in [(&installation[..], "stale"), ("other", "current")] {
+            assert!(
+                cluster_open(
+                    &host,
+                    "test",
+                    kind,
+                    Some(Default::default()),
+                    None,
+                    Some(id),
+                    Some(fence),
+                    true
+                )
+                .await
+                .is_err()
+            );
+        }
+        assert!(commands.try_recv().is_err());
+        cluster_open(
+            &host,
+            "test",
+            kind,
+            Some(Default::default()),
+            None,
+            Some(&installation),
+            Some("current"),
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(wire::Control::OpenSession {
+                kind: wire::SessionKind::AgentWorktree,
+                ..
+            })
+        ));
+        live().remove(&host);
     }
 
     #[tokio::test]
@@ -987,11 +1307,18 @@ mod tests {
                 failed_reason: Mutex::new(None),
                 update_error: Mutex::new(None),
                 supports_agent_steer: false,
+                supports_agent_worktree: false,
+                supports_agent_worktree_recycle: false,
+                installation_id: None,
                 supports_agent_reconnect: false,
                 supports_native_sessions: false,
             }),
         );
         let channel = RunnerChannel {
+            db: Default::default(),
+            workspace: 1_i64.into(),
+            require_recycle: false,
+            native_installation: None,
             policy: Default::default(),
             _lease: crate::hosts::runner::reservations::lease(host_id).await,
             cluster: None,
@@ -1012,4 +1339,256 @@ mod tests {
         ));
         live().remove(host_id);
     }
+}
+
+fn unsupported() -> ApiError {
+    ApiError::localized(
+        StatusCode::CONFLICT,
+        crate::i18n::Message::new("conversationExecution.unsupported"),
+    )
+}
+fn check_registration(
+    live: &Live,
+    kind: wire::SessionKind,
+    installation: Option<&str>,
+    fence: Option<&str>,
+    require_recycle: bool,
+) -> Result<()> {
+    if !require_recycle && installation.is_none() && kind != wire::SessionKind::AgentWorktree {
+        return Ok(());
+    }
+    if !live.ready.load(std::sync::atomic::Ordering::Acquire)
+        || !live.supports_agent
+        || !live.supports_agent_worktree
+        || (kind == wire::SessionKind::NativeSessions && !live.supports_native_sessions)
+        || (require_recycle && !live.supports_agent_worktree_recycle)
+        || !live.supports_resource_policy
+        || installation.is_none()
+        || installation != live.installation_id.as_deref()
+        || fence != live.owner.as_ref().map(|o| o.fence.as_str())
+    {
+        return Err(unsupported());
+    }
+    Ok(())
+}
+
+fn remote_supported(info: &crate::cluster::RunnerInfo, require_recycle: bool) -> bool {
+    info.ready
+        && info.worktree.supports_agent_worktree
+        && info.worktree.supports_agent
+        && info.supports_resource_policy
+        && (!require_recycle || info.worktree.supports_agent_worktree_recycle)
+}
+
+pub(crate) async fn worktree_installation(s: &AppState, host: &hosts::Model) -> Result<String> {
+    installation(s, host, false).await
+}
+
+pub(crate) async fn recycle_installation(s: &AppState, host: &hosts::Model) -> Result<String> {
+    installation(s, host, true).await
+}
+
+async fn installation(s: &AppState, host: &hosts::Model, require_recycle: bool) -> Result<String> {
+    if host.connection != "runner" || host.runner_key_hash.is_empty() {
+        return Err(unsupported());
+    }
+    let id = host.id.to_string();
+    let offline = || {
+        ApiError::localized(
+            StatusCode::SERVICE_UNAVAILABLE,
+            crate::i18n::Message::new("conversationExecution.failed"),
+        )
+    };
+    let installation = if let Some(cluster) = &s.cluster {
+        let owner = cluster.owner(&id).await?.ok_or_else(offline)?;
+        let info = owner.info.ok_or_else(offline)?;
+        if !info.ready {
+            return Err(offline());
+        }
+        if owner.workspace != Id::from(host.workspace_id)
+            || info.worktree.registration != host.runner_key_hash
+            || !remote_supported(&info, require_recycle)
+        {
+            return Err(unsupported());
+        }
+        info.worktree.installation_id
+    } else {
+        let reg = live().get(&id).cloned().ok_or_else(offline)?;
+        if !reg.ready.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(offline());
+        }
+        check_registration(
+            &reg,
+            wire::SessionKind::AgentWorktree,
+            reg.installation_id.as_deref(),
+            None,
+            require_recycle,
+        )?;
+        if reg.key_hash != host.runner_key_hash {
+            return Err(unsupported());
+        }
+        reg.installation_id.clone()
+    };
+    installation
+        .filter(|id| {
+            uuid::Uuid::parse_str(id)
+                .is_ok_and(|v| v.get_version_num() == 4 && v.to_string() == *id)
+        })
+        .ok_or_else(unsupported)
+}
+
+pub(crate) struct WorktreeChannel {
+    installation: String,
+    key_hash: String,
+    socket: Socket,
+    _channel: RunnerChannel,
+    fence: Option<String>,
+    registration: Option<Arc<Live>>,
+}
+impl WorktreeChannel {
+    pub(crate) fn fence(&self) -> Option<&str> {
+        self.fence.as_deref()
+    }
+    async fn current(&mut self) -> Result<()> {
+        let channel = &self._channel;
+        let installation = Some(self.installation.as_str());
+        if let Some(cluster) = &channel.cluster {
+            let owner = cluster
+                .owner(&channel.host_id)
+                .await?
+                .ok_or_else(unsupported)?;
+            if self.fence.as_deref() != Some(owner.fence.as_str())
+                || owner
+                    .info
+                    .as_ref()
+                    .is_none_or(|i| i.worktree.registration != self.key_hash)
+            {
+                return Err(unsupported());
+            }
+            channel.check_owner(&owner, installation).await
+        } else {
+            let reg = self.registration.as_ref().ok_or_else(unsupported)?;
+            channel
+                .check_local(reg, wire::SessionKind::AgentWorktree, installation)
+                .await
+        }
+    }
+    pub(crate) async fn send(&mut self, frame: wire::Session) -> Result<()> {
+        use wire::worktree::Request::*;
+        match &frame {
+            wire::Session::AgentWorktree(req) => {
+                let needs_recycle = match req {
+                    Head { .. } | Recycle { .. } | Restore { .. } => true,
+                    Inspect { original, .. } => match original.as_str() {
+                        "restore" | "recycle" => true,
+                        "create" | "commit" | "remove" | "turn" => false,
+                        _ => return Err(unsupported()),
+                    },
+                    Remove {
+                        recheck_only: false,
+                        ..
+                    } => return Err(unsupported()),
+                    Probe { .. } | Create { .. } | Diff { .. } | Commit { .. } | Remove { .. } => {
+                        false
+                    }
+                };
+                if needs_recycle && !self._channel.require_recycle {
+                    return Err(unsupported());
+                }
+            }
+            wire::Session::ExecutionPermit(permit)
+                if permit.installation_id == self.installation => {}
+            _ => return Err(unsupported()),
+        }
+        self.current().await?;
+        send_frame(&mut self.socket, &frame).await
+    }
+    pub(crate) async fn receive(&mut self) -> Result<wire::Session> {
+        let frame = next_frame(&mut self.socket).await?;
+        self.current().await?;
+        Ok(frame)
+    }
+}
+async fn protected_channel(
+    s: &AppState,
+    host: &hosts::Model,
+    require_recycle: bool,
+) -> Result<RunnerChannel> {
+    let id = host.id.to_string();
+    Ok(RunnerChannel {
+        native_installation: None,
+        db: s.db.clone(),
+        workspace: host.workspace_id.into(),
+        require_recycle,
+        _lease: crate::hosts::runner::reservations::lease_with(s.cluster.as_ref(), &id).await?,
+        policy: crate::accounts::resource_policy::load(&s.db).await?,
+        cluster: s.cluster.clone(),
+        host_id: id,
+        timezone: crate::accounts::workspace::business_timezone(&s.db, host.workspace_id.into())
+            .await?
+            .map(|tz| tz.name().to_owned()),
+        name: host.name.clone(),
+    })
+}
+
+pub(crate) async fn native_channel(
+    s: &AppState,
+    host: &hosts::Model,
+    origin: Option<&(String, bool)>,
+) -> Result<Box<dyn HostChannel>> {
+    let Some((expected, recycle)) = origin else {
+        return crate::hosts::remote::open(s, &host.workspace_id.into(), &host.id.into()).await;
+    };
+    if installation(s, host, *recycle).await? != *expected {
+        return Err(unsupported());
+    }
+    let mut channel = protected_channel(s, host, *recycle).await?;
+    channel.native_installation = Some(expected.clone());
+    if let Some(zone) = crate::hosts::channel::execution_timezone() {
+        channel.set_timezone(zone)?;
+    }
+    Ok(Box::new(channel))
+}
+pub(crate) async fn worktree_channel(
+    s: &AppState,
+    host: &hosts::Model,
+    installation: &str,
+    require_recycle: bool,
+) -> Result<WorktreeChannel> {
+    if self::installation(s, host, require_recycle).await? != installation {
+        return Err(unsupported());
+    }
+    let id = host.id.to_string();
+    let (fence, registration) = if let Some(cluster) = &s.cluster {
+        let owner = cluster.owner(&id).await?.ok_or_else(unsupported)?;
+        if owner.workspace != Id::from(host.workspace_id)
+            || owner.info.as_ref().is_none_or(|i| {
+                i.worktree.registration != host.runner_key_hash
+                    || i.worktree.installation_id.as_deref() != Some(installation)
+            })
+        {
+            return Err(unsupported());
+        }
+        (Some(owner.fence), None)
+    } else {
+        let registered = live().get(&id).cloned().ok_or_else(unsupported)?;
+        if registered.key_hash != host.runner_key_hash {
+            return Err(unsupported());
+        }
+        (None, Some(registered))
+    };
+    let channel = protected_channel(s, host, require_recycle).await?;
+    let socket = channel
+        .checked_session(wire::SessionKind::AgentWorktree, Some(installation))
+        .await?;
+    let mut connection = WorktreeChannel {
+        installation: installation.to_owned(),
+        key_hash: host.runner_key_hash.clone(),
+        fence,
+        registration,
+        socket,
+        _channel: channel,
+    };
+    connection.current().await?;
+    Ok(connection)
 }

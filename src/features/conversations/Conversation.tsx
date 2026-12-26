@@ -1,7 +1,9 @@
 import { useWorkspaceTimezone, formatDate, dayKey } from "../../shared/timezone";
 import { ConversationWork } from "../collaboration/ConversationWork";
 import { ConversationMembers, type ConversationMember } from "./ConversationMembers";
-import { normalizeRoom } from "./room-agents";
+import { normalizeRoom, worktreeBlocksRun } from "./room-agents";
+import { treeStatus, wt, type Tree } from "./worktrees";
+import { ConversationWorktrees } from "./ConversationWorktrees";
 import { HeldRelays, RoomControls } from "./room-controls";
 import { ExternalAgents } from "./ExternalAgents";
 import { SharedChannels } from "./SharedChannels";
@@ -136,7 +138,7 @@ interface ConversationData {
   agent_has_model?: boolean;
   members: { id: string; name: string; avatar?: AvatarValue }[];
   shared_members?: { id: string; name: string }[];
-  agents: { id: string; name: string; state: string; avatar?: AvatarValue; runtime?: string; model?: string; revision_id?: string; host?: BoundHost | null; room_agent_id?: string; agent_id?: string; added_by?: string; sponsor_name?: string; approval_mode?: string }[];
+  agents: { id: string; name: string; state: string; avatar?: AvatarValue; runtime?: string; model?: string; revision_id?: string; host?: BoundHost | null; room_agent_id?: string; agent_id?: string; added_by?: string; sponsor_name?: string; approval_mode?: string; removing?: boolean }[];
   messages: ChatMessage[];
   id: string;
   title: string;
@@ -344,6 +346,29 @@ export function Conversation({
     initialDraft?.attachments ?? [],
   );
   const [targets, setTargets] = useState<string[]>(initialDraft?.targets ?? []);
+  const [worktrees, setWorktrees] = useState<Tree[]>([]);
+  const [treesReady, setTreesReady] = useState(false);
+  const [treeReload, reloadTrees] = useState(0);
+  const [detaching, setDetaching] = useState("");
+  // A room with no remaining Agents may still have historical worktrees.
+  const mayHaveTrees = data?.kind === "private" ? data.config.runtime !== "api"
+    : !data?.agents?.length || data.agents.some(agent => agent.runtime !== "api" || agent.removing);
+  const blockedTargets = (ids: string[]) => (detaching !== "" && ids.includes(detaching)) ||
+    data?.agents?.some(agent => agent.removing && ids.includes(agent.id)) ||
+    (mayHaveTrees && worktreeBlocksRun(worktrees, data?.kind === "private" ? ["0"] : ids));
+  const memberTree = (id:string) => mayHaveTrees ? worktrees.find(row =>
+    row.current && row.chat_agent_id === (data?.kind === "private" ? "0" : id)) : undefined;
+  const treeDetails = (id:string, removing = false) => {
+    const tree = memberTree(id);
+    const status = tree && treeStatus(tree);
+    const settled = !tree?.operation || ["succeeded","failed"].includes(tree.operation.state);
+    return {
+      removing: removing || tree?.removing === true,
+      worktreeStatus: tree ? status ?? "failed" : undefined,
+      removalTarget: tree?.removing && tree.id && treesReady && status && settled && Number.isSafeInteger(tree.version) && tree.version > 0
+        ? {id:tree.id,version:tree.version} : undefined,
+    };
+  };
   const [mentions, setMentions] = useState<string[]>(
     initialDraft?.mentions ?? [],
   );
@@ -655,7 +680,7 @@ export function Conversation({
     if (!queue || queue.state !== "waiting" || !data || busy) return;
     if (data.turns.some((turn) => active(turn.state) && turn.owner_id === data.viewer_id)) return;
     const after = data.turns.find((turn) => turn.id === queue.after);
-    if (after && after.state !== "completed") {
+    if ((after && after.state !== "completed") || blockedTargets(targets)) {
       setQueue({ ...queue, state: "paused" });
       return;
     }
@@ -665,7 +690,7 @@ export function Conversation({
     if (draft.trim() || attachments.length) void send();
     // send reads the latest draft and data of this render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queue, data, busy]);
+  }, [queue, data, busy, worktrees, targets, detaching]);
   const lastTurn = data?.turns.at(-1);
   const introductionRetryClients = useRef(new Map<string, string>());
   const retryable = lastTurn && ["failed", "interrupted", "timed_out", "cancelled"].includes(lastTurn.state);
@@ -714,6 +739,7 @@ export function Conversation({
     const files = followUp ? [] : retry?.attachments ?? attachments;
     const replyTo = followUp ? undefined : retry ? data?.messages.find(message => message.role === "user" && message.turn_id === retry.id)?.reply_to : thread;
     const sendTargets = followUp ? followUp.targets : targets;
+    if (blockedTargets(sendTargets)) { setError(wt("busy")); return false; }
     const sendMentions = followUp ? [] : mentions;
     if ((!prompt.trim() && !files.length) || !runnable || busy || sending.current) return false;
     if (!retry && !followUp && canSteerDraft && steerTurn) {
@@ -765,6 +791,7 @@ export function Conversation({
     });
   }
   async function deliver(message: OutgoingMessage): Promise<boolean> {
+    if (blockedTargets(message.agents)) { setError(wt("busy")); return false; }
     if (!runnable || busy || sending.current || (current && data?.kind !== "group")) return false;
     sending.current = true;
     const pending = { ...message, error: undefined };
@@ -1060,6 +1087,9 @@ export function Conversation({
             </Button>
           </div>
         )}
+        {mayHaveTrees && <ConversationWorktrees key={endpoint} workspace={workspace} endpoint={endpoint} permissions={permissions} data={data}
+          trees={worktrees} setTrees={setWorktrees} connected={!connection} detaching={detaching}
+          setTreesReady={setTreesReady} reload={treeReload} />}
       </header>
       <div className="hidden shrink-0 flex-wrap items-center gap-1 border-b px-3 py-1.5 sm:px-6 md:flex" role="group" aria-label={t("messageFilters")}>{messageFilters}</div>
       {data.kind === "group" && <RoomThreadList threads={data.threads ?? []} onOpen={setOpenThread} />}
@@ -1071,7 +1101,9 @@ export function Conversation({
         title={data.title} workspace={workspace} permissions={permissions} members={[
           ...data.members.map(member => ({ ...member, kind: "user" as const })),
           ...(data.kind === "group" ? data.agents : [{ id: data.agent_id, name: data.config.name, avatar: data.agent_avatar, runtime: data.config.runtime, model: data.config.model, revision_id: data.revision_id, host: data.host }]).map(agent => ({ ...agent, host: agent.runtime === "api" ? workflowText("execution.server") : agent.host?.name || t("hostPending"), kind: "agent" as const,
-            ...("added_by" in agent && agent.added_by ? { sponsor: agent.sponsor_name, approvalMode: agent.approval_mode, canEditMode: agent.added_by === data.viewer_id, canRemove: agent.added_by === data.viewer_id || data.owner_id === data.viewer_id } : {}) })),
+            ...treeDetails(agent.id, "removing" in agent && agent.removing === true),
+            ...("added_by" in agent && agent.added_by ? { sponsor: agent.sponsor_name, approvalMode: agent.approval_mode, canEditMode: agent.added_by === data.viewer_id && !agent.removing && !memberTree(agent.id)?.removing,
+              canRemove: permissions.has("conversations.run") && (agent.added_by === data.viewer_id || data.owner_id === data.viewer_id) } : {}) })),
         ] satisfies ConversationMember[]} turns={data.turns} connected={!connection}
         activity={turnItems}
         files={turnFiles}
@@ -1091,9 +1123,35 @@ export function Conversation({
           setData(await fetchConversation(endpoint));
         }}
         onRemoveAgent={async agentId => {
-          await api(`${endpoint}/agents/${agentId}`, { method: "DELETE" });
-          setData(await fetchConversation(endpoint));
-          setTargets(v => v.filter(id => id !== agentId));
+          if (memberTree(agentId)) setDetaching(agentId);
+          try {
+            await api(`${endpoint}/agents/${agentId}`, { method: "DELETE" });
+            setData(await fetchConversation(endpoint));
+            setTargets(v => v.filter(id => id !== agentId));
+          } catch (cause) {
+            if (memberTree(agentId)) reloadTrees(value => value + 1);
+            throw cause;
+          } finally { setDetaching(""); }
+        }}
+        onCancelRemoval={async (agentId, {id:worktree_id,version}) => {
+          const currentTree = treeDetails(agentId).removalTarget;
+          if (!currentTree || currentTree.id !== worktree_id || currentTree.version !== version) return;
+          setDetaching(agentId);
+          try {
+            await api<{removing:false; version:number}>(`${endpoint}/agents/${agentId}/removal-cancellations`, {
+              method:"POST", body:JSON.stringify({worktree_id,version,confirm:true}),
+            });
+          } finally {
+            const revision = ++decisionRevision.current;
+            setTreesReady(false);
+            try {
+              const updated = await fetchConversation(endpoint);
+              if (revision === decisionRevision.current) setData(updated);
+            } finally {
+              reloadTrees(value => value + 1);
+              setDetaching("");
+            }
+          }
         }}
         manage={data.kind === "group" && data.can_manage ? <Button variant="outline" disabled={busy || data.turns.some(turn => active(turn.state))} onClick={() => { setInfoOpen(false); void openMembers(); }}>{t("manageMembers")}</Button> : null}
         executionDetails={<>            <details className="mt-5 border-t pt-3 text-xs text-muted-foreground">
@@ -1752,7 +1810,7 @@ export function Conversation({
           nodes={[...listed, ...liveNodes]}
           events={events as LiveEvent[]}
           canAct={(turnId) => permissions.has("conversations.run") && data.turns.find((turn) => turn.id === turnId)?.owner_id === data.viewer_id}
-          reassignAgents={data.agents.filter(agent => agent.state === "active").map(agent => ({ id: agent.room_agent_id ?? agent.id, name: agent.name }))}
+          reassignAgents={data.agents.filter(agent => agent.state === "active" && !blockedTargets([agent.id])).map(agent => ({ id: agent.room_agent_id ?? agent.id, name: agent.name }))}
           onSelect={selectRunNode}
           onClose={closeRun}
           onQueue={async (text, turnId) => {
@@ -1807,12 +1865,12 @@ export function Conversation({
               onCancel: () => setQueue(undefined),
               onSendNow: () => { setQueue(undefined); void send(); },
             } : undefined}
-            disabled={!runnable}
+            disabled={!runnable || (data.kind === "private" && blockedTargets([]))}
             busy={busy}
             current={current}
             steers={canSteerDraft}
             group={data.kind === "group"}
-            agents={data.agents ?? []}
+            agents={(data.agents ?? []).filter(agent => targets.includes(agent.id) || !blockedTargets([agent.id]))}
             people={[...new Map([...data.members, ...(data.shared_members ?? [])].map(member => [member.id, member])).values()].filter(member => member.id !== data.viewer_id)}
             onStop={() => {
               if (current) void act(`/turns/${current.id}/cancellations`);

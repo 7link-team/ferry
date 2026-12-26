@@ -178,7 +178,7 @@ pub async fn reset(State(s): State<AppState>, Json(body): Json<Reset>) -> Result
     };
     let email = auth::email(&body.email)?;
     auth::password(&body.new_password)?;
-    let tx = s.db.begin().await?;
+    let tx = crate::notifications::devices::begin_change(&s.db).await?;
     let row = platform::lock(&tx).await?;
     let config = mail::Configuration::read(&s, row.mail_config.as_deref())?;
     if !config.available() {

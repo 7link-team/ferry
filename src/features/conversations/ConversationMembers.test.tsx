@@ -5,6 +5,45 @@ import { ConversationMembers, memberWorkState } from "./ConversationMembers";
 import { conversationText as t } from "./resource-config";
 import * as apiModule from "../../shared/api/api";
 
+it("continues removal only for an authorized member and never guesses a missing version", async () => {
+  Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});
+  const host=document.createElement("div"); document.body.append(host);
+  const root=createRoot(host);
+  const remove=vi.fn(async()=>{});
+  const render=(canRemove:boolean)=>act(async()=>root.render(<ConversationMembers open onOpenChange={vi.fn()} selected="agent:91"
+    onSelect={vi.fn()} title="Room" members={[{id:"91",name:"Helper",kind:"agent",removing:true,canRemove}]}
+    turns={[]} connected ownerId="1" viewerId="2" primaryAgentId="7" workspace="2" permissions={new Set(["conversations.run"])}
+    onRemoveAgent={remove} onCancelRemoval={vi.fn()} manage={null} executionDetails={null}/>));
+  try {
+    await render(false);
+    expect(document.body.textContent).toContain(t("conversationExecution.removalPending"));
+    expect(document.querySelector("[data-continue-removal],[data-cancel-removal]")).toBeNull();
+    await render(true);
+    expect(document.querySelector("[data-cancel-removal]")).toBeNull();
+    await act(async()=>document.querySelector<HTMLButtonElement>("[data-continue-removal]")!.click());
+    expect(remove).toHaveBeenCalledWith("91");
+  } finally {await act(async()=>root.unmount()); host.remove();}
+});
+
+it("shows a protected instance without blocking explicit member removal", async () => {
+  Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const remove = vi.fn(async () => {});
+  try {
+    await act(async () => root.render(<ConversationMembers open onOpenChange={vi.fn()} selected="agent:91" onSelect={vi.fn()}
+      title="Room" members={[{id:"91",name:"Helper",kind:"agent",canRemove:true,worktreeStatus:"recycled"}]}
+      turns={[]} connected ownerId="1" viewerId="1" primaryAgentId="7" workspace="2" permissions={new Set(["conversations.run"])}
+      onRemoveAgent={remove} manage={null} executionDetails={null}/>));
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain(t("conversationExecution.recycled"));
+    expect(dialog.textContent).toContain(t("conversationExecution.protected"));
+    await act(async () => [...dialog.querySelectorAll("button")].find(b=>b.textContent===t("removeAgent"))!.click());
+    expect(remove).toHaveBeenCalledWith("91");
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});
+
 it("distinguishes live work, approval, idle after failure and lost connection", () => {
   const turn = { id: "1", state: "running", decisions: {} };
   expect(memberWorkState([turn], true)).toBe("running");

@@ -68,6 +68,7 @@ pub(super) async fn propose(
     body.member_ids.dedup();
     let payload = serde_json::to_string(&body).map_err(|_| invalid())?;
     let (tx, current, mut room) = run::leased(s, turn, lease_owner).await?;
+    Box::pin(admission::dispatch(&tx, &current)).await?;
     if current.state != "running" || room.state != "active" {
         return Err(conflict());
     }
@@ -288,6 +289,7 @@ async fn decide(
     if card.state != "pending" {
         return Err(conflict());
     }
+    Box::pin(admission::card(&tx, &card)).await?;
     if !targets_match(&tx, &scope, &card).await? {
         finish(&s, &tx, &scope, card, "expired", 0).await?;
         tx.commit().await?;
@@ -299,6 +301,7 @@ async fn decide(
         s,
         scope,
         Create {
+            _worktree: (),
             host_id: None,
             agent_id: String::new(),
             title: proposal.title,
@@ -312,6 +315,7 @@ async fn decide(
             agent_modes: HashMap::new(),
         },
         Some(Submission { room, card: id }),
+        None,
     )
     .await
 }

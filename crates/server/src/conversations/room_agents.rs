@@ -14,6 +14,10 @@ pub(super) fn routes() -> Router<AppState> {
             "/{workspace}/conversations/{id}/agents/{agent}",
             axum::routing::delete(remove).patch(update),
         )
+        .route(
+            "/{workspace}/conversations/{id}/agents/{agent}/removal-cancellations",
+            post(cancel_removal),
+        )
 }
 
 #[derive(Deserialize)]
@@ -63,8 +67,18 @@ pub(super) async fn add(
     let create: Create =
         serde_json::from_value(json!({"agent_id":body.agent_id})).map_err(|_| invalid())?;
     let config = prepare_execution(&s, &scope, &agent, &create).await?;
+    let batch =
+        worktrees::membership::additions(&s, &scope, id, vec![agent.id.to_string()]).await?;
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
     let mut c = find(&tx, &scope, id).await?;
+    if batch.is_some() {
+        let fresh = Scope::for_actor_in(&tx, scope.workspace_id, scope.user.id).await?;
+        fresh.require("conversations.run")?;
+        participant(&tx, &fresh, &c).await?;
+        if available(&tx, &fresh, body.agent_id).await?.revision_id != agent.revision_id {
+            return Err(conflict());
+        }
+    }
     if c.state != "active" {
         return Err(error(StatusCode::CONFLICT, "conversations.archived"));
     }
@@ -116,6 +130,15 @@ pub(super) async fn add(
             a
         }
     };
+    worktrees::membership::install(
+        &s,
+        &tx,
+        &scope,
+        id,
+        batch.as_ref(),
+        vec![(row.id, row.agent_id)],
+    )
+    .await?;
     super::introductions::added(&s, &tx, &scope, id, row.clone()).await?;
     c.version += 1;
     c.updated_at = db::now();
@@ -134,6 +157,77 @@ pub(super) async fn add(
     Ok((StatusCode::CREATED, Json(view(&row))))
 }
 
+async fn removal_target(
+    tx: &impl ConnectionTrait,
+    scope: &Scope,
+    id: Id,
+    room_agent: Id,
+    cancelling: bool,
+) -> Result<agents::Model> {
+    let c = find(tx, scope, id).await?;
+    participant(tx, scope, &c).await?;
+    if !groups::is_group(tx, id).await? {
+        return Err(ApiError::missing());
+    }
+    let a = agents::Entity::find_by_id(room_agent)
+        .filter(agents::Column::ConversationId.eq(id))
+        .filter(agents::Column::WorkspaceId.eq(scope.workspace_id))
+        .one(tx)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    if !cancelling && a.state == "removed" {
+        return Err(ApiError::missing());
+    }
+    let user = i64::from(scope.user.id);
+    if a.added_by != user && c.owner_id != user {
+        return Err(ApiError::forbidden());
+    }
+
+    if a.state == "removed" {
+        return Err(conflict());
+    }
+    Ok(a)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CancelRemoval {
+    worktree_id: String,
+    version: i64,
+    confirm: bool,
+}
+
+pub(super) async fn cancel_removal(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id, room_agent)): Path<(String, Id, Id)>,
+    Json(body): Json<CancelRemoval>,
+) -> Result<Json<Value>> {
+    scope.require("conversations.run")?;
+    if !body.confirm || body.version <= 0 {
+        return Err(invalid());
+    }
+    let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    let fresh = Scope::for_actor_in(&tx, scope.workspace_id, scope.user.id).await?;
+    fresh.require("conversations.run")?;
+    let a = removal_target(&tx, &fresh, id, room_agent, true).await?;
+    let version =
+        worktrees::membership::cancel_removal(&tx, &fresh, &a, &body.worktree_id, body.version)
+            .await?;
+    crate::hosts::activity_in(
+        &s,
+        &tx,
+        &fresh,
+        "room_agent_removal_cancel",
+        "conversations",
+        &id,
+        json!({"room_agent_id":room_agent}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"removing":false,"version":version})))
+}
+
 pub(super) async fn remove(
     State(s): State<AppState>,
     scope: Scope,
@@ -141,18 +235,16 @@ pub(super) async fn remove(
 ) -> Result<StatusCode> {
     scope.require("conversations.run")?;
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    let a = removal_target(&tx, &scope, id, room_agent, false).await?;
+    let tx =
+        worktrees::membership::detach(&s, &scope, tx, id, std::slice::from_ref(&a), None).await?;
     let mut c = find(&tx, &scope, id).await?;
     participant(&tx, &scope, &c).await?;
     let mut a = agents::Entity::find_by_id(room_agent)
         .filter(agents::Column::ConversationId.eq(id))
-        .filter(agents::Column::State.ne("removed"))
         .one(&tx)
         .await?
-        .ok_or_else(ApiError::missing)?;
-    let user = i64::from(scope.user.id);
-    if a.added_by != user && c.owner_id != user {
-        return Err(ApiError::forbidden());
-    }
+        .ok_or_else(conflict)?;
     a.state = "removed".into();
     a.into_active_model().reset_all().update(&tx).await?;
     super::run::cancel_queued_for(&tx, room_agent, "conversations.agentRemoved").await?;
@@ -205,6 +297,18 @@ pub(super) async fn update(
         .ok_or_else(ApiError::missing)?;
     if a.added_by != i64::from(scope.user.id) {
         return Err(ApiError::forbidden());
+    }
+    if let Some(t) = Box::pin(admission::current(&tx, c.id, a.id)).await? {
+        Box::pin(admission::admit(&tx, &t, false)).await?;
+        Box::pin(admission::idle(&tx, c.id, a.id, false)).await?;
+        Box::pin(admission::sender(
+            &tx,
+            c.workspace_id,
+            c.id,
+            scope.user.id.into(),
+        ))
+        .await?;
+        Box::pin(worktrees::bump(&tx, c.id)).await?;
     }
     if super::run::agent_busy(&tx, room_agent).await? {
         return Err(conflict());

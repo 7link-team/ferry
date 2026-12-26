@@ -243,6 +243,14 @@ pub async fn migrate(
     db: &DatabaseConnection,
     take_over: Option<TakeOver>,
 ) -> anyhow::Result<InUse> {
+    let in_use = upgrade(db, take_over).await?;
+    // Only here, not in `verify`: that one runs with every heartbeat, also
+    // while a newer build is changing these tables.
+    crate::migration::verify_installed(db).await?;
+    Ok(in_use)
+}
+
+async fn upgrade(db: &DatabaseConnection, take_over: Option<TakeOver>) -> anyhow::Result<InUse> {
     let backend = db.get_database_backend();
     ensure!(
         take_over.is_none() || backend == DbBackend::MySql,

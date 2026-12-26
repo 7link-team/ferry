@@ -11,6 +11,7 @@ const LISTED: u32 = 50;
 /// The fixed host and CLI an Agent's sessions are imported from.
 struct Source {
     cli: Cli,
+    installation: Option<(String, bool)>,
     host: hosts::Model,
 }
 
@@ -39,7 +40,12 @@ async fn source(s: &AppState, scope: &Scope, agent: &ai_agents::Model) -> Result
         .one(&s.db)
         .await?
         .ok_or_else(ApiError::missing)?;
-    Ok(Source { cli, host })
+    let installation = Box::pin(admission::native_host(s, &host)).await?;
+    Ok(Source {
+        cli,
+        host,
+        installation,
+    })
 }
 
 #[derive(Deserialize)]
@@ -59,14 +65,59 @@ pub(super) async fn list(
     let agent = available(&s.db, &scope, query.agent_id).await?;
     let source = source(&s, &scope, &agent).await?;
     let channel =
-        crate::hosts::remote::open(&s, &scope.workspace_id, &source.host.id.into()).await?;
-    let sessions = channel.native_sessions(source.cli, LISTED).await?;
+        crate::hosts::runner::native_channel(&s, &source.host, source.installation.as_ref())
+            .await?;
+    let records = channel.native_sessions(source.cli, LISTED).await?;
+    if Box::pin(admission::native_host(&s, &source.host)).await? != source.installation {
+        return Err(conflict());
+    }
+    let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    admission::native_origin(
+        &tx,
+        &source.host,
+        source
+            .installation
+            .as_ref()
+            .map(|(id, recycle)| (id.as_str(), *recycle)),
+    )
+    .await?;
+    let fresh = Scope::for_actor_in(&tx, scope.workspace_id, scope.user.id).await?;
+    fresh.require("conversations.create")?;
+    fresh.require("hosts.update")?;
+    if available(&tx, &fresh, query.agent_id).await?.revision_id != agent.revision_id {
+        return Err(conflict());
+    }
+    let current = hosts::Entity::find_by_id(source.host.id)
+        .filter(hosts::Column::WorkspaceId.eq(scope.workspace_id))
+        .one(&tx)
+        .await?
+        .ok_or_else(conflict)?;
+    if current.runner_key_hash != source.host.runner_key_hash
+        || crate::models::fixed_host(&tx, scope.workspace_id, &agent)
+            .await?
+            .is_none_or(|fixed| fixed.custom_api || fixed.host != current.id)
+    {
+        return Err(conflict());
+    }
+    let mut sessions = vec![];
+    for record in records {
+        if !Box::pin(admission::protected_native(
+            &tx,
+            &source.host,
+            &record.id,
+            &record.cwd,
+        ))
+        .await?
+        {
+            sessions.push(record);
+        }
+    }
     let ids: Vec<String> = sessions.iter().map(|session| session.id.clone()).collect();
     let continued: HashMap<String, i64> = conversations::Entity::find()
         .filter(conversations::Column::WorkspaceId.eq(scope.workspace_id))
         .filter(conversations::Column::OwnerId.eq(scope.user.id))
         .filter(conversations::Column::NativeSessionId.is_in(ids))
-        .all(&s.db)
+        .all(&tx)
         .await?
         .into_iter()
         .map(|c| (c.native_session_id, c.id))
@@ -97,6 +148,7 @@ pub(super) struct Imported {
     pub transcript: NativeTranscript,
     pub binding: Binding,
     pub host: hosts::Model,
+    installation: Option<(String, bool)>,
 }
 
 /// Reads the session and binds its directory on the fixed host, so the first
@@ -110,12 +162,35 @@ pub(super) async fn prepare(
 ) -> Result<Imported> {
     let source = source(s, scope, agent).await?;
     let channel =
-        crate::hosts::remote::open(s, &scope.workspace_id, &source.host.id.into()).await?;
+        crate::hosts::runner::native_channel(s, &source.host, source.installation.as_ref()).await?;
+    if Box::pin(admission::protected_native(
+        &s.db,
+        &source.host,
+        session_id,
+        "",
+    ))
+    .await?
+    {
+        return Err(ApiError::missing());
+    }
     let transcript = channel.native_transcript(source.cli, session_id).await?;
+    if Box::pin(admission::native_host(s, &source.host)).await? != source.installation {
+        return Err(conflict());
+    }
     if transcript.session.id != session_id {
         return Err(invalid());
     }
     let cwd = transcript.session.cwd.clone();
+    if Box::pin(admission::protected_native(
+        &s.db,
+        &source.host,
+        session_id,
+        &cwd,
+    ))
+    .await?
+    {
+        return Err(ApiError::missing());
+    }
     crate::hosts::channel::check_path(&cwd)?;
     let probe = channel.agent_probe(source.cli, &cwd, None).await?;
     let cli = crate::agent_hosts::cli_name(source.cli);
@@ -138,6 +213,7 @@ pub(super) async fn prepare(
         transcript,
         binding,
         host: source.host,
+        installation: source.installation,
     })
 }
 
@@ -151,6 +227,49 @@ pub(super) async fn history(
     imported: &Imported,
     agent_name: &str,
 ) -> Result<()> {
+    let fresh = Scope::for_actor_in(tx, scope.workspace_id, scope.user.id).await?;
+    fresh.require("conversations.create")?;
+    fresh.require("hosts.update")?;
+    let agent = available(tx, &fresh, c.agent_id.into()).await?;
+    let fixed = crate::models::fixed_host(tx, scope.workspace_id, &agent)
+        .await?
+        .ok_or_else(conflict)?;
+    let host = hosts::Entity::find_by_id(fixed.host)
+        .filter(hosts::Column::WorkspaceId.eq(scope.workspace_id))
+        .one(tx)
+        .await?
+        .ok_or_else(conflict)?;
+    admission::native_origin(
+        tx,
+        &host,
+        imported
+            .installation
+            .as_ref()
+            .map(|(id, recycle)| (id.as_str(), *recycle)),
+    )
+    .await?;
+    let session = &imported.transcript.session;
+    if fixed.custom_api
+        || host.id != imported.host.id
+        || host.runner_key_hash != imported.host.runner_key_hash
+        || session.id != c.native_session_id
+        || Box::pin(admission::protected_native(
+            tx,
+            &host,
+            &session.id,
+            &session.cwd,
+        ))
+        .await?
+        || Box::pin(admission::protected_native(
+            tx,
+            &host,
+            &session.id,
+            &imported.binding.canonical_directory,
+        ))
+        .await?
+    {
+        return Err(conflict());
+    }
     let user_name = crate::entities::users::Entity::find_by_id(i64::from(scope.user.id))
         .one(tx)
         .await?
