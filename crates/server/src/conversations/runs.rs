@@ -987,7 +987,7 @@ mod stream_tests {
     async fn p1_stream_drains_preview_pages_without_wakes() {
         let (_dir, s, id) = seeded().await;
         let auth = session(&s).await;
-        append(&s, id, 1..=200, json!({"type":"text"})).await;
+        append(&s, id, 1..=201, json!({"type":"text"})).await;
         let mut body = push(s.clone(), admin(1), id, auth, 0)
             .await
             .unwrap()
@@ -1000,7 +1000,7 @@ mod stream_tests {
         append(
             &s,
             id,
-            201..=201,
+            202..=202,
             json!({"type":"tool","output":{"text":"x".repeat(2048)}}),
         )
         .await;
@@ -1009,7 +1009,7 @@ mod stream_tests {
             .unwrap();
         assert!(start.elapsed() >= Duration::from_millis(50));
         assert_eq!(second, history_page(&s.db, id, 200).await.unwrap());
-        assert_eq!(second["items"][0]["event"]["output"]["truncated"], true);
+        assert_eq!(second["items"][1]["event"]["output"]["truncated"], true);
         assert!(frame(&mut body).await.starts_with("event: changed\n"));
     }
 

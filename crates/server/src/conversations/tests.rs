@@ -5545,8 +5545,9 @@ async fn history_bytes_pages_keep_escaped_text_and_the_linked_turn() {
         .await
         .unwrap();
     let mut ids = vec![i64::from(turn)];
-    for _ in 0..3 {
-        ids.push(chat_row(&s, id, 0, "assistant", "[]").await);
+    // One message per role and turn.
+    for role in ["assistant", "relay", "notice"] {
+        ids.push(chat_row(&s, id, 0, role, "[]").await);
     }
     let escaped = "\"🦀".repeat(90_000);
     let huge = "文".repeat(400_000);
