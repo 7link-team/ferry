@@ -16,7 +16,7 @@ import { builtBinary } from '../lib/env.mjs';
 const work = await mkdtemp(join(tmpdir(), 'ferry-migration-guard-'));
 const file = join(work, 'shared.sqlite');
 const external = process.env.FERRY_TEST_DATABASE_URL;
-const base = { ...process.env, FERRY_MASTER_KEY: randomBytes(32).toString('hex'), FERRY_DATABASE_URL: external || `sqlite://${file.replaceAll('\\', '/')}?mode=rwc` };
+const base = { ...process.env, RUST_LOG: 'ferry_server=info,sea_orm_migration=info', FERRY_MASTER_KEY: randomBytes(32).toString('hex'), FERRY_DATABASE_URL: external || `sqlite://${file.replaceAll('\\', '/')}?mode=rwc` };
 for (const key of ['FERRY_NATS_URL', 'FERRY_REDIS_URL']) delete base[key];
 const running = new Set();
 
@@ -29,14 +29,14 @@ async function port() {
 }
 async function start(name) {
   const bind = `127.0.0.1:${await port()}`;
-  const child = spawn(builtBinary('ferry-server'), [], { env: { ...base, FERRY_DATA_DIR: join(work, name), FERRY_BIND: bind }, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+  const child = spawn(builtBinary('ferry-server'), [], { env: { ...base, FERRY_DATA_DIR: join(work, name), FERRY_BIND: bind }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const server = { name, child, log: '', url: `http://${bind}/api/status`, exited: once(child, 'exit') };
-  child.stderr.on('data', data => { server.log += data; });
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { server.log += data; });
   running.add(server);
   return server;
 }
 async function ready(server) {
-  for (const end = Date.now() + 120_000; ;) {
+  for (const end = Date.now() + (external ? 300_000 : 120_000); ;) {
     assert.equal(server.child.exitCode, null, `${server.name} exited:\n${server.log.slice(-3000)}`);
     if (await fetch(server.url).then(response => response.ok, () => false)) return;
     assert(Date.now() < end, `${server.name} did not start:\n${server.log.slice(-3000)}`);
@@ -68,7 +68,10 @@ try {
   }
   const servers = await Promise.all(['a', 'b', 'c'].map(start));
   await Promise.all(servers.map(ready));
-  console.log('PASS three servers started together on an empty database');
+  // The history has one row per migration even if two processes ran it.
+  const applied = servers.map(server => server.log.split("Applying migration '").length - 1);
+  assert.equal(applied.filter(Boolean).length, 1, `only one process may upgrade: ${applied}`);
+  console.log(`PASS three servers started together on an empty database; one applied ${Math.max(...applied)} migrations`);
   const again = admin('migrate');
   assert.equal(again.status, 0, again.stderr);
   console.log('PASS admin migrate is a no-op while servers run');

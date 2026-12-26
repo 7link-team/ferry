@@ -165,6 +165,13 @@ curl -fsSL https://raw.githubusercontent.com/7link-team/ferry/main/scripts/quick
 - `FERRY_DRAIN_SECONDS`（默认 0）设为大于负载均衡判定摘除所需的时间。收到停止信号后，实例在这段时间内照常提供服务，但 `/api/ready` 为 503，也不再领取新任务。
 - 容器停止宽限时间（`stop_grace_period`）必须大于 `FERRY_DRAIN_SECONDS`、运行中任务的收尾时间与 20 秒之和；20 秒是等待剩余 HTTP 连接和集群请求的上限，各 10 秒。
 
+NATS：
+
+- `FERRY_NATS_URL` 用逗号列出全部节点，单个节点不可达时仍能启动。跨机器时使用 `tls://`；私有 CA 用 `FERRY_NATS_CA_FILE` 指定。
+- 副本数从 1 增加到 3，依次执行：NATS 扩为三节点；全部 Ferry 实例升级到支持此命令的版本；在任一实例的环境中运行 `ferry-server admin nats-replicas 3`；把各实例的 `FERRY_NATS_REPLICAS` 改为 3 并重启。实例启动时不会修改副本数，现有副本数低于配置时拒绝启动。
+- 命令中途停止会留下占位记录，其他进程不能修改。确认原进程已停止后，按提示加 `--take-over 持有者编号 --confirm-stopped` 重新运行。
+- 运行中的实例每分钟检查一次副本数，低于配置时 `/api/ready` 的 `cluster` 为 `false`，重新运行上述命令即可恢复。
+
 本地环境未安装 Docker 时，只能执行配置/启动脚本测试，不能将其宣称为实际容器启动验收。
 
 ## 全部数据放在部署目录

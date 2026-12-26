@@ -74,7 +74,7 @@ pub async fn ready(State(s): State<AppState>) -> Response {
     let cluster = s
         .cluster
         .as_ref()
-        .map(|cluster| cluster.confirmed_within(CLUSTER_STALE));
+        .map(|cluster| cluster.confirmed_within(CLUSTER_STALE) && cluster.replicated());
     let ready = database && worker && s.scheduler.claiming();
     let status = if ready {
         StatusCode::OK

@@ -62,7 +62,6 @@ use axum::{
 use clap::Parser;
 use fs2::FileExt;
 use sea_orm::{ConnectOptions, Database};
-use sea_orm_migration::MigratorTrait;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use tower_http::trace::TraceLayer;
 
@@ -117,6 +116,16 @@ struct Config {
     command: Option<Command>,
 }
 
+impl Config {
+    fn nats_tls(&self) -> cluster::nats::TlsFiles<'_> {
+        cluster::nats::TlsFiles {
+            ca: self.nats_ca_file.as_deref(),
+            cert: self.nats_cert_file.as_deref(),
+            key: self.nats_key_file.as_deref(),
+        }
+    }
+}
+
 /// How long open HTTP requests may still run once all tasks have finished.
 const HTTP_DRAIN: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -137,6 +146,17 @@ enum AdminCommand {
         #[arg(long, value_name = "OWNER")]
         take_over: Option<String>,
         /// 确认该进程已停止，且数据库中没有它留下的语句。
+        #[arg(long, requires = "take_over")]
+        confirm_stopped: bool,
+    },
+    /// 增加集群 NATS 存储桶的副本数（只升不降），完成后再改各副本的 FERRY_NATS_REPLICAS。
+    NatsReplicas {
+        /// 目标副本数：1、3 或 5。
+        replicas: usize,
+        /// 接管由指定进程留下的未完成调整。
+        #[arg(long, value_name = "OWNER")]
+        take_over: Option<String>,
+        /// 确认该进程已停止。
         #[arg(long, requires = "take_over")]
         confirm_stopped: bool,
     },
@@ -202,9 +222,9 @@ async fn main() -> anyhow::Result<()> {
     let heartbeat_db = db.clone();
     let heartbeat_task = tokio::spawn(async move {
         if let Err(error) = heartbeat_worker.run(&heartbeat_db, heartbeat_rx).await {
-            // Nothing here may be written or finished under a worker ID that
-            // belongs to someone else: end like a crash, others recover it.
-            tracing::error!(%error, "worker 编号已被其他进程占用，服务退出");
+            // Nothing here may be written or finished under a worker ID or a
+            // schema that is no longer ours: end like a crash, others recover it.
+            tracing::error!(%error, "本进程不能继续使用数据库，服务退出");
             std::process::exit(1);
         }
     });
@@ -225,11 +245,7 @@ async fn main() -> anyhow::Result<()> {
                     &cfg.cluster_namespace,
                     cfg.nats_replicas,
                     db.clone(),
-                    cluster::nats::TlsFiles {
-                        ca: cfg.nats_ca_file.as_deref(),
-                        cert: cfg.nats_cert_file.as_deref(),
-                        key: cfg.nats_key_file.as_deref(),
-                    },
+                    cfg.nats_tls(),
                 )
                 .await?,
             )
@@ -688,17 +704,44 @@ async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
             db.close().await?;
             return Ok(());
         }
+        AdminCommand::NatsReplicas {
+            replicas,
+            take_over,
+            confirm_stopped,
+        } => {
+            let url = cfg
+                .nats_url
+                .as_deref()
+                .filter(|url| !url.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("未配置 FERRY_NATS_URL"))?;
+            let db = connect(cfg).await?;
+            schema::verify(&db).await?;
+            let request = take_over.map(|owner| schema::TakeOver {
+                owner,
+                confirmed: confirm_stopped,
+            });
+            let names = &cfg.cluster_namespace;
+            cluster::replicas::raise(url, names, replicas, &db, cfg.nats_tls(), request).await?;
+            println!("所有存储桶已有至少 {replicas} 个同步副本。");
+            db.close().await?;
+            return Ok(());
+        }
     };
     let mut password = String::new();
     std::io::stdin().read_line(&mut password)?;
     let password = password.trim_end_matches(['\r', '\n']).to_owned();
     let db = connect(cfg).await?;
-    schema::verify(&db).await?;
+    let _database_in_use = schema::hold(&db).await?;
     let instance_id = instance_id(&cfg.data_dir)?;
     // Its own worker slot: the running server keeps issuing ids meanwhile.
     let worker =
         worker::Worker::allocate(&db, &format!("{instance_id}:admin:{}", std::process::id()))
             .await?;
+    // Registered first, checked second, like a server.
+    if let Err(error) = schema::verify(&db).await {
+        worker.release(&db).await?;
+        return Err(error);
+    }
     let s: state::AppState = Arc::new(state::State {
         monitor: Default::default(),
         host_monitor: Default::default(),

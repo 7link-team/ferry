@@ -8,6 +8,7 @@ fn seen(applied: &[&str], floor: Option<&str>) -> Seen {
     Seen {
         applied: names(applied),
         floor: floor.map(|floor| Version::parse(floor).unwrap()),
+        stamp: 0,
     }
 }
 fn version(text: &str) -> Version {
@@ -46,7 +47,10 @@ fn only_builds_at_or_above_the_floor_may_use_newer_schemas() {
 async fn file_database(dir: &std::path::Path) -> DatabaseConnection {
     let url = format!(
         "sqlite://{}?mode=rwc",
-        dir.join("shared.sqlite").display().to_string().replace('\\', "/")
+        dir.join("shared.sqlite")
+            .display()
+            .to_string()
+            .replace('\\', "/")
     );
     Database::connect(ConnectOptions::new(url)).await.unwrap()
 }
@@ -78,8 +82,16 @@ async fn sqlite_processes_share_one_file_and_only_an_unused_file_is_migrated() {
     );
     assert!(verify(&a).await.is_err(), "nothing may change while in use");
     drop((first, second));
-    migrate(&c, None).await.unwrap();
+    let third = migrate(&c, None).await.unwrap();
     verify(&a).await.unwrap();
+    drop(third);
+    // A short command also keeps the file from being migrated.
+    let command = hold(&a).await.unwrap();
+    let file = sqlite_lock_file(&c).await.unwrap().unwrap();
+    assert!(fs2::FileExt::try_lock_exclusive(&file).is_err());
+    drop(command);
+    fs2::FileExt::try_lock_exclusive(&file).unwrap();
+    assert!(hold(&a).await.is_err());
 }
 
 #[tokio::test]
@@ -93,7 +105,17 @@ async fn a_raised_floor_or_newer_schema_stops_this_build() {
     // Declared compatible: starts, and never lowers or rewrites anything.
     migrate(&db, None).await.unwrap();
     verify(&db).await.unwrap();
-    set_floor(&db, Some(&version("99.0.0"))).await.unwrap();
+    let stamp = read(&db).await.unwrap().stamp;
+    let raised = set_floor(&db, Some(stamp), Some(&version("99.0.0")))
+        .await
+        .unwrap();
+    // A process that lost the guard still holds the old stamp: it cannot
+    // lower, restore or remove what the next holder wrote.
+    for floor in [Some(version("1.0.0")), None] {
+        assert!(set_floor(&db, Some(stamp), floor.as_ref()).await.is_err());
+        assert!(set_floor(&db, None, Some(&oldest())).await.is_err());
+    }
+    assert_eq!(read(&db).await.unwrap().stamp, raised);
     assert!(verify(&db).await.is_err());
     assert!(migrate(&db, None).await.is_err());
     assert_eq!(read(&db).await.unwrap().floor, Some(version("99.0.0")));
@@ -117,9 +139,27 @@ async fn only_running_replicas_the_schema_excludes_are_reported() {
     let db = file_database(dir.path()).await;
     migrate(&db, None).await.unwrap();
     let now = crate::db::now();
-    worker(&db, 1, now, r#"{"version":"0.19.0-alpha","hostname":"crashed"}"#).await;
-    worker(&db, 2, 0, r#"{"version":"0.19.0-alpha","hostname":"stopped"}"#).await;
-    worker(&db, 3, now, r#"{"version":"0.19.0-alpha","hostname":"running"}"#).await;
+    worker(
+        &db,
+        1,
+        now,
+        r#"{"version":"0.19.0-alpha","hostname":"crashed"}"#,
+    )
+    .await;
+    worker(
+        &db,
+        2,
+        0,
+        r#"{"version":"0.19.0-alpha","hostname":"stopped"}"#,
+    )
+    .await;
+    worker(
+        &db,
+        3,
+        now,
+        r#"{"version":"0.19.0-alpha","hostname":"running"}"#,
+    )
+    .await;
     let modern = format!(r#"{{"version":"{CURRENT}","{WORKER_FLAG}":true,"hostname":"peer"}}"#);
     worker(&db, 4, now, &modern).await;
     // The last release cannot check for itself: a danger only when migrating.
@@ -140,14 +180,34 @@ async fn only_running_replicas_the_schema_excludes_are_reported() {
         }
     });
     let watch = Duration::from_secs(2);
-    let live = excluded(&db, false, watch).await.unwrap().join(";");
-    assert!(live.contains("running") && !live.contains("released"), "{live}");
-    let live = excluded(&db, true, watch).await.unwrap().join(";");
-    assert!(live.contains("running") && live.contains("released"), "{live}");
+    let live = excluded(&db, async || workers(&db).await, false, watch)
+        .await
+        .unwrap()
+        .join(";");
+    assert!(
+        live.contains("running") && !live.contains("released"),
+        "{live}"
+    );
+    let live = excluded(&db, async || workers(&db).await, true, watch)
+        .await
+        .unwrap()
+        .join(";");
+    assert!(
+        live.contains("running") && live.contains("released"),
+        "{live}"
+    );
     for other in ["crashed", "stopped", "peer"] {
         assert!(!live.contains(other), "{live}");
     }
     task.abort();
+    let _ = task.await;
+    // Watched and silent: released, so nobody has to watch them again.
+    let watch = Duration::from_secs(1);
+    let gone = excluded(&db, async || workers(&db).await, true, watch);
+    assert!(gone.await.unwrap().is_empty());
+    for row in workers(&db).await.unwrap() {
+        assert_eq!(row.heartbeat_at == 0, row.worker_id != 4, "{row:?}");
+    }
 }
 
 /// PostgreSQL and MySQL: needs an empty disposable database in
@@ -182,6 +242,46 @@ async fn real_database_guard() {
     ]
     .into();
     assert_eq!(ids.len(), 3);
+
+    // An older replica is running. A start that finds the floor already raised
+    // refuses too, as does the one raising it, which puts the floor back.
+    let now = crate::db::now();
+    worker(&a, 900, now, r#"{"version":"0.0.1","hostname":"old"}"#).await;
+    let beating = b.clone();
+    let beat = tokio::spawn(async move {
+        for step in 1.. {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            worker_ids::Entity::update_many()
+                .col_expr(worker_ids::Column::HeartbeatAt, Expr::value(now + step))
+                .filter(worker_ids::Column::WorkerId.eq(900))
+                .exec(&beating)
+                .await
+                .unwrap();
+        }
+    });
+    let error = migrate(&c, None).await.err().unwrap();
+    assert!(error.to_string().contains("old (#900"), "{error}");
+    a.execute_unprepared("UPDATE schema_state SET oldest_version = '0.0.1'")
+        .await
+        .unwrap();
+    assert!(verify(&a).await.is_err(), "the floor is not in place");
+    let mut options = crate::db::utc_options(ConnectOptions::new(url.clone()));
+    options.map_sqlx_postgres_opts(|options| {
+        options.options([("default_transaction_isolation", "repeatable read")])
+    });
+    let snapshots = Database::connect(options).await.unwrap();
+    let error = migrate(&snapshots, None).await.err().unwrap();
+    assert!(error.to_string().contains("old (#900"), "{error}");
+    assert_eq!(read(&a).await.unwrap().floor, Some(version("0.0.1")));
+    beat.abort();
+    let _ = beat.await;
+    worker_ids::Entity::delete_by_id(900)
+        .exec(&a)
+        .await
+        .unwrap();
+    migrate(&a, None).await.unwrap();
+    verify(&a).await.unwrap();
+
     let forget = format!("DELETE FROM seaql_migrations WHERE version = '{REVIEWED_MIGRATION}'");
 
     if a.get_database_backend() == DbBackend::Postgres {
@@ -201,12 +301,30 @@ async fn real_database_guard() {
         drop(holder);
         migrate(&a, None).await.unwrap();
         verify(&a).await.unwrap();
+
+        // One backend connection is enough to upgrade.
+        let mut options = crate::db::utc_options(ConnectOptions::new(url.clone()));
+        options
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(5));
+        let single = Database::connect(options).await.unwrap();
+        a.execute_unprepared(&forget).await.unwrap();
+        a.execute_unprepared("DELETE FROM schema_state")
+            .await
+            .unwrap();
+        migrate(&single, None).await.unwrap();
+        verify(&a).await.unwrap();
+        assert_eq!(read(&a).await.unwrap().floor, Some(oldest()));
         return;
     }
     // MySQL killed after its DDL but before the migration row: the guard stays.
     a.execute_unprepared(&forget).await.unwrap();
-    assert!(claim(&b, "dead").await.unwrap());
-    assert!(!claim(&a, "other").await.unwrap());
+    assert!(lock::claim_until_released(&b, GUARD, "dead").await.unwrap());
+    assert!(
+        !lock::claim_until_released(&a, GUARD, "other")
+            .await
+            .unwrap()
+    );
     assert!(
         tokio::time::timeout(Duration::from_secs(3), migrate(&a, None))
             .await
@@ -220,10 +338,13 @@ async fn real_database_guard() {
     };
     assert!(migrate(&a, request("wrong", true)).await.is_err());
     assert!(migrate(&a, request("dead", false)).await.is_err());
-    assert_eq!(guard_owner(&a).await.unwrap().as_deref(), Some("dead"));
+    assert_eq!(
+        lock::holder(&a, GUARD).await.unwrap().as_deref(),
+        Some("dead")
+    );
     migrate(&a, request("dead", true)).await.unwrap();
     verify(&a).await.unwrap();
-    assert_eq!(guard_owner(&a).await.unwrap(), None);
+    assert_eq!(lock::holder(&a, GUARD).await.unwrap(), None);
 
     // Stopped inside a migration that cannot be resumed: refuse, change nothing.
     a.execute_unprepared(&format!(
@@ -232,8 +353,11 @@ async fn real_database_guard() {
     ))
     .await
     .unwrap();
-    assert!(claim(&b, "dead").await.unwrap());
+    assert!(lock::claim_until_released(&b, GUARD, "dead").await.unwrap());
     let error = migrate(&a, request("dead", true)).await.err().unwrap();
     assert!(error.to_string().contains(NOT_RESUMABLE[0]), "{error}");
-    assert_eq!(guard_owner(&a).await.unwrap().as_deref(), Some("dead"));
+    assert_eq!(
+        lock::holder(&a, GUARD).await.unwrap().as_deref(),
+        Some("dead")
+    );
 }

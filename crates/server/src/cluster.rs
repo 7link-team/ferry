@@ -29,6 +29,7 @@ use tokio::sync::{mpsc, oneshot};
 use tracing::Instrument;
 
 pub(crate) mod nats;
+pub(crate) mod replicas;
 
 const TTL: Duration = Duration::from_secs(30);
 /// Host ownership is renewed this often: three chances within one TTL.
@@ -84,6 +85,9 @@ pub struct Cluster {
     renewed: Arc<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>>,
     /// Start of the last heartbeat write JetStream acknowledged.
     confirmed: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
+    /// Fewest copies each bucket must have, and whether one has fewer.
+    replicas: usize,
+    short: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -452,28 +456,18 @@ impl Cluster {
         Self::connect_with_options(url, prefix, replicas, db, nats::TlsFiles::default()).await
     }
 
-    pub async fn connect_with_options(
+    pub(crate) async fn connect_with_options(
         url: &str,
         prefix: &str,
         replicas: usize,
         db: sea_orm::DatabaseConnection,
         tls: nats::TlsFiles<'_>,
     ) -> anyhow::Result<Arc<Self>> {
-        anyhow::ensure!(
-            !prefix.is_empty()
-                && prefix
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
-            "cluster namespace must contain only letters, numbers or underscores"
-        );
-        anyhow::ensure!(
-            [1, 3, 5].contains(&replicas),
-            "NATS replicas must be 1, 3 or 5"
-        );
+        replicas::validate(prefix, replicas)?;
         let client = nats::connect(url, tls).await?;
         let js = jetstream::new(client.clone());
         let mut stores = Vec::new();
-        for suffix in ["owners", "sessions", "coordination"] {
+        for suffix in replicas::BUCKETS {
             let bucket = format!("{prefix}_{suffix}");
             let config = jetstream::kv::Config {
                 bucket: bucket.clone(),
@@ -489,22 +483,28 @@ impl Cluster {
                     anyhow::anyhow!("cannot create/open cluster KV bucket {bucket}")
                 })?,
             };
-            let status = store.status().await?;
-            if status.info.config.max_message_size == 256 * 1024 {
-                // Remove the previous application default from existing buckets.
-                // Keep ownership expiry, history and replica settings unchanged.
-                let mut config = status.info.config.clone();
-                config.max_message_size = -1;
-                js.update_stream(config).await?;
+            if replicas::remove_legacy_limit(&js, &db, &store.stream_name).await? {
                 // KV status is cached by async-nats; reopen after the update.
                 store = js.get_key_value(&bucket).await?;
             }
+            let status = store.status().await?;
             anyhow::ensure!(
-                status.max_age() == TTL
-                    && status.history() == 1
-                    && status.info.config.num_replicas == replicas,
-                "cluster KV bucket {bucket} has incompatible expiry/history/replica configuration"
+                status.max_age() == TTL && status.history() == 1,
+                "cluster KV bucket {bucket} has incompatible expiry/history configuration"
             );
+            let actual = status.info.config.num_replicas;
+            anyhow::ensure!(
+                actual >= replicas,
+                "cluster KV bucket {bucket} has {actual} replica(s), FERRY_NATS_REPLICAS requires {replicas}; run: ferry-server admin nats-replicas {replicas}"
+            );
+            if actual > replicas {
+                tracing::info!(
+                    bucket,
+                    actual,
+                    configured = replicas,
+                    "NATS bucket has more replicas than configured"
+                );
+            }
             stores.push(store);
         }
         let cluster = Arc::new(Self {
@@ -517,6 +517,8 @@ impl Cluster {
             db,
             renewed: Default::default(),
             confirmed: Default::default(),
+            replicas,
+            short: Default::default(),
         });
         cluster
             .coordination
@@ -817,6 +819,8 @@ impl Cluster {
         let mut heartbeat = tokio::time::interval(Duration::from_secs(5));
         let mut fragments: BTreeMap<String, RpcAssembly> = BTreeMap::new();
         let mut accepted = tokio::task::JoinSet::new();
+        let mut watching = tokio::task::JoinSet::new();
+        watching.spawn(self.clone().watch_replicas());
         loop {
             tokio::select! {
                 _ = stop.changed() => break,

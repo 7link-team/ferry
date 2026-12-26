@@ -19,16 +19,24 @@ use crate::entities::worker_ids::{ActiveModel, Column, Entity, Model};
 /// Node resources are reported after every this many heartbeats (10 s each).
 const REPORT_EVERY_BEATS: u64 = 3;
 
-/// Another process holds this worker ID now: IDs issued here could repeat its
-/// own, and its scheduler already recovers this process's work.
+/// Why this process must end instead of heartbeating on.
 #[derive(Debug)]
-pub struct Reclaimed;
-impl std::fmt::Display for Reclaimed {
+pub enum Lost {
+    /// Another process holds this worker ID now: IDs issued here could repeat
+    /// its own, and its scheduler already recovers this process's work.
+    Reclaimed,
+    /// The database was upgraded past this build while it was out of touch.
+    Excluded(String),
+}
+impl std::fmt::Display for Lost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("worker slot was reclaimed; refusing to issue IDs")
+        match self {
+            Self::Reclaimed => f.write_str("worker slot was reclaimed; refusing to issue IDs"),
+            Self::Excluded(reason) => f.write_str(reason),
+        }
     }
 }
-impl std::error::Error for Reclaimed {}
+impl std::error::Error for Lost {}
 
 pub struct Worker {
     pub generator: Arc<Generator>,
@@ -199,16 +207,35 @@ impl Worker {
     }
     async fn heartbeat(&self, db: &DatabaseConnection) -> anyhow::Result<()> {
         let started = Instant::now();
-        let changed = Entity::update_many()
-            .col_expr(Column::HeartbeatAt, Expr::value(crate::db::now()))
-            .filter(Column::WorkerId.eq(self.id))
-            .filter(Column::InstanceId.eq(&self.instance))
-            .exec(db)
-            .await?
-            .rows_affected;
-        if changed != 1 {
+        let beat = || {
+            Entity::update_many()
+                .col_expr(Column::HeartbeatAt, Expr::value(crate::db::now()))
+                .filter(Column::WorkerId.eq(self.id))
+                .filter(Column::InstanceId.eq(&self.instance))
+        };
+        let kept = beat().filter(Column::HeartbeatAt.ne(0)).exec(db).await?;
+        // An upgrade that saw no heartbeat for a while released this slot. Do
+        // not rely on the clock for that: it stands still while a host sleeps.
+        if kept.rows_affected != 1 {
+            // Ends the local lease too, so a check that fails is repeated.
             self.generator.stop();
-            return Err(Reclaimed.into());
+            if beat().exec(db).await?.rows_affected != 1 {
+                return Err(Lost::Reclaimed.into());
+            }
+        }
+        // Registered first, checked second, as at start-up; no ID is issued
+        // before both.
+        if !self.generator.renewed_within(crate::snowflake::TTL)
+            && let Err(error) = crate::schema::verify(db).await
+        {
+            if error.is::<DbErr>() {
+                return Err(error);
+            }
+            // The process ends now: nobody needs to watch this slot.
+            if let Err(error) = self.release(db).await {
+                tracing::warn!(%error, "worker slot not released");
+            }
+            return Err(Lost::Excluded(error.to_string()).into());
         }
         // Start time, not completion time: a slow DB response cannot extend
         // the local lease beyond the heartbeat actually stored in the DB.
@@ -226,13 +253,13 @@ impl Worker {
             .await?;
         Ok(())
     }
-    /// Keeps the worker ID until `stop`. Ends early only when another process
-    /// took it; the caller must then end the process.
+    /// Keeps the worker ID until `stop`. Ends early only when this process may
+    /// not continue; the caller must then end it.
     pub async fn run(
         &self,
         db: &DatabaseConnection,
         mut stop: tokio::sync::watch::Receiver<bool>,
-    ) -> Result<(), Reclaimed> {
+    ) -> Result<(), Lost> {
         let mut interval = tokio::time::interval(Duration::from_secs(10));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut beats: u64 = 0;
@@ -244,8 +271,10 @@ impl Worker {
                     // Resources are sampled every third heartbeat (30 s); the
                     // heartbeat itself stays at 10 s for the ID lease.
                     Ok(()) => { beats += 1; if beats % REPORT_EVERY_BEATS == 0 { self.report(); } }
-                    Err(error) if error.is::<Reclaimed>() => return Err(Reclaimed),
-                    Err(error) => tracing::error!(%error, "worker heartbeat failed"),
+                    Err(error) => match error.downcast::<Lost>() {
+                        Ok(lost) => return Err(lost),
+                        Err(error) => tracing::error!(%error, "worker heartbeat failed"),
+                    },
                 }
             }
         }
@@ -274,6 +303,7 @@ mod tests {
     #[tokio::test]
     async fn allocation_restart_reclaim_and_release() {
         let (_dir, db) = database().await;
+        crate::schema::migrate(&db, None).await.unwrap();
         let a = Worker::allocate(&db, "a").await.unwrap();
         let b = Worker::allocate(&db, "b").await.unwrap();
         assert_eq!(a.id, 0);
@@ -333,6 +363,64 @@ mod tests {
         assert!(worker.generator.next_id().is_err());
     }
     #[tokio::test]
+    async fn returning_after_a_long_gap_checks_the_schema_again() {
+        let (_dir, db) = database().await;
+        crate::schema::migrate(&db, None).await.unwrap();
+        let worker = Worker::allocate(&db, "a").await.unwrap();
+        db.execute_unprepared("UPDATE schema_state SET oldest_version = '99.0.0'")
+            .await
+            .unwrap();
+        // Without a gap the migrating process sees this replica instead.
+        worker.heartbeat(&db).await.unwrap();
+        let gap = Instant::now() - crate::snowflake::TTL - Duration::from_secs(1);
+        worker.generator.heartbeat(gap);
+        let (_stop, stopped) = tokio::sync::watch::channel(false);
+        let lost = tokio::time::timeout(Duration::from_secs(5), worker.run(&db, stopped))
+            .await
+            .expect("ends instead of serving an incompatible schema")
+            .unwrap_err();
+        assert!(matches!(lost, Lost::Excluded(_)), "{lost}");
+        assert!(worker.generator.next_id().is_err());
+    }
+    #[tokio::test]
+    async fn a_released_slot_is_kept_only_on_a_compatible_schema() {
+        let (_dir, db) = database().await;
+        crate::schema::migrate(&db, None).await.unwrap();
+        let worker = Worker::allocate(&db, "a").await.unwrap();
+        // The local lease is fresh throughout, as after a suspended host wakes.
+        let release = "UPDATE worker_ids SET heartbeat_at = 0";
+        db.execute_unprepared(release).await.unwrap();
+        worker.heartbeat(&db).await.unwrap();
+        let row = Entity::find_by_id(worker.id).one(&db).await.unwrap();
+        assert!(row.unwrap().heartbeat_at > 0);
+        assert!(worker.generator.next_id().is_ok());
+        // The check itself fails: it is repeated, not forgotten.
+        db.execute_unprepared(release).await.unwrap();
+        db.execute_unprepared("ALTER TABLE seaql_migrations RENAME COLUMN version TO away")
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            let error = worker.heartbeat(&db).await.unwrap_err();
+            assert!(error.is::<DbErr>(), "{error}");
+            assert!(worker.generator.next_id().is_err());
+        }
+        db.execute_unprepared("ALTER TABLE seaql_migrations RENAME COLUMN away TO version")
+            .await
+            .unwrap();
+        worker.heartbeat(&db).await.unwrap();
+        db.execute_unprepared(release).await.unwrap();
+        db.execute_unprepared("UPDATE schema_state SET oldest_version = '99.0.0'")
+            .await
+            .unwrap();
+        let error = worker.heartbeat(&db).await.unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<Lost>(),
+            Some(Lost::Excluded(_))
+        ));
+        let row = Entity::find_by_id(worker.id).one(&db).await.unwrap();
+        assert_eq!(row.unwrap().heartbeat_at, 0);
+    }
+    #[tokio::test]
     async fn a_stopping_node_reports_it_and_stays_live() {
         let (_dir, s) = crate::agents::tests::setup().await;
         let worker = Worker::allocate(&s.db, "draining-test").await.unwrap();
@@ -387,6 +475,7 @@ mod tests {
     #[tokio::test]
     async fn concurrent_allocations_and_background_shutdown() {
         let (_dir, db) = database().await;
+        crate::schema::migrate(&db, None).await.unwrap();
         let (a, b) = tokio::join!(Worker::allocate(&db, "a"), Worker::allocate(&db, "b"));
         let a = a.unwrap();
         let b = b.unwrap();

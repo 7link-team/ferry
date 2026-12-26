@@ -8,6 +8,7 @@
  * running tasks are waited for rather than interrupted afterwards.
  */
 import { builtBinary } from '../lib/env.mjs';
+import { previewFetch } from '../lib/preview-test-network.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
@@ -108,10 +109,10 @@ try {
   // --- stopping ---
   app = createServer((_, response) => response.end('PREVIEWED APPLICATION'));
   await new Promise(done => app.listen(0, '127.0.0.1', done));
+  const settings = await api('/platform/settings/1');
+  await api('/platform/settings/1', { version: settings.version, registration_enabled: settings.registration_enabled, public_url: origin, preview_domain: 'preview.test' }, 'PATCH');
   const preview = await api(`${root}/holes`, { name: 'App', host_id: host, target_port: app.address().port, ttl_hours: 1 });
-  // A preview domain may be shown in the URL; the path form works on any host.
-  const previewUrl = origin + new URL(preview.url, origin).pathname;
-  const previewed = async () => assert.equal(await (await fetch(previewUrl)).text(), 'PREVIEWED APPLICATION');
+  const previewed = async () => assert.equal(await (await previewFetch(preview.url)).text(), 'PREVIEWED APPLICATION');
   await previewed();
 
   /** Appends a line each time it runs and fails the first `failures` times. */
@@ -133,7 +134,7 @@ try {
   const workflow = await api(`${root}/workflows`, { name: 'Probe', definition: JSON.stringify(graph) });
   const execute = async () => (await api(`${root}/workflows/${workflow.id}/executions`, { mode: 'manual', revision: 'draft', version: workflow.version, entry_node_id: 'start', inputs: {} })).id;
   const executionState = async id => (await api(`${root}/workflow-executions/${id}`)).state;
-  const pipeline = await api(`${root}/pipelines`, { name: 'Probe', target_kind: 'host', target_ref: host, definition: JSON.stringify({ steps: [{ name: 'Say', run: 'echo PROBE' }] }) });
+  const pipeline = await api(`${root}/pipelines`, { name: 'Probe', target_kind: 'host', target_ref: host, definition: JSON.stringify({ workdir: join(work, 'build-{{run}}'), steps: [{ name: 'Say', run: 'echo PROBE' }] }) });
   const build = async () => (await api(`${root}/pipelines/${pipeline.id}/runs`, {})).id;
   const buildState = async id => (await api(`${root}/pipeline-runs/${id}`)).state;
 

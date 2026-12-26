@@ -189,8 +189,123 @@ pub async fn renew_live(
         .rows_affected)
 }
 
+/// Takes a lock that never expires, for work whose effects can outlive its
+/// process, such as DDL the database is still running. Only the owner or an
+/// operator who knows the owner is gone ends it.
+pub(crate) async fn claim_until_released(
+    db: &sea_orm::DatabaseConnection,
+    name: &str,
+    owner: &str,
+) -> Result<bool, DbErr> {
+    let mut attempt = 0;
+    loop {
+        let inserted = Entity::insert(ActiveModel {
+            name: Set(name.into()),
+            owner: Set(owner.into()),
+            acquired_at: Set(crate::db::now()),
+            expires_at: Set(i64::MAX),
+        })
+        .exec_without_returning(db)
+        .await;
+        let error = match inserted {
+            Ok(_) => return Ok(true),
+            Err(error) => error,
+        };
+        // Its own row when an earlier acknowledgement was lost.
+        if duplicate(&error) {
+            return Ok(holder(db, name).await?.as_deref() == Some(owner));
+        }
+        // Lost a conflict with another cluster member, or no answer: only
+        // another insert tells whether the row exists.
+        if attempt == 10 || (definite(&error) && !conflict(&error)) {
+            return Err(error);
+        }
+        attempt += 1;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+pub(crate) async fn holder(
+    db: &sea_orm::DatabaseConnection,
+    name: &str,
+) -> Result<Option<String>, DbErr> {
+    Ok(Entity::find_by_id(name).one(db).await?.map(|row| row.owner))
+}
+/// Hands the lock over if `from` still holds it.
+pub(crate) async fn transfer(
+    db: &sea_orm::DatabaseConnection,
+    name: &str,
+    from: &str,
+    to: &str,
+) -> Result<bool, DbErr> {
+    let changed = Entity::update_many()
+        .col_expr(Column::Owner, Expr::value(to))
+        .col_expr(Column::AcquiredAt, Expr::value(crate::db::now()))
+        .filter(Column::Name.eq(name))
+        .filter(Column::Owner.eq(from))
+        .exec(db)
+        .await?
+        .rows_affected;
+    Ok(changed == 1)
+}
+pub(crate) fn duplicate(error: &DbErr) -> bool {
+    matches!(
+        error.sql_err(),
+        Some(sea_orm::SqlErr::UniqueConstraintViolation(_))
+    )
+}
+/// Did the statement certainly finish? After a lost connection it may still run.
+pub(crate) fn definite(error: &DbErr) -> bool {
+    match error {
+        DbErr::Exec(sea_orm::RuntimeErr::SqlxError(source))
+        | DbErr::Query(sea_orm::RuntimeErr::SqlxError(source)) => {
+            matches!(source.as_ref(), sea_orm::sqlx::Error::Database(_))
+                && !mysql_code(error)
+                    .is_some_and(|code| matches!(code, 1053 | 1927 | 2006 | 2013 | 3169))
+        }
+        DbErr::Conn(_) | DbErr::ConnectionAcquire(_) => false,
+        _ => true,
+    }
+}
+/// MySQL rolled the statement back in favour of a concurrent one.
+fn conflict(error: &DbErr) -> bool {
+    mysql_code(error).is_some_and(|code| matches!(code, 1205 | 1213))
+}
+fn mysql_code(error: &DbErr) -> Option<u16> {
+    use sea_orm::{RuntimeErr, sqlx};
+    let (DbErr::Exec(RuntimeErr::SqlxError(error)) | DbErr::Query(RuntimeErr::SqlxError(error))) =
+        error
+    else {
+        return None;
+    };
+    let sqlx::Error::Database(error) = error.as_ref() else {
+        return None;
+    };
+    error
+        .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
+        .map(|error| error.number())
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
+    #[tokio::test]
+    async fn a_lock_without_expiry_reports_failures_instead_of_waiting() {
+        let (_dir, db) = database().await;
+        assert!(claim_until_released(&db, "x", "a").await.unwrap());
+        assert!(claim_until_released(&db, "x", "a").await.unwrap());
+        assert!(!claim_until_released(&db, "x", "b").await.unwrap());
+        assert!(!transfer(&db, "x", "b", "c").await.unwrap());
+        assert!(transfer(&db, "x", "a", "b").await.unwrap());
+        assert_eq!(holder(&db, "x").await.unwrap().as_deref(), Some("b"));
+        // The database refuses the write itself, held or not.
+        db.execute_unprepared(
+            "CREATE TRIGGER refuse BEFORE INSERT ON locks BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )
+        .await
+        .unwrap();
+        assert!(claim_until_released(&db, "x", "a").await.is_err());
+        release(&db, "x", "b").await.unwrap();
+        assert!(claim_until_released(&db, "x", "a").await.is_err());
+    }
     use super::*;
     use sea_orm::{Database, DatabaseConnection};
     use sea_orm_migration::MigratorTrait;
