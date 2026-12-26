@@ -55,6 +55,7 @@ export const BY_NAME = {
   'workflows/test-workflow-integrations.mjs': outdated,
   'workflows/test-workflow-media-ai.mjs': outdated,
   'agents/probe-chat-performance.mjs': account,
+  'agents/probe-conversation-latency.mjs': 'measures for several minutes; run alone, on a quiet computer',
   'agents/test-chat.mjs': account,
   'agents/test-codex-subagents.mjs': account,
   'agents/test-native-session-import.mjs': account,
