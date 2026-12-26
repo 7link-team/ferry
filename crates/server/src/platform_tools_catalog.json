@@ -1711,6 +1711,23 @@
     "permission": "conversations.run"
   },
   {
+    "path": "/conversations/{id}/changes",
+    "method": "GET",
+    "handler": "runs::changes",
+    "source": "crates/server/src/conversations.rs",
+    "signature": "async fn changes(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Query(query): Query<ChangesQuery>,\n    headers: HeaderMap,\n    credential: Option<Extension<StreamCredential>>,\n) -> Result<Response>",
+    "definitions": [
+      "struct ChangesQuery {\n    pub(super) after: Option<i64>,\n}"
+    ],
+    "permission_checks": [],
+    "query": [
+      {
+        "name": "after",
+        "kind": "param"
+      }
+    ]
+  },
+  {
     "path": "/conversations/{id}/earlier",
     "method": "GET",
     "handler": "earlier",
@@ -2249,6 +2266,21 @@
     "signature": "async fn operation(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, room, wt, op)): Path<(String, Id, Id, Id)>,\n) -> Result<Json<Value>>",
     "definitions": [],
     "permission_checks": []
+  },
+  {
+    "path": "/conversations/{id}/worktrees/{wt}/orphan-evidence",
+    "method": "GET",
+    "handler": "orphan_evidence",
+    "source": "crates/server/src/conversations/worktrees.rs",
+    "signature": "async fn orphan_evidence(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, room, wt)): Path<Target>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "conversations.read",
+      "conversations.run",
+      "conversations.update",
+      "hosts.files",
+      "hosts.update"
+    ]
   },
   {
     "path": "/conversations/{id}/worktrees/{wt}/recycle",

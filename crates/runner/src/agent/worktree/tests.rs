@@ -2,6 +2,148 @@ use super::*;
 use std::process::Command;
 use tempfile::{TempDir, tempdir};
 
+#[test]
+fn evidence_preview_omits_large_file_and_commits_the_complete_staged_list() {
+    let mut f = Fixture::new();
+    f.create();
+    let head = f.tree.head.clone();
+    let root = f.tree.target.clone();
+    fs::write(root.join("a-large"), "large\n".repeat(220_000)).unwrap();
+    fs::write(root.join("z-small"), "small\n").unwrap();
+    raw(&root, &["add", "."]);
+    assert_eq!(diff::preview(&f.tree).unwrap().truncated, Some(true));
+    let p = diff::evidence_preview(&f.tree).unwrap();
+    assert_eq!(p.staged_complete, Some(true));
+    let files = p.files.unwrap();
+    assert_eq!(files[0].path, "a-large");
+    assert_eq!(files[0].size_bytes, Some(1_320_000));
+    assert_eq!(files[0].omitted, Some(w::Omission::FileLimit));
+    assert!(files[0].patch.is_none());
+    assert!(files[1].patch.as_deref().unwrap().contains("+small"));
+    let j = f.begin("commit", "2");
+    fs::write(root.join("z-small"), "revised\n").unwrap();
+    raw(&root, &["add", "z-small"]);
+    let stale =
+        commit::commit(&j, &mut f.tree, &head, &p.index_token.unwrap(), "message").unwrap_err();
+    assert_eq!(session::error(&stale), w::STALE_PREVIEW);
+    for i in 0..199 {
+        fs::write(root.join(format!("untracked-{i:03}")), "").unwrap();
+    }
+    let p = diff::evidence_preview(&f.tree).unwrap();
+    assert_eq!(p.truncated, Some(true));
+    assert_eq!(p.staged_complete, Some(true));
+    commit::commit(&j, &mut f.tree, &head, &p.index_token.unwrap(), "message").unwrap();
+    assert_eq!(raw(&root, &["show", "HEAD:z-small"]), "revised");
+}
+
+#[test]
+fn evidence_preview_refuses_incomplete_stage_even_with_matching_token() {
+    let mut f = Fixture::new();
+    f.create();
+    let head = f.tree.head.clone();
+    for i in 0..201 {
+        fs::write(f.tree.target.join(format!("change-{i:03}")), "new\n").unwrap();
+    }
+    raw(&f.tree.target, &["add", "."]);
+    let p = diff::evidence_preview(&f.tree).unwrap();
+    assert_eq!(p.truncated, Some(true));
+    assert_eq!(p.staged_complete, Some(false));
+    let j = f.begin("commit", "2");
+    let err =
+        commit::commit(&j, &mut f.tree, &head, &p.index_token.unwrap(), "message").unwrap_err();
+    assert_eq!(session::error(&err), w::STALE_PREVIEW);
+}
+
+#[test]
+fn evidence_preview_bounds_git_output_and_preserves_names_with_a_full_response() {
+    let mut f = Fixture::new();
+    f.create();
+    let root = &f.tree.target;
+    fs::write(root.join("a-patch"), "q\n".repeat(90_000)).unwrap();
+    let line = format!("{}\n", "a".repeat(99));
+    for i in 0..6 {
+        fs::write(root.join(format!("b-{i}")), line.repeat(2_100)).unwrap();
+    }
+    fs::write(root.join("z-small"), "small\n").unwrap();
+    raw(root, &["add", "."]);
+    fs::write(root.join("untracked-large"), vec![0; 550_000]).unwrap();
+    let p = diff::evidence_preview(&f.tree).unwrap();
+    assert_eq!(p.staged_complete, Some(true));
+    assert_eq!(p.truncated, Some(false));
+    assert!(serde_json::to_vec(&p).unwrap().len() < 1024 * 1024);
+    let files = p.files.unwrap();
+    assert_eq!(files.len(), 9);
+    assert_eq!(files[0].size_bytes, Some(180_000));
+    assert_eq!(files[0].omitted, Some(w::Omission::FileLimit));
+    assert!(
+        files
+            .iter()
+            .any(|f| f.omitted == Some(w::Omission::ResponseLimit))
+    );
+    assert!(files[7].patch.as_deref().unwrap().contains("+small"));
+    assert_eq!(files[8].path, "untracked-large");
+    assert_eq!(files[8].size_bytes, Some(550_000));
+    assert_eq!(files[8].omitted, Some(w::Omission::FileLimit));
+}
+
+#[test]
+fn evidence_preview_keeps_submodule_and_link_changes() {
+    let mut f = Fixture::new();
+    f.create();
+    let root = &f.tree.target;
+    std::os::unix::fs::symlink("first", root.join("link")).unwrap();
+    raw(root, &["add", "link"]);
+    fs::remove_file(root.join("link")).unwrap();
+    std::os::unix::fs::symlink("second", root.join("link")).unwrap();
+    // The commit a submodule names is not an object of this repository.
+    let module = format!("160000,{},module", "1".repeat(f.tree.head.len()));
+    raw(root, &["update-index", "--add", "--cacheinfo", &module]);
+    fs::create_dir(root.join("module")).unwrap();
+    let p = diff::evidence_preview(&f.tree).unwrap();
+    assert_eq!(p.staged_complete, Some(true));
+    let patch = |kind: &str, path: &str| {
+        let files = p.files.as_ref().unwrap();
+        let found = files.iter().find(|f| f.kind == kind && f.path == path);
+        found.and_then(|f| f.patch.clone()).unwrap_or_default()
+    };
+    assert!(patch("staged", "module").contains("+Subproject commit 1111"));
+    assert!(patch("staged", "link").contains("+first"));
+    assert!(patch("unstaged", "link").contains("+second"));
+}
+
+#[test]
+fn orphan_evidence_reports_branch_and_original_place_without_writing() {
+    let mut f = Fixture::new();
+    f.create();
+    let recorded = f.tree.head.clone();
+    raw(
+        &f.tree.target,
+        &["commit", "--allow-empty", "-qm", "advance"],
+    );
+    let head = raw(&f.tree.target, &["rev-parse", "HEAD"]);
+    let moved = f.state.join("moved");
+    fs::rename(&f.tree.target, &moved).unwrap();
+    let journal = f.state.join("worktree-journal.json");
+    let bytes = fs::read(&journal).unwrap();
+    let modified = fs::metadata(&journal).unwrap().modified().unwrap();
+    let result = session::orphan_evidence(Some(&f.tree), Some(&recorded));
+    assert_eq!(result.branch, w::OrphanBranch::Ahead);
+    assert_eq!(result.place, w::OrphanPlace::Vacant);
+    fs::create_dir(&f.tree.target).unwrap();
+    let result = session::orphan_evidence(Some(&f.tree), Some(&head));
+    assert_eq!(result.branch, w::OrphanBranch::Same);
+    assert_eq!(result.place, w::OrphanPlace::OtherDirectory);
+    assert_eq!(
+        session::orphan_evidence(Some(&f.tree), None).branch,
+        w::OrphanBranch::Unknown
+    );
+    assert_eq!(fs::read(&journal).unwrap(), bytes);
+    assert_eq!(
+        fs::metadata(&journal).unwrap().modified().unwrap(),
+        modified
+    );
+}
+
 #[tokio::test]
 async fn disabled_ignores_lock_file_and_denied_machine_registry_even_on_resume() {
     use super::super::native_sessions::{Format, filtered_list, filtered_transcript};

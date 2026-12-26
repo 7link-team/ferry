@@ -983,6 +983,7 @@ mod tests {
                 supports_agent_steer: false,
                 supports_agent_worktree: false,
                 supports_agent_worktree_recycle: false,
+                supports_agent_worktree_evidence: false,
                 installation_id: None,
                 supports_agent_reconnect: false,
                 supports_native_sessions: false,
@@ -1103,6 +1104,7 @@ mod tests {
             supports_native_sessions: false,
             supports_agent_worktree: true,
             supports_agent_worktree_recycle: false,
+            supports_agent_worktree_evidence: false,
             installation_id: Some(installation.clone()),
             version: "fixture".into(),
             ready: true.into(),
@@ -1128,6 +1130,12 @@ mod tests {
         assert_eq!(negotiated["supports_agent_worktree"], true);
         assert_eq!(negotiated["supports_agent"], true);
         assert!(negotiated.get("supports_agent_worktree_recycle").is_none());
+        assert!(negotiated.get("supports_agent_worktree_evidence").is_none());
+        reg.supports_agent_worktree_evidence = true;
+        assert_eq!(
+            json!(reg.cluster_info())["supports_agent_worktree_evidence"],
+            true
+        );
         let kind = wire::SessionKind::AgentWorktree;
         check_registration(&reg, kind, Some(&installation), None, false).unwrap();
         assert!(check_registration(&reg, kind, Some(&installation), None, true).is_err());
@@ -1230,6 +1238,7 @@ mod tests {
                 supports_agent_steer: false,
                 supports_agent_worktree: false,
                 supports_agent_worktree_recycle: false,
+                supports_agent_worktree_evidence: false,
                 installation_id: None,
                 supports_agent_reconnect: false,
                 supports_native_sessions: false,
@@ -1370,7 +1379,7 @@ impl WorktreeChannel {
     pub(crate) fn fence(&self) -> Option<&str> {
         self.fence.as_deref()
     }
-    async fn current(&mut self) -> Result<()> {
+    async fn current(&mut self) -> Result<bool> {
         let channel = &self._channel;
         let installation = Some(self.installation.as_str());
         if let Some(cluster) = &channel.cluster {
@@ -1386,18 +1395,34 @@ impl WorktreeChannel {
             {
                 return Err(unsupported());
             }
-            channel.check_owner(&owner, installation).await
+            channel.check_owner(&owner, installation).await?;
+            Ok(owner
+                .info
+                .is_some_and(|i| i.worktree.supports_agent_worktree_evidence))
         } else {
             let reg = self.registration.as_ref().ok_or_else(unsupported)?;
             channel
                 .check_local(reg, wire::SessionKind::AgentWorktree, installation)
-                .await
+                .await?;
+            Ok(reg.supports_agent_worktree_evidence)
         }
     }
-    pub(crate) async fn send(&mut self, frame: wire::Session) -> Result<()> {
+    pub(crate) async fn send(&mut self, mut frame: wire::Session) -> Result<()> {
         use wire::worktree::Request::*;
-        match &frame {
+        let evidence_supported = self.current().await?;
+        match &mut frame {
             wire::Session::AgentWorktree(req) => {
+                match req {
+                    Diff { evidence, .. } => *evidence = evidence_supported,
+                    OrphanEvidence { .. } if !evidence_supported => return Err(unsupported()),
+                    Commit { index_token, .. }
+                        if !evidence_supported
+                            && index_token.starts_with(wire::worktree::EVIDENCE_INDEX_PREFIX) =>
+                    {
+                        return Err(unsupported());
+                    }
+                    _ => {}
+                }
                 let needs_recycle = match req {
                     Head { .. } | Recycle { .. } | Restore { .. } => true,
                     Inspect { original, .. } => match original.as_str() {
@@ -1409,6 +1434,7 @@ impl WorktreeChannel {
                         recheck_only: false,
                         ..
                     } => return Err(unsupported()),
+                    OrphanEvidence { .. } => false,
                     Probe { .. } | Create { .. } | Diff { .. } | Commit { .. } | Remove { .. } => {
                         false
                     }
@@ -1421,12 +1447,17 @@ impl WorktreeChannel {
                 if permit.installation_id == self.installation => {}
             _ => return Err(unsupported()),
         }
-        self.current().await?;
         send_frame(&mut self.socket, &frame).await
     }
     pub(crate) async fn receive(&mut self) -> Result<wire::Session> {
         let frame = next_frame(&mut self.socket).await?;
-        self.current().await?;
+        let evidence_supported = self.current().await?;
+        if !evidence_supported
+            && matches!(&frame, wire::Session::AgentWorktreeResult(r)
+                if r.staged_complete.is_some() || r.orphan_evidence.is_some())
+        {
+            return Err(unsupported());
+        }
         Ok(frame)
     }
 }

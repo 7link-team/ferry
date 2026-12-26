@@ -19,9 +19,14 @@ pub(super) fn commit(
     let held = fs::File::create_new(&lock).context("busy")?;
     let identity = identity::id(&lock)?;
     let result = (|| {
-        let p = diff::preview(r)?;
+        let evidence = token.starts_with(w::EVIDENCE_INDEX_PREFIX);
+        let p = if evidence {
+            diff::staged_preview(r)?
+        } else {
+            diff::preview(r)?
+        };
         ensure!(
-            p.truncated == Some(false)
+            p.staged_complete.unwrap_or(p.truncated == Some(false))
                 && p.index_token.as_deref() == Some(token)
                 && p.files
                     .context("failed")?
@@ -30,6 +35,11 @@ pub(super) fn commit(
             w::STALE_PREVIEW
         );
         let (actual, tree) = diff::snapshot(r, head)?;
+        let actual = if evidence {
+            diff::evidence_token(&actual)
+        } else {
+            actual
+        };
         ensure!(
             actual == token && git(r, &["rev-parse", "HEAD^{tree}"])? != tree,
             w::STALE_PREVIEW
@@ -66,7 +76,14 @@ pub(super) fn commit(
         let _repo = r.repository_lock(&j.state)?;
         ensure!(identity::id(&lock)? == identity, "unknown");
         ensure!(
-            r.verify()? == head && diff::snapshot(r, head)?.0 == token,
+            r.verify()? == head
+                && diff::snapshot(r, head).map(|(value, _)| {
+                    if evidence {
+                        diff::evidence_token(&value)
+                    } else {
+                        value
+                    }
+                })? == token,
             w::STALE_PREVIEW
         );
         let writer = git::writer(r)?;

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { canCommit, canMutate, creation, probeInput, treeStatus, canManageTree, managementRequest, reasonText, wt, type Diff, type Tree } from "./worktrees";
+import { canCommit, canMutate, creation, probeInput, treeStatus, canManageTree, managementRequest, orphanEvidenceText, reasonText, wt, type Diff, type Tree } from "./worktrees";
 
 const draft = { kind: "private", title: " A ", agent_id: "2", state: "active", agent_ids: [], member_ids: [], native_session_id: "", permission: "on_request" };
 const head = "a".repeat(40);
@@ -23,6 +23,21 @@ it("refuses native import, invalid groups, short refs and byte overflow before p
 });
 const tree: Tree = { id:"3", host_id:"5", chat_agent_id:"0", branch:"worktree/c1-w3", current:true, version:1, state:"ready", head_oid:head };
 const diff: Diff = { head_oid:head, index_token:"index", truncated:false, files:[{kind:"staged",path:"a",binary:false}] };
+it("allows omitted patches when the staged list is complete", () => {
+  const preview: Diff = { ...diff, truncated:true, staged_complete:true,
+    files:[{kind:"staged",path:"a",binary:false,size_bytes:1000,omitted:"file_limit"}] };
+  expect(canCommit(tree,preview,"ok")).toBe(true);
+  expect(canCommit(tree,{...preview,truncated:false,staged_complete:false},"ok")).toBe(false);
+});
+it("describes orphan evidence without enabling change actions", () => {
+  const orphan = { ...tree, state:"orphaned", orphan_evidence_supported:true };
+  expect(canMutate(orphan)).toBe(false);
+  expect(canManageTree(orphan,"recheck")).toBe(false);
+  expect(orphanEvidenceText({branch:"ahead",place:"other_directory"}))
+    .toEqual([wt("orphanBranchAhead"),wt("orphanPlaceOther")]);
+  expect(orphanEvidenceText({branch:"unknown",place:"runner_unreachable"}))
+    .toEqual([wt("orphanBranchUnknown"),wt("orphanRunnerUnreachable")]);
+});
 it("requires a complete staged preview, matching HEAD and 1–500 trimmed Unicode scalars", () => {
   expect(canCommit(tree,diff,"  "+"😀".repeat(500))).toBe(true);
   for (const text of [" ", "x\0", "\ud800", "😀".repeat(501)]) expect(canCommit(tree,diff,text)).toBe(false);
