@@ -25,7 +25,7 @@ pub(super) struct ServiceState {
 /// be reused by an unrelated process while the installer waits.
 #[derive(Clone)]
 pub(super) struct Owned {
-    pid: Pid,
+    pub(super) pid: Pid,
     started: u64,
     name: String,
     /// Started by the worker for a command, terminal or agent.
