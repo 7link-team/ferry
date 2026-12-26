@@ -1,5 +1,5 @@
 use super::*;
-use crate::entities::activity;
+use crate::entities::{activity, sessions};
 use axum::http::StatusCode;
 use sea_orm::Set;
 
@@ -70,6 +70,7 @@ fn admin(id: i64) -> Admin {
     Admin(auth::Account {
         user: crate::agents::tests::admin(id).user,
         session_id: 10.into(),
+        token_id: None,
         token_workspace: None,
     })
 }

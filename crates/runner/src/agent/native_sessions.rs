@@ -20,7 +20,7 @@ const UNSUPPORTED: &str = "agents.nativeSessionsUnsupported";
 const MISSING: &str = "agents.nativeSessionMissing";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Format {
+pub(super) enum Format {
     Claude,
     Codex,
 }
@@ -29,7 +29,47 @@ enum Format {
 pub(crate) async fn list(state: &Path, runtime: Runtime, limit: u32) -> Result<Vec<NativeSession>> {
     let (format, root) = locate(state, runtime)?;
     let limit = (limit as usize).clamp(1, MAX_LIST);
-    tokio::task::spawn_blocking(move || list_in(format, &root, limit)).await?
+    let state = state.to_owned();
+    tokio::task::spawn_blocking(move || filtered_list(&state, &root, format, limit)).await?
+}
+
+pub(super) fn filtered_list(
+    state: &Path,
+    root: &Path,
+    format: Format,
+    limit: usize,
+) -> Result<Vec<NativeSession>> {
+    if !super::worktree::released(state) {
+        return list_in(format, root, limit);
+    }
+    let Some(guard) = super::worktree::protection(state, Some(root), None)? else {
+        let sessions = list_in(format, root, limit)?;
+        // The first protected writer may register while the legacy scan runs.
+        ensure!(
+            super::worktree::protection(state, Some(root), None)?.is_none(),
+            MISSING
+        );
+        return Ok(sessions);
+    };
+    let records = protected_records(&guard, root, format)?;
+    let titles = if format == Format::Codex {
+        codex_titles(root)
+    } else {
+        HashMap::new()
+    };
+    let mut sessions: Vec<_> = records
+        .into_iter()
+        .filter_map(|(id, path)| {
+            let p = parse(format, &path, false)?;
+            (p.id == id && guard.visible(&path, Path::new(&p.cwd), &id))
+                .then(|| (p.session(modified(&path), &titles), path))
+        })
+        .take(limit)
+        .collect();
+    let current = super::worktree::protection(state, Some(root), None)?
+        .ok_or_else(|| anyhow::anyhow!(MISSING))?;
+    sessions.retain(|(session, path)| current.visible(path, Path::new(&session.cwd), &session.id));
+    Ok(sessions.into_iter().map(|(session, _)| session).collect())
 }
 
 /// One session's messages, newest 200 kept.
@@ -40,12 +80,131 @@ pub(crate) async fn transcript(
 ) -> Result<NativeTranscript> {
     let (format, root) = locate(state, runtime)?;
     let id = id.to_owned();
-    tokio::task::spawn_blocking(move || transcript_in(format, &root, &id)).await?
+    let state = state.to_owned();
+    tokio::task::spawn_blocking(move || filtered_transcript(&state, &root, format, &id)).await?
+}
+pub(super) fn filtered_transcript(
+    state: &Path,
+    root: &Path,
+    format: Format,
+    id: &str,
+) -> Result<NativeTranscript> {
+    if !super::worktree::released(state) {
+        return transcript_in(format, root, id);
+    }
+    let Some(guard) = super::worktree::protection(state, Some(root), None)? else {
+        let transcript = transcript_in(format, root, id)?;
+        ensure!(
+            super::worktree::protection(state, Some(root), None)?.is_none(),
+            MISSING
+        );
+        return Ok(transcript);
+    };
+    ensure!(valid_id(id) && guard.unclaimed(id), MISSING);
+    let (_, path) = protected_records(&guard, root, format)?
+        .into_iter()
+        .find(|(key, _)| key == id)
+        .ok_or_else(|| anyhow::anyhow!(MISSING))?;
+    let result = read_transcript(format, root, &path)?;
+    ensure!(
+        result.session.id == id
+            && super::worktree::protection(state, Some(root), None)?.is_some_and(|g| g.visible(
+                &path,
+                Path::new(&result.session.cwd),
+                id
+            )),
+        MISSING
+    );
+    Ok(result)
+}
+
+// Decode only locator fields. Claude can precede the first cwd with a
+// permission-mode header, and carries message text on the same line as cwd.
+#[derive(serde::Deserialize)]
+struct ClaudeLocator {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    cwd: Option<PathBuf>,
+    #[serde(rename = "sessionId")]
+    session_id: Option<String>,
+}
+fn locator(format: Format, path: &Path) -> Option<(String, PathBuf)> {
+    let mut input = lines(path)?;
+    match format {
+        Format::Codex => {
+            let header: Value = serde_json::from_slice(&input.next()?).ok()?;
+            if header["type"] != "session_meta" {
+                return None;
+            }
+            Some((
+                header["payload"]["id"].as_str()?.into(),
+                PathBuf::from(header["payload"]["cwd"].as_str()?),
+            ))
+        }
+        Format::Claude => {
+            let id = path.file_stem()?.to_str()?;
+            for line in input {
+                let header: ClaudeLocator = serde_json::from_slice(&line).ok()?;
+                if header.session_id.as_deref().is_some_and(|key| key != id) {
+                    return None;
+                }
+                if let Some(cwd) = header.cwd {
+                    return Some((id.into(), cwd));
+                }
+                if !matches!(
+                    header.kind.as_deref(),
+                    Some("permission-mode" | "file-history-snapshot")
+                ) {
+                    return None;
+                }
+            }
+            None
+        }
+    }
+}
+
+/// Ambiguous ids and files without an identifiable working directory cannot be imported.
+fn protected_records(
+    guard: &super::worktree::Protection,
+    root: &Path,
+    format: Format,
+) -> Result<Vec<(String, PathBuf)>> {
+    let mut seen = std::collections::HashSet::new();
+    let mut duplicates = std::collections::HashSet::new();
+    let mut records = Vec::new();
+    for (_, path) in candidates(format, root) {
+        if !guard.allowed(&path)
+            || std::fs::canonicalize(&path).ok().as_deref() != Some(path.as_path())
+        {
+            continue;
+        }
+        if format == Format::Claude
+            && let Some(id) = path.file_stem().and_then(|s| s.to_str())
+            && !guard.unclaimed(id)
+        {
+            continue;
+        }
+        let Some((id, cwd)) = locator(format, &path) else {
+            continue;
+        };
+        if !valid_id(&id) {
+            continue;
+        }
+        if !seen.insert(id.to_owned()) {
+            duplicates.insert(id.to_owned());
+            continue;
+        }
+        if guard.visible(&path, &cwd, &id) {
+            records.push((id, path));
+        }
+    }
+    records.retain(|(id, _)| !duplicates.contains(id));
+    Ok(records)
 }
 
 /// The CLI's own home as its native process would see it. Under configuration
 /// isolation the Runner's CLIs never write there, so there is nothing to import.
-fn locate(state: &Path, runtime: Runtime) -> Result<(Format, PathBuf)> {
+pub(super) fn locate(state: &Path, runtime: Runtime) -> Result<(Format, PathBuf)> {
     let (format, variable, directory) = match runtime {
         Runtime::Claude => (Format::Claude, "CLAUDE_CONFIG_DIR", ".claude"),
         Runtime::Codex => (Format::Codex, "CODEX_HOME", ".codex"),
@@ -88,6 +247,42 @@ fn transcript_in(format: Format, root: &Path, id: &str) -> Result<NativeTranscri
         Format::Codex => codex_file(root, id),
     };
     let Some(path) = path else { bail!(MISSING) };
+    read_transcript(format, root, &path)
+}
+
+fn claude_file(root: &Path, id: &str) -> Option<PathBuf> {
+    plain_entries(&root.join("projects"))
+        .filter(|(_, kind)| kind.is_dir())
+        .map(|(project, _)| project.join(format!("{id}.jsonl")))
+        .find(|path| {
+            std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_file())
+        })
+}
+
+fn codex_file(root: &Path, id: &str) -> Option<PathBuf> {
+    let files = candidates(Format::Codex, root);
+    let suffix = format!("-{id}.jsonl");
+    if let Some((_, path)) = files
+        .iter()
+        .find(|(_, path)| path.to_string_lossy().ends_with(&suffix))
+    {
+        return Some(path.clone());
+    }
+    files
+        .into_iter()
+        .map(|(_, path)| path)
+        .find(|path| codex_meta_id(path).as_deref() == Some(id))
+}
+
+fn codex_meta_id(path: &Path) -> Option<String> {
+    let line = lines(path)?.next()?;
+    let record: Value = serde_json::from_slice(&line).ok()?;
+    (record["type"] == "session_meta")
+        .then(|| record["payload"]["id"].as_str().map(str::to_owned))
+        .flatten()
+}
+
+fn read_transcript(format: Format, root: &Path, path: &Path) -> Result<NativeTranscript> {
     let Some(parsed) = parse(format, &path, true) else {
         bail!(MISSING)
     };
@@ -167,38 +362,6 @@ fn codex_walk(directory: &Path, depth: usize, files: &mut Vec<PathBuf>) {
             }
         }
     }
-}
-
-fn claude_file(root: &Path, id: &str) -> Option<PathBuf> {
-    plain_entries(&root.join("projects"))
-        .filter(|(_, kind)| kind.is_dir())
-        .map(|(project, _)| project.join(format!("{id}.jsonl")))
-        .find(|path| {
-            std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_file())
-        })
-}
-
-fn codex_file(root: &Path, id: &str) -> Option<PathBuf> {
-    let files = candidates(Format::Codex, root);
-    let suffix = format!("-{id}.jsonl");
-    if let Some((_, path)) = files
-        .iter()
-        .find(|(_, path)| path.to_string_lossy().ends_with(&suffix))
-    {
-        return Some(path.clone());
-    }
-    files
-        .into_iter()
-        .map(|(_, path)| path)
-        .find(|path| codex_meta_id(path).as_deref() == Some(id))
-}
-
-fn codex_meta_id(path: &Path) -> Option<String> {
-    let line = lines(path)?.next()?;
-    let record: Value = serde_json::from_slice(&line).ok()?;
-    (record["type"] == "session_meta")
-        .then(|| record["payload"]["id"].as_str().map(str::to_owned))
-        .flatten()
 }
 
 /// `session_index.jsonl`: the thread names Codex shows; a later line wins.
@@ -545,7 +708,7 @@ mod tests {
         let mut record = serde_json::json!({
             "type": kind,
             "isSidechain": false,
-            "cwd": "/work/app",
+            "cwd": std::env::temp_dir(),
             "timestamp": "2026-12-03T03:53:35.945Z",
             "message": {"role": kind, "content": content},
         });
@@ -570,7 +733,34 @@ mod tests {
     }
 
     fn codex_meta(id: &str) -> String {
-        serde_json::json!({"type": "session_meta", "payload": {"id": id, "cwd": "/work/codex", "timestamp": "2026-12-03T09:55:34.940Z"}}).to_string()
+        serde_json::json!({"type": "session_meta", "payload": {"id": id, "cwd": std::env::temp_dir(), "timestamp": "2026-12-03T09:55:34.940Z"}}).to_string()
+    }
+
+    #[test]
+    fn unsupported_keeps_legacy_parsing_without_directory_or_journal_access() {
+        let state = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("worktrees/2026/42");
+        std::fs::write(state.path().join("worktree-journal.json"), "unfinished").unwrap();
+        write(
+            &root.path().join("projects/x/first.jsonl"),
+            &[
+                r#"{"type":"file-history-snapshot"}"#.into(),
+                claude("user", "visible".into(), serde_json::json!({"cwd":cwd})),
+            ],
+            0,
+        );
+        let listed = filtered_list(state.path(), root.path(), Format::Claude, 10).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "first");
+        assert_eq!(
+            filtered_transcript(state.path(), root.path(), Format::Claude, "first")
+                .unwrap()
+                .messages[0]
+                .text,
+            "visible"
+        );
+        assert_eq!(std::fs::read_dir(state.path()).unwrap().count(), 1);
     }
 
     #[test]
@@ -659,18 +849,23 @@ mod tests {
             0,
         );
 
-        let sessions = list_in(Format::Claude, dir.path(), 200).unwrap();
+        let sessions = filtered_list(dir.path(), dir.path(), Format::Claude, 200).unwrap();
         let ids: Vec<_> = sessions.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, ["aaa", "bbb"]);
         assert_eq!(sessions[0].title, "New title");
-        assert_eq!(sessions[0].cwd, "/work/app");
+        assert_eq!(sessions[0].cwd, std::env::temp_dir().to_str().unwrap());
         assert!(sessions[0].updated_at > sessions[1].updated_at);
         assert_eq!(sessions[1].title.chars().count(), 80);
         assert!(sessions[1].title.starts_with("word word"));
 
-        assert_eq!(list_in(Format::Claude, dir.path(), 1).unwrap().len(), 1);
+        assert_eq!(
+            filtered_list(dir.path(), dir.path(), Format::Claude, 1)
+                .unwrap()
+                .len(),
+            1
+        );
         assert!(
-            list_in(Format::Claude, &dir.path().join("absent"), 5)
+            filtered_list(dir.path(), &dir.path().join("absent"), Format::Claude, 5)
                 .unwrap()
                 .is_empty()
         );
@@ -706,7 +901,7 @@ mod tests {
         ]
         .concat();
         write(&dir.path().join("projects/p/late.jsonl"), &late, 0);
-        let sessions = list_in(Format::Claude, dir.path(), 10).unwrap();
+        let sessions = filtered_list(dir.path(), dir.path(), Format::Claude, 10).unwrap();
         let titles: Vec<_> = sessions.iter().map(|s| s.title.as_str()).collect();
         assert_eq!(titles, ["Late title", "Early title"]);
     }
@@ -754,7 +949,7 @@ mod tests {
             ],
             0,
         );
-        let transcript = transcript_in(Format::Claude, dir.path(), "s1").unwrap();
+        let transcript = filtered_transcript(dir.path(), dir.path(), Format::Claude, "s1").unwrap();
         assert_eq!(transcript.session.id, "s1");
         assert_eq!(transcript.session.title, "hello");
         assert!(!transcript.truncated);
@@ -793,7 +988,8 @@ mod tests {
             ));
         }
         write(&dir.path().join("projects/p/long.jsonl"), &records, 0);
-        let transcript = transcript_in(Format::Claude, dir.path(), "long").unwrap();
+        let transcript =
+            filtered_transcript(dir.path(), dir.path(), Format::Claude, "long").unwrap();
         assert!(transcript.truncated);
         assert_eq!(transcript.messages.len(), 200);
         assert_eq!(transcript.messages[0].text, "question 50");
@@ -812,12 +1008,13 @@ mod tests {
             0,
         );
         for id in ["../p/ok", "p/ok", "", "a b", &"x".repeat(129), "missing"] {
-            let error = transcript_in(Format::Claude, dir.path(), id).unwrap_err();
+            let error =
+                filtered_transcript(dir.path(), dir.path(), Format::Claude, id).unwrap_err();
             assert_eq!(error.to_string(), MISSING, "{id:?}");
-            let error = transcript_in(Format::Codex, dir.path(), id).unwrap_err();
+            let error = filtered_transcript(dir.path(), dir.path(), Format::Codex, id).unwrap_err();
             assert_eq!(error.to_string(), MISSING, "{id:?}");
         }
-        assert!(transcript_in(Format::Claude, dir.path(), "ok").is_ok());
+        assert!(filtered_transcript(dir.path(), dir.path(), Format::Claude, "ok").is_ok());
     }
 
     #[test]
@@ -849,7 +1046,7 @@ mod tests {
         write(
             &day.join("rollout-sub.jsonl"),
             &[
-                serde_json::json!({"type": "session_meta", "payload": {"id": "thread-s", "cwd": "/w", "source": {"subagent": {"thread_spawn": {}}}}}).to_string(),
+                serde_json::json!({"type": "session_meta", "payload": {"id": "thread-s", "cwd": std::env::temp_dir(), "source": {"subagent": {"thread_spawn": {}}}}}).to_string(),
                 codex("user", "delegated task"),
                 codex("assistant", "sub reply"),
             ],
@@ -874,7 +1071,8 @@ mod tests {
         )
         .unwrap();
 
-        let sessions = list_in(Format::Codex, dir.path(), 200).unwrap();
+        let sessions = filtered_list(dir.path(), dir.path(), Format::Codex, 200).unwrap();
+        let temp = std::env::temp_dir();
         let shown: Vec<_> = sessions
             .iter()
             .map(|s| (s.id.as_str(), s.title.as_str(), s.cwd.as_str()))
@@ -882,12 +1080,12 @@ mod tests {
         assert_eq!(
             shown,
             [
-                ("thread-b", "second session", "/work/codex"),
-                (id_a, "Fix the bug", "/work/codex"),
+                ("thread-b", "second session", temp.to_str().unwrap()),
+                (id_a, "Fix the bug", temp.to_str().unwrap()),
             ]
         );
 
-        let transcript = transcript_in(Format::Codex, dir.path(), id_a).unwrap();
+        let transcript = filtered_transcript(dir.path(), dir.path(), Format::Codex, id_a).unwrap();
         assert_eq!(transcript.session.title, "Fix the bug");
         let roles: Vec<_> = transcript
             .messages
@@ -896,9 +1094,10 @@ mod tests {
             .collect();
         assert_eq!(roles, [("user", "fix the bug"), ("assistant", "done")]);
         // Found by its session_meta id when the file name does not carry it.
-        let other = transcript_in(Format::Codex, dir.path(), "thread-b").unwrap();
+        let other = filtered_transcript(dir.path(), dir.path(), Format::Codex, "thread-b").unwrap();
         assert_eq!(other.messages.len(), 1);
-        let error = transcript_in(Format::Codex, dir.path(), "thread-s").unwrap_err();
+        let error =
+            filtered_transcript(dir.path(), dir.path(), Format::Codex, "thread-s").unwrap_err();
         assert_eq!(error.to_string(), MISSING);
     }
 

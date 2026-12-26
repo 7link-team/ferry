@@ -896,7 +896,7 @@ async fn a_fixed_host_model_runs_only_there_and_waits_while_it_is_away() {
     assert!(super::super::has_active(&s.db, id).await.unwrap());
     // Back online: it is queued again and continues the native session there.
     beta_fake.unreachable.store(false, Ordering::SeqCst);
-    assert_eq!(super::super::run::resume_waiting(&s.db).await.unwrap(), 1);
+    assert_eq!(super::super::run::resume_waiting(&s).await.unwrap(), 1);
     let queued = reload(&s, waiting.id).await;
     assert_eq!(
         (queued.state.as_str(), queued.error.as_str()),
@@ -939,7 +939,7 @@ async fn a_turn_waiting_for_its_host_can_be_cancelled() {
         (cancelled.state.as_str(), cancelled.error.as_str()),
         ("cancelled", "")
     );
-    assert_eq!(super::super::run::resume_waiting(&s.db).await.unwrap(), 0);
+    assert_eq!(super::super::run::resume_waiting(&s).await.unwrap(), 0);
 }
 
 #[tokio::test]
@@ -1155,4 +1155,77 @@ async fn a_host_requested_at_creation_does_not_override_the_fixed_host() {
     assert_eq!(turn(&s, id, "one").await.state, "completed");
     assert_eq!(i64::from(stored(&s, id).await.0.host_id), beta);
     assert!(requests(&alpha_fake).is_empty());
+}
+
+#[tokio::test]
+async fn worktrees_r8_native_import_needs_recycle_capability_even_for_another_registration() {
+    let (_dir, s, room) = seeded().await;
+    let mut tree = super::super::worktrees::tests::protected(&s, room).await;
+    assert!(!admission::native_requires_recycle(&s.db).await.unwrap());
+    for state in ["recycling", "recycled", "restoring"] {
+        tree.state = state.into();
+        tree.clone()
+            .into_active_model()
+            .reset_all()
+            .update(&s.db)
+            .await
+            .unwrap();
+        assert!(admission::native_requires_recycle(&s.db).await.unwrap());
+        let other = fake::host_row(2, 2, "other", "online");
+        assert!(admission::native_host(&s, &other).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn worktrees_r8_unbound_tree_reserves_both_native_namespaces() {
+    let (_dir, s, room) = seeded().await;
+    let mut tree = super::super::worktrees::tests::protected(&s, room).await;
+    let host = fake::host_row(2, 2, "other", "online");
+    tree.binding_json = None;
+    tree.state = "failed".into();
+    let id = tree.id;
+    tree.into_active_model()
+        .reset_all()
+        .update(&s.db)
+        .await
+        .unwrap();
+    for name in ["worktrees", "worktree-recycle"] {
+        let path = format!("/state/{name}/1/{id}");
+        for cwd in [&path, &format!("{path}/nested")] {
+            assert!(
+                admission::protected_native(&s.db, &host, "", cwd)
+                    .await
+                    .unwrap()
+            );
+        }
+        assert!(
+            !admission::protected_native(&s.db, &host, "", &format!("{path}0"))
+                .await
+                .unwrap()
+        );
+    }
+}
+
+#[tokio::test]
+async fn worktrees_wg9_other_installation_cannot_list_or_import_from_shared_login() {
+    let (_dir, s, room) = seeded().await;
+    let agent = floating_agent(&s).await;
+    let (other, peer) = runner(&s, "other-installation").await;
+    fix_model(&s, other, "").await;
+    let tree = super::super::worktrees::tests::protected(&s, room).await;
+    let cwd = format!("/state/worktrees/1/{}/sub", tree.id);
+    peer.native.lock().unwrap().push(native(
+        "shared-id",
+        &cwd,
+        &[("user", "sensitive body")],
+        false,
+    ));
+    assert!(listed(&s, &agent).await.is_err());
+    let mut config = Configuration::from_agent(&agent).unwrap();
+    assert!(
+        super::super::imports::prepare(&s, &admin(1), &agent, &mut config, "shared-id")
+            .await
+            .is_err()
+    );
+    assert_ne!(config.cwd, cwd);
 }

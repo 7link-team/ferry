@@ -79,6 +79,32 @@ pub(super) async fn place(
     agent: &ai_agents::Model,
     login_usable: impl Fn(&str) -> bool + Copy,
 ) -> Result<Placement> {
+    if let Some(t) = Box::pin(admission::dispatch(&s.db, row)).await? {
+        let config: Configuration = serde_json::from_str(&c.config).map_err(|_| invalid())?;
+        let binding = parse_binding(&c.binding)?.ok_or_else(conflict)?;
+        let host = Box::pin(admission::host(&s.db, &t)).await?;
+        if config.host_id != Id::from(t.host_id)
+            || config.cwd != binding.canonical_directory
+            || config.runner_key_hash != host.runner_key_hash
+            || config.pinned_directory != Some(true)
+            || (if requires_recycle(&s.db, t.id).await? {
+                crate::hosts::runner::recycle_installation(s, &host).await?
+            } else {
+                crate::hosts::runner::worktree_installation(s, &host).await?
+            }) != t.installation_id
+        {
+            return Err(conflict());
+        }
+        let channel = crate::hosts::remote::open(s, &scope.workspace_id, &config.host_id).await?;
+        return Ok(Placement {
+            host,
+            config,
+            binding,
+            channel,
+            fresh: false,
+            files: FileCapability::default(),
+        });
+    }
     let mut stored_binding = c.binding.clone();
     let mut stored_config = c.config.clone();
     let fixed = crate::models::fixed_host(&s.db, scope.workspace_id, agent).await?;
@@ -104,6 +130,20 @@ pub(super) async fn place(
         // The bound host's own reason leads the error if no other host works.
         let mut bound_failure = None;
         if let Some(binding) = parse_binding(&stored_binding)?.filter(|_| !elsewhere) {
+            if let Some(host) = hosts::Entity::find_by_id(config.host_id)
+                .filter(hosts::Column::WorkspaceId.eq(scope.workspace_id))
+                .one(&s.db)
+                .await?
+                && Box::pin(admission::protected_native(
+                    &s.db,
+                    &host,
+                    &row.native_session_id,
+                    &binding.canonical_directory,
+                ))
+                .await?
+            {
+                return Err(conflict());
+            }
             match current(s, scope, &config, &binding, login_usable).await {
                 Ok((host, channel, files)) => {
                     return Ok(Placement {
@@ -434,6 +474,17 @@ async fn store(
     moved_from: Option<&str>,
 ) -> Result<Stored> {
     let tx = crate::variables::transaction(s, row.workspace_id.into()).await?;
+    if Box::pin(admission::managed(&tx, c.id)).await?
+        || Box::pin(admission::protected_native(
+            &tx,
+            host,
+            &row.native_session_id,
+            &binding.canonical_directory,
+        ))
+        .await?
+    {
+        return Err(conflict());
+    }
     let binding_text = serde_json::to_string(binding).map_err(|_| invalid())?;
     let patch = |config: &str| -> Result<String> {
         let mut value: Value = serde_json::from_str(config).map_err(|_| invalid())?;
@@ -554,7 +605,7 @@ pub(super) async fn rebind(
     scope.require("conversations.run")?;
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
     let mut c = find(&tx, &scope, id).await?;
-    if has_active(&tx, id).await? {
+    if Box::pin(admission::managed(&tx, c.id)).await? || has_active(&tx, id).await? {
         return Err(error(StatusCode::CONFLICT, "conversations.busy"));
     }
     let release = |config: &str| -> Result<(String, i64)> {

@@ -6,6 +6,7 @@ use crate::{
     db,
     entities::{session_refresh_tokens, sessions},
     error::{ApiError, Json, Result},
+    notifications::ID_BATCH,
     snowflake::Id,
     state::AppState,
 };
@@ -13,15 +14,51 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
-use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, QueryTrait,
+};
 use serde_json::{Value, json};
 
-/// Deletes the user's sessions (all, or all but `keep`) with their refresh
-/// tokens. Returns how many sessions were removed.
+// The two password-reset entry points share the legacy three-argument helper.
+// Keep the generator scoped to this request or CLI operation.
+tokio::task_local! {pub(crate) static RESET: (AppState,bool);}
 pub(crate) async fn revoke_all(
     conn: &impl ConnectionTrait,
     user_id: Id,
     keep: Option<Id>,
+) -> Result<u64> {
+    let context = RESET.try_with(Clone::clone).ok();
+    let actor = if context.as_ref().is_some_and(|(_, cli)| *cli) {
+        0.into()
+    } else {
+        user_id
+    };
+    revoke_in(context.as_ref().map(|(s, _)| s), conn, user_id, keep, actor).await
+}
+pub(crate) async fn revoke_ids(
+    s: &AppState,
+    conn: &impl ConnectionTrait,
+    ids: &[i64],
+    actor: i64,
+) -> Result<()> {
+    use crate::entities::push_devices::Column;
+    crate::notifications::devices::revoke_matching(
+        s,
+        conn,
+        sea_orm::Condition::all().add(Column::SessionId.is_in(ids.iter().copied())),
+        actor,
+    )
+    .await
+}
+
+/// Deletes the user's sessions (all, or all but `keep`) with their refresh
+/// tokens. Returns how many sessions were removed.
+pub(crate) async fn revoke_in(
+    state: Option<&AppState>,
+    conn: &impl ConnectionTrait,
+    user_id: Id,
+    keep: Option<Id>,
+    actor: Id,
 ) -> Result<u64> {
     let mut query =
         sessions::Entity::find().filter(sessions::Column::UserId.eq(i64::from(user_id)));
@@ -29,24 +66,56 @@ pub(crate) async fn revoke_all(
         query = query.filter(sessions::Column::Id.ne(i64::from(keep)));
     }
     let ids: Vec<i64> = query
+        .clone()
+        .select_only()
+        .column(sessions::Column::Id)
+        .order_by_asc(sessions::Column::Id)
+        .lock_exclusive()
+        .into_tuple::<i64>()
         .all(conn)
+        .await?;
+    use crate::entities::push_devices as d;
+    let filter = sea_orm::Condition::all().add(d::Column::UserId.eq(user_id));
+    let filter = if keep.is_some() {
+        filter.add(
+            d::Column::SessionId.in_subquery(
+                query
+                    .select_only()
+                    .column(sessions::Column::Id)
+                    .into_query(),
+            ),
+        )
+    } else {
+        filter
+    };
+    if let Some(s) = state {
+        crate::notifications::devices::revoke_matching(s, conn, filter, actor.into()).await?;
+    } else if d::Entity::find()
+        .filter(filter)
+        .filter(d::Column::State.eq("active"))
+        .one(conn)
         .await?
-        .into_iter()
-        .map(|row| row.id)
-        .collect();
+        .is_some()
+    {
+        return Err(crate::notifications::settings::unavailable());
+    }
     if ids.is_empty() {
         return Ok(0);
     }
     // The foreign key cascades too; deleting explicitly does not depend on it.
-    session_refresh_tokens::Entity::delete_many()
-        .filter(session_refresh_tokens::Column::SessionId.is_in(ids.clone()))
-        .exec(conn)
-        .await?;
-    let removed = sessions::Entity::delete_many()
-        .filter(sessions::Column::Id.is_in(ids))
-        .exec(conn)
-        .await?;
-    Ok(removed.rows_affected)
+    let mut removed = 0;
+    for batch in ids.chunks(ID_BATCH) {
+        session_refresh_tokens::Entity::delete_many()
+            .filter(session_refresh_tokens::Column::SessionId.is_in(batch.iter().copied()))
+            .exec(conn)
+            .await?;
+        removed += sessions::Entity::delete_many()
+            .filter(sessions::Column::Id.is_in(batch.iter().copied()))
+            .exec(conn)
+            .await?
+            .rows_affected;
+    }
+    Ok(removed)
 }
 
 /// Sessions still able to act: access not expired, or a live refresh grant.
@@ -57,17 +126,21 @@ pub(crate) async fn active(s: &AppState, user_id: Id, current: Id) -> Result<Vec
         .order_by_desc(sessions::Column::SeenAt)
         .all(&s.db)
         .await?;
-    let renewable: std::collections::HashSet<i64> = session_refresh_tokens::Entity::find()
-        .filter(
-            session_refresh_tokens::Column::SessionId
-                .is_in(rows.iter().map(|row| row.id).collect::<Vec<_>>()),
-        )
-        .filter(session_refresh_tokens::Column::ExpiresAt.gt(now))
-        .all(&s.db)
-        .await?
-        .into_iter()
-        .map(|grant| grant.session_id)
-        .collect();
+    let mut renewable = std::collections::HashSet::new();
+    for batch in rows.chunks(ID_BATCH) {
+        renewable.extend(
+            session_refresh_tokens::Entity::find()
+                .filter(
+                    session_refresh_tokens::Column::SessionId.is_in(batch.iter().map(|row| row.id)),
+                )
+                .filter(session_refresh_tokens::Column::ExpiresAt.gt(now))
+                .select_only()
+                .column(session_refresh_tokens::Column::SessionId)
+                .into_tuple::<i64>()
+                .all(&s.db)
+                .await?,
+        );
+    }
     Ok(rows
         .into_iter()
         .filter(|row| row.expires_at > now || renewable.contains(&row.id))
@@ -94,6 +167,8 @@ pub async fn list(State(s): State<AppState>, account: Account) -> Result<Json<Va
 
 /// Signs one device out; the caller's own session is refused.
 pub(crate) async fn revoke_one(
+    s: &AppState,
+    actor: Id,
     conn: &impl ConnectionTrait,
     user_id: Id,
     id: Id,
@@ -107,9 +182,11 @@ pub(crate) async fn revoke_one(
     }
     let row = sessions::Entity::find_by_id(i64::from(id))
         .filter(sessions::Column::UserId.eq(i64::from(user_id)))
+        .lock_exclusive()
         .one(conn)
         .await?
         .ok_or_else(ApiError::missing)?;
+    revoke_ids(s, conn, &[row.id], actor.into()).await?;
     session_refresh_tokens::Entity::delete_by_id(row.id)
         .exec(conn)
         .await?;
@@ -122,11 +199,32 @@ pub async fn revoke(
     account: Account,
     Path(id): Path<Id>,
 ) -> Result<StatusCode> {
-    revoke_one(&s.db, account.user.id, id, account.session_id).await?;
+    let tx = crate::notifications::devices::begin_change(&s.db).await?;
+    super::platform::lock(&tx).await?;
+    revoke_one(
+        &s,
+        account.user.id,
+        &tx,
+        account.user.id,
+        id,
+        account.session_id,
+    )
+    .await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn revoke_others(State(s): State<AppState>, account: Account) -> Result<Json<Value>> {
-    let revoked = revoke_all(&s.db, account.user.id, Some(account.session_id)).await?;
+    let tx = crate::notifications::devices::begin_change(&s.db).await?;
+    super::platform::lock(&tx).await?;
+    let revoked = revoke_in(
+        Some(&s),
+        &tx,
+        account.user.id,
+        Some(account.session_id),
+        account.user.id,
+    )
+    .await?;
+    tx.commit().await?;
     Ok(Json(json!({ "revoked": revoked })))
 }

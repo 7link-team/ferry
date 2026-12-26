@@ -52,6 +52,7 @@ import { RepositoryConnectionDetail } from "./pages/RepositoryConnectionPage";
 import { Platform,myRole } from "./Platform";
 import { formConfigs,listConfigs } from "./resources";
 import { ResourceForm } from "./resources/ResourceForm";
+import { NotificationCenter } from "./pages/NotificationCenter";
 import { ResourceTable } from "./resources/ResourceTable";
 import { href,isLoginPath,isPublicEntryPath,navigate,navigateToLogin,replacePath,safeLoginRedirect,useRoute,useInternalNavigation } from "./router";
 import { useDocumentTitle } from "./document-title";
@@ -262,7 +263,7 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
 
   const cloning = route.mode === "new" && new URLSearchParams(location.search).has("copy");
 
-  const canVisit = (i: NavItem) => (!i.permission || permissions.has(i.permission)) && (i.requires ?? []).every(permission => permissions.has(permission));
+  const canVisit = (i: NavItem) => (i.resource !== "notification-inbox" || current.relation === "owner" || current.relation === "member") && (!i.permission || permissions.has(i.permission)) && (i.requires ?? []).every(permission => permissions.has(permission));
   const menuTarget = (g: NavGroup, i: NavItem) => canVisit(i) ? i : g.items.find(child => child.parent === i.key && canVisit(child)) ?? i;
   const menuVisible = (g: NavGroup, i: NavItem) => !i.hidden && (canVisit(i) || g.items.some(child => child.parent === i.key && canVisit(child)));
   const groups = nav
@@ -296,12 +297,12 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
   const notificationMenus: Record<string, string> = { "notification-channels": "email", "notification-sms": "sms", "notification-platforms": "platforms" };
   const notificationScope = new URLSearchParams(location.search).get("scope");
   const notificationMenu = item.resource === "notification-channels" ? item.key
-    : item.resource.startsWith("notification-") ? Object.keys(notificationMenus).find(key => notificationMenus[key] === notificationScope) ?? "notification-channels"
+    : ["notification-templates", "notification-deliveries"].includes(item.resource) ? Object.keys(notificationMenus).find(key => notificationMenus[key] === notificationScope) ?? "notification-channels"
     : undefined;
   const parentItem = notificationMenu && item.resource !== "notification-channels" ? findItem(group.key, notificationMenu)! : item.parent ? findItem(group.key, item.parent)! : item;
   const visibleMenu = group.items.filter(i => menuVisible(group, i));
   const menuSections = [...new Set(visibleMenu.map(i => i.section ?? ""))].map(section => ({ section, items: visibleMenu.filter(i => (i.section ?? "") === section) }));
-  const notificationArea = item.resource.startsWith("notification-");
+  const notificationArea = !!notificationMenu;
   const relatedItems = group.items.filter(i => i.resource !== "pipeline-groups" && i.resource !== "host-groups" && i.resource !== "holes" && (notificationArea ? (i.key === notificationMenu || ["notification-templates", "notification-deliveries"].includes(i.key)) : (i.key === parentItem.key || i.parent === parentItem.key)) && canVisit(i));
   const listConfig = (lists[item.key] ?? lists[item.resource]);
   const nodeCatalogPending = needsNodeCatalog && nodeCatalogWorkspace !== workspaceId;
@@ -436,6 +437,8 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
           </div>
           {!canVisit(item) ? <p role="alert">{commonText("shell.forbidden")}</p> : nodeCatalogPending ? nodeCatalogFeedback : route.mode === "list" ? (
             item.resource === "dashboard" ? <Dashboard key={current.id} workspace={current.id} /> :
+            item.resource === "notification-inbox" || item.resource === "notification-push-deliveries" ?
+              <NotificationCenter key={`${current.id}/${item.resource}`} workspace={current.id} inbox={item.resource === "notification-inbox"} permissions={permissions} /> :
             item.resource === "okr-objectives" ? <GoalsPage key={current.id} workspace={current.id} permissions={permissions} me={identity?.user.id ?? "0"}
               renderTable={(config, refreshKey) => <ResourceTable config={config} workspace={current.id} permissions={permissions} refreshKey={refreshKey} />} /> :
             item.resource === "work-items" ? <CollaborationPage

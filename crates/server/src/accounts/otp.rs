@@ -245,11 +245,14 @@ async fn changed(
     account: &Account,
     action: &str,
 ) -> Result<()> {
-    sessions::Entity::delete_many()
-        .filter(sessions::Column::UserId.eq(i64::from(account.user.id)))
-        .filter(sessions::Column::Id.ne(i64::from(account.session_id)))
-        .exec(conn)
-        .await?;
+    super::sessions::revoke_in(
+        Some(s),
+        conn,
+        account.user.id,
+        Some(account.session_id),
+        account.user.id,
+    )
+    .await?;
     platform::audit(
         s,
         conn,
@@ -350,7 +353,7 @@ pub async fn confirm(
 ) -> Result<impl IntoResponse> {
     let id = i64::from(account.user.id);
     management_rate(&s, id).await?;
-    let tx = s.db.begin().await?;
+    let tx = crate::notifications::devices::begin_change(&s.db).await?;
     platform::lock(&tx).await?;
     if !allowed(&s, &tx).await? {
         return Err(error(StatusCode::CONFLICT, "auth.otpUnavailable"));
@@ -397,7 +400,7 @@ pub async fn regenerate(
     Json(body): Json<Manage>,
 ) -> Result<impl IntoResponse> {
     let verified = password(&s, &account, &body.current_password).await?;
-    let tx = s.db.begin().await?;
+    let tx = crate::notifications::devices::begin_change(&s.db).await?;
     platform::lock(&tx).await?;
     let id = i64::from(account.user.id);
     let mut data = load(&s, &tx, id).await?;
@@ -428,7 +431,7 @@ pub async fn disable(
     Json(body): Json<Manage>,
 ) -> Result<Json<Value>> {
     let verified = password(&s, &account, &body.current_password).await?;
-    let tx = s.db.begin().await?;
+    let tx = crate::notifications::devices::begin_change(&s.db).await?;
     platform::lock(&tx).await?;
     let id = i64::from(account.user.id);
     let mut data = load(&s, &tx, id).await?;

@@ -122,6 +122,13 @@ pub async fn reset_connection_command(
     };
     let token = secret();
     let sealed = s.vault.seal(&token, &command_aad(scope.workspace_id, id))?;
+    let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    Box::pin(crate::conversations::admission::host_free(
+        &tx,
+        scope.workspace_id,
+        id,
+    ))
+    .await?;
     hosts::Entity::update_many()
         .col_expr(hosts::Column::EnrollToken, Expr::value(sealed))
         .col_expr(
@@ -132,15 +139,16 @@ pub async fn reset_connection_command(
         .col_expr(hosts::Column::State, Expr::value("offline"))
         .filter(hosts::Column::Id.eq(id))
         .filter(hosts::Column::WorkspaceId.eq(scope.workspace_id))
-        .exec(&s.db)
+        .exec(&tx)
         .await?;
     runner_tokens::Entity::update_many()
         .col_expr(runner_tokens::Column::ExpiresAt, Expr::value(db::now() - 1))
         .filter(runner_tokens::Column::WorkspaceId.eq(scope.workspace_id))
         .filter(runner_tokens::Column::HostId.eq(id))
         .filter(runner_tokens::Column::UsedAt.eq(0_i64))
-        .exec(&s.db)
+        .exec(&tx)
         .await?;
+    tx.commit().await?;
     if let Some(cluster) = &s.cluster {
         cluster
             .revoke(&s, &id.to_string(), previous_owner.as_ref())
@@ -404,6 +412,13 @@ pub(super) async fn enrol(
         .await?;
         id
     } else {
+        let tx = crate::variables::transaction(s, workspace_id).await?;
+        Box::pin(crate::conversations::admission::host_free(
+            &tx,
+            workspace_id,
+            bound_host,
+        ))
+        .await?;
         let mut update = hosts::Entity::update_many()
             .col_expr(hosts::Column::RunnerKeyHash, Expr::value(fingerprint(&key)))
             .col_expr(hosts::Column::Os, Expr::value(hello.os.clone()))
@@ -431,9 +446,10 @@ pub(super) async fn enrol(
             } else {
                 hosts::Column::Id.eq(bound_host)
             })
-            .exec(&s.db)
+            .exec(&tx)
             .await?
             .rows_affected;
+        tx.commit().await?;
         if affected == 0 {
             // The token is spent either way: a token that survives a failed
             // binding would be a token that can be retried.
@@ -456,7 +472,7 @@ pub(super) async fn enrol(
 }
 
 /// Checks a stored key against the one host it could belong to.
-pub(super) async fn verify_key(s: &AppState, host_id: &str, key: &str) -> Result<()> {
+pub(super) async fn verify_key(s: &AppState, host_id: &str, key: &str) -> Result<hosts::Model> {
     hosts::Entity::find_by_id(i64::from(Id::reference(host_id)?))
         .filter(hosts::Column::Connection.eq("runner"))
         .filter(hosts::Column::RunnerKeyHash.ne(""))
@@ -469,7 +485,6 @@ pub(super) async fn verify_key(s: &AppState, host_id: &str, key: &str) -> Result
                 crate::i18n::Message::new("runner.credentials"),
             )
         })
-        .map(|_| ())
 }
 
 // ------------------------------------------------------------ 控制连接

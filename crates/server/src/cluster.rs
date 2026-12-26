@@ -3,7 +3,7 @@
 use crate::{
     error::{ApiError, Result},
     snowflake::Id,
-    state::AppState,
+    state::{AppState, WakeKind},
 };
 use async_nats::jetstream::{
     self,
@@ -14,7 +14,7 @@ use axum::{
     http::StatusCode,
 };
 use bytes::Bytes;
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
@@ -67,6 +67,30 @@ fn local_failed(phase: Option<&'static str>, _: axum::Error) -> ApiError {
     )
 }
 
+fn parse_conversation(payload: &[u8]) -> Option<(i64, WakeKind)> {
+    let (kind, digits) = payload.split_last()?;
+    let kind = match kind {
+        b'e' => WakeKind::Event,
+        b's' => WakeKind::State,
+        _ => return None,
+    };
+    if !(1..=19).contains(&digits.len())
+        || digits[0] == b'0'
+        || !digits.iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    Some((std::str::from_utf8(digits).ok()?.parse().ok()?, kind))
+}
+
+// Core NATS only needs to enqueue the hint. Drop it on backpressure rather
+// than blocking a turn or accumulating tasks while the broker is down.
+fn try_publish_conversation<E>(publish: impl Future<Output = std::result::Result<(), E>>) {
+    if !matches!(publish.now_or_never(), Some(Ok(()))) {
+        tracing::warn!("NATS conversation wake publish failed");
+    }
+}
+
 #[derive(Clone)]
 pub struct Cluster {
     pub client: async_nats::Client,
@@ -88,8 +112,30 @@ pub struct Owner {
     #[serde(default)]
     pub info: Option<RunnerInfo>,
 }
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct WorktreeInfo {
+    #[serde(default)]
+    pub supports_agent_worktree: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_agent_worktree_recycle: bool,
+    #[serde(default)]
+    pub supports_agent: bool,
+    #[serde(default)]
+    pub installation_id: Option<String>,
+    #[serde(default)]
+    pub registration: String,
+}
+impl WorktreeInfo {
+    fn unsupported(&self) -> bool {
+        !self.supports_agent_worktree
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RunnerInfo {
+    // Keep the original flat contract for capable peers. A forwarded Owner
+    // from an earlier node must also omit the entire unnegotiated extension.
+    #[serde(flatten, skip_serializing_if = "WorktreeInfo::unsupported")]
+    pub worktree: WorktreeInfo,
     #[serde(default)]
     pub supports_process_timezone: bool,
     #[serde(default)]
@@ -120,6 +166,10 @@ pub enum Request {
         fence: String,
         session: String,
         kind: ferry_protocol::SessionKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        installation_id: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        require_recycle: bool,
         #[serde(default)]
         resource_policy: Option<ferry_protocol::resources::ResourcePolicy>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -796,6 +846,48 @@ impl Cluster {
         Ok(())
     }
 
+    fn conversation_subject(&self) -> String {
+        format!("{}.conversation.changed", self.prefix)
+    }
+
+    pub(crate) fn publish_conversation(&self, id: i64, kind: WakeKind) {
+        if self.client.connection_state() != async_nats::connection::State::Connected {
+            // The connection itself is reported once; this runs for every output.
+            tracing::debug!("NATS conversation wake broker disconnected");
+            return;
+        }
+        let suffix = match kind {
+            WakeKind::Event => 'e',
+            WakeKind::State => 's',
+        };
+        try_publish_conversation(
+            self.client
+                .publish(self.conversation_subject(), format!("{id}{suffix}").into()),
+        );
+    }
+
+    pub async fn serve_conversations(
+        self: Arc<Self>,
+        s: AppState,
+        mut stop: tokio::sync::watch::Receiver<bool>,
+    ) {
+        tokio::select! {
+            _ = stop.changed() => {}
+            _ = async {
+                let Ok(mut changes) = self.client.subscribe(self.conversation_subject()).await else {
+                    tracing::warn!("NATS conversation wake subscription failed");
+                    return;
+                };
+                while let Some(message) = changes.next().await {
+                    if let Some((id, kind)) = parse_conversation(&message.payload) {
+                        s.wake_conversation_local(id, kind);
+                    }
+                }
+                tracing::warn!("NATS conversation wake subscription closed");
+            } => {}
+        }
+    }
+
     pub async fn serve(
         self: Arc<Self>,
         s: AppState,
@@ -899,6 +991,8 @@ impl Cluster {
                 fence,
                 session,
                 kind,
+                installation_id,
+                require_recycle,
                 resource_policy,
                 timezone,
             } => {
@@ -913,6 +1007,9 @@ impl Cluster {
                     kind,
                     resource_policy,
                     timezone.as_deref(),
+                    installation_id.as_deref(),
+                    Some(&fence),
+                    require_recycle,
                 )
                 .await?;
                 Ok(Value::Null)
@@ -1428,6 +1525,235 @@ fn append_packet(output: &mut Vec<u8>, bytes: &[u8], limit: Option<u64>) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::WakeKind::{Event, State};
+
+    #[tokio::test]
+    async fn p1_bus_local_filters_and_fans_out_without_replay() {
+        let (_dir, s) = crate::agents::tests::setup().await;
+        s.wake_conversation(7, State).await;
+        let mut a = s.subscribe_conversation(7);
+        let mut b = s.clone().subscribe_conversation(7);
+        s.wake_conversation(8, State).await;
+        s.wake_conversation(7, Event).await;
+        s.wake_conversation(7, State).await;
+        drop(s);
+        for receiver in [&mut a, &mut b] {
+            assert_eq!(receiver.recv().await, Some(Event));
+            assert_eq!(receiver.recv().await, Some(State));
+            assert_eq!(receiver.recv().await, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn p1_bus_lag_forces_state_even_when_other_rooms_fill_the_channel() {
+        let (_dir, s) = crate::agents::tests::setup().await;
+        let mut slow = s.subscribe_conversation(7);
+        let mut current = s.subscribe_conversation(7);
+        s.wake_conversation(7, Event).await;
+        for _ in 1..1024 {
+            s.wake_conversation(8, Event).await;
+        }
+        assert_eq!(current.recv().await, Some(Event));
+        s.wake_conversation(8, Event).await;
+        assert_eq!(slow.recv().await, Some(State));
+        drop(s);
+        assert_eq!(slow.recv().await, None);
+    }
+
+    #[test]
+    fn p1_bus_strict_wire_format() {
+        assert_eq!(parse_conversation(b"1e"), Some((1, Event)));
+        assert_eq!(
+            parse_conversation(b"9223372036854775807s"),
+            Some((i64::MAX, State))
+        );
+        for payload in [
+            b"".as_slice(),
+            b"s",
+            b"0e",
+            b"01s",
+            b"+1e",
+            b"-1s",
+            b" 1s",
+            b"1 e",
+            b"1",
+            b"1x",
+            b"1E",
+            b"1es",
+            b"1s\n",
+            b"\xffe",
+            b"9223372036854775808e",
+        ] {
+            assert_eq!(parse_conversation(payload), None);
+        }
+    }
+
+    #[test]
+    fn p1_bus_publish_failure_and_backpressure_do_not_wait() {
+        if capture_logs_in_child(
+            "cluster::tests::p1_bus_publish_failure_and_backpressure_do_not_wait",
+        ) {
+            return;
+        }
+        let capture = Capture::default();
+        let writer = capture.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            try_publish_conversation(std::future::ready(Err("private-test-marker")));
+            try_publish_conversation(std::future::pending::<std::result::Result<(), ()>>());
+            try_publish_conversation(std::future::ready(Ok::<_, ()>(())));
+        });
+        let logs = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            logs.matches("NATS conversation wake publish failed")
+                .count(),
+            2
+        );
+        assert!(!logs.contains("private-test-marker"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires NATS_TEST_URL pointing at an isolated JetStream server"]
+    async fn p1_bus_cross_node_without_republish() {
+        let url = std::env::var("NATS_TEST_URL").unwrap();
+        let prefix = format!("wake_test_{}", uuid::Uuid::new_v4().simple());
+        let (_dir, mut a) = crate::agents::tests::setup().await;
+        let (_other, mut b) = crate::agents::tests::setup().await;
+        for s in [&mut a, &mut b] {
+            let cluster = Cluster::connect(&url, &prefix, 1, s.db.clone())
+                .await
+                .unwrap();
+            Arc::get_mut(s).unwrap().cluster = Some(cluster);
+        }
+        let reader = b.cluster.as_ref().unwrap();
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let mut changes = b.subscribe_conversation(7);
+        // Enqueue SUB before flushing this otherwise idle connection.
+        tokio::task::yield_now().await;
+        let mut serving = Box::pin(reader.clone().serve_conversations(b.clone(), stopped));
+        assert!(futures::poll!(&mut serving).is_pending());
+        reader.client.flush().await.unwrap();
+        let task = tokio::spawn(serving);
+        let client = &a.cluster.as_ref().unwrap().client;
+        let mut wire = client
+            .subscribe(format!("{prefix}.conversation.changed"))
+            .await
+            .unwrap();
+        client.flush().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for (kind, bytes) in [(Event, b"7e"), (State, b"7s")] {
+                a.wake_conversation(7, kind).await;
+                assert_eq!(&wire.next().await.unwrap().payload[..], bytes);
+                assert_eq!(changes.recv().await, Some(kind));
+            }
+            reader.client.flush().await.unwrap();
+            stop.send(true).unwrap();
+            task.await.unwrap();
+        })
+        .await
+        .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), wire.next())
+                .await
+                .is_err()
+        );
+    }
+
+    // Wire snapshots from main fdc1936747. Compare bytes, not parsed objects:
+    // new fields (including null or false) and changes in ordering matter.
+    #[test]
+    fn worktrees_r10_ordinary_cluster_and_runner_frames_match_main() {
+        use ferry_protocol::{Control, Session, SessionKind, agent};
+        let owner_bytes = r#"{"node":"n","fence":"f","workspace":"1","info":{"supports_process_timezone":false,"supports_resource_policy":true,"supports_agent_steer":false,"supports_agent_reconnect":true,"managed":false,"installation_scope":null,"ready":true,"version":"fixture","failed_version":null,"failed_reason":null}}"#;
+        let owner: Owner = serde_json::from_str(owner_bytes).unwrap();
+        assert_eq!(serde_json::to_string(&owner).unwrap(), owner_bytes);
+        // A mixed deployment may forward an older development node's owner.
+        let mut mixed = serde_json::to_value(&owner).unwrap();
+        mixed["info"]["supports_agent"] = serde_json::json!(true);
+        mixed["info"]["supports_agent_worktree"] = serde_json::json!(false);
+        mixed["info"]["registration"] = serde_json::json!("must-not-leak");
+        mixed["info"]["installation_id"] = serde_json::json!("prior");
+        let route = SessionRoute {
+            host: "7".into(),
+            owner: serde_json::from_value(mixed).unwrap(),
+        };
+        assert_eq!(
+            serde_json::to_string(&route).unwrap(),
+            format!(r#"{{"host":"7","owner":{owner_bytes}}}"#)
+        );
+
+        let hello = r#"{"version":1,"auth":{"type":"key","host_id":"7","key":"fixture"},"hostname":"host","ip_address":"","os":"linux","arch":"x86_64","agent_version":"fixture","managed_updates":false,"supports_monitor":false,"supports_agent":true,"supports_agent_probe":true,"supports_forward":false,"supports_timezone":false,"supports_process_timezone":false,"supports_resource_policy":true,"supports_agent_tree":true,"supports_agent_steer":false,"supports_agent_reconnect":true,"supports_native_sessions":true,"timezone":""}"#;
+        let parsed: ferry_protocol::Hello = serde_json::from_str(hello).unwrap();
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), hello);
+        let policy = r#"{"http_body_bytes":null,"websocket_message_bytes":null,"cluster_message_bytes":null,"tool_request_bytes":null,"tool_response_bytes":null,"agent_native_line_bytes":null,"agent_event_bytes":null,"agent_turn_output_bytes":null,"agent_prompt_bytes":null,"agent_schema_bytes":null,"agent_tool_calls":null,"agent_tool_concurrency":null,"provider_concurrency":null,"provider_requests_per_second":null,"task_timeout_seconds":null,"preview_connections_per_entry":null,"preview_connections_per_host":null,"preview_body_bytes":null,"host_task_concurrency":null,"pipeline_concurrent_runs":null,"conversation_concurrent_runs":null,"workflow_concurrent_runs":null,"cron_concurrent_runs":null,"file_upload_bytes":null,"file_count":null,"file_total_bytes":null,"directory_entries":null,"command_output_bytes":null,"command_bytes":null,"workflow_definition_bytes":null,"workflow_pinned_bytes":null,"workflow_nodes":null,"workflow_node_executions":null,"workflow_code_bytes":null,"workflow_packet_bytes":null,"workflow_items":null,"workflow_platform_pages":null,"workflow_evaluations":null,"sandbox_memory_bytes":null,"sandbox_process_memory_bytes":null,"sandbox_timeout_ms":null,"report_input_bytes":null,"report_pages":null,"report_sections":null,"report_metrics":null,"report_concurrency":null,"report_timeout_seconds":null,"log_output_bytes":null}"#;
+        let open = Envelope {
+            expires_at: 123,
+            reply_acknowledgements: true,
+            request: Request::Open {
+                host: "7".into(),
+                fence: "f".into(),
+                session: "s".into(),
+                kind: SessionKind::Agent,
+                installation_id: None,
+                require_recycle: false,
+                resource_policy: Some(Default::default()),
+                timezone: None,
+            },
+        };
+        assert_eq!(serde_json::to_string(&open).unwrap(),r#"{"expires_at":123,"reply_acknowledgements":true,"request":{"Open":{"host":"7","fence":"f","session":"s","kind":"agent","resource_policy":POLICY}}}"#.replace("POLICY",policy));
+        let control = Control::OpenSession {
+            session: "s".into(),
+            kind: SessionKind::Agent,
+            resource_policy: Some(Default::default()),
+        };
+        assert_eq!(
+            serde_json::to_string(&control).unwrap(),
+            r#"{"type":"open_session","session":"s","kind":"agent","resource_policy":POLICY}"#
+                .replace("POLICY", policy)
+        );
+        let request = agent::Request {
+            execution: None,
+            resource_policy: Some(Default::default()),
+            binding: None,
+            runtime: agent::Runtime::Codex,
+            cwd: "/project".into(),
+            prompt: "hello".into(),
+            model: None,
+            native_session_id: None,
+            permission: agent::Permission::OnRequest,
+            timeout_seconds: 60,
+            platform_tools: false,
+            provider: None,
+            timezone: None,
+            write_workdir: false,
+        };
+        let payload=r#"{"resource_policy":POLICY,"binding":null,"runtime":"codex","cwd":"/project","prompt":"hello","model":null,"native_session_id":null,"permission":"on_request","timeout_seconds":60,"platform_tools":false}"#.replace("POLICY",policy);
+        assert_eq!(
+            serde_json::to_string(&Session::AgentStart {
+                request: request.clone()
+            })
+            .unwrap(),
+            format!(r#"{{"type":"agent_start","request":{payload}}}"#)
+        );
+        assert_eq!(
+            serde_json::to_string(&Session::AgentStartRecoverable {
+                execution: "e".into(),
+                request
+            })
+            .unwrap(),
+            format!(r#"{{"type":"agent_start_recoverable","execution":"e","request":{payload}}}"#)
+        );
+        for snapshot in [
+            r#"{"type":"agent_event","event":{"type":"text","item_id":"a","text":"reply","replace":false}}"#,
+            r#"{"type":"native_sessions","runtime":"codex","limit":50}"#,
+            r#"{"type":"native_transcript","runtime":"codex","session_id":"sample"}"#,
+        ] {
+            let frame: Session = serde_json::from_str(snapshot).unwrap();
+            assert_eq!(serde_json::to_string(&frame).unwrap(), snapshot);
+        }
+    }
 
     #[test]
     fn rpc_envelopes_keep_legacy_acknowledgement_default_and_advertise_new_receivers() {
@@ -1688,6 +2014,7 @@ mod tests {
                 secure_cookie: false,
                 bind: "127.0.0.1:0".parse().unwrap(),
                 vault: crate::vault::Vault::open(dir.path(), false).unwrap(),
+                conversation_changed: Default::default(),
                 host_monitor: Default::default(),
                 geoip: Default::default(),
                 scheduler: Default::default(),
@@ -1716,6 +2043,8 @@ mod tests {
             fence: "fixture".into(),
             session: "x".repeat(size),
             kind: ferry_protocol::SessionKind::Agent,
+            installation_id: None,
+            require_recycle: false,
             resource_policy: None,
             timezone: None,
         };
@@ -1924,6 +2253,7 @@ mod tests {
                 secure_cookie: false,
                 bind: "127.0.0.1:0".parse().unwrap(),
                 vault: crate::vault::Vault::open(dir.path(), false).unwrap(),
+                conversation_changed: Default::default(),
                 host_monitor: Default::default(),
                 geoip: Default::default(),
                 scheduler: Default::default(),

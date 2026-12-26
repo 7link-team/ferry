@@ -1112,6 +1112,7 @@ async fn on_runner(
         platform_tools: true,
         provider: provider.clone(),
         timezone: timezone.clone(),
+        execution: None,
         write_workdir: files.is_some(),
     };
     if files.is_some() {

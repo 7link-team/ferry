@@ -53,45 +53,32 @@ async fn control(s: AppState, mut socket: Socket) {
         .await;
     }
 
-    let authenticated = match &hello.auth {
-        wire::Auth::Enroll { token } => enrol(&s, &hello, token)
-            .await
-            .map(|(id, key)| (id, Some(key))),
-        wire::Auth::Key { host_id, key } => verify_key(&s, host_id, key)
-            .await
-            .map(|()| (host_id.clone(), None)),
+    let (host_id, credential) = match &hello.auth {
+        wire::Auth::Enroll { token } => match enrol(&s, &hello, token).await {
+            Ok(pair) => pair,
+            Err(error) => return authentication_failure(&mut socket, &error).await,
+        },
+        wire::Auth::Key { host_id, key } => (host_id.clone(), key.clone()),
     };
-    let (host_id, key) = match authenticated {
-        Ok(value) => value,
+    // Keep the registration that actually authenticated this connection. A
+    // separate host lookup could pick up a concurrently rotated credential.
+    let row = match verify_key(&s, &host_id, &credential).await {
+        Ok(row) => row,
         Err(error) => return authentication_failure(&mut socket, &error).await,
     };
-    if let Some(key) = key.as_deref() {
-        if let Err(error) = verify_key(&s, &host_id, key).await {
-            return authentication_failure(&mut socket, &error).await;
-        }
-    }
-
     let row_id = match host_id.parse::<Id>() {
         Ok(id) => id,
         Err(_) => return reject(&mut socket, &runner_extra("runnerExtra.hostIdInvalid")).await,
     };
-    let row = match hosts::Entity::find_by_id(i64::from(row_id))
-        .one(&s.db)
-        .await
-    {
-        Ok(Some(row)) => row,
-        Ok(None) => return reject(&mut socket, &runner_extra("runnerExtra.hostUnavailable")).await,
-        Err(error) => return authentication_failure(&mut socket, &error.into()).await,
-    };
     // Deliver the newly issued key before attempting a transient cluster lease.
     // A closed socket is retryable by existing Runners; Rejected is permanent.
-    let enrolling = key.is_some();
+    let enrolling = matches!(hello.auth, wire::Auth::Enroll { .. });
     if enrolling
         && send_frame(
             &mut socket,
             &wire::Control::Welcome {
                 host_id: host_id.clone(),
-                key: key.clone(),
+                key: Some(credential),
                 heartbeat_seconds: HEARTBEAT_SECONDS,
                 metrics_seconds: METRICS_SECONDS,
             },
@@ -226,6 +213,9 @@ async fn control(s: AppState, mut socket: Socket) {
         supports_resource_policy: hello.supports_resource_policy,
         supports_agent_steer: hello.supports_agent_steer,
         supports_agent_reconnect: hello.supports_agent_reconnect,
+        supports_agent_worktree: hello.supports_agent_worktree,
+        supports_agent_worktree_recycle: hello.supports_agent_worktree_recycle,
+        installation_id: hello.installation_id.clone(),
         supports_native_sessions: hello.supports_native_sessions,
         version: hello.agent_version.clone(),
         ready: std::sync::atomic::AtomicBool::new(!hello.managed_updates),
@@ -285,17 +275,13 @@ async fn control(s: AppState, mut socket: Socket) {
             .await;
     }
     tracing::info!(%host_id, hostname = %hello.hostname, "runner 控制连接已建立");
-    // Turns waiting for a host retry now rather than at the next sweep.
-    if let Err(error) = crate::conversations::run::resume_waiting(&s.db).await {
-        tracing::warn!(error = %error.1, "Cannot retry turns waiting for a host");
-    }
-
     pump_control(
         &s,
         &host_id,
         socket,
         inbox,
         disconnect_rx,
+        row.workspace_id.into(),
         registration.clone(),
     )
     .await;
@@ -358,12 +344,103 @@ fn metrics_json(
     .to_string()
 }
 
+impl Live {
+    pub(super) fn cluster_info(&self) -> crate::cluster::RunnerInfo {
+        let worktree = if self.supports_agent_worktree {
+            crate::cluster::WorktreeInfo {
+                supports_agent_worktree: true,
+                supports_agent_worktree_recycle: self.supports_agent_worktree_recycle,
+                supports_agent: self.supports_agent,
+                installation_id: self.installation_id.clone(),
+                registration: self.key_hash.clone(),
+            }
+        } else {
+            Default::default()
+        };
+        crate::cluster::RunnerInfo {
+            worktree,
+            supports_resource_policy: self.supports_resource_policy,
+            supports_agent_steer: self.supports_agent_steer,
+            supports_agent_reconnect: self.supports_agent_reconnect,
+            supports_process_timezone: self.supports_process_timezone,
+            managed: self.managed,
+            installation_scope: self.installation_scope.clone(),
+            ready: self.ready.load(std::sync::atomic::Ordering::Acquire),
+            version: self.version.clone(),
+            failed_version: self
+                .failed_version
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone(),
+            failed_reason: self
+                .failed_reason
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone(),
+        }
+    }
+}
+
+// The first lease renewal must finish before any recovery SQL. Dropping the
+// set on pump exit aborts the worker even when it is waiting for a DB lock.
+async fn start_recovery(
+    renew: &mut tokio::time::Interval,
+    first_renewal: impl Future<Output = bool>,
+    mut disconnect: watch::Receiver<bool>,
+    work: impl Future<Output = ()> + Send + 'static,
+) -> Option<tokio::task::JoinSet<()>> {
+    renew.tick().await;
+    if !first_renewal.await {
+        return None;
+    }
+    let mut tasks = tokio::task::JoinSet::new();
+    tasks.spawn(async move {
+        tokio::select! {
+            biased;
+            _ = disconnect.changed() => (),
+            _ = work => (),
+        }
+    });
+    Some(tasks)
+}
+
+async fn renew_control(s: &AppState, host_id: &str, row_id: Id, registration: &Live) -> bool {
+    let Some(cluster) = &s.cluster else {
+        return true;
+    };
+
+    if !matches!(
+        hosts::Entity::find_by_id(i64::from(row_id))
+            .filter(hosts::Column::RunnerKeyHash.eq(&registration.key_hash))
+            .one(&s.db)
+            .await,
+        Ok(Some(_))
+    ) {
+        return false;
+    }
+
+    let mut owner = registration.owner.as_ref().unwrap().clone();
+    owner.info = Some(registration.cluster_info());
+    let revision = registration
+        .owner_revision
+        .load(std::sync::atomic::Ordering::Acquire);
+    match cluster.renew_owner(s, host_id, &owner, revision).await {
+        Ok(revision) => registration
+            .owner_revision
+            .store(revision, std::sync::atomic::Ordering::Release),
+        Err(_) => return false,
+    }
+
+    true
+}
+
 async fn pump_control(
     s: &AppState,
     host_id: &str,
     mut socket: Socket,
     mut inbox: mpsc::Receiver<wire::Control>,
     mut disconnect: watch::Receiver<bool>,
+    workspace_id: Id,
     registration: Arc<Live>,
 ) {
     let Ok(row_id) = host_id.parse::<Id>() else {
@@ -390,19 +467,52 @@ async fn pump_control(
     } else {
         None
     };
+    let recovery = {
+        let s = s.clone();
+        let host_id = host_id.to_owned();
+        let registration = registration.clone();
+        async move {
+            let current = || {
+                live()
+                    .get(&host_id)
+                    .is_some_and(|cur| Arc::ptr_eq(cur, &registration))
+            };
+            if !current() {
+                return;
+            }
+            if let Err(error) = Box::pin(crate::conversations::admission::reconnect(
+                &s,
+                workspace_id,
+                row_id,
+                &registration.key_hash,
+                registration.installation_id.as_deref(),
+                registration.owner.as_ref().map(|o| o.fence.as_str()),
+                &current,
+            ))
+            .await
+            {
+                tracing::warn!(error=%error.1,"Cannot verify worktree installation");
+            }
+            if let Err(error) = crate::conversations::run::resume_waiting_while(&s, current).await {
+                tracing::warn!(error = %error.1, "Cannot retry turns waiting for a host");
+            }
+        }
+    };
+    let Some(recovery_tasks) = start_recovery(
+        &mut renew,
+        renew_control(s, host_id, row_id, &registration),
+        disconnect.clone(),
+        recovery,
+    )
+    .await
+    else {
+        return;
+    };
     loop {
         tokio::select! {
             _ = async { match &mut revoked {Some(revoked)=>{loop {let notice=revoked.next().await;if notice.is_none_or(|notice|registration.owner.as_ref().is_some_and(|owner|notice.payload.as_ref()==owner.fence.as_bytes())) {break;}}},None=>std::future::pending().await} } => break,
             _ = renew.tick(), if s.cluster.is_some() => {
-                if !matches!(hosts::Entity::find_by_id(i64::from(row_id)).filter(hosts::Column::RunnerKeyHash.eq(&registration.key_hash)).one(&s.db).await,Ok(Some(_))) {break;}
-                let cluster=s.cluster.as_ref().unwrap();
-                let mut owner=registration.owner.as_ref().unwrap().clone();
-                owner.info=Some(crate::cluster::RunnerInfo {supports_resource_policy:registration.supports_resource_policy,supports_agent_steer:registration.supports_agent_steer,supports_agent_reconnect:registration.supports_agent_reconnect,supports_process_timezone:registration.supports_process_timezone,managed:registration.managed,installation_scope:registration.installation_scope.clone(),ready:registration.ready.load(std::sync::atomic::Ordering::Acquire), version:registration.version.clone(), failed_version:registration.failed_version.lock().unwrap_or_else(|error|error.into_inner()).clone(), failed_reason:registration.failed_reason.lock().unwrap_or_else(|error|error.into_inner()).clone()});
-                let revision=registration.owner_revision.load(std::sync::atomic::Ordering::Acquire);
-                match cluster.renew_owner(s,host_id,&owner,revision).await {
-                    Ok(revision)=>registration.owner_revision.store(revision,std::sync::atomic::Ordering::Release),
-                    Err(_)=>break,
-                }
+                if !renew_control(s, host_id, row_id, &registration).await { break; }
             },
             _ = disconnect.changed() => {
                 tracing::info!(%host_id, "runner 控制连接收到重置通知");
@@ -522,12 +632,124 @@ async fn pump_control(
             }
         }
     }
+    drop(recovery_tasks);
     let _ = socket.send(Message::Close(None)).await;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn worktrees_first_renewal_precedes_locked_recovery_and_replacement_stops_it() {
+        use crate::entities::ai_turns as turns;
+        use sea_orm::PaginatorTrait;
+        let (_dir, s, _) = crate::conversations::waiting_fixture(205).await;
+        let lock = crate::variables::transaction(&s, Id::from(1))
+            .await
+            .unwrap();
+        let (replace, disconnect) = watch::channel(false);
+        let (entered, started) = oneshot::channel();
+        let mut renewed = false;
+        let state = s.clone();
+        // SQLite has one writer. Observe entry into the renewal callback while
+        // the workspace transaction still holds the only connection.
+        let mut task = tokio::time::timeout(
+            crate::cluster::RENEW_EVERY,
+            start_recovery(
+                &mut tokio::time::interval(crate::cluster::RENEW_EVERY),
+                async {
+                    renewed = true;
+                    true
+                },
+                disconnect,
+                async move {
+                    entered.send(()).unwrap();
+                    crate::conversations::run::resume_waiting(&state)
+                        .await
+                        .unwrap();
+                },
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(renewed);
+        tokio::time::timeout(crate::cluster::RENEW_EVERY, started)
+            .await
+            .unwrap()
+            .unwrap();
+        replace.send(true).unwrap();
+        tokio::time::timeout(crate::cluster::RENEW_EVERY, task.join_next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        lock.rollback().await.unwrap();
+        assert_eq!(
+            turns::Entity::find()
+                .filter(turns::Column::State.eq("waiting"))
+                .count(&s.db)
+                .await
+                .unwrap(),
+            205
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires NATS_TEST_URL pointing at an isolated JetStream server"]
+    async fn worktrees_first_renewal_advances_owner_before_backlog() {
+        let (_dir, s, _) = crate::conversations::waiting_fixture(205).await;
+        let url = std::env::var("NATS_TEST_URL").unwrap();
+        let prefix = format!("test_{}", uuid::Uuid::new_v4().simple());
+        let cluster = crate::cluster::Cluster::connect(&url, &prefix, 1, s.db.clone())
+            .await
+            .unwrap();
+        let (owner, revision) = cluster
+            .acquire_owner(&s, "1", 1.into(), secret())
+            .await
+            .unwrap();
+        let lock = crate::variables::transaction(&s, 1.into()).await.unwrap();
+        let (_keep, disconnect) = watch::channel(false);
+        let (attempt, attempted) = oneshot::channel();
+        let state = s.clone();
+        let mut next = revision;
+        let mut tick = tokio::time::interval(crate::cluster::RENEW_EVERY);
+        let start = start_recovery(
+            &mut tick,
+            async {
+                attempt.send(()).unwrap();
+                next = cluster
+                    .renew_owner(&s, "1", &owner, revision)
+                    .await
+                    .unwrap();
+                next > revision
+            },
+            disconnect,
+            async move {
+                assert_eq!(
+                    crate::conversations::run::resume_waiting(&state)
+                        .await
+                        .unwrap(),
+                    205
+                );
+            },
+        );
+        // SQLite serializes all writers. Release its writer only once the
+        // renewal has been polled, so any preceding recovery SQL deadlocks.
+        let mut tasks = tokio::time::timeout(crate::cluster::RENEW_EVERY, async {
+            let (tasks, ()) = tokio::join!(start, async {
+                attempted.await.unwrap();
+                lock.rollback().await.unwrap();
+            });
+            tasks.unwrap()
+        })
+        .await
+        .unwrap();
+        assert!(next > revision);
+        tasks.join_next().await.unwrap().unwrap();
+        cluster.release("1", next).await;
+    }
 
     #[test]
     fn metrics_stay_inside_the_column_they_are_stored_in() {

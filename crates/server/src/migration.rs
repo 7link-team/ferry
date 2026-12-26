@@ -23,6 +23,7 @@ mod chat_interactions;
 mod chat_messages;
 mod chat_reminders;
 mod collaboration_goals;
+pub(crate) mod conversation_worktrees;
 mod conversations;
 mod deploy_specs;
 mod deployment_failover;
@@ -46,6 +47,7 @@ mod model_host_mode;
 mod model_hosts;
 mod monitoring;
 mod notification_center;
+mod notification_service;
 mod plan_versions;
 mod planning;
 mod platform_conversation;
@@ -127,6 +129,12 @@ fn long_text(name: &str, backend: DbBackend) -> ColumnDef {
 }
 
 pub struct Migrator;
+
+pub(crate) async fn migrate_and_verify(db: &sea_orm::DatabaseConnection) -> Result<(), DbErr> {
+    Migrator::up(db, None).await?;
+    // A recorded migration can predate the final CHECK constraints.
+    conversation_worktrees::verify_installed(db).await
+}
 
 #[cfg(test)]
 mod lock_tests;
@@ -287,6 +295,8 @@ impl MigratorTrait for Migrator {
             Box::new(work_item_import_instances::Migration),
             Box::new(collaboration_goals::Migration),
             Box::new(login_records::Migration),
+            Box::new(notification_service::Migration),
+            Box::new(conversation_worktrees::Migration),
         ]
     }
 }

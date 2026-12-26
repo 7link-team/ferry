@@ -20,7 +20,7 @@ export function KindChoice({ value, onChange, disabled }: { value: string; onCha
   </div>;
 }
 
-interface Row { id: string; name: string; avatar?: AvatarValue | null; runtime?: string; model?: string; role?: string }
+interface Row { id: string; name: string; avatar?: AvatarValue | null; runtime?: string; model?: string; role?: string; host_id?: string; state?: string }
 
 /** Every page of a list, for pickers that show the whole roster. */
 async function everything(workspace: string, resource: string, conditions: Record<string, string>) {
@@ -32,7 +32,7 @@ async function everything(workspace: string, resource: string, conditions: Recor
   }
 }
 
-function useRoster(workspace: string, resource: string, conditions: Record<string, string>) {
+export function useRoster(workspace: string, resource: string, conditions: Record<string, string>) {
   const [rows, setRows] = useState<Row[] | null>(null);
   const [error, setError] = useState("");
   const key = JSON.stringify(conditions);
