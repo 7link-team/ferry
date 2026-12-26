@@ -280,7 +280,7 @@ async fn platform_call_with_slots(
             display["_sealed"] = json!(sealed);
             let mode=super::approval::mode(&execution.config)?;
             let automatic=super::approval::automatic(&mode,&call);
-            append_with_policy(&s,&row,&owner,Event::Approval { request_id:request_id.clone(), tool:"ferry_request".into(), input:display },!automatic).await?;
+            append_with_policy(&s,&row,&owner,Event::Approval { parent_item_id:None, request_id:request_id.clone(), tool:"ferry_request".into(), input:display },!automatic).await?;
             if automatic {
                 super::approval::decide_automatically(&s,&row,&owner,&request_id,&mode).await?;
                 approved=Some(true);
@@ -965,6 +965,37 @@ async fn persist_event(
     public_event: Value,
     manual: bool,
 ) -> Result<Option<String>> {
+    // Older peers can decode this as a tool. Store it as an expiry, so it
+    // neither creates a second step nor pretends a decision was delivered.
+    let mut public_event = public_event;
+    if let Event::Tool {
+        item_id,
+        name,
+        state,
+        parent_item_id,
+        ..
+    } = &event
+        && name == "approval"
+        && state == "expired"
+    {
+        let mut decisions: Value =
+            serde_json::from_str(&current.decisions).map_err(|_| invalid())?;
+        let item = decisions.get_mut(item_id).ok_or_else(invalid)?;
+        if !matches!(
+            item["tool"].as_str(),
+            Some("item/commandExecution/requestApproval" | "item/fileChange/requestApproval")
+        ) || item["parent_item_id"].as_str() != parent_item_id.as_deref()
+            || item["sent"] == true
+        {
+            return Err(invalid());
+        }
+        if item["decision"].is_null() {
+            item["ended_undecided"] = json!(true);
+        }
+        item["resolved"] = json!("dismissed");
+        current.decisions = decisions.to_string();
+        public_event = json!({"type":"approval_expired","request_id":public_event["item_id"],"parent_item_id":public_event["parent_item_id"]});
+    }
     let payload = serde_json::to_string(&public_event).map_err(|_| invalid())?;
     let event_id = s.next_id()?;
     let mut approval = None;
@@ -996,6 +1027,7 @@ async fn persist_event(
             current.candidate_session = native_session_id.clone()
         }
         Event::Approval {
+            parent_item_id,
             request_id,
             tool,
             input,
@@ -1010,6 +1042,9 @@ async fn persist_event(
             }
             decisions[request_id] =
                 json!({"tool":tool,"input":input,"decision":null,"dispatching":false,"sent":false});
+            if let Some(parent) = parent_item_id {
+                decisions[request_id]["parent_item_id"] = json!(parent);
+            }
             // YOLO covers the CLI's own commands and edits too, not only platform
             // calls; questions to the user and platform calls keep their own paths.
             if !tool.starts_with("ferry_") {
@@ -1103,7 +1138,7 @@ pub(super) async fn heartbeat(
     if !cancel {
         for (id, item) in decisions.as_object_mut().ok_or_else(invalid)? {
             if let Some(allow) = item["decision"].as_bool() {
-                if item["dispatching"] == false {
+                if item["dispatching"] == false && !item["resolved"].is_string() {
                     item["dispatching"] = json!(true);
                     inputs.push(Input::Decision {
                         request_id: id.clone(),

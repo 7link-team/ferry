@@ -124,7 +124,7 @@ fn waiting(turn: &turns::Model) -> Value {
     let decisions: Value = serde_json::from_str(&turn.decisions).unwrap_or(Value::Null);
     let mut out = Value::Null;
     for decision in decisions.as_object().into_iter().flat_map(|m| m.values()) {
-        if decision["decision"].is_null() {
+        if decision["decision"].is_null() && !decision["resolved"].is_string() {
             if decision["tool"] == "ferry_ask_user" {
                 return json!("question");
             }
@@ -294,10 +294,12 @@ async fn nodes(
             .order
             .iter()
             .filter(|tool| {
-                steps
-                    .tools
-                    .values()
-                    .any(|t| t.parent.as_ref() == Some(*tool))
+                (steps.tools[*tool].name == "Agent"
+                    && steps.tools[*tool].input["subagent_type"].is_string())
+                    || steps
+                        .tools
+                        .values()
+                        .any(|t| t.parent.as_ref() == Some(*tool))
             })
             .collect();
         for tool in parents {
@@ -309,7 +311,7 @@ async fn nodes(
             out.push(json!({
                 "id": format!("sub:{}:{}", Id::from(f.turn.id), tool),
                 "kind": "subagent",
-                "parent": id,
+                "parent": call.parent.as_ref().filter(|p| steps.tools.contains_key(*p)).map_or_else(|| id.clone(), |p| format!("sub:{}:{}", Id::from(f.turn.id), p)),
                 "root_message_id": Id::from(f.root),
                 "turn_id": Id::from(f.turn.id),
                 "agent_name": name,

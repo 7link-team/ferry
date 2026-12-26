@@ -390,6 +390,16 @@ it("tells other members whose approval is awaited instead of offering buttons", 
   expect(host.querySelector("[data-pending-banner]")).toBeNull();
 });
 
+it("keeps only the live approval actionable after a child request expires", async () => {
+  const child = { ...createWorkflow, tool: "item/fileChange/requestApproval", input: {}, ended_undecided: true, resolved: "dismissed" };
+  const row = conversation([turn("10", { decisions: { child, main: createWorkflow } })], [chat("9", "user", "10")]);
+  vi.spyOn(apiModule, "api").mockImplementation(async (path) =>
+    (/\/(events|live)\?|\/runs$/.test(String(path)) ? { items: [], next: 0, has_more: false } : structuredClone(row)) as never);
+  await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
+  expect(host.querySelector('[data-pending-decision="main"]')).not.toBeNull();
+  expect(host.querySelector('[data-pending-decision="child"], [data-ended-decision="child"]')).toBeNull();
+});
+
 it("filters to turns needing action and continues an approval left when the reply ended", async () => {
   const ended = { ...createWorkflow, ended_undecided: true };
   let row = conversation(

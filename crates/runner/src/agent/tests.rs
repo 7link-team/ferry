@@ -1875,6 +1875,188 @@ fn steer_before_the_cli_is_ready_is_held_and_written_once_ready() {
     assert_eq!(sent.len(), 1, "{writes:?}");
 }
 
+// Sanitized Codex 0.179 capture. The wait call has no receivers.
+#[test]
+fn codex_subagent_replay() {
+    let mut p = codex();
+    let mut events = Vec::new();
+    let mut done = None;
+    for line in include_str!("fixtures/codex-subagent.jsonl").lines() {
+        assert!(done.is_none());
+        let step = p.receive(serde_json::from_str(line).unwrap()).unwrap();
+        done = step.done;
+        events.extend(step.events);
+    }
+    assert!(matches!(done, Some(Outcome::Completed)));
+    assert_eq!(p.usage().unwrap().input_tokens, 10);
+    let events = serde_json::to_value(events).unwrap();
+    let events = events.as_array().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| e["type"] == "approval" && e["parent_item_id"] == "spawn")
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| e["item_id"] == "cmd" && e["parent_item_id"] == "spawn")
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| e["item_id"] == "subagent-completed-turn-b")
+    );
+    let spawn: Vec<_> = events.iter().filter(|e| e["item_id"] == "spawn").collect();
+    assert_eq!(spawn.len(), 2);
+    assert_eq!(spawn[0]["input"]["subagent_type"], "worker");
+    assert_eq!(spawn[0]["state"], "running");
+    assert_eq!(spawn[1]["state"], "finished");
+}
+
+fn codex_with_child() -> protocol::Protocol {
+    let mut p = codex();
+    for line in include_str!("fixtures/codex-subagent.jsonl")
+        .lines()
+        .take(3)
+    {
+        p.receive(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    p
+}
+
+fn codex_file_request(p: &mut protocol::Protocol, id: i64, thread: &str, turn: &str) -> Input {
+    let step = p
+        .receive(json!({"id":id,"method":"item/fileChange/requestApproval",
+        "params":{"threadId":thread,"turnId":turn,"itemId":"edit"}}))
+        .unwrap();
+    let Event::Approval { request_id, .. } = &step.events[0] else {
+        panic!()
+    };
+    Input::Decision {
+        request_id: request_id.clone(),
+        allow: true,
+    }
+}
+
+#[test]
+fn codex_subagent_pending_requests_are_scoped_to_thread_and_native_id() {
+    let mut p = codex_with_child();
+    let main = codex_file_request(&mut p, 1, "thread-a", "turn-a");
+    let first = codex_file_request(&mut p, 2, "child", "turn-b");
+    let second = codex_file_request(&mut p, 3, "child", "turn-b");
+    for id in [1, 2] {
+        let step = p.receive(json!({"method":"serverRequest/resolved","params":{"threadId":"child","requestId":id}})).unwrap();
+        assert_eq!(step.events.len(), usize::from(id == 2));
+    }
+    assert!(p.input(first).is_err());
+    assert_eq!(
+        p.input(second).unwrap().writes[0],
+        json!({"id":3,"result":{"decision":"accept"}})
+    );
+    let end = json!({"method":"turn/completed","params":{"threadId":"thread-a","turn":{"id":"turn-a","status":"completed"}}});
+    assert!(
+        p.receive(end.clone())
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("unresolved approvals")
+    );
+    assert_eq!(p.input(main).unwrap().writes[0]["id"], 1);
+    assert!(matches!(
+        p.receive(end).unwrap().done,
+        Some(Outcome::Completed)
+    ));
+}
+
+#[test]
+fn codex_subagent_end_expires_only_its_approval() {
+    for status in ["completed", "failed", "interrupted"] {
+        let mut p = codex_with_child();
+        let main = codex_file_request(&mut p, 1, "thread-a", "turn-a");
+        let child = codex_file_request(&mut p, 2, "child", "turn-b");
+        let step = p.receive(json!({"method":"turn/completed","params":{"threadId":"child","turn":{"id":"turn-b","status":status}}})).unwrap();
+        assert!(step.done.is_none());
+        assert!(
+            matches!(&step.events[0], Event::Tool {state, item_id, ..} if state == "expired" && item_id == "invocation-a:2")
+        );
+        let Input::Decision { ref request_id, .. } = child else {
+            panic!()
+        };
+        assert!(p.stale_codex_decision(request_id));
+        assert!(p.input(child).is_err());
+        assert_eq!(p.input(main).unwrap().writes[0]["id"], 1);
+        assert!(matches!(p.receive(json!({"method":"turn/completed","params":{"threadId":"thread-a","turn":{"id":"turn-a","status":"completed"}}})).unwrap().done, Some(Outcome::Completed)));
+    }
+}
+
+#[test]
+fn codex_subagent_checks_turn_and_refuses_unsupported_requests() {
+    let mut p = codex_with_child();
+    for (thread, turn) in [("child", "turn-a"), ("unknown", "turn-b")] {
+        assert!(p.receive(json!({"id":9,"method":"item/fileChange/requestApproval","params":{"threadId":thread,"turnId":turn}})).is_err());
+    }
+    let step = p.receive(json!({"id":"unsupported","method":"item/permissions/requestApproval","params":{"threadId":"child","turnId":"turn-b"}})).unwrap();
+    assert_eq!(step.writes[0]["id"], "unsupported");
+    assert!(step.writes[0]["error"].is_object());
+    let mut request = json!({"id":"cmd","method":"item/commandExecution/requestApproval","params":{"threadId":"child","turnId":"turn-b","availableDecisions":["acceptForSession"]}});
+    assert!(p.receive(request.clone()).is_err());
+    request["params"]["availableDecisions"] = json!(["accept", "cancel"]);
+    let step = p.receive(request).unwrap();
+    let Event::Approval { request_id, .. } = &step.events[0] else {
+        panic!()
+    };
+    let response = p
+        .input(Input::Decision {
+            request_id: request_id.clone(),
+            allow: false,
+        })
+        .unwrap();
+    assert_eq!(
+        response.writes[0],
+        json!({"id":"cmd","result":{"decision":"decline"}}),
+        "cancel would interrupt the whole turn"
+    );
+}
+
+#[test]
+fn codex_subagent_of_an_earlier_turn_is_known_once_messaged() {
+    let mut p = codex();
+    let step = p.receive(json!({"method":"item/started","params":{"threadId":"thread-a","turnId":"turn-a","item":{"type":"subAgentActivity","kind":"interacted","id":"message","agentThreadId":"old","agentPath":"/root/old"}}})).unwrap();
+    assert!(
+        matches!(&step.events[0], Event::Tool {item_id, state, ..} if item_id == "message" && state == "running")
+    );
+    p.receive(json!({"method":"turn/started","params":{"threadId":"old","turn":{"id":"turn-o"}}}))
+        .unwrap();
+}
+
+#[test]
+fn codex_main_turn_can_end_before_its_subagent() {
+    let mut p = codex_with_child();
+    codex_file_request(&mut p, 2, "child", "turn-b");
+    let step = p.receive(json!({"method":"turn/completed","params":{"threadId":"thread-a","turn":{"id":"turn-a","status":"completed"}}})).unwrap();
+    assert!(matches!(step.done, Some(Outcome::Completed)));
+    assert!(matches!(&step.events[0], Event::Tool {state, ..} if state == "expired"));
+    assert!(
+        matches!(&step.events[1], Event::Tool {item_id, state, ..} if item_id == "spawn" && state == "cancelled")
+    );
+}
+
+#[test]
+fn codex_subagent_nested_spawn_survives_wait() {
+    let mut p = codex_with_child();
+    let spawn = p.receive(json!({"method":"item/started","params":{"threadId":"child","turnId":"turn-b","item":{"type":"subAgentActivity","kind":"started","id":"nested","agentThreadId":"leaf","agentPath":"/root/worker/leaf"}}})).unwrap();
+    assert!(
+        matches!(&spawn.events[0],Event::Tool {parent_item_id:Some(parent), ..} if parent=="spawn")
+    );
+    p.receive(json!({"method":"turn/started","params":{"threadId":"leaf","turn":{"id":"turn-c"}}}))
+        .unwrap();
+    p.receive(json!({"method":"item/started","params":{"threadId":"child","turnId":"turn-b","item":{"type":"collabAgentToolCall","tool":"wait","id":"wait","receiverThreadIds":["leaf"]}}})).unwrap();
+    let step = p.receive(json!({"id":11,"method":"item/fileChange/requestApproval","params":{"threadId":"leaf","turnId":"turn-c"}})).unwrap();
+    assert!(
+        matches!(&step.events[0],Event::Approval {parent_item_id:Some(parent), ..} if parent=="nested")
+    );
+}
+
 fn codex_fixture() -> (protocol::Protocol, Vec<Event>) {
     let mut p = codex();
     let mut events = Vec::new();

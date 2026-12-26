@@ -1297,6 +1297,7 @@ async fn an_approval_request_or_an_unfinished_run_fails_the_node() {
     let fixture = Fixture::new().await;
     fixture.script(vec![
         AgentStep::Event(Event::Approval {
+            parent_item_id: None,
             request_id: "a".into(),
             tool: "shell".into(),
             input: json!({}),

@@ -1630,6 +1630,7 @@ async fn worktrees_r7_frozen_denial_archive_and_unknown_occupancy() {
         &row,
         &owner,
         ferry_protocol::agent::Event::Approval {
+            parent_item_id: None,
             request_id: "pending".into(),
             tool: "Write".into(),
             input: json!({}),

@@ -42,6 +42,28 @@ pub(super) struct Step {
     pub done: Option<Outcome>,
 }
 
+struct CodexChild {
+    spawn: String,
+    turn: Option<String>,
+    // Legacy collab calls have their own completion events.
+    name: Option<String>,
+    parent: Option<String>,
+}
+
+impl CodexChild {
+    fn activity(&self, state: &str) -> Option<Event> {
+        Some(Event::Tool {
+            item_id: self.spawn.clone(),
+            name: "Agent".into(),
+            input: Some(json!({"subagent_type": self.name.as_ref()?})),
+            parent_item_id: self.parent.clone(),
+            state: state.into(),
+            duration_ms: None,
+            output: None,
+        })
+    }
+}
+
 struct Pending {
     native_id: Value,
     input: Value,
@@ -57,8 +79,8 @@ pub(super) struct Protocol {
     streamed: HashMap<String, String>,
     /// Tools in flight: when each started and its name, for completion events.
     started: HashMap<String, (std::time::Instant, String)>,
-    /// Codex sub-agent threads, each mapped to the collab call that spawned it.
-    codex_children: HashMap<String, String>,
+    /// Codex sub-agent threads, each mapped to the call that spawned it.
+    codex_children: HashMap<String, CodexChild>,
     /// Thinking blocks seen so far: each becomes its own step.
     thoughts: u64,
     next_steer: u64,
@@ -148,6 +170,10 @@ impl Protocol {
         }
     }
 
+    pub(super) fn stale_codex_decision(&self, request_id: &str) -> bool {
+        self.request.runtime == Runtime::Codex && !self.pending.contains_key(request_id)
+    }
+
     pub fn input(&mut self, input: Input) -> Result<Step> {
         let (request_id, allow) = match input {
             Input::Decision { request_id, allow } => (request_id, allow),
@@ -160,6 +186,8 @@ impl Protocol {
             .ok_or_else(|| anyhow::anyhow!("unknown or expired approval request"))?;
         let response = match self.request.runtime {
             Runtime::Codex => {
+                // "cancel" would also interrupt the turn. Codex accepts "decline"
+                // even when availableDecisions does not list it.
                 json!({"id":pending.native_id,"result":{"decision":if allow {"accept"} else {"decline"}}})
             }
             Runtime::Claude => json!({"type":"control_response","response":{"subtype":"success",
@@ -217,6 +245,7 @@ impl Protocol {
         );
         Ok(Step {
             events: vec![Event::Approval {
+                parent_item_id: self.codex_parent(&input),
                 request_id,
                 tool: tool.into(),
                 input,
@@ -321,6 +350,34 @@ impl Protocol {
         })
     }
 
+    fn codex_parent(&self, params: &Value) -> Option<String> {
+        Some(
+            self.codex_children
+                .get(params["threadId"].as_str()?)?
+                .spawn
+                .clone(),
+        )
+    }
+
+    fn expire_codex(&mut self, thread: &str, request: Option<&Value>) -> Step {
+        let mut step = Step::default();
+        let parent = self
+            .codex_children
+            .get(thread)
+            .map(|child| child.spawn.clone());
+        self.pending.retain(|id, pending| {
+            if pending.input["threadId"] == thread
+                && request.is_none_or(|r| r == &pending.native_id)
+            {
+                step.events
+                    .push(Event::approval_expired(id.clone(), parent.clone()));
+                return false;
+            }
+            true
+        });
+        step
+    }
+
     /// One Codex item notification, on the main thread or a sub-agent's.
     fn codex_item(&mut self, method: &str, params: &Value) -> Result<Step> {
         let mut step = Step::default();
@@ -367,10 +424,42 @@ impl Protocol {
             }
             return Ok(step);
         }
-        if kind == "collabAgentToolCall" {
-            for thread in item["receiverThreadIds"].as_array().into_iter().flatten() {
-                if let Some(thread) = thread.as_str() {
-                    self.codex_children.insert(thread.into(), id.into());
+        // A resumed session can message a sub-agent an earlier turn spawned, so
+        // the first call that names a thread owns it, whichever call that is.
+        if matches!(kind, "subAgentActivity" | "collabAgentToolCall") {
+            let activity = kind == "subAgentActivity";
+            if activity && !matches!(item["kind"].as_str(), Some("started" | "interacted")) {
+                return Ok(step);
+            }
+            let parent = self.codex_parent(params);
+            let threads = if activity {
+                std::slice::from_ref(&item["agentThreadId"])
+            } else {
+                item["receiverThreadIds"]
+                    .as_array()
+                    .map_or(&[][..], Vec::as_slice)
+            };
+            for thread in threads.iter().filter_map(Value::as_str) {
+                ensure!(
+                    !thread.is_empty() && !id.is_empty() && self.session.as_deref() != Some(thread),
+                    "invalid child thread"
+                );
+                if let std::collections::hash_map::Entry::Vacant(slot) =
+                    self.codex_children.entry(thread.into())
+                {
+                    let child = slot.insert(CodexChild {
+                        spawn: id.into(),
+                        turn: None,
+                        name: activity.then(|| {
+                            item["agentPath"]
+                                .as_str()
+                                .and_then(|path| path.rsplit('/').find(|part| !part.is_empty()))
+                                .unwrap_or(thread)
+                                .into()
+                        }),
+                        parent: parent.clone(),
+                    });
+                    step.events.extend(child.activity("running"));
                 }
             }
         }
@@ -529,61 +618,45 @@ impl Protocol {
         }
         let method = value["method"].as_str().unwrap_or("");
         let params = &value["params"];
-        // Only turn events are projected. Global/account/other-thread events are ignored.
-        let relevant = method.starts_with("turn/")
-            || method.starts_with("item/")
-            || method == "thread/tokenUsage/updated";
-        // A sub-agent runs on its own thread: its items belong to the collab
-        // call that spawned it, and its turn lifecycle is not this turn's.
-        let child = params["threadId"]
-            .as_str()
-            .and_then(|thread| self.codex_children.get(thread))
-            .cloned();
-        if let Some(parent) = child {
-            return match method {
-                "item/started" | "item/completed" | "item/agentMessage/delta" => {
-                    let mut step = self.codex_item(method, params)?;
-                    for event in &mut step.events {
-                        if let Event::Tool { parent_item_id, .. }
-                        | Event::Text { parent_item_id, .. } = event
-                        {
-                            *parent_item_id = Some(parent.clone());
-                        }
-                    }
-                    Ok(step)
-                }
-                _ => Ok(Step::default()),
-            };
-        }
-        if relevant {
+        let thread = params["threadId"].as_str().unwrap_or("");
+        let child = self.codex_children.get(thread);
+        if child.is_none()
+            && (method.starts_with("turn/")
+                || method.starts_with("item/")
+                || matches!(
+                    method,
+                    "thread/tokenUsage/updated" | "serverRequest/resolved"
+                )
+                || value.get("id").is_some())
+        {
             ensure!(
-                self.session
-                    .as_deref()
-                    .is_some_and(|id| params["threadId"].as_str() == Some(id)),
+                self.session.as_deref() == Some(thread),
                 "event belongs to a different native session"
             );
-            if let Some(id) = params["turnId"].as_str() {
-                // Resuming emits the previous turn's usage before the new turn
-                // starts. It is historical telemetry, not this request's usage.
-                if method == "thread/tokenUsage/updated" && self.turn.as_deref() != Some(id) {
-                    return Ok(Step::default());
-                }
-                ensure!(
-                    self.turn.as_deref() == Some(id),
-                    "event {method} belongs to native turn {id}, expected {:?}",
-                    self.turn
-                );
-            }
         }
+        let turn = match child {
+            Some(child) => child.turn.as_deref(),
+            None => self.turn.as_deref(),
+        };
         if let Some(id) = value.get("id") {
             ensure!(id.is_string() || id.is_i64(), "invalid native request id");
-            ensure!(self.turn.is_some(), "approval arrived before turn start");
+            if !matches!(
+                method,
+                "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
+            ) {
+                if child.is_some() {
+                    return Ok(Step {
+                        writes: vec![
+                            json!({"id":id,"error":{"code":-32601,"message":"Unsupported native request"}}),
+                        ],
+                        ..Step::default()
+                    });
+                }
+                bail!("unsupported native input or permission request");
+            }
             ensure!(
-                matches!(
-                    method,
-                    "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
-                ),
-                "unsupported native input or permission request"
+                turn.is_some() && params["turnId"].as_str() == turn,
+                "approval belongs to a different or inactive turn"
             );
             if let Some(decisions) = params["availableDecisions"].as_array() {
                 ensure!(
@@ -592,6 +665,76 @@ impl Protocol {
                 );
             }
             return self.approval(id.clone(), method, params.clone());
+        }
+        if method == "serverRequest/resolved" {
+            return Ok(self.expire_codex(thread, Some(&params["requestId"])));
+        }
+        if let Some(child) = child {
+            match method {
+                "turn/started" => {
+                    let id = params["turn"]["id"].as_str().unwrap_or("");
+                    ensure!(
+                        !id.is_empty() && child.turn.as_deref().is_none_or(|old| old == id),
+                        "invalid child turn"
+                    );
+                    self.codex_children.get_mut(thread).unwrap().turn = Some(id.into());
+                }
+                "turn/completed" | "error" if method != "error" || params["willRetry"] != true => {
+                    if child.turn.is_none() {
+                        return Ok(Step::default());
+                    }
+                    let id = if method == "error" {
+                        &params["turnId"]
+                    } else {
+                        &params["turn"]["id"]
+                    };
+                    ensure!(
+                        child.turn.as_deref() == id.as_str(),
+                        "completion belongs to a different child turn"
+                    );
+                    let terminal = child.activity(match params["turn"]["status"].as_str() {
+                        Some("completed") => "finished",
+                        Some("interrupted") => "cancelled",
+                        _ => "failed",
+                    });
+                    self.codex_children.get_mut(thread).unwrap().turn = None;
+                    let mut step = self.expire_codex(thread, None);
+                    step.events.extend(terminal);
+                    return Ok(step);
+                }
+                "item/started" | "item/completed" | "item/agentMessage/delta" => {
+                    if let (Some(active), Some(id)) = (turn, params["turnId"].as_str()) {
+                        ensure!(active == id, "item belongs to a different child turn");
+                    }
+                    let spawn = child.spawn.clone();
+                    let mut step = self.codex_item(method, params)?;
+                    for event in &mut step.events {
+                        if let Event::Tool { parent_item_id, .. }
+                        | Event::Text { parent_item_id, .. } = event
+                        {
+                            *parent_item_id = Some(spawn.clone());
+                        }
+                    }
+                    return Ok(step);
+                }
+                _ => {}
+            }
+            // Child usage must never replace the main turn's last sample.
+            return Ok(Step::default());
+        }
+        if (method.starts_with("turn/")
+            || method.starts_with("item/")
+            || method == "thread/tokenUsage/updated")
+            && let Some(id) = params["turnId"].as_str()
+        {
+            // Resuming can report the previous turn's usage.
+            if method == "thread/tokenUsage/updated" && turn != Some(id) {
+                return Ok(Step::default());
+            }
+            ensure!(
+                turn == Some(id),
+                "event {method} belongs to native turn {id}, expected {turn:?}"
+            );
         }
         let mut step = Step::default();
         match method {
@@ -625,6 +768,18 @@ impl Protocol {
                     self.turn.as_deref() == params["turn"]["id"].as_str(),
                     "completion belongs to a different turn"
                 );
+                // The process ends with this turn, and its sub-agents with it.
+                let running: Vec<String> = self
+                    .codex_children
+                    .iter()
+                    .filter(|(_, child)| child.turn.is_some())
+                    .map(|(thread, _)| thread.clone())
+                    .collect();
+                for thread in running {
+                    step.events.extend(self.expire_codex(&thread, None).events);
+                    step.events
+                        .extend(self.codex_children[&thread].activity("cancelled"));
+                }
                 ensure!(
                     self.pending.is_empty(),
                     "runtime completed with unresolved approvals"

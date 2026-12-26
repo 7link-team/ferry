@@ -783,6 +783,7 @@ mod tests {
             },
             Session::AgentEvent {
                 event: agent::Event::Approval {
+                    parent_item_id: None,
                     request_id: "a:1".into(),
                     tool: "Write".into(),
                     input: serde_json::json!({"path":"a.txt"}),

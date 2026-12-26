@@ -36,7 +36,7 @@ export function memberWorkState(turns: MemberTurn[], connected: boolean) {
   const current = turns.find(turn => ["queued", "running", "stopping"].includes(turn.state));
   if (!current) return "statusIdle";
   if (current.state === "stopping") return "stopping";
-  if (Object.values(current.decisions).some(decision => decision.decision === null && !decision.sent)) return "statusApproval";
+  if (Object.values(current.decisions).some(decision => decision.decision === null && !decision.resolved && !decision.sent)) return "statusApproval";
   return current.state;
 }
 export function ConversationMembers({ open, onOpenChange, selected, onSelect, title, members, turns, connected,

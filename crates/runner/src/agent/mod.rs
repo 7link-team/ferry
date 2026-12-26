@@ -669,6 +669,11 @@ async fn drive(
                     Ok(step)=>step,
                     Err(error)=>{ tracing::warn!(%error, "插话未送达"); protocol::Step::default() }
                 },
+                // Native resolution can race a decision already in transit.
+                Some(Input::Decision { ref request_id, .. }) if driver.stale_codex_decision(request_id) => {
+                    tracing::warn!("Codex approval no longer pending");
+                    continue;
+                },
                 Some(input)=>driver.input(input)?,
             },
         };
