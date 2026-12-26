@@ -66,6 +66,8 @@ jobs:
       - name: Build the bundled native connection page
         run: npm run build:launcher
       - run: cargo fmt --all -- --check
+      - name: Database failover rules hold in every order of failures
+        run: bash docs/design/models/check.sh
       - run: cargo check --workspace --all-targets
       - run: python3 .github/scripts/annotate-failures.py --run cargo test --workspace --locked
       - name: Native Runner MCP transport
