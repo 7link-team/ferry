@@ -410,9 +410,8 @@ fn quiet_until(tz: chrono_tz::Tz, start: i32, end: i32, mut ts: i64) -> i64 {
 }
 
 fn due() -> Condition {
-    Condition::any()
-        .add(jobs::Column::State.eq("pending"))
-        .add(jobs::Column::State.eq("leased"))
+    // One list instead of OR: SQLite otherwise walks every open task per lookup.
+    Condition::all().add(jobs::Column::State.is_in(["pending", "leased"]))
 }
 fn matches_version(job: &jobs::Model) -> Condition {
     Condition::all()
@@ -489,6 +488,68 @@ async fn finish_parent(tx: &DatabaseTransaction, t: &jobs::Model, ts: i64) -> Re
             .await
             .map_err(database)?;
     }
+    Ok(())
+}
+
+/// The rows are locked already, so whole batches change at once: a long backlog
+/// must not keep the device and the workspace waiting for one statement per task.
+async fn cancel_siblings(
+    tx: &DatabaseTransaction,
+    workspace: i64,
+    batch: &[&jobs::Model],
+    ts: i64,
+) -> Result<()> {
+    let ids = || batch.iter().map(|t| t.id);
+    let changed = jobs::Entity::update_many()
+        .col_expr(
+            jobs::Column::Version,
+            Expr::col(jobs::Column::Version).add(1),
+        )
+        .col_expr(jobs::Column::UpdatedAt, Expr::value(ts))
+        .col_expr(jobs::Column::UpdatedBy, Expr::value(0_i64))
+        .col_expr(jobs::Column::State, Expr::value("cancelled"))
+        .col_expr(jobs::Column::LastCode, Expr::value("revoked"))
+        .col_expr(jobs::Column::LeaseOwner, Expr::value(None::<String>))
+        .col_expr(jobs::Column::LeaseUntil, Expr::value(0_i64))
+        .filter(jobs::Column::WorkspaceId.eq(workspace))
+        .filter(jobs::Column::Id.is_in(ids()))
+        .filter(due())
+        .exec(tx)
+        .await
+        .map_err(database)?
+        .rows_affected;
+    if changed != batch.len() as u64 {
+        return Err(ApiError::missing());
+    }
+    let unknown = Report::new("unknown");
+    attempts::Entity::update_many()
+        .col_expr(attempts::Column::Outcome, Expr::value(unknown.outcome()))
+        .col_expr(attempts::Column::ReasonCode, Expr::value(unknown.code))
+        .col_expr(attempts::Column::FinishedAt, Expr::value(ts))
+        .filter(attempts::Column::OutboxId.is_in(ids()))
+        .filter(attempts::Column::Outcome.eq("started"))
+        .exec(tx)
+        .await
+        .map_err(database)?;
+    let parents = || batch.iter().map(|t| t.notification_id);
+    let open = jobs::Entity::find()
+        .select_only()
+        .column(jobs::Column::NotificationId)
+        .filter(jobs::Column::WorkspaceId.eq(workspace))
+        .filter(jobs::Column::NotificationId.is_in(parents()))
+        .filter(due())
+        .into_tuple::<i64>()
+        .all(tx)
+        .await
+        .map_err(database)?;
+    parents::Entity::update_many()
+        .col_expr(parents::Column::FinishedAt, Expr::value(ts))
+        .filter(parents::Column::WorkspaceId.eq(workspace))
+        .filter(parents::Column::Id.is_in(parents().filter(|id| !open.contains(id))))
+        .filter(parents::Column::FinishedAt.is_null())
+        .exec(tx)
+        .await
+        .map_err(database)?;
     Ok(())
 }
 
@@ -1043,28 +1104,13 @@ async fn complete(s: &AppState, dispatch: &Dispatch, report: Report, elapsed: i3
             serde_json::json!({"state":"invalid"}),
         )
         .await?;
-        for other in &siblings {
-            if other.id != t.id
-                && !transition(
-                    &tx,
-                    other,
-                    matches_version(other),
-                    "cancelled",
-                    "revoked",
-                    ts,
-                    other.next_at,
-                )
-                .await?
-            {
-                return Err(ApiError::missing());
-            }
-        }
-        for other in &siblings {
-            if other.id == t.id {
-                close_attempt(&tx, t, &report, ts, Some(elapsed)).await?
-            } else {
-                close_attempt(&tx, other, &Report::new("unknown"), ts, None).await?
-            }
+        close_attempt(&tx, t, &report, ts, Some(elapsed)).await?;
+        let others = siblings
+            .iter()
+            .filter(|other| other.id != t.id)
+            .collect::<Vec<_>>();
+        for batch in others.chunks(super::ID_BATCH) {
+            cancel_siblings(&tx, t.workspace_id, batch, ts).await?
         }
     } else {
         if report.code == "auth"
