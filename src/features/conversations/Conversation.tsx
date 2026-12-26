@@ -561,6 +561,7 @@ export function Conversation({
       }
     },
     onEvents: (fresh) => setEvents((old) => [...old, ...(fresh as Event[])]),
+    onReset: () => setEvents([]),
     onLost: () => {
       earlier.current = undefined;
       setData(undefined);

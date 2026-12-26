@@ -49,6 +49,31 @@ const runNode = (id: string, extra: Record<string, unknown> = {}) => ({
 });
 const permissions = new Set(["conversations.read", "conversations.run"]);
 
+it("replaces the cached event history on a stream reset without losing the conversation", async () => {
+  vi.useFakeTimers();
+  try {
+    let stream!: EventTarget;
+    vi.stubGlobal("EventSource", class extends EventTarget {
+      constructor() { super(); stream = this; }
+      close() {}
+    });
+    let items = events;
+    const snapshot = vi.fn();
+    serve(() => row("running"), () => ({ items }));
+    await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} onSnapshotChange={snapshot} />));
+    expect(snapshot.mock.calls.at(-1)![0].cursor).toBe(3);
+    items = [{ ...events[0]!, event: { type: "text", item_id: "new", text: "Rebuilt" } }];
+    snapshot.mockClear();
+    await act(async () => {
+      stream.dispatchEvent(new MessageEvent("events", { data: JSON.stringify({ items: [], next: 1, has_more: false, reset: true }) }));
+    });
+    expect(snapshot.mock.calls.at(-1)?.[0]).toMatchObject({ cursor: 1, events: items, data: { id: "2" } });
+    expect(snapshot).not.toHaveBeenCalledWith(undefined);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it.each(["private", "group"])("submits a plain draft to the running turn from the %s composer", async kind => {
   const nodes = [runNode("turn:10", { steer: true })];
   const snapshot = row("running");
