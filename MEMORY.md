@@ -187,11 +187,11 @@
 | T102 | 待验证（已提交，未部署） | 服务器与节点通信（SSH/Runner/Agent）必须加密 | Runner 拒绝非本机明文 http/ws（安装、启动、会话同一处校验），旧明文 Runner 升级后须改 https；注册命令按浏览器来源给 https；主机列表显示 SSH 指纹供核对。边界：SSH 首连仍需人工核对指纹；集群 NATS 默认无 TLS（同机容器网络）；test-deployments.py 改为容器内转发，未实跑 |
 | T103 | 待验证（已提交，未部署） | 刷新按钮统一为带自动刷新的胶囊 | 已改：代码洞察（报告、任务状态）、平台监控、自动化日志、仪表盘、部署详情；保留工具按钮：文件目录、下拉选项、凭据、节点执行数据 |
 | T104 | 待验证（已提交，未部署） | 流水线导入不能转换的内容逐项引导处理 | 每项可选命令替代/移除/改写条件/设值/密钥/镜像/平台通知/粘贴 include 文件/确认，预览即时更新；src/features/pipelines/convert/resolve.ts；vitest 与 Chromium 三尺寸通过；导出侧未做引导 |
-| T105 | 进行中（第一阶段代码完成，待同意推送跑 CI） | Ferry 自举：用任意一台 Ferry 部署出高可用 Ferry 集群，并由新集群接管自己 | 用户 2026-12-26 确认：机器数任意（1/2/3+）；数据库三种来源都支持（云、自建、Ferry 部署）；通用功能，与现有线上部署无关，不做现有单机的数据迁移。方案：分支 feat/ferry-ha（工作树 .claude/worktrees/ferry-ha）docs/design/ferry-high-availability.md。Claude 已通过 A–D；Codex gpt-6.2-sol 已通过 A、C，B 与数据表随后通过；D 要求的运行中复查已实现并通过。服务端全量测试 1654 过，仅缺前端构建产物的 1 项失败（main 相同）。2026-12-26 由新会话接手，A–D 已合并到 feat/ferry-ha。编译目录用 ferry-ha/target，不与主工作区共用 |
-| T105-A | 待验证（本地分支已提交，未推送；复杂度 4 / 优先级 5） | 迁移跨实例互斥 | Codex gpt-6.2-sol 复核通过；SQLite、PostgreSQL 16.10、MySQL 8.4.8 本机实测三进程同时启动只有一个升级；e2e/cluster/test-migration-guard.mjs。待 CI；PXC 未验证 |
-| T105-B | 待验证（本地分支已提交，未推送；复杂度 4 / 优先级 5） | 相邻版本兼容，支持滚动升级与回退 | Codex 复核通过；三种数据库实测旧副本在运行时拒绝升级且不改库；首个含此功能的版本升级仍需停机；真实上一版程序混跑须等过渡版本发布后测 |
-| T105-C | 待验证（本地分支已提交，未推送；复杂度 4 / 优先级 5） | 存活/就绪检查、停机前摘流量、停机顺序 | e2e/cluster/test-probes-shutdown.mjs 本机通过；SIGTERM 与 test-cluster.mjs 待 CI；实现未经 Codex 复核 |
-| T105-D | 待验证（本地分支已提交，未推送；复杂度 3 / 优先级 5） | NATS 多地址、TLS、副本数 1→3 | Codex 复核通过；真实三节点加密集群 e2e/cluster/test-nats-replicas.mjs 通过 |
+| T105 | 进行中（第一阶段代码完成，CI 中；用户 2026-12-26：先不合并，单独测，不合并、不发版、不部署仍有效；用户同日授权技术取舍由我按最优方案定，接受 1/2 台不是完整高可用；第二阶段细化方案中，评审通过后开工） | Ferry 自举：用任意一台 Ferry 部署出高可用 Ferry 集群，并由新集群接管自己 | 用户 2026-12-26 确认：机器数任意（1/2/3+）；数据库三种来源都支持（云、自建、Ferry 部署）；通用功能，与现有线上部署无关，不做现有单机的数据迁移。方案：分支 feat/ferry-ha（工作树 .claude/worktrees/ferry-ha）docs/design/ferry-high-availability.md。Claude 已通过 A–D；Codex gpt-6.2-sol 已通过 A、C，B 与数据表随后通过；D 要求的运行中复查已实现并通过。服务端全量测试 1654 过，仅缺前端构建产物的 1 项失败（main 相同）。2026-12-26 由新会话接手，A–D 已合并到 feat/ferry-ha。编译目录用 ferry-ha/target，不与主工作区共用 |
+| T105-A | 待验证（已推送 feat/ferry-ha，未合并，CI run 51918802965；复杂度 4 / 优先级 5） | 迁移跨实例互斥 | Codex gpt-6.2-sol 复核通过；SQLite、PostgreSQL 16.10、MySQL 8.4.8 本机实测三进程同时启动只有一个升级；e2e/cluster/test-migration-guard.mjs。待 CI；PXC 未验证 |
+| T105-B | 待验证（已推送 feat/ferry-ha，未合并，CI run 51918802965；复杂度 4 / 优先级 5） | 相邻版本兼容，支持滚动升级与回退 | Codex 复核通过；三种数据库实测旧副本在运行时拒绝升级且不改库；首个含此功能的版本升级仍需停机；真实上一版程序混跑须等过渡版本发布后测 |
+| T105-C | 待验证（已推送 feat/ferry-ha，未合并，CI run 51918802965；复杂度 4 / 优先级 5） | 存活/就绪检查、停机前摘流量、停机顺序 | e2e/cluster/test-probes-shutdown.mjs 本机通过；SIGTERM 与 test-cluster.mjs 待 CI；实现未经 Codex 复核 |
+| T105-D | 待验证（已推送 feat/ferry-ha，未合并，CI run 51918802965；复杂度 3 / 优先级 5） | NATS 多地址、TLS、副本数 1→3 | Codex 复核通过；真实三节点加密集群 e2e/cluster/test-nats-replicas.mjs 通过 |
 | T105-E | 待处理（复杂度 5 / 优先级 5） | Ferry 集群模板（1/2/3+ 台，外部数据库与 S3） | 第二阶段 |
 | T105-J | 待处理（复杂度 5 / 优先级 5） | 新集群接管自己，种子可关闭 | 第二阶段 |
 | T105-F | 待处理（复杂度 4 / 优先级 4） | 1 台扩到 3 台 | 第二阶段；原“现有单机转集群”按用户意见取消 |
