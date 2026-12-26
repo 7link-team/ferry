@@ -1,5 +1,5 @@
 # 会话实时性与连续性设计（T127）
-日期：2026-12-26 ｜ 状态：已按独立评审修订，未实现 ｜ 前置：`feat/mobile-worktree-notifications` 合并后才开工
+日期：2026-12-26 ｜ 状态：**P1 已通过独立评审**，未实现；P2 起各期仍按各自条件 ｜ 前置：`feat/mobile-worktree-notifications` 合并后才开工
 
 **代码基线**：该分支 `2257e8c6`（工作树 `integration`，基于 main `fdc19367`）。行号均指此提交（其后的 `aaed4bf0` 只改通知），合并后须重新核对。缩写：`S/`=`crates/server/src/conversations/`，`R/`=`crates/runner/src/`，`W/`=`src/features/conversations/`。
 **证据标记**：【代码】读码得出；【实测】本次在本机运行；【估算】由代码常量推算；【未核实】没有证据。Orca 只作交互参考，不抄代码。
@@ -59,7 +59,7 @@
 响应头加 `X-Accel-Buffering: no`、`Cache-Control: no-cache, no-transform`；流开头发 `retry: 1000`。
 ### 4.2 服务端
 1. `State` 增加一个 `tokio::sync::broadcast::Sender<i64>`（容量 1024，值为会话编号）。每个 SSE 自行过滤；`Lagged` 视为被唤醒，不丢数据。**先订阅，再首次读库**，否则其间的提交要等到下个周期。
-2. 唤醒点（均在提交后）：`append_with_policy`、`finish`（含提前返回的分支）、`wait_for_host`、`claim`、插话的 `create/delivered/settle`、`flush_revoked` 的两个调用方（`questions.rs:266`、`worktrees/worker.rs:830`）、API 模型完成（`S/api.rs:233` 所在事务）、发送消息、审批决定。漏掉的点最多晚 1.5 秒，不会丢。
+2. 唤醒点（均在提交后）：`append_with_policy`、`finish`（含提前返回的分支）、`wait_for_host`、`claim`、插话的 `create/delivered/settle`、`flush_revoked` 的两个调用方（`questions.rs:266`、`worktrees/worker.rs:830`）、API 模型完成（`S/api.rs:233` 所在事务）、发送消息、审批决定、停止请求（`cancel`、`cancel_all`）、队列内容或状态变化（Q 期）。漏掉的点最多晚 1.5 秒，不会丢。
 3. SSE 循环等待“唤醒或 1500 ms 周期”，然后读 `sequence > cursor` 直到读完；同一连接两次读取至少间隔 50 ms。周期检查**也读事件**，以覆盖旧节点写入。
 4. 仅文字的批次不计算版本；含工具、审批、插话、结束，或批次为空时才计算，减少整表读取。
 5. 写前合并：`execute` 收到无 `replace` 的文字后，若距上次写入已满 100 ms 立即写；否则与后续**同 `item_id`、同 `parent_item_id`** 的文字拼接，到时写入，单次不超过 64 KB。以下情况先写出缓存：任何其他事件；调用 `steers::delivered` 之前（它从同一循环另一分支写时间线，`run.rs:1634-1637`）；启动平台调用之前；以及所有仍持有租约的退出路径，包括各处 `?`。
@@ -159,7 +159,7 @@
 | A3 | 推送期间让旧 `/live` 响应延迟 3 秒返回；另在订阅与首次读库之间提交事件 | 游标不倒退、不重复；该事件 ≤250 ms 到达 | P1 |
 | **A4** | **脱敏**：工作树会话，把根目录、工作目录、原生会话编号、登记值按每个可能位置切成 2–3 段，混入普通和子代理文字；分别开关写前合并 | SSE、NATS、`/live`、`/events`、日志均不含任一秘密，按 `item_id` 拼接后也不含；SSE 正文与 `ai_events` 投影逐字节相同 | P1 |
 | A5 | 尾部扣留：工作树会话文字以 `/` 结尾，随后执行 5 秒工具 | P1：下一片段或回合结束时显示；P2：文字项结束时显示；此前任何出口都没有该字符 | P1、P2 |
-| A6 | 经 `append_with_policy` 真实写入，在 `save_turn` 前设测试暂停点：①工作树租约在暂停中到期，使事件插入后 `save_turn` 失败；②租约有效，暂停 2 秒 | ①事务回滚，无唤醒、无推送；②暂停期间收不到该事件和通知 | P1 |
+| A6 | 经 `append_with_policy` 真实写入，在 `save_turn` 前设测试暂停点：①工作树租约在暂停中到期，使事件插入后 `save_turn` 失败；②租约有效，暂停 2 秒 | ①事务回滚，无唤醒、无推送；②暂停期间唤醒通道为空，且收不到该事件和通知。SQLite 单连接会掩盖提前唤醒，因此直接断言通道，并在 PostgreSQL、MySQL 上再跑一次 | P1 |
 | A7 | 退出登录、吊销登录设备、吊销令牌、令牌到期、移出会话、停用账号、收回角色，各 20 次，期间持续输出 | 操作提交 1 秒后收到的正文为 0；流关闭；重连返回 401、403 或 404 | P1 |
 | A8 | 工具事件后 100 ms 依次触发审批、提问、结束；重读耗时设为 800 ms，并连续触发 `changed` | 三者 p95 ≤500 ms 可见（正常重读）；慢重读时不被反复取消，最后状态正确 | P1 |
 | A9 | 客户端停止读取 60 秒，另 10 位观看者正常 | 服务端内存增长 ≤10 MB；其他人 p95 不超目标；恢复后内容完整 | P1 |

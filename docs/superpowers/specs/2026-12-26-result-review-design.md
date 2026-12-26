@@ -1,5 +1,5 @@
 # 成果审查与批注 · 设计（T128）
-**状态：独立评审结论为“修改后通过”，本版已逐条处理；表结构以 §10 为准。未实施。** 评审原文 `%LOCALAPPDATA%/ferry-verification/design-review/annotations.md`，下文用其编号（H、M、L、T）。
+**状态：独立评审结论为“修改后通过”，本版已逐条处理；表结构经复审通过，以 §10 为准。P1、P2、P4 编码中。** 评审原文 `%LOCALAPPDATA%/ferry-verification/design-review/annotations.md`，下文用其编号（H、M、L、T，第二轮为 N）。
 - 路径简写：S=`crates/server/src`，C=`S/conversations`，K=`S/collaboration`，W=`src/features`。
 - T122 事实只取自 `D:/Projects/github/ferry/.claude/worktrees/integration`（分支 `feat/mobile-worktree-notifications`，提交 aaed4bf0，未发布）。
 - 标“未验证”的内容只是推断，实施前须实测。其余现状描述来自读代码，没有运行过。
@@ -60,41 +60,45 @@ Orca 只参考交互：选行弹出输入框，未发送数量常驻，发送前
 ## 5. 锚点与重新定位
 两种成果都以“文本行范围”为锚，只需一套算法。以后的图片、时间点、单元格新增 `anchor_kind` 即可，表不变；旧客户端遇到未知类型，只显示引用文字和“此类位置需要更新客户端”，禁止改位置。
 ```json
-{"v":1,"path":"src/a.rs","side":"new","start":12,"end":15,"quote":"原文行","before":["…"],"after":["…"]}
+{"v":1,"path":"src/a.rs","side":"new","start":12,"end":15,"quote":"原文行","before":["…"],"after":["…"],"headings":["## 甲"]}
 ```
 - `anchor_kind="lines"`。Markdown 的 `path` 为空，`side` 固定 `new`；选择单位是块（段落、标题、列表项、代码块、表格），换算为源行号。
 - 差异中 `side` 为 `old` 或 `new`，范围须在同一文件、同一侧、同一差异块内。`path` 为仓库相对路径，不接受绝对路径。二进制文件不可批注。范围 1–200 行，引用 ≤8 KiB。`quote`、`before`、`after` 由服务端从快照切取，不信任客户端文本；客户端只交 `path、side、start、end`。
 - `before` / `after` 为相邻最多 3 个非空行，不足 3 个时加文件头或文件尾标记。按整行比较，忽略行尾空白，重叠出现也计数，不做模糊匹配。差异块边缘不是文件边界，不加标记；某一侧没有可见行则为 `lost`。
+- `headings`（仅 Markdown，差异省略）为位置上方的标题链，如 `# 方案` → `## 甲` → `### 状态`，由服务端计算，比较级别与文字。只认代码围栏外的 `#` 标题；遇到同级或更高级标题时替换（N1）。
 - **重新定位**：从版本 n 到 n+1，在事务外计算，写入时复核审查版本（M13）。按顺序判断，**任何歧义都是 `lost`**。
 
 | 顺序 | 条件 | 结果 `position_state` |
 |---|---|---|
 | 1 | 差异旧侧、基线 OID 未变、原行仍在补丁中且文字相同（冻结文本上的坐标，没有歧义） | `exact` |
-| 2 | 引用连同**前后两侧**上下文在新旧文本中各恰好出现一次 | 行号未变 `exact`，变了 `moved` |
-| 3 | 引用已完全不存在；前后上下文在新文本中各恰好出现一次、顺序正确；中间有 1 至 min(200, max(20, 原行数×3)) 个**非空**行，且总长 ≤200 行、≤8 KiB | `changed`：指向中间区域（去掉首尾空行），并排显示原引用 |
-| 4 | 其他：删除、改名、重复、只有一侧相符、超出补丁、全文替换 | `lost`，附原因 |
+| 2 | 引用连同**前后两侧**上下文在新旧文本中各恰好出现一次；Markdown 另须标题链相同 | 行号未变 `exact`，变了 `moved` |
+| 3 | 引用已完全不存在；前后上下文在新文本中各恰好出现一次、顺序正确；中间有 1 至 min(200, max(20, 原行数×3)) 个**非空**行，且总长 ≤200 行、≤8 KiB；Markdown 另须标题链相同 | `changed`：指向中间区域（去掉首尾空行），并排显示原引用 |
+| 4 | 其他：删除、改名、重复、只有一侧相符、标题链不同、超出补丁、全文替换 | `lost`，附原因 |
 - `changed` 是持续的：后续版本中位置可以更新，状态仍为 `changed`，直到人重新选行或解决（M2）。它只说明原文变了，不代表问题已解决。
 - `lost` 不自动恢复，也不推荐“最像”的位置。批注固定在页面顶部，可看原版本原文；批注作者或审查发起人可重新选行，结果为 `manual`，以后照常定位。
 - 位置状态不影响批注状态，仍可解决、重开、发送；`lost` 发送时注明“原位置已不存在”。
-- 代价：3 行内的邻近文字被改，未改的批注也会 `lost`。这是有意取舍；首期统计 `lost` 比例，过高时再考虑“建议位置，须人确认”。文档编辑器保存时会改写列表符号等格式，也会造成 `changed` 或 `lost`，界面给出说明（L4）。
-- **模拟记录**（Python 脚本 `design-review/anchor-sim.py`，与评审原文同目录；不是产品代码，差异未模拟）：20 项全部符合预期。
+- **已知限制**：不用 `#` 标题分节（如加粗文字、下划线式标题），或同一上级下有同名标题时，标题链分不清重复模板，仍可能误判为 `moved` 或 `exact`。界面始终并列显示原引用和当前位置，供人核对。
+- 代价：标题改名会使其下批注 `lost`；3 行内的邻近文字被改，未改的批注也会 `lost`。这是有意取舍；首期统计 `lost` 比例，过高时再考虑“建议位置，须人确认”。文档编辑器保存时会改写列表符号等格式，也会造成 `changed` 或 `lost`，界面给出说明（L4）。
+- **模拟记录**（Python 脚本 `design-review/anchor-sim.py`，与评审原文同目录；不是产品代码，差异未模拟）：32 项全部符合预期，其中 2 项是已知限制。评审另做 2 万次随机编辑：错位由 196 次降为 0，`lost` 由 8,150 次增为 8,364 次。
 
 | 用例 | 原规则 | 本版规则 |
 |---|---|---|
 | H1-A 模板行在文件末尾，新增同文小节；H1-B 后面另接未改附录 | 两例都 `moved` 到“乙”（错） | 两例都 `lost` |
 | H1-C 末尾列表项改写，后面新增同文项 | `moved` 到新项（错） | `lost` |
+| N1 小节含 `### 状态` 与六个字段：甲改后新增乙；同上加附录；甲乙互换；甲删除只剩乙 | 前三例 `moved`、第四例 `exact`，都落到乙（错） | 四例都 `lost` |
 | M1 删除空行之间的段落 | `changed` 指向空行（错） | `lost` |
 | M2 v2 改动、v3 未动 | v3 为 `exact`（警告消失） | v3 仍为 `changed` |
 | M3 单独的 `\r` | 目标在第 3 行，解析器为第 4 行（错） | 第 4 行 |
+| N1 限制：加粗标题、同名标题；N7 单行 9 KiB | 前两例 `moved`；N7 为 `changed`（错） | 前两例仍为 `moved`；N7 为 `lost` |
 | 未改、整体下移、CRLF；整块重复、一侧被改、全文替换 | — | `exact`、`moved`、`exact`；后三例均 `lost` |
 ## 6. 状态与非法流转
-- **审查**：`open` ⇄ `accepted`。**发送轮次**没有自己的状态：发送要么整体成功，要么不留记录。“进行中”= 对应 ai_turns 仍为 queued、running、waiting、held、stopping，实时计算；轮次记录已不存在按结束处理。
+- **审查**：`open` ⇄ `accepted`。**发送轮次**没有自己的状态：发送要么整体成功，要么不留记录。“进行中”= 对应 ai_turns 仍为 queued、running、waiting、held、stopping，实时计算；轮次记录已不存在按结束处理。属于本轮的续接轮次（§8）仍在运行，或其中有未回答、已暂停、已回答但尚无 `receipt` 的提问，也算进行中（N2）；人可回答或放弃提问来解除。
 - **批注**：`open`（待发送）→ `sent` → `replied` → `resolved`。
 
 | 从 → 到 | 谁 | 条件 |
 |---|---|---|
 | open → sent | 人 | 被本轮选中；没有进行中的轮次 |
-| sent → replied | 智能体 | 只能由该轮对应的运行中轮次提交 |
+| sent → replied | 智能体 | 只能由该轮或其续接的运行中轮次提交 |
 | sent → sent（原文再发） | 人 | 轮次已结束且该条没有答复，例如主机离线、取消、漏答；直接选入新一轮，不必重写（M4） |
 | sent / replied → open（重开） | 人 | 轮次已结束；`replied` 须填写新的说明，`sent` 可沿用原文 |
 | open / sent / replied → resolved | 人 | 该批注不在进行中的轮次里 |
@@ -118,16 +122,21 @@ Orca 只参考交互：选行弹出输入框，未发送数量常驻，发送前
 ## 8. 发给智能体与逐条答复
 **一个事务完成**（H2）。事务外只读资源策略。事务内：锁工作空间 → 重新鉴权 → 按 `request_id` 查重 → 核对 V 与下列条件 → 渲染消息 → 写会话消息和 ai_turns → 写轮次与条目、批注转 `sent` → 工作项转换与事件 → 提交。之后才执行 `automation::settle`。任何失败都整体回滚，批注仍为原状态，没有“发送中”可卡住。
 - 同一 `request_id`：参数相同返回已有轮次，不同返回 409；此检查先于 V。响应丢失、页面关闭、服务重启都只有“已提交”或“没发生”两种结果。
-- 条件（预览与发送都检查，不满足时说明原因）：没有进行中的轮次；私聊空闲，且（排队功能上线后）没有排队消息；目标成员启用且未移除；智能体有平台角色，否则 `authorized_scope` 会拒绝答复和保存文档（M9）；目标智能体的赞助人能读并能改该文档；会话文件的目标须是能交付文件的 CLI，且会话不是固定目录。
+- 条件（预览与发送都检查，不满足时说明原因）：没有进行中的轮次；私聊空闲，且（排队功能上线后）没有 `queued`、`steering` 状态的排队消息，`paused` 不阻塞（N6）；目标成员启用且未移除；智能体有平台角色，否则 `authorized_scope` 会拒绝答复和保存文档（M9）。该函数走 `s.db`，事务内改用 `S/platform_tools.rs::intersect_agent(&tx, …)`，由 P6 改为 `pub(crate)`（N4）；目标智能体的赞助人能读并能改该文档；会话文件的目标须是能交付文件的 CLI，且会话不是固定目录。
 - 工作项只在同时满足时由 review 转 in_progress：`conversation_id` 是本会话、不指派给人、`attention` 为空，即 `on_turn_finished` 能转回的条件（M10）。否则只记事件。
 - **现有发送代码的改动**（对照 integration aaed4bf0；行为、签名、返回码均不变）：
 
 | 文件 | 改动 |
 |---|---|
 | `C/groups.rs` | `send_from`（597 行起）保留前半：鉴权、限制、`files::canonicalize`、排序去重、开事务、提交、组装响应。从 `let mut c = find(&tx…)` 到 `activity_in` 移入新函数 `pub(super) async fn send_in(s, tx, scope, id, body, origin) -> Result<Sent>`；收集 `queue_turn` 已返回的轮次 ID。`Sent{created,message,turns}`；`created=false` 即重放，映射为原来的 200 |
-| `S/conversations.rs` | `send`（1230 行起）同样拆分：从事务内 `find` 到 `activity_in` 移入 `pub(super) async fn send_in(s, tx, scope, id, body, resources) -> Result<Sent>`，此时 `message = turns[0]`。排队设计 `2026-12-26-conversation-queue-design.md` 也要抽取这一段，**只做一次、两处共用**。另加 `mod review_delivery;` 和 `remove` 中一行清理 |
+| `S/conversations.rs` | `send`（1230 行起）同样拆分：从事务内 `find` 到 `activity_in` 移入 `pub(super) async fn send_in(s, tx, scope, id, body, resources) -> Result<Sent>`，此时 `message = turns[0]`。排队设计 `2026-12-26-conversation-queue-design.md` 也要抽取这一段，**只做一次、两处共用**，条件见下。另加 `mod review_delivery;` 和 `remove` 中一行清理 |
 | 不改的调用方 | `send_message`、`post_to_agent`、`api.rs`、`steers.rs`、`questions.rs`、`interactions.rs` |
-- 抽出的函数内只能用传入的 `tx`，不能用 `s.db`：SQLite 连接池为 1，事务中再取连接会互相等待。本项调用放在新文件 `C/review_delivery.rs`：群聊用 `agents:[chat_agent_id]`，不能用 `post_to_agent`（它按智能体 ID 查，同一智能体被两人各加入一次时可能选错）。client_id 为 `result-review-{round_id}`；若返回 `created=false`，说明有人抢先占用，回滚并返回 409。
+- **共用的私聊发送抽取 `conversations::send_in` 须满足四个条件**：
+  1. 开启、提交事务和提交后的动作（如 T127 唤醒）都留给调用方。
+  2. 保留原错误键：排队把 `conversations.busy` 当作“稍后再试”，其他 4xx 当作“暂停”。
+  3. 调用方不得再保存调用前读到的会话行，因为 `send_in` 会写整行并增加版本。
+  4. 事务内取权限用 `Scope::for_actor_in(&tx, …)`，不用走 `s.db` 的 `for_actor`。
+- 重放判断仍在归档、忙检查之前。抽出的函数内只能用传入的 `tx`，不能用 `s.db`：SQLite 连接池为 1，事务中再取连接会互相等待。本项调用放在新文件 `C/review_delivery.rs`：群聊用 `agents:[chat_agent_id]`，不能用 `post_to_agent`（它按智能体 ID 查，同一智能体被两人各加入一次时可能选错）。client_id 为 `result-review-{round_id}`；若返回 `created=false`，说明有人抢先占用，回滚并返回 409。
 - 一轮 1–50 条，渲染后 ≤48 KiB。超出则拒绝并提示减少条数，不截断、不自动拆分。
 - 消息为普通 Markdown，跟随发送者语言：
 ```
@@ -144,7 +153,8 @@ Orca 只参考交互：选行弹出输入框，未发送数量常驻，发送前
 {"round_id":"123456","replies":[{"comment":3,"outcome":"fixed","note":"已加 5 秒超时"}]}
 ```
 - `outcome` 为 `fixed`、`not_fixed`、`question`；`note` 1–2000 字。`comment` 是批注编号，须属于本轮。任一条无效则整批拒绝。同轮次内重复提交以最后一次为准。
-- 归属只看 `round.turn_id` 等于当前轮次 ID，且会话相同，并沿用 `run::leased` 检查。轮次与消息同一事务提交，`turn_id` 必定已写入，不再用可由调用者伪造的 client_id 判断（M6）；转派出去的子轮次 ID 不同，自然不能代答。
+- 归属看当前轮次 ID 是否等于 `round.turn_id` 或其续接轮次，且会话相同，并沿用 `run::leased` 检查。轮次与消息同一事务提交，`turn_id` 必定已写入，不再用可由调用者伪造的 client_id 判断（M6）；转派出去的子轮次 ID 不同，自然不能代答。
+- **续接轮次**（N2）：智能体用 `ferry_ask_user` 提问后，人的回答可能产生新轮次。从 `round.turn_id` 起，沿 `decisions[…].receipt.id` 逐级查找：私聊它就是轮次 ID；群聊它是消息 ID，再取回应该消息且 `chat_agent_id` 与本轮相同的轮次。`questions.rs` 在发送之后才写 `receipt`，所以找不到但有已回答而无 `receipt` 的提问时，答复动作在事务外短暂重读（最多 2 秒），仍没有则返回可重试的 409。不改 `questions.rs`。
 - 智能体没有逐条答复时，不从自由文本猜测。批注保持 `sent`，显示“未逐条答复”，并链接到整条回复。
 - **路径脱敏**：T122 在写库和推送前去除真实目录，且能处理跨片段拆分。本项同样只用公开相对路径：
 - 工作树快照在存入前、批注正文和完整消息在保存前、`note` 在写库前，都经同一组敏感文字过滤。只要目标会话带工作树就过滤，知识库文档的审查也不例外。这些都是完整字符串，没有跨片段问题。
@@ -152,7 +162,7 @@ Orca 只参考交互：选行弹出输入框，未发送数量常驻，发送前
 - 活动记录、事件、日志只写 ID、数量、状态，不写引用、路径、标题、正文。
 ## 9. 并发与版本
 - 锁顺序与 T122 一致：先用 `S/variables.rs::transaction` 锁工作空间，再会话，再审查。锁内不访问网络、Runner 或对象存储；差异和快照在事务外准备，回到事务内重新鉴权并核对审查版本。
-- `result_reviews.version` 在本审查任何写入时加 1；发送、载入版本、接受、关联、删除审查带它，不符返回 409。修改、删除批注用批注自己的 `version`；重新选行还须带最新的 `revision_id`，且载入新版本会使未解决批注的 `version` 加 1（H3）。
+- `result_reviews.version` 在本审查任何写入时加 1；发送、载入版本、接受、关联、删除审查带它，不符返回 409。修改、删除批注用批注自己的 `version`；重新选行还须带最新的 `revision_id`，且载入新版本会重新定位**全部**批注（含已解决），并把每条的 `version` 加 1（H3、N3）。
 - 新增批注只核对 `revision_id` 是最新版本，并带客户端生成的 `client_key`；同键同内容重试返回原批注，不同内容返回 409（M11）。两人同时批注互不阻塞。
 - 重新定位把行转成整数后用线性匹配，在阻塞线程池执行。模拟中 20 万相同行、200 行引用每条约 0.47 秒（Python）；R9 对上限规模计时。计算期间审查有变化则重算，最多 3 次，之后返回 409。
 - 客户端遇 409 时重新读取并保留输入，由人再次提交，不自动重放。审查期间文档被别人改动：旧快照不变，页面提示“已有新版本”，载入后才重新定位。
@@ -213,7 +223,7 @@ CREATE UNIQUE INDEX ux_rri_comment ON result_review_round_items(round_id,comment
 |---|---|
 | GET `/` | 须带 `subject_kind+subject_id`、`work_item_id`、`conversation_id` 之一 → 只含有权读取的项 |
 | POST `/` | `{subject_kind,subject_id,work_item_id?}` → 201 新建，或 200 返回进行中的审查。工作项缺省取文档的 `source_item_id`（L8）或 `item_of(会话)`；缺省关联只在有权限且存在时采用 |
-| GET `/{id}` | 审查、版本列表、批注、轮次与答复、`capabilities`、`source_changed`（worktree 为 null，不访问主机）。带 `?known_version=V` 且版本未变时，只返回 `{version,unchanged:true,turn_state,source_changed}`（L2） |
+| GET `/{id}` | 审查、版本列表、批注、轮次与答复、`capabilities`、`source_changed`（worktree 为 null，不访问主机）。带 `?known_version=V` 且版本未变时，只返回 `{version,unchanged:true,turn_state,source_changed,hidden_revisions}`（L2）；`hidden_revisions` 是因撤回而隐藏的版本号，含最新版本，有变化时页面清除已显示内容并完整重读（N5） |
 | PATCH、DELETE `/{id}` | `{version:V,work_item_id}` → 200；`{version:V}` → 204 |
 | GET `/{id}/revisions/{n}` | Markdown `{text}`；差异 `{base_oid,result_oid,files,truncated}` |
 | POST `/{id}/revisions` | `{version:V,source_id?}` → 201 新版本与重新定位结果，或 200 `{unchanged:true}` |
@@ -281,12 +291,12 @@ CREATE UNIQUE INDEX ux_rri_comment ON result_review_round_items(round_id,comment
 
 | 编号 | 期 | 可执行测试 | 通过标准 |
 |---|---|---|---|
-| R1 | 1 | `cargo test -p ferry-server result_review`：§5 模拟表全部用例，加重叠重复、文件头尾、`changed` 上限、编辑器改写列表 | 与 §5 一致；H1 三例必须为 lost |
+| R1 | 1 | `cargo test -p ferry-server result_review`：§5 模拟表全部用例，含 N1 四例、围栏内的 `#`、N7 单行 9 KiB，加重叠重复、文件头尾、编辑器改写列表 | 与 §5 一致；H1 三例、N1 四例必须为 lost；限制用例按记录断言 |
 | R2 | 1 | 同上：§6 每条合法与非法流转；已有进行中审查时重开；三库空库、升级、重复迁移、每条 DDL 后中断再跑 | 非法一律 409 且数据不变；旧表不变；中断可补齐 |
-| R3 | 1 | 同上：提交前每一步注入失败后**无人重试**；首个请求慢、重试先到；提交后响应丢失；私聊忙；同一智能体两次加入；原有发送测试全部重跑 | 消息、轮次、批注、工作项同成同败；至多一条消息，发给指定成员；没有卡住的审查 |
-| R4 | 1 | 同上：以智能体身份调用全部审查接口；答复他人轮次、非本轮批注、已结束轮次；抢占 `client_id`；转派子轮次；无平台角色 | 全部拒绝；只有本轮答复成功 |
-| R5 | 1 | 同上：受限文档收回权限、受限文档发往群聊、只撤回第 2 版、文档删除、跨空间、非成员 | 快照与引用均不可读；预览有提示；文档删除后无残留行和引用 |
-| R6 | 1 | 同上：两人同时发送、接受时文档被改、同一批注同时编辑、载入版本时重新选行；两人同时新增批注 | 前四种一个成功其余 409，不丢输入；新增两条都成功，同键重试不重复 |
+| R3 | 1 | 同上：提交前每一步注入失败后**无人重试**；首个请求慢、重试先到；提交后响应丢失；私聊忙；同一智能体两次加入；提问未答、暂停、续接运行时再次发送或接受；排队仅有 `paused` 项；原有发送测试全部重跑 | 消息、轮次、批注、工作项同成同败；至多一条消息，发给指定成员；没有卡住的审查；提问未了结时返回 409，`paused` 排队不阻塞 |
+| R4 | 1 | 同上：以智能体身份调用全部审查接口；答复他人轮次、非本轮批注、已结束轮次；抢占 `client_id`；转派子轮次；无平台角色；提问后续接轮次（私聊、群聊、连续两次提问、`receipt` 尚未写入） | 前六种全部拒绝；本轮和续接轮次答复成功 |
+| R5 | 1 | 同上：受限文档收回权限、受限文档发往群聊、只撤回第 2 版（页面已打开）、文档删除、跨空间、非成员 | 快照与引用均不可读；预览有提示；文档删除后无残留行和引用 |
+| R6 | 1 | 同上：两人同时发送、接受时文档被改、同一批注同时编辑、载入版本时重新选行；已解决批注在载入新版本后重开并发送；两人同时新增批注 | 前四种一个成功其余 409，不丢输入；重开的批注使用新版本位置；新增两条都成功，同键重试不重复 |
 | R7 | 1 | 同上：接受写回，含自定义流程拒绝、工作项不在 review、指派给人、等待人工 | 转换与事件同成同败；拒绝时审查仍为 open |
 | R8 | 1 | `npm run e2e -- test-result-review-document`：3 条批注 → 发送 → 测试智能体改 2 条、反问 1 条 → 新版本 → 解决 2 条、重开 1 条 → 第 2 轮 → 接受；会话文件另跑一遍，第 2 轮**从新文件卡片**进入 | 打开的是原审查；编号与答复一一对应；工作项事件正确；1440、900、320px 截图无重叠、无整页横滚 |
 | R9 | 1 | 同上脚本：六语、键盘操作、断网重试、刷新后的待发送批注、离开提示、0 条与 200 条批注、2000 字正文、1 MiB 文档；推送可用与不可用 | 核心操作可达，已保存的批注不丢；上限规模载入新版本 ≤3 秒 |
@@ -304,7 +314,7 @@ CREATE UNIQUE INDEX ux_rri_comment ON result_review_round_items(round_id,comment
 | P3 服务（文档） | `K/mod.rs`、`K/reviews/{mod,snapshot,service,api}.rs`、`K/knowledge.rs`、`S/content_assets.rs`、`S/platform_monitor/catalog.rs`（L5）、`S/i18n.rs`、新 `S/i18n/result-review-*.json` | 发起、版本、批注、解决、接受、写回、文档删除；处理函数直接测试，**先不挂路由**；R2、R5、R6、R7 的文档部分 | 现在；依赖 P1、P2 |
 | P4 界面组件 | 新 `W/result-review/**`、新 `locales/result-review.json`、`src/shared/i18n/i18n.ts`、`RichText.tsx`、`ConversationMarkdown.tsx` | 页面、选行、批注卡、发送预览、三档布局；按 §11 用模拟数据测试 | 现在；只依赖 §11 |
 | P5 发送抽取 | `C/groups.rs`、`S/conversations.rs` | §8 表中两处抽取，无行为变化；与排队设计合并为一次改动 | **等合入**，或由 T122 负责人在其分支直接做 |
-| P6 发送、答复、会话文件 | `C/review_delivery.rs`、`C/run.rs`、`C/files.rs`、`C/worktrees.rs`（只加 `public_text`）、`K/reviews/service.rs` | 单事务发送、答复动作、文件版本与撤回检查；R3、R4、R5、R7 其余部分 | **等合入**；依赖 P3、P5 |
+| P6 发送、答复、会话文件 | `C/review_delivery.rs`、`C/run.rs`、`C/files.rs`、`C/worktrees.rs`（只加 `public_text`）、`S/platform_tools.rs`（只改可见性）、`K/reviews/service.rs` | 单事务发送、答复动作、文件版本与撤回检查；R3、R4、R5、R7 其余部分 | **等合入**；依赖 P3、P5 |
 | P7 接线 | `S/migration.rs`、`S/migration/result_reviews.rs`（由 P2 移入）、`migration.lock`、路由、生成脚本与目录、`App.tsx` | 注册迁移、开放接口与页面 | **等合入**；依赖 P3、P4、P6 |
 | P8 入口与验收 | `KnowledgeView.tsx`、`WorkItemDrawer.tsx`、`Timeline.tsx`、`locales/collaboration.json`、`ConversationReport.tsx`、`e2e/collaboration/**` | 四处入口、事件文案；R8、R9 | 文件不重叠，但**须等 P7** |
 
