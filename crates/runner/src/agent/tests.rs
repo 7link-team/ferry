@@ -2212,13 +2212,40 @@ fn claude_usage_keeps_cache_and_the_last_main_request_size_apart() {
     assert_eq!(usage.cache_write_tokens, Some(35_014));
     // The final main-thread request; sub-agent requests do not count.
     assert_eq!(usage.context_tokens, Some(2 + 201 + 34_813));
+    assert_eq!(usage.context_window, Some(1_000_000));
+}
+
+#[test]
+fn compaction_is_a_step_and_forgets_the_old_context_size() {
+    let mut p = codex();
+    let item = |method: &str| json!({"method":method,"params":{"threadId":"thread-a","turnId":"turn-a","item":{"type":"contextCompaction","id":"c1"}}});
+    assert!(p.receive(item("item/started")).unwrap().events.is_empty());
+    let step = p.receive(item("item/completed")).unwrap();
+    assert!(
+        matches!(&step.events[..], [Event::Tool { name, state, input: None, .. }] if name == "compaction" && state == "finished")
+    );
+
+    let mut p = protocol::Protocol::new(request(Runtime::Claude), "compaction".into());
+    p.receive(json!({"type":"control_response","response":{"request_id":"initialize","subtype":"success"}})).unwrap();
+    p.receive(json!({"type":"system","subtype":"init","session_id":"s"}))
+        .unwrap();
+    p.receive(json!({"type":"assistant","session_id":"s","message":{"id":"m","model":"x","content":[],"usage":{"input_tokens":900,"output_tokens":1}}})).unwrap();
+    let step = p.receive(json!({"type":"system","subtype":"compact_boundary","session_id":"s","uuid":"b1","compact_metadata":{"trigger":"auto","pre_tokens":900,"post_tokens":60}})).unwrap();
+    let Event::Tool { name, input, .. } = &step.events[0] else {
+        panic!()
+    };
+    assert_eq!(name, "compaction");
+    assert_eq!(input, &Some(json!({"before":900,"after":60})));
+    let child = p.receive(json!({"type":"system","subtype":"compact_boundary","session_id":"s","uuid":"b2","parent_tool_use_id":"task"})).unwrap();
+    assert!(child.events.is_empty(), "a sub-agent's own compaction");
 }
 
 #[test]
 fn codex_usage_reports_cached_input_and_context() {
     let mut p = codex();
-    p.receive(json!({"method":"thread/tokenUsage/updated","params":{"threadId":"thread-a","tokenUsage":{"last":{"inputTokens":120,"cachedInputTokens":100,"outputTokens":4}}}})).unwrap();
+    p.receive(json!({"method":"thread/tokenUsage/updated","params":{"threadId":"thread-a","tokenUsage":{"last":{"inputTokens":120,"cachedInputTokens":100,"outputTokens":4},"modelContextWindow":258400}}})).unwrap();
     let usage = p.usage().unwrap();
+    assert_eq!(usage.context_window, Some(258_400));
     assert_eq!(usage.cache_read_tokens, Some(100));
     assert_eq!(usage.cache_write_tokens, None, "unknown is not zero");
     assert_eq!(usage.context_tokens, Some(120));

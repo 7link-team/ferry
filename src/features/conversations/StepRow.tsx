@@ -23,7 +23,7 @@ export function StepRow({ entry, endpoint }: { entry: Step; endpoint: string }) 
   const exit = entry.output?.exit_code;
   // What the model thought: prose, not tool output; its first line stands for it.
   const thinking = entry.name === "thinking";
-  const label = entry.name === "read-group" ? t("readGroup").replace("{{count}}", entry.summary) : thinking ? t("thinking") : entry.name;
+  const label = entry.name === "read-group" ? t("readGroup").replace("{{count}}", entry.summary) : thinking ? t("thinking") : entry.name === "compaction" ? t("contextCompacted") : entry.name;
   const summary = entry.name === "read-group" ? "" : thinking ? firstLine(entry.output?.text ?? "") : entry.summary;
   const loadAll = async () => {
     if (entry.outputSequence === undefined) return;

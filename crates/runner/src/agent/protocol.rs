@@ -42,6 +42,20 @@ pub(super) struct Step {
     pub done: Option<Outcome>,
 }
 
+/// The CLI replaced earlier content by a summary. A step like any other, so
+/// older servers and pages show it too.
+fn compaction(id: &str, before: Option<u64>, after: Option<u64>) -> Event {
+    Event::Tool {
+        item_id: id.into(),
+        name: "compaction".into(),
+        input: before.map(|before| json!({"before": before, "after": after})),
+        state: "finished".into(),
+        duration_ms: None,
+        output: None,
+        parent_item_id: None,
+    }
+}
+
 struct CodexChild {
     spawn: String,
     turn: Option<String>,
@@ -92,6 +106,8 @@ pub(super) struct Protocol {
     pub(super) cause: Option<FailureCause>,
     /// Prompt size of Claude's latest main-thread request.
     claude_context: Option<u64>,
+    /// The model of that request: sub-agents may use others with other limits.
+    claude_model: String,
     /// A new invocation gets a distinct token namespace, even if native ids repeat.
     scope: String,
     next_request: u64,
@@ -119,6 +135,7 @@ impl Protocol {
             usage: None,
             cause: None,
             claude_context: None,
+            claude_model: String::new(),
             scope,
             next_request: 0,
             acp_tools: HashMap::new(),
@@ -431,6 +448,12 @@ impl Protocol {
                     text = parts("content");
                 }
                 step.events.extend(self.thinking(id, &text, None));
+            }
+            return Ok(step);
+        }
+        if kind == "contextCompaction" {
+            if method == "item/completed" {
+                step.events.push(compaction(id, None, None));
             }
             return Ok(step);
         }
@@ -782,6 +805,7 @@ impl Protocol {
                         cache_read_tokens: usage["cachedInputTokens"].as_u64(),
                         cache_write_tokens: None,
                         context_tokens: Some(input_tokens),
+                        context_window: params["tokenUsage"]["modelContextWindow"].as_u64(),
                     });
             }
             "turn/completed" => {
@@ -864,6 +888,18 @@ impl Protocol {
                 );
                 return self.approval(json!(id), tool, request["input"].clone());
             }
+            Some("system")
+                if value["subtype"] == "compact_boundary" && parent_tool(&value).is_none() =>
+            {
+                // What the last request measured is gone.
+                self.claude_context = None;
+                let sizes = &value["compact_metadata"];
+                step.events.push(compaction(
+                    value["uuid"].as_str().unwrap_or("compaction"),
+                    sizes["pre_tokens"].as_u64(),
+                    sizes["post_tokens"].as_u64(),
+                ));
+            }
             Some("assistant") => {
                 ensure!(
                     self.ready && self.session.is_some(),
@@ -880,6 +916,7 @@ impl Protocol {
                             + usage["cache_read_input_tokens"].as_u64().unwrap_or(0)
                             + usage["cache_creation_input_tokens"].as_u64().unwrap_or(0),
                     );
+                    self.claude_model = value["message"]["model"].as_str().unwrap_or("").into();
                 }
                 let parent = parent_tool(&value);
                 if let Some(content) = value["message"]["content"].as_array() {
@@ -979,6 +1016,9 @@ impl Protocol {
                         cache_read_tokens: value["usage"]["cache_read_input_tokens"].as_u64(),
                         cache_write_tokens: value["usage"]["cache_creation_input_tokens"].as_u64(),
                         context_tokens: self.claude_context,
+                        context_window: value["modelUsage"]
+                            .get(&self.claude_model)
+                            .and_then(|model| model["contextWindow"].as_u64()),
                     });
                 step.done = Some(
                     if value["subtype"] == "success" && value["is_error"] == false {

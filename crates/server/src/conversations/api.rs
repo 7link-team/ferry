@@ -321,6 +321,8 @@ fn accumulate_usage(history: &mut History, usage: Option<&Value>) {
                 }),
             cache_write_tokens: None,
             context_tokens: Some(input),
+            // OpenAI-compatible answers do not say how much the model can hold.
+            context_window: None,
         })
     });
     // Missing/partial/overflowing telemetry never changes execution success.

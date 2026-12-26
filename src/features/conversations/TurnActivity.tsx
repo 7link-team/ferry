@@ -13,6 +13,7 @@ export type TokenUsage = {
   cache_read_tokens?: number;
   cache_write_tokens?: number;
   context_tokens?: number;
+  context_window?: number;
 };
 
 /** Cache and context figures, only those the runtime reported. */

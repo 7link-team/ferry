@@ -45,6 +45,7 @@ import { ConversationMessage } from "./ConversationMarkdown";
 import { CollapsibleMessage } from "./CollapsibleMessage";
 import { ConversationAppearance, conversationBackground, type ChatAppearance } from "./ConversationAppearance";
 import { AttachmentView, type Attachment } from "./AttachmentView";
+import { ContextUsage } from "./ContextUsage";
 import { Composer, type ComposerDraft } from "./Composer";
 import { commonText, i18n, useCommonTranslation, workflowText } from "../../shared/i18n/i18n";
 import { Button } from "../../shared/ui/button";
@@ -1836,7 +1837,8 @@ export function Conversation({
         {!permissions.has("conversations.run") ? (
           // Like messaging apps: say plainly that this member cannot send, instead of an inert input.
           <p data-read-only-composer role="status" className="rounded-2xl border bg-muted px-4 py-3 text-center text-sm text-muted-foreground">{t("readOnlyComposer")}</p>
-        ) : (
+        ) : (<>
+          {data.kind !== "group" && <ContextUsage turns={data.turns} />}
           <Composer
             endpoint={endpoint}
             draft={{
@@ -1877,7 +1879,7 @@ export function Conversation({
               if (current) void act(`/turns/${current.id}/cancellations`);
             }}
           />
-        )}
+        </>)}
       </div>
       </div>
       <Dialog.Root
