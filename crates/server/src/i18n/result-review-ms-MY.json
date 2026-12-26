@@ -1,4 +1,12 @@
 {
+  "resultReview.agentFileNoAccess": "Ejen ini tidak boleh membaca fail dalam perbualan ini.",
+  "resultReview.sameName": "Semakan untuk fail dengan nama ini sedang dibuka.",
+  "resultReview.fileUtf8": "Semakan memerlukan fail Markdown UTF-8 yang sah.",
+  "resultReview.fileWithdrawn": "Versi fail terkini telah ditarik balik.",
+  "resultReview.fileRuntime": "Pilih ejen CLI yang boleh menghantar fail.",
+  "resultReview.fileFixedDirectory": "Perbualan ini menggunakan direktori tetap dan tidak boleh menghantar fail yang disemak.",
+  "resultReview.fileConversation": "Hantar semakan ini dalam perbualan tempat fail itu dihantar.",
+  "resultReview.message.file": "Baca fail yang disemak dengan ferry_request GET /conversations/{conversation}/files/{file}. Tulis fail yang disemak dengan nama yang sama, {name}, dalam ./output/. Petikan di bawah adalah untuk rujukan.",
   "resultReview.commentInvalid": "Masukkan ulasan sepanjang 1 hingga 2,000 aksara.",
   "resultReview.anchorInvalid": "Pilih julat yang sah sehingga 200 baris dan 8 KiB.",
   "resultReview.commentLimit": "Semakan ini sudah mempunyai 200 ulasan.",

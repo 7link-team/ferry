@@ -41,6 +41,8 @@ pub(super) struct CreateBody {
     subject_kind: String,
     subject_id: Id,
     work_item_id: Option<Id>,
+    #[serde(default)]
+    start_new: bool,
 }
 
 pub(super) async fn create(
@@ -48,12 +50,36 @@ pub(super) async fn create(
     ReviewerScope(scope): ReviewerScope,
     Json(body): Json<CreateBody>,
 ) -> Result<(StatusCode, Json<Value>)> {
-    if body.subject_kind != service::KNOWLEDGE_DOC {
-        return Err(super::super::api::invalid());
-    }
-    let (review, created) =
-        snapshot::when_free(|| service::create(&s, &scope, body.subject_id, body.work_item_id))
-            .await?;
+    let (review, created) = match body.subject_kind.as_str() {
+        service::KNOWLEDGE_DOC if !body.start_new => {
+            snapshot::when_free(|| service::create(&s, &scope, body.subject_id, body.work_item_id))
+                .await?
+        }
+        service::CHAT_FILE => match snapshot::when_free(|| {
+            service::create_file(
+                &s,
+                &scope,
+                body.subject_id,
+                body.work_item_id,
+                body.start_new,
+            )
+        })
+        .await?
+        {
+            service::FileOpening::Found(review, created) => (review, created),
+            service::FileOpening::SameName(id) => {
+                return Ok((
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "code": "same_name",
+                        "id": id,
+                        "error": crate::i18n::render(crate::i18n::current_locale(), &crate::i18n::Message::new("resultReview.sameName")),
+                    })),
+                ));
+            }
+        },
+        _ => return Err(super::super::api::invalid()),
+    };
     let id = Id::from(review.id);
     Ok((
         if created {
@@ -78,7 +104,7 @@ pub(super) async fn get(
 ) -> Result<Json<Value>> {
     let tx = access::snapshot(&s.db).await?;
     let scope = service::current_scope(&tx, &scope).await?;
-    let (review, doc) = service::document_review(&tx, &scope, id).await?;
+    let (review, doc) = service::subject_review(&tx, &scope, id).await?;
     let view = detail::detail(&tx, &scope, &review, &doc, query.known_version).await?;
     tx.commit().await?;
     Ok(Json(view))
@@ -91,23 +117,15 @@ pub(super) async fn text(
 ) -> Result<Json<Value>> {
     let tx = access::snapshot(&s.db).await?;
     let current = service::current_scope(&tx, &scope).await?;
-    let (review, _) = service::document_review(&tx, &current, id).await?;
+    let (review, _) = service::subject_review(&tx, &current, id).await?;
     let revision = service::revision(&tx, &review, number).await?;
+    if service::hidden(&tx, &review, &revision).await? {
+        return Err(ApiError::missing());
+    }
     tx.commit().await?;
 
     let backend = ArtifactStore::for_state(&s).await?;
-    let text = snapshot::read(
-        &s,
-        &backend,
-        &current,
-        Id::from(review.subject_id),
-        Id::from(revision.asset_id),
-    )
-    .await?;
-
-    // A review may be removed independently of its document while reading the asset.
-    let current = service::current_scope(&s.db, &current).await?;
-    service::document_review(&s.db, &current, id).await?;
+    let text = snapshot::read_revision(&s, &backend, &current, id, &revision).await?;
     Ok(Json(json!({ "text": text })))
 }
 
@@ -134,7 +152,7 @@ pub(super) async fn add_comment(
         } else {
             StatusCode::OK
         },
-        Json(detail::comment(&comment)?),
+        Json(comment),
     ))
 }
 
@@ -145,7 +163,7 @@ pub(super) async fn change_comment(
     Json(body): Json<comments::ChangeComment>,
 ) -> Result<Json<Value>> {
     let row = comments::change(&s, &scope, id, comment, body).await?;
-    Ok(Json(detail::comment(&row)?))
+    Ok(Json(row))
 }
 
 pub(super) async fn remove_comment(
@@ -240,6 +258,7 @@ mod tests {
                     subject_kind: service::KNOWLEDGE_DOC.into(),
                     subject_id: subject,
                     work_item_id: None,
+                    start_new: false,
                 }),
             )
         };

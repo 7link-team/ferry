@@ -1,4 +1,12 @@
 {
+  "resultReview.agentFileNoAccess": "このエージェントはこの会話のファイルを読み取れません。",
+  "resultReview.sameName": "同じ名前のファイルのレビューが進行中です。",
+  "resultReview.fileUtf8": "レビューには有効な UTF-8 の Markdown ファイルが必要です。",
+  "resultReview.fileWithdrawn": "ファイルの最新版が取り消されました。",
+  "resultReview.fileRuntime": "ファイルを納品できる CLI エージェントを選択してください。",
+  "resultReview.fileFixedDirectory": "この会話は固定ディレクトリを使うため、修正ファイルを納品できません。",
+  "resultReview.fileConversation": "ファイルが納品された会話でこのレビューを送信してください。",
+  "resultReview.message.file": "ferry_request GET /conversations/{conversation}/files/{file} で対象ファイルを読み取ってください。修正ファイルを同じ名前 {name} で ./output/ に書き出してください。以下の引用は参考資料です。",
   "resultReview.commentInvalid": "1～2,000 文字のコメントを入力してください。",
   "resultReview.anchorInvalid": "200 行以内かつ 8 KiB 以下の有効な範囲を選択してください。",
   "resultReview.commentLimit": "このレビューにはすでに 200 件のコメントがあります。",

@@ -22,7 +22,7 @@ export function AcceptDialog({ workspace, review, revision, change, onClose }: {
   const reasons = [
     unresolved > 0 && rt("unresolvedCount", { count: unresolved }),
     isActive(review.turn_state) && rt("roundRunning"),
-    (review.source_changed || seen.id !== revision.id) && rt("loadFirst"),
+    ((review.subject_kind === "knowledge_doc" && review.source_changed) || seen.id !== revision.id) && rt("loadFirst"),
     review.hidden_revisions.includes(revision.number) && rt("versionHidden"),
   ].filter((reason): reason is string => !!reason);
   const item = review.capabilities.complete_item && review.work_item?.status === "review" ? review.work_item : null;

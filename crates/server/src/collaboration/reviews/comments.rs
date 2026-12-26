@@ -1,5 +1,6 @@
 use super::{
     anchor::{Anchor, Side, Text},
+    detail,
     entities::{
         result_review_comments as comments, result_review_revisions as revisions,
         result_reviews as reviews,
@@ -22,7 +23,7 @@ use sea_orm::{
     QueryOrder, QuerySelect, Set,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 const MAX_COMMENTS: usize = 200;
 
@@ -120,14 +121,16 @@ async fn latest_open_revision(
     if review.state != "open" {
         return Err(conflict());
     }
-    revisions::Entity::find()
+    let revision = revisions::Entity::find()
         .filter(revisions::Column::WorkspaceId.eq(review.workspace_id))
         .filter(revisions::Column::ReviewId.eq(review.id))
         .order_by_desc(revisions::Column::Number)
         .one(conn)
         .await?
         .filter(|row| row.id == i64::from(requested))
-        .ok_or_else(conflict)
+        .ok_or_else(conflict)?;
+    service::require_visible(conn, review, &revision).await?;
+    Ok(revision)
 }
 
 pub(super) async fn create(
@@ -135,10 +138,10 @@ pub(super) async fn create(
     original_scope: &Scope,
     review_id: Id,
     input: CreateComment,
-) -> Result<(comments::Model, bool)> {
+) -> Result<(Value, bool)> {
     let scope = service::current_scope(&s.db, original_scope).await?;
-    let (review, doc) = service::document_review(&s.db, &scope, review_id).await?;
-    service::writable(&scope)?;
+    let (review, _) = service::subject_review(&s.db, &scope, review_id).await?;
+    service::writable(&scope, &review.subject_kind)?;
 
     if input.client_key.is_empty()
         || input.client_key.trim() != input.client_key
@@ -164,8 +167,7 @@ pub(super) async fn create(
         }
         let revision = latest_open_revision(&s.db, &review, input.revision_id).await?;
         let backend = ArtifactStore::for_state(s).await?;
-        let text =
-            snapshot::read(s, &backend, &scope, doc.id.into(), revision.asset_id.into()).await?;
+        let text = snapshot::read_revision(s, &backend, &scope, review_id, &revision).await?;
         let anchor = Text::markdown(&text)
             .cut("", input.anchor.start, input.anchor.end)
             .map_err(|_| invalid_anchor())?;
@@ -174,10 +176,14 @@ pub(super) async fn create(
 
     let tx = variables::transaction(s, scope.workspace_id).await?;
     let scope = service::current_scope(&tx, &scope).await?;
-    let (review, _) = service::document_review(&tx, &scope, review_id).await?;
-    service::writable(&scope)?;
+    let (review, _) = service::subject_review(&tx, &scope, review_id).await?;
+    service::writable(&scope, &review.subject_kind)?;
+    if review.subject_kind == service::CHAT_FILE {
+        let newest = service::newest_revision(&tx, &review).await?;
+        service::require_visible(&tx, &review, &newest).await?;
+    }
     if let Some(row) = replay(&tx, &review, scope.user.id, &input, &body_hash).await? {
-        return Ok((row, false));
+        return Ok((detail::visible_comment(&tx, &review, &row).await?, false));
     }
     let (prepared_revision, anchor) = prepared.ok_or_else(conflict)?;
     let revision = latest_open_revision(&tx, &review, input.revision_id).await?;
@@ -233,6 +239,7 @@ pub(super) async fn create(
     comments::Entity::insert(row.clone().into_active_model())
         .exec(&tx)
         .await?;
+    let view = detail::visible_comment(&tx, &review, &row).await?;
     service::touch(&tx, review, actor, now).await?;
     crate::hosts::activity_in(
         s,
@@ -245,7 +252,7 @@ pub(super) async fn create(
     )
     .await?;
     tx.commit().await?;
-    Ok((row, true))
+    Ok((view, true))
 }
 
 #[derive(Deserialize)]
@@ -311,11 +318,11 @@ async fn chosen(
         return Err(invalid_anchor());
     }
     let scope = service::current_scope(&s.db, scope).await?;
-    let (review, doc) = service::document_review(&s.db, &scope, review_id).await?;
-    service::writable(&scope)?;
+    let (review, _) = service::subject_review(&s.db, &scope, review_id).await?;
+    service::writable(&scope, &review.subject_kind)?;
     let revision = latest_open_revision(&s.db, &review, requested).await?;
     let backend = ArtifactStore::for_state(s).await?;
-    let text = snapshot::read(s, &backend, &scope, doc.id.into(), revision.asset_id.into()).await?;
+    let text = snapshot::read_revision(s, &backend, &scope, review_id, &revision).await?;
     Text::markdown(&text)
         .cut("", range.start, range.end)
         .map_err(|_| invalid_anchor())
@@ -327,7 +334,7 @@ pub(super) async fn change(
     review_id: Id,
     id: Id,
     input: ChangeComment,
-) -> Result<comments::Model> {
+) -> Result<Value> {
     let version = input.version;
     let change = input.change()?;
     let anchor = match &change {
@@ -337,8 +344,8 @@ pub(super) async fn change(
 
     let tx = variables::transaction(s, scope.workspace_id).await?;
     let scope = service::current_scope(&tx, scope).await?;
-    let (review, _) = service::document_review(&tx, &scope, review_id).await?;
-    service::writable(&scope)?;
+    let (review, _) = service::subject_review(&tx, &scope, review_id).await?;
+    service::writable(&scope, &review.subject_kind)?;
     let row = find(&tx, &review, id).await?;
     let actor = i64::from(scope.user.id);
     let author = row.created_by == actor;
@@ -408,6 +415,7 @@ pub(super) async fn change(
     changed.updated_at = Set(now);
     changed.updated_by = Set(actor);
     let row = changed.update(&tx).await?;
+    let view = detail::visible_comment(&tx, &review, &row).await?;
     service::touch(&tx, review, actor, now).await?;
     crate::hosts::activity_in(
         s,
@@ -420,7 +428,7 @@ pub(super) async fn change(
     )
     .await?;
     tx.commit().await?;
-    Ok(row)
+    Ok(view)
 }
 
 pub(super) async fn remove(
@@ -432,8 +440,8 @@ pub(super) async fn remove(
 ) -> Result<()> {
     let tx = variables::transaction(s, scope.workspace_id).await?;
     let scope = service::current_scope(&tx, scope).await?;
-    let (review, _) = service::document_review(&tx, &scope, review_id).await?;
-    service::writable(&scope)?;
+    let (review, _) = service::subject_review(&tx, &scope, review_id).await?;
+    service::writable(&scope, &review.subject_kind)?;
     let row = find(&tx, &review, id).await?;
     let actor = i64::from(scope.user.id);
     if row.created_by != actor {

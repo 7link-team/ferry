@@ -94,8 +94,12 @@ export const reviewApi = {
       if (live || !(page * result.page_size < result.total)) return live;
     }
   },
-  create: (workspace: string, body: { subject_kind: "knowledge_doc"; subject_id: string }, signal: AbortSignal | null = null) =>
+  create: (workspace: string, body: { subject_kind: "knowledge_doc" | "chat_file"; subject_id: string; start_new?: boolean }, signal: AbortSignal | null = null) =>
     api<Pick<Review, "id">>(reviews(workspace), { ...json("POST", body), signal }),
+  fileAvailable: async (workspace: string, id: string, signal: AbortSignal) =>
+    (await api<{ file_review_available?: boolean }>(
+      `${reviews(workspace)}?${new URLSearchParams({ subject_kind: "chat_file", subject_id: id })}`, { signal },
+    )).file_review_available === true,
   forWorkItem: async (workspace: string, id: string, signal: AbortSignal) =>
     (await api<{ items: Pick<Review, "id" | "title" | "state">[] }>(
       `${reviews(workspace)}?${new URLSearchParams({ work_item_id: id })}`, { signal })).items,

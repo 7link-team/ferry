@@ -264,13 +264,14 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
   const reviewHref = (id: string) => href(reviewRoute(id), {});
   const conversationHref = (id: string) => href({ workspace: current.id, group: "conversations", item: "conversations", id, mode: "view" }, {});
   if (route.group === "collaboration" && route.item === "result-reviews") {
-    const canRead = permissions.has("collaboration.read");
+    const canReadDocs = permissions.has("collaboration.read");
+    const canRead = canReadDocs || permissions.has("conversations.read");
     const back = () => {
       if (history.state?.resultReviewBack) {
         window.dispatchEvent(new Event("ferry:before-navigate"));
         history.back();
       } else {
-        navigate(canRead ? { workspace: current.id, group: "collaboration", item: "knowledge", mode: "list" }
+        navigate(canReadDocs ? { workspace: current.id, group: "collaboration", item: "knowledge", mode: "list" }
           : landing(current.id), {}, { replace: true });
       }
     };

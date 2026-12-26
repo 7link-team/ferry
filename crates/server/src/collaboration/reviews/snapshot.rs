@@ -52,6 +52,72 @@ pub(super) fn markdown(text: &str) -> Result<Markdown> {
     Ok(Markdown { text, hash })
 }
 
+pub(super) fn file_size(size: i64) -> Result<()> {
+    if !(0..=MARKDOWN_LIMIT as i64).contains(&size) {
+        return Err(ApiError::localized(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Message::new("storage.tooLarge").with("limit", size_text(MARKDOWN_LIMIT as i64)),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) async fn file(
+    s: &AppState,
+    backend: &ArtifactStore,
+    file: &crate::entities::ai_chat_files::Model,
+) -> Result<Markdown> {
+    file_size(file.size)?;
+    let content = knowledge::store(s, backend)
+        .read_file(&s.db, file.workspace_id, file.asset_id)
+        .await?;
+    let bytes = tokio::fs::read(content.path())
+        .await
+        .map_err(crate::error::internal_fault)?;
+    file_size(bytes.len() as i64)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| {
+        ApiError::localized(
+            StatusCode::BAD_REQUEST,
+            Message::new("resultReview.fileUtf8"),
+        )
+    })?;
+    markdown(text)
+}
+
+/// The revision's permission and withdrawal are checked on both sides of storage access.
+pub(super) async fn read_revision(
+    s: &AppState,
+    backend: &ArtifactStore,
+    scope: &Scope,
+    review_id: Id,
+    revision: &super::entities::result_review_revisions::Model,
+) -> Result<String> {
+    async fn check(
+        s: &AppState,
+        scope: &Scope,
+        review_id: Id,
+        number: i32,
+        asset: i64,
+    ) -> Result<()> {
+        use super::service;
+        let tx = crate::definitions::access::snapshot(&s.db).await?;
+        let scope = service::current_scope(&tx, scope).await?;
+        let (review, _) = service::subject_review(&tx, &scope, review_id).await?;
+        let revision = service::revision(&tx, &review, number).await?;
+        if revision.asset_id != asset || service::hidden(&tx, &review, &revision).await? {
+            return Err(ApiError::missing());
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+    check(s, scope, review_id, revision.number, revision.asset_id).await?;
+    let text = knowledge::store(s, backend)
+        .read(&s.db, scope.workspace_id.into(), revision.asset_id)
+        .await?;
+    check(s, scope, review_id, revision.number, revision.asset_id).await?;
+    Ok(text)
+}
+
 /// People who open or refresh the same text at once store the same bytes, and the store lets one
 /// of them in at a time. Each attempt starts over, so the later one finds what the first made.
 pub(super) async fn when_free<T, F: Future<Output = Result<T>>>(
@@ -102,6 +168,7 @@ pub(super) async fn attach(
 }
 
 /// The caller resolves the revision to its asset under this workspace and document.
+#[cfg(test)]
 pub(super) async fn read(
     s: &AppState,
     backend: &ArtifactStore,

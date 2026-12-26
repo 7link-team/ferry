@@ -2,13 +2,17 @@ use super::{
     anchor::{Anchor, Comparison, Lost, Position, State, Text},
     detail,
     entities::{result_review_comments as comments, result_review_revisions as revisions},
-    service, snapshot,
+    rounds,
+    service::{self, Subject},
+    snapshot,
 };
 use crate::{
     accounts::workspace::Scope,
     artifact_store::ArtifactStore,
+    conversations::files,
     db,
     definitions::access,
+    entities::{ai_chat_files as chat_files, ai_chat_messages as messages},
     error::{ApiError, Result, internal_fault},
     i18n::Message,
     snowflake::Id,
@@ -17,7 +21,7 @@ use crate::{
 };
 use axum::http::StatusCode;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder, Set,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel, QueryFilter, Set,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -34,8 +38,66 @@ pub(super) fn conflict() -> ApiError {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct LoadRevision {
-    version: i64,
-    source_id: Option<Id>,
+    pub(super) version: i64,
+    pub(super) source_id: Option<Id>,
+}
+
+pub(super) async fn candidates(
+    conn: &impl ConnectionTrait,
+    scope: &Scope,
+    review: &super::entities::result_reviews::Model,
+    previous: &revisions::Model,
+    name: &str,
+    explicit: Option<Id>,
+) -> Result<Vec<chat_files::Model>> {
+    let room = Id::from(review.conversation_id);
+    let old = files::resolve(conn, scope.workspace_id, room, previous.source_id.into()).await?;
+    let newer = |file: &chat_files::Model| {
+        file.conversation_id == review.conversation_id
+            && file.name == name
+            && (file.created_at, file.id) > (old.created_at, old.id)
+    };
+    if let Some(id) = explicit {
+        // Check the conversation before considering the file's content or metadata.
+        files::resolve(conn, scope.workspace_id, room, id).await?;
+        let file = service::eligible_file(conn, scope, id).await?;
+        if !newer(&file) {
+            return Err(conflict());
+        }
+        return Ok(vec![file]);
+    }
+    let Some(round) = rounds::newest(conn, review).await? else {
+        return Ok(Vec::new());
+    };
+    let turns = rounds::reply_turns(conn, &round).await?;
+    let replies = messages::Entity::find()
+        .filter(messages::Column::WorkspaceId.eq(review.workspace_id))
+        .filter(messages::Column::ConversationId.eq(room))
+        .filter(messages::Column::Role.eq("assistant"))
+        .filter(messages::Column::TurnId.is_in(turns))
+        .filter(messages::Column::RetractedAt.is_null())
+        .all(conn)
+        .await?;
+    let mut ids = std::collections::BTreeSet::new();
+    for message in replies {
+        let attachments: Vec<crate::conversations::Attachment> =
+            serde_json::from_str(&message.attachments)
+                .map_err(|_| internal_fault("invalid conversation message attachments"))?;
+        ids.extend(
+            attachments
+                .into_iter()
+                .filter_map(|attachment| attachment.file_id),
+        );
+    }
+    Ok(chat_files::Entity::find()
+        .filter(chat_files::Column::WorkspaceId.eq(review.workspace_id))
+        .filter(chat_files::Column::ConversationId.eq(room))
+        .filter(chat_files::Column::Id.is_in(ids))
+        .all(conn)
+        .await?
+        .into_iter()
+        .filter(newer)
+        .collect())
 }
 
 pub(super) async fn load(
@@ -44,25 +106,45 @@ pub(super) async fn load(
     id: Id,
     input: &LoadRevision,
 ) -> Result<(StatusCode, Value)> {
-    if input.source_id.is_some() {
-        return Err(super::super::api::invalid());
-    }
     let read = access::snapshot(&s.db).await?;
     let scope = service::current_scope(&read, scope).await?;
-    let (review, doc) = service::document_review(&read, &scope, id).await?;
-    scope
-        .require("collaboration.update")
-        .map_err(|_| ApiError::missing())?;
+    let (review, subject) = service::subject_review(&read, &scope, id).await?;
+    service::writable(&scope, &review.subject_kind)?;
     if review.state != "open" || review.version != input.version {
         return Err(conflict());
     }
-    let previous = revisions::Entity::find()
-        .filter(revisions::Column::WorkspaceId.eq(scope.workspace_id))
-        .filter(revisions::Column::ReviewId.eq(review.id))
-        .order_by_desc(revisions::Column::Number)
-        .one(&read)
-        .await?
-        .ok_or_else(|| internal_fault("result review without a revision"))?;
+    let previous = service::newest_revision(&read, &review).await?;
+    let was_hidden = service::hidden(&read, &review, &previous).await?;
+    let source = match &subject {
+        Subject::Document(_) if input.source_id.is_some() => {
+            return Err(super::super::api::invalid());
+        }
+        Subject::Document(_) => None,
+        Subject::File(file) => {
+            let mut choices = candidates(
+                &read,
+                &scope,
+                &review,
+                &previous,
+                &file.name,
+                input.source_id,
+            )
+            .await?;
+            if choices.len() != 1 {
+                let response = if choices.is_empty() {
+                    json!({"unchanged": true})
+                } else {
+                    choices.sort_by_key(|file| (file.created_at, file.id));
+                    json!({"candidates": choices.iter().map(|file| json!({
+                        "id": Id::from(file.id), "name": file.name, "created_at": file.created_at,
+                    })).collect::<Vec<_>>()})
+                };
+                read.commit().await?;
+                return Ok((StatusCode::OK, response));
+            }
+            choices.pop()
+        }
+    };
     let rows = comments::Entity::find()
         .filter(comments::Column::WorkspaceId.eq(scope.workspace_id))
         .filter(comments::Column::ReviewId.eq(review.id))
@@ -70,7 +152,13 @@ pub(super) async fn load(
         .await?;
     read.commit().await?;
 
-    let current = snapshot::markdown(&doc.body)?;
+    let backend = ArtifactStore::for_state(s).await?;
+    let current = match &subject {
+        Subject::Document(doc) => snapshot::markdown(&doc.body)?,
+        Subject::File(_) => {
+            snapshot::file(s, &backend, source.as_ref().ok_or_else(conflict)?).await?
+        }
+    };
     if previous.content_hash == current.hash {
         return Ok((StatusCode::OK, json!({"unchanged": true})));
     }
@@ -80,18 +168,14 @@ pub(super) async fn load(
             Message::new("resultReview.revisionLimit"),
         ));
     }
-    let backend = ArtifactStore::for_state(s).await?;
     let positions = if rows.is_empty() {
         Vec::new()
+    } else if was_hidden {
+        rows.into_iter()
+            .map(|row| (row, "lost", json!({"reason": Lost::Removed}).to_string()))
+            .collect()
     } else {
-        let old = snapshot::read(
-            s,
-            &backend,
-            &scope,
-            Id::from(doc.id),
-            Id::from(previous.asset_id),
-        )
-        .await?;
+        let old = snapshot::read_revision(s, &backend, &scope, id, &previous).await?;
         let new = current.text.clone();
         tokio::task::spawn_blocking(move || relocate(&old, &new, rows, previous.id))
             .await
@@ -101,15 +185,25 @@ pub(super) async fn load(
 
     let tx = variables::transaction(s, scope.workspace_id).await?;
     let scope = service::current_scope(&tx, &scope).await?;
-    let (review, doc) = service::document_review(&tx, &scope, id).await?;
-    scope
-        .require("collaboration.update")
-        .map_err(|_| ApiError::missing())?;
+    let (review, subject) = service::subject_review(&tx, &scope, id).await?;
+    service::writable(&scope, &review.subject_kind)?;
     if review.state != "open"
         || review.version != input.version
-        || snapshot::markdown(&doc.body)?.hash != current.hash
+        || service::hidden(&tx, &review, &previous).await? != was_hidden
     {
         return Err(conflict());
+    }
+    match (&subject, &source) {
+        (Subject::Document(doc), None) if snapshot::markdown(&doc.body)?.hash == current.hash => {}
+        (Subject::File(file), Some(source)) => {
+            let selected =
+                candidates(&tx, &scope, &review, &previous, &file.name, input.source_id).await?;
+            if !matches!(selected.as_slice(), [file] if file.id == source.id && file.asset_id == source.asset_id)
+            {
+                return Err(conflict());
+            }
+        }
+        _ => return Err(conflict()),
     }
     let now = db::now();
     let actor = i64::from(scope.user.id);
@@ -119,7 +213,7 @@ pub(super) async fn load(
         workspace_id: review.workspace_id,
         review_id: review.id,
         number: previous.number + 1,
-        source_id: 0,
+        source_id: source.as_ref().map_or(0, |file| file.id),
         source_key: String::new(),
         content_hash: current.hash,
         asset_id: asset.into(),
@@ -141,7 +235,8 @@ pub(super) async fn load(
         update.version = Set(version);
         update.updated_at = Set(now);
         update.updated_by = Set(actor);
-        relocated.push(detail::comment(&update.update(&tx).await?)?);
+        let row = update.update(&tx).await?;
+        relocated.push(detail::visible_comment(&tx, &review, &row).await?);
     }
     let mut update = review.into_active_model();
     update.version = Set(input.version + 1);

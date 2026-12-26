@@ -26,8 +26,9 @@ beforeEach(async () => {
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); media.clear(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const settle = async () => { for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); await new Promise(done => setImmediate(done)); }); };
-const open = async (state: Review) => {
+const open = async (state: Review, texts?: Record<number, string>) => {
   server = new MockReviews(state);
+  if (texts) Object.assign(server.texts, texts);
   vi.stubGlobal("fetch", vi.fn(server.fetch));
   await act(async () => root.render(<ResultReview workspace="1" id="5" me="1" docHref={id => `/doc/${id}`} conversationHref={id => `/chat/${id}`} reviewHref={id => `/review/${id}`} />));
   await settle();
@@ -370,6 +371,26 @@ it("offers the choice when several files could be the new version", async () => 
   await click(button("Check for a new version"));
   await click([...document.querySelectorAll('[role="dialog"] .dialog-body button')][1]!);
   expect(server.of("POST", "/revisions").at(-1)!.body.source_id).toBe("32");
+});
+
+it("clears a withdrawn second chat-file version while idle and leaves the first readable", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const original = review();
+  await open(review({
+    subject_kind: "chat_file", conversation_id: "70",
+    revisions: [original.revisions[0]!, { ...original.revisions[0]!, id: "r2", number: 2 }],
+  }), { 2: "# Withdrawable second version" });
+  expect(document.querySelector("[data-review-content]")?.textContent).toContain("Withdrawable second version");
+  server.state = { ...server.state, hidden_revisions: [2] };
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  await settle();
+  expect(document.body.textContent).toContain("This version was withdrawn");
+  expect(document.querySelector("[data-review-content]")).toBeNull();
+  expect(document.querySelector("[data-review-open-accept]")).toBeNull();
+  const version = document.querySelector<HTMLSelectElement>('select[aria-label="Version"]')!;
+  await act(async () => { version.value = "1"; version.dispatchEvent(new Event("change", { bubbles: true })); });
+  await settle();
+  expect(document.querySelector("[data-review-content]")?.textContent).toContain("Intro paragraph");
 });
 
 it("covers loading, errors, missing access, read-only and unknown states", async () => {

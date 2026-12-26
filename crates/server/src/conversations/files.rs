@@ -128,7 +128,7 @@ pub(super) async fn upload_room(
 }
 /// A file an Agent produced in a turn, stored as a conversation file owned by
 /// the turn's sender. Active document types download instead of rendering.
-pub(super) async fn produced(
+pub(crate) async fn produced(
     s: &AppState,
     turn: &turns::Model,
     file: &crate::workflows::agent_files::Collected,
@@ -177,7 +177,7 @@ pub(super) async fn produced(
         size: row.size as u64,
     })
 }
-pub(super) async fn resolve(
+pub(crate) async fn resolve(
     conn: &impl ConnectionTrait,
     workspace: Id,
     conversation: Id,
@@ -206,14 +206,58 @@ async fn download(
     let f = resolve(&s.db, scope.workspace_id, id, file).await?;
     // Keep asset references for retention/cleanup, but a withdrawn message must
     // not leave an otherwise unshared attachment downloadable by its old URL.
-    let references = references(&s.db, id, file).await?;
-    if !references.is_empty() && references.iter().all(|m| m.retracted_at.is_some()) {
+    if withdrawn(&s.db, id, file).await? {
         return Err(ApiError::missing());
     }
     respond(&s, f, query, headers).await
 }
 
-pub(super) async fn references(
+pub(crate) async fn withdrawn(conn: &impl ConnectionTrait, id: Id, file: Id) -> Result<bool> {
+    let messages = references(conn, id, file).await?;
+    Ok(!messages.is_empty()
+        && messages
+            .iter()
+            .all(|message| message.retracted_at.is_some()))
+}
+
+/// The same for several files at once, with one read of the conversation's attachments.
+pub(crate) async fn withdrawn_among(
+    conn: &impl ConnectionTrait,
+    id: Id,
+    wanted: &std::collections::HashSet<i64>,
+) -> Result<std::collections::HashSet<i64>> {
+    use crate::entities::ai_chat_messages as chat;
+    let rows: Vec<(String, Option<i64>)> = chat::Entity::find()
+        .select_only()
+        .columns([chat::Column::Attachments, chat::Column::RetractedAt])
+        .filter(chat::Column::ConversationId.eq(id))
+        .filter(chat::Column::Attachments.contains("\"file_id\""))
+        .into_tuple()
+        .all(conn)
+        .await?;
+    let (mut withdrawn, mut shown) = (
+        std::collections::HashSet::new(),
+        std::collections::HashSet::new(),
+    );
+    for (attachments, retracted) in rows {
+        let attachments: Vec<super::Attachment> =
+            serde_json::from_str(&attachments).map_err(|_| super::invalid())?;
+        for file in attachments.into_iter().filter_map(|item| item.file_id) {
+            let file = i64::from(file);
+            if wanted.contains(&file) {
+                if retracted.is_some() {
+                    withdrawn.insert(file);
+                } else {
+                    shown.insert(file);
+                }
+            }
+        }
+    }
+    withdrawn.retain(|file| !shown.contains(file));
+    Ok(withdrawn)
+}
+
+pub(crate) async fn references(
     conn: &impl ConnectionTrait,
     id: Id,
     file: Id,

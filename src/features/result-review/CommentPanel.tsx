@@ -39,7 +39,7 @@ export function CommentPanel({ review, comments, me, writable, active, drafts, o
   return <div data-review-panel className="flex min-w-0 flex-col gap-3">
     {composer}
     {!comments.length && !composer && <div className="py-8"><EmptyState>{rt(writable ? "empty" : "emptyReadOnly")}</EmptyState></div>}
-    {drifted && <p className="text-xs text-muted-foreground">{rt("editorNote")}</p>}
+    {drifted && review.subject_kind === "knowledge_doc" && <p className="text-xs text-muted-foreground">{rt("editorNote")}</p>}
     {lost.length > 0 && <section aria-label={rt("lostCount", { count: lost.length })} data-review-lost className="flex min-w-0 flex-col gap-2">
       <h3 className="text-sm font-medium">{rt("lostCount", { count: lost.length })}</h3>{cards(lost)}
     </section>}

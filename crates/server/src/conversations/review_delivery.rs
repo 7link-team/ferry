@@ -49,6 +49,8 @@ pub(crate) struct Target {
     system_prompt: String,
     /// What the Agent may do for the person its turn runs as.
     pub(crate) authority: Option<Scope>,
+    file_runtime: bool,
+    fixed_directory: bool,
     trees: Vec<trees::Model>,
 }
 
@@ -157,6 +159,11 @@ pub(crate) async fn target(
     }
     let config: Configuration = serde_json::from_str(&config).map_err(|_| invalid())?;
     let trees = worktrees_of(conn, c.id).await?;
+    let fixed_directory = config.directory_pinned(c.id, agent_id) || !trees.is_empty();
+    let file_runtime = config
+        .runtime
+        .cli()
+        .is_ok_and(crate::workflows::agent_files::runtime_supported);
     Ok((
         Target {
             conversation,
@@ -166,6 +173,8 @@ pub(crate) async fn target(
             recover,
             system_prompt: config.system_prompt,
             authority,
+            file_runtime,
+            fixed_directory,
             trees,
         },
         blocked,
@@ -202,6 +211,16 @@ fn public_text(trees: &[trees::Model], row: Option<&turns::Model>, text: &str) -
 }
 
 impl Target {
+    pub(crate) fn file_blocks(&self) -> impl Iterator<Item = Blocked> {
+        [
+            (!self.file_runtime).then(|| Blocked::new("file_runtime", "resultReview.fileRuntime")),
+            self.fixed_directory
+                .then(|| Blocked::new("fixed_directory", "resultReview.fileFixedDirectory")),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
     pub(crate) fn public_text(&self, text: &str) -> Result<String> {
         public_text(&self.trees, None, text)
     }
@@ -271,7 +290,7 @@ pub(crate) fn in_progress(state: &str) -> bool {
 /// A round's turn and those that continue it after the Agent's questions were answered.
 pub(crate) struct Progress {
     pub(crate) state: String,
-    turns: Vec<i64>,
+    pub(crate) turns: Vec<i64>,
     /// An answer was given, but not yet which turn it started.
     unrecorded: bool,
 }
@@ -506,6 +525,7 @@ async fn save(
         .one(tx)
         .await?
         .ok_or_else(ApiError::missing)?;
+    crate::collaboration::reviews::require_round_visible(tx, &review, round).await?;
     let mut items: HashMap<i64, round_items::Model> = round_items::Entity::find()
         .filter(round_items::Column::RoundId.eq(round.id))
         .all(tx)

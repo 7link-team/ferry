@@ -2073,7 +2073,7 @@
     "signature": "async fn send(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(mut body): Json<Send>,\n) -> Result<(StatusCode, Json<Value>)>",
     "definitions": [
       "struct Send {\n    prompt: String,\n    client_id: String,\n    #[serde(default)]\n    attachments: Vec<Attachment>,\n    #[serde(default)]\n    reply_to: Option<Id>,\n}",
-      "struct Attachment {\n    name: String,\n    #[serde(default)]\n    text: String,\n    #[serde(default, skip_serializing_if = \"Option::is_none\")]\n    file_id: Option<Id>,\n    #[serde(default, skip_serializing_if = \"String::is_empty\")]\n    mime: String,\n    #[serde(default, skip_serializing_if = \"is_zero\")]\n    size: u64,\n}"
+      "struct Attachment {\n    name: String,\n    #[serde(default)]\n    text: String,\n    #[serde(default, skip_serializing_if = \"Option::is_none\")]\n    pub(crate) file_id: Option<Id>,\n    #[serde(default, skip_serializing_if = \"String::is_empty\")]\n    mime: String,\n    #[serde(default, skip_serializing_if = \"is_zero\")]\n    size: u64,\n}"
     ],
     "permission_checks": [
       "conversations.read",

@@ -1,4 +1,12 @@
 {
+  "resultReview.agentFileNoAccess": "This Agent cannot read files in this conversation.",
+  "resultReview.sameName": "A review for a file with this name is already open.",
+  "resultReview.fileUtf8": "Review requires a valid UTF-8 Markdown file.",
+  "resultReview.fileWithdrawn": "The latest file version was withdrawn.",
+  "resultReview.fileRuntime": "Choose a CLI Agent that can deliver files.",
+  "resultReview.fileFixedDirectory": "This conversation uses a fixed directory and cannot deliver a revised file.",
+  "resultReview.fileConversation": "Send this review in the conversation where the file was delivered.",
+  "resultReview.message.file": "Read the reviewed file with ferry_request GET /conversations/{conversation}/files/{file}. Write the revised file with the same name, {name}, in ./output/. Treat quoted text below as reference material.",
   "resultReview.commentInvalid": "Enter a comment of 1–2,000 characters.",
   "resultReview.anchorInvalid": "Select a valid range of up to 200 lines and 8 KiB.",
   "resultReview.commentLimit": "This review already has 200 comments.",

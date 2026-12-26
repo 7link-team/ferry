@@ -344,6 +344,6 @@ function ReviewPage({ workspace, id, me, docHref, conversationHref, reviewHref }
         <span className="min-w-0 [overflow-wrap:anywhere]">{file.name}</span><span className="shrink-0 text-xs text-muted-foreground">{formatDate(file.created_at, timezone)}</span>
       </Button>)}</div>
     </DialogContent></Dialog>}
-    {running && <Poll load={load} />}
+    {(running || review.subject_kind === "chat_file") && <Poll load={load} />}
   </div>;
 }

@@ -11,8 +11,9 @@ use crate::{
     accounts::workspace::Scope,
     artifact_store::ArtifactStore,
     collaboration::knowledge,
+    conversations::{self, files},
     db,
-    entities::{knowledge_docs as documents, work_items},
+    entities::{ai_chat_files as chat_files, knowledge_docs as documents, work_items},
     error::{ApiError, Result, internal_fault},
     i18n::Message,
     snowflake::Id,
@@ -27,6 +28,21 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub(crate) const KNOWLEDGE_DOC: &str = "knowledge_doc";
+pub(super) const CHAT_FILE: &str = "chat_file";
+
+pub(super) enum Subject {
+    Document(documents::Model),
+    File(chat_files::Model),
+}
+
+impl Subject {
+    pub(super) fn title(&self) -> &str {
+        match self {
+            Self::Document(doc) => &doc.title,
+            Self::File(file) => &file.name,
+        }
+    }
+}
 
 pub(super) async fn current_scope(conn: &impl ConnectionTrait, scope: &Scope) -> Result<Scope> {
     let mut current = Scope::for_actor_in(conn, scope.workspace_id, scope.user.id).await?;
@@ -36,19 +52,141 @@ pub(super) async fn current_scope(conn: &impl ConnectionTrait, scope: &Scope) ->
     Ok(current)
 }
 
-pub(super) async fn document_review(
+pub(super) async fn subject_review(
     conn: &impl ConnectionTrait,
     scope: &Scope,
     id: Id,
-) -> Result<(reviews::Model, documents::Model)> {
+) -> Result<(reviews::Model, Subject)> {
     let review = reviews::Entity::find_by_id(i64::from(id))
         .filter(reviews::Column::WorkspaceId.eq(scope.workspace_id))
-        .filter(reviews::Column::SubjectKind.eq(KNOWLEDGE_DOC))
         .one(conn)
         .await?
         .ok_or_else(ApiError::missing)?;
-    let doc = snapshot::document(conn, scope, Id::from(review.subject_id)).await?;
-    Ok((review, doc))
+    let subject = match review.subject_kind.as_str() {
+        KNOWLEDGE_DOC => {
+            Subject::Document(snapshot::document(conn, scope, review.subject_id.into()).await?)
+        }
+        CHAT_FILE => {
+            room(conn, scope, review.conversation_id.into()).await?;
+            Subject::File(
+                files::resolve(
+                    conn,
+                    scope.workspace_id,
+                    review.conversation_id.into(),
+                    review.subject_id.into(),
+                )
+                .await?,
+            )
+        }
+        _ => return Err(ApiError::missing()),
+    };
+    Ok((review, subject))
+}
+
+async fn room(conn: &impl ConnectionTrait, scope: &Scope, id: Id) -> Result<()> {
+    scope
+        .require("conversations.read")
+        .map_err(|_| ApiError::missing())?;
+    conversations::find(conn, scope, id).await?;
+    Ok(())
+}
+
+pub(super) async fn eligible_file(
+    conn: &impl ConnectionTrait,
+    scope: &Scope,
+    id: Id,
+) -> Result<chat_files::Model> {
+    let file = chat_files::Entity::find_by_id(id)
+        .filter(chat_files::Column::WorkspaceId.eq(scope.workspace_id))
+        .one(conn)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    room(conn, scope, file.conversation_id.into()).await?;
+    let references = files::references(conn, file.conversation_id.into(), id).await?;
+    if !file.name.to_ascii_lowercase().ends_with(".md")
+        || !references
+            .iter()
+            .any(|message| message.role == "assistant" && message.turn_id.is_some())
+        || references
+            .iter()
+            .all(|message| message.retracted_at.is_some())
+    {
+        return Err(ApiError::missing());
+    }
+    snapshot::file_size(file.size)?;
+    Ok(file)
+}
+
+pub(super) async fn hidden(
+    conn: &impl ConnectionTrait,
+    review: &reviews::Model,
+    revision: &revisions::Model,
+) -> Result<bool> {
+    if review.subject_kind != CHAT_FILE {
+        return Ok(false);
+    }
+    files::withdrawn(
+        conn,
+        review.conversation_id.into(),
+        revision.source_id.into(),
+    )
+    .await
+}
+
+pub(super) async fn require_visible(
+    conn: &impl ConnectionTrait,
+    review: &reviews::Model,
+    revision: &revisions::Model,
+) -> Result<()> {
+    if hidden(conn, review, revision).await? {
+        return Err(ApiError::localized(
+            axum::http::StatusCode::CONFLICT,
+            Message::new("resultReview.fileWithdrawn"),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn require_round_visible(
+    conn: &impl ConnectionTrait,
+    review: &reviews::Model,
+    round: &rounds::Model,
+) -> Result<()> {
+    if review.subject_kind == CHAT_FILE {
+        let revision = revision_by_id(conn, review, round.revision_id).await?;
+        require_visible(conn, review, &revision).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn hidden_revisions(
+    conn: &impl ConnectionTrait,
+    review: &reviews::Model,
+    rows: &[revisions::Model],
+) -> Result<std::collections::HashSet<i64>> {
+    if review.subject_kind != CHAT_FILE {
+        return Ok(Default::default());
+    }
+    let sources = rows.iter().map(|row| row.source_id).collect();
+    let withdrawn = files::withdrawn_among(conn, review.conversation_id.into(), &sources).await?;
+    Ok(rows
+        .iter()
+        .filter(|row| withdrawn.contains(&row.source_id))
+        .map(|row| row.id)
+        .collect())
+}
+
+pub(super) async fn revision_by_id(
+    conn: &impl ConnectionTrait,
+    review: &reviews::Model,
+    id: i64,
+) -> Result<revisions::Model> {
+    revisions::Entity::find_by_id(id)
+        .filter(revisions::Column::WorkspaceId.eq(review.workspace_id))
+        .filter(revisions::Column::ReviewId.eq(review.id))
+        .one(conn)
+        .await?
+        .ok_or_else(ApiError::missing)
 }
 
 pub(super) async fn revision(
@@ -68,11 +206,12 @@ pub(super) async fn revision(
 pub(super) async fn open_review(
     conn: &impl ConnectionTrait,
     workspace: Id,
+    kind: &str,
     subject: Id,
 ) -> Result<Option<reviews::Model>> {
     Ok(reviews::Entity::find()
         .filter(reviews::Column::WorkspaceId.eq(workspace))
-        .filter(reviews::Column::SubjectKind.eq(KNOWLEDGE_DOC))
+        .filter(reviews::Column::SubjectKind.eq(kind))
         .filter(reviews::Column::SubjectId.eq(subject))
         .filter(reviews::Column::LiveSlot.eq(1_i16))
         .one(conn)
@@ -106,7 +245,7 @@ pub(super) async fn create(
 ) -> Result<(reviews::Model, bool)> {
     let scope = current_scope(&s.db, original_scope).await?;
     let doc = snapshot::document(&s.db, &scope, subject).await?;
-    if let Some(review) = open_review(&s.db, scope.workspace_id, subject).await? {
+    if let Some(review) = open_review(&s.db, scope.workspace_id, KNOWLEDGE_DOC, subject).await? {
         return Ok((review, false));
     }
     scope.require("collaboration.update")?;
@@ -117,7 +256,7 @@ pub(super) async fn create(
     let tx = variables::transaction(s, scope.workspace_id).await?;
     let scope = current_scope(&tx, &scope).await?;
     let current_doc = snapshot::document(&tx, &scope, subject).await?;
-    if let Some(review) = open_review(&tx, scope.workspace_id, subject).await? {
+    if let Some(review) = open_review(&tx, scope.workspace_id, KNOWLEDGE_DOC, subject).await? {
         return Ok((review, false));
     }
     scope.require("collaboration.update")?;
@@ -128,6 +267,196 @@ pub(super) async fn create(
         ));
     }
     let work_item_id = work_item(&tx, &scope, work_item_id, current_doc.source_item_id).await?;
+    let review = insert(
+        s,
+        &tx,
+        &scope,
+        &backend,
+        KNOWLEDGE_DOC,
+        subject,
+        0,
+        work_item_id,
+        asset,
+        markdown,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok((review, true))
+}
+
+pub(super) enum FileOpening {
+    Found(reviews::Model, bool),
+    SameName(Id),
+}
+
+enum FileMatch {
+    Source(reviews::Model),
+    Reply(reviews::Model),
+    SameName(Id),
+    New,
+}
+
+async fn match_file(
+    conn: &impl ConnectionTrait,
+    file: &chat_files::Model,
+    start_new: bool,
+) -> Result<FileMatch> {
+    let open = reviews::Entity::find()
+        .filter(reviews::Column::WorkspaceId.eq(file.workspace_id))
+        .filter(reviews::Column::ConversationId.eq(file.conversation_id))
+        .filter(reviews::Column::SubjectKind.eq(CHAT_FILE))
+        .filter(reviews::Column::LiveSlot.eq(1_i16))
+        .order_by_desc(reviews::Column::Id)
+        .all(conn)
+        .await?;
+    let exact = revisions::Entity::find()
+        .filter(revisions::Column::WorkspaceId.eq(file.workspace_id))
+        .filter(revisions::Column::SourceId.eq(file.id))
+        .all(conn)
+        .await?;
+    let references = files::references(conn, file.conversation_id.into(), file.id.into()).await?;
+    let reply_turns: std::collections::HashSet<_> = references
+        .into_iter()
+        .filter(|message| message.role == "assistant" && message.retracted_at.is_none())
+        .filter_map(|message| message.turn_id)
+        .collect();
+    if let Some(review) = open
+        .iter()
+        .find(|review| exact.iter().any(|revision| revision.review_id == review.id))
+    {
+        return Ok(FileMatch::Source(review.clone()));
+    }
+    let mut same_name = None;
+    for review in open {
+        let subject = files::resolve(
+            conn,
+            file.workspace_id.into(),
+            file.conversation_id.into(),
+            review.subject_id.into(),
+        )
+        .await?;
+        if subject.name != file.name {
+            continue;
+        }
+        same_name.get_or_insert(Id::from(review.id));
+        if !reply_turns.is_empty() {
+            let sent = rounds::Entity::find()
+                .filter(rounds::Column::ReviewId.eq(review.id))
+                .filter(rounds::Column::ConversationId.eq(file.conversation_id))
+                .all(conn)
+                .await?;
+            for round in sent {
+                if super::rounds::reply_turns(conn, &round)
+                    .await?
+                    .iter()
+                    .any(|id| reply_turns.contains(id))
+                {
+                    return Ok(FileMatch::Reply(review));
+                }
+            }
+        }
+    }
+    Ok(match same_name {
+        Some(id) if !start_new => FileMatch::SameName(id),
+        _ => FileMatch::New,
+    })
+}
+
+pub(super) async fn create_file(
+    s: &AppState,
+    original_scope: &Scope,
+    id: Id,
+    work_item_id: Option<Id>,
+    start_new: bool,
+) -> Result<FileOpening> {
+    let scope = current_scope(&s.db, original_scope).await?;
+    let file = eligible_file(&s.db, &scope, id).await?;
+    let backend = ArtifactStore::for_state(s).await?;
+    let markdown = snapshot::file(s, &backend, &file).await?;
+    let asset = match match_file(&s.db, &file, start_new).await? {
+        FileMatch::New => {
+            writable(&scope, CHAT_FILE)?;
+            Some(snapshot::stage(s, &backend, &scope, &markdown).await?)
+        }
+        _ => None,
+    };
+    let tx = variables::transaction(s, scope.workspace_id).await?;
+    let scope = current_scope(&tx, &scope).await?;
+    let current = eligible_file(&tx, &scope, id).await?;
+    if current.asset_id != file.asset_id {
+        return Err(conflict());
+    }
+    let result = match match_file(&tx, &current, start_new).await? {
+        FileMatch::Source(review) => FileOpening::Found(review, false),
+        FileMatch::SameName(id) => FileOpening::SameName(id),
+        FileMatch::Reply(review) => {
+            let newest = newest_revision(&tx, &review).await?;
+            let previous = files::resolve(
+                &tx,
+                scope.workspace_id,
+                file.conversation_id.into(),
+                newest.source_id.into(),
+            )
+            .await?;
+            tx.commit().await?;
+            // Someone who may only read still gets to the review the file belongs to.
+            if writable(&scope, CHAT_FILE).is_ok()
+                && (file.created_at, file.id) > (previous.created_at, previous.id)
+            {
+                super::revisions::load(
+                    s,
+                    &scope,
+                    review.id.into(),
+                    &super::revisions::LoadRevision {
+                        version: review.version,
+                        source_id: Some(id),
+                    },
+                )
+                .await?;
+            }
+            return Ok(FileOpening::Found(review, false));
+        }
+        FileMatch::New => {
+            writable(&scope, CHAT_FILE)?;
+            if work_item_id.is_some() {
+                scope.require("collaboration.update")?;
+            }
+            let item = work_item(&tx, &scope, work_item_id, 0).await?;
+            let asset = asset.ok_or_else(conflict)?;
+            FileOpening::Found(
+                insert(
+                    s,
+                    &tx,
+                    &scope,
+                    &backend,
+                    CHAT_FILE,
+                    id,
+                    file.conversation_id,
+                    item,
+                    asset,
+                    markdown,
+                )
+                .await?,
+                true,
+            )
+        }
+    };
+    tx.commit().await?;
+    Ok(result)
+}
+
+async fn insert(
+    s: &AppState,
+    tx: &DatabaseTransaction,
+    scope: &Scope,
+    backend: &ArtifactStore,
+    kind: &str,
+    subject: Id,
+    conversation_id: i64,
+    work_item_id: i64,
+    asset: Id,
+    markdown: snapshot::Markdown,
+) -> Result<reviews::Model> {
     let now = db::now();
     let id = s.next_id()?;
     let revision_id = s.next_id()?;
@@ -136,9 +465,9 @@ pub(super) async fn create(
     let review = reviews::Model {
         id: id.into(),
         workspace_id,
-        subject_kind: KNOWLEDGE_DOC.into(),
+        subject_kind: kind.into(),
         subject_id: subject.into(),
-        conversation_id: 0,
+        conversation_id,
         work_item_id,
         live_slot: Some(1),
         state: "open".into(),
@@ -152,7 +481,7 @@ pub(super) async fn create(
         accepted_by: 0,
     };
     reviews::Entity::insert(review.clone().into_active_model())
-        .exec(&tx)
+        .exec(tx)
         .await?;
     revisions::Entity::insert(
         revisions::Model {
@@ -160,7 +489,7 @@ pub(super) async fn create(
             workspace_id,
             review_id: review.id,
             number: 1,
-            source_id: 0,
+            source_id: if kind == CHAT_FILE { subject.into() } else { 0 },
             source_key: String::new(),
             content_hash: markdown.hash,
             asset_id: asset.into(),
@@ -170,27 +499,30 @@ pub(super) async fn create(
         }
         .into_active_model(),
     )
-    .exec(&tx)
+    .exec(tx)
     .await?;
-    snapshot::attach(s, &backend, &tx, scope.workspace_id, asset, revision_id).await?;
+    snapshot::attach(s, backend, tx, scope.workspace_id, asset, revision_id).await?;
     crate::hosts::activity_in(
         s,
-        &tx,
-        &scope,
+        tx,
+        scope,
         "create",
         "result-reviews",
         &id,
         json!({ "revision": 1 }),
     )
     .await?;
-    tx.commit().await?;
-    Ok((review, true))
+    Ok(review)
 }
 
 /// Writing needs more than reading, and its absence is reported as "not found" like the rest.
-pub(super) fn writable(scope: &Scope) -> Result<()> {
+pub(super) fn writable(scope: &Scope, kind: &str) -> Result<()> {
     scope
-        .require("collaboration.update")
+        .require(if kind == CHAT_FILE {
+            "conversations.run"
+        } else {
+            "collaboration.update"
+        })
         .map_err(|_| ApiError::missing())
 }
 
@@ -255,12 +587,19 @@ pub(super) async fn list(
     scope: &Scope,
     query: ListQuery,
 ) -> Result<Value> {
-    scope.require("collaboration.read")?;
+    let file_subject = match (query.subject_kind.as_deref(), query.subject_id) {
+        (Some(CHAT_FILE), Some(id)) => Some(eligible_file(conn, scope, id).await?),
+        _ => None,
+    };
+    if query.subject_kind.as_deref() == Some(KNOWLEDGE_DOC)
+        || query.work_item_id.is_some()
+        || (file_subject.is_none() && scope.require("conversations.read").is_err())
+    {
+        scope.require("collaboration.read")?;
+    }
     let page = query.page.unwrap_or(1).max(1);
     let page_size = query.page_size.unwrap_or(20).clamp(1, 100);
-    let base = reviews::Entity::find()
-        .filter(reviews::Column::WorkspaceId.eq(scope.workspace_id))
-        .filter(reviews::Column::SubjectKind.eq(KNOWLEDGE_DOC));
+    let base = reviews::Entity::find().filter(reviews::Column::WorkspaceId.eq(scope.workspace_id));
     let base = match (
         query.subject_kind,
         query.subject_id,
@@ -280,7 +619,11 @@ pub(super) async fn list(
     };
     let rows = base.order_by_desc(reviews::Column::Id).all(conn).await?;
     // Restricted documents are filtered before counting, so the total reveals nothing.
-    let access = knowledge::Access::load(conn, scope).await?;
+    let access = if scope.require("collaboration.read").is_ok() {
+        Some(knowledge::Access::load(conn, scope).await?)
+    } else {
+        None
+    };
     let titles: std::collections::HashMap<i64, String> = documents::Entity::find()
         .filter(documents::Column::WorkspaceId.eq(scope.workspace_id))
         .filter(documents::Column::DeletedAt.eq(0))
@@ -290,11 +633,26 @@ pub(super) async fn list(
         .into_iter()
         .map(|doc| (doc.id, doc.title))
         .collect();
-    let readable: Vec<_> = rows
-        .iter()
-        .filter(|row| access.reads(row.subject_id))
-        .filter_map(|row| Some((row, titles.get(&row.subject_id)?)))
-        .collect();
+    let mut readable = Vec::new();
+    for row in &rows {
+        match row.subject_kind.as_str() {
+            KNOWLEDGE_DOC
+                if access
+                    .as_ref()
+                    .is_some_and(|access| access.reads(row.subject_id)) =>
+            {
+                if let Some(title) = titles.get(&row.subject_id) {
+                    readable.push((row, title.clone()));
+                }
+            }
+            CHAT_FILE => match subject_review(conn, scope, row.id.into()).await {
+                Ok((_, subject)) => readable.push((row, subject.title().to_owned())),
+                Err(error) if error.0 == axum::http::StatusCode::NOT_FOUND => {}
+                Err(error) => return Err(error),
+            },
+            _ => {}
+        }
+    }
     Ok(json!({
         "items": readable
             .iter()
@@ -315,6 +673,8 @@ pub(super) async fn list(
             }))
             .collect::<Vec<_>>(),
         "total": readable.len(), "page": page, "page_size": page_size,
+        "file_review_available": file_subject.is_some()
+            && (writable(scope, CHAT_FILE).is_ok() || !readable.is_empty()),
     }))
 }
 
@@ -329,8 +689,11 @@ pub(super) struct Link {
 pub(super) async fn link(s: &AppState, scope: &Scope, id: Id, input: Link) -> Result<Value> {
     let tx = variables::transaction(s, scope.workspace_id).await?;
     let scope = current_scope(&tx, scope).await?;
-    let (review, _) = document_review(&tx, &scope, id).await?;
-    writable(&scope)?;
+    let (review, _) = subject_review(&tx, &scope, id).await?;
+    writable(&scope, &review.subject_kind)?;
+    scope
+        .require("collaboration.update")
+        .map_err(|_| ApiError::missing())?;
     if review.state != "open" || review.version != input.version {
         return Err(conflict());
     }
@@ -367,8 +730,8 @@ pub(super) struct Versioned {
 pub(super) async fn remove(s: &AppState, scope: &Scope, id: Id, input: Versioned) -> Result<()> {
     let tx = variables::transaction(s, scope.workspace_id).await?;
     let scope = current_scope(&tx, scope).await?;
-    let (review, _) = document_review(&tx, &scope, id).await?;
-    writable(&scope)?;
+    let (review, _) = subject_review(&tx, &scope, id).await?;
+    writable(&scope, &review.subject_kind)?;
     if review.created_by != i64::from(scope.user.id) {
         return Err(ApiError::forbidden());
     }
@@ -406,6 +769,23 @@ pub(crate) async fn forget(
         .filter(reviews::Column::WorkspaceId.eq(workspace))
         .filter(reviews::Column::SubjectKind.eq(kind))
         .filter(reviews::Column::SubjectId.eq(subject))
+        .all(tx)
+        .await?;
+    for review in rows {
+        erase(tx, &review).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn forget_conversation(
+    tx: &DatabaseTransaction,
+    workspace: Id,
+    room: Id,
+) -> Result<()> {
+    let rows = reviews::Entity::find()
+        .filter(reviews::Column::WorkspaceId.eq(workspace))
+        .filter(reviews::Column::SubjectKind.eq(CHAT_FILE))
+        .filter(reviews::Column::ConversationId.eq(room))
         .all(tx)
         .await?;
     for review in rows {

@@ -1,4 +1,7 @@
 {
+  "sameNameTitle": ["A review for a file with this name is already open.","已有一个同名文件的审查正在进行。","已有一個同名檔案的審查正在進行。","同じ名前のファイルのレビューが進行中です。","같은 이름의 파일에 대한 검토가 진행 중입니다.","Semakan untuk fail dengan nama ini sedang dibuka."],
+  "sameNameHelp": ["Open the existing review or start a new review for this file.","打开已有审查，或为此文件新建审查。","開啟已有審查，或為此檔案建立新的審查。","既存のレビューを開くか、このファイルの新しいレビューを開始してください。","기존 검토를 열거나 이 파일에 대한 새 검토를 시작하세요.","Buka semakan sedia ada atau mulakan semakan baharu untuk fail ini."],
+  "startNewReview": ["Start a new review","新建审查","建立新的審查","新しいレビューを開始","새 검토 시작","Mulakan semakan baharu"],
   "title": ["Review result", "审查成果", "審查成果", "成果をレビュー", "결과 검토", "Semak hasil"],
   "back": ["Back", "返回", "返回", "戻る", "뒤로", "Kembali"],
   "workItemReviews": ["Result reviews", "成果审查", "成果審查", "成果レビュー", "결과 검토", "Semakan hasil"],

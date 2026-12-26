@@ -5,7 +5,7 @@ mod api;
 mod appearance;
 mod approval;
 pub(crate) mod external;
-mod files;
+pub(crate) mod files;
 mod groups;
 mod imports;
 mod inbox;
@@ -189,7 +189,11 @@ fn conflict() -> ApiError {
 pub(super) fn active(state: &str) -> bool {
     matches!(state, "queued" | "running" | "stopping")
 }
-async fn find(conn: &impl ConnectionTrait, scope: &Scope, id: Id) -> Result<conversations::Model> {
+pub(crate) async fn find(
+    conn: &impl ConnectionTrait,
+    scope: &Scope,
+    id: Id,
+) -> Result<conversations::Model> {
     scope.require("conversations.read")?;
     let c = conversations::Entity::find_by_id(id)
         .filter(conversations::Column::WorkspaceId.eq(scope.workspace_id))
@@ -1170,7 +1174,7 @@ async fn has_active(conn: &impl ConnectionTrait, id: Id) -> Result<bool> {
         .await?
         > 0)
 }
-async fn remove(
+pub(crate) async fn remove(
     State(s): State<AppState>,
     scope: Scope,
     Path((_, id)): Path<(String, Id)>,
@@ -1191,6 +1195,7 @@ async fn remove(
         find(&tx, &fresh, id).await?;
     }
     Box::pin(admission::delete(&tx, c.id)).await?;
+    crate::collaboration::reviews::forget_conversation(&tx, scope.workspace_id, id).await?;
     files::detach_all(&tx, id).await?;
     crate::entities::ai_chat_api_sessions::Entity::delete_many()
         .filter(crate::entities::ai_chat_api_sessions::Column::WorkspaceId.eq(scope.workspace_id))
@@ -1243,7 +1248,7 @@ pub struct Attachment {
     #[serde(default)]
     text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    file_id: Option<Id>,
+    pub(crate) file_id: Option<Id>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     mime: String,
     #[serde(default, skip_serializing_if = "is_zero")]

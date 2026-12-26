@@ -180,8 +180,12 @@ function extraCli(input, readFileSync) {
 async function install(fake, plans, codexFixture) {
   const target = windows ? join(fake, 'node_modules/@openai/codex') : fake;
   await mkdir(target, { recursive: true });
-  if (codexFixture) await copyFile(join(repo, 'e2e/lib/fixtures', codexFixture.file), join(target, 'cli.mjs'));
-  else {
+  if (codexFixture) {
+    const source = join(repo, 'e2e/lib/fixtures', codexFixture.file);
+    const destination = join(target, 'cli.mjs');
+    if (codexFixture.extend) await writeFile(destination, codexFixture.extend(await readFile(source, 'utf8')));
+    else await copyFile(source, destination);
+  } else {
     await copyFile(join(repo, 'e2e/lib/fixtures/streaming-codex.mjs'), join(target, 'streaming-codex.mjs'));
     await writeFile(join(target, 'cli.mjs'), `import './streaming-codex.mjs';
 import { createInterface } from 'node:readline';
@@ -268,7 +272,9 @@ export async function acceptance(run, plans = {}, {
     const bind = await freeBind(), origin = 'http://' + bind;
     for (const dir of [data, home, join(home, 'AppData/Roaming'), join(home, 'AppData/Local')]) await mkdir(dir, { recursive: true });
     const save = await install(fake, plans, codexFixture);
-    const common = shared ? { FERRY_MASTER_KEY: randomBytes(32).toString('hex') } : {};
+    // An empty PostgreSQL or MySQL database for the server; `db` is then not available.
+    const external = process.env.FERRY_TEST_DATABASE_URL;
+    const common = { ...(shared || external ? { FERRY_MASTER_KEY: randomBytes(32).toString('hex') } : {}), ...(external ? { FERRY_DATABASE_URL: external } : {}) };
     async function startServer(address, directory, binary, extra = {}) {
       const child = await start('ferry-server', [], { FERRY_BIND: address, FERRY_DATA_DIR: directory, ...common, ...extra }, binary);
       await wait('server startup', async () => {
@@ -286,7 +292,7 @@ export async function acceptance(run, plans = {}, {
       });
       return 'http://' + address;
     }
-    db = new DatabaseSync(join(data, 'ferry.sqlite'), { timeout: 5000 });
+    if (!external) db = new DatabaseSync(join(data, 'ferry.sqlite'), { timeout: 5000 });
     const { request } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
     async function client() {
       const ctx = await request.newContext({ baseURL: origin, extraHTTPHeaders: { 'X-Ferry-Request': '1' }, timeout: 10000 });

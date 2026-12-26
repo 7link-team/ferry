@@ -4,13 +4,15 @@ use super::{
         result_review_comments as comments, result_review_revisions as revisions,
         result_reviews as reviews,
     },
-    rounds, snapshot,
+    revisions as versions, rounds,
+    service::{self, Subject},
+    snapshot,
 };
 use crate::{
     accounts::workspace::Scope,
     collaboration::api as work_items,
-    entities::{knowledge_docs, work_items as items},
-    error::{ApiError, Result, internal_fault},
+    entities::work_items as items,
+    error::{Result, internal_fault},
     snowflake::Id,
 };
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder};
@@ -22,45 +24,45 @@ pub(super) async fn detail(
     conn: &impl ConnectionTrait,
     scope: &Scope,
     review: &reviews::Model,
-    doc: &knowledge_docs::Model,
+    subject: &Subject,
     known_version: Option<i64>,
 ) -> Result<Value> {
-    if review.workspace_id != i64::from(scope.workspace_id)
-        || doc.workspace_id != review.workspace_id
-        || review.subject_kind != "knowledge_doc"
-        || review.subject_id != doc.id
-        || doc.deleted_at != 0
-    {
-        return Err(ApiError::missing());
-    }
-    scope
-        .require("collaboration.read")
-        .map_err(|_| ApiError::missing())?;
-
     let revision_rows = revisions::Entity::find()
         .filter(revisions::Column::WorkspaceId.eq(scope.workspace_id))
-        .filter(revisions::Column::ReviewId.eq(review.id));
-    let current_hash = snapshot::content_hash(&anchor::normalize(&doc.body));
+        .filter(revisions::Column::ReviewId.eq(review.id))
+        .order_by_asc(revisions::Column::Number)
+        .all(conn)
+        .await?;
+    let newest = revision_rows
+        .last()
+        .ok_or_else(|| internal_fault("result review without a revision"))?;
+    let hidden = service::hidden_revisions(conn, review, &revision_rows).await?;
+    let hidden_numbers: Vec<_> = revision_rows
+        .iter()
+        .filter(|row| hidden.contains(&row.id))
+        .map(|row| row.number)
+        .collect();
+    let source_changed = match subject {
+        Subject::Document(doc) => {
+            newest.content_hash != snapshot::content_hash(&anchor::normalize(&doc.body))
+        }
+        Subject::File(file) if review.state == "open" => {
+            !versions::candidates(conn, scope, review, newest, &file.name, None)
+                .await?
+                .is_empty()
+        }
+        Subject::File(_) => false,
+    };
     if known_version == Some(review.version) {
-        let latest = revision_rows
-            .order_by_desc(revisions::Column::Number)
-            .one(conn)
-            .await?;
-        let source_changed = source_changed(latest.as_ref(), &current_hash)?;
         return Ok(json!({
             "version": review.version,
             "unchanged": true,
             "turn_state": rounds::turn_state(conn, review).await?,
             "source_changed": source_changed,
-            "hidden_revisions": [],
+            "hidden_revisions": hidden_numbers,
         }));
     }
 
-    let revision_rows = revision_rows
-        .order_by_asc(revisions::Column::Number)
-        .all(conn)
-        .await?;
-    let source_changed = source_changed(revision_rows.last(), &current_hash)?;
     let comment_rows = comments::Entity::find()
         .filter(comments::Column::WorkspaceId.eq(scope.workspace_id))
         .filter(comments::Column::ReviewId.eq(review.id))
@@ -72,12 +74,13 @@ pub(super) async fn detail(
         .iter()
         .map(|row| {
             let mut view = comment(row)?;
+            redact(&mut view, row, &hidden);
             view["created_by_name"] = json!(authors.get(&row.created_by));
             Ok(view)
         })
         .collect::<Result<Vec<_>>>()?;
-    let rounds = rounds::views(conn, review).await?;
-    let work_item = if review.work_item_id == 0 {
+    let rounds = rounds::views(conn, review, &hidden).await?;
+    let work_item = if review.work_item_id == 0 || scope.require("collaboration.read").is_err() {
         None
     } else {
         work_items::live(scope.workspace_id)
@@ -85,13 +88,14 @@ pub(super) async fn detail(
             .one(conn)
             .await?
     };
-    let write = scope.require("collaboration.update").is_ok();
+    let write = service::writable(scope, &review.subject_kind).is_ok();
     // Which conversations may take the comments is decided for each one, when it is chosen.
     let send = write
         && ["conversations.run", "conversations.read"]
             .iter()
             .all(|permission| scope.require(permission).is_ok());
     let complete_item = write
+        && scope.require("collaboration.update").is_ok()
         && work_item
             .as_ref()
             .is_some_and(|item| item.status == "review");
@@ -100,7 +104,7 @@ pub(super) async fn detail(
         "id": Id::from(review.id),
         "subject_kind": review.subject_kind,
         "subject_id": Id::from(review.subject_id),
-        "title": doc.title,
+        "title": subject.title(),
         "conversation_id": Id::from(review.conversation_id),
         "work_item": work_item.as_ref().map(item_view),
         "state": review.state,
@@ -114,13 +118,38 @@ pub(super) async fn detail(
         "rounds": rounds,
         "capabilities": {"write": write, "send": send, "complete_item": complete_item},
         "source_changed": source_changed,
-        "hidden_revisions": [],
+        "hidden_revisions": hidden_numbers,
     }))
 }
 
-fn source_changed(latest: Option<&revisions::Model>, current_hash: &str) -> Result<bool> {
-    let latest = latest.ok_or_else(|| internal_fault("result review without a revision"))?;
-    Ok(latest.content_hash != current_hash)
+fn redact(view: &mut Value, row: &comments::Model, hidden: &std::collections::HashSet<i64>) {
+    if hidden.contains(&row.anchor_revision_id) {
+        view["anchor"] = Value::Null;
+    }
+    if hidden.contains(&row.position_revision_id) {
+        view["position"] = Value::Null;
+    }
+}
+
+pub(super) async fn visible_comment(
+    conn: &impl ConnectionTrait,
+    review: &reviews::Model,
+    row: &comments::Model,
+) -> Result<Value> {
+    let mut view = comment(row)?;
+    if review.subject_kind == service::CHAT_FILE {
+        let rows = revisions::Entity::find()
+            .filter(revisions::Column::ReviewId.eq(review.id))
+            .filter(revisions::Column::Id.is_in([row.anchor_revision_id, row.position_revision_id]))
+            .all(conn)
+            .await?;
+        redact(
+            &mut view,
+            row,
+            &service::hidden_revisions(conn, review, &rows).await?,
+        );
+    }
+    Ok(view)
 }
 
 pub(super) fn revision(row: &revisions::Model) -> Value {

@@ -65,8 +65,8 @@ async fn accept(
 ) -> Result<Value> {
     let tx = variables::transaction(s, scope.workspace_id).await?;
     let scope = service::current_scope(&tx, scope).await?;
-    let (review, doc) = service::document_review(&tx, &scope, id).await?;
-    service::writable(&scope)?;
+    let (review, subject) = service::subject_review(&tx, &scope, id).await?;
+    service::writable(&scope, &review.subject_kind)?;
     if review.state != "open" || review.version != version {
         return Err(conflict());
     }
@@ -75,7 +75,10 @@ async fn accept(
         return Err(conflict());
     }
     // The person accepts the text they read, not one saved in the meantime.
-    if snapshot::markdown(&doc.body)?.hash != newest.content_hash {
+    service::require_visible(&tx, &review, &newest).await?;
+    if let service::Subject::Document(doc) = subject
+        && snapshot::markdown(&doc.body)?.hash != newest.content_hash
+    {
         return Err(refused("resultReview.sourceChanged"));
     }
     if rounds::active(&rounds::turn_state(&tx, &review).await?) {
@@ -116,6 +119,9 @@ async fn accept(
     }
     let mut moved = None;
     if complete_item {
+        scope
+            .require("collaboration.update")
+            .map_err(|_| ApiError::missing())?;
         let item = item
             .filter(|item| item.status == "review")
             .ok_or_else(|| refused("resultReview.itemNotInReview"))?;
@@ -155,13 +161,18 @@ async fn accept(
 async fn reopen(s: &AppState, scope: &Scope, id: Id, version: i64) -> Result<Value> {
     let tx = variables::transaction(s, scope.workspace_id).await?;
     let scope = service::current_scope(&tx, scope).await?;
-    let (review, _) = service::document_review(&tx, &scope, id).await?;
-    service::writable(&scope)?;
+    let (review, _) = service::subject_review(&tx, &scope, id).await?;
+    service::writable(&scope, &review.subject_kind)?;
     if review.state != "accepted" || review.version != version {
         return Err(conflict());
     }
-    if let Some(other) =
-        service::open_review(&tx, scope.workspace_id, review.subject_id.into()).await?
+    if let Some(other) = service::open_review(
+        &tx,
+        scope.workspace_id,
+        &review.subject_kind,
+        review.subject_id.into(),
+    )
+    .await?
     {
         return Err(ApiError::localized(
             StatusCode::CONFLICT,

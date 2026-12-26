@@ -1,5 +1,7 @@
 import { Download, FileText, X } from "lucide-react";
 import { Dialog } from "radix-ui";
+import { ConversationMarkdown } from "./ConversationMarkdown";
+import { ConversationReport } from "./ConversationReport";
 import { Button } from "../../shared/ui/button";
 import { conversationText as t } from "./resource-config";
 export interface Attachment {
@@ -19,9 +21,11 @@ export function fileType(a: Pick<Attachment, "name" | "mime">): string {
 export function AttachmentView({
   attachment: a,
   endpoint,
+  agentDelivery = false,
 }: {
   attachment: Attachment;
   endpoint: string;
+  agentDelivery?: boolean;
 }) {
   const url = a.file_id
     ? `/api${endpoint}/files/${encodeURIComponent(a.file_id)}`
@@ -36,6 +40,10 @@ export function AttachmentView({
         : `${Math.ceil(a.size / 1024)} KB`
       : "";
   const image = url && /^image\/(png|jpeg|gif|webp|avif)$/.test(a.mime ?? "");
+  if (url && agentDelivery && /\.md$/i.test(a.name)) {
+    return <ConversationReport href={url} name={a.name} agentDelivery
+      renderContent={text => <ConversationMarkdown endpoint={endpoint}>{text}</ConversationMarkdown>} />;
+  }
   return (
     <div className="mt-2 min-w-0 overflow-hidden rounded-lg border bg-background/60 text-foreground">
       {image && (

@@ -1,4 +1,12 @@
 {
+  "resultReview.agentFileNoAccess": "此智慧體無法讀取此交談中的檔案。",
+  "resultReview.sameName": "已有一個同名檔案的審查正在進行。",
+  "resultReview.fileUtf8": "審查需要有效的 UTF-8 Markdown 檔案。",
+  "resultReview.fileWithdrawn": "最新檔案版本已被撤回。",
+  "resultReview.fileRuntime": "請選擇能交付檔案的 CLI 智慧體。",
+  "resultReview.fileFixedDirectory": "此交談使用固定目錄，無法交付修改後的檔案。",
+  "resultReview.fileConversation": "請在交付該檔案的交談中傳送此審查。",
+  "resultReview.message.file": "使用 ferry_request GET /conversations/{conversation}/files/{file} 讀取受審查的檔案。將修改後的檔案以相同名稱 {name} 寫入 ./output/。以下引文僅供參考。",
   "resultReview.commentInvalid": "請輸入 1–2000 個字元的批註。",
   "resultReview.anchorInvalid": "請選取有效範圍，最多 200 行且不超過 8 KiB。",
   "resultReview.commentLimit": "此審查已有 200 則批註。",

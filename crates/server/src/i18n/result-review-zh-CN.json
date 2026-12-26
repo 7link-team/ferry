@@ -1,4 +1,12 @@
 {
+  "resultReview.agentFileNoAccess": "此智能体无法读取该会话中的文件。",
+  "resultReview.sameName": "已有一个同名文件的审查正在进行。",
+  "resultReview.fileUtf8": "审查需要有效的 UTF-8 Markdown 文件。",
+  "resultReview.fileWithdrawn": "最新文件版本已被撤回。",
+  "resultReview.fileRuntime": "请选择能交付文件的 CLI 智能体。",
+  "resultReview.fileFixedDirectory": "此会话使用固定目录，无法交付修改后的文件。",
+  "resultReview.fileConversation": "请在交付该文件的会话中发送此审查。",
+  "resultReview.message.file": "使用 ferry_request GET /conversations/{conversation}/files/{file} 读取受审查的文件。将修改后的文件以相同名称 {name} 写入 ./output/。以下引用仅供参考。",
   "resultReview.commentInvalid": "请输入 1–2000 个字符的批注。",
   "resultReview.anchorInvalid": "请选择有效范围，最多 200 行且不超过 8 KiB。",
   "resultReview.commentLimit": "此审查已有 200 条批注。",

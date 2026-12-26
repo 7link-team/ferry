@@ -6,6 +6,8 @@ mod comments;
 mod decisions;
 mod detail;
 pub(crate) mod entities;
+#[cfg(test)]
+mod file_tests;
 mod revisions;
 pub(crate) mod rounds;
 mod service;
@@ -13,7 +15,7 @@ mod snapshot;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use service::{KNOWLEDGE_DOC, forget};
+pub(crate) use service::{KNOWLEDGE_DOC, forget, forget_conversation, require_round_visible};
 
 /// For signed-in people only: `ReviewerScope` refuses Agents and access tokens.
 pub(super) fn routes() -> axum::Router<crate::state::AppState> {

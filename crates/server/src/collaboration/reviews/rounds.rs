@@ -8,7 +8,8 @@ use super::{
         result_review_round_items as items, result_review_rounds as rounds,
         result_reviews as reviews,
     },
-    service, snapshot,
+    service::{self, Subject},
+    snapshot,
 };
 use crate::{
     accounts::{resource_policy, workspace::Scope},
@@ -41,7 +42,7 @@ pub(super) fn active(turn_state: &str) -> bool {
     delivery::in_progress(turn_state)
 }
 
-async fn newest(
+pub(super) async fn newest(
     conn: &impl ConnectionTrait,
     review: &reviews::Model,
 ) -> Result<Option<rounds::Model>> {
@@ -56,6 +57,14 @@ async fn newest(
 async fn state_of(conn: &impl ConnectionTrait, round: &rounds::Model) -> Result<String> {
     let first = turns::Entity::find_by_id(round.turn_id).one(conn).await?;
     Ok(delivery::progress(conn, round, first).await?.state)
+}
+
+pub(super) async fn reply_turns(
+    conn: &impl ConnectionTrait,
+    round: &rounds::Model,
+) -> Result<Vec<i64>> {
+    let first = turns::Entity::find_by_id(round.turn_id).one(conn).await?;
+    Ok(delivery::progress(conn, round, first).await?.turns)
 }
 
 /// The state of the newest round's turn, following its continuations; empty without one.
@@ -101,6 +110,7 @@ pub(super) async fn sent(conn: &impl ConnectionTrait, comment_id: i64) -> Result
 pub(super) async fn views(
     conn: &impl ConnectionTrait,
     review: &reviews::Model,
+    hidden: &HashSet<i64>,
 ) -> Result<Vec<Value>> {
     let rows = rounds::Entity::find()
         .filter(rounds::Column::WorkspaceId.eq(review.workspace_id))
@@ -113,7 +123,13 @@ pub(super) async fn views(
     }
     let mut carried: HashMap<i64, Vec<Value>> = HashMap::new();
     for item in items::Entity::find()
-        .filter(items::Column::RoundId.is_in(rows.iter().map(|row| row.id)))
+        .filter(
+            items::Column::RoundId.is_in(
+                rows.iter()
+                    .filter(|row| !hidden.contains(&row.revision_id))
+                    .map(|row| row.id),
+            ),
+        )
         .order_by_asc(items::Column::Id)
         .all(conn)
         .await?
@@ -236,25 +252,40 @@ async fn prepare(
     conn: &impl ConnectionTrait,
     scope: &Scope,
     review: &reviews::Model,
-    doc: &knowledge_docs::Model,
+    subject: &Subject,
     wanted: &PreviewRound,
     round_id: Id,
     resources: &ferry_protocol::resources::ResourcePolicy,
 ) -> Result<Prepared> {
-    service::writable(scope)?;
+    service::writable(scope, &review.subject_kind)?;
     let chosen = chosen_ids(&wanted.comment_ids)?;
     if review.version != wanted.version {
         return Err(conflict());
     }
+    if review.subject_kind == service::CHAT_FILE
+        && review.conversation_id != i64::from(wanted.conversation_id)
+    {
+        return Err(Blocked::new("file_conversation", "resultReview.fileConversation").error);
+    }
     let (target, mut blocked) =
         delivery::target(conn, scope, wanted.conversation_id, wanted.chat_agent_id).await?;
-    if let Some(agent) = &target.authority {
+    if let (Subject::Document(doc), Some(agent)) = (subject, &target.authority) {
         // The Agent reads and saves the document as the person it works for.
         let reads = snapshot::document(conn, agent, doc.id.into()).await;
         match reads {
             Err(error) if error.0.is_server_error() => return Err(error),
             Ok(_) if agent.require("collaboration.update").is_ok() => {}
             _ => blocked.push(Blocked::new("no_access", "resultReview.agentNoAccess")),
+        }
+    }
+    if matches!(subject, Subject::File(_)) {
+        blocked.extend(target.file_blocks());
+        if target
+            .authority
+            .as_ref()
+            .is_some_and(|agent| agent.require("conversations.read").is_err())
+        {
+            blocked.push(Blocked::new("no_access", "resultReview.agentFileNoAccess"));
         }
     }
     let comments = comments::Entity::find()
@@ -290,14 +321,32 @@ async fn prepare(
         blocked.push(Blocked::new("round_limit", "resultReview.roundLimit"));
     }
     let revision = service::newest_revision(conn, review).await?;
-    let message = target.public_text(&render(
-        &doc.title,
-        doc.id.into(),
-        revision.number,
-        &comments,
-        wanted.conversation_id,
-        round_id,
-    )?)?;
+    let message = if service::hidden(conn, review, &revision).await? {
+        blocked.push(Blocked::new("file_withdrawn", "resultReview.fileWithdrawn"));
+        String::new()
+    } else {
+        let mut hidden = HashSet::new();
+        if matches!(subject, Subject::File(_)) {
+            let ids: HashSet<_> = comments
+                .iter()
+                .flat_map(|row| [row.anchor_revision_id, row.position_revision_id])
+                .collect();
+            let revisions = revisions::Entity::find()
+                .filter(revisions::Column::ReviewId.eq(review.id))
+                .filter(revisions::Column::Id.is_in(ids))
+                .all(conn)
+                .await?;
+            hidden = service::hidden_revisions(conn, review, &revisions).await?;
+        }
+        target.public_text(&render(
+            subject,
+            &revision,
+            &comments,
+            wanted.conversation_id,
+            round_id,
+            &hidden,
+        )?)?
+    };
     if message.len() > MAX_BYTES {
         blocked.push(Blocked::new("too_long", "resultReview.messageTooLong"));
     } else if !target.fits(&message, resources) {
@@ -318,33 +367,40 @@ async fn prepare(
 /// The whole message, in the sender's language. Quoted text is data: it stays inside a fence that
 /// nothing in it can close.
 fn render(
-    title: &str,
-    doc: Id,
-    revision: i32,
+    subject: &Subject,
+    revision: &revisions::Model,
     comments: &[comments::Model],
     conversation: Id,
     round: Id,
+    hidden: &HashSet<i64>,
 ) -> Result<String> {
     let locale = i18n::current_locale();
     let text = |message: Message| i18n::render(locale, &message);
-    let title: String = title
+    let title: String = subject
+        .title()
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     let mut out = text(
         Message::new("resultReview.message.intro")
             .with("title", title.trim())
-            .with("revision", revision.to_string())
+            .with("revision", revision.number.to_string())
             .with("round", round.to_string()),
     );
     out.push('\n');
-    out.push_str(&text(
-        Message::new("resultReview.message.document").with("document", doc.to_string()),
-    ));
+    out.push_str(&text(match subject {
+        Subject::Document(doc) => Message::new("resultReview.message.document")
+            .with("document", Id::from(doc.id).to_string()),
+        Subject::File(_) => Message::new("resultReview.message.file")
+            .with("conversation", conversation.to_string())
+            .with("file", Id::from(revision.source_id).to_string())
+            .with("name", title.trim()),
+    }));
     for comment in comments {
         let original: Anchor = serde_json::from_str(&comment.anchor_json)
             .map_err(|_| internal_fault("invalid result review line anchor"))?;
-        let lost = comment.position_state == "lost";
+        let lost =
+            comment.position_state == "lost" || hidden.contains(&comment.position_revision_id);
         let position: Option<Anchor> = (!lost)
             .then(|| serde_json::from_str(&comment.position_json))
             .transpose()
@@ -365,7 +421,9 @@ fn render(
         match position {
             Some(at) if comment.position_state != "changed" => out.push_str(&fenced(&at.quote)),
             position => {
-                out.push_str(&fenced(&original.quote));
+                if !hidden.contains(&comment.anchor_revision_id) {
+                    out.push_str(&fenced(&original.quote));
+                }
                 if let Some(at) = position {
                     out.push_str(&text(Message::new("resultReview.message.changed")));
                     out.push('\n');
@@ -437,10 +495,13 @@ pub(super) async fn preview(
     let round_id = s.next_id()?;
     let tx = access::snapshot(&s.db).await?;
     let scope = service::current_scope(&tx, &scope).await?;
-    let (review, doc) = service::document_review(&tx, &scope, id).await?;
+    let (review, doc) = service::subject_review(&tx, &scope, id).await?;
     let prepared = prepare(&tx, &scope, &review, &doc, &body, round_id, &resources).await?;
     let mut notices = vec!["visible"];
-    if prepared.target.group && restricted(&tx, &doc).await? {
+    if prepared.target.group
+        && let Subject::Document(doc) = &doc
+        && restricted(&tx, doc).await?
+    {
         notices.push("restricted");
     }
     tx.commit().await?;
@@ -496,8 +557,8 @@ async fn send_as(
 
     let tx = variables::transaction(s, scope.workspace_id).await?;
     let scope = service::current_scope(&tx, scope).await?;
-    let (review, doc) = service::document_review(&tx, &scope, id).await?;
-    service::writable(&scope)?;
+    let (review, doc) = service::subject_review(&tx, &scope, id).await?;
+    service::writable(&scope, &review.subject_kind)?;
     if let Some(round) = replay(&tx, &scope, &review, &request_id, &wanted).await? {
         return Ok((StatusCode::OK, Json(view(&tx, &review, &round).await?)));
     }
@@ -636,7 +697,14 @@ async fn view(
     round: &rounds::Model,
 ) -> Result<Value> {
     let id = json!(Id::from(round.id));
-    views(conn, review)
+    let mut hidden = HashSet::new();
+    if review.subject_kind == service::CHAT_FILE {
+        let revision = service::revision_by_id(conn, review, round.revision_id).await?;
+        if service::hidden(conn, review, &revision).await? {
+            hidden.insert(revision.id);
+        }
+    }
+    views(conn, review, &hidden)
         .await?
         .into_iter()
         .find(|view| view["id"] == id)
