@@ -1,0 +1,409 @@
+part of 'conversation_screen.dart';
+
+typedef _Request = ({Turn turn, Decision decision});
+String _key(_Request r) => '${r.turn.id}/${r.decision.requestId}';
+String? _result(Decision d) {
+  if (d.allowed != null) return d.allowed! ? 'mobile.allowed' : 'mobile.denied';
+  return switch (d.resolved) {
+    null || 'paused' => null,
+    'answered' => 'mobile.answered',
+    'abandoned' => 'conversations.questionAbandoned',
+    'expired' => 'mobile.approvalExpired',
+    _ => 'mobile.processed',
+  };
+}
+
+bool _finished(Turn turn) => const {
+  'completed',
+  'cancelled',
+  'failed',
+  'interrupted',
+  'timed_out',
+}.contains(turn.state);
+
+class _Requests extends StatefulWidget {
+  const _Requests({
+    required this.room,
+    required this.view,
+    required this.typing,
+  });
+  final _RoomState room;
+  final ConversationView view;
+  final bool typing;
+
+  @override
+  State<_Requests> createState() => _RequestsState();
+}
+
+class _RequestsState extends State<_Requests> {
+  bool collapsed = false;
+  String? selected;
+  final busy = <String>{};
+  final submitted = <String, String>{};
+  final answers = <String, String>{}, options = <String, String>{};
+  _RoomState get room => widget.room;
+  List<_Request> requests(ConversationView? view) => [
+    for (final turn in view?.detail.turns ?? const <Turn>[])
+      for (final d in turn.decisions)
+        if (needsAction((turn: turn, decision: d))) (turn: turn, decision: d),
+  ];
+  @override
+  void didUpdateWidget(_Requests old) {
+    super.didUpdateWidget(old);
+    if (widget.typing) collapsed = true;
+  }
+
+  bool canAct(_Request r) => room.actions && needsAction(r);
+
+  bool needsAction(_Request r) {
+    final turn = r.turn;
+    if (!room.writable ||
+        room.sentDecisions.containsKey(_key(r)) ||
+        turn.ownerId != room.widget.access.scope.userId ||
+        _result(r.decision) != null) {
+      return false;
+    }
+    if (_finished(turn)) return true;
+    if (turn.state != 'running' ||
+        r.decision.isQuestion ||
+        r.decision.endedUndecided) {
+      return false;
+    }
+    final expiry = turn.time('expires_at');
+    return expiry == null || expiry.isAfter(DateTime.now());
+  }
+
+  Future<void> send(_Request request, String action) async {
+    final key = _key(request);
+    if (!canAct(request) || submitted[key] == action || !busy.add(key)) return;
+    final text = answers[key]?.trim() ?? '';
+    final option = options[key];
+    final id = room.id;
+    final turn = request.turn.id;
+    final rid = request.decision.requestId;
+    setState(() => selected = key);
+    var attempted = false;
+    try {
+      // Refresh is read-only. The feed may deliver its snapshot asynchronously.
+      final before = room.snapshot;
+      await room.repo.refresh(id);
+      await Future<void>.delayed(Duration.zero);
+      if (!mounted) return;
+      final fresh = requests(
+        room.view,
+      ).where((r) => _key(r) == key).firstOrNull;
+      if (fresh == null ||
+          !canAct(fresh) ||
+          fresh.turn.state != request.turn.state ||
+          jsonEncode(fresh.decision.raw) != jsonEncode(request.decision.raw)) {
+        return;
+      }
+      if (before == room.snapshot) {
+        Toast.show(context, AppStrings.of(context).t('mobile.unknownResult'));
+        return;
+      }
+      attempted = true;
+      switch (action) {
+        case 'allow' || 'deny':
+          await room.repo.decide(id, turn, rid, allow: action == 'allow');
+        case 'dismissed':
+          await room.repo.resolveDecision(id, turn, rid, action: action);
+        case 'resumed':
+          await room.widget.options.continueDecision!(
+            id,
+            turn,
+            rid,
+            Draft(text: text),
+          );
+        default:
+          await room.repo.answer(
+            id,
+            turn,
+            rid,
+            action: action,
+            answer: action == 'continue' ? text : '',
+            optionId: action == 'continue' ? option : null,
+          );
+      }
+      submitted[key] = action;
+      answers.remove(key);
+      options.remove(key);
+    } catch (e) {
+      if (!mounted) return;
+      if (attempted) {
+        try {
+          await room.repo.refresh(id);
+        } catch (_) {
+          // Keep the write locked until an explicit read succeeds.
+          submitted[key] = 'unknown';
+        }
+      }
+      if (mounted) {
+        Toast.show(
+          context,
+          AppStrings.of(
+            context,
+          ).t(attempted ? 'mobile.unknownResult' : chatError(e)),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy.remove(key));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final list = requests(widget.view);
+    if (list.isEmpty) return const SizedBox.shrink();
+    final t = AppStrings.of(context).t;
+    final r =
+        list.where((entry) => _key(entry) == selected).firstOrNull ??
+        list.first;
+    selected = _key(r);
+    final key = selected!;
+    final d = r.decision;
+
+    final input = d.input;
+    final ended = _finished(r.turn);
+    final expanded = !collapsed && !widget.typing;
+    final label = t(
+      (d.isQuestion
+          ? 'mobile.question'
+          : ended
+          ? 'mobile.endedApproval'
+          : 'mobile.approval'),
+    );
+
+    final waiting = busy.contains(key);
+    final sent = submitted[key];
+    final locked =
+        waiting || sent != null && !(sent == 'pause' && d.resolved == 'paused');
+    final can = canAct(r) && !locked;
+    final hasText = (answers[key] ?? '').trim().isNotEmpty;
+    Widget button(String name, String action, {bool enabled = true}) =>
+        AppButton(
+          label: t(name),
+          secondary: const {'pause', 'abandon', 'dismissed'}.contains(action),
+          onPressed: can && enabled ? () => send(r, action) : null,
+        );
+    final host =
+        input['host_name'] ?? input['host_id'] ?? chatHost(widget.view.detail);
+    final environment = input['environment'] ?? input['env'];
+    final command = commandText(input['command'] ?? input['cmd']);
+    final reason = input['reason'] ?? d.raw['reason'];
+    return Material(
+      color: AppTokens.of(context).card,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: TextButton(
+                  style: TextButton.styleFrom(minimumSize: const Size(44, 44)),
+                  onPressed: () {
+                    if (widget.typing) {
+                      FocusManager.instance.primaryFocus?.unfocus();
+                    }
+                    setState(() => collapsed = expanded);
+                  },
+                  child: Row(
+                    children: [
+                      Icon(expanded ? Icons.expand_less : Icons.expand_more),
+                      Expanded(
+                        child: Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (list.length > 1) ...[
+                Text('${list.indexOf(r) + 1}/${list.length}'),
+                IconButton(
+                  tooltip: t('mobile.showMore'),
+                  onPressed: () => setState(
+                    () => selected = _key(
+                      list[(list.indexOf(r) + 1) % list.length],
+                    ),
+                  ),
+                  icon: const Icon(Icons.navigate_next),
+                ),
+              ],
+            ],
+          ),
+          if (expanded)
+            Flexible(
+              child: SingleChildScrollView(
+                key: ValueKey(key),
+                primary: false,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 4,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: 6,
+                  children: [
+                    if (d.isQuestion) ...[
+                      for (final field in ['title', 'question', 'reason'])
+                        if ((input[field] ?? '') != '')
+                          Text(input[field].toString()),
+                    ] else ...[
+                      Text(toolLabel(context, d.tool), style: AppType.subtitle),
+                      if (reason != null && reason != '')
+                        Text(reason.toString()),
+                      if (input['cwd'] != null)
+                        Text("${t('mobile.folder')} · ${input['cwd']}"),
+                      if (host != '') Text('${t('mobile.host')} · $host'),
+                      if (environment != null)
+                        Text('${t('mobile.environment')} · $environment'),
+                      if (command.isNotEmpty)
+                        Text(
+                          command,
+                          style: const TextStyle(fontFamily: 'monospace'),
+                        ),
+                    ],
+                    if (!room.live)
+                      Text(t('mobile.offlineAction'))
+                    else if (waiting)
+                      Text(t('mobile.submitting'))
+                    else if (sent == 'unknown')
+                      AppButton(
+                        label: t('common.retry'),
+                        onPressed: () => room.run(() async {
+                          await room.repo.refresh(room.id);
+                          if (mounted) setState(() => submitted.remove(key));
+                        }),
+                      )
+                    else if (locked)
+                      Text(t('mobile.processed'))
+                    else if (!can)
+                      Text(t('mobile.approvalExpired'))
+                    else if (d.isQuestion || ended) ...[
+                      if (d.resolved == 'paused')
+                        Text(t('conversations.questionPaused')),
+
+                      if (d.isQuestion && input['options'] is List)
+                        for (final option
+                            in (input['options'] as List).whereType<Map>())
+                          Semantics(
+                            selected: options[key] == option['id'],
+                            child: OutlinedButton(
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(44, 44),
+                              ),
+                              onPressed: () => setState(() {
+                                if (options[key] == option['id']) {
+                                  options.remove(key);
+                                } else {
+                                  options[key] = option['id'].toString();
+                                }
+                              }),
+                              child: Column(
+                                children: [
+                                  if (options[key] == option['id'])
+                                    const Icon(Icons.check),
+                                  Text(option['label'].toString()),
+                                  if ((option['description'] ?? '') != '')
+                                    Text(option['description'].toString()),
+                                ],
+                              ),
+                            ),
+                          ),
+                      if (d.isQuestion ||
+                          room.widget.options.continueDecision != null)
+                        TextFormField(
+                          initialValue: answers[key],
+                          minLines: 1,
+                          maxLines: 4,
+                          decoration: InputDecoration(
+                            hintText: t(
+                              d.isQuestion
+                                  ? 'mobile.answerHint'
+                                  : 'mobile.composer',
+                            ),
+                          ),
+                          onChanged: (value) =>
+                              setState(() => answers[key] = value),
+                        ),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          if (d.isQuestion) ...[
+                            button(
+                              'mobile.submit',
+                              'continue',
+                              enabled: hasText || options.containsKey(key),
+                            ),
+                            if (d.resolved != 'paused')
+                              button('conversations.questionPause', 'pause'),
+                            button('conversations.questionAbandon', 'abandon'),
+                          ] else ...[
+                            if (room.widget.options.continueDecision != null)
+                              button(
+                                'mobile.resume',
+                                'resumed',
+                                enabled: hasText,
+                              ),
+                            button('mobile.dismiss', 'dismissed'),
+                          ],
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          if (expanded && !ended && !d.isQuestion && can)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(44, 44),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 8,
+                        ),
+                      ),
+                      onPressed: () => send(r, 'allow'),
+                      child: Text(
+                        t('mobile.allow'),
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(44, 44),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 8,
+                        ),
+                        foregroundColor: AppTokens.of(context).destructive,
+                      ),
+                      onPressed: () => send(r, 'deny'),
+                      child: Text(
+                        t('mobile.deny'),
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}

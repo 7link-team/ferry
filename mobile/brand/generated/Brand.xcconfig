@@ -1,0 +1,4 @@
+CLIENT_ID = com.aspeed.ferry.mobile
+CLIENT_NAME = Ferry
+CLIENT_SCHEME = ferry
+CLIENT_UPDATE_URL = https:/$()/github.com/7link-team/ferry/releases

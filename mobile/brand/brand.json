@@ -1,0 +1,8 @@
+{
+  "applicationId": "com.aspeed.ferry.mobile",
+  "displayName": "Ferry",
+  "deepLinkScheme": "ferry",
+  "updateUrl": "https://github.com/7link-team/ferry/releases",
+  "icon": "icon.png",
+  "splash": "splash.png"
+}

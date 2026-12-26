@@ -1,0 +1,5 @@
+"NSCameraUsageDescription" = "拍攝相片並以訊息附件傳送。";
+"NSPhotoLibraryUsageDescription" = "選擇相片並以訊息附件傳送。";
+"NSMicrophoneUsageDescription" = "錄製音訊並以訊息附件傳送。";
+"NSFaceIDUsageDescription" = "使用 Face ID 解鎖應用程式。";
+"NSLocalNetworkUsageDescription" = "連線至你在區域網路中選擇的伺服器。";

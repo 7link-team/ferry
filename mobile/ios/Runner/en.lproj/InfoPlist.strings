@@ -1,0 +1,5 @@
+"NSCameraUsageDescription" = "Take a photo to attach to a message.";
+"NSPhotoLibraryUsageDescription" = "Select photos to attach to a message.";
+"NSMicrophoneUsageDescription" = "Record audio to attach to a message.";
+"NSFaceIDUsageDescription" = "Use Face ID to unlock the app.";
+"NSLocalNetworkUsageDescription" = "Connect to the server you selected on your local network.";

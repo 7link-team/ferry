@@ -1,0 +1,398 @@
+import 'dart:async';
+import 'dart:convert';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../contracts/api.dart';
+import '../../../contracts/conversations.dart';
+import '../../../core/design/design.dart';
+import '../../../rendering/rendering.dart' show commandText, toolLabel;
+import '../data/timeline.dart';
+import 'chat_common.dart';
+
+part 'requests.dart';
+part 'history.dart';
+
+class ConversationScreen extends ConsumerWidget {
+  const ConversationScreen({
+    super.key,
+    required this.conversationId,
+    this.composer,
+    this.composerBuilder,
+    required this.rowBuilder,
+    required this.messageBuilder,
+    this.onReply,
+    this.edit,
+    this.retract,
+    this.continueDecision,
+    this.shared = false,
+  }) : assert((composer == null) != (composerBuilder == null));
+  final String conversationId;
+  final Widget? composer;
+  final Widget Function(BuildContext, ConversationView, bool online)?
+  composerBuilder;
+  final Widget Function(BuildContext, TimelineRow) rowBuilder;
+  final Widget Function(BuildContext, ChatMessage) messageBuilder;
+  final ValueChanged<ChatMessage>? onReply;
+  final Future<void> Function(String, String, String, int)? edit;
+  final Future<void> Function(String, String, int)? retract;
+  final Future<void> Function(String, String, String, Draft)? continueDecision;
+
+  /// Guest channel adapters must also supply a chat-only composer and repository.
+  final bool shared;
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => ChatAccess.gate(
+    context,
+    ref,
+    (access) => _Room(
+      key: ValueKey((conversationId, access.repository, shared)),
+      access: access,
+      options: this,
+    ),
+  );
+}
+
+class _Room extends StatefulWidget {
+  const _Room({super.key, required this.access, required this.options});
+  final ChatAccess access;
+  final ConversationScreen options;
+  @override
+  State<_Room> createState() => _RoomState();
+}
+
+class _RoomState extends State<_Room> {
+  StreamSubscription<ConversationView>? subscription;
+  ConversationView? view;
+  int snapshot = 0;
+  Object? failure;
+  bool typing = false, loadingEarlier = false;
+  Map<String, bool> sentDecisions = const {};
+  List<TimelineNode> forest = const [];
+  String get id => widget.options.conversationId;
+  ConversationRepository get repo => widget.access.repository;
+  bool get shared =>
+      widget.options.shared || view?.detail.str('kind') == 'shared';
+  bool get writable =>
+      view?.detail.str('state') == 'active' &&
+      widget.access.permissions.contains('conversations.run');
+  bool get live =>
+      widget.access.online == true && view?.stale == false && failure == null;
+  bool get actions => !shared && live && writable;
+  @override
+  void initState() {
+    super.initState();
+    subscribe();
+  }
+
+  void subscribe() {
+    subscription?.cancel();
+    subscription = repo
+        .watch(id)
+        .listen(
+          (next) {
+            if (!mounted || next.detail.id != id) return;
+            setState(() {
+              snapshot++;
+              view = next;
+              sentDecisions = {
+                for (final e in next.events)
+                  if (e.type == 'decision_sent' && e.event['allowed'] is bool)
+                    '${e.turnId}/${e.event['request_id']}':
+                        e.event['allowed'] as bool,
+              };
+              failure = null;
+              forest = shared
+                  ? const []
+                  : buildTimeline(next.nodes, next.events);
+            });
+          },
+          onError: (Object e) {
+            if (!mounted) return;
+            setState(() {
+              failure = e;
+              if (!{
+                'mobile.offline',
+                'mobile.timeout',
+                'mobile.unavailable',
+              }.contains(chatError(e))) {
+                view = null;
+                forest = const [];
+              }
+            });
+          },
+        );
+  }
+
+  @override
+  void didUpdateWidget(_Room old) {
+    super.didUpdateWidget(old);
+    if (old.access.online == false && widget.access.online == true) {
+      failure = const ApiException(ApiErrorKind.unavailable);
+      subscribe();
+    }
+  }
+
+  @override
+  void dispose() {
+    subscription?.cancel();
+    super.dispose();
+  }
+
+  Future<void> run(Future<void> Function() task) async {
+    try {
+      await task();
+    } catch (e) {
+      if (mounted) Toast.show(context, AppStrings.of(context).t(chatError(e)));
+    }
+  }
+
+  Future<void> earlier() async {
+    if (loadingEarlier || !live) return;
+    setState(() => loadingEarlier = true);
+    await run(() => repo.loadEarlier(id));
+    if (mounted) setState(() => loadingEarlier = false);
+  }
+
+  bool editable(ChatMessage m) =>
+      actions &&
+      m.role == 'user' &&
+      m.ownerId == widget.access.scope.userId &&
+      m.integer('version') > 0 &&
+      !m.retracted &&
+      !view!.detail.turns.any((t) => t.active || t.state == 'stopping');
+  Future<void> messageActions(ChatMessage m) async {
+    final t = AppStrings.of(context).t;
+    final options = widget.options;
+    final choice = await AppSheet.show<String>(
+      context,
+      child: Builder(
+        builder: (sheet) => Column(
+          children: [
+            for (final key in [
+              if (m.text.isNotEmpty) 'mobile.copy',
+              if (!shared && writable && options.onReply != null)
+                'conversations.reply',
+              if (editable(m) && options.edit != null)
+                'conversations.editMessage',
+              if (editable(m) && options.retract != null)
+                'conversations.retractMessage',
+            ])
+              ListRow(title: t(key), onTap: () => Navigator.pop(sheet, key)),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || choice == null || view == null) return;
+    bool current() =>
+        view?.detail.messages.any(
+          (other) =>
+              other.id == m.id &&
+              !other.retracted &&
+              other.integer('version') == m.integer('version'),
+        ) ==
+        true;
+    if (!current()) return;
+    if (choice == 'mobile.copy') {
+      await run(() => Clipboard.setData(ClipboardData(text: m.text)));
+      return;
+    }
+    if (choice == 'conversations.reply') {
+      if (!shared && writable) widget.options.onReply?.call(m);
+      return;
+    }
+    if (!editable(m)) return;
+    final edit = choice == 'conversations.editMessage';
+    String text = m.text;
+    final confirmed = await AppSheet.show<bool>(
+      context,
+      child: Builder(
+        builder: (sheet) => Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            spacing: 12,
+            children: [
+              if (edit)
+                TextFormField(
+                  initialValue: text,
+                  minLines: 1,
+                  maxLines: 7,
+                  decoration: InputDecoration(labelText: t(choice)),
+                  onChanged: (v) => text = v,
+                )
+              else
+                Text(t('conversations.retractConfirm')),
+              AppButton(
+                label: t(edit ? 'common.save' : choice),
+                onPressed: () {
+                  if (!edit || text.trim().isNotEmpty) {
+                    Navigator.pop(sheet, true);
+                  }
+                },
+              ),
+              AppButton(
+                label: t('common.cancel'),
+                onPressed: () => Navigator.pop(sheet, false),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || confirmed != true || !current() || !editable(m)) return;
+    final version = m.integer('version');
+    await run(
+      () => edit
+          ? options.edit!(id, m.id, text, version)
+          : options.retract!(id, m.id, version),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = AppStrings.of(context).t;
+    final current = view;
+    final status = chatError(failure) == 'mobile.expired'
+        ? ConnectionStatus.expired
+        : widget.access.online == false ||
+              chatError(failure) == 'mobile.offline'
+        ? ConnectionStatus.offline
+        : widget.access.online == null || current == null
+        ? ConnectionStatus.connecting
+        : live
+        ? ConnectionStatus.online
+        : ConnectionStatus.reconnecting;
+    final title = current?.detail.title ?? t('mobile.conversations');
+    final host = current == null ? '' : chatHost(current.detail);
+    final info = [
+      host,
+      if (status != ConnectionStatus.offline) t('mobile.${status.name}'),
+    ].where((s) => s.isNotEmpty).join(' · ');
+    final nodes = forest
+        .where((n) => n.children.isNotEmpty || n.node.kind == 'subagent')
+        .toList();
+    return AppScaffold(
+      appBar: pageHeader(
+        context,
+        title,
+        subtitle: info,
+        actions: [
+          if (!shared && nodes.isNotEmpty)
+            IconButton(
+              tooltip: t('mobile.execution'),
+              icon: const Icon(Icons.account_tree_outlined),
+              onPressed: () => setState(() => execution = !execution),
+            ),
+        ],
+      ),
+      body: current == null
+          ? failure == null
+                ? ConnectionBanner(status: status)
+                : ErrorState(
+                    message: t(chatError(failure)),
+                    onRetry: () {
+                      setState(() => failure = null);
+                      subscribe();
+                    },
+                  )
+          : LayoutBuilder(
+              builder: (context, size) => Column(
+                children: [
+                  if (!live)
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: size.maxHeight * .2,
+                      ),
+                      child: SingleChildScrollView(
+                        primary: false,
+                        child: ConnectionBanner(
+                          status: status,
+                          onRetry: () => run(() => repo.refresh(id)),
+                        ),
+                      ),
+                    ),
+                  Expanded(
+                    child: Column(
+                      children: [
+                        if (execution && nodes.isNotEmpty)
+                          Expanded(
+                            key: const ValueKey('execution'),
+                            flex: 2,
+                            child: Material(
+                              color: AppTokens.of(context).card,
+                              child: _History(
+                                room: this,
+                                view: current,
+                                forest: nodes,
+                                execution: true,
+                                canEdit: false,
+                                loading: false,
+                              ),
+                            ),
+                          ),
+                        Expanded(
+                          key: const ValueKey('messages'),
+                          flex: 3,
+                          child: _History(
+                            room: this,
+                            view: current,
+                            forest: forest,
+                            execution: false,
+                            canEdit: actions,
+                            loading: loadingEarlier,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (!shared)
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: size.maxHeight * (live ? .60 : .48),
+                      ),
+                      child: _Requests(
+                        room: this,
+                        view: current,
+                        typing: typing,
+                      ),
+                    ),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: size.maxHeight * .32,
+                    ),
+                    child: SingleChildScrollView(
+                      primary: false,
+                      child: writable
+                          ? Focus(
+                              canRequestFocus: false,
+                              onFocusChange: (value) {
+                                if (mounted && typing != value) {
+                                  setState(() => typing = value);
+                                }
+                              },
+                              child:
+                                  widget.options.composerBuilder?.call(
+                                    context,
+                                    current,
+                                    live,
+                                  ) ??
+                                  widget.options.composer!,
+                            )
+                          : Text(
+                              t(
+                                current.detail.str('state') == 'archived'
+                                    ? 'mobile.archived'
+                                    : 'mobile.readOnly',
+                              ),
+                              textAlign: TextAlign.center,
+                            ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+    );
+  }
+
+  bool execution = false;
+}

@@ -1,0 +1,91 @@
+name: Mobile app
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main", "feat/**"]
+    paths:
+      - "mobile/**"
+      - "src/**"
+      - ".github/workflows/mobile-app.yml"
+  pull_request:
+    paths:
+      - "mobile/**"
+      - "src/**"
+      - ".github/workflows/mobile-app.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-app-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: "3.44.2"
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - name: Install Flutter
+        run: |
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - run: flutter pub get --enforce-lockfile
+        working-directory: mobile
+      - name: Brand, texts and theme match their sources
+        working-directory: mobile
+        run: |
+          dart run tool/brand/check.dart
+          dart run tool/generate/l10n.dart --check
+          dart run tool/generate/theme.dart --check
+      - run: flutter analyze --no-fatal-infos
+        working-directory: mobile
+      - run: flutter test
+        working-directory: mobile
+
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install Flutter
+        run: |
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - run: flutter pub get --enforce-lockfile
+        working-directory: mobile
+      - run: flutter build apk --debug --target-platform android-arm64,android-x64
+        working-directory: mobile
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-app-debug-apk
+          if-no-files-found: error
+          path: mobile/build/app/outputs/flutter-apk/app-debug.apk
+
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Flutter
+        run: |
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - run: flutter pub get --enforce-lockfile
+        working-directory: mobile
+      - name: Build without signing
+        run: flutter build ios --debug --no-codesign
+        working-directory: mobile

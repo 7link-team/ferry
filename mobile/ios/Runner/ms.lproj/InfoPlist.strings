@@ -1,0 +1,5 @@
+"NSCameraUsageDescription" = "Ambil foto untuk dilampirkan pada mesej.";
+"NSPhotoLibraryUsageDescription" = "Pilih foto untuk dilampirkan pada mesej.";
+"NSMicrophoneUsageDescription" = "Rakam audio untuk dilampirkan pada mesej.";
+"NSFaceIDUsageDescription" = "Gunakan Face ID untuk membuka kunci aplikasi.";
+"NSLocalNetworkUsageDescription" = "Sambung ke pelayan yang anda pilih pada rangkaian setempat.";
