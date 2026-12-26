@@ -1710,9 +1710,10 @@ pub(crate) async fn scheduler(
                 continue;
             }
         };
-        if policy
-            .workflow_concurrent_runs
-            .is_none_or(|limit| (tasks.len() as u64) < limit)
+        if s.scheduler.claiming()
+            && policy
+                .workflow_concurrent_runs
+                .is_none_or(|limit| (tasks.len() as u64) < limit)
         {
             match claim(&s, &boot).await {
                 Ok(Some(lease)) => {

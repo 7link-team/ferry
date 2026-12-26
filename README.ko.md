@@ -78,6 +78,7 @@ docker compose exec ferry cat /data/setup-token
 | `FERRY_GEOIP_URL_<NAME>` | 공개 주소에 연결할 수 없을 때 사용할 IP 위치 데이터베이스의 자체 다운로드 주소. `<NAME>`은 `DBIP`, `IP2REGION_V4`, `IP2REGION_V6`, `GEOLITE2`, `IP2LOCATION`이며 압축 형식은 제공자와 같아야 합니다 |
 | `FERRY_REDIS_URL` | 선택 사항. Redis 연결로, 시스템 모니터링에 표시 |
 | `FERRY_NATS_URL` | 선택 사항. 다중 인스턴스 노드 통신을 위한 NATS JetStream 연결 |
+| `FERRY_DRAIN_SECONDS` | 기본값 `0`. 중지 신호를 받은 뒤 로드 밸런서가 트래픽을 옮기는 동안 서비스를 계속하는 시간(초). 이 동안 `/api/ready`는 503을 반환하고 새 백그라운드 작업을 시작하지 않습니다. 컨테이너 중지 유예 시간은 이 값, 실행 중인 작업의 마무리 시간, 20초의 합보다 길어야 합니다 |
 
 파일 저장소는 플랫폼 설정에서 **로컬 파일(단일 호스트)** 또는 **S3(단일 호스트 또는 클러스터)** 중에서 선택합니다. 다중 인스턴스 배포에는 공유 PostgreSQL 또는 MySQL 데이터베이스, 동일한 마스터 키와 클러스터 네임스페이스, 인스턴스별 개별 데이터 디렉터리, NATS JetStream, 공유 파일 저장소가 필요합니다. SQLite 파일을 여러 머신에서 공유하지 마세요. 리버스 프록시는 WebSocket을 지원해야 합니다.
 

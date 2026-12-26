@@ -78,6 +78,7 @@ Create a workspace, then choose **Runner Agent** or **SSH** on the Hosts page. T
 | `FERRY_GEOIP_URL_<NAME>` | Your own download address for an IP location database, when the public ones are unreachable. `<NAME>` is `DBIP`, `IP2REGION_V4`, `IP2REGION_V6`, `GEOLITE2` or `IP2LOCATION`; serve the same archive format as the provider |
 | `FERRY_REDIS_URL` | Optional Redis connection, shown in system monitoring |
 | `FERRY_NATS_URL` | Optional NATS JetStream connection for multi-instance node communication |
+| `FERRY_DRAIN_SECONDS` | Default `0`. Seconds an instance keeps serving after a stop signal while the load balancer moves traffic away; `/api/ready` returns 503 and no new background work is taken. The container stop grace period must exceed this value plus the time running tasks need to finish plus 20 seconds |
 
 File storage is chosen in platform settings: **Local files (single host)** or **S3 (single host or cluster)**. A multi-instance deployment needs a shared PostgreSQL or MySQL database, the same master key and cluster namespace, a separate data directory per instance, NATS JetStream and shared file storage; never share a SQLite file across machines. The reverse proxy must support WebSocket.
 

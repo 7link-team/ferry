@@ -522,7 +522,7 @@ pub async fn run(s: AppState, mut drain: tokio::sync::watch::Receiver<bool>) {
             _ = timer.tick() => {
                 if *drain.borrow() { break; }
                 // Once the scheduler is active, `deployments.reconcile` runs this.
-                if s.scheduler.active() { continue; }
+                if s.scheduler.active() || !s.scheduler.claiming() { continue; }
                 match crate::lock::acquire(&s.db, LEASE_NAME, &s.instance_id, db::now(), LEASE_MS).await {
                     Ok(true) => {}, Ok(false) => continue,
                     Err(error) => { tracing::warn!(%error, "failover lease acquisition failed"); continue; }

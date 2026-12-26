@@ -40,6 +40,8 @@ struct Inner {
     handover: Mutex<Option<i64>>,
     busy: Mutex<std::collections::HashSet<&'static str>>,
     ids: Arc<crate::snowflake::Generator>,
+    /// False once this server is stopping: it finishes what it has.
+    claiming: tokio::sync::watch::Sender<bool>,
 }
 
 /// The default handle (worker 0, never active) keeps every old code path:
@@ -79,6 +81,7 @@ impl Handle {
             handover: Mutex::default(),
             busy: Mutex::default(),
             ids,
+            claiming: tokio::sync::watch::Sender::new(true),
         }))
     }
     pub fn next_id(&self) -> crate::error::Result<i64> {
@@ -89,6 +92,18 @@ impl Handle {
                 crate::i18n::Message::new("state.idUnavailable"),
             )
         })
+    }
+    /// First step of stopping. Separate from the drain signal, which also
+    /// fails retries, closes previews and ends running work.
+    pub fn stop_claiming(&self) {
+        self.0.claiming.send_replace(false);
+    }
+    /// Whether this server may take new work; asked only where work is taken.
+    pub fn claiming(&self) -> bool {
+        *self.0.claiming.borrow()
+    }
+    pub fn claiming_changes(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.0.claiming.subscribe()
     }
     pub fn worker_id(&self) -> i64 {
         self.0.worker_id
@@ -214,6 +229,28 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// The same server state with another scheduler handle.
+    pub(crate) fn with_handle(
+        s: &crate::state::AppState,
+        scheduler: Handle,
+    ) -> crate::state::AppState {
+        Arc::new(crate::state::State {
+            scheduler,
+            ids: s.ids.clone(),
+            db: s.db.clone(),
+            data_dir: s.data_dir.clone(),
+            instance_id: s.instance_id.clone(),
+            server_mode: s.server_mode,
+            secure_cookie: s.secure_cookie,
+            bind: s.bind,
+            vault: crate::vault::Vault::open(&s.data_dir, false).unwrap(),
+            cluster: None,
+            host_monitor: Default::default(),
+            monitor: Default::default(),
+            geoip: Default::default(),
+        })
+    }
 
     /// Two active nodes sharing an assignment, as the leader would set it.
     pub(crate) fn pair(key: &str) -> (Handle, Handle) {

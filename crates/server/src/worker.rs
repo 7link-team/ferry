@@ -19,6 +19,17 @@ use crate::entities::worker_ids::{ActiveModel, Column, Entity, Model};
 /// Node resources are reported after every this many heartbeats (10 s each).
 const REPORT_EVERY_BEATS: u64 = 3;
 
+/// Another process holds this worker ID now: IDs issued here could repeat its
+/// own, and its scheduler already recovers this process's work.
+#[derive(Debug)]
+pub struct Reclaimed;
+impl std::fmt::Display for Reclaimed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("worker slot was reclaimed; refusing to issue IDs")
+    }
+}
+impl std::error::Error for Reclaimed {}
+
 pub struct Worker {
     pub generator: Arc<Generator>,
     id: i64,
@@ -151,7 +162,7 @@ impl Worker {
             .collect::<Vec<_>>();
         // A node whose report fails still counts as alive.
         let geoip = crate::geoip::report(s).await.unwrap_or_default();
-        let info = serde_json::json!({"geoip":geoip,"hostname":hostname,"addresses":addresses,"bind":s.bind.to_string(),"version":env!("CARGO_PKG_VERSION"),"os":std::env::consts::OS,"arch":std::env::consts::ARCH,"started_at":self.started_at,"cluster":s.cluster.is_some(),"resources":resources,"database_pool":crate::platform_monitor::database::pool(&s.db),"sql":sql,"boot":self.boot,"scheduler_protocol":crate::scheduler::nodes::PROTOCOL,"scheduler":s.scheduler.counters()});
+        let info = serde_json::json!({"geoip":geoip,"hostname":hostname,"addresses":addresses,"bind":s.bind.to_string(),"version":env!("CARGO_PKG_VERSION"),"os":std::env::consts::OS,"arch":std::env::consts::ARCH,"started_at":self.started_at,"cluster":s.cluster.is_some(),"resources":resources,"database_pool":crate::platform_monitor::database::pool(&s.db),"sql":sql,"boot":self.boot,"scheduler_protocol":crate::scheduler::nodes::PROTOCOL,"scheduler":s.scheduler.counters(),"draining":!s.scheduler.claiming()});
         Entity::update_many()
             .col_expr(Column::Info, Expr::value(Some(info.to_string())))
             .filter(Column::WorkerId.eq(self.id))
@@ -159,6 +170,10 @@ impl Worker {
             .exec(&s.db)
             .await?;
         Ok(())
+    }
+    /// Report this node's state now instead of with the next regular report.
+    pub fn report(&self) {
+        self.report_tick.send_replace(());
     }
     pub fn resource_updates(&self) -> tokio::sync::watch::Receiver<()> {
         self.report_tick.subscribe()
@@ -174,7 +189,7 @@ impl Worker {
             .rows_affected;
         if changed != 1 {
             self.generator.stop();
-            anyhow::bail!("worker slot was reclaimed; refusing to issue IDs");
+            return Err(Reclaimed.into());
         }
         // Start time, not completion time: a slow DB response cannot extend
         // the local lease beyond the heartbeat actually stored in the DB.
@@ -192,18 +207,25 @@ impl Worker {
             .await?;
         Ok(())
     }
-    pub async fn run(&self, db: &DatabaseConnection, mut stop: tokio::sync::watch::Receiver<bool>) {
+    /// Keeps the worker ID until `stop`. Ends early only when another process
+    /// took it; the caller must then end the process.
+    pub async fn run(
+        &self,
+        db: &DatabaseConnection,
+        mut stop: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<(), Reclaimed> {
         let mut interval = tokio::time::interval(Duration::from_secs(10));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut beats: u64 = 0;
         loop {
             tokio::select! {
                 biased;
-                _ = stop.changed() => break,
+                _ = stop.changed() => return Ok(()),
                 _ = interval.tick() => match self.heartbeat(db).await {
                     // Resources are sampled every third heartbeat (30 s); the
                     // heartbeat itself stays at 10 s for the ID lease.
-                    Ok(()) => { beats += 1; if beats % REPORT_EVERY_BEATS == 0 { self.report_tick.send_replace(()); } }
+                    Ok(()) => { beats += 1; if beats % REPORT_EVERY_BEATS == 0 { self.report(); } }
+                    Err(error) if error.is::<Reclaimed>() => return Err(Reclaimed),
                     Err(error) => tracing::error!(%error, "worker heartbeat failed"),
                 }
             }
@@ -275,6 +297,45 @@ mod tests {
         assert_eq!(Worker::allocate(&db, "d").await.unwrap().id, 0);
     }
     #[tokio::test]
+    async fn losing_the_worker_id_ends_the_heartbeat() {
+        let (_dir, db) = database().await;
+        let worker = Worker::allocate(&db, "a").await.unwrap();
+        let (_stop, stopped) = tokio::sync::watch::channel(false);
+        Entity::update_many()
+            .col_expr(Column::InstanceId, Expr::value("b"))
+            .filter(Column::WorkerId.eq(worker.id))
+            .exec(&db)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), worker.run(&db, stopped))
+            .await
+            .expect("does not keep heartbeating a slot it lost")
+            .unwrap_err();
+        assert!(worker.generator.next_id().is_err());
+    }
+    #[tokio::test]
+    async fn a_stopping_node_reports_it_and_stays_live() {
+        let (_dir, s) = crate::agents::tests::setup().await;
+        let worker = Worker::allocate(&s.db, "draining-test").await.unwrap();
+        worker.describe(&s).await.unwrap();
+        let read = || async {
+            crate::scheduler::nodes::live(&s.db, crate::db::now())
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|node| node.worker_id == worker.id())
+                .unwrap()
+        };
+        assert!(!read().await.draining());
+        let mut updates = worker.resource_updates();
+        s.scheduler.stop_claiming();
+        worker.report();
+        assert!(updates.has_changed().unwrap());
+        updates.mark_unchanged();
+        worker.describe(&s).await.unwrap();
+        assert!(read().await.draining());
+    }
+    #[tokio::test]
     async fn exhaustion_rolls_back_allocation_lock() {
         let (_dir, db) = database().await;
         let now = crate::db::now();
@@ -318,7 +379,7 @@ mod tests {
         let task_worker = worker.clone();
         let task_db = db.clone();
         let task = tokio::spawn(async move {
-            task_worker.run(&task_db, receive).await;
+            task_worker.run(&task_db, receive).await.unwrap();
         });
         tokio::time::timeout(Duration::from_secs(2), async {
             while worker.generator.next_id().is_err() {

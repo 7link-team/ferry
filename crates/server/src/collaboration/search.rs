@@ -404,6 +404,9 @@ pub(crate) async fn index_pass(s: &AppState) -> Result<()> {
     {
         let ws = config.workspace_id;
         for source in stale(s, &config).await? {
+            if !s.scheduler.claiming() {
+                return Ok(());
+            }
             let Some(text) = &source.text else {
                 record(s, ws, &source, &config.model, "unsupported", "", &[]).await?;
                 continue;

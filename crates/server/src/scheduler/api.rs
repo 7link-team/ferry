@@ -650,7 +650,11 @@ pub async fn run_builtin(
         let node = lease(&s.db, now).await?.map_or(me, |lease| lease.0);
         vec![(node, None)]
     } else {
-        let mut ids: Vec<i64> = live.iter().map(|node| node.worker_id).collect();
+        let mut ids: Vec<i64> = live
+            .iter()
+            .filter(|node| !node.draining())
+            .map(|node| node.worker_id)
+            .collect();
         if ids.is_empty() {
             ids.push(me);
         }

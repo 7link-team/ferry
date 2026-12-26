@@ -1857,7 +1857,9 @@ pub async fn scheduler(
             }
             next_cleanup = std::time::Instant::now() + Duration::from_secs(60);
         }
-        if let Err(e) = dispatch(&s, &mut stop).await {
+        if s.scheduler.claiming()
+            && let Err(e) = dispatch(&s, &mut stop).await
+        {
             tracing::error!(%e,"部署调度失败");
         }
         tokio::select! {_=drain.changed()=>break,_=stop.changed()=>break,_=tokio::time::sleep(Duration::from_millis(200))=>{}}
@@ -2767,6 +2769,38 @@ mod orphan_tests {
         assert_eq!(state(11).await, "needs-review");
         assert_eq!(state(12).await, "running");
         assert_eq!(state(13).await, "queued");
+    }
+    #[tokio::test]
+    async fn a_stopping_server_leaves_the_queue_to_others() {
+        let (_dir, s) = crate::agents::tests::setup().await;
+        for (claiming, taken) in [(false, false), (true, true)] {
+            let handle = crate::scheduler::Handle::default();
+            // Active: the old start-up recovery does not touch the queue.
+            handle.set_active(true);
+            if !claiming {
+                handle.stop_claiming();
+                let mut row = super::variable_snapshot_tests::revision();
+                (row.id, row.number, row.state) = (31, 31, "queued".into());
+                revisions::Entity::insert(row.into_active_model())
+                    .exec(&s.db)
+                    .await
+                    .unwrap();
+            }
+            let stopping = crate::scheduler::handle::tests::with_handle(&s, handle);
+            let (stop, stopped) = tokio::sync::watch::channel(false);
+            let (_drain, drain) = tokio::sync::watch::channel(false);
+            let task = tokio::spawn(scheduler(stopping, stopped, drain));
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            stop.send(true).unwrap();
+            task.await.unwrap();
+            let state = revisions::Entity::find_by_id(31)
+                .one(&s.db)
+                .await
+                .unwrap()
+                .unwrap()
+                .state;
+            assert_eq!(state != "queued", taken, "claiming = {claiming}");
+        }
     }
     #[tokio::test]
     async fn a_restart_recovers_only_its_own_earlier_work_at_once() {

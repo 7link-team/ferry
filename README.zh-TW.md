@@ -78,6 +78,7 @@ docker compose exec ferry cat /data/setup-token
 | `FERRY_GEOIP_URL_<NAME>` | 公開位址無法連線時，IP 定位庫的自有下載位址。`<NAME>` 為 `DBIP`、`IP2REGION_V4`、`IP2REGION_V6`、`GEOLITE2` 或 `IP2LOCATION`；檔案壓縮格式與原提供者一致 |
 | `FERRY_REDIS_URL` | 選填的 Redis 連線，顯示於系統監控 |
 | `FERRY_NATS_URL` | 選填的 NATS JetStream 連線，用於多執行個體節點通訊 |
+| `FERRY_DRAIN_SECONDS` | 預設 `0`。收到停止訊號後繼續提供服務的秒數，供負載平衡器移走流量；期間 `/api/ready` 回傳 503，不再領取新的背景工作。容器停止寬限時間必須大於該值、執行中工作的收尾時間與 20 秒之和 |
 
 檔案儲存可在平台設定中選擇 **本機檔案（單機）** 或 **S3（單機或叢集）**。多執行個體部署需要共用的 PostgreSQL 或 MySQL 資料庫、相同的主金鑰與叢集命名空間、每個執行個體各自獨立的資料目錄、NATS JetStream 和共用檔案儲存；切勿跨機器共用 SQLite 檔案。反向代理必須支援 WebSocket。
 

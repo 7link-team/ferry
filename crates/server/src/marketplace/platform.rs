@@ -505,7 +505,7 @@ pub async fn scheduler(s: AppState, mut drain: tokio::sync::watch::Receiver<bool
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! { _ = drain.changed() => break, _ = tick.tick() => {} }
-        if s.scheduler.active() {
+        if s.scheduler.active() || !s.scheduler.claiming() {
             continue;
         }
         if let Err(error) = sync_due(&s).await {

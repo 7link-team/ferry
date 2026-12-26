@@ -78,6 +78,7 @@ docker compose exec ferry cat /data/setup-token
 | `FERRY_GEOIP_URL_<NAME>` | 公共地址不可达时，IP 定位库的自有下载地址。`<NAME>` 为 `DBIP`、`IP2REGION_V4`、`IP2REGION_V6`、`GEOLITE2` 或 `IP2LOCATION`；文件压缩格式与原提供方一致 |
 | `FERRY_REDIS_URL` | 可选 Redis 连接，系统监控读取该实例 |
 | `FERRY_NATS_URL` | 可选 NATS JetStream 连接，启用多实例节点通信 |
+| `FERRY_DRAIN_SECONDS` | 默认 `0`。收到停止信号后继续提供服务的秒数，供负载均衡移走流量；期间 `/api/ready` 返回 503，不再领取新的后台任务。容器停止宽限时间必须大于该值、运行中任务的收尾时间与 20 秒之和 |
 
 文件存储可在平台设置中选择 **本地文件（单机）** 或 **S3（单机 / 集群）**。多实例部署使用共享 PostgreSQL / MySQL、相同主密钥与集群命名空间、独立数据目录，并配置 NATS JetStream 和共享文件存储；不要跨机器共享 SQLite 文件。反向代理需要支持 WebSocket。
 

@@ -410,6 +410,7 @@ pub async fn scheduler(s: AppState, mut stop: watch::Receiver<bool>) {
             Some(result)=tasks.join_next(),if !tasks.is_empty()=>if let Err(e)=result{tracing::error!(error=%e,"Conversation worker stopped");},
             _=tick.tick()=>{
                 if *stop.borrow(){break;}
+                if !s.scheduler.claiming(){continue;}
                 ticks += 1;
                 // Every 5 s, unless the scheduler runs it on one node.
                 if ticks % 10 == 0 && !s.scheduler.active() {

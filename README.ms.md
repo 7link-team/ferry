@@ -78,6 +78,7 @@ Cipta ruang kerja, kemudian pilih **Runner Agent** atau **SSH** pada halaman Hos
 | `FERRY_GEOIP_URL_<NAME>` | Alamat muat turun anda sendiri untuk pangkalan data lokasi IP apabila alamat awam tidak dapat dicapai. `<NAME>` ialah `DBIP`, `IP2REGION_V4`, `IP2REGION_V6`, `GEOLITE2` atau `IP2LOCATION`; format arkib mesti sama dengan penyedia |
 | `FERRY_REDIS_URL` | Sambungan Redis (pilihan), dipaparkan dalam pemantauan sistem |
 | `FERRY_NATS_URL` | Sambungan NATS JetStream (pilihan) untuk komunikasi nod berbilang instans |
+| `FERRY_DRAIN_SECONDS` | Lalai `0`. Bilangan saat instans terus memberi perkhidmatan selepas isyarat berhenti sementara pengimbang beban mengalihkan trafik; `/api/ready` memulangkan 503 dan tiada kerja latar baharu diambil. Tempoh ihsan henti kontena mesti melebihi nilai ini, masa untuk menamatkan tugas yang sedang berjalan dan 20 saat |
 
 Storan fail dipilih dalam tetapan platform: **Fail tempatan (satu hos)** atau **S3 (satu hos atau kluster)**. Penggunaan berbilang instans memerlukan pangkalan data PostgreSQL atau MySQL yang dikongsi, kunci induk dan ruang nama kluster yang sama, direktori data berasingan bagi setiap instans, NATS JetStream dan storan fail yang dikongsi; jangan sekali-kali berkongsi fail SQLite merentas mesin. Proksi songsang mesti menyokong WebSocket.
 

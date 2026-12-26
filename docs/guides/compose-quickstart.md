@@ -147,6 +147,12 @@ curl -fsSL https://raw.githubusercontent.com/7link-team/ferry/main/scripts/quick
 
 跨宿主机高可用使用外部数据库高可用集群、至少三节点 NATS JetStream（`FERRY_NATS_REPLICAS=3`）、应用负载均衡。各应用副本共享数据库、主密钥及 NATS 命名空间，但必须有**独立数据卷和实例 ID**；不要直接对本文件的 Ferry 服务执行 `--scale`，因为其发布端口和数据卷是单实例定义。详见 README「多实例节点通信」。
 
+负载均衡与停机：
+
+- 容器健康检查用 `/api/status`（只表示进程存活，数据库故障时仍为 200）；负载均衡摘流量用 `/api/ready`（200 或 503，返回 `database`、`worker`、`cluster` 三项；`cluster` 只展示，未启用集群时为 `null`）。检查请求的 `Host` 必须是 IP 或 `localhost`，否则会经过查询数据库的中间层，或被转发到预览应用。
+- `FERRY_DRAIN_SECONDS`（默认 0）设为大于负载均衡判定摘除所需的时间。收到停止信号后，实例在这段时间内照常提供服务，但 `/api/ready` 为 503，也不再领取新任务。
+- 容器停止宽限时间（`stop_grace_period`）必须大于 `FERRY_DRAIN_SECONDS`、运行中任务的收尾时间与 20 秒之和；20 秒是等待剩余 HTTP 连接和集群请求的上限，各 10 秒。
+
 本地环境未安装 Docker 时，只能执行配置/启动脚本测试，不能将其宣称为实际容器启动验收。
 
 ## 全部数据放在部署目录

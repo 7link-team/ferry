@@ -26,6 +26,7 @@ const api=async(origin,path,body,method=body===undefined?'GET':'POST',expected=2
   const raw=await response.text();let value;try{value=raw?JSON.parse(raw):null;}catch{throw new Error(`${path}: invalid response`);}
   assert.equal(response.status,expected,`${path}: ${JSON.stringify(value)}`);return value;
 };
+const readiness=async origin=>{const response=await fetch(origin+'/api/ready',{signal:AbortSignal.timeout(5000)});return{status:response.status,...await response.json()};};
 const dependency=async(component,operation)=>{
   const command=JSON.parse(process.env.FERRY_TEST_DEPENDENCY_CONTROL||'null');
   assert(Array.isArray(command)&&command.length&&command.every(part=>typeof part==='string'),'isolated dependency control command required');
@@ -247,8 +248,13 @@ try {
       }
       const rejected=await fetch(B+'/api/workspaces',{method:'POST',headers:{Cookie:cookie,'content-type':'application/json','X-Ferry-Request':'1'},body:JSON.stringify({name:'Rejected during SQL outage',slug:rejectedSlug}),signal:AbortSignal.timeout(45000)});
       await rejected.arrayBuffer();assert(rejected.status>=500&&rejected.status<600,'SQL outage must not report a successful write');
+      for(const origin of [A,B]){
+        await until(async()=>{const state=await readiness(origin);return state.status===503&&!state.ready&&!state.checks.database;},'readiness turns off during the SQL outage',60);
+        assert.equal((await fetch(origin+'/api/status',{signal:AbortSignal.timeout(5000)})).status,200,'liveness never depends on SQL');
+      }
     }finally{await dependency('database','start');}
     await until(async()=>(await api(B,root)).id===host,'pooled SQL connections recover with original identity',90);
+    for(const origin of [A,B])await until(async()=>(await readiness(origin)).status===200,'readiness returns with the database',60);
     assert(!(await api(B,'/me')).workspaces.some(row=>row.slug===rejectedSlug),'rejected write must not appear after recovery');
     await until(async()=>{assert.equal(runner.exitCode,null,'Runner must keep retrying after a transient database outage');return(await api(B,root+'/connection-tests',{})).ok;},'Runner command recovers after database restart',90);
     await readAsset(origins[2]);
@@ -285,9 +291,12 @@ try {
   await page.evaluate(()=>{window.terminalClosed=false;});
   for(const broker of brokers)await stop(broker);
   await until(()=>page.evaluate(()=>window.terminalClosed),'terminal closes on broker failure',35);
+  await until(async()=>(await readiness(B)).checks.cluster===false,'readiness shows the lost cluster connection',60);
+  {const state=await readiness(B);assert.equal(state.status,200);assert.equal(state.ready,true,'pages keep working without NATS');}
   for(let n=0;n<natsCount;n++)brokers[n]=await startBroker(n,'-restarted');
   if(natsCount===3)await until(replicated,'three-node broker full restart restores replicated KV stores',90);
   await until(async()=>{try{return(await api(B,root+'/connection-tests',{})).ok;}catch{return false;}},'broker restart and Runner control recovery',90);
+  await until(async()=>(await readiness(B)).checks.cluster===true,'readiness shows the restored cluster connection',60);
   assert.equal(runner.exitCode,null);
   console.log('PASS broker failure closes live streams; broker restart restores commands with the same Runner identity');
   await page.evaluate(path=>{window.terminalClosed=false;window.terminal=new WebSocket(path);window.terminal.onclose=()=>{window.terminalClosed=true;};},B.replace('http:','ws:')+'/api'+root+'/terminal-sessions');

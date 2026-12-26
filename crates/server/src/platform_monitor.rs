@@ -243,6 +243,7 @@ pub async fn middleware(State(s): State<AppState>, mut req: Request, next: Next)
         || path.starts_with("/api/platform/monitor")
         || path.starts_with("/api/runners/")
         || path == "/api/status"
+        || path == "/api/ready"
         || path == "/api/monitor/pageview"
     {
         return next.run(req).await;

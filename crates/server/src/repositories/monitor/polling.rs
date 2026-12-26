@@ -1773,7 +1773,7 @@ async fn poll(
     drain: &mut watch::Receiver<bool>,
     concurrency: std::num::NonZeroUsize,
 ) -> Result<()> {
-    if *drain.borrow() {
+    if *drain.borrow() || !s.scheduler.claiming() {
         return Ok(());
     }
     let Some(claim) = claim_with_limit(s, row, concurrency).await? else {

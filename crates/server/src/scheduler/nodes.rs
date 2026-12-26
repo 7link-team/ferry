@@ -19,6 +19,14 @@ pub struct Executor {
     pub info: serde_json::Value,
 }
 
+impl Executor {
+    /// Stopping: it finishes what it was given but gets nothing new. It stays
+    /// live, or its work would be recovered as that of a dead node.
+    pub fn draining(&self) -> bool {
+        self.info["draining"] == true
+    }
+}
+
 pub async fn live(db: &impl ConnectionTrait, now: i64) -> Result<Vec<Executor>> {
     let rows = worker_ids::Entity::find()
         .filter(worker_ids::Column::HeartbeatAt.gte(now - LIVE_MS))
