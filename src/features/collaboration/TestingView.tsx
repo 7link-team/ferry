@@ -7,7 +7,8 @@ import { errorText } from "../../shared/api/api";
 import { commonText } from "../../shared/i18n/i18n";
 import { useQueryValue } from "../../shared/routing/url-state";
 import { formatDate, useWorkspaceTimezone } from "../../shared/timezone";
-import { copyName } from "../../shared/resources/standard-actions";
+import { copyName, kindIcon } from "../../shared/resources/standard-actions";
+import { RowActions, type RowActionItem } from "../../shared/ui/row-actions";
 import { Button } from "../../shared/ui/button";
 import { DeleteConfirmDialog } from "../../shared/ui/DeleteConfirmDialog";
 import { EmptyState } from "../../shared/ui/EmptyState";
@@ -437,6 +438,13 @@ export function TestingView({ workspace, permissions, iterations, milestones, op
     }} />}
   </>;
 
+  /** What the caller may do is the same for every row of a list. */
+  const rowItems = (name: string, edit: () => void, clone: () => void, remove: () => void): RowActionItem[] => [
+    ...(canUpdate ? [{ key: "edit", label: commonText("common.edit"), name: `${name} · ${commonText("common.edit")}`, icon: kindIcon("edit"), onSelect: edit }] : []),
+    ...(canCreate ? [{ key: "clone", label: commonText("common.clone"), name: `${name} · ${commonText("common.clone")}`, icon: kindIcon("clone"), onSelect: clone }] : []),
+    ...(canDelete ? [{ key: "delete", label: commonText("common.delete"), name: `${name} · ${commonText("common.delete")}`, icon: kindIcon("delete"), destructive: true, onSelect: remove }] : []),
+  ];
+
   const tabs = <div role="tablist" aria-label={ct("nav.testing")} className="flex min-w-0 gap-1 border-b">
     {(["cases", "plans"] as const).map(key => <button key={key} type="button" role="tab" aria-selected={tab === key} data-testing-tab={key} onClick={() => { setTab(key); setPlanId(""); }}
       className={cn("inline-flex min-h-11 items-center gap-1.5 border-b-2 px-3 text-sm sm:min-h-9", tab === key ? "border-primary font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}>
@@ -463,11 +471,7 @@ export function TestingView({ workspace, permissions, iterations, milestones, op
             <span className="flex min-w-0 flex-wrap items-center gap-2"><span className="min-w-0 break-words font-medium">{p.name}</span><span className="text-xs text-muted-foreground">{planTarget(p)}</span></span>
             <ProgressBar progress={p.progress} />
           </button>
-          <div className="flex shrink-0 items-center gap-1">
-            {canUpdate && <Button type="button" variant="ghost" size="icon" className="size-11 sm:size-9" aria-label={`${p.name} · ${commonText("common.edit")}`} onClick={() => void editPlan(p)}><Pencil className="size-4" /></Button>}
-            {canCreate && <Button type="button" variant="ghost" size="icon" className="size-11 sm:size-9" aria-label={`${p.name} · ${commonText("common.clone")}`} title={commonText("common.clone")} onClick={() => void editPlan(p, true)}><CopyPlus className="size-4" /></Button>}
-            {canDelete && <Button type="button" variant="ghost" size="icon" className="size-11 text-destructive sm:size-9" aria-label={`${p.name} · ${commonText("common.delete")}`} onClick={() => setDeleting({ kind: "plan", id: p.id, name: p.name })}><Trash2 className="size-4" /></Button>}
-          </div>
+          <RowActions name={p.name} items={rowItems(p.name, () => void editPlan(p), () => void editPlan(p, true), () => setDeleting({ kind: "plan", id: p.id, name: p.name }))} />
         </li>)}
       </ul>
     </section> : <section aria-label={tt("cases")} className="flex min-w-0 flex-col gap-2">
@@ -496,11 +500,7 @@ export function TestingView({ workspace, permissions, iterations, milestones, op
               {c.latest && <span>{c.latest.plan_name}</span>}
             </div>
           </div>
-          {(canUpdate || canCreate || canDelete) && <div className="flex shrink-0 items-center gap-1">
-            {canUpdate && <Button type="button" variant="ghost" size="icon" className="size-11 sm:size-9" aria-label={`${c.title} · ${commonText("common.edit")}`} onClick={() => setEditingCase({ id: c.id, value: inputOf(c) })}><Pencil className="size-4" /></Button>}
-            {canCreate && <Button type="button" variant="ghost" size="icon" className="size-11 sm:size-9" aria-label={`${c.title} · ${commonText("common.clone")}`} title={commonText("common.clone")} onClick={() => setEditingCase({ id: null, value: { ...inputOf(c), title: copyName(c.title) } })}><CopyPlus className="size-4" /></Button>}
-            {canDelete && <Button type="button" variant="ghost" size="icon" className="size-11 text-destructive sm:size-9" aria-label={`${c.title} · ${commonText("common.delete")}`} onClick={() => setDeleting({ kind: "case", id: c.id, name: c.title })}><Trash2 className="size-4" /></Button>}
-          </div>}
+          <RowActions name={c.title} items={rowItems(c.title, () => setEditingCase({ id: c.id, value: inputOf(c) }), () => setEditingCase({ id: null, value: { ...inputOf(c), title: copyName(c.title) } }), () => setDeleting({ kind: "case", id: c.id, name: c.title }))} />
         </li>)}
       </ul>
     </section>}

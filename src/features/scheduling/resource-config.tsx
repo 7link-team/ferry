@@ -1,3 +1,4 @@
+import { CalendarClock, Workflow } from "lucide-react";
 import { AutoField } from "../../shared/forms/auto-form";
 import { Input } from "../../shared/ui/input";
 import { EffectiveTimezone } from "../../shared/timezone";
@@ -80,6 +81,7 @@ export const cronLinks = (workspace: string) => [
   {
     label: "返回任务",
     labelKey: "resource-domain:cron.backTask",
+    icon: <CalendarClock className="size-4" />,
     to: (r: CronRun) => ({
       group: r.scope,
       item: "cron-jobs",
@@ -90,7 +92,9 @@ export const cronLinks = (workspace: string) => [
   {
     label: "查看下游执行",
     labelKey: "resource-domain:cron.downstream",
+    icon: <Workflow className="size-4" />,
     when: (r: CronRun) => r.downstream_id !== "0",
+    disabledReason: () => commonText("unavailable.noDownstream"),
     to: (r: CronRun) => ({
       group: r.downstream_kind === "workflow-executions" ? "workflow" : r.downstream_kind === "pipeline-runs" ? "build" : "deploy",
       item: r.downstream_kind === "workflow-executions" ? "workflows" : r.downstream_kind === "pipeline-runs" ? "runs" : "revisions",
@@ -104,6 +108,7 @@ export const cronLinks = (workspace: string) => [
     labelKey: "resource-domain:cron.verifyUnblock",
     permission: "cron-jobs.run",
     when: (r: CronRun) => r.state === "needs-review",
+    disabledReason: () => commonText("unavailable.noReview"),
     action: cronReview(workspace),
   },
 ];

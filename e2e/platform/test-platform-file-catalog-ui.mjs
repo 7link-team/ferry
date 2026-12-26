@@ -89,7 +89,7 @@ try{
   await page.getByRole('dialog').getByText(/256 KiB/).waitFor();assert.equal((await page.locator('[role="dialog"] pre').textContent()).length,256*1024);await page.keyboard.press('Escape');
   await row(uploaded[2].asset.slice(7)).getByRole('button',{name:'预览',exact:true}).click();await page.locator('[role="dialog"] pre').waitFor();assert((await page.locator('[role="dialog"] pre').textContent()).length>0);await page.keyboard.press('Escape');
   await row(uploaded[3].asset.slice(7)).getByRole('button',{name:'预览',exact:true}).click();await page.waitForFunction(()=>document.querySelector('[role="dialog"] img')?.naturalWidth===1);await page.keyboard.press('Escape');
-  assert.equal(await row(uploaded[4].asset.slice(7)).getByRole('button',{name:'预览',exact:true}).count(),0);
+  assert.equal(await row(uploaded[4].asset.slice(7)).getByRole('button',{name:'预览',exact:true}).getAttribute('aria-disabled'),'true');
   await page.route('**/api/platform/monitor/files/catalog/*/content',route=>route.fulfill({status:503,body:'Unavailable'}));
   await md.getByRole('button',{name:'预览',exact:true}).click();await page.getByRole('dialog').getByRole('alert').waitFor();await page.unroute('**/api/platform/monitor/files/catalog/*/content');await page.getByRole('dialog').getByRole('button',{name:'重试',exact:true}).click();await page.locator('[role="dialog"] pre').filter({hasText:'# Real preview'}).waitFor();
   assert.deepEqual(errors,[]);

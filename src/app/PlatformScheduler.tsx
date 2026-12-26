@@ -1,4 +1,4 @@
-import { ExternalLink, Pause, Pencil, Play, RotateCcw, ScrollText } from "lucide-react";
+import { ExternalLink, Pause, Play, RotateCcw, ScrollText } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { api, errorText } from "../shared/api/api";
 import { commonText as t, type TextValues } from "../shared/i18n/i18n";
@@ -114,16 +114,16 @@ export const taskList: ListConfig<SchedulerTask> = {
     { key: "next_at", label: "Next", labelKey: "resource-domain:monitor.scheduler.next", render: row => row.enabled && row.next_at > 0 ? <WorkspaceDate value={row.next_at} /> : "—" },
   ],
   actions: [
-    { label: "Run once", labelKey: "resource-domain:monitor.scheduler.runOnce", showLabel: true, icon: <Play />, when: row => row.task_kind !== "resident", action: runOnce },
-    { label: "Pause", labelKey: "resource-domain:monitor.scheduler.pause", icon: <Pause />, when: row => row.enabled, action: row => setEnabled(row, false) },
-    { label: "Resume", labelKey: "resource-domain:monitor.scheduler.resume", icon: <RotateCcw />, when: row => !row.enabled, action: row => setEnabled(row, true) },
-    { label: "Edit schedule", labelKey: "resource-domain:monitor.scheduler.edit", icon: <Pencil />, parameters: scheduleFields,
+    { label: "Run once", labelKey: "resource-domain:monitor.scheduler.runOnce", icon: <Play />, when: row => row.task_kind !== "resident", disabledReason: () => t("unavailable.resident"), action: runOnce },
+    { slot: "enabled", label: "Pause", labelKey: "resource-domain:monitor.scheduler.pause", icon: <Pause />, when: row => row.enabled, action: row => setEnabled(row, false) },
+    { slot: "enabled", label: "Resume", labelKey: "resource-domain:monitor.scheduler.resume", icon: <RotateCcw />, when: row => !row.enabled, action: row => setEnabled(row, true) },
+    { kind: "edit", label: "Edit schedule", labelKey: "resource-domain:monitor.scheduler.edit", parameters: scheduleFields,
       initialValues: row => ({ enabled: row.enabled, schedule_kind: row.schedule_kind, schedule: row.schedule, timezone: row.timezone, routing: row.routing, timeout_ms: row.timeout_ms, max_retries: row.max_retries, retry_delay_ms: row.retry_delay_ms, log_success: row.log_success }),
       action: (row, values) => saveSchedule(row, values ?? {}) },
     { label: "View runs", labelKey: "resource-domain:monitor.scheduler.viewRuns", icon: <ScrollText />,
       to: () => ({ workspace: "_platform", item: "monitor", id: "scheduler", mode: "view" }),
       query: row => row.kind === "builtin" ? { tab: "runs", "scheduler_runs.task_key": row.key! } : { tab: "runs", "scheduler_runs.job_id": row.id! } },
-    { label: "Open in workspace", labelKey: "resource-domain:monitor.scheduler.openWorkspace", icon: <ExternalLink />, newTab: true, when: row => row.kind === "workspace",
+    { label: "Open in workspace", labelKey: "resource-domain:monitor.scheduler.openWorkspace", icon: <ExternalLink />, newTab: true, when: row => row.kind === "workspace", disabledReason: () => t("unavailable.builtinTask"),
       to: row => ({ workspace: row.workspace_id, ...(row.scope ? { group: row.scope } : {}), item: "cron-jobs", id: row.id!, mode: "edit" }) },
   ],
 };
@@ -164,6 +164,7 @@ const runList: ListConfig<Run> = {
   ],
   actions: [
     { label: "Run details", labelKey: "resource-domain:monitor.scheduler.runDetails", icon: <ExternalLink />, newTab: true, when: run => run.task_kind === "workspace" && run.ref_id !== "0",
+      disabledReason: run => t(run.task_kind === "workspace" ? "unavailable.noDownstream" : "unavailable.builtinTask"),
       to: run => ({ workspace: run.workspace_id, item: "cron-runs", id: run.ref_id, mode: "view" }) },
   ],
 };

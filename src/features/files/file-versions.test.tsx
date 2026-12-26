@@ -37,8 +37,11 @@ it("lists versions newest first and restores an earlier one at the revision it r
   expect(rows[0]!.getAttribute("data-version-current")).toBe("true")
   expect(rows[0]!.textContent).toContain("Ann")
   // Only an earlier version offers to restore.
-  expect(rows[0]!.textContent).not.toContain("Restore")
-  const restore = [...rows[1]!.querySelectorAll("button")].find((b) => b.textContent?.includes("Restore"))!
+  const restoreOf = (row: Element) => [...row.querySelectorAll("button")].find((b) => b.getAttribute("aria-label")?.includes("Restore"))!
+  expect(restoreOf(rows[0]!).getAttribute("aria-disabled")).toBe("true")
+  await act(async () => restoreOf(rows[0]!).click())
+  expect(api.restore).not.toHaveBeenCalled()
+  const restore = restoreOf(rows[1]!)
   await act(async () => restore.click())
   expect(api.restore).toHaveBeenCalledWith(expect.objectContaining({ id: "f" }), "v1", 4)
   expect(restored).toHaveBeenCalled()
@@ -57,6 +60,6 @@ it("only shows a read-only document's versions", async () => {
   const root = createRoot(element)
   await act(async () => root.render(<FileVersionsDialog node={{ id: "d", name: "a.md", kind: "file", revision: 1, readonly: true }} api={api} onRestored={() => {}} onClose={() => {}} />))
   expect(document.body.textContent).toContain("knowledge base")
-  expect(document.body.textContent).not.toContain("Restore")
+  expect(document.querySelector('[aria-label*="Restore"]')).toBeNull()
   await act(async () => root.unmount())
 })

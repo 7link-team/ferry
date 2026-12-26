@@ -395,6 +395,7 @@ export function repositoryEventList(
     ],
     actions: [
       {
+        kind: "view",
         label: hostRepositoryText("repository-monitor.095"),
         query: () => ({ ...Object.fromEntries(new URLSearchParams(location.search)), from_connection: connectionId ?? "" }),
         to: (row) => ({

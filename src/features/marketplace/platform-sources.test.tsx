@@ -52,18 +52,19 @@ describe("workspace market list", () => {
     const deployActions = (permissions: string[]) => {
       const context = { workspace: "w", permissions: new Set(permissions), navigate: vi.fn() } as never;
       return [
-        marketplaceLists(context).marketplace!.actions!.find(a => a.labelKey === "resource-domain:wizard.deploy")!,
+        marketplaceLists(context).marketplace!.actions!.find(a => a.labelKey === "resource-domain:wizard.deploy"),
         marketplaceForms(context).marketplace!.viewActions!.find(a => a.labelKey === "resource-domain:wizard.deploy")!,
       ];
     };
-    for (const action of deployActions(["marketplace.install", "deployments.create"])) {
+    for (const action of deployActions(["marketplace.install", "deployments.create"]) as NonNullable<ReturnType<typeof deployActions>[number]>[]) {
       expect(action.permission).toBe("marketplace.install");
       expect(action.when!(cluster)).toBe(true);
       expect(action.when!(entry())).toBe(false);
     }
-    for (const action of deployActions(["marketplace.install"])) {
-      expect(action.when!(cluster)).toBe(false);
-    }
+    // Missing from the whole list rather than from single rows, and from the detail page.
+    const [listed, detail] = deployActions(["marketplace.install"]);
+    expect(listed).toBeUndefined();
+    expect(detail!.when!(cluster)).toBe(false);
   });
   it("shows a dash instead of the synthetic 0.0.0 for legacy index entries", () => {
     const column = list().columns.find(c => c.key === "package_version")!;

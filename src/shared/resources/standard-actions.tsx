@@ -20,8 +20,26 @@ const ICONS: Record<ActionKind, ReactNode> = {
 };
 
 export const kindIcon = (kind: ActionKind | undefined) => kind && ICONS[kind];
-/** Resource-specific actions first, then the standard four, always in one order. */
-export const kindOrder = (kind: ActionKind | undefined) => kind ? ORDER.indexOf(kind) + 1 : 0;
+/** View, edit and clone first, then the resource's own actions, delete last. */
+const place = (kind: ActionKind | undefined) => kind === "delete" ? ORDER.length : kind ? ORDER.indexOf(kind) : ORDER.length - 1;
+
+/** The places of a list's rows, in order. Actions of one `slot` share a place. */
+export function actionPlaces<T>(actions: RowAction<T>[]): RowAction<T>[][] {
+  const places = new Map<unknown, RowAction<T>[]>();
+  for (const action of [...actions].sort((a, b) => place(a.kind) - place(b.kind))) {
+    const key = action.slot ?? action;
+    places.set(key, [...(places.get(key) ?? []), action]);
+  }
+  return [...places.values()];
+}
+
+/** What a place holds for one row, and why it is out of reach there. */
+export function placeFor<T>(choices: RowAction<T>[], row: T): { action: RowAction<T>; unavailable?: string } {
+  const fits = (action: RowAction<T>) => !action.when || action.when(row);
+  const action = choices.find(fits) ?? choices[0]!;
+  return fits(action) && !action.disabled?.(row) ? { action }
+    : { action, unavailable: action.disabledReason?.(row) || commonText("unavailable.state") };
+}
 
 /** Whether a new record can start from this one. A form nobody can create from has an empty `blank`. */
 export function cloneable<T>(form: FormConfig<T>, row?: T): boolean {
@@ -87,6 +105,7 @@ export function withStandardActions<T>(list: ListConfig<T>, form: FormConfig<T> 
       kind: "clone", label: "克隆", labelKey: "common-domain:common.clone",
       permission: `${list.permissionResource ?? list.resource}.create`,
       when: row => cloneable(form, row),
+      ...(form.clone && form.clone.reason ? { disabledReason: form.clone.reason } : {}),
       // Same page as the record itself, also when the list is embedded elsewhere.
       to: row => { const { id: _, ...page } = view?.to?.(row) ?? {}; return { ...page, mode: "new" }; },
       query: row => ({ copy: list.rowKey(row) }),

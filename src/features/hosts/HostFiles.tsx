@@ -5,7 +5,7 @@ import { droppedFiles, type UploadSelection } from "./host-upload";
 import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
 import { decodeTextFile, encodeTextFile, textFileLanguage, type TextEncoding } from "./text-file";
 import { AutoField,AutoForm } from "../../shared/forms/auto-form";
-import { hostRepositoryText,useCommonTranslation } from "../../shared/i18n/i18n";
+import { commonText,hostRepositoryText,useCommonTranslation } from "../../shared/i18n/i18n";
 import { currentLocale } from "../../shared/i18n/locale";
 import { AutoTable } from "../../shared/tables/auto-table";
 /**
@@ -46,6 +46,7 @@ Trash2,
 Upload,
 X,
 } from "lucide-react";
+import { RowActions, useRowActionsWidth, type RowActionItem } from "../../shared/ui/row-actions";
 import { Dialog } from "radix-ui";
 import { lazy,Suspense,useCallback,useEffect,useRef,useState } from "react";
 import { api,errorText,localizedFetch } from "../../shared/api/api";
@@ -354,6 +355,29 @@ export function HostFiles({ workspace, hostId, canTerminal = false, initialPath:
     finally { setBusy(""); }
   };
 
+  // Every row has the same places; what an entry cannot do is greyed out there.
+  const changesPermissions = !!fileSystems && fileSystems.platform !== "windows";
+  const actionWidth = useRowActionsWidth(virtualRoot ? 1 : 3 + Number(canTerminal) + Number(changesPermissions));
+  const fileActions = (entry: Entry): RowActionItem[] => {
+    const file = { value1: entry.name };
+    const terminal: RowActionItem[] = canTerminal ? [{
+      key: "terminal", label: hostRepositoryText(virtualRoot ? "host-files.052" : "host-files.053"), name: hostRepositoryText("host-files.042", file), icon: <SquareTerminal />,
+      unavailable: entry.kind === "directory" ? undefined : commonText("unavailable.folderOnly"), onSelect: () => openTerminal(entryPath(entry)),
+    }] : [];
+    if (virtualRoot) return terminal;
+    return [
+      { key: "preview", label: hostRepositoryText("host-files.055"), name: hostRepositoryText("host-files.054", file), icon: <Eye />, busy: previewing === entry.name, disabled: !!previewing,
+        unavailable: entry.kind === "file" ? undefined : commonText("unavailable.fileOnly"), onSelect: () => void openPreview(entry) },
+      ...terminal,
+      // A real link so the browser streams the download itself.
+      { key: "download", label: hostRepositoryText("host-files.056", file), icon: <Download />, href: `${endpoint}/content?path=${encodeURIComponent(join(path, entry.name))}`, download: entry.name,
+        unavailable: entry.kind === "directory" ? commonText("unavailable.fileOnly") : undefined },
+      ...(changesPermissions ? [{ key: "permissions", label: hostRepositoryText("host-files.permissions"), name: hostRepositoryText("host-files.permissionsFor", { name: entry.name }), icon: <ShieldCheck />,
+        unavailable: entry.kind === "symlink" ? commonText("unavailable.symlink") : undefined, onSelect: () => setPermissionsEntry(entry) }] : []),
+      { key: "delete", label: commonText("common.delete"), name: hostRepositoryText("host-files.057", file), icon: <Trash2 />, destructive: true, onSelect: () => setPendingDelete(entry) },
+    ];
+  };
+
   return (
     <div className="flex h-full min-h-0 min-w-0 gap-3 max-lg:flex-col">
     {uploading && <HostUpload endpoint={endpoint} directory={uploading.directory} {...(uploading.selection ? {initialSelection:uploading.selection} : {})} onClose={()=>setUploading(undefined)} onComplete={()=>void load(path)} />}
@@ -461,34 +485,7 @@ export function HostFiles({ workspace, hostId, canTerminal = false, initialPath:
 { field: 'modified_at', name: hostRepositoryText("host-files.051"), width: "176px", render: (_value, entry) => <>
                   {entry.modified_at ? <WorkspaceDate value={entry.modified_at} locale={currentLocale()} /> : "—"}
                 </> }
-        ]} actionWidth={virtualRoot ? 60 : 180} actionsContent={entry => <>
-                  {canTerminal && entry.kind === "directory" && <Button type="button" variant="ghost" size="icon" className="size-7" aria-label={hostRepositoryText("host-files.042", {value1: entry.name})} title={virtualRoot ? hostRepositoryText("host-files.052") : hostRepositoryText("host-files.053")} onClick={() => openTerminal(entryPath(entry))}><SquareTerminal className="size-4" /></Button>}
-                  {!virtualRoot && <>
-                  {fileSystems && fileSystems.platform !== "windows" && entry.kind !== "symlink" && <Button type="button" variant="ghost" size="icon" className="size-7" aria-label={hostRepositoryText("host-files.permissionsFor",{name:entry.name})} title={hostRepositoryText("host-files.permissions")} onClick={()=>setPermissionsEntry(entry)}><ShieldCheck className="size-4" /></Button>}
-                  {entry.kind === "file" && <Button type="button" variant="ghost" size="icon" className="size-7" aria-label={hostRepositoryText("host-files.054", {value1: entry.name})} title={hostRepositoryText("host-files.055")} disabled={!!previewing} onClick={() => void openPreview(entry)}>{previewing === entry.name ? <Loader2 className="size-4 animate-spin" /> : <Eye className="size-4" />}</Button>}
-                  {entry.kind !== "directory" && (
-                    // A real link so the browser streams the download itself.
-                    <a
-                      className="mr-1 inline-flex size-7 items-center justify-center text-primary hover:bg-accent"
-                      href={`${endpoint}/content?path=${encodeURIComponent(join(path, entry.name))}`}
-                      download={entry.name}
-                      aria-label={hostRepositoryText("host-files.056", {value1: entry.name})}
-                      title={hostRepositoryText("host-files.056", {value1: entry.name})}
-                    >
-                      <Download className="size-4" />
-                    </a>
-                  )}
-                  <button
-                    type="button"
-                    className="inline-flex size-7 items-center justify-center text-destructive hover:bg-accent"
-                    aria-label={hostRepositoryText("host-files.057", {value1: entry.name})}
-                    title={hostRepositoryText("host-files.057", {value1: entry.name})}
-                    onClick={() => setPendingDelete(entry)}
-                  >
-                    <Trash2 className="inline size-3.5" />
-                  </button>
-                  </>}
-                </>} />
+        ]} actionWidth={actionWidth} actionsContent={canTerminal || !virtualRoot ? entry => <RowActions name={entry.name} items={fileActions(entry)} /> : undefined} />
     </div>
     {terminalDirectory && !onOpenTerminal && <aside aria-label={hostRepositoryText("host-files.058")} className="flex min-h-[360px] min-w-0 flex-col border-t pt-3 lg:min-h-0 lg:w-[min(42vw,40rem)] lg:shrink-0 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-3">
       <div className="mb-2 flex items-center gap-2"><SquareTerminal className="size-4 shrink-0" /><span className="min-w-0 flex-1 truncate font-mono text-sm" title={terminalDirectory}>{terminalDirectory}</span><Button type="button" variant="ghost" size="icon" aria-label={hostRepositoryText("host-files.059")} onClick={() => setTerminalDirectory(undefined)}><X className="size-4" /></Button></div>

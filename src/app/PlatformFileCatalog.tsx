@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { Download, ExternalLink } from "lucide-react";
+import { useMemo, useState } from "react";
 import { localizedFetch } from "../shared/api/api";
 import { commonText as t } from "../shared/i18n/i18n";
-import type { ListConfig } from "../shared/resources/types";
-import { Button } from "../shared/ui/button";
+import type { ListConfig, RowAction } from "../shared/resources/types";
 import { FilePreviewDialog } from "../features/files/file-preview";
 import type { FileBrowserNode } from "../features/files/file-browser-model";
 import { ResourceTable } from "./resources/ResourceTable";
@@ -35,17 +35,12 @@ async function loadPreview(url: string, maxBytes: number, signal: AbortSignal) {
   return blob;
 }
 
-export function FileActions({row}:{row:FileRow}) {
-  const url = row.kind === "asset" ? `/api/platform/monitor/files/catalog/${row.id}/content` : `/api/workspaces/${row.workspace_id}/pipeline-artifacts/${row.id}/content`;
-  const source = fileSource(row);
-  const [previewing, setPreviewing] = useState(false);
-  return <div className="flex flex-wrap items-center gap-3">
-    <Button variant="link" size="sm" className="h-auto px-0" onClick={() => setPreviewing(true)}>{text("filePreview")}</Button>
-    {previewing && <FilePreviewDialog node={previewNode(row)} loadFile={(_, maxBytes, signal) => loadPreview(url, maxBytes, signal)} onDownload={() => { const a = document.createElement("a"); a.href = url; a.download = row.name; a.click(); }} onClose={() => setPreviewing(false)} />}
-    <a className="text-sm text-primary underline" href={url} download={row.name}>{t("workflow-domain:downloadFile")}</a>
-    {source ? <a className="text-sm text-primary underline" href={source} target="_blank" rel="noopener noreferrer">{text("openSource")}</a> : <span className="text-sm text-muted-foreground">{text("fileSourceUnavailable")}</span>}
-  </div>;
-}
+const contentUrl = (row: FileRow) => row.kind === "asset" ? `/api/platform/monitor/files/catalog/${row.id}/content` : `/api/workspaces/${row.workspace_id}/pipeline-artifacts/${row.id}/content`;
+export const fileActions = (preview: (row: FileRow) => void): RowAction<FileRow>[] => [
+  { kind: "view", label: "Preview", labelKey: "resource-domain:monitor.filePreview", action: async row => preview(row) },
+  { label: "Download", labelKey: "workflow-domain:downloadFile", icon: <Download />, href: contentUrl, download: row => row.name },
+  { label: "Open source", labelKey: "resource-domain:monitor.openSource", icon: <ExternalLink />, newTab: true, when: row => !!fileSource(row), disabledReason: () => text("fileSourceUnavailable"), href: row => fileSource(row)! },
+];
 const config:ListConfig<FileRow>={
   resource:"platform-files",endpoint:"/platform/monitor/files/catalog",queryPrefix:"file_catalog",rowKey:row=>`${row.kind}:${row.id}`,
   filters:[{key:"q",label:"Search files",labelKey:"resource-domain:monitor.fileSearch",type:"text"},{key:"kind",label:"Type",labelKey:"resource-domain:monitor.kind",type:"select",options:[{value:"asset",label:"Content file",labelKey:"resource-domain:monitor.contentFiles"},{value:"artifact",label:"Build artifact",labelKey:"resource-domain:monitor.artifacts"}]}],
@@ -57,7 +52,12 @@ const config:ListConfig<FileRow>={
     {key:"mime",label:"MIME",labelKey:"resource-domain:monitor.mime"},
     {key:"size",label:"Size",labelKey:"resource-domain:monitor.bytes",render:row=>`${(row.size/1024).toLocaleString(undefined,{maximumFractionDigits:1})} KiB`},
     {key:"created_at",label:"Created at",labelKey:"resource-domain:monitor.created_at",render:row=>new Date(row.created_at).toLocaleString()},
-    {key:"actions",label:"Actions",labelKey:"common-domain:table.actions",render:row=><FileActions row={row}/>},
   ],
 };
-export function PlatformFileCatalog(){return <div className="flex min-h-0 flex-1 flex-col gap-4"><p className="text-sm text-muted-foreground">{text("catalogHelp")}</p><ResourceTable config={config} workspace="_platform" permissions={new Set()}/></div>;}
+export function PlatformFileCatalog(){
+  const [previewing, setPreviewing] = useState<FileRow>();
+  const list = useMemo(() => ({ ...config, actions: fileActions(setPreviewing) }), []);
+  return <div className="flex min-h-0 flex-1 flex-col gap-4"><p className="text-sm text-muted-foreground">{text("catalogHelp")}</p>
+    {previewing && <FilePreviewDialog node={previewNode(previewing)} loadFile={(_, maxBytes, signal) => loadPreview(contentUrl(previewing), maxBytes, signal)} onDownload={() => { const a = document.createElement("a"); a.href = contentUrl(previewing); a.download = previewing.name; a.click(); }} onClose={() => setPreviewing(undefined)} />}
+    <ResourceTable config={list} workspace="_platform" permissions={new Set()}/></div>;
+}

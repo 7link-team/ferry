@@ -1,11 +1,12 @@
-import { Bot, CopyPlus, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
+import { Bot, Plus, Sparkles, Trash2, X } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { errorText } from "../../shared/api/api";
 import { commonText } from "../../shared/i18n/i18n";
 import { formatDate, useWorkspaceTimezone } from "../../shared/timezone";
-import { copyName } from "../../shared/resources/standard-actions";
+import { copyName, kindIcon } from "../../shared/resources/standard-actions";
+import { RowActions } from "../../shared/ui/row-actions";
 import { Button } from "../../shared/ui/button";
 import { DeleteConfirmDialog } from "../../shared/ui/DeleteConfirmDialog";
 import { EmptyState } from "../../shared/ui/EmptyState";
@@ -361,9 +362,13 @@ export function AutomationView({ workspace, permissions, assignees, iterations, 
           </div>
           {canEdit && <div className="flex shrink-0 items-center gap-1">
             <Switch aria-label={at("enabled")} checked={rule.enabled} onCheckedChange={enabled => void enable(rule, enabled)} />
-            <Button type="button" variant="ghost" size="icon" className="size-11 sm:size-9" aria-label={`${rule.name} · ${commonText("common.edit")}`} onClick={() => setEditing({ id: rule.id, draft: null, value: { name: rule.name, enabled: rule.enabled, trigger: rule.trigger, conditions: rule.conditions, actions: rule.actions, source_text: rule.source_text } })}><Pencil className="size-4" /></Button>
-            <Button type="button" variant="ghost" size="icon" className="size-11 sm:size-9" aria-label={`${rule.name} · ${commonText("common.clone")}`} title={commonText("common.clone")} onClick={() => setEditing({ id: null, draft: null, value: { name: copyName(rule.name), enabled: false, trigger: rule.trigger, conditions: rule.conditions, actions: rule.actions, source_text: "" } })}><CopyPlus className="size-4" /></Button>
-            <Button type="button" variant="ghost" size="icon" className="size-11 text-destructive sm:size-9" aria-label={`${rule.name} · ${commonText("common.delete")}`} onClick={() => setDeleting(rule)}><Trash2 className="size-4" /></Button>
+            <RowActions name={rule.name} items={[
+              { key: "edit", label: commonText("common.edit"), name: `${rule.name} · ${commonText("common.edit")}`, icon: kindIcon("edit"),
+                onSelect: () => setEditing({ id: rule.id, draft: null, value: { name: rule.name, enabled: rule.enabled, trigger: rule.trigger, conditions: rule.conditions, actions: rule.actions, source_text: rule.source_text } }) },
+              { key: "clone", label: commonText("common.clone"), name: `${rule.name} · ${commonText("common.clone")}`, icon: kindIcon("clone"),
+                onSelect: () => setEditing({ id: null, draft: null, value: { name: copyName(rule.name), enabled: false, trigger: rule.trigger, conditions: rule.conditions, actions: rule.actions, source_text: "" } }) },
+              { key: "delete", label: commonText("common.delete"), name: `${rule.name} · ${commonText("common.delete")}`, icon: kindIcon("delete"), destructive: true, onSelect: () => setDeleting(rule) },
+            ]} />
           </div>}
         </li>)}
       </ul>

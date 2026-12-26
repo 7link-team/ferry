@@ -1,9 +1,9 @@
+import { RowActions } from "../../shared/ui/row-actions"
 import { Eye, Download, History, RotateCcw } from "lucide-react"
 import { useEffect, useState } from "react"
 import { toast } from "sonner"
 import type { FileVersion, FileVersions } from "./api"
 import {
-  Button,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -108,20 +108,11 @@ export function FileVersionsDialog({
                       {[version.created_by_name, when(version.created_at), fileSizeLabel(version.size, locale)].filter(Boolean).join(" · ")}
                     </p>
                   </div>
-                  <div className="flex shrink-0 gap-1">
-                    <Button type="button" variant="ghost" size="icon" className="size-11 sm:size-9" aria-label={tf("open")} title={tf("open")} onClick={() => setViewing(version)}>
-                      <Eye />
-                    </Button>
-                    <Button type="button" variant="ghost" size="icon" className="size-11 sm:size-9" aria-label={tf("download")} title={tf("download")} onClick={() => void api.download(node, version.id)}>
-                      <Download />
-                    </Button>
-                    {state.data?.restorable && !version.current && (
-                      <Button type="button" variant="outline" size="sm" className="min-h-11 sm:min-h-9" disabled={busy} onClick={() => void restore(version)}>
-                        <RotateCcw className="size-4" />
-                        {tf("versionRestore")}
-                      </Button>
-                    )}
-                  </div>
+                  <RowActions name={tf("versionNumber", { number: version.number })} items={[
+                    { key: "open", label: tf("open"), icon: <Eye />, onSelect: () => setViewing(version) },
+                    { key: "download", label: tf("download"), icon: <Download />, onSelect: () => void api.download(node, version.id) },
+                    ...(state.data?.restorable ? [{ key: "restore", label: tf("versionRestore"), icon: <RotateCcw />, disabled: busy, unavailable: version.current ? tf("versionCurrent") : undefined, onSelect: () => void restore(version) }] : []),
+                  ]} />
                 </li>
               ))}
             </ul>

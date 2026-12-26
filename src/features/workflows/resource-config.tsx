@@ -26,9 +26,9 @@ export function workflowsLists({ workspace }: ResourceConfigContext) {
       ],
       actions: [
         { kind: 'view', label: commonText('common.view'), to: row => ({ id: row.id, mode: 'view' }) },
-        { kind: 'edit', label: commonText('common.edit'), permission: 'workflows.update', when: row => row.lifecycle === 'active', to: row => ({ id: row.id, mode: 'edit' }) },
-        { label: t('archive'), icon: <Archive className="size-4" />, permission: 'workflows.update', when: row => row.lifecycle === 'active', destructive: true, action: async row => { await api(`/workspaces/${workspace}/workflows/${row.id}`, { method: 'PATCH', body: JSON.stringify({ version: row.version, lifecycle: 'archived' }) }); } },
-        { kind: 'delete', label: commonText('common.delete'), permission: 'workflows.delete', when: row => row.lifecycle === 'archived', destructive: true, action: row => api(`/workspaces/${workspace}/workflows/${row.id}?version=${row.version}`, { method: 'DELETE' }) },
+        { kind: 'edit', label: commonText('common.edit'), permission: 'workflows.update', when: row => row.lifecycle === 'active', disabledReason: () => commonText('unavailable.archived'), to: row => ({ id: row.id, mode: 'edit' }) },
+        { label: t('archive'), icon: <Archive className="size-4" />, permission: 'workflows.update', when: row => row.lifecycle === 'active', disabledReason: () => commonText('unavailable.archived'), destructive: true, action: async row => { await api(`/workspaces/${workspace}/workflows/${row.id}`, { method: 'PATCH', body: JSON.stringify({ version: row.version, lifecycle: 'archived' }) }); } },
+        { kind: 'delete', label: commonText('common.delete'), permission: 'workflows.delete', when: row => row.lifecycle === 'archived', disabledReason: () => commonText('unavailable.archiveFirst'), destructive: true, action: row => api(`/workspaces/${workspace}/workflows/${row.id}?version=${row.version}`, { method: 'DELETE' }) },
       ],
     }),
     'workflow-groups': list<{ id: string; name: string }>({ resource: 'workflow-groups', rowKey: row => row.id, columns: [{ key: 'name', label: commonText('common.name'), sortable: true }], actions: [{ kind: 'edit', label: commonText('common.edit'), permission: 'workflow-groups.update', to: row => ({ id: row.id, mode: 'edit' }) }, { kind: 'delete', label: commonText('common.delete'), permission: 'workflow-groups.delete', destructive: true, action: row => deleteResource(workspace, 'workflow-groups', row.id) }] }),

@@ -261,12 +261,14 @@ function ReviewBadge({ state }: { state: string }) {
 const reviewActions = (workspace: string): RowAction<Hole>[] =>
   (["pipeline", "workflow"] as const).flatMap((source) =>
     (["approved", "rejected"] as const).map((decision) => ({
+      slot: decision,
       label: decision === "approved" ? "通过" : "驳回",
       labelKey: key(decision === "approved" ? "approve" : "reject"),
       icon: decision === "approved" ? <Check className="size-4" /> : <X className="size-4" />,
       permission: source === "pipeline" ? "pipelines.run" : "workflows.run",
       destructive: decision === "rejected",
       when: (row: Hole) => row.review_state === "waiting" && row.source_kind === source,
+      disabledReason: (row: Hole) => commonText(row.review_state === "waiting" ? "unavailable.reviewPermission" : "unavailable.noReview"),
       action: async (row: Hole) => {
         await api(itemPath(workspace, row, "reviews"), {
           method: "POST",
@@ -515,11 +517,13 @@ export function holesLists({
           icon: <Copy className="size-4" />,
           action: copyLink,
           when: row => row.ingress_available !== false,
+          disabledReason: () => commonText("unavailable.ingress"),
         },
         {
           label: "打开预览",
           labelKey: key("open"),
           when: row => row.ingress_available !== false,
+          disabledReason: () => commonText("unavailable.ingress"),
           icon: <ExternalLink className="size-4" />,
           action: async (row) => {
             window.open(previewLink(row), "_blank", "noopener,noreferrer");
@@ -531,6 +535,7 @@ export function holesLists({
           icon: <Radar className="size-4" />,
           permission: "holes.update",
           when: (row) => row.state === "active",
+          disabledReason: () => commonText("unavailable.inactivePreview"),
           action: async (row) => {
             await api(itemPath(workspace, row, "probes"), { method: "POST" });
           },
@@ -542,6 +547,7 @@ export function holesLists({
           permission: "holes.update",
           destructive: true,
           when: (row) => row.state !== "revoked",
+          disabledReason: () => commonText("unavailable.revoked"),
           action: async (row) => {
             await api(itemPath(workspace, row, "revocations"), { method: "POST" });
           },
@@ -563,6 +569,7 @@ export function holesLists({
           permission: "holes.update",
           // Automatic previews live as long as their source; the server rejects edits (holes.automatic).
           when: (row) => row.state !== "revoked" && manual(row),
+          disabledReason: (row) => commonText(manual(row) ? "unavailable.revoked" : "unavailable.automaticPreview"),
           to: (row) => ({ id: row.id, mode: "edit" }),
         },
         {

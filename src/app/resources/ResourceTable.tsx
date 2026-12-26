@@ -20,7 +20,6 @@ import { commonText,configText,optionText,useCommonTranslation } from "../../sha
  *   - The footer sits outside the scroll container. As a sticky child it
  *     jitters inside iOS Safari's rubber-band scroll.
  */
-import { cn } from "cn";
 import {
 ArrowUp,
 Cable,
@@ -28,7 +27,6 @@ Columns3,
 ChevronRight,
 Copy,
 Download,
-Ellipsis,
 Eye,
 Folder,
 FolderOpen,
@@ -48,7 +46,7 @@ ShieldCheck,
 Trash2,
 Users,
 X,
-  EllipsisVertical,
+  Zap,
   ListFilter,
 } from "lucide-react";
 import { useCallback,useEffect,useMemo,useRef,useState,type ReactNode } from "react";
@@ -62,7 +60,7 @@ type Envelope,
 } from "../../shared/api/resource";
 import { AutoField,AutoForm } from "../../shared/forms/auto-form";
 import type { ListConfig,Option,RowAction } from "../../shared/resources/types";
-import { kindIcon,kindOrder } from "../../shared/resources/standard-actions";
+import { actionPlaces,kindIcon,placeFor } from "../../shared/resources/standard-actions";
 import { AutoTable } from "../../shared/tables/auto-table";
 import { Button } from "../../shared/ui/button";
 import { DeleteConfirmDialog } from "../../shared/ui/DeleteConfirmDialog";
@@ -75,6 +73,7 @@ DropdownMenuTrigger,
 import { Input } from "../../shared/ui/input";
 import { InlineAlert } from "../../shared/ui/inline-alert";
 import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
+import { RowActions,useRowActionsWidth,type RowActionItem } from "../../shared/ui/row-actions";
 import { usePhone } from "../../shared/ui/use-phone";
 import {
 Select,
@@ -92,12 +91,12 @@ const REFRESH_KEY = (resource: string) => `ferry.refresh.${resource}`;
 function actionIcon(label: string): ReactNode {
   const Icon = label.startsWith("查看") ? Eye :
     /删除|移除|清除/.test(label) ? Trash2 : label.includes("复制") ? Copy :
-    label.includes("测试") ? PlugZap : /同步|刷新|重启/.test(label) ? RotateCw :
+    label.includes("历史") ? History : label.includes("测试") ? PlugZap : /同步|刷新|重启/.test(label) ? RotateCw :
     /执行|运行|触发|部署/.test(label) ? Play : label.includes("目录") ? FolderOpen :
     label.includes("下载") ? Download : label.includes("接入") ? Cable :
-    label.includes("模板") ? LayoutTemplate : label.includes("历史") ? History :
+    label.includes("模板") ? LayoutTemplate :
     label.includes("角色") ? Users : label.includes("核实") ? ShieldCheck :
-    label.includes("恢复") ? RefreshCw : Ellipsis;
+    label.includes("恢复") ? RefreshCw : Zap;
   return <Icon className="size-4" />;
 }
 
@@ -290,7 +289,7 @@ export function ResourceTable<T>({
 
   const visibleActions = (config.actions ?? []).filter(
     (action) => !action.permission || permissions.has(action.permission),
-  ).sort((a, b) => kindOrder(a.kind) - kindOrder(b.kind));
+  );
   const detailAction = (row: T) => {
     const available = visibleActions.filter(action => action.to && (!action.when || action.when(row)) && !action.disabled?.(row));
     return available.find(action => action.to!(row).mode === "view")
@@ -339,56 +338,46 @@ export function ResourceTable<T>({
     const action = detailAction(row);
     if (action?.to) navigate({ ...route, ...action.to(row) }, action.query?.(row) ?? {});
   };
-  // Row actions, shared by the desktop table and the phone list (where they show their names).
-  const renderActions = (row: T, labels = false) => { const key = config.rowKey(row); return <div className="inline-flex w-max max-w-[calc(100cqw-2rem)] flex-wrap items-center justify-end">                          {visibleActions
-                            .filter((action) => !action.when || action.when(row))
-                            .map((action) => (
-                              <RowActionButton
-                                key={configText(action.label, action.labelKey)}
-                                label={configText(action.label, action.labelKey)}
-                                showLabel={labels || action.showLabel}
-                                icon={busyActions.has(JSON.stringify([config.resource, key, action.label])) ? <Loader2 className="size-4 animate-spin" /> : kindIcon(action.kind) ?? action.icon ?? actionIcon(action.label)}
-                                newTab={action.newTab}
-                                disabled={busy || busyActions.has(JSON.stringify([config.resource, key, action.label])) || action.disabled?.(row)}
-                                loading={busyActions.has(JSON.stringify([config.resource, key, action.label]))}
-                                disabledReason={action.disabledReason?.(row)}
-                                destructive={action.destructive}
-                                {...(action.to
-                                  ? { to: href({ ...route, ...action.to(row) }, action.query?.(row) ?? {}) }
-                                  : {})}
-                                {...(action.to
-                                  ? { onNavigate: () => navigate({ ...route, ...action.to!(row) }, action.query?.(row) ?? {}) }
-                                  : {})}
-                                {...(action.action
-                                  ? {
-                                      onRun: async () => {
-                                        if (action.destructive) {
-                                          setPendingDelete({ action: action.label, actionKey: action.labelKey, target: rowName(row, config.rowKey(row)), run: async () => {
-                                            if (action.parameters?.(row).length) { setPendingAction({ action, row }); return; }
-                                            await action.action!(row);
-                                            reload();
-                                          } });
-                                          return;
-                                        }
-                                        if(action.parameters?.(row).length){setPendingAction({action,row});return;}
-                                        const actionKey = JSON.stringify([config.resource, key, action.label]);
-                                        if (runningActions.current.has(actionKey)) return;
-                                        runningActions.current.add(actionKey);
-                                        setBusyActions(new Set(runningActions.current));
-                                        try {
-                                          await action.action!(row);
-                                          reload();
-                                        } catch (cause) {
-                                          setError(`${rowName(row, key)}：${errorText(cause)}`);
-                                        } finally {
-                                          runningActions.current.delete(actionKey);
-                                          setBusyActions(new Set(runningActions.current));
-                                        }
-                                      },
-                                    }
-                                  : {})}
-                              />
-                            ))}</div>; };
+  const runAction = async (action: RowAction<T>, row: T) => {
+    const key = config.rowKey(row);
+    if (action.destructive) {
+      setPendingDelete({ action: action.label, actionKey: action.labelKey, target: rowName(row, key), run: async () => {
+        if (action.parameters?.(row).length) { setPendingAction({ action, row }); return; }
+        await action.action!(row);
+        reload();
+      } });
+      return;
+    }
+    if (action.parameters?.(row).length) { setPendingAction({ action, row }); return; }
+    const actionKey = JSON.stringify([config.resource, key, action.label]);
+    if (runningActions.current.has(actionKey)) return;
+    runningActions.current.add(actionKey);
+    setBusyActions(new Set(runningActions.current));
+    try {
+      await action.action!(row);
+      reload();
+    } catch (cause) {
+      setError(`${rowName(row, key)}：${errorText(cause)}`);
+    } finally {
+      runningActions.current.delete(actionKey);
+      setBusyActions(new Set(runningActions.current));
+    }
+  };
+  // The list, not the row, decides the places; see RowActions.
+  const places = actionPlaces(visibleActions);
+  const actionWidth = useRowActionsWidth(places.length);
+  const renderActions = (row: T) => <RowActions items={places.map((choices, index): RowActionItem => {
+    const { action, unavailable } = placeFor(choices, row);
+    const item: RowActionItem = {
+      key: String(index), label: configText(action.label, action.labelKey), icon: kindIcon(action.kind) ?? action.icon ?? actionIcon(action.label),
+      destructive: action.destructive, newTab: action.newTab, disabled: busy, unavailable,
+      busy: busyActions.has(JSON.stringify([config.resource, config.rowKey(row), action.label])),
+    };
+    if (unavailable) return item;
+    if (action.to) return { ...item, href: href({ ...route, ...action.to(row) }, action.query?.(row) ?? {}), onSelect: () => navigate({ ...route, ...action.to!(row) }, action.query?.(row) ?? {}) };
+    if (action.href) return { ...item, href: action.href(row), download: action.download?.(row) };
+    return { ...item, onSelect: () => void runAction(action, row) };
+  })} />;
 
   return (
     <div data-resource-list className={config.minDataHeight !== undefined ? "grid min-h-min min-w-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(min-content,1fr)] gap-3" : config.summary ? "grid min-h-min min-w-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(16rem,1fr)] gap-3" : "grid min-h-min min-w-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(min-content,1fr)] gap-3"}>
@@ -500,7 +489,6 @@ export function ResourceTable<T>({
             const columns = config.columns.filter(column => !hiddenColumns.has(column.key));
             const [first, ...rest] = columns;
             const clickable = !!config.onRowClick || !!detailAction(row);
-            const actions = visibleActions.filter(action => !action.when || action.when(row));
             return <li key={config.rowKey(row)} data-phone-row className="flex min-h-16 items-center gap-1 pe-1">
               <button type="button" disabled={!clickable} onClick={() => openRow(row)} className="flex min-h-16 min-w-0 flex-1 flex-col justify-center gap-1 px-4 py-2 text-left disabled:cursor-default">
                 {first && <span className="block min-w-0 truncate font-medium">{cell(row, first)}</span>}
@@ -508,11 +496,7 @@ export function ResourceTable<T>({
                   {rest.slice(0, 2).map(column => <span key={column.key} className="min-w-0 max-w-full truncate">{cell(row, column)}</span>)}
                 </span>}
               </button>
-              {!!actions.length && <DropdownMenu><DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon" className="size-11 shrink-0" aria-label={commonText("table.actions")}><EllipsisVertical /></Button>
-              </DropdownMenuTrigger><DropdownMenuContent align="end" className="p-1 [&>div]:flex [&>div]:w-full [&>div]:flex-col [&>div]:items-stretch [&_[data-slot=button]]:justify-start">
-                {renderActions(row, true)}
-              </DropdownMenuContent></DropdownMenu>}
+              {!!places.length && renderActions(row)}
             </li>;
           })}
         </ul>}
@@ -533,7 +517,7 @@ export function ResourceTable<T>({
         onToggleSelect={row => setSelected(current => { const next = new Set(current); const key = config.rowKey(row); if (next.has(key)) next.delete(key); else next.add(key); return next; })}
         rowClickable={row => !!config.onRowClick || !!detailAction(row)}
         onRowClick={row => { if (config.onRowClick) { config.onRowClick(row); return; } const action = detailAction(row); if (action?.to) navigate({ ...route, ...action.to(row) }, action.query?.(row) ?? {}); }}
-        actionWidth={Math.max(80, ...rows.map(row => visibleActions.filter(action => !action.when || action.when(row)).reduce((width, action) => width + (action.showLabel ? 120 : 36), 24)))}
+        actionWidth={actionWidth}
         actionsContent={visibleActions.length ? row => renderActions(row) : undefined}
         footerContent={<>{data && !loading && !error && config.footerSummary?.(data)}{!!selected.size && (
           <>
@@ -568,75 +552,6 @@ export function ResourceTable<T>({
 </>}
       />}
     </div>
-  );
-}
-
-function RowActionButton({
-  label,
-  icon,
-  showLabel,
-  newTab,
-  destructive,
-  to,
-  onNavigate,
-  onRun,
-  disabled,
-  disabledReason,
-  loading,
-}: {
-  label: string;
-  icon?: ReactNode;
-  showLabel?: boolean | undefined;
-  newTab?: boolean | undefined;
-  disabled?: boolean | undefined;
-  disabledReason?: string | undefined;
-  loading?: boolean | undefined;
-  destructive?: boolean | undefined;
-  to?: string | undefined;
-  onNavigate?: (() => void) | undefined;
-  onRun?: (() => void | Promise<void>) | undefined;
-}) {
-  useCommonTranslation();
-  // A navigating action stays a real link: middle-click, copy-link and
-  // open-in-new-tab all keep working.
-  if (to && !disabled)
-    return (
-      <a
-        href={to}
-        {...(newTab ? { target: "_blank", rel: "noopener noreferrer" } : {})}
-        aria-label={icon ? label : undefined}
-        title={label}
-        className={cn(
-          "mr-2 text-sm underline-offset-4 last:mr-0 hover:underline disabled:cursor-not-allowed disabled:opacity-50",
-          icon && (showLabel ? "inline-flex min-h-7 items-center gap-1 align-middle" : "inline-flex size-7 items-center justify-center align-middle"),
-          destructive ? "text-destructive" : "text-primary",
-        )}
-        onClick={(event) => {
-          if (newTab) return;
-          if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
-          event.preventDefault();
-          onNavigate?.();
-        }}
-      >
-        {showLabel ? <>{icon}{label}</> : icon ?? label}
-      </a>
-    );
-  return (
-    <button
-      type="button"
-      className={cn(
-        "mr-2 text-sm underline-offset-4 last:mr-0 hover:underline disabled:cursor-not-allowed disabled:opacity-50",
-        icon && (showLabel ? "inline-flex min-h-7 items-center gap-1 align-middle" : "inline-flex size-7 items-center justify-center align-middle"),
-        destructive ? "text-destructive" : "text-primary",
-      )}
-      disabled={disabled}
-      aria-busy={loading || undefined}
-      aria-label={label}
-      title={disabled && disabledReason ? `${label}：${disabledReason}` : label}
-      onClick={() => void onRun?.()}
-    >
-      {showLabel ? <>{icon}{label}</> : icon ?? label}
-    </button>
   );
 }
 

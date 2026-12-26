@@ -57,15 +57,20 @@ it("lists builtin and workspace tasks with their routing", async () => {
   expect(row("告警评估").textContent).toContain("分片广播");
   expect(row("Weekly report").textContent).toContain("空闲节点领取");
   expect(row("Weekly report").textContent).toContain("工作区：R&D");
-  const open = row("Weekly report").querySelector<HTMLAnchorElement>('a[aria-label="在工作区中打开"]');
+  // Both rows show the same places; the rest is in the menu.
+  const icons = (name: string) => [...row(name).querySelectorAll("[data-row-action], [data-row-actions-more]")].length;
+  expect([icons("告警评估"), icons("Weekly report")]).toEqual([4, 4]);
+  const more = row("Weekly report").querySelector<HTMLButtonElement>("[data-row-actions-more]")!;
+  await act(async () => { more.focus(); more.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  const open = [...document.querySelectorAll<HTMLAnchorElement>('a[role="menuitem"]')].find(item => item.textContent === "在工作区中打开");
   expect(open?.getAttribute("href")).toBe("/5/cron-jobs/77");
 });
 
-it("resident task menu has no run once", async () => {
+it("a resident task cannot be run once", async () => {
   serve([builtin, periodic]);
   await act(async () => root.render(<PlatformScheduler />));
-  expect(row("告警评估").querySelector('[aria-label="执行一次"]')).toBeNull();
-  expect(row("数据清理").querySelector('[aria-label="执行一次"]')).not.toBeNull();
+  expect(row("告警评估").querySelector('[aria-label="执行一次"]')?.getAttribute("aria-disabled")).toBe("true");
+  expect(row("数据清理").querySelector('[aria-label="执行一次"]')?.hasAttribute("aria-disabled")).toBe(false);
 });
 
 it("workspace edit sends only enabled, schedule and timezone", async () => {

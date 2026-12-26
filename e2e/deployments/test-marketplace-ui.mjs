@@ -12,6 +12,7 @@ async function chooseNative(control, value) {
 }
 
 import { builtBinary, launchBrowser } from '../lib/env.mjs';
+import { rowAction } from '../lib/row-actions.mjs';
 import assert from 'node:assert/strict';
 import { createServer as createHttpServer } from 'node:http';
 import { spawn } from 'node:child_process';
@@ -120,17 +121,18 @@ try {
     const sources=await(await owner.request.get(`${origin}/api${root}/marketplace-sources`)).json();const source=sources.items.find(row=>row.name==='Browser source');assert(source);
     const repository=await(await owner.request.get(`${origin}/api${root}/repositories/${source.repository_id}`)).json();assert.equal(repository.url,fixtureOrigin+'/owner/repository.git');assert.equal(repository.credential_id,credential.id);
     const sourceRow = p.getByRole('row').filter({ has: p.getByRole('cell', { name: 'Browser source', exact: true }) });
+    const sync = await rowAction(sourceRow, '立即同步');
     const [syncResponse] = await Promise.all([
       p.waitForResponse(response =>
         response.request().method() === 'POST' &&
         new URL(response.url()).pathname === `/api${root}/marketplace-sources/${source.id}/synchronizations`,
       ),
-      sourceRow.getByRole('button', { name: '立即同步', exact: true }).click(),
+      sync.click(),
     ]);
     const syncResult = await syncResponse.json();
     assert.equal(syncResponse.status(), 200, JSON.stringify(syncResult));
     assert.equal(syncResult.templates, 1);
-    await sourceRow.getByRole('link', { name: '目录', exact: true }).click();
+    await (await rowAction(sourceRow, '目录')).click();
     await p.getByRole('row').filter({hasText:'Browser app'}).getByRole('link',{name:'查看',exact:true}).click();
     await p.getByRole('button',{name:'导入应用模板',exact:true}).click();
     await p.waitForURL(`**/workspaces/${workspace_tenant}/app-templates/*`);
@@ -232,7 +234,7 @@ try {
     assert.equal(deployments.total,0,'Selecting and rendering an example must not deploy or save an application');
     await p.setViewportSize({width:1280,height:800});
     await p.goto(`${origin}/zh-CN/workspaces/${workspace_tenant}/marketplace-sources`);
-    await p.getByRole('row').filter({has:p.getByRole('cell',{name:'Browser source',exact:true})}).getByRole('button',{name:'删除',exact:true}).click();
+    await (await rowAction(p.getByRole('row').filter({has:p.getByRole('cell',{name:'Browser source',exact:true})}),'删除')).click();
   await p.getByRole('dialog').getByRole('button',{name:'确认删除',exact:true}).click();
     await p.getByRole('cell',{name:'Browser source',exact:true}).waitFor({state:'detached'});
     assert(authorizedSyncs>0,'marketplace sync used the selected connection credential');

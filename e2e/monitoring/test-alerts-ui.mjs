@@ -1,5 +1,6 @@
 /** Real Chromium acceptance for scheduled tasks and real execution. */
 import { builtBinary, launchBrowser } from '../lib/env.mjs';
+import { rowAction } from '../lib/row-actions.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, open } from 'node:fs/promises';
@@ -77,7 +78,7 @@ try {
   await p.getByRole('option',{name:'Cron UI runner',exact:true}).click();
   await p.getByRole('switch',{name:'启用',exact:true}).click();
   await p.getByRole('button',{name:'创建',exact:true}).click();
-  await p.getByRole('row').filter({hasText:'Offline browser'}).getByRole('link',{name:'告警事件',exact:true}).click();
+  await (await rowAction(p.getByRole('row').filter({hasText:'Offline browser'}),'告警事件')).click();
   await p.waitForURL(`**/workspaces/${workspace_tenant}/alert-events*`);
   for(let i=0;;i++) {
     const events=await (await owner.request.get(`${origin}/api${root}/alert-events`)).json();
@@ -92,7 +93,7 @@ try {
   await p.getByRole('row').filter({hasText:'Offline browser'}).getByRole('link',{name:'编辑',exact:true}).click();
   await p.getByRole('textbox',{name:/^名称/}).fill('Edited alert');
   await p.getByRole('button',{name:'保存',exact:true}).click();
-  await p.getByRole('row').filter({hasText:'Edited alert'}).getByRole('button',{name:'删除',exact:true}).click();
+  await (await rowAction(p.getByRole('row').filter({hasText:'Edited alert'}),'删除')).click();
   await p.getByRole('dialog').getByRole('button',{name:'确认删除',exact:true}).click();
   await p.waitForFunction(()=>!document.body.innerText.includes('Edited alert'));
   await p.goto(`${origin}/zh-CN/workspaces/${workspace_tenant}/alert-events`);

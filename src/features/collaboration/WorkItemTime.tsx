@@ -2,9 +2,11 @@ import { Bot, Clock, Pencil, Plus, Trash2 } from "lucide-react";
 import { cn } from "cn";
 import { useCallback, useEffect, useState } from "react";
 import { errorText } from "../../shared/api/api";
+import { commonText } from "../../shared/i18n/i18n";
 import { Button } from "../../shared/ui/button";
 import { InlineAlert } from "../../shared/ui/inline-alert";
 import { Input } from "../../shared/ui/input";
+import { RowActions } from "../../shared/ui/row-actions";
 import { collaborationApi } from "./api";
 import { AssigneeChip } from "./StatusBadge";
 import { ct, hours, type WorkItem, type Worklog, type WorklogSummary } from "./types";
@@ -107,10 +109,11 @@ export function WorkItemTime({ workspace, item, editable, onChanged }: {
               {log.turn_id && <span className="mr-1 inline-flex items-center gap-1 text-xs" title={ct("time.auto")}><Bot className="size-3" aria-hidden /><span className="sr-only">{ct("time.auto")}</span></span>}
               {log.note || log.author.name}
             </span>
-            {editable && log.editable && <>
-              <Button type="button" variant="ghost" size="icon" className="size-11 shrink-0 sm:size-8" aria-label={`${ct("time.edit")} · ${log.date}`} disabled={busy || editing !== null} onClick={() => edit(log)}><Pencil className="size-3.5" /></Button>
-              <Button type="button" variant="ghost" size="icon" className="size-11 shrink-0 sm:size-8" aria-label={`${ct("time.remove")} · ${log.date}`} disabled={busy} onClick={() => void run(() => collaborationApi.removeWorklog(workspace, item.id, log.id))}><Trash2 className="size-3.5" /></Button>
-            </>}
+            {editable && <RowActions name={log.date} items={[
+              { key: "edit", label: ct("time.edit"), name: `${ct("time.edit")} · ${log.date}`, icon: <Pencil />, disabled: busy || editing !== null, unavailable: log.editable ? undefined : commonText("unavailable.worklog"), onSelect: () => edit(log) },
+              { key: "delete", label: ct("time.remove"), name: `${ct("time.remove")} · ${log.date}`, icon: <Trash2 />, destructive: true, disabled: busy, unavailable: log.editable ? undefined : commonText("unavailable.worklog"),
+                onSelect: () => void run(() => collaborationApi.removeWorklog(workspace, item.id, log.id)) },
+            ]} />}
           </div>}
       </li>)}
     </ul>)}

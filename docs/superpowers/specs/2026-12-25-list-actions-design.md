@@ -4,12 +4,14 @@
 
 ## 规则
 
-1. 每个列表的操作列都有 **查看 → 编辑 → 克隆 → 删除**，顺序、图标、文案一致；业务专有操作（运行、归档、测试连接……）排在前面。
-2. 缺少某项只有两种理由：没有权限，或业务不支持（见下表）。
+1. 每个列表的操作列都按 **查看 → 编辑 → 克隆 → 业务专有操作（运行、归档、测试连接……）→ 删除** 排列，图标、文案一致，删除始终在最后。
+2. 位置由列表决定，不由行决定：同一列表每行的操作数量和位置相同。某行做不到的操作留在原位并置灰，并说明原因（悬停、点按、读屏、菜单内第二行）；没有权限的操作整个列表都不显示。暂停/恢复这类相反操作共用一个位置。
+   - 不超过 4 个：全部显示图标；超过 4 个：前 3 个显示图标，其余进“更多操作”菜单（图标加名称）。
+   - 手机（< 768px）：所有列表都只有一个菜单按钮，菜单内是全部操作。
 3. 列表能进入创建、编辑、克隆页。编辑页是“取消 + 保存”，创建和克隆页是“取消 + 创建”，详情页有“克隆 + 编辑”。
 4. 打开方式是抽屉或对话框的列表（工作项、迭代、测试计划……）用同样的四个操作，只是不换页。
 
-实现集中在 `src/shared/resources/standard-actions.tsx`：`RowAction.kind` 决定图标和顺序，`withStandardActions` 按表单配置自动补查看和克隆。`src/app/tests/standard-actions.test.ts` 遍历全部列表，新列表漏掉操作会失败；浏览器验收为 `test-standard-actions-ui.mjs`。
+实现集中在 `src/shared/resources/standard-actions.tsx`：`RowAction.kind` 决定图标和顺序，`withStandardActions` 按表单配置自动补查看和克隆。`src/app/tests/standard-actions.test.ts` 遍历全部列表，新列表漏掉操作会失败；所有列表（含手写列表）共用 `src/shared/ui/row-actions.tsx` 渲染。浏览器验收为 `test-standard-actions-ui.mjs` 和 `test-row-actions-ui.mjs`。
 
 ## 克隆的含义
 

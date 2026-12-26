@@ -58,12 +58,18 @@ export interface RowAction<T> {
   /** Explicit message key; raw labels remain stable action/configuration identities. */
   labelKey?: string | undefined;
   icon?: ReactNode;
-  showLabel?: boolean;
+  /** Actions of one slot share one place in the row: opposites such as pause and
+   *  resume, of which `when` picks the one that applies. */
+  slot?: string;
   newTab?: boolean;
+  /** Without it the action is missing from the whole list, never from single rows. */
   permission?: string;
   /** Navigating action: becomes a real link. */
   to?: (row: T) => Partial<Route>;
   query?: (row: T) => Record<string, string>;
+  /** A link outside the router, such as a file; `download` names the saved file. */
+  href?: (row: T) => string;
+  download?: (row: T) => string;
   /** Executing action: destructive ones confirm first. */
   action?: (row: T, values?: Record<string, unknown>) => Promise<void>;
   /** Shared action form, for operations needing explicit input before execution. */
@@ -73,9 +79,10 @@ export interface RowAction<T> {
   description?: string;
   descriptionKey?: string;
   destructive?: boolean;
+  /** Whether the action applies to the row. In a list it stays in its place, greyed out; elsewhere it is left out. */
   when?: (row: T) => boolean;
-  /** Keep unavailable actions discoverable and explain why. */
   disabled?: (row: T) => boolean;
+  /** Why `when` or `disabled` rules the action out; a general reason is shown without it. */
   disabledReason?: (row: T) => string;
 }
 
@@ -247,6 +254,8 @@ export interface FormConfig<T> {
    *  `when` limits it per row, `values` overrides copied values (e.g. start disabled). */
   clone?: false | {
     when?: (row: T) => boolean;
+    /** Why `when` rules a record out. */
+    reason?: () => string;
     values?: (row: T) => Partial<T>;
     /** Whether the record holds a secret its `has_*` flags do not show. */
     secrets?: (row: T) => boolean;

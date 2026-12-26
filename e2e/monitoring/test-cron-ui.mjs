@@ -1,5 +1,6 @@
 /** Real Chromium acceptance for scheduled tasks and real execution. */
 import { builtBinary, launchBrowser } from '../lib/env.mjs';
+import { rowAction } from '../lib/row-actions.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, open, mkdir } from 'node:fs/promises';
@@ -82,7 +83,7 @@ try {
   await p.getByRole('row').filter({hasText:'UI command'}).waitFor();
   let saved=(await (await owner.request.get(`${origin}/api${root}/cron-jobs`)).json()).items.find(row=>row.name==='UI command');
   assert.equal(saved.schedule,'15 8 * * MON-FRI','custom expression persists through the real API');
-  await p.getByRole('row').filter({hasText:'UI command'}).getByRole('button',{name:'立即执行',exact:true}).click();
+  await (await rowAction(p.getByRole('row').filter({hasText:'UI command'}),'立即执行')).click();
   await p.waitForURL(`**/workspaces/${workspace_tenant}/cron-runs/*?scope=host`);
   await p.locator('p.font-mono').filter({hasText:'退出码 0'}).waitFor();
   const id=new URL(p.url()).pathname.split('/').pop();
@@ -113,7 +114,7 @@ try {
   assert.equal(await cron.inputValue(),'0 */4 * * *');
   assert.equal(await cycle.inputValue(),'hours','reopening infers the preset from its saved expression');
   await p.getByRole('button',{name:'保存',exact:true}).click();
-  await p.getByRole('row').filter({hasText:'UI edited'}).getByRole('button',{name:'删除',exact:true}).click();
+  await (await rowAction(p.getByRole('row').filter({hasText:'UI edited'}),'删除')).click();
   await p.getByRole('dialog').getByRole('button',{name:'确认删除',exact:true}).click();
   await p.waitForFunction(()=>!document.body.innerText.includes('UI edited'));
   for (const scope of ['build','deploy']) {
@@ -170,7 +171,7 @@ try {
   await p.getByRole('button',{name:'创建',exact:true}).click();
   const row=p.getByRole('row').filter({hasText:'节点工作流定时任务'});
   await row.waitFor();
-  await row.getByRole('button',{name:'立即执行',exact:true}).click();
+  await (await rowAction(row,'立即执行')).click();
   await p.waitForURL(`**${root}/cron-runs/*?scope=build`);
   const workflowRunId=new URL(p.url()).pathname.split('/').pop();
   let workflowRun;

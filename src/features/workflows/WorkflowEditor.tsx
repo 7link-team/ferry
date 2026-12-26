@@ -20,7 +20,6 @@ import "@xyflow/react/dist/style.css";
 import { ContextMenu, Dialog } from "radix-ui";
 import {
   GitBranch,
-  Eye,
   History,
   LayoutGrid,
   Maximize2,
@@ -786,7 +785,7 @@ export function WorkflowEditor({
     ],
     actions: [
       {
-        label: t("history.details"), icon:<Eye className="size-4" />, showLabel:true,
+        kind: "view", label: t("history.details"),
         action: async (row) => {
           openExecution(row);
         },
@@ -817,7 +816,7 @@ export function WorkflowEditor({
           ],
           actions: [
             {
-              label: t("viewOutput"),
+              kind: "view", label: t("viewOutput"),
               action: async (row) => {
                 try {
                   const output = await api<Parameters<typeof WorkflowOutputPreview>[0]["output"]>(

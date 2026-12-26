@@ -158,8 +158,8 @@ it("shows logged time against the estimate and marks going over", async () => {
   expect(section.querySelector('[role="progressbar"]')?.getAttribute("data-over")).toBe("true");
   // The Agent's own entry is marked as logged for its turn and is not the member's to change.
   expect(section.querySelector('[data-worklog="w1"]')?.textContent).toContain("Agent 执行一轮后自动登记");
-  expect(section.querySelectorAll('[data-worklog="w1"] button')).toHaveLength(0);
-  expect(section.querySelectorAll('[data-worklog="w2"] button')).toHaveLength(2);
+  expect(section.querySelectorAll('[data-worklog="w1"] button[aria-disabled="true"]')).toHaveLength(2);
+  expect(section.querySelectorAll('[data-worklog="w2"] button:not([aria-disabled])')).toHaveLength(2);
 });
 
 it("logs time with hours and a note", async () => {

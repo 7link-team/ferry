@@ -1,3 +1,4 @@
+import { Bell } from "lucide-react";
 import { deleteResource } from "../../shared/api/resource";
 import { commonText } from "../../shared/i18n/i18n";
 import type { ResourceConfigContext } from "../../shared/resources/config";
@@ -101,6 +102,7 @@ export const alertMetrics = [
 export const alertEventLink = {
   label: "告警事件",
   labelKey: "common-domain:nav.alertEvents",
+  icon: <Bell className="size-4" />,
   to: () => ({ group: "deploy", item: "alert-events", mode: "list" as const }),
 };
 

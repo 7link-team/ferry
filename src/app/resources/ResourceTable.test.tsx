@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot,type Root } from "react-dom/client";
 import { afterEach,beforeEach,expect,it,vi } from "vitest";
 import { listResource } from "../../shared/api/resource";
-import { i18n } from "../../shared/i18n/i18n";
+import { commonText, i18n } from "../../shared/i18n/i18n";
 import type { ListConfig } from "../../shared/resources/types";
 import { navigate } from "../router";
 import { ResourceTable } from "./ResourceTable";
@@ -41,7 +41,7 @@ it("renders report metadata from the fetched envelope and hides stale charts aft
   expect(element.textContent).toContain("Report unavailable");
   expect(element.textContent).not.toContain("Report Full series");
 });
-it("reserves action space for the largest visible row action set instead of mutually exclusive actions", async () => {
+it("gives every row the same places and greys out what a row cannot do", async () => {
   const config: ListConfig<{id:string;name:string}> = {
     resource:"executions",rowKey:row=>row.id,columns:[{key:"name",label:"Name"}],toolbar:{create:false},
     actions:[
@@ -51,21 +51,22 @@ it("reserves action space for the largest visible row action set instead of mutu
     ],
   };
   await act(async()=>root.render(<ResourceTable config={config} workspace="ops" permissions={new Set()} />));
-  expect(element.querySelector<HTMLElement>('thead th:last-child')!.style.width).toBe("96px");
-  expect(element.querySelectorAll('button[aria-label="Approve"]')).toHaveLength(1);
-  expect(element.querySelectorAll('button[aria-label="Edit"]')).toHaveLength(1);
+  expect(element.querySelector<HTMLElement>('thead th:last-child')!.style.width).toBe("132px");
+  const rows = [...element.querySelectorAll("tbody tr")];
+  expect(rows.map(row => [...row.querySelectorAll("[data-row-action]")].map(node => node.getAttribute("aria-label")))).toEqual([["View", "Approve", "Edit"], ["View", "Approve", "Edit"]]);
+  expect(rows.map(row => [...row.querySelectorAll('[aria-disabled="true"]')].map(node => node.getAttribute("title")))).toEqual([[`Edit：${commonText("unavailable.state")}`], [`Approve：${commonText("unavailable.state")}`]]);
 });
 
-it("opens configured read-only details from the row or an explicit labeled action", async () => {
+it("opens configured read-only details from the row or an explicit action", async () => {
   const open = vi.fn();
   const config: ListConfig<{id:string;name:string}> = {
     resource:"executions", rowKey:row=>row.id, onRowClick:open,
     columns:[{key:"name",label:"名称"}], toolbar:{create:false},
-    actions:[{label:"查看详情",showLabel:true,icon:<span data-eye />,action:async row=>{open(row);}}],
+    actions:[{label:"查看详情",icon:<span data-eye />,action:async row=>{open(row);}}],
   };
   await act(async()=>root.render(<ResourceTable config={config} workspace="ops" permissions={new Set()} />));
   const details=element.querySelector<HTMLButtonElement>('button[aria-label="查看详情"]')!;
-  expect(details.textContent).toBe("查看详情");expect(details.querySelector('[data-eye]')).not.toBeNull();
+  expect(details.title).toBe("查看详情");expect(details.querySelector('[data-eye]')).not.toBeNull();
   await act(async()=>details.click());expect(open).toHaveBeenCalledTimes(1);
   await act(async()=>[...element.querySelectorAll('td')].find(cell=>cell.textContent==="Beta")!.click());
   expect(open).toHaveBeenLastCalledWith({id:"2",name:"Beta"});

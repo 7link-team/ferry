@@ -1,4 +1,5 @@
 import { launchBrowser, servePage } from '../lib/env.mjs';
+import { rowAction } from '../lib/row-actions.mjs';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync } from 'node:fs';
 
@@ -209,7 +210,7 @@ try {
         await primaryButton.evaluate(node => { node.disabled = false; });
         await page.evaluate(async () => { await document.fonts.load('14px "Raft Space Grotesk"'); await document.fonts.load('12px "Raft Space Mono"'); });
         assert(await page.evaluate(() => document.fonts.check('14px "Raft Space Grotesk"') && document.fonts.check('12px "Raft Space Mono"')));
-        await page.getByRole('button', { name: '删除', exact: true }).first().click();
+        await (await rowAction(page.locator('tbody tr').first(), '删除')).click();
         const raftDialog = page.getByRole('dialog');
         await raftDialog.waitFor();
         const dialogStyles = await raftDialog.evaluate(node => {

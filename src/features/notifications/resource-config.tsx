@@ -46,7 +46,7 @@ const recipients = (value: unknown) => String(value ?? "").split(/[\n,;]/).map(v
 
 function sendAction(workspace: string, navigate: ResourceConfigContext["navigate"]): RowAction<AnyRow> {
   return {
-    label: "发送", labelKey: key("send"), icon: <Send className="size-4" />, permission: "notifications.send", when: row => row.enabled,
+    label: "发送", labelKey: key("send"), icon: <Send className="size-4" />, permission: "notifications.send", when: row => row.enabled, disabledReason: () => t("common-domain:unavailable.disabled"),
     parameters: row => messageFields(workspace, row), dialogWidth: "wide", descriptionKey: key("sendHelp"),
     initialValues: () => ({ client_id: randomUUID(), subject: "", body: "", format: "text", variables: {} }),
     action: async (row, values = {}) => {
@@ -63,6 +63,7 @@ function testAction(workspace: string, navigate: ResourceConfigContext["navigate
   return {
     label: "测试渠道", labelKey: key("testChannel"), icon: <FlaskConical className="size-4" />, permission: "notifications.update",
     when: row => !!row.enabled && !isSms(String(row.provider ?? "")),
+    disabledReason: row => t(row.enabled ? "common-domain:unavailable.smsTest" : "common-domain:unavailable.disabled"),
     action: async row => {
       const result = await api<{ id: string }>(`${base(workspace, "notification-channels")}/${encodeURIComponent(row.id)}/tests`, { method: "POST", body: "{}" });
       navigate({ group: "ops", item: "notification-deliveries", id: result.id, mode: "view" });

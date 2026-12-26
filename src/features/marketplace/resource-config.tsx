@@ -99,7 +99,7 @@ export const marketDeploy = (
   when: (r: MarketEntry) =>
     blueprintEntry(r) && (!permissions || permissions.has("deployments.create")),
   disabled: (r: MarketEntry) => !r.compatible,
-  disabledReason: (r: MarketEntry) => r.incompatible_reason ?? "",
+  disabledReason: (r: MarketEntry) => blueprintEntry(r) ? r.incompatible_reason ?? "" : commonText("unavailable.clusterOnly"),
   action: async (r: MarketEntry) => {
     const created = await runItemAction<{ id: string; version: number }>(
       workspace,
@@ -307,7 +307,7 @@ export function marketplaceLists({
           labelKey: "common-domain:common.view",
           to: (r) => ({ id: r.id, mode: "view" }),
         },
-        marketDeploy(workspace, navigate, permissions),
+        ...(!permissions || permissions.has("deployments.create") ? [marketDeploy(workspace, navigate, permissions)] : []),
         marketInstall(workspace, navigate),
       ],
       toolbar: { create: false, import: false, export: false },

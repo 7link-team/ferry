@@ -1,4 +1,5 @@
 import { builtBinary, launchBrowser } from '../lib/env.mjs';
+import { rowAction } from '../lib/row-actions.mjs';
 import { startBlank } from '../lib/ui-template-chooser.mjs';
 /** Real Chromium acceptance for template management and generated resources. */
 import assert from 'node:assert/strict';
@@ -85,11 +86,11 @@ try {
     await p.getByRole('row').filter({hasText:name+' copy'}).getByRole('link',{name:'编辑',exact:true}).click();
     await p.locator('[data-auto-field="name"] input').fill(name+' edited');
     await p.getByRole('button',{name:'保存',exact:true}).click();
-    await p.getByRole('row').filter({hasText:name+' edited'}).getByRole('button',{name:'删除',exact:true}).click();
+    await (await rowAction(p.getByRole('row').filter({hasText:name+' edited'}),'删除')).click();
     await p.getByRole('dialog').getByRole('button',{name:'确认删除',exact:true}).click();
     await p.waitForFunction(text=>!document.body.innerText.includes(text),name+' edited');
     row=p.getByRole('row').filter({hasText:name});
-    await row.getByRole('link',{name:'使用模板',exact:true}).click();
+    await (await rowAction(row,'使用模板')).click();
     await p.getByRole('heading',{level:3,name:/版本 1/}).waitFor();
     if (!app) {
       const dialog=p.getByRole('dialog');
@@ -244,8 +245,8 @@ try {
       await phoneRow.locator('button[aria-haspopup="menu"]').click();
       const menu = p.getByRole('menu');
       await menu.waitFor();
-      assert(await inView(menu.locator('button,a')), `${locale} ${width}px ${fontScale}x font: all row actions stay in view`);
-      await menu.locator('button,a').last().click();
+      assert(await inView(menu.getByRole('menuitem')), `${locale} ${width}px ${fontScale}x font: all row actions stay in view`);
+      await menu.getByRole('menuitem').last().click();
       await p.getByRole('dialog').waitFor();
       // Phones have no Escape key: dismiss with the dialog's own first (cancel) button.
       await p.getByRole('dialog').getByRole('button').first().click();
@@ -269,7 +270,7 @@ try {
     });
     assert(room.available >= room.required, `${locale} ${width}px: table must fit its header and an action target: ${JSON.stringify(room)}`);
     assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `${locale} ${width}px: no whole-page horizontal overflow`);
-    await row.getByRole('button').last().click();
+    await (await rowAction(row,'删除')).click();
     await p.getByRole('dialog').waitFor();
     await p.keyboard.press('Escape');
     await p.getByRole('dialog').waitFor({state:'hidden'});
@@ -288,7 +289,7 @@ try {
   }
   await p.setViewportSize({width:1280,height:960});
   await p.goto(configURL);
-  await p.getByRole('row').filter({hasText:'Runtime file'}).getByRole('button',{name:'删除',exact:true}).click();
+  await (await rowAction(p.getByRole('row').filter({hasText:'Runtime file'}),'删除')).click();
   await p.getByRole('dialog').getByRole('button',{name:'确认删除',exact:true}).click();
   await p.waitForFunction(()=>!document.body.innerText.includes('Runtime file'));
   console.log('PASS configuration template UI create/edit/delete with plain text content');

@@ -40,6 +40,17 @@ const render = async (permissions = ["holes.read", "holes.update", "holes.delete
   const config = holesLists({ workspace: "ops", navigate, href: (route) => `/runs/${route.id}` }).holes!;
   await act(async () => root.render(<ResourceTable config={config} workspace="ops" permissions={new Set(permissions)} />));
 };
+/** Everything a row offers, icons first, then its menu; unavailable actions end in " -". */
+const offered = async (index: number) => {
+  const row = element.querySelectorAll("tbody tr")[index]!, more = row.querySelector<HTMLButtonElement>("[data-row-actions-more]");
+  const names = [...row.querySelectorAll("[data-row-action]")].map(node => `${node.getAttribute("aria-label")}${node.getAttribute("aria-disabled") ? " -" : ""}`);
+  if (!more) return names;
+  const key = (target: Element, value: string) => act(async () => { target.dispatchEvent(new KeyboardEvent("keydown", { key: value, bubbles: true })); });
+  more.focus(); await key(more, "Enter");
+  const items = [...document.querySelectorAll('[role="menuitem"]')].map(node => `${node.querySelector("span")!.firstChild!.textContent}${node.getAttribute("aria-disabled") ? " -" : ""}`);
+  await key(document.querySelector('[role="menu"]')!, "Escape");
+  return [...names, ...items];
+};
 const rowText = (index: number) => element.querySelectorAll("tbody tr")[index]!.textContent ?? "";
 
 it("reserves a usable viewport for preview rows in constrained host tabs", async () => {
@@ -67,19 +78,16 @@ it("shows the source and review of manual and automatic previews and links to th
   await act(async () => execution.click());
   expect(api).toHaveBeenCalledWith("/workspaces/ops/workflow-executions/92");
   expect(navigate).toHaveBeenLastCalledWith({ workspace: "ops", group: "workflow", item: "workflows", id: "44", mode: "view" }, { execution: "92" });
-  const rows = element.querySelectorAll("tbody tr");
-  expect(rows[1]!.querySelector('button[aria-label="Approve"]')).not.toBeNull();
-  expect(rows[1]!.querySelector('button[aria-label="Reject"]')).not.toBeNull();
-  expect(rows[2]!.querySelector('button[aria-label="Approve"]')).toBeNull();
-  expect(rows[0]!.querySelector('[aria-label="Edit"]')).not.toBeNull();
-  expect(rows[1]!.querySelector('[aria-label="Edit"]')).toBeNull();
-  expect(rows[2]!.querySelector('[aria-label="Edit"]')).toBeNull();
+  // Same places in every row; only what applies differs.
+  expect(await offered(0)).toEqual(["View", "Edit", "Copy link", "Open preview", "Check now", "Revoke", "Approve -", "Reject -"]);
+  expect(await offered(1)).toEqual(["View", "Edit -", "Copy link", "Open preview", "Check now", "Revoke", "Approve", "Reject"]);
+  expect(await offered(2)).toEqual(["View", "Edit -", "Copy link", "Open preview", "Check now", "Revoke", "Approve -", "Reject -"]);
 });
 
-it("hides review actions from users who cannot run the source", async () => {
+it("does not let users review a source they cannot run", async () => {
   items.rows = [hole({ id: "2", source_kind: "workflow", source_id: "92", source_ref: "serve", review_state: "waiting" })];
   await render(["holes.read", "pipelines.run"]);
-  expect(element.querySelector('button[aria-label="Approve"]')).toBeNull();
+  expect(await offered(0)).toContain("Approve -");
 });
 
 it("refreshes every 5 seconds by default and renders host status and probe errors", async () => {
@@ -88,8 +96,7 @@ it("refreshes every 5 seconds by default and renders host status and probe error
   expect(element.textContent).toContain("build-01");
   expect(element.textContent).toContain("Offline");
   expect(element.textContent).toContain("connection refused");
-  expect(element.querySelector('button[aria-label="Copy link"]')).not.toBeNull();
-  expect(element.querySelector('button[aria-label="Revoke"]')).not.toBeNull();
+  expect(await offered(0)).toEqual(expect.arrayContaining(["Copy link", "Revoke"]));
 });
 
 it("keeps a stored refresh preference over the 5-second default", async () => {

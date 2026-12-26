@@ -436,7 +436,7 @@ export function hostsForms({
       resource: "hosts",
       heading: (row: Host) => row.name,
       // A Runner host exists because its agent registered; only SSH settings can be cloned.
-      clone: { when: (r: Host) => r.connection === "ssh" },
+      clone: { when: (r: Host) => r.connection === "ssh", reason: () => commonText("unavailable.runnerClone") },
       blank: {
         name: "",
         connection: "runner",

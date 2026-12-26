@@ -4,6 +4,7 @@
  * through the pages, and maintains a platform user including the password.
  */
 import { builtBinary, launchBrowser } from '../lib/env.mjs';
+import { rowAction } from '../lib/row-actions.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, open, readFile, rm } from 'node:fs/promises';
@@ -136,7 +137,7 @@ try {
   await step('a used model is not deleted, an unused clone is', async () => {
     await at(`${root}/ai-models`);
     const remove = async name => {
-      await named(page.getByRole('row').filter({ hasText: name }).first(), '删除').click();
+      await (await rowAction(page.getByRole('row').filter({ hasText: name }).first(), '删除')).click();
       await page.getByRole('dialog').getByRole('button', { name: /^确认/ }).click();
     };
     await remove('Model one（副本）');
@@ -151,7 +152,9 @@ try {
     for (const [path, name] of [[`${root}/work-items?view=requirements`, 'Item one'], [`${root}/work-items?view=iterations`, 'Iteration one']]) {
       await at(path);
       await page.getByText(name).first().waitFor();
-      for (const label of ['查看', '编辑', '克隆', '删除']) assert(await page.getByRole('link', { name: label, exact: true }).or(page.getByRole('button', { name: label, exact: true })).count(), `${path} has no ${label}`);
+      const row = page.getByRole('row').filter({ hasText: name }).first();
+      for (const label of ['查看', '编辑', '克隆', '删除']) assert(await (await rowAction(row, label)).count(), `${path} has no ${label}`);
+      await page.keyboard.press('Escape');
       await shot(`list-${path.split('=').pop()}`);
     }
   });

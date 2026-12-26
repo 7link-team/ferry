@@ -1,6 +1,7 @@
 import { WorkspaceDate } from "../../shared/timezone";
 import { applicationSections } from "./application-sections";
 import { deleteResource, named } from "../../shared/api/resource";
+import { commonText } from "../../shared/i18n/i18n";
 import { currentLocale } from "../../shared/i18n/locale";
 import type { ResourceConfigContext } from "../../shared/resources/config";
 import {
@@ -179,7 +180,7 @@ export function deploymentsForms({
       sectionAppearance: "configuration",
       heading: (r: Deployment) => r.name,
       // A cluster application is created from its template by the wizard.
-      clone: { when: (r: Deployment) => r.target_kind !== "blueprint" },
+      clone: { when: (r: Deployment) => r.target_kind !== "blueprint", reason: () => commonText("unavailable.clusterClone") },
       viewActions: [{ label: "", labelKey: "monitoring:overview", permission: "alerts.read", to: row => ({ group: "deploy", item: "apps", id: row.id, mode: "view" }), query: () => ({ tab: "health" }) }],
       blank: {
         name: "",

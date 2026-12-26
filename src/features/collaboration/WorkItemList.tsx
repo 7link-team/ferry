@@ -43,6 +43,7 @@ export function workItemListConfig(conditions: Record<string, string>, onOpen: (
       icon: <ListPlus className="size-4" />,
       permission: "collaboration.create",
       when: (row: WorkItem) => row.status !== "done" && row.status !== "closed",
+      disabledReason: () => commonText("unavailable.done"),
       action: async (row: WorkItem) => onAddChild(row),
     }] : []), ...standard],
     empty: ct("empty"),

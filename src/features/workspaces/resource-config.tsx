@@ -89,6 +89,7 @@ export function workspacesLists({
           labelKey: "resource-domain:member.changeRole",
           permission: "members.update",
           when: (r) => !r.owner,
+          disabledReason: () => commonText("unavailable.owner"),
           to: (r) => ({ id: r.id, mode: "edit" }),
         },
         {
@@ -97,6 +98,7 @@ export function workspacesLists({
           labelKey: "resource-domain:member.remove",
           permission: "members.delete",
           when: (r) => !r.owner,
+          disabledReason: () => commonText("unavailable.owner"),
           destructive: true,
           action: async (r) => {
             await deleteResource(workspace, "members", r.id);
@@ -157,6 +159,7 @@ export function workspacesLists({
           labelKey: "common-domain:common.edit",
           permission: "roles.update",
           when: (r) => !r.builtin,
+          disabledReason: () => commonText("unavailable.builtin"),
           to: (r) => ({ id: r.id, mode: "edit" }),
         },
         {
@@ -165,6 +168,7 @@ export function workspacesLists({
           labelKey: "common-domain:common.delete",
           permission: "roles.delete",
           when: (r) => !r.builtin,
+          disabledReason: () => commonText("unavailable.builtin"),
           destructive: true,
           action: async (r) => {
             await deleteResource(workspace, "roles", r.id);
@@ -246,7 +250,7 @@ export function workspacesForms({
       blank: { name: "", permissions: [] },
       readOnly: (r) => !!r.builtin,
       // A role can only be handed on by someone who holds everything it grants.
-      clone: { when: (r) => r.permissions.every((p: string) => permissions?.has(p) ?? true) },
+      clone: { when: (r) => r.permissions.every((p: string) => permissions?.has(p) ?? true), reason: () => commonText("unavailable.roleClone") },
       copy: (r) => ({
         name: commonText("resource-domain:resource.copyName", { name: r.name }),
         permissions: [...r.permissions],

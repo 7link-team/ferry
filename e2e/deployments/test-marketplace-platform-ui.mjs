@@ -1,5 +1,6 @@
 /** Real Chromium: superadmin adds a platform template source in the UI, syncs it, and every workspace market shows it. */
 import { builtBinary, launchBrowser } from '../lib/env.mjs';
+import { rowAction } from '../lib/row-actions.mjs';
 import assert from 'node:assert/strict';
 import { createServer as createHttpServer } from 'node:http';
 import { spawn } from 'node:child_process';
@@ -67,10 +68,7 @@ try {
   check(source && source.trust === 'official' && source.sync_interval_hours === 6 && source.index_path === 'marketplace/index.json', 'platform source created through the form with defaults');
 
   await page.goto(`${origin}/zh-CN/platform/marketplace-sources`);
-  await page.getByRole('row', { name: /Ferry 官方模板/ }).getByRole('button', { name: '立即同步' }).click().catch(async () => {
-    await page.getByRole('row', { name: /Ferry 官方模板/ }).getByRole('button').last().click();
-    await page.getByRole('menuitem', { name: '立即同步' }).click();
-  });
+  await (await rowAction(page.getByRole('row', { name: /Ferry 官方模板/ }), '立即同步')).click();
   await page.waitForFunction(async () => {
     const r = await fetch('/api/platform/marketplace-sources', { headers: { 'X-Ferry-Request': '1' } });
     return (await r.json()).items.some(i => i.entry_count > 0 && i.state === 'idle');

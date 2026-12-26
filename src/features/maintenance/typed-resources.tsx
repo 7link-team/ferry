@@ -1,6 +1,6 @@
 import { deleteResource } from "../../shared/api/resource";
 import { AutoField } from "../../shared/forms/auto-form";
-import { typedText } from "../../shared/i18n/i18n";
+import { commonText, typedText } from "../../shared/i18n/i18n";
 import type { FormConfig,ListConfig } from "../../shared/resources/types";
 import { initialValue,TypedSchemaEditor,TypedValueEditor,VALUE_TYPES,valueTypeOptions,type TypedValueRow } from "./TypedValueEditor";
 
@@ -24,7 +24,7 @@ export function typedResourceList(workspace: string, resource: Resource): ListCo
     actions: [
       { kind: "view", label: "查看", labelKey: "typed-domain:view", to: row => ({ id: row.id, mode: "view" }) },
       { kind: "edit", label: "编辑", labelKey: "typed-domain:edit", permission: `${resource}.update`, when: row => !obsoletePipelineSetting(resource, row), to: row => ({ id: row.id, mode: "edit" }) },
-      { kind: "delete", label: "删除", labelKey: "typed-domain:delete", permission: `${resource}.delete`, when: row => !row.builtin, destructive: true, action: row => deleteResource(workspace, resource, row.id) },
+      { kind: "delete", label: "删除", labelKey: "typed-domain:delete", permission: `${resource}.delete`, when: row => !row.builtin, disabledReason: () => commonText("unavailable.builtin"), destructive: true, action: row => deleteResource(workspace, resource, row.id) },
     ],
     toolbar: { import: true, export: true },
   };

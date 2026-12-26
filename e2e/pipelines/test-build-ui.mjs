@@ -3,6 +3,7 @@
  * PLAYWRIGHT_MODULE may point to an existing Playwright index.mjs installation.
  */
 import { builtBinary, launchBrowser, python } from '../lib/env.mjs';
+import { rowAction } from '../lib/row-actions.mjs';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { mkdtemp, rm, mkdir, open, writeFile } from 'node:fs/promises';
@@ -138,7 +139,7 @@ try {
   pass('converted legacy pipeline opens and saves in the Actions editor');
   const requests = [];
   page.on('request', (request) => { if (/pipeline-runs\/[^/]+(?:\/logs\?|$)/.test(request.url())) requests.push(request.url()); });
-  await page.getByRole('button', { name: '触发', exact: true }).click();
+  await (await rowAction(page.getByRole('row').filter({ hasText: 'UI pipeline' }), '触发')).click();
   await page.waitForURL(/\/workspaces\/\d+\/pipeline-runs\/\d+/);
   const stepsAndLogs = page.getByRole('region', { name: '任务步骤和日志', exact: true });
   const activeBuildStep = stepsAndLogs.getByRole('button', { name: /^构建 运行中(?:\s|$)/ });
