@@ -75,6 +75,7 @@ Cipta ruang kerja, kemudian pilih **Runner Agent** atau **SSH** pada halaman Hos
 | `FERRY_MASTER_KEY_PREVIOUS` | Kunci induk terdahulu yang dipisahkan koma (pilihan), digunakan hanya untuk menyahsulit nilai yang ditulis sebelum putaran; permulaan gagal jika nilainya cacat |
 | Tetapan platform → URL akses | URL awam utama dan domain akar pratonton (pilihan); konsol menerima sebarang IP atau domain yang boleh dicapai dan masih memerlukan log masuk serta kebenaran |
 | `FERRY_TRUSTED_PROXIES` | CIDR proksi dipercayai, yang menentukan sama ada pengepala yang dimajukan dipercayai untuk IP log masuk dan rekod seumpamanya |
+| `FERRY_GEOIP_URL_<NAME>` | Alamat muat turun anda sendiri untuk pangkalan data lokasi IP apabila alamat awam tidak dapat dicapai. `<NAME>` ialah `DBIP`, `IP2REGION_V4`, `IP2REGION_V6`, `GEOLITE2` atau `IP2LOCATION`; format arkib mesti sama dengan penyedia |
 | `FERRY_REDIS_URL` | Sambungan Redis (pilihan), dipaparkan dalam pemantauan sistem |
 | `FERRY_NATS_URL` | Sambungan NATS JetStream (pilihan) untuk komunikasi nod berbilang instans |
 

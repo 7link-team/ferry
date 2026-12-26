@@ -75,6 +75,7 @@ Create a workspace, then choose **Runner Agent** or **SSH** on the Hosts page. T
 | `FERRY_MASTER_KEY_PREVIOUS` | Optional comma-separated previous master keys, used only to decrypt values written before a rotation; startup fails on a malformed value |
 | Platform settings → Access URLs | Optional primary public URL and preview root domain; the console accepts any reachable IP or domain and still requires sign-in and permissions |
 | `FERRY_TRUSTED_PROXIES` | Trusted proxy CIDRs, which decide whether forwarded headers are trusted for sign-in IPs and similar records |
+| `FERRY_GEOIP_URL_<NAME>` | Your own download address for an IP location database, when the public ones are unreachable. `<NAME>` is `DBIP`, `IP2REGION_V4`, `IP2REGION_V6`, `GEOLITE2` or `IP2LOCATION`; serve the same archive format as the provider |
 | `FERRY_REDIS_URL` | Optional Redis connection, shown in system monitoring |
 | `FERRY_NATS_URL` | Optional NATS JetStream connection for multi-instance node communication |
 

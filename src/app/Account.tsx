@@ -8,6 +8,7 @@ import { ResourceForm } from "./resources/ResourceForm";
 import { navigate } from "./router";
 import { AccountOtp } from "./AccountOtp";
 import { AccountSessions } from "./AccountSessions";
+import { LoginHistory } from "./LoginHistory";
 import { AccountTokens } from "./AccountTokens";
 import { AvatarEditor, type AvatarValue } from "../shared/ui/identity-avatar";
 import { AppHeader } from "./AppHeader";
@@ -41,6 +42,9 @@ const profile = (userId: string, workspaces: { id: string; name: string }[]): Fo
     ] },
     { group: "security", groupKey: "account.security", title: "登录设备", titleKey: "security:sessionsTitle", fields: [
       { key: "sessions", label: "登录设备", labelKey: "security:sessionsTitle", type: "custom", span: 2, render: () => <AccountSessions /> },
+    ] },
+    { group: "security", groupKey: "account.security", title: "登录记录", titleKey: "security:loginHistory", fields: [
+      { key: "logins", label: "登录记录", labelKey: "security:loginHistory", type: "custom", span: 2, render: () => <LoginHistory endpoint="/profile/logins" /> },
     ] },
     { group: "security", groupKey: "account.security", title: "个人 API 令牌", titleKey: "security:tokensTitle", fields: [
       { key: "api_tokens", label: "个人 API 令牌", labelKey: "security:tokensTitle", type: "custom", span: 2, render: () => <AccountTokens workspaces={workspaces} /> },

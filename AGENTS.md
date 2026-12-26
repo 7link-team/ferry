@@ -175,6 +175,20 @@ Non-trivial work needs a design first: what changes and why, what is reused, wha
 
 **Parallelism.** Parallelize only genuinely independent units. Check shared files, interfaces, generated code, schema and config changes, dependency ordering and merge risk first. If two Subagents would touch the same critical files or shared contract, design the contract first, then delegate the implementations, then integrate. Correctness beats parallelism.
 
+### 任务执行流程（用户确认，2026-12-26）
+
+适用于一次包含多项问题、修复或优化的任务；单个小改动可直接做，但仍登记和验收。
+
+1. **登记**：先把全部问题逐条写入 `MEMORY.md` 的“当前事项清单”，不遗漏、不合并掉不同的验收条件。
+2. **分析打分**：逐项查明原因与影响，标记复杂度（1–5）和优先级（1–5，5 最高），写明依赖和文件冲突。
+3. **定方案并评审**：每项确定修复或优化方案和验收条件，评审通过后开工。用户已明确方案的直接执行；只有会改变结果、且无法从需求或代码得出的选择才询问用户。
+4. **并行执行**：使用 1–5 个代理（Claude subagent 或 Codex）。主代理负责拆分、分配负载、集成和验收，并随时接收用户追加的任务；代理的自测结论不能代替主代理验收。并行数以机器负载为限，会改同一文件的任务使用独立工作树或串行，重型编译和全量测试不叠加。
+5. **数据库变更**：影响较大的改动（改写或删除已有数据、改列类型或约束、大表加锁或重建、不可回滚）必须由 Claude 和 Codex `gpt-6.2-sol` 的多个代理分别独立评审，全部通过后才能执行。纯新增的表、可空列或带默认值的列至少做一次独立评审。
+6. **逐项验证**：全部完成后按清单逐条核对并实测；所用端到端脚本全部入库到 `e2e/<分类>/`。
+7. **交付验收**：最后输出任务清单，每项包含描述、完成度、验证结果，并附接口地址、网页地址和示例数据链接；未部署、未验证或无法提供的明确写出，不用占位地址冒充。
+
+**执行中追加**：用户随时追加的问题并入原清单，沿用同一流程和原则继续推进，不丢下已在进行的事项；与现有方案冲突时以最新要求为准，并更新相应验收条件。
+
 ## 7. Durable Task State and Continuity
 
 **Conversation is ephemeral; state must be persisted.** Anything whose loss would cause incorrect continuation belongs in project state: current phase, completed and remaining work, important decisions, confirmed constraints, scope boundaries, known issues and blockers, verification results, next action, Subagent results, integration status.

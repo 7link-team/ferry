@@ -176,6 +176,8 @@
   "notification.testBody": "これは Ferry からのテストメッセージです。チャネル「{channel}」で通知を配信できることを確認しています。",
   "notification.smsTestUnsupported": "SMS チャネルはパラメーター付きの承認済みテンプレートのみ送信できます。「送信」でテンプレートのパラメーターを入力してテストしてください。",
   "platform.conversationInvalid": "会話ポリシーが無効です。指示は最大 16 KiB、応答上限は 256～8192 KiB、モードは request、assisted、yolo のいずれかです。",
+  "auth.geoipInvalid": "IP 位置情報の設定を確認してください。更新間隔は 1～720 時間、ログイン履歴の保存は 1～3650 日、認証情報は 255 文字以内です。",
+  "auth.geoipDisabled": "IP 位置情報は無効です。有効にして保存してください。",
   "auth.sessionPolicyInvalid": "分と日には正の整数を指定し、アクセス期間を更新期間以下にし、対応する有効期限を指定してください。",
   "auth.sessionAutoRenewDisabled": "セッションの自動更新は無効です。アクセス期限後に再ログインしてください。",
   "mail.invitationUnavailable": "招待する前に、プラットフォーム設定でメールサービスを設定、有効化してテストしてください。",

@@ -39,6 +39,7 @@ mod knowledge_library;
 mod knowledge_versions;
 pub(crate) mod live_execution;
 mod login_guard;
+mod login_records;
 mod marketplace_platform;
 mod milestone_release_notes;
 mod model_host_mode;
@@ -285,6 +286,7 @@ impl MigratorTrait for Migrator {
             Box::new(work_item_schemes::Migration),
             Box::new(work_item_import_instances::Migration),
             Box::new(collaboration_goals::Migration),
+            Box::new(login_records::Migration),
         ]
     }
 }

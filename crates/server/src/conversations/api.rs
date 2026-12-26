@@ -1219,6 +1219,7 @@ mod tests {
             secure_cookie: false,
             bind: "127.0.0.1:0".parse().unwrap(),
             host_monitor: Default::default(),
+            geoip: Default::default(),
             scheduler: Default::default(),
             monitor: Default::default(),
             cluster: None,

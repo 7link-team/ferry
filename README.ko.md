@@ -75,6 +75,7 @@ docker compose exec ferry cat /data/setup-token
 | `FERRY_MASTER_KEY_PREVIOUS` | 선택 사항. 쉼표로 구분한 이전 마스터 키 목록으로, 키 교체 전에 기록된 값을 복호화하는 데만 사용. 형식이 잘못되면 시작에 실패 |
 | 플랫폼 설정 → 접속 URL | 선택 사항. 기본 공개 URL과 미리보기 루트 도메인. 콘솔은 접근 가능한 모든 IP나 도메인을 허용하지만 로그인과 권한은 여전히 필요 |
 | `FERRY_TRUSTED_PROXIES` | 신뢰할 프록시 CIDR. 로그인 IP 등의 기록에 전달 헤더를 신뢰할지 결정 |
+| `FERRY_GEOIP_URL_<NAME>` | 공개 주소에 연결할 수 없을 때 사용할 IP 위치 데이터베이스의 자체 다운로드 주소. `<NAME>`은 `DBIP`, `IP2REGION_V4`, `IP2REGION_V6`, `GEOLITE2`, `IP2LOCATION`이며 압축 형식은 제공자와 같아야 합니다 |
 | `FERRY_REDIS_URL` | 선택 사항. Redis 연결로, 시스템 모니터링에 표시 |
 | `FERRY_NATS_URL` | 선택 사항. 다중 인스턴스 노드 통신을 위한 NATS JetStream 연결 |
 

@@ -6,6 +6,7 @@ import { AutoField } from "../shared/forms/auto-form";
 import { commonText as t, useCommonTranslation } from "../shared/i18n/i18n";
 import type { AnyRow } from "../shared/resources/config";
 import type { FormConfig, FormField } from "../shared/resources/types";
+import { type IpLocation, LocationAttribution, locationText } from "../shared/ip-location";
 import { formatDate } from "../shared/timezone";
 import { Badge } from "../shared/ui/badge";
 import { Button } from "../shared/ui/button";
@@ -14,10 +15,11 @@ import { InlineAlert } from "../shared/ui/inline-alert";
 import { Input } from "../shared/ui/input";
 import { SecurityDialog } from "./AccountOtp";
 import { deviceSummary, SessionRows, type Session } from "./AccountSessions";
+import { LoginHistory } from "./LoginHistory";
 import { TokenRows, type Token } from "./AccountTokens";
 
 type Row = AnyRow;
-type Security = { otp_enabled: boolean; sessions: Session[]; tokens: (Token & { workspace_name?: string | null })[] };
+type Security = { otp_enabled: boolean; location_sources?: string[]; sessions: Session[]; tokens: (Token & { workspace_name?: string | null })[] };
 type Pending = { action: "disable_otp" } | { action: "revoke_sessions"; session?: Session } | { action: "revoke_token"; token: Token };
 
 const when = (key: string, labelKey: string): FormField<Row> => ({
@@ -34,7 +36,7 @@ const sections = (editing: boolean): FormConfig<Row>["sections"] => [
     { key: "active", label: "启用账号", labelKey: "resource-domain:platform.enableAccount", type: "switch", help: "停用后该账号的所有会话立即失效。", helpKey: "resource-domain:platform.disableHelp" },
     { key: "is_superadmin", label: "平台超级管理员", labelKey: "resource-domain:platform.platformAdmin", type: "switch", help: "可管理平台及全部工作空间。变更后需要重新登录；必须保留一名启用的超管。", helpKey: "resource-domain:platform.adminHelp" },
     ...(editing ? [] : [when("created_at", "resource-domain:platform.registeredAt"), when("last_login_at", "resource-domain:platform.lastLoginAt"),
-      { key: "last_login_ip", label: "最近登录 IP", labelKey: "resource-domain:platform.lastLoginIp", type: "text" as const, immutable: true, display: (row: Partial<Row>) => row.last_login_ip || "—" }]),
+      { key: "last_login_ip", label: "最近登录 IP", labelKey: "resource-domain:platform.lastLoginIp", type: "text" as const, immutable: true, display: (row: Partial<Row>) => [row.last_login_ip, locationText(row.last_login_location as IpLocation | null | undefined)].filter(Boolean).join(" · ") || "—" }]),
   ] },
   ...(editing ? [{ title: "重置密码", titleKey: "security:resetPassword", fields: [
     { key: "new_password", label: "新密码", labelKey: "account.newPassword", type: "password" as const, help: "", helpKey: "security:resetPasswordHelp" },
@@ -98,8 +100,13 @@ function PlatformUserSecurity({ userId }: { userId: string }) {
       {state.sessions.length ? <>
         <p className="text-sm text-muted-foreground">{t("security:adminSessionsHelp")}</p>
         <SessionRows items={state.sessions} onRevoke={session => ask({ action: "revoke_sessions", session })} />
+        <LocationAttribution names={state.location_sources} />
         {state.sessions.some(session => !session.current) && <Button type="button" variant="outline" className="min-h-11" onClick={() => ask({ action: "revoke_sessions" })}>{t("security:revokeAll")}</Button>}
       </> : <p className={empty}>{t("security:noSessions")}</p>}
+    </section>
+    <section className="space-y-2">
+      <h3 className="text-sm font-medium">{t("security:loginHistory")}</h3>
+      <LoginHistory endpoint={`/platform/monitor/logins?user_id=${encodeURIComponent(userId)}`} />
     </section>
     <section className="space-y-2">
       <h3 className="text-sm font-medium">{t("security:tokensTitle")}</h3>

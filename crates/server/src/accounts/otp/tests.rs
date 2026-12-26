@@ -86,6 +86,7 @@ async fn fixture() -> (tempfile::TempDir, AppState) {
         vault: crate::vault::Vault::open(dir.path(), false).unwrap(),
         cluster: None,
         host_monitor: Default::default(),
+        geoip: Default::default(),
         scheduler: Default::default(),
         monitor: Default::default(),
     });

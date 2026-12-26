@@ -1321,6 +1321,7 @@ fn own_ids((dir, s): (tempfile::TempDir, AppState)) -> (tempfile::TempDir, AppSt
         vault: s.vault.clone(),
         cluster: None,
         host_monitor: Default::default(),
+        geoip: Default::default(),
         scheduler: Default::default(),
         monitor: Default::default(),
     });

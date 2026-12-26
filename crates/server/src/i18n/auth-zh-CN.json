@@ -176,6 +176,8 @@
   "notification.testBody": "这是一条来自 Ferry 的测试消息，用于确认渠道“{channel}”可以正常投递通知。",
   "notification.smsTestUnsupported": "短信渠道只能发送带参数的已审核模板；请使用“发送”并填写模板参数来测试。",
   "platform.conversationInvalid": "会话策略无效：注入内容最多 16 KiB，MCP 响应上限为 256–8192 KiB，审批模式须为 request、assisted 或 yolo。",
+  "auth.geoipInvalid": "请检查 IP 定位设置：更新间隔 1–720 小时，登录记录保留 1–3650 天，凭据不超过 255 个字符。",
+  "auth.geoipDisabled": "IP 定位已关闭，请先开启并保存。",
   "auth.sessionPolicyInvalid": "访问有效期与刷新有效期必须为正整数，访问有效期不能超过刷新有效期，且到期时间须在支持范围内。",
   "auth.sessionAutoRenewDisabled": "自动续期已关闭，访问凭证到期后请重新登录。",
   "mail.invitationUnavailable": "请先在平台设置中配置、启用并测试邮件服务，再发送邀请。",

@@ -131,6 +131,7 @@ impl Fixture {
         crate::migration::Migrator::up(&db, None).await.unwrap();
         let s = Arc::new(crate::state::State {
             host_monitor: Default::default(),
+            geoip: Default::default(),
             scheduler: Default::default(),
             monitor: Default::default(),
             cluster: None,

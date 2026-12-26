@@ -643,7 +643,58 @@ pub mod platform_state {
         pub mail_config: Option<String>,
         pub monitor_config: Option<String>,
         pub login_security: Option<String>,
+        pub geoip_config: Option<String>,
+        #[sea_orm(default_value = 0)]
+        pub geoip_requested_at: i64,
         pub version: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod login_records {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "login_records")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub user_id: i64,
+        pub result: String,
+        pub method: String,
+        pub reason: String,
+        pub ip: String,
+        pub user_agent: String,
+        pub country: String,
+        pub region: String,
+        pub city: String,
+        pub created_at: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod geoip_updates {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "geoip_updates")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub worker_id: i64,
+        pub hostname: String,
+        pub name: String,
+        pub origin: String,
+        pub result: String,
+        pub built_before: i64,
+        pub built_at: i64,
+        pub source: String,
+        #[sea_orm(column_type = "Text")]
+        pub detail: String,
+        pub duration_ms: i64,
+        pub created_at: i64,
     }
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
     pub enum Relation {}

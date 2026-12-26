@@ -22,6 +22,7 @@ mod entities;
 mod error;
 mod executions;
 mod file_links;
+mod geoip;
 mod holes;
 mod hosts;
 mod i18n;
@@ -193,6 +194,7 @@ async fn main() -> anyhow::Result<()> {
     let s: state::AppState = Arc::new(state::State {
         monitor,
         host_monitor: Default::default(),
+        geoip: Default::default(),
         scheduler: scheduler::Handle::for_worker(
             worker.id(),
             worker.boot().into(),
@@ -330,6 +332,7 @@ async fn main() -> anyhow::Result<()> {
         }
     });
     let knowledge_task = tokio::spawn(collaboration::search::indexer(s.clone(), drain_rx.clone()));
+    let geoip_task = tokio::spawn(geoip::run(s.clone(), drain_rx.clone()));
     let alerts_task = tokio::spawn(notifications::alerts::scheduler(s.clone(), drain_rx));
 
     let access_state = s.clone();
@@ -395,6 +398,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/platform/marketplace-sources/{id}",get(marketplace::platform::get).patch(marketplace::platform::update).delete(marketplace::platform::delete))
         .route("/api/platform/marketplace-sources/{id}/synchronizations",post(marketplace::platform::sync))
         .route("/api/platform/server-nodes",get(accounts::platform::server_nodes))
+        .route("/api/platform/monitor/logins",get(accounts::logins::list_platform))
+        .route("/api/platform/monitor/geoip",get(geoip::overview))
+        .route("/api/platform/monitor/geoip/updates",get(geoip::history::list).post(geoip::update_now))
         .route("/api/platform/monitor/activity",get(accounts::platform::list_activity))
         .route("/api/platform/monitor/scheduler",get(scheduler::api::overview))
         .route("/api/platform/monitor/scheduler/nodes",get(scheduler::api::list_nodes))
@@ -433,6 +439,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/profile/tokens/{id}", delete(accounts::api_tokens::revoke))
         .route("/api/profile/sessions", get(accounts::sessions::list).delete(accounts::sessions::revoke_others))
         .route("/api/profile/sessions/{id}", delete(accounts::sessions::revoke))
+        .route("/api/profile/logins", get(accounts::logins::list))
         .route("/api/me", get(accounts::auth::me))
         .route("/api/me/preferences", get(accounts::preferences::read).patch(accounts::preferences::update))
         .route(
@@ -499,6 +506,7 @@ async fn main() -> anyhow::Result<()> {
     };
     let _ = drain.send(true);
     alerts_task.await?;
+    geoip_task.await?;
     knowledge_task.await?;
     host_monitor_task.await?;
     health_monitor_task.await?;
@@ -578,6 +586,7 @@ async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
     let s: state::AppState = Arc::new(state::State {
         monitor: Default::default(),
         host_monitor: Default::default(),
+        geoip: Default::default(),
         scheduler: scheduler::Handle::for_worker(
             worker.id(),
             worker.boot().into(),

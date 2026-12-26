@@ -176,6 +176,8 @@
   "notification.testBody": "Ini mesej ujian daripada Ferry untuk mengesahkan saluran \"{channel}\" boleh menghantar pemberitahuan.",
   "notification.smsTestUnsupported": "Saluran SMS hanya menghantar templat yang diluluskan dengan parameter; uji saluran ini dengan Hantar dan isi parameter templat.",
   "platform.conversationInvalid": "Dasar perbualan tidak sah: arahan maksimum 16 KiB, had respons 256–8192 KiB, mod request, assisted atau yolo.",
+  "auth.geoipInvalid": "Semak tetapan lokasi IP: kemas kini setiap 1–720 jam, simpan sejarah selama 1–3650 hari, dan kelayakan tidak melebihi 255 aksara.",
+  "auth.geoipDisabled": "Lokasi IP dimatikan. Hidupkan dan simpan dahulu.",
   "auth.sessionPolicyInvalid": "Gunakan minit/hari dalam nombor bulat positif; tempoh akses tidak melebihi tempoh pembaharuan dan tarikh tamat mestilah dalam julat yang disokong.",
   "auth.sessionAutoRenewDisabled": "Pembaharuan sesi automatik dimatikan. Log masuk semula selepas akses tamat.",
   "mail.invitationUnavailable": "Konfigurasikan, aktifkan dan uji perkhidmatan e-mel dalam tetapan platform sebelum menghantar jemputan.",

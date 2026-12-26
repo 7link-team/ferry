@@ -29,6 +29,13 @@ pub struct Worker {
     boot: String,
     report_tick: tokio::sync::watch::Sender<()>,
 }
+/// This node's name as shown to administrators; empty when unknown.
+pub fn hostname() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_default()
+}
+
 impl Worker {
     pub async fn allocate(db: &DatabaseConnection, instance: &str) -> anyhow::Result<Self> {
         let started = Instant::now();
@@ -122,9 +129,7 @@ impl Worker {
         &self.boot
     }
     pub async fn describe(&self, s: &crate::state::AppState) -> anyhow::Result<()> {
-        let hostname = std::env::var("COMPUTERNAME")
-            .or_else(|_| std::env::var("HOSTNAME"))
-            .unwrap_or_default();
+        let hostname = hostname();
         let data = s.data_dir.clone();
         let (resources, addresses) =
             tokio::task::spawn_blocking(move || resources::sample(data)).await?;
@@ -144,7 +149,9 @@ impl Worker {
             .iter()
             .map(|(template, stat)| serde_json::json!({"template":template,"metrics":stat}))
             .collect::<Vec<_>>();
-        let info = serde_json::json!({"hostname":hostname,"addresses":addresses,"bind":s.bind.to_string(),"version":env!("CARGO_PKG_VERSION"),"os":std::env::consts::OS,"arch":std::env::consts::ARCH,"started_at":self.started_at,"cluster":s.cluster.is_some(),"resources":resources,"database_pool":crate::platform_monitor::database::pool(&s.db),"sql":sql,"boot":self.boot,"scheduler_protocol":crate::scheduler::nodes::PROTOCOL,"scheduler":s.scheduler.counters()});
+        // A node whose report fails still counts as alive.
+        let geoip = crate::geoip::report(s).await.unwrap_or_default();
+        let info = serde_json::json!({"geoip":geoip,"hostname":hostname,"addresses":addresses,"bind":s.bind.to_string(),"version":env!("CARGO_PKG_VERSION"),"os":std::env::consts::OS,"arch":std::env::consts::ARCH,"started_at":self.started_at,"cluster":s.cluster.is_some(),"resources":resources,"database_pool":crate::platform_monitor::database::pool(&s.db),"sql":sql,"boot":self.boot,"scheduler_protocol":crate::scheduler::nodes::PROTOCOL,"scheduler":s.scheduler.counters()});
         Entity::update_many()
             .col_expr(Column::Info, Expr::value(Some(info.to_string())))
             .filter(Column::WorkerId.eq(self.id))

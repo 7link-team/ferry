@@ -537,6 +537,8 @@ pub async fn login(
         tx.commit().await?;
         return Err(e);
     }
+    let agent = auth::user_agent(&headers);
+    let method = if body.use_recovery { "recovery" } else { "otp" };
     let mut data = load(&s, &tx, user.id).await?;
     if body.token.len() > 256
         || !equal(&data.generation, &challenge.generation)
@@ -549,13 +551,14 @@ pub async fn login(
         )?
     {
         tx.commit().await?;
+        super::logins::failed(&s, auth::attempt(user.id, method, &ip, &agent), "code").await;
         return Err(invalid());
     }
     save(&s, &tx, user.id, &data).await?;
     login_guards::Entity::delete_by_id(key).exec(&tx).await?;
     guard::succeeded(&tx, &user.email).await?;
     let id = Id::from(user.id);
-    let session = auth::start_session_with(&s, &id, &tx, &ip, &auth::user_agent(&headers)).await?;
+    let session = auth::start_session_with(&s, &id, &tx, &ip, &agent).await?;
     users::Entity::update_many()
         .col_expr(
             users::Column::LastLoginAt,
@@ -563,12 +566,13 @@ pub async fn login(
         )
         .col_expr(
             users::Column::LastLoginIp,
-            sea_orm::sea_query::Expr::value(ip),
+            sea_orm::sea_query::Expr::value(ip.as_str()),
         )
         .filter(users::Column::Id.eq(user.id))
         .exec(&tx)
         .await?;
     tx.commit().await?;
+    super::logins::succeeded(&s, auth::attempt(user.id, method, &ip, &agent)).await;
     Ok((
         session.headers(&s),
         Json(json!({"id":id,"email":user.email})),

@@ -176,6 +176,8 @@
   "notification.testBody": "Ferry에서 보낸 테스트 메시지입니다. 채널 \"{channel}\"이(가) 알림을 전달할 수 있는지 확인합니다.",
   "notification.smsTestUnsupported": "SMS 채널은 매개변수가 있는 승인된 템플릿만 보낼 수 있습니다. '보내기'에서 템플릿 매개변수를 입력해 테스트하세요.",
   "platform.conversationInvalid": "대화 정책이 유효하지 않습니다. 지침은 최대 16 KiB, 응답 한도는 256–8192 KiB, 모드는 request, assisted 또는 yolo입니다.",
+  "auth.geoipInvalid": "IP 위치 설정을 확인하세요. 업데이트 간격은 1–720시간, 로그인 기록 보관은 1–3650일, 자격 증명은 255자 이하여야 합니다.",
+  "auth.geoipDisabled": "IP 위치가 꺼져 있습니다. 먼저 켜고 저장하세요.",
   "auth.sessionPolicyInvalid": "분과 일은 양의 정수여야 하고 접근 기간은 갱신 기간 이하여야 하며 지원되는 만료 날짜를 사용해야 합니다.",
   "auth.sessionAutoRenewDisabled": "세션 자동 갱신이 꺼져 있습니다. 접근 만료 후 다시 로그인하세요.",
   "mail.invitationUnavailable": "초대를 보내기 전에 플랫폼 설정에서 이메일 서비스를 구성하고 활성화한 후 테스트하세요.",

@@ -200,14 +200,9 @@ pub async fn initialize(
         .filter(platform_state::Column::Id.eq(1))
         .exec(&tx)
         .await?;
-    let session = auth::start_session_with(
-        &s,
-        &id,
-        &tx,
-        &auth::login_ip(peer.ip(), &headers, &proxies).to_string(),
-        &auth::user_agent(&headers),
-    )
-    .await?;
+    let ip = auth::login_ip(peer.ip(), &headers, &proxies).to_string();
+    let agent = auth::user_agent(&headers);
+    let session = auth::start_session_with(&s, &id, &tx, &ip, &agent).await?;
     let actor = auth::User {
         id,
         email: email.clone(),
@@ -216,6 +211,7 @@ pub async fn initialize(
     };
     audit(&s, &tx, &actor, "initialize", "platform", id, json!({})).await?;
     tx.commit().await?;
+    super::logins::succeeded(&s, auth::attempt(id.into(), "setup", &ip, &agent)).await;
     let _ = std::fs::remove_file(s.data_dir.join("setup-token"));
     Ok((session.headers(&s), Json(json!({"id": id, "email": email}))))
 }
@@ -321,8 +317,8 @@ struct PublicUser {
     last_login_ip: Option<String>,
 }
 impl PublicUser {
-    fn json(self) -> Value {
-        json!({"id": Id::from(self.id), "email": self.email, "name": self.name, "active": self.active != 0, "is_superadmin": self.is_superadmin != 0, "version": self.version, "created_at": self.created_at, "last_login_at":self.last_login_at,"last_login_ip":self.last_login_ip})
+    fn json(self, s: &AppState) -> Value {
+        json!({"id": Id::from(self.id), "email": self.email, "name": self.name, "active": self.active != 0, "is_superadmin": self.is_superadmin != 0, "version": self.version, "created_at": self.created_at, "last_login_at":self.last_login_at,"last_login_location":self.last_login_ip.as_deref().and_then(|ip|s.geoip.locate_text(ip)),"last_login_ip":self.last_login_ip})
     }
 }
 fn public_users() -> sea_orm::Select<users::Entity> {
@@ -370,7 +366,7 @@ pub async fn list_users(
         resource::global_list::<users::Entity, PublicUser>(&s.db, &admin, &USER_SPEC, select, &q)
             .await?;
     Ok(Json(
-        json!({"items": rows.into_iter().map(PublicUser::json).collect::<Vec<_>>(), "total": total, "page": q.page, "page_size": q.page_size}),
+        json!({"location_sources": s.geoip.sources(), "items": rows.into_iter().map(|row| row.json(&s)).collect::<Vec<_>>(), "total": total, "page": q.page, "page_size": q.page_size}),
     ))
 }
 pub async fn get_user(
@@ -389,7 +385,7 @@ pub async fn get_user(
         .one(&s.db)
         .await?
         .is_some_and(|evidence| evidence.email == row.email);
-    let mut value = row.json();
+    let mut value = row.json(&s);
     value["email_verified"] = json!(verified);
     value["avatar"] = json!(
         super::preferences::avatars(&s.db, vec![user])
@@ -623,7 +619,8 @@ pub async fn user_security(
     }
     Ok(Json(json!({
         "otp_enabled": super::otp::enabled(&s, id).await?,
-        "sessions": super::sessions::active(&s.db, id, admin.0.session_id).await?,
+        "sessions": super::sessions::active(&s, id, admin.0.session_id).await?,
+        "location_sources": s.geoip.sources(),
         "tokens": tokens,
     })))
 }
@@ -1065,6 +1062,10 @@ pub async fn get_settings(State(s): State<AppState>, _: Admin) -> Result<Json<Va
             .unwrap()
             .clone(),
     );
+    let geoip = crate::geoip::Configuration::read(&s, row.geoip_config.as_deref())?;
+    view.as_object_mut()
+        .unwrap()
+        .extend(geoip.view().as_object().unwrap().clone());
     Ok(Json(view))
 }
 pub async fn server_nodes(
@@ -1168,6 +1169,9 @@ pub async fn update_settings(
     let session_changed = session_before != session_after;
     let login_security =
         super::login_guard::Configuration::update(&s, row.login_security.as_deref(), &body.oauth)?;
+    let geoip_config =
+        crate::geoip::Configuration::update(&s, row.geoip_config.as_deref(), &body.oauth)?;
+    let geoip_changed = geoip_config != row.geoip_config;
     let monitor_limits = crate::platform_monitor::retention::Limits::update(
         row.monitor_config.as_deref(),
         &body.oauth,
@@ -1232,6 +1236,10 @@ pub async fn update_settings(
             platform_state::Column::PageScripts,
             Expr::value(page_scripts),
         )
+        .col_expr(
+            platform_state::Column::GeoipConfig,
+            Expr::value(geoip_config),
+        )
         .col_expr(platform_state::Column::MailConfig, Expr::value(mail_config))
         .col_expr(
             platform_state::Column::MonitorConfig,
@@ -1267,10 +1275,13 @@ pub async fn update_settings(
         "update",
         "platform-settings",
         Id::from(1),
-        json!({"registration_enabled": body.registration_enabled, "runner_auto_update":runner_auto_update != 0, "repository_oauth_updated": oauth_changed, "footer_updated":body.footer_html.is_some(), "scripts_updated":body.oauth.keys().any(|key|key.starts_with("analytics_")), "site_updated":body.oauth.keys().any(|key|key.starts_with("site_")), "otp_settings_updated":body.oauth.contains_key("otp_enabled"), "resource_policy_updated":resource_changed, "resource_policy":if resource_changed {json!({"before":resource_before,"after":resource_after})} else {Value::Null}, "conversation_policy_updated":conversation_changed, "conversation_policy":if conversation_changed {json!({"before":conversation_before,"after":conversation_after})} else {Value::Null}, "session_policy_updated":session_changed, "session_policy":if session_changed {json!({"before":session_before,"after":session_after})} else {Value::Null}}),
+        json!({"registration_enabled": body.registration_enabled, "runner_auto_update":runner_auto_update != 0, "repository_oauth_updated": oauth_changed, "geoip_updated": geoip_changed, "footer_updated":body.footer_html.is_some(), "scripts_updated":body.oauth.keys().any(|key|key.starts_with("analytics_")), "site_updated":body.oauth.keys().any(|key|key.starts_with("site_")), "otp_settings_updated":body.oauth.contains_key("otp_enabled"), "resource_policy_updated":resource_changed, "resource_policy":if resource_changed {json!({"before":resource_before,"after":resource_after})} else {Value::Null}, "conversation_policy_updated":conversation_changed, "conversation_policy":if conversation_changed {json!({"before":conversation_before,"after":conversation_after})} else {Value::Null}, "session_policy_updated":session_changed, "session_policy":if session_changed {json!({"before":session_before,"after":session_after})} else {Value::Null}}),
     )
     .await?;
     tx.commit().await?;
+    if geoip_changed {
+        s.geoip.reload();
+    }
     if let Ok(mut limits) = s.monitor.limits.lock() {
         *limits = monitor_limits;
     }

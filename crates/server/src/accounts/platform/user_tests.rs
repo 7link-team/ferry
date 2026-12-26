@@ -323,7 +323,7 @@ async fn sign_in_security_is_shown_without_secrets_and_can_be_withdrawn() {
     .unwrap();
     assert_eq!(
         security(&s, 2).await,
-        json!({"otp_enabled":false,"sessions":[],"tokens":[]})
+        json!({"otp_enabled":false,"sessions":[],"location_sources":[],"tokens":[]})
     );
 }
 

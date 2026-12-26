@@ -3,13 +3,14 @@ import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorText } from "../shared/api/api";
 import { commonText as t, useCommonTranslation } from "../shared/i18n/i18n";
+import { type IpLocation, LocationAttribution, locationText } from "../shared/ip-location";
 import { formatDate } from "../shared/timezone";
 import { Badge } from "../shared/ui/badge";
 import { Button } from "../shared/ui/button";
 import { InlineAlert } from "../shared/ui/inline-alert";
 import { SecurityDialog } from "./AccountOtp";
 
-export type Session = { id: string; ip: string; user_agent: string; created_at: number; seen_at: number; current: boolean };
+export type Session = { id: string; ip: string; user_agent: string; created_at: number; seen_at: number; current: boolean; location?: IpLocation | null };
 
 const browsers: [RegExp, string][] = [[/Edg\//, "Edge"], [/OPR\/|Opera/, "Opera"], [/Firefox\//, "Firefox"], [/Chrome\/|CriOS\//, "Chrome"], [/Safari\//, "Safari"], [/curl\//, "curl"]];
 const systems: [RegExp, string][] = [[/iPhone|iPad|iPod/, "iOS"], [/Android/, "Android"], [/Windows/, "Windows"], [/Mac OS X|Macintosh/, "macOS"], [/CrOS/, "ChromeOS"], [/Linux/, "Linux"]];
@@ -30,8 +31,9 @@ export function SessionRows({ items, onRevoke }: { items: Session[]; onRevoke: (
           <span className="min-w-0 break-words [overflow-wrap:anywhere]" title={item.user_agent}>{deviceSummary(item.user_agent)}</span>
           {item.current && <Badge variant="secondary">{t("security:currentSession")}</Badge>}
         </p>
-        <dl className="grid grid-cols-1 gap-x-4 gap-y-1 text-xs text-muted-foreground sm:grid-cols-3">
+        <dl className="grid grid-cols-1 gap-x-4 gap-y-1 text-xs text-muted-foreground sm:grid-cols-2">
           <div className="min-w-0"><dt className="inline">{t("security:ip")}: </dt><dd className="inline break-all font-mono">{item.ip || "—"}</dd></div>
+          <div className="min-w-0"><dt className="inline">{t("security:location")}: </dt><dd className="inline break-words">{locationText(item.location) || "—"}</dd></div>
           <div className="min-w-0"><dt className="inline">{t("security:signedInAt")}: </dt><dd className="inline">{formatDate(item.created_at, null)}</dd></div>
           <div className="min-w-0"><dt className="inline">{t("security:lastActive")}: </dt><dd className="inline">{formatDate(item.seen_at, null)}</dd></div>
         </dl>
@@ -44,6 +46,7 @@ export function SessionRows({ items, onRevoke }: { items: Session[]; onRevoke: (
 export function AccountSessions() {
   useCommonTranslation();
   const [items, setItems] = useState<Session[]>();
+  const [sources, setSources] = useState<string[]>();
   const [loadError, setLoadError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [confirm, setConfirm] = useState<"others" | Session>();
@@ -51,8 +54,8 @@ export function AccountSessions() {
   const [error, setError] = useState("");
   useEffect(() => {
     let live = true; setLoadError("");
-    void api<{ items: Session[] }>("/profile/sessions", { cache: "no-store" })
-      .then(value => { if (live) setItems(value.items); })
+    void api<{ items: Session[]; location_sources?: string[] }>("/profile/sessions", { cache: "no-store" })
+      .then(value => { if (live) { setItems(value.items); setSources(value.location_sources); } })
       .catch(cause => { if (live) setLoadError(errorText(cause)); });
     return () => { live = false; };
   }, [attempt]);
@@ -75,6 +78,7 @@ export function AccountSessions() {
       : !items ? <div role="status" aria-label={t("security:loading")} className="h-20 animate-pulse rounded-md bg-muted" />
       : <>
         <SessionRows items={items} onRevoke={setConfirm} />
+        <LocationAttribution names={sources} />
         <div className="flex flex-wrap items-center gap-3">
           <Button type="button" variant="outline" className="min-h-11" disabled={!others} onClick={() => setConfirm("others")}>{t("security:revokeOthers")}</Button>
           {!others && <span className="text-sm text-muted-foreground">{t("security:noOtherSessions")}</span>}

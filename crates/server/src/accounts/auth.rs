@@ -463,8 +463,10 @@ pub async fn register(
         .await?;
     }
     let ip = login_ip(peer.ip(), &headers, &proxies).to_string();
-    let session = start_session_with(&s, &id, &tx, &ip, &user_agent(&headers)).await?;
+    let agent = user_agent(&headers);
+    let session = start_session_with(&s, &id, &tx, &ip, &agent).await?;
     tx.commit().await?;
+    super::logins::succeeded(&s, attempt(id.into(), "register", &ip, &agent)).await;
     Ok((session.headers(&s), Json(json!({"id": id, "email": email}))))
 }
 
@@ -501,7 +503,17 @@ pub async fn login(
         .as_ref()
         .is_none_or(|row| row.active == 0 || !verify(&body.password, &row.password_hash))
     {
-        if super::login_guard::failed(&s, &email, &ip).await? {
+        let captcha = super::login_guard::failed(&s, &email, &ip).await?;
+        if let Some(row) = &row {
+            let reason = if row.active == 0 {
+                "disabled"
+            } else {
+                "password"
+            };
+            let agent = user_agent(&headers);
+            super::logins::failed(&s, attempt(row.id, "password", &ip, &agent), reason).await;
+        }
+        if captcha {
             return Err(ApiError::localized(
                 axum::http::StatusCode::PRECONDITION_REQUIRED,
                 crate::i18n::Message::new("auth.captchaRequired"),
@@ -526,7 +538,8 @@ pub async fn login(
         return Ok(([(header::CACHE_CONTROL, "no-store")], Json(challenge)).into_response());
     }
     super::login_guard::succeeded(&tx, &email).await?;
-    let session = start_session_with(&s, &id, &tx, &ip, &user_agent(&headers)).await?;
+    let agent = user_agent(&headers);
+    let session = start_session_with(&s, &id, &tx, &ip, &agent).await?;
     users::Entity::update_many()
         .col_expr(users::Column::LastLoginAt, Expr::value(db::now()))
         .col_expr(
@@ -537,6 +550,7 @@ pub async fn login(
         .exec(&tx)
         .await?;
     tx.commit().await?;
+    super::logins::succeeded(&s, attempt(row.id, "password", &ip, &agent)).await;
     Ok((session.headers(&s), Json(json!({"id": id, "email": email}))).into_response())
 }
 
@@ -559,6 +573,20 @@ pub(crate) fn user_agent(headers: &HeaderMap) -> String {
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default()
         .to_owned()
+}
+
+pub(crate) fn attempt<'a>(
+    user_id: i64,
+    method: &'static str,
+    ip: &'a str,
+    user_agent: &'a str,
+) -> super::logins::Attempt<'a> {
+    super::logins::Attempt {
+        user_id,
+        method,
+        ip,
+        user_agent,
+    }
 }
 
 /// `start_session` with the device details shown in the session list.

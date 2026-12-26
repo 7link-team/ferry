@@ -20,6 +20,9 @@ import { MobileNavigation } from "./MobileNavigation";
 import { PlatformActivity } from "./PlatformActivity";
 import { PlatformMonitor, monitorSections } from "./PlatformMonitor";
 import { PlatformScheduler } from "./PlatformScheduler";
+import { PlatformLogins } from "./LoginHistory";
+import { GeoipSettingsHelp, PlatformGeoip } from "./PlatformGeoip";
+import { type IpLocation, LocationAttribution, locationText } from "../shared/ip-location";
 import {FOOTER_UPDATED, PlatformFooterEditor} from "./PlatformFooter";
 import {PlatformMailTest} from "./PlatformMailTest";
 import {PlatformMailTemplates} from "./PlatformMailTemplates";
@@ -30,7 +33,7 @@ import { withStandardActions } from "../shared/resources/standard-actions";
 import { platformUserForm } from "./PlatformUser";
 import { platformMarketplaceForm, platformMarketplaceList } from "../features/marketplace/platform-sources";
 
-type Row = Record<string, unknown> & { id: string; name: string; email: string; slug: string; active: boolean; is_superadmin: boolean; relation?: string; my_role?: string; last_login_at?:number|null;last_login_ip?:string|null;created_at?:number; timezone?:string|null };
+type Row = Record<string, unknown> & { id: string; name: string; email: string; slug: string; active: boolean; is_superadmin: boolean; relation?: string; my_role?: string; last_login_at?:number|null;last_login_ip?:string|null;last_login_location?:IpLocation|null;created_at?:number; timezone?:string|null };
 /** Whether the user created the workspace, joined it, or only reaches it as a platform administrator. */
 export const myRole = (relation: string | undefined, role: string | undefined) =>
   relation === "owner" ? commonText("resource-domain:platform.ownerSelf") : relation === "member" ? commonText("resource-domain:platform.joined", { role }) : commonText("resource-domain:platform.notMember");
@@ -68,10 +71,11 @@ const lists: Record<string, ListConfig<Row>> = {
     columns: [{ key: "name", label: "姓名", labelKey: "common-domain:auth.name", sortable: true }, { key: "email", label: "邮箱", labelKey: "common-domain:auth.email", sortable: true },
       { key: "active", label: "状态", labelKey: "resource-domain:status.title", render: r => r.active ? commonText("resource-domain:status.enabled") : commonText("resource-domain:status.disabled") },
       { key: "is_superadmin", label: "平台角色", labelKey: "resource-domain:platform.role", render: r => r.is_superadmin ? commonText("resource-domain:platform.superadmin") : commonText("resource-domain:platform.regularUser") },
-      {key:"last_login_ip",label:"最近登录 IP",labelKey:"resource-domain:platform.lastLoginIp",render:r=>r.last_login_ip || "—"},
+      {key:"last_login_ip",label:"最近登录 IP",labelKey:"resource-domain:platform.lastLoginIp",render:r=><div>{r.last_login_ip || "—"}{locationText(r.last_login_location)&&<p className="text-xs text-muted-foreground">{locationText(r.last_login_location)}</p>}</div>},
       {key:"last_login_at",label:"最后登录时间",labelKey:"resource-domain:platform.lastLoginAt",sortable:true,render:r=>r.last_login_at?new Date(r.last_login_at).toLocaleString():"—"},
       {key:"created_at",label:"注册时间",labelKey:"resource-domain:platform.registeredAt",sortable:true,render:r=>r.created_at?new Date(r.created_at).toLocaleString():"—"}],
     toolbar: { create: false, import: false, export: false },
+    footerSummary: data => <LocationAttribution names={data.location_sources} />,
     actions: [view, edit], empty: "暂无平台用户", emptyKey: "resource-domain:platform.noUsers",
   },
   workspaces: {
@@ -113,6 +117,15 @@ const forms: Record<string, FormConfig<Row>> = {
     {key:"session_access_minutes",label:"Access validity (minutes)",labelKey:"resource-domain:platform.sessionAccessMinutes",type:"number",required:true,min:1,helpKey:"resource-domain:platform.sessionLifetimesHelp"},
     {key:"session_refresh_days",label:"Refresh validity (days)",labelKey:"resource-domain:platform.sessionRefreshDays",type:"number",required:true,min:1,helpKey:"resource-domain:platform.sessionLifetimesHelp"},
     {key:"session_auto_renew",label:"Renew while active",labelKey:"resource-domain:platform.sessionAutoRenew",type:"switch",helpKey:"resource-domain:platform.sessionAutoRenewHelp"},
+  ]},
+{title:"IP location",titleKey:"security:geoip.settings",group:"geoip",groupKey:"security:geoip.settings",fields:[
+    {key:"geoip_enabled",label:"Locate sign-in addresses",labelKey:"security:geoip.enable",type:"switch",span:2,helpKey:"security:geoip.enableHelp"},
+    {key:"geoip_help",label:"About",labelKey:"security:geoip.settings",type:"custom",span:2,render:()=><GeoipSettingsHelp/>},
+    {key:"geoip_update_hours",label:"Check for updates every (hours)",labelKey:"security:geoip.updateHours",type:"number",required:true,min:1,max:720,helpKey:"security:geoip.updateHoursHelp"},
+    {key:"login_history_days",label:"Keep sign-in history (days)",labelKey:"security:geoip.historyDays",type:"number",required:true,min:1,max:3650,helpKey:"security:geoip.historyDaysHelp"},
+    {key:"geoip_maxmind_account",label:"MaxMind account ID",labelKey:"security:geoip.maxmindAccount",type:"text",helpKey:"security:geoip.maxmindHelp"},
+    {key:"geoip_maxmind_key",label:"MaxMind license key",labelKey:"security:geoip.maxmindKey",type:"secret",stored:"geoip_has_maxmind_key",replaceOnEdit:true,required:d=>!!d.geoip_maxmind_account&&!d.geoip_has_maxmind_key},
+    {key:"geoip_ip2location_token",label:"IP2Location download token",labelKey:"security:geoip.ip2locationToken",type:"secret",stored:"geoip_has_ip2location_token",replaceOnEdit:true,helpKey:"security:geoip.ip2locationHelp"},
   ]},
   {title:"Capacity and execution",titleKey:"resource-domain:platform.resourceLimits.title",group:"resources",groupKey:"resource-domain:platform.resourceLimits.title",fields:[{key:"resource_limits",label:"Resource limits",labelKey:"resource-domain:platform.resourceLimits.title",type:"custom",span:2,render:props=><PlatformResourceLimits {...props} draft={props.draft as Record<string,unknown>} onPatch={props.onPatch} />} ]},
 {title:"Agent conversations",titleKey:"resource-domain:platform.conversationPolicy",group:"Agent conversations",groupKey:"resource-domain:platform.conversationPolicy",fields:[
@@ -249,10 +262,10 @@ export function Platform({ identity, reload, headerActions }: { identity: Identi
     {item === "monitor" && <div className="shrink-0 px-4 pt-3 md:hidden"><DropdownMenu key={route.id}><DropdownMenuTrigger asChild><Button variant="outline" className="min-h-11 w-full justify-between"><span className="min-w-0 truncate">{serverNodes ? commonText("resource-domain:platform.serverNodes") : commonText(`resource-domain:monitor.${route.id ?? "server-nodes"}`)}</span><ChevronDown className="size-4 shrink-0" /></Button></DropdownMenuTrigger><DropdownMenuContent align="start" collisionPadding={8} className="max-h-[60dvh] w-[min(24rem,calc(100vw-2rem))] overflow-y-auto">{["server-nodes","scheduler",...monitorSections,"activity"].map(section=><DropdownMenuItem key={section} asChild><a className="min-h-11 whitespace-normal break-words" aria-current={(route.id??"server-nodes")===section?"page":undefined} href={href({workspace:"_platform",item:"monitor",id:section,mode:"view"},{})} onClick={event=>{if(event.button||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();navigate({workspace:"_platform",item:"monitor",id:section,mode:"view"},{});}}>{commonText(section==="server-nodes"?"resource-domain:platform.serverNodes":`resource-domain:monitor.${section}`)}</a></DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu></div>}
     <div className={`flex ${item === "settings" ? "min-h-96" : "min-h-0"} flex-1 flex-col md:flex-row`}>
       {item === "monitor" && <nav data-menu aria-label={commonText("resource-domain:monitor.title")} className="hidden w-48 shrink-0 flex-col gap-1 overflow-auto border-r p-3 md:flex">
-        {["server-nodes", "scheduler", ...monitorSections, "activity"].map(section => <a key={section} className={`rounded px-3 py-2 text-sm ${(route.id ?? "server-nodes") === section ? "bg-accent font-medium" : "text-muted-foreground hover:bg-accent/50"}`} aria-current={(route.id ?? "server-nodes") === section ? "page" : undefined} href={href({workspace:"_platform",item:"monitor",id:section,mode:"view"},{})} onClick={event=>{if(event.button||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();navigate({workspace:"_platform",item:"monitor",id:section,mode:"view"},{});}}>{commonText(section === "server-nodes" ? "resource-domain:platform.serverNodes" : `resource-domain:monitor.${section}`)}</a>)}
+        {["server-nodes", "scheduler", ...monitorSections, "geoip", "logins", "activity"].map(section => <a key={section} className={`rounded px-3 py-2 text-sm ${(route.id ?? "server-nodes") === section ? "bg-accent font-medium" : "text-muted-foreground hover:bg-accent/50"}`} aria-current={(route.id ?? "server-nodes") === section ? "page" : undefined} href={href({workspace:"_platform",item:"monitor",id:section,mode:"view"},{})} onClick={event=>{if(event.button||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();navigate({workspace:"_platform",item:"monitor",id:section,mode:"view"},{});}}>{commonText(section === "server-nodes" ? "resource-domain:platform.serverNodes" : `resource-domain:monitor.${section}`)}</a>)}
       </nav>}
     <main className="flex min-h-0 min-w-0 flex-1 flex-col p-5">
-      {item === "monitor" ? serverNodes ? <PlatformServerNodes /> : route.id === "activity" ? <PlatformActivity /> : route.id === "scheduler" ? <PlatformScheduler /> : <PlatformMonitor key={route.id ?? "database"} section={route.id ?? "database"} /> : route.mode === "list" && item !== "settings" ? <ResourceTable key={item} config={lists[item]!} workspace="_platform" permissions={permissions} />
+      {item === "monitor" ? serverNodes ? <PlatformServerNodes /> : route.id === "activity" ? <PlatformActivity /> : route.id === "logins" ? <PlatformLogins /> : route.id === "geoip" ? <PlatformGeoip /> : route.id === "scheduler" ? <PlatformScheduler /> : <PlatformMonitor key={route.id ?? "database"} section={route.id ?? "database"} /> : route.mode === "list" && item !== "settings" ? <ResourceTable key={item} config={lists[item]!} workspace="_platform" permissions={permissions} />
         : <div className="min-h-0 space-y-8 overflow-auto"><ResourceForm key={`${item}/${route.id}/${route.mode}`} config={form} workspace="_platform" permissions={permissions} editInPlace={item === "settings"}
           onSaved={() => { if (item === "settings") {toast.success(commonText("resource-domain:platform.saved")); window.dispatchEvent(new Event(FOOTER_UPDATED));} reload(); }} /></div>}
     </main>

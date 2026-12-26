@@ -75,6 +75,7 @@ docker compose exec ferry cat /data/setup-token
 | `FERRY_MASTER_KEY_PREVIOUS` | 選填，以逗號分隔的舊主金鑰，僅用於解密輪替前寫入的值；格式錯誤時會拒絕啟動 |
 | 平台設定 → 存取網址 | 選填的主要公開網址和預覽根網域；主控台接受任何可連線的 IP 或網域，仍需登入與權限 |
 | `FERRY_TRUSTED_PROXIES` | 受信任代理的 CIDR，決定登入 IP 等紀錄是否採信轉送標頭 |
+| `FERRY_GEOIP_URL_<NAME>` | 公開位址無法連線時，IP 定位庫的自有下載位址。`<NAME>` 為 `DBIP`、`IP2REGION_V4`、`IP2REGION_V6`、`GEOLITE2` 或 `IP2LOCATION`；檔案壓縮格式與原提供者一致 |
 | `FERRY_REDIS_URL` | 選填的 Redis 連線，顯示於系統監控 |
 | `FERRY_NATS_URL` | 選填的 NATS JetStream 連線，用於多執行個體節點通訊 |
 

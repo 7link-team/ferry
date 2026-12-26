@@ -11,6 +11,8 @@ export interface Envelope<T> {
   coverage?: unknown;
   series?: T[];
   has_more?: boolean;
+  /** IP location databases used for the rows, to be credited beside them. */
+  location_sources?: string[];
   items: T[];
   total: number;
   page: number;

@@ -50,16 +50,12 @@ pub(crate) async fn revoke_all(
 }
 
 /// Sessions still able to act: access not expired, or a live refresh grant.
-pub(crate) async fn active(
-    conn: &impl ConnectionTrait,
-    user_id: Id,
-    current: Id,
-) -> Result<Vec<Value>> {
+pub(crate) async fn active(s: &AppState, user_id: Id, current: Id) -> Result<Vec<Value>> {
     let now = db::now();
     let rows = sessions::Entity::find()
         .filter(sessions::Column::UserId.eq(i64::from(user_id)))
         .order_by_desc(sessions::Column::SeenAt)
-        .all(conn)
+        .all(&s.db)
         .await?;
     let renewable: std::collections::HashSet<i64> = session_refresh_tokens::Entity::find()
         .filter(
@@ -67,7 +63,7 @@ pub(crate) async fn active(
                 .is_in(rows.iter().map(|row| row.id).collect::<Vec<_>>()),
         )
         .filter(session_refresh_tokens::Column::ExpiresAt.gt(now))
-        .all(conn)
+        .all(&s.db)
         .await?
         .into_iter()
         .map(|grant| grant.session_id)
@@ -78,6 +74,7 @@ pub(crate) async fn active(
         .map(|row| {
             json!({
                 "id": Id::from(row.id),
+                "location": s.geoip.locate_text(&row.ip),
                 "ip": row.ip,
                 "user_agent": row.user_agent,
                 "created_at": row.created_at,
@@ -89,8 +86,10 @@ pub(crate) async fn active(
 }
 
 pub async fn list(State(s): State<AppState>, account: Account) -> Result<Json<Value>> {
-    let items = active(&s.db, account.user.id, account.session_id).await?;
-    Ok(Json(json!({ "items": items })))
+    let items = active(&s, account.user.id, account.session_id).await?;
+    Ok(Json(
+        json!({ "items": items, "location_sources": s.geoip.sources() }),
+    ))
 }
 
 /// Signs one device out; the caller's own session is refused.

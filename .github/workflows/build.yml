@@ -458,6 +458,7 @@ jobs:
         run: |
           sudo apt-get install -y redis-server
           python3 .github/scripts/annotate-failures.py --run node e2e/account/test-login-guard-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/account/test-login-location.mjs
           python3 .github/scripts/annotate-failures.py --run node e2e/platform/test-platform-activity-ui.mjs
           python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-theme-entry-ui.mjs
           python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-alpha2-ux-ui.mjs
@@ -574,6 +575,7 @@ jobs:
           python3 .github/scripts/annotate-failures.py --run node e2e/hosts/test-host-workspace.mjs
           python3 .github/scripts/annotate-failures.py --run node e2e/hosts/test-host-key-ui.mjs
           python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-row-actions-ui.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/account/test-login-location-ui.mjs
           python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-table-layout-ui.mjs
           python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-list-fill-ui.mjs
           python3 .github/scripts/annotate-failures.py --run node e2e/workspace/test-knowledge-ui.mjs

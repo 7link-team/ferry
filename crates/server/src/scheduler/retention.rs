@@ -32,6 +32,14 @@ pub async fn prune(s: &AppState) -> Result<()> {
         ),
         ("scheduler runs", Box::pin(prune_scheduler_runs(s))),
         (
+            "sign-in history",
+            Box::pin(crate::accounts::logins::prune(s)),
+        ),
+        (
+            "IP location updates",
+            Box::pin(crate::geoip::history::prune(s)),
+        ),
+        (
             "alert events",
             Box::pin(crate::notifications::alerts::prune(s)),
         ),

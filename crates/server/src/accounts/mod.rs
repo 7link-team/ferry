@@ -4,6 +4,7 @@ pub(crate) mod api_tokens;
 pub(crate) mod auth;
 pub(crate) mod conversation_policy;
 pub(crate) mod login_guard;
+pub(crate) mod logins;
 pub(crate) mod mail;
 pub(crate) mod otp;
 pub(crate) mod password;
