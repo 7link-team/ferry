@@ -18,6 +18,7 @@ export const SYSTEMS = {
   'clients/test-desktop-windows.mjs': ['win32'],
   'clients/test-windows-installer.ps1': ['win32'],
   'clients/test-ios-client.mjs': ['darwin'],
+  'cluster/test-node-plan.mjs': ['linux'],
   'hosts/test-runner-install.py': ['darwin', 'linux'],
   'hosts/test-runner.sh': ['darwin', 'linux'],
   'pipelines/test-pipeline-classification.py': ['darwin', 'linux'],
@@ -25,7 +26,7 @@ export const SYSTEMS = {
 
 /** Tools beyond Node, Python and the built programs. */
 export const NEEDS = {
-  docker: ['cluster/test-backends.sh', 'cluster/test-cluster-dependencies.py', 'deployments/test-compose-storage.py', 'deployments/test-deployments.sh', 'deployments/test-ha-topologies.py', 'deployments/test-pxc-swarm.py', 'hosts/test-ssh.sh', 'pipelines/test-pipelines.sh', 'workflows/test-sandbox-container.py', 'clients/smoke-server-image.mjs'],
+  docker: ['cluster/test-backends.sh', 'cluster/test-cluster-dependencies.py', 'cluster/test-node-plan.mjs', 'deployments/test-compose-storage.py', 'deployments/test-deployments.sh', 'deployments/test-ha-topologies.py', 'deployments/test-pxc-swarm.py', 'hosts/test-ssh.sh', 'pipelines/test-pipelines.sh', 'workflows/test-sandbox-container.py', 'clients/smoke-server-image.mjs'],
 };
 
 /**
@@ -57,6 +58,7 @@ export const BY_NAME = {
   'agents/probe-chat-performance.mjs': account,
   'agents/test-chat.mjs': account,
   'agents/test-native-session-import.mjs': account,
+  'cluster/test-node-plan.mjs': 'needs root and a computer that is not a cluster host',
   'pipelines/test-build-ui-mutation.py': edits,
   'pipelines/test-pipeline-mutations.py': edits,
   'platform/test-resource-policy.mjs': 'moves several gigabytes and takes long',

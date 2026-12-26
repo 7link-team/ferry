@@ -535,6 +535,7 @@ mod tests {
                 supports_agent_reconnect: false,
                 supports_native_sessions: false,
                 supports_agent_tree: false,
+                supports_cluster: false,
             })
             .unwrap();
             let expected = crate::i18n::Message::new("runnerExtra.protocolMismatch")
@@ -631,6 +632,7 @@ mod tests {
             supports_agent_reconnect: false,
             supports_native_sessions: false,
             supports_agent_tree: false,
+            supports_cluster: false,
         })
         .unwrap();
         tokio::time::timeout(

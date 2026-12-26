@@ -18,6 +18,7 @@
 // of concurrent sessions. Revisit only if that stops being true.
 
 pub mod agent;
+pub mod cluster;
 pub mod contribution;
 pub mod release;
 pub mod resources;
@@ -104,6 +105,9 @@ pub struct Hello {
     /// Lists and reads the CLIs' own sessions on the host (`SessionKind::NativeSessions`).
     #[serde(default)]
     pub supports_native_sessions: bool,
+    /// Understands `Control::ClusterPlan` and can carry it out on this host.
+    #[serde(default)]
+    pub supports_cluster: bool,
     /// The host's own IANA time zone as detected by the runner; empty if unknown.
     #[serde(default)]
     pub timezone: String,
@@ -155,6 +159,10 @@ pub enum Control {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resource_policy: Option<resources::ResourcePolicy>,
     },
+    /// What this host of a Ferry cluster has to run, only for runners that
+    /// announced `supports_cluster`. Answered by `Report::ClusterStatus`;
+    /// repeating the current plan just asks for that answer.
+    ClusterPlan { plan: Box<cluster::Plan> },
     /// Refused for good: wrong protocol version, bad token, unknown key. The
     /// runner reports this and stops rather than retrying forever.
     Rejected { reason: String },
@@ -197,6 +205,11 @@ pub enum Report {
         error: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<SystemMessage>,
+    },
+    /// Sent only on a connection that delivered a `Control::ClusterPlan`,
+    /// which is how a server shows that it knows this frame.
+    ClusterStatus {
+        status: cluster::Status,
     },
 }
 
@@ -525,6 +538,7 @@ mod tests {
             !hello.supports_agent_tree
                 && !hello.supports_agent_steer
                 && !hello.supports_agent_reconnect
+                && !hello.supports_cluster
         );
     }
 
@@ -553,6 +567,7 @@ mod tests {
             supports_agent_steer: false,
             supports_agent_reconnect: false,
             supports_native_sessions: false,
+            supports_cluster: false,
             timezone: "Asia/Shanghai".into(),
         };
         let text = serde_json::to_string(&hello).unwrap();
@@ -656,6 +671,9 @@ mod tests {
                 session: "a1b2".into(),
                 error: "拨号失败".into(),
                 message: None,
+            },
+            Report::ClusterStatus {
+                status: Default::default(),
             },
         ] {
             let text = serde_json::to_string(&frame).unwrap();

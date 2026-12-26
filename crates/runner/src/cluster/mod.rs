@@ -1,0 +1,293 @@
+//! This host's part of a Ferry cluster. The server only hands over a plan and
+//! reads the status; the plan is kept and carried out here, by one task that
+//! depends on no connection.
+
+mod container;
+mod executor;
+mod host;
+mod journal;
+pub(crate) mod local;
+
+use ferry_protocol::cluster::{Phase, Plan, Refusal, Status};
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+use tokio::sync::{mpsc, oneshot, watch};
+
+type Reply = oneshot::Sender<(Status, Result<(), String>)>;
+
+enum Command {
+    Plan(Box<Plan>, Reply),
+    Status(Reply),
+    Resume(Reply),
+    Rollback(Reply),
+}
+
+impl Command {
+    /// Where to answer, and which plan the answer is about.
+    fn split(self) -> (Reply, Option<(String, u64)>) {
+        match self {
+            Self::Plan(plan, reply) => (reply, Some((plan.cluster_id, plan.generation))),
+            Self::Status(reply) | Self::Resume(reply) | Self::Rollback(reply) => (reply, None),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct View {
+    /// The journal has been read.
+    loaded: bool,
+    status: Status,
+    plan: Option<Arc<Plan>>,
+}
+
+impl View {
+    fn busy(&self) -> bool {
+        matches!(self.status.phase, Some(Phase::Applying | Phase::Reverting))
+    }
+}
+
+/// What the executor lets others see and ask while it is at work.
+struct Shared {
+    view: watch::Sender<View>,
+    /// Generation whose application is to be undone; 0 for none. Bound to a
+    /// generation so that a late request cannot hit the next plan.
+    rollback: AtomicU64,
+}
+
+impl Shared {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            view: watch::Sender::new(View::default()),
+            rollback: AtomicU64::new(0),
+        })
+    }
+
+    fn publish(&self, status: Status, plan: Option<Arc<Plan>>) {
+        self.view.send_if_modified(|view| {
+            let changed = view.status != status || !view.loaded;
+            *view = View {
+                loaded: true,
+                status,
+                plan,
+            };
+            changed
+        });
+    }
+
+    fn status(&self) -> Status {
+        self.view.borrow().status.clone()
+    }
+
+    fn rollback_asked(&self, generation: u64) -> bool {
+        self.rollback.load(Ordering::Acquire) == generation
+    }
+
+    fn forget_rollback(&self) {
+        self.rollback.store(0, Ordering::Release);
+    }
+}
+
+/// The way to the executor for the control connection and local commands.
+#[derive(Clone)]
+pub(crate) struct Cluster {
+    commands: mpsc::UnboundedSender<Command>,
+    shared: Arc<Shared>,
+    supported: bool,
+}
+
+impl Cluster {
+    fn new(supported: bool) -> (Self, mpsc::UnboundedReceiver<Command>) {
+        let (commands, inbox) = mpsc::unbounded_channel();
+        let cluster = Self {
+            commands,
+            shared: Shared::new(),
+            supported,
+        };
+        (cluster, inbox)
+    }
+
+    /// Starts the executor, which first finishes what an earlier process left.
+    /// Cluster hosts are Linux with the runner as a root service: container
+    /// files belong to the users of the containers.
+    pub(crate) fn start(state_dir: &Path) -> Self {
+        #[cfg(target_os = "linux")]
+        let supported = unsafe { libc::geteuid() } == 0;
+        #[cfg(not(target_os = "linux"))]
+        let supported = false;
+        let (cluster, inbox) = Self::new(supported);
+        if supported {
+            let (dir, shared) = (state_dir.join("cluster"), cluster.shared.clone());
+            let handle = cluster.clone();
+            tokio::spawn(async move {
+                if let Err(error) = serve(&dir, handle, shared.clone(), inbox).await {
+                    let error = format!("集群执行器无法启动：{error:#}");
+                    tracing::error!("{error}");
+                    let status = Status {
+                        error: Some(error),
+                        ..Default::default()
+                    };
+                    shared.publish(status, None);
+                }
+            });
+        }
+        cluster
+    }
+
+    pub(crate) fn supported(&self) -> bool {
+        self.supported
+    }
+
+    /// Takes on a plan, or reports about it if it is the current one. A plan
+    /// that is not taken on comes back as `refused`.
+    pub(crate) async fn plan(&self, plan: Plan) -> Status {
+        let (cluster_id, generation) = (plan.cluster_id.clone(), plan.generation);
+        let refuse = |mut status: Status, reason: &str| {
+            status.refused = Some(Refusal {
+                cluster_id: cluster_id.clone(),
+                generation,
+                reason: reason.into(),
+            });
+            status
+        };
+        let view = self.shared.view.borrow().clone();
+        if view.busy() {
+            // The executor answers only between two plans.
+            return if view.plan.as_deref() == Some(&plan) {
+                view.status
+            } else {
+                refuse(view.status, "上一个计划仍在执行")
+            };
+        }
+        let answer = self.ask(|reply| Command::Plan(Box::new(plan), reply)).await;
+        answer.map_or_else(
+            |reason| refuse(self.shared.status(), &reason),
+            |(status, _)| status,
+        )
+    }
+
+    /// The outer error means that there is no executor to answer.
+    async fn ask(
+        &self,
+        command: impl FnOnce(Reply) -> Command,
+    ) -> Result<(Status, Result<(), String>), String> {
+        let missing = "此主机不能运行集群：需要 Linux，且代理以 root 系统服务运行";
+        let (reply, answer) = oneshot::channel();
+        self.commands
+            .send(command(reply))
+            .map_err(|_| missing.to_owned())?;
+        answer.await.map_err(|_| missing.to_owned())
+    }
+
+    /// Resolves with every new status. Only ever changes on a cluster host.
+    pub(crate) fn watch(&self) -> Watch {
+        let mut changes = self.shared.view.subscribe();
+        changes.mark_unchanged();
+        Watch(changes)
+    }
+
+    /// Waits until no plan is being carried out.
+    pub(crate) async fn settled(&self) {
+        if self.supported {
+            let mut view = self.shared.view.subscribe();
+            let _ = view.wait_for(|view| view.loaded && !view.busy()).await;
+        }
+    }
+}
+
+/// For local commands, which arrive over a Unix socket.
+#[cfg_attr(not(unix), allow(dead_code))]
+impl Cluster {
+    /// The latest status, checked again unless a plan is being carried out.
+    async fn status(&self) -> (Status, Result<(), String>) {
+        if self.shared.view.borrow().busy() {
+            return (self.shared.status(), Ok(()));
+        }
+        self.answer(Command::Status).await
+    }
+
+    async fn resume(&self) -> (Status, Result<(), String>) {
+        if self.shared.view.borrow().busy() {
+            return (self.shared.status(), Err("计划正在执行，无需继续".into()));
+        }
+        self.answer(Command::Resume).await
+    }
+
+    /// Undoes a plan that is under way or failed, never a completed one.
+    async fn rollback(&self) -> (Status, Result<(), String>) {
+        let status = self.shared.status();
+        match status.phase {
+            Some(Phase::Applying) => {
+                self.shared
+                    .rollback
+                    .store(status.generation, Ordering::Release);
+                let mut view = self.shared.view.subscribe();
+                let _ = view
+                    .wait_for(|view| view.status.phase != Some(Phase::Applying))
+                    .await;
+                let status = self.shared.status();
+                let result = match status.phase {
+                    Some(Phase::Committed) => Err("计划已先一步完成，没有退回".into()),
+                    _ => Ok(()),
+                };
+                (status, result)
+            }
+            Some(Phase::Reverting) => (status, Ok(())),
+            _ => self.answer(Command::Rollback).await,
+        }
+    }
+
+    async fn answer(&self, command: fn(Reply) -> Command) -> (Status, Result<(), String>) {
+        let answer = self.ask(command).await;
+        answer.unwrap_or_else(|reason| (self.shared.status(), Err(reason)))
+    }
+}
+
+pub(crate) struct Watch(watch::Receiver<View>);
+
+impl Watch {
+    pub(crate) async fn changed(&mut self) -> Status {
+        // The sender lives as long as the `Cluster` this came from.
+        if self.0.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+        self.0.borrow_and_update().status.clone()
+    }
+}
+
+async fn serve(
+    dir: &Path,
+    cluster: Cluster,
+    shared: Arc<Shared>,
+    inbox: mpsc::UnboundedReceiver<Command>,
+) -> anyhow::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    // Two runners on one state directory must not both work on the host. The
+    // lock ends with the process, however it ends.
+    let lock = std::fs::File::create(dir.join("lock"))?;
+    while let Err(error) = lock.try_lock() {
+        tracing::warn!(%error, "另一个代理进程正在使用集群目录，等待它结束");
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+    #[cfg(unix)]
+    local::listen(dir, cluster)?;
+    #[cfg(not(unix))]
+    drop(cluster);
+    let docker = host::Docker::new(dir)?;
+    executor::Executor::new(dir.to_owned(), docker, shared, Duration::from_secs(1))
+        .run(inbox)
+        .await;
+    Ok(())
+}
+
+#[cfg(test)]
+mod fixture;
+#[cfg(test)]
+mod tests;

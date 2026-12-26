@@ -7,6 +7,7 @@
 
 mod agent;
 mod cli;
+mod cluster;
 mod enrollment;
 mod exec_stream;
 #[cfg(windows)]
@@ -34,6 +35,9 @@ fn main() -> anyhow::Result<()> {
                 .unwrap_or_else(|_| "ferry_runner=info".into()),
         )
         .init();
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("cluster")) {
+        return cluster::local::dispatch();
+    }
     if service::dispatch()? {
         return Ok(());
     }

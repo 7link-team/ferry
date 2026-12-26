@@ -76,6 +76,7 @@ async fn connect_runner(
         supports_agent_reconnect: false,
         supports_native_sessions: false,
         supports_agent_tree: false,
+        supports_cluster: false,
     };
     socket
         .send(WsMessage::Text(

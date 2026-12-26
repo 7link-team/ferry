@@ -77,3 +77,21 @@ fn default_service_resolution_preserves_legacy_identity_and_prefers_new_installa
     std::fs::write(current.join("service.json"), "{}").unwrap();
     assert!(status(&[]).starts_with("ferry-runner-agent:"));
 }
+
+#[test]
+fn cluster_commands_need_the_running_service_but_status_reads_without_it() {
+    let state = tempfile::tempdir().unwrap();
+    let run = |action: &str| {
+        Command::new(env!("CARGO_BIN_EXE_ferry-runner"))
+            .args(["cluster", action, "--state-dir"])
+            .arg(state.path())
+            .output()
+            .unwrap()
+    };
+    let status = run("status");
+    assert!(status.status.success());
+    assert!(String::from_utf8_lossy(&status.stdout).contains(r#""generation": 0"#));
+    for action in ["resume", "rollback"] {
+        assert!(!run(action).status.success(), "{action}");
+    }
+}

@@ -601,6 +601,12 @@ jobs:
           python3 .github/scripts/annotate-failures.py --run node e2e/pipelines/test-pipeline-run-detail-ui.mjs
           python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-select-refresh-ui.mjs
           python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-crud-layout-ui.mjs
+      - name: Cluster node plans on real Docker
+        if: matrix.harness == 'runner' && matrix.round == 'all'
+        run: >-
+          python3 .github/scripts/annotate-failures.py --run
+          sudo env "PATH=$PATH" "FERRY_TEST_IMAGE=$FERRY_TEST_IMAGE" FERRY_TEST_RESTART_DOCKER=1
+          node e2e/cluster/test-node-plan.mjs
       - name: Pipeline environments and classification acceptance
         if: matrix.harness == 'pipelines'
         run: python3 e2e/pipelines/test-pipeline-classification.py
