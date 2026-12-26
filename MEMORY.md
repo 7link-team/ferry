@@ -230,6 +230,7 @@
 | T139 | 待验证（2026-12-27 已合入 main fb1110ea，未部署） | 先截断后脱敏，截断处可能残留半截真实目录 | 只影响未开放的 worktree 会话，开放前必须修；截断应在脱敏后或对边界做保护。来源：T135 设计 在 fix/clip-redaction（工作树 .claude/worktrees/clip-redaction，基于 ee73fa65）修复，未提交。 代码已完成并经主代理审阅（服务端按 8 KiB 裁剪位置识别标记并清理两侧，含 JSON 转义与旧 Runner），Rust 测试待跑。 Rust 测试通过：服务端 conversations 231/231（忽略 1），Runner agent 91/91（忽略 10）；日志 codex-1226/b-tests/。  |
 | T140 | 待处理（复杂度 2 / 优先级 3） | SQLite 下偶发约 1–2 秒停顿，读写同时变慢 | P0、P1 延迟测试中均出现，改造前已有。先记录停顿时刻与后台任务、检查点、磁盘同步的对应关系，再定方案；若涉及降低写入同步级别（断电可能丢最近提交），须用户决定 2026-12-27：独立写入测试 60 秒约 4300 次，最慢 30 ms，排除磁盘；怀疑 Ferry 自身占住 SQLite 唯一连接。 |
 | T141 | 进行中（用户 2026-12-27；复杂度 5 / 优先级 4） | 深入对比 Orca，把可用的代码逻辑吸收进 Ferry | 要求：不生搬硬套，按 Ferry 架构融合或优化。Orca 为 MIT，本地快照 027080d（mobile-research/orca-src）；直接移植的代码须保留版权声明，只借鉴思路的不需要。步骤：T127 P1 收尾 → 分领域对比（会话、终端视图、排队与插话、工作树与审查、远程连接、智能体状态）→ 每项给出 采用/改造/不采用 及理由 → 实施并验收。移动端相关结论交 App 任务，不直接改 mobile/ |
+| T142 | 进行中（复杂度 2 / 优先级 5） | main 的容器镜像构建失败（fb1110ea，51977792569），会挡住镜像发布 | 镜像内测试跑在 overlay 上，Runner 按设计拒绝在其上回收工作树（cross_volume）；另有 1 项需要 Git ≥2.45。修复：测试临时目录改到构建缓存所在磁盘，旧 Git 明确跳过该项；分支 fix/container-tests，CI 51980371140 验证中 |
 | T77 | 待验证（已发布，等用户部署生产+升级 Runner） | 发版 v0.17.1-alpha | v0.17.0-alpha 未发布(tag 6a5be59d)；v0.17.1-alpha=93c8f5c9 已发布：标签流水线 48444238456/Server container 48444238479 绿，31 资产，latest.json 5 平台均带签名，runner-update.json 5 目标+sig；已合回本地 main bac20096；下一步：用户部署生产并升级 Runner→复查 T84 |
 
 ## Active task: foreground conversation recovery (2026-11-24)
