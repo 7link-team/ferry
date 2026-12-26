@@ -204,7 +204,7 @@
 | T105-H | 待处理（复杂度 3 / 优先级 3） | 不依赖 Ferry 的离线恢复 | 第四阶段 |
 | T105-I | 待处理（复杂度 3 / 优先级 5） | 三台真实机器逐台断电验收 | 第四阶段，届时需要三台测试机 |
 | T105-O | 待处理（用户 2026-12-27 确认加入；复杂度 4 / 优先级 4） | 在现有 Ferry 网页上部署新集群：选目标机器，由 Ferry 远程执行安装和加入命令，显示进度和结果 | 复用 `cluster start` / `--join`，不另做安装逻辑；新集群仍从第一台起自管。界面设计须先过评审。排在数据库三份与人工切换之后 |
-| T105-P | 进行中：方案第 2 稿复审（复杂度 5 / 优先级 5） | 服务端直连，替代 NATS：租约表、控制连接、每会话一条连接 | docs/design/ferry-cluster-bootstrap.md 第 7 节“服务端互连的实现”。第 1 稿独立评审不通过（数据库中断丢归属、缺本机回环、套接字权限、移除成员的连接），已改。复审通过后编码。编码前先对齐 main，并纳入 feat/live-delivery 的 conversation.changed 主题 |
+| T105-P | 进行中：方案已通过，编码中（复杂度 5 / 优先级 5） | 服务端直连，替代 NATS：租约表、控制连接、每会话一条连接 | docs/design/ferry-cluster-bootstrap.md 第 7 节“服务端互连的实现”。第 1 稿独立评审不通过（数据库中断丢归属、缺本机回环、套接字权限、移除成员的连接）；第 2 稿有条件通过，7 项修改已并入第 3 稿。先对齐 main 再编码，并纳入 feat/live-delivery 的 conversation.changed 主题 |
 | T105-Q | 待处理（复杂度 5 / 优先级 5） | 文件存两份，替代 S3；完成后备用服务端才能开始工作 | docs/design/ferry-cluster-bootstrap.md 第 7 节。依赖 T105-P |
 | T106 | 待验证（v0.20.0-alpha 已上线，待用户验收） | 所有列表操作列统一：查看/编辑/克隆/删除；详情页编辑+克隆；编辑页取消+保存 | 设计与例外表 docs/superpowers/specs/2026-12-25-list-actions-design.md；克隆=打开创建表单并按 id 预填，不带 id/密钥（用户已确认此定义）；智能体/模型新增删除（被引用 409）；守护测试 standard-actions.test.ts，浏览器 test-standard-actions-ui.mjs（8 类资源真实克隆）+list-fill/templates/maintenance/workspace-admin/platform/crud-detail 通过 |
 | T107 | 待验证（v0.20.0-alpha 已上线，待用户验收） | 平台管理员重置平台用户密码，查看/维护其个人资料与登录安全 | 改邮箱/密码/关二步验证需管理员本人密码；重置后退出全部设备并作废令牌；审计不含密码；Rust 5 例、前端 4 例、浏览器真实登录验证 |
