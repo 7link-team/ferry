@@ -539,6 +539,151 @@ fn pi_agent_end_preserves_final_text_and_failed_outcomes() {
     assert!(validate(&r).is_err());
 }
 
+#[test]
+fn codex_startup_refusals_retry_only_before_the_prompt() {
+    use ferry_protocol::agent::FailureCause;
+
+    for (resume, failed_id) in [(false, 0), (false, 1), (true, 1), (false, 2)] {
+        let mut req = request(Runtime::Codex);
+        req.native_session_id = resume.then(|| "thread-a".into());
+        let mut p = protocol::Protocol::new(req, "startup".into());
+        if failed_id >= 1 {
+            p.receive(json!({"id":0,"result":{}})).unwrap();
+        }
+        if failed_id == 2 {
+            p.receive(json!({"id":1,"result":{"thread":{"id":"thread-a"}}}))
+                .unwrap();
+        }
+        let error = json!({"id":failed_id,"error":{
+            "code":-32001,"message":"Server overloaded; retry later."
+        }});
+        if failed_id < 2 {
+            for _ in 0..2 {
+                let step = p.receive(error.clone()).unwrap();
+                assert!(step.retry_startup);
+                assert!(step.done.is_none());
+            }
+        }
+        let step = p.receive(error).unwrap();
+        assert!(!step.retry_startup);
+        assert_eq!(step.done, Some(Outcome::Failed));
+        assert_eq!(p.cause, Some(FailureCause::CliBusy));
+    }
+}
+
+#[test]
+fn claude_api_failures_are_scoped_and_never_publish_the_diagnostic() {
+    use ferry_protocol::agent::FailureCause;
+
+    for (fields, parent, expected) in [
+        (
+            json!({"api_error":"no_credential"}),
+            None,
+            FailureCause::SignInRequired,
+        ),
+        (
+            json!({"apiErrorStatus":403}),
+            None,
+            FailureCause::OrganisationDenied,
+        ),
+        (
+            json!({"api_error_status":401,"api_error":"provider_credentials"}),
+            None,
+            FailureCause::GatewayDenied,
+        ),
+        (
+            json!({"api_error_status":401,"apiErrorType":"upstream_error"}),
+            None,
+            FailureCause::UpstreamError,
+        ),
+        (
+            json!({"api_error_status":403}),
+            Some("subagent"),
+            FailureCause::SubagentError,
+        ),
+    ] {
+        let mut p = protocol::Protocol::new(request(Runtime::Claude), "errors".into());
+        p.receive(json!({"type":"control_response","response":{"request_id":"initialize","subtype":"success"}})).unwrap();
+        p.receive(json!({"type":"system","subtype":"api_retry","error_status":401}))
+            .unwrap();
+        let mut assistant = json!({
+            "type":"assistant","session_id":"session-a","is_api_error_message":true,
+            "error":"authentication_failed","parent_tool_use_id":parent,
+            "message":{"content":[{"type":"text","text":"Not logged in. https://example.invalid/private"}]}
+        });
+        assistant
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let step = p.receive(assistant).unwrap();
+        assert!(step.done.is_none());
+        assert!(
+            !serde_json::to_string(&step.events)
+                .unwrap()
+                .contains("example.invalid")
+        );
+        assert_eq!(p.receive(json!({"type":"result","session_id":"session-a","subtype":"error_during_execution","is_error":true})).unwrap().done, Some(Outcome::Failed));
+        assert_eq!(p.cause, Some(expected));
+    }
+}
+
+#[test]
+fn claude_limits_win_over_the_general_status() {
+    use ferry_protocol::agent::FailureCause;
+
+    for (status, text, expected) in [
+        (400, "Prompt is too long", FailureCause::ContextTooLong),
+        (400, "Credit balance is too low", FailureCause::UsageLimit),
+        (
+            429,
+            "You've hit your session limit · resets 3pm (UTC)",
+            FailureCause::UsageLimit,
+        ),
+        (429, "API Error: 429", FailureCause::RateLimited),
+        (500, "API Error: 500", FailureCause::ServerError),
+    ] {
+        let mut p = protocol::Protocol::new(request(Runtime::Claude), "limits".into());
+        p.receive(json!({"type":"control_response","response":{"request_id":"initialize","subtype":"success"}})).unwrap();
+        p.receive(json!({"type":"result","session_id":"session-a","subtype":"success","is_error":true,"api_error_status":status,"result":text})).unwrap();
+        assert_eq!(p.cause, Some(expected), "{text}");
+    }
+}
+
+#[test]
+fn claude_late_retry_does_not_classify_the_current_turn() {
+    let mut p = protocol::Protocol::new(request(Runtime::Claude), "current".into());
+    p.receive(json!({"type":"control_response","response":{"request_id":"initialize","subtype":"success"}}))
+        .unwrap();
+    p.receive(json!({
+        "type":"system","subtype":"api_retry","session_id":"session-a",
+        "user_message_uuid":"previous-prompt","error_status":401,"error":"authentication_failed"
+    }))
+    .unwrap();
+    let done = p.receive(json!({
+        "type":"result","session_id":"session-a","subtype":"error_during_execution","is_error":true
+    })).unwrap();
+    assert_eq!(done.done, Some(Outcome::Failed));
+    assert_eq!(p.cause, Some(FailureCause::Unknown));
+}
+
+#[test]
+fn claude_gateway_account_takes_precedence_over_login_text() {
+    let mut p = protocol::Protocol::new(request(Runtime::Claude), "gateway".into());
+    p.receive(json!({
+        "type":"control_response","response":{"request_id":"initialize","subtype":"success",
+          "response":{"account":{"apiProvider":"bedrock"}}}
+    }))
+    .unwrap();
+    let step = p
+        .receive(json!({
+            "type":"result","session_id":"session-a","subtype":"success","is_error":true,
+            "apiErrorStatus":401,"result":"Not logged in"
+        }))
+        .unwrap();
+    assert_eq!(step.done, Some(Outcome::Failed));
+    assert_eq!(p.cause, Some(FailureCause::GatewayDenied));
+}
+
 fn codex() -> protocol::Protocol {
     let mut p = protocol::Protocol::new(request(Runtime::Codex), "invocation-a".into());
     p.receive(json!({"id":0,"result":{}})).unwrap();
@@ -1001,6 +1146,126 @@ fn fixture(mode: &str) -> Command {
     )
     .arg(mode);
     c
+}
+
+#[tokio::test]
+async fn cli_first_handshake_has_its_own_deadline() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut req = request(Runtime::Codex);
+    req.cwd = directory.path().to_str().unwrap().into();
+    let (events, mut received) = mpsc::channel(8);
+    let (_input, inputs) = mpsc::channel(2);
+    let (_stop, cancel) = watch::channel(false);
+    let result = tokio::time::timeout(
+        Duration::from_secs(25),
+        run_command(req, fixture("silent-handshake"), events, inputs, cancel),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(result, Outcome::Failed);
+    assert!(matches!(
+        received.recv().await,
+        Some(Event::Finished {
+            cause: Some(FailureCause::HandshakeTimeout),
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn codex_startup_retries_then_stops_on_a_missing_prompt_receipt() {
+    let (events, mut received) = mpsc::channel(8);
+    let (_input, inputs) = mpsc::channel(2);
+    let (_stop, cancel) = watch::channel(false);
+    let result = tokio::time::timeout(
+        Duration::from_secs(8),
+        run_command(
+            request(Runtime::Codex),
+            fixture("retry-then-drop-receipt"),
+            events,
+            inputs,
+            cancel,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(result, Outcome::Failed);
+    assert!(matches!(received.recv().await, Some(Event::Session { .. })));
+    assert!(matches!(
+        received.recv().await,
+        Some(Event::Finished {
+            cause: Some(FailureCause::PromptUnconfirmed),
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn cli_handshake_deadline_does_not_run_during_a_turn() {
+    for mode in ["complete", "hang"] {
+        let (events, mut received) = mpsc::channel(1);
+        let (input, inputs) = mpsc::channel(2);
+        let (stop, cancel) = watch::channel(false);
+        let mut task = tokio::spawn(run_command(
+            request(Runtime::Codex),
+            fixture(mode),
+            events,
+            inputs,
+            cancel,
+        ));
+        assert!(
+            tokio::time::timeout(HANDSHAKE_TIMEOUT + Duration::from_secs(1), &mut task)
+                .await
+                .is_err()
+        );
+        assert!(matches!(received.recv().await, Some(Event::Session { .. })));
+        if mode == "complete" {
+            let Some(Event::Approval { request_id, .. }) =
+                tokio::time::timeout(Duration::from_secs(3), received.recv())
+                    .await
+                    .unwrap()
+            else {
+                panic!("expected approval after the reader resumed");
+            };
+            input
+                .send(Input::Decision {
+                    request_id,
+                    allow: true,
+                })
+                .await
+                .unwrap();
+            while !matches!(
+                tokio::time::timeout(Duration::from_secs(3), received.recv())
+                    .await
+                    .unwrap(),
+                Some(Event::Finished {
+                    outcome: Outcome::Completed,
+                    ..
+                })
+            ) {
+                assert!(
+                    !task.is_finished() || !received.is_empty(),
+                    "CLI did not complete"
+                );
+            }
+        } else {
+            stop.send_replace(true);
+        }
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(8), task)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+            if mode == "complete" {
+                Outcome::Completed
+            } else {
+                Outcome::Cancelled
+            }
+        );
+    }
 }
 
 #[tokio::test]

@@ -13,7 +13,7 @@ pub(super) mod provision;
 mod tests;
 pub(crate) mod worktree;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use ferry_protocol::agent::{Event, FailureCause, Input, Outcome, Permission, Request, Runtime};
 use serde_json::Value;
 use std::{process::Stdio, time::Duration};
@@ -577,6 +577,10 @@ async fn read(
 
 const ENDED: &str = "native runtime ended without a completion event";
 const STDERR_TAIL: usize = 16 * 1024;
+/// Generous: a cold start on a busy host, with start hooks of the user's own,
+/// can take most of a minute. Only a CLI that hangs should reach it.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 15 } else { 120 });
+const STARTUP_RETRY_PAUSE: Duration = Duration::from_millis(200);
 
 /// The runtime's last message, to explain an exit that never completed.
 struct Trace {
@@ -642,17 +646,35 @@ async fn drive(
     policy: &ResourcePolicy,
     turn: Option<&worktree::Turn>,
 ) -> Result<Outcome> {
-    write(stdin, driver.initial()).await?;
+    let initial = driver.initial();
+    write(stdin, initial.clone()).await?;
+    let mut startup_request = Some(initial);
+    let mut handshake_wait = Some(HANDSHAKE_TIMEOUT);
     let mut reader = BufReader::new(stdout);
     let mut buffer = Vec::new();
     let mut total = 0usize;
     loop {
+        let waiting_since = tokio::time::Instant::now();
         let step = tokio::select! {
+            _=tokio::time::sleep(handshake_wait.unwrap_or_default()), if handshake_wait.is_some()=>{
+                driver.cause = Some(FailureCause::HandshakeTimeout);
+                return Ok(Outcome::Failed);
+            }
             value=read(&mut reader,&mut buffer,policy.agent_native_line_bytes)=>{
-                let value=value?.context(ENDED)?;
-                trace.last = value["method"].as_str().or(value["type"].as_str())
-                    .unwrap_or(if value.get("id").is_some() { "response" } else { "message" })
-                    .chars().take(60).collect();
+                let Some(value) = value? else {
+                    if driver.codex_prompt_pending() {
+                        driver.cause = Some(FailureCause::PromptUnconfirmed);
+                        return Ok(Outcome::Failed);
+                    }
+                    if driver.cause == Some(FailureCause::CliBusy) {
+                        return Ok(Outcome::Failed);
+                    }
+                    bail!(ENDED);
+                };
+                if driver.answers_handshake(&value) {
+                    handshake_wait = None;
+                }
+                trace.last = driver.trace_kind(&value);
                 trace.at = std::time::Instant::now();
                 total = total.saturating_add(buffer.len());buffer.clear();
                 ensure!(allows(policy.agent_turn_output_bytes,total),"native output exceeds size limit");
@@ -672,12 +694,42 @@ async fn drive(
                 // Native resolution can race a decision already in transit.
                 Some(Input::Decision { ref request_id, .. }) if driver.stale_codex_decision(request_id) => {
                     tracing::warn!("Codex approval no longer pending");
-                    continue;
+                    protocol::Step::default()
                 },
                 Some(input)=>driver.input(input)?,
             },
         };
+        if let Some(wait) = &mut handshake_wait {
+            *wait = wait.saturating_sub(waiting_since.elapsed());
+        }
+        if step.retry_startup {
+            let request = startup_request
+                .as_ref()
+                .context("missing Codex startup request")?;
+            tokio::time::sleep(STARTUP_RETRY_PAUSE).await;
+            if write(stdin, request.clone()).await.is_err() {
+                driver.cause = Some(FailureCause::CliBusy);
+                return Ok(Outcome::Failed);
+            }
+            if request["method"] == "initialize" {
+                handshake_wait = Some(HANDSHAKE_TIMEOUT);
+            }
+        }
+        let mut outcome = step.done;
         for value in step.writes {
+            match value["method"].as_str() {
+                Some("thread/start" | "thread/resume") => startup_request = Some(value.clone()),
+                Some("turn/start") => {
+                    startup_request = None;
+                    if write(stdin, value).await.is_err() {
+                        driver.cause = Some(FailureCause::PromptUnconfirmed);
+                        outcome = Some(Outcome::Failed);
+                        break;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
             write(stdin, value).await?;
         }
         for event in step.events {
@@ -695,7 +747,7 @@ async fn drive(
                 .await
                 .context("Agent event receiver closed")?;
         }
-        if let Some(outcome) = step.done {
+        if let Some(outcome) = outcome {
             return Ok(outcome);
         }
     }

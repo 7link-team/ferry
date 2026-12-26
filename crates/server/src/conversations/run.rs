@@ -1,6 +1,6 @@
 use super::*;
 use crate::state::WakeKind;
-use ferry_protocol::agent::{Event, Input, Outcome, Permission, Request};
+use ferry_protocol::agent::{Event, FailureCause, Input, Outcome, Permission, Request};
 use std::time::Duration;
 use tokio::{
     sync::{mpsc, watch},
@@ -1262,6 +1262,16 @@ pub(super) fn mark_ended_undecided(turn: &mut turns::Model) {
     }
 }
 
+fn cli_failure(cause: Option<FailureCause>) -> Option<String> {
+    let cause = cause.filter(|cause| *cause != FailureCause::Unknown)?;
+    Some(crate::i18n::store_message(
+        &Message::new("execution.cliFailed").with_message(
+            "cause",
+            Message::new(format!("workflow.agentCause.{}", cause.key())),
+        ),
+    ))
+}
+
 pub(super) async fn finish(
     s: &AppState,
     row: &turns::Model,
@@ -1301,7 +1311,11 @@ pub(super) async fn finish(
     }
     .into();
     let unexplained = failure.is_empty() && matches!(outcome, Some(Outcome::Failed));
-    current.error = if managed && (!failure.is_empty() || unexplained) {
+    current.error = if crate::i18n::decode_stored(failure)
+        .is_some_and(|message| message.key == "execution.cliFailed")
+    {
+        failure.into()
+    } else if managed && (!failure.is_empty() || unexplained) {
         crate::i18n::store_message(&Message::new("conversationExecution.failed"))
     } else if unexplained {
         // The Runner gave no reason: name the CLI and host so the user knows where to look.
@@ -1909,8 +1923,13 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                 }
                 continue;
             }
-            if let Event::Finished { outcome: value, .. } = &event {
+            if let Event::Finished { outcome: value, cause, .. } = &event {
                 outcome = Some(*value);
+                if *value == Outcome::Failed && failure.is_empty()
+                    && let Some(message) = cli_failure(*cause)
+                {
+                    failure = message;
+                }
             }
             // A task can independently commit an approval or receipt.
             let write = if tool_tasks.is_empty() {
@@ -2139,6 +2158,18 @@ mod write_tests {
     use crate::conversations::tests::{seeded, sent};
     use crate::entities::ai_chat_messages as chat;
     use futures::FutureExt;
+
+    #[test]
+    fn typed_cli_failure_is_localized_before_conversation_storage() {
+        let stored = cli_failure(Some(FailureCause::HandshakeTimeout)).unwrap();
+        let message = crate::i18n::decode_stored(&stored).unwrap();
+        assert_eq!(message.key, "execution.cliFailed");
+        assert_eq!(
+            message.children["cause"].key,
+            "workflow.agentCause.handshake_timeout"
+        );
+        assert!(cli_failure(Some(FailureCause::Unknown)).is_none());
+    }
 
     fn delta(text: &str, parent: Option<&str>) -> Event {
         Event::Text {

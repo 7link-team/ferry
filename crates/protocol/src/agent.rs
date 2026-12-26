@@ -266,6 +266,15 @@ pub enum FailureCause {
     ServerError,
     BadRequest,
     Sandbox,
+    SignInRequired,
+    OrganisationDenied,
+    GatewayDenied,
+    SubagentError,
+    UpstreamError,
+    CliBusy,
+    CliRequestFailed,
+    PromptUnconfirmed,
+    HandshakeTimeout,
     /// Unrecognized, including values added by newer Runners.
     #[serde(other)]
     Unknown,
@@ -282,6 +291,15 @@ impl FailureCause {
             Self::ServerError => "server_error",
             Self::BadRequest => "bad_request",
             Self::Sandbox => "sandbox",
+            Self::SignInRequired => "sign_in_required",
+            Self::OrganisationDenied => "organisation_denied",
+            Self::GatewayDenied => "gateway_denied",
+            Self::SubagentError => "subagent_error",
+            Self::UpstreamError => "upstream_error",
+            Self::CliBusy => "cli_busy",
+            Self::CliRequestFailed => "cli_request_failed",
+            Self::PromptUnconfirmed => "prompt_unconfirmed",
+            Self::HandshakeTimeout => "handshake_timeout",
             Self::Unknown => "unknown",
         }
     }
