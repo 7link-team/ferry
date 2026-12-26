@@ -19,6 +19,69 @@ use wire::resources::{ResourcePolicy, allows};
 
 mod agent_reconnect;
 
+/// How a session notices that its connection is gone although no close ever
+/// arrived. Without this a terminal, or a command that prints nothing, would
+/// stay for good and hold up every stop of the Runner. The pings also keep
+/// proxies from closing a quiet connection.
+#[derive(Clone, Copy)]
+struct Patience {
+    ping: Duration,
+    /// Long enough for a server that is briefly too busy to answer.
+    lost: Duration,
+}
+const PATIENCE: Patience = Patience {
+    ping: Duration::from_secs(30),
+    lost: Duration::from_secs(300),
+};
+
+struct Liveness {
+    beat: tokio::time::Interval,
+    heard: tokio::time::Instant,
+    lost: Duration,
+}
+impl Liveness {
+    fn new(patience: Patience) -> Self {
+        let mut beat = tokio::time::interval(patience.ping);
+        beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        beat.reset();
+        Self {
+            beat,
+            heard: tokio::time::Instant::now(),
+            lost: patience.lost,
+        }
+    }
+    fn heard(&mut self) {
+        self.heard = tokio::time::Instant::now();
+    }
+    /// Waits until the next ping is due; fails once the peer has been silent too long.
+    async fn due(&mut self) -> anyhow::Result<()> {
+        self.beat.tick().await;
+        anyhow::ensure!(
+            self.heard.elapsed() < self.lost,
+            "会话连接已失去响应超过 {} 秒",
+            self.lost.as_secs()
+        );
+        Ok(())
+    }
+    /// The next message, with pings sent meanwhile. Safe to drop and call again.
+    async fn next(&mut self, socket: &mut Socket) -> anyhow::Result<Option<Message>> {
+        loop {
+            tokio::select! {
+                // A message already waiting outranks the time limit.
+                biased;
+                message = socket.next() => {
+                    self.heard();
+                    return Ok(message.transpose()?);
+                }
+                due = self.due() => {
+                    due?;
+                    socket.send(Message::Ping(Vec::new().into())).await?;
+                }
+            }
+        }
+    }
+}
+
 /// Waits between session dial attempts. The server holds a new session open
 /// for 20 seconds, so a dropped handshake on a flaky link is retried well
 /// inside that window instead of failing the operation outright.
@@ -111,7 +174,7 @@ async fn dispatch_with_policy(
             cols,
             rows,
             timezone,
-        } => terminal(socket, cols, rows, timezone.as_deref()).await,
+        } => terminal(socket, cols, rows, timezone.as_deref(), PATIENCE).await,
         wire::Session::ExecStart {
             command,
             timeout_seconds,
@@ -122,7 +185,7 @@ async fn dispatch_with_policy(
                 allows(policy.command_bytes, command.len()),
                 "command exceeds size limit"
             );
-            exec(socket, &command, policy, timezone.as_deref()).await
+            exec(socket, &command, policy, timezone.as_deref(), PATIENCE).await
         }
         wire::Session::ExecStreamStart {
             command,
@@ -134,10 +197,12 @@ async fn dispatch_with_policy(
                 allows(policy.command_bytes, command.len()),
                 "command exceeds size limit"
             );
-            exec_stream(socket, &command, policy, timezone.as_deref()).await
+            exec_stream(socket, &command, policy, timezone.as_deref(), PATIENCE).await
         }
         wire::Session::ReadFile { path } => read_file(socket, &path).await,
-        wire::Session::WriteFile { path, mode } => write_file(socket, &path, mode, policy).await,
+        wire::Session::WriteFile { path, mode } => {
+            write_file(socket, &path, mode, policy, PATIENCE).await
+        }
         wire::Session::ListDir { path } => list_dir(socket, &path, policy).await,
         wire::Session::CreateFile { path } => create_file(socket, &path).await,
         wire::Session::CreateDir { path } => create_dir(socket, &path).await,
@@ -522,6 +587,7 @@ async fn exec(
     command: &str,
     policy: &ResourcePolicy,
     timezone: Option<&str>,
+    patience: Patience,
 ) -> anyhow::Result<()> {
     use std::process::Stdio;
     use tokio::io::AsyncReadExt;
@@ -559,13 +625,18 @@ async fn exec(
         };
         let deadline = crate::transport::deadline(policy.task_timeout_seconds);
         tokio::pin!(capture, deadline);
+        let mut liveness = Liveness::new(patience);
         loop {
             tokio::select! {
                 output = &mut capture => break output.map(Some),
                 _ = &mut deadline => break Err(anyhow::anyhow!("command execution exceeded configured timeout")),
-                message = socket.next() => match message {
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break Ok(None),
-                    _ => {},
+                message = liveness.next(socket) => match message {
+                    Ok(Some(Message::Close(_)) | None) => break Ok(None),
+                    Ok(Some(_)) => {},
+                    Err(error) => {
+                        tracing::warn!(%error, "命令会话已断开，结束命令");
+                        break Ok(None);
+                    }
                 }
             }
         }
@@ -609,6 +680,7 @@ async fn exec_stream(
     command: &str,
     policy: &ResourcePolicy,
     timezone: Option<&str>,
+    patience: Patience,
 ) -> anyhow::Result<()> {
     let (output, mut chunks) = tokio::sync::mpsc::channel(16);
     let (stop, cancelled) = tokio::sync::watch::channel(false);
@@ -621,13 +693,20 @@ async fn exec_stream(
     );
     let (mut sink, mut source) = socket.split();
     let (outbound, mut messages) = tokio::sync::mpsc::channel::<wire::Session>(1);
+    let (ping, mut pings) = tokio::sync::mpsc::channel::<()>(1);
     let writing = async move {
-        while let Some(frame) = messages.recv().await {
-            sink.send(Message::Text(serde_json::to_string(&frame)?.into()))
-                .await?;
+        loop {
+            tokio::select! {
+                frame = messages.recv() => match frame {
+                    Some(frame) => sink.send(Message::Text(serde_json::to_string(&frame)?.into())).await?,
+                    None => break,
+                },
+                Some(()) = pings.recv() => sink.send(Message::Ping(Vec::new().into())).await?,
+            }
         }
         Ok::<(), anyhow::Error>(())
     };
+    let mut liveness = Liveness::new(patience);
     tokio::pin!(execution, writing);
     let mut exit = None;
     let mut total = 0usize;
@@ -661,7 +740,9 @@ async fn exec_stream(
                     return Ok(());
                 }
             },
-            message = source.next() => match message {
+            // A write still under way needs no ping behind it.
+            due = liveness.due() => match due { Ok(()) => { let _ = ping.try_send(()); } Err(error) => break Err(error) },
+            message = source.next() => match { liveness.heard(); message } {
                 Some(Ok(Message::Text(text))) if matches!(serde_json::from_str::<wire::Session>(&text), Ok(wire::Session::ExecCancel)) => { let _ = stop.send(true); }
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break Ok(()),
                 _ => {}
@@ -737,6 +818,7 @@ async fn write_file(
     path: &str,
     mode: u32,
     policy: &ResourcePolicy,
+    patience: Patience,
 ) -> anyhow::Result<()> {
     use tokio::io::AsyncWriteExt;
     let mut options = tokio::fs::OpenOptions::new();
@@ -753,9 +835,10 @@ async fn write_file(
         .with_context(|| format!("无法写入 {path}，请检查目录是否存在及权限。"))?;
 
     let mut total = 0usize;
+    let mut liveness = Liveness::new(patience);
     loop {
-        match socket.next().await {
-            Some(Ok(Message::Binary(bytes))) => {
+        match liveness.next(socket).await.context("上传中断")? {
+            Some(Message::Binary(bytes)) => {
                 total = total.saturating_add(bytes.len());
                 anyhow::ensure!(
                     allows(policy.file_upload_bytes, total),
@@ -763,18 +846,17 @@ async fn write_file(
                 );
                 file.write_all(&bytes).await.context("写入文件时中断")?;
             }
-            Some(Ok(Message::Text(text))) => match serde_json::from_str::<wire::Session>(&text) {
+            Some(Message::Text(text)) => match serde_json::from_str::<wire::Session>(&text) {
                 Ok(wire::Session::Eof) => break,
                 Ok(wire::Session::Failed { error }) => anyhow::bail!("上传方中断：{error}"),
                 _ => {}
             },
-            Some(Ok(Message::Close(_))) | None => {
+            Some(Message::Close(_)) | None => {
                 // Closing without `Eof` means the file on disk is incomplete.
                 // Say so instead of reporting a successful short upload.
                 anyhow::bail!("上传中断：连接在传输完成前关闭，{path} 内容不完整。");
             }
-            Some(Ok(_)) => {}
-            Some(Err(error)) => return Err(error).context("上传中断"),
+            Some(_) => {}
         }
     }
     // The operator asked for the file to be on this host, so it is on the disk
@@ -953,6 +1035,7 @@ async fn terminal(
     cols: u16,
     rows: u16,
     timezone: Option<&str>,
+    patience: Patience,
 ) -> anyhow::Result<()> {
     use std::io::{Read, Write};
     let pty = portable_pty::native_pty_system()
@@ -996,12 +1079,20 @@ async fn terminal(
         let (mut sink, mut incoming) = socket.split();
         // A slow output flush must not prevent receiving Ctrl-C or resize.
         // The existing bounded PTY queue still applies backpressure to logs.
+        let (ping, mut pings) = tokio::sync::mpsc::channel::<()>(1);
         let outgoing = async {
-            while let Some(bytes) = from_shell.recv().await {
-                sink.send(Message::binary(bytes)).await?;
+            loop {
+                tokio::select! {
+                    bytes = from_shell.recv() => match bytes {
+                        Some(bytes) => sink.send(Message::binary(bytes)).await?,
+                        None => break,
+                    },
+                    Some(()) = pings.recv() => sink.send(Message::Ping(Vec::new().into())).await?,
+                }
             }
             Ok::<(), tokio_tungstenite::tungstenite::Error>(())
         };
+        let mut liveness = Liveness::new(patience);
         tokio::pin!(outgoing);
         let mut child_poll = tokio::time::interval(std::time::Duration::from_millis(250));
         loop {
@@ -1020,7 +1111,14 @@ async fn terminal(
                         Err(_) => break false,
                     }
                 },
-                message = incoming.next() => match message {
+                due = liveness.due() => match due {
+                    Ok(()) => { let _ = ping.try_send(()); }
+                    Err(error) => {
+                        tracing::warn!(%error, "终端会话已断开，结束 shell");
+                        break false;
+                    }
+                },
+                message = incoming.next() => match { liveness.heard(); message } {
                     Some(Ok(Message::Binary(bytes))) => {
                         if to_shell.send(bytes.to_vec()).is_err() { break false; }
                     }
@@ -1195,6 +1293,76 @@ setTimeout(()=>process.exit(0),2500);
             !child_marker.exists(),
             "descendant survived socket cancellation"
         );
+    }
+
+    /// A connection that vanished without closing must end each kind of
+    /// session, and a quiet one that still answers must not.
+    #[tokio::test]
+    async fn silent_connections_end_their_sessions_but_quiet_live_ones_do_not() {
+        const PATIENCE: Patience = Patience {
+            ping: Duration::from_millis(100),
+            lost: Duration::from_millis(1200),
+        };
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Kind {
+            Terminal,
+            Exec,
+            Stream,
+            Upload,
+        }
+        async fn ends(kind: Kind, answer: bool) -> bool {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("upload").to_string_lossy().into_owned();
+            let wait = if cfg!(windows) {
+                "ping -n 30 127.0.0.1 >NUL"
+            } else {
+                "sleep 30"
+            };
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let mut session = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let stream = tokio_tungstenite::MaybeTlsStream::Plain(stream);
+                let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let policy = ResourcePolicy::default();
+                let _ = match kind {
+                    Kind::Terminal => terminal(&mut socket, 80, 24, None, PATIENCE).await,
+                    Kind::Exec => exec(&mut socket, wait, &policy, None, PATIENCE).await,
+                    Kind::Stream => exec_stream(&mut socket, wait, &policy, None, PATIENCE).await,
+                    Kind::Upload => write_file(&mut socket, &path, 0, &policy, PATIENCE).await,
+                };
+            });
+            let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+                .await
+                .unwrap();
+            // Reading answers the pings; a silent peer keeps the socket open unread.
+            let peer = tokio::spawn(async move {
+                if answer {
+                    while let Some(Ok(_)) = socket.next().await {}
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            });
+            let limit = Duration::from_secs(if answer { 3 } else { 10 });
+            let ended = tokio::time::timeout(limit, &mut session).await.is_ok();
+            peer.abort();
+            if !ended {
+                // The peer is gone now, which ends the session the ordinary way.
+                let _ = tokio::time::timeout(Duration::from_secs(10), session).await;
+            }
+            ended
+        }
+        for kind in [Kind::Terminal, Kind::Exec, Kind::Stream, Kind::Upload] {
+            let (silent, quiet) = tokio::join!(ends(kind, false), ends(kind, true));
+            assert!(
+                silent,
+                "{kind:?} kept waiting for a connection that is gone"
+            );
+            assert!(
+                !quiet,
+                "{kind:?} ended although its connection still answered"
+            );
+        }
     }
 
     #[tokio::test]
