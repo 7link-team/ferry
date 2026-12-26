@@ -222,7 +222,8 @@ pub(super) async fn message_sizes(
         DatabaseBackend::Postgres => {
             "CAST(OCTET_LENGTH(prompt) AS BIGINT) + OCTET_LENGTH(attachments) + OCTET_LENGTH(mentions)"
         }
-        DatabaseBackend::MySql => {
+        // MySQL; the enum may grow.
+        _ => {
             "CAST(OCTET_LENGTH(prompt) + OCTET_LENGTH(attachments) + OCTET_LENGTH(mentions) AS SIGNED)"
         }
     };
