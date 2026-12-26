@@ -10,6 +10,7 @@ import { ConversationReport } from "./ConversationReport";
 import { CollapsibleMessage } from "./CollapsibleMessage";
 import { ConversationResourceLink, conversationResource } from "./ConversationResourceLink";
 import { currentLocale, localizedPath } from "../../shared/i18n/locale";
+import { sourceLinePlugins } from "../result-review/source-lines";
 const MarkdownEndpoint = createContext<string | undefined>(undefined);
 function MessageLink({ href, children }: { href?: string | undefined; children?: ReactNode }) {
   const endpoint = useContext(MarkdownEndpoint);
@@ -101,20 +102,23 @@ function MermaidDiagram({ source }: { source: string }) {
 const markdownComponents: Components = {
     a: MessageLink,
     img: ({ alt }) => <span>{alt}</span>,
-    pre: ({ children }) => {
+    pre: ({ children, ...props }) => {
+      const { "data-source-start": start, "data-source-end": end } = props as { "data-source-start"?: number; "data-source-end"?: number };
       const code = Children.toArray(children)[0];
       if (isValidElement<{ className?: string; children?: ReactNode }>(code) && code.props.className === "language-mermaid") {
-        return <MermaidDiagram source={String(code.props.children ?? "").replace(/\n$/, "")} />;
+        const diagram = <MermaidDiagram source={String(code.props.children ?? "").replace(/\n$/, "")} />;
+        return start ? <div data-source-start={start} data-source-end={end}>{diagram}</div> : diagram;
       }
-      return <pre>{children}</pre>;
+      return <pre data-source-start={start} data-source-end={end}>{children}</pre>;
     },
 };
 
 /** Keeps knowledge base `doc:` links; everything else uses the default safe list. */
 const messageUrl = (url: string) => /^doc:\d+$/.test(url) ? url : defaultUrlTransform(url);
 
-export function ConversationMarkdown({ children, endpoint }: { children: string; endpoint?: string | undefined }) {
-  return <MarkdownEndpoint.Provider value={endpoint}><div className="conversation-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents} urlTransform={messageUrl}>{children}</ReactMarkdown></div></MarkdownEndpoint.Provider>;
+/** `sourceLines` marks each block with its source lines, for reviews. */
+export function ConversationMarkdown({ children, endpoint, sourceLines = false }: { children: string; endpoint?: string | undefined; sourceLines?: boolean }) {
+  return <MarkdownEndpoint.Provider value={endpoint}><div className="conversation-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={sourceLines ? sourceLinePlugins : null} components={markdownComponents} urlTransform={messageUrl}>{children}</ReactMarkdown></div></MarkdownEndpoint.Provider>;
 }
 
 /** Keep deliverable cards reachable even when the accompanying answer is folded. */

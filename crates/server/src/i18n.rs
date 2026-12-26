@@ -281,6 +281,14 @@ static CATALOGS: LazyLock<[Catalog; 6]> = LazyLock::new(|| {
             include_str!("i18n/collaboration-ko-KR.json"),
             include_str!("i18n/collaboration-ms-MY.json"),
         ],
+        [
+            include_str!("i18n/result-review-en-US.json"),
+            include_str!("i18n/result-review-zh-CN.json"),
+            include_str!("i18n/result-review-zh-TW.json"),
+            include_str!("i18n/result-review-ja-JP.json"),
+            include_str!("i18n/result-review-ko-KR.json"),
+            include_str!("i18n/result-review-ms-MY.json"),
+        ],
     ] {
         for (catalog, source) in catalogs.iter_mut().zip(domain) {
             let domain: Catalog =

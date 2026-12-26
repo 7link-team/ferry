@@ -144,7 +144,7 @@ impl Access {
 
 /// A node the caller may read, or "not found" (a restricted node's existence
 /// is not revealed).
-async fn readable(
+pub(super) async fn readable(
     conn: &impl ConnectionTrait,
     scope: &Scope,
     id: Id,
@@ -658,6 +658,7 @@ pub async fn remove(
         .exec(&tx)
         .await?;
     super::search::forget(&tx, row.workspace_id, "doc", row.id).await?;
+    super::reviews::forget(&tx, row.workspace_id, super::reviews::KNOWLEDGE_DOC, row.id).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

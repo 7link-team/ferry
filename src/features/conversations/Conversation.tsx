@@ -1612,6 +1612,7 @@ export function Conversation({
                                 key={attachment.file_id ?? index}
                                 attachment={attachment}
                                 endpoint={endpoint}
+                                agentDelivery
                               />
                             ))}
                           </div>

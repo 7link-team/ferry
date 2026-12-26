@@ -9,9 +9,9 @@ import { cn } from "cn";
 import { AppHeader } from "./AppHeader";
 import { ClientConnection } from "./ClientConnection";
 import { MobileNavigation } from "./MobileNavigation";
-import { ChevronDown, ChevronRight, LogOut } from "lucide-react";
+import { ArrowLeft, ChevronDown, ChevronRight, LogOut } from "lucide-react";
 import { LoadingSkeleton } from "../shared/ui/loading-skeleton";
-import { useCallback,useEffect,useMemo,useRef,useState } from "react";
+import { lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState } from "react";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { Dashboard } from "../features/dashboard/Dashboard";
@@ -57,6 +57,8 @@ import { ResourceTable } from "./resources/ResourceTable";
 import { href,isLoginPath,isPublicEntryPath,navigate,navigateToLogin,replacePath,safeLoginRedirect,useRoute,useInternalNavigation } from "./router";
 import { useDocumentTitle } from "./document-title";
 import { isRootPath,lastPage,rememberPage } from "./last-page";
+
+const ResultReview = lazy(() => import("../features/result-review/ResultReview").then(module => ({ default: module.ResultReview })));
 
 export function App() {
   useInternalNavigation();
@@ -258,6 +260,38 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
   // Nothing to show yet: send the user through workspace creation/joining.
   if (!current) return <><AppearanceActions floating />{identity.workspaces.length ? <UnavailablePage onBack={()=>navigate({workspace:identity.workspaces[0]!.id,group:"ops",item:"hosts",mode:"list"}, {})} /> : <Entry onReady={reload} error="" signedIn />}</>;
 
+  const reviewRoute = (id: string) => ({ workspace: current.id, group: "collaboration", item: "result-reviews", mode: "view" as const, id });
+  const reviewHref = (id: string) => href(reviewRoute(id), {});
+  const conversationHref = (id: string) => href({ workspace: current.id, group: "conversations", item: "conversations", id, mode: "view" }, {});
+  if (route.group === "collaboration" && route.item === "result-reviews") {
+    const canReadDocs = permissions.has("collaboration.read");
+    const canRead = canReadDocs || permissions.has("conversations.read");
+    const back = () => {
+      if (history.state?.resultReviewBack) {
+        window.dispatchEvent(new Event("ferry:before-navigate"));
+        history.back();
+      } else {
+        navigate(canReadDocs ? { workspace: current.id, group: "collaboration", item: "knowledge", mode: "list" }
+          : landing(current.id), {}, { replace: true });
+      }
+    };
+    return <main className="flex h-full min-h-0 min-w-0 flex-col">
+      <header className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1">
+        <Button variant="ghost" className="min-h-11 min-w-11" onClick={back}><ArrowLeft />{commonText("resultReview:back")}</Button>
+        <AppearanceActions />
+      </header>
+      <div className="min-h-0 min-w-0 flex-1 overflow-auto p-3 min-[1200px]:p-4">
+        {!canRead ? <p role="alert" className="p-4">{commonText("shell.forbidden")}</p> : !route.id ?
+          <p role="alert" className="p-4">{commonText("shell.unavailable")}</p> :
+          <Suspense fallback={<LoadingSkeleton variant="editor" />}>
+            <ResultReview key={`${current.id}/${route.id}`} workspace={current.id} id={route.id} me={identity.user.id}
+              docHref={id => href({ workspace: current.id, group: "collaboration", item: "knowledge", mode: "list" }, { doc: id })}
+              conversationHref={conversationHref} reviewHref={reviewHref} />
+          </Suspense>}
+      </div>
+    </main>;
+  }
+
   const group = findGroup(route.group)!;
   const item = findItem(route.group, route.item)!;
 
@@ -448,7 +482,9 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
               section={sectionOf(item.key)}
               me={identity?.user.id}
               goTo={(section, query) => navigate({ workspace: current.id, group: "collaboration", item: SECTION_KEYS[section], mode: "list" }, { view: SECTION_KEYS[section], ...query })}
-              conversationHref={id => href({ workspace: current.id, group: "conversations", item: "conversations", id, mode: "view" }, {})}
+              conversationHref={conversationHref}
+              reviewHref={reviewHref}
+              openReview={id => navigate(reviewRoute(id), {})}
               sectionHref={(section, query) => href({ workspace: current.id, group: "collaboration", item: SECTION_KEYS[section], mode: "list" }, { view: SECTION_KEYS[section], ...query })}
               table={(config, refreshKey) => <ResourceTable config={{ ...config, defaultPageSize: preferences?.default_page_size ?? 20 }} workspace={current.id} permissions={permissions} refreshKey={refreshKey} />}
             /> : listConfig ? (

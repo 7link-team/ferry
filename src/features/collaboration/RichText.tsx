@@ -3,6 +3,7 @@ import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markd
 import remarkGfm from "remark-gfm";
 import { BookOpen, Paperclip } from "lucide-react";
 import { docIdOf, fileDownloadHref, isFileLink, isVideoLink } from "./knowledge-api";
+import { sourceLinePlugins } from "../result-review/source-lines";
 
 /** Where a `doc:{id}` link goes; without it the link only shows its title. */
 const DocHref = createContext<((id: string) => string) | undefined>(undefined);
@@ -33,11 +34,12 @@ export const richUrl = (url: string) => docIdOf(url) ? url : defaultUrlTransform
 /**
  * A description or document as people read it: Markdown with images,
  * playable videos, downloadable attachments and links to documents.
+ * `sourceLines` marks each block with its source lines, for reviews.
  */
-export function RichText({ children, docHref, className = "" }: { children: string; docHref?: ((id: string) => string) | undefined; className?: string }) {
+export function RichText({ children, docHref, className = "", sourceLines = false }: { children: string; docHref?: ((id: string) => string) | undefined; className?: string; sourceLines?: boolean }) {
   return <DocHref.Provider value={docHref}>
     <div className={`conversation-markdown rich-text min-w-0 break-words ${className}`}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components} urlTransform={richUrl}>{children}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={sourceLines ? sourceLinePlugins : null} components={components} urlTransform={richUrl}>{children}</ReactMarkdown>
     </div>
   </DocHref.Provider>;
 }
