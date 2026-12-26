@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addEarlier, earlierCursor, withEarlier } from "./history-pages";
+import { addEarlier, readEarlier, withEarlier } from "./history-pages";
 
 const m = (id: string) => ({ id });
 
@@ -34,10 +34,21 @@ it("preserves the loaded bridge when a refreshed newest page shrinks", () => {
   expect(merged.has_earlier).toBe(true);
 });
 
-it("only advances to strictly older, ascending message ids", () => {
-  const page = { messages: [m("99"), m("101")], turns: [], has_earlier: true };
-  expect(earlierCursor(page, "102")).toBe("99");
-  expect(earlierCursor(page, "101")).toBeUndefined();
-  expect(earlierCursor({ ...page, messages: [m("101"), m("99")] }, "102")).toBeUndefined();
-  expect(earlierCursor({ ...page, messages: [] }, "102")).toBeUndefined();
+it.each([[[]], [["102"]], [["100", "99"]]])("stops at an empty or non-advancing page (%j)", async (ids) => {
+  const requests: string[] = [];
+  const result = await readEarlier("102", new AbortController().signal, async before => {
+    requests.push(before);
+    return { messages: ids.length ? ids.map(m) : [], turns: [], has_earlier: true };
+  }, () => true);
+  expect(requests).toEqual(["102"]);
+  expect(result?.pages).toBeUndefined();
+});
+
+it("discards a response that arrives after cancellation", async () => {
+  const request = new AbortController();
+  const result = await readEarlier("102", request.signal, async () => {
+    request.abort();
+    return { messages: [m("101")], turns: [], has_earlier: true };
+  }, () => true);
+  expect(result).toBeUndefined();
 });

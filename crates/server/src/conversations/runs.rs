@@ -449,7 +449,9 @@ pub(super) async fn changes(
     push(s, scope, id, credential, cursor).await
 }
 
-const READ_GAP: Duration = Duration::from_millis(50);
+/// As long as the writer collects one answer's text: a single answer waits for
+/// nothing extra, several at once are read together.
+const READ_GAP: Duration = Duration::from_millis(100);
 const REVISION_GAP: Duration = Duration::from_secs(1);
 /// Content leaves within this long of the start of the check that allowed it, so
 /// access that was taken away is gone from the stream within a second.

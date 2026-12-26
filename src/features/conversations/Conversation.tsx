@@ -13,7 +13,8 @@ import { cliToolLabel } from "../../shared/forms/cli-tools";
 import { randomUUID } from "../../shared/uuid";
 import { IdentityAvatar, type AvatarValue } from "../../shared/ui/identity-avatar";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type SetStateAction } from "react";
-import { addEarlier, beforeMessage, earlierCursor, withEarlier, type EarlierPages } from "./history-pages";
+import { addEarlier, beforeMessage, readEarlier, withEarlier, type EarlierPages } from "./history-pages";
+import { MessageSearch, type SearchHit } from "./MessageSearch";
 import { api, ApiError, errorText } from "../../shared/api/api";
 import { useLive } from "./use-live";
 import { NodeTimeline } from "./NodeTimeline";
@@ -349,20 +350,16 @@ export function Conversation({
   const prepended = useRef<{ id?: string | undefined; top: number; height: number; scrollTop: number }>(undefined);
   const earlierRequest = useRef<AbortController>(undefined);
   const autoEarlier = useRef<string>(undefined);
-  const searchRequest = useRef<AbortController>(undefined);
-  const searchJump = useRef<string>(undefined);
   const displayed = useRef(data);
   useLayoutEffect(() => {
     displayed.current = data;
   }, [data]);
-  useEffect(() => {
-    setLoadingEarlier(false);
+  useLayoutEffect(() => {
     return () => {
       earlierRequest.current?.abort();
       earlierRequest.current = undefined;
       prepended.current = undefined;
       autoEarlier.current = undefined;
-      searchJump.current = undefined;
     };
   }, [endpoint]);
   // Invalidate reads started before a decision write completed.
@@ -446,7 +443,12 @@ export function Conversation({
   const [searchOpen, setSearchOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const searchInput = useRef<HTMLInputElement>(null);
-  const [search, setSearch] = useState("");
+  const [destination, setDestination] = useState<SearchHit>();
+  useEffect(() => {
+    setSearchOpen(false);
+    setDestination(undefined);
+    setLoadingEarlier(false);
+  }, [endpoint]);
   const [newBelow, setNewBelow] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -595,15 +597,15 @@ export function Conversation({
       // Fill that gap before using the older page's cursor again.
       const previous = displayed.current;
       const last = previous?.id === row.id ? previous.messages.at(-1)?.id : undefined;
-      let before: string | undefined = row.messages[0]?.id;
+      const before = row.messages[0]?.id;
       let bridge: EarlierPages<ChatMessage, Turn> | undefined;
-      while (last && before && beforeMessage(last, before) && (bridge?.hasEarlier ?? row.has_earlier)) {
-        const page = await fetchEarlier(row, before, signal);
-        if (signal.aborted) return;
-        const next = earlierCursor(page, before);
-        if (!next && (page.has_earlier || page.messages.length)) return;
-        bridge = addEarlier(bridge, page);
-        before = next;
+      if (last && before && beforeMessage(last, before) && row.has_earlier) {
+        const result = await readEarlier(before, signal,
+          (cursor, signal) => fetchEarlier(row, cursor, signal),
+          oldest => beforeMessage(last, oldest),
+        );
+        if (!result || result.stalled) return;
+        bridge = result.pages;
       }
       if (revision !== decisionRevision.current) return;
       applied.current = snapshot;
@@ -614,6 +616,13 @@ export function Conversation({
     onReset: () => setEvents([]),
     onLost: () => {
       earlierRequest.current?.abort();
+      earlierRequest.current = undefined;
+      autoEarlier.current = undefined;
+      prepended.current = undefined;
+      displayed.current = undefined;
+      setLoadingEarlier(false);
+      setDestination(undefined);
+      setSearchOpen(false);
       earlier.current = undefined;
       setData(undefined);
       setEvents([]);
@@ -697,12 +706,6 @@ export function Conversation({
     .join(",");
   useLayoutEffect(() => {
     const node = scroll.current;
-    if (searchJump.current && node) {
-      node.querySelector<HTMLElement>('[data-message-id="' + searchJump.current + '"]')
-        ?.scrollIntoView?.({ block: "center" });
-      searchJump.current = undefined;
-      return;
-    }
     const anchor = prepended.current;
     if (anchor && node) {
       prepended.current = undefined;
@@ -716,62 +719,67 @@ export function Conversation({
       scroll.current.scrollTop = scroll.current.scrollHeight;
     else if (data?.messages.length) setNewBelow(true);
   }, [messageVersion, data?.turns.length, events.length, outgoing.length]);
-  const loadEarlier = async (keyword?: string) => {
-    let before = data?.messages[0]?.id;
-    if (!data || earlierRequest.current) return;
-    const match = (messages: ChatMessage[]) => keyword
-      ? messages.filter((message) => !message.thread_id &&
-          message.prompt.toLocaleLowerCase().includes(keyword)).at(-1)
-      : undefined;
-    const loadedHit = match(data.messages);
-    if (loadedHit) {
-      scroll.current?.querySelector<HTMLElement>('[data-message-id="' + loadedHit.id + '"]')
-        ?.scrollIntoView?.({ block: "center" });
-      return;
+  const loadHistory = async (hit?: SearchHit) => {
+    const room = displayed.current;
+    if (!room || earlierFor.current !== endpoint || (!hit && earlierRequest.current)) return;
+    if (earlierRequest.current) {
+      earlierRequest.current.abort();
+      autoEarlier.current = undefined;
     }
-    if (!before || !data.has_earlier) return;
-
     const request = new AbortController();
     earlierRequest.current = request;
-    if (keyword) searchRequest.current = request;
-    autoEarlier.current = before;
     setLoadingEarlier(true);
+    setDestination(undefined);
+    if (hit) setSearchOpen(false);
     try {
-      let fetched: EarlierPages<ChatMessage, Turn> | undefined;
-      let hit: ChatMessage | undefined;
-      do {
-        const page = await fetchEarlier(data, before, request.signal);
-        if (request.signal.aborted) return;
-        const next = earlierCursor(page, before);
-        if (!next && (page.has_earlier || page.messages.length)) break;
-        fetched = addEarlier(fetched, page);
-        hit = match(page.messages);
-        before = next;
-      } while (keyword && !hit && before && fetched.hasEarlier);
-      if (!fetched) return;
-
-      const node = scroll.current;
-      if (hit) {
-        searchJump.current = hit.id;
-      } else if (node && fetched.messages.length && !keyword) {
-        const top = node.getBoundingClientRect().top;
-        const row = Array.from(node.querySelectorAll<HTMLElement>("[data-message-id]"))
-          .find((message) => message.getBoundingClientRect().bottom > top);
-        prepended.current = {
-          id: row?.dataset.messageId,
-          top: row?.getBoundingClientRect().top ?? top,
-          height: node.scrollHeight,
-          scrollTop: node.scrollTop,
-        };
+      const before = room.messages[0]?.id;
+      if (before && room.has_earlier && (!hit || beforeMessage(hit.id, before))) {
+        autoEarlier.current = before;
+        const result = await readEarlier(before, request.signal,
+          (cursor, signal) => fetchEarlier(room, cursor, signal),
+          oldest => !!hit && beforeMessage(hit.id, oldest),
+        );
+        if (!result || request.signal.aborted) return;
+        if (result.stalled) autoEarlier.current = result.stalled;
+        const fetched = result.pages;
+        if (fetched) {
+          const node = scroll.current;
+          if (node && fetched.messages.length) {
+            const top = node.getBoundingClientRect().top;
+            const row = Array.from(node.querySelectorAll<HTMLElement>("[data-message-id]"))
+              .find((message) => message.getBoundingClientRect().bottom > top);
+            prepended.current = {
+              id: row?.dataset.messageId,
+              top: row?.getBoundingClientRect().top ?? top,
+              height: node.scrollHeight,
+              scrollTop: node.scrollTop,
+            };
+          }
+          earlier.current = addEarlier(earlier.current, {
+            messages: fetched.messages, turns: fetched.turns, has_earlier: fetched.hasEarlier,
+          });
+          setData(old => old && { ...old });
+        }
       }
-      earlier.current = addEarlier(earlier.current, {
-        messages: fetched.messages, turns: fetched.turns, has_earlier: fetched.hasEarlier,
-      });
-      setData((old) => old && { ...old });
+      if (!hit) return;
+      const history = withEarlier(displayed.current ?? room, earlier.current);
+      const message = history.messages.find(m => m.id === hit.id);
+      if (!message || message.retracted_at) {
+        toast.error(t("searchUnavailable"));
+        return;
+      }
+      follow.current = false;
+      setActivity("allMessages");
+      if (hit.thread_id) setOpenThread(hit.thread_id);
+      else if (message.role === "notice") {
+        const entries = conversationTimeline(history.messages.filter(m => !m.thread_id), history.turns);
+        const run = noticeRun(entries, entries.findIndex(entry => entry.message?.id === hit.id));
+        setOpenNotices(old => new Set(old).add(run.first));
+      }
+      setDestination(hit);
     } catch (error) {
       if (!request.signal.aborted) toast.error(errorText(error));
     } finally {
-      if (searchRequest.current === request) searchRequest.current = undefined;
       if (earlierRequest.current === request) {
         earlierRequest.current = undefined;
         setLoadingEarlier(false);
@@ -781,19 +789,42 @@ export function Conversation({
   useEffect(() => {
     const node = scroll.current;
     const cursor = data?.messages[0]?.id;
-    if (!node || activity !== "allMessages" || search.trim() || thread ||
+    if (!node || activity !== "allMessages" || thread || destination ||
         !cursor || !data?.has_earlier || loadingEarlier || autoEarlier.current === cursor) return;
     const fill = () => {
-      if (node.clientHeight > 0 && node.scrollHeight <= node.clientHeight) void loadEarlier();
+      if (autoEarlier.current !== cursor && node.clientHeight > 0 && node.scrollHeight <= node.clientHeight) {
+        void loadHistory();
+      }
     };
     fill();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(fill);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [endpoint, data, activity, search, thread, loadingEarlier]);
+  }, [endpoint, data, activity, thread, destination, loadingEarlier]);
 
   const loaded = !!data;
+  useEffect(() => {
+    if (!destination || !data) return;
+    const { id, thread_id } = destination;
+    const frame = requestAnimationFrame(() => {
+      const node = thread_id
+        ? document.querySelectorAll<HTMLElement>("[data-thread-panel] article")[
+            data.messages.filter(m => m.thread_id === thread_id).findIndex(m => m.id === id)
+          ]
+        : scroll.current?.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
+      setDestination(undefined);
+      if (!node) {
+        toast.error(t("searchUnavailable"));
+        return;
+      }
+      node.scrollIntoView?.({ block: "center" });
+      node.tabIndex = -1;
+      node.focus({ preventScroll: true });
+      node.animate?.([{ boxShadow: "inset 0 0 0 3px var(--primary)" }, { boxShadow: "inset 0 0 0 3px transparent" }], 1800);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [destination, data]);
   useEffect(() => {
     const node = scroll.current;
     if (!node || typeof ResizeObserver === "undefined") return;
@@ -1085,12 +1116,18 @@ export function Conversation({
             <Button
               variant="ghost"
               size="icon"
+              className="min-h-11 min-w-11"
               aria-label={t("searchMessages")}
               aria-pressed={searchOpen}
               onClick={() => {
+                if (earlierRequest.current) {
+                  earlierRequest.current.abort();
+                  earlierRequest.current = undefined;
+                  autoEarlier.current = undefined;
+                }
+                setLoadingEarlier(false);
+                setDestination(undefined);
                 setMoreOpen(false); setSearchOpen(!searchOpen);
-                searchRequest.current?.abort();
-                setSearch("");
               }}
             >
               <Search /><span data-conversation-action-label className="md:hidden">{t("searchMessages")}</span>
@@ -1205,40 +1242,15 @@ export function Conversation({
             </Dialog.Content></Dialog.Portal>
           </Dialog.Root>
         </div>
-        {searchOpen && (
-          <div className="mt-3 flex items-center gap-2">
-            <Input
-              ref={searchInput}
-              autoFocus
-              type="search"
-              enterKeyHint="search"
-              aria-label={t("searchMessages")}
-              placeholder={t("searchMessages")}
-              value={search}
-              onChange={(e) => {
-                searchRequest.current?.abort();
-                setSearch(e.target.value);
-              }}
-              onKeyDown={(e) => {
-                if (e.key !== "Enter" || e.nativeEvent.isComposing || !search.trim()) return;
-                e.preventDefault();
-                void loadEarlier(search.trim().toLocaleLowerCase());
-              }}
-            />
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label={t("close")}
-              onClick={() => {
-                setSearchOpen(false);
-                searchRequest.current?.abort();
-                setSearch("");
-              }}
-            >
-              <X />
-            </Button>
-          </div>
-        )}
+        {searchOpen && <MessageSearch key={`search:${endpoint}`} endpoint={endpoint} input={searchInput}
+          onClose={() => setSearchOpen(false)} onChoose={hit => void loadHistory(hit)}
+          sender={hit => {
+            const m = data.messages.find(message => message.id === hit.id);
+            return hit.sender_name || m?.sender_name || (hit.role === "user"
+              ? data.members.find(member => member.id === m?.owner_id)?.name || t("member")
+              : hit.role === "notice" ? t("searchNotice")
+              : (data.kind === "private" ? data.config.name : data.agents.find(agent => agent.id === m?.agent_id)?.name) || t("agent"));
+          }} />}
         {mayHaveTrees && <ConversationWorktrees key={endpoint} workspace={workspace} endpoint={endpoint} permissions={permissions} data={data}
           trees={worktrees} setTrees={setWorktrees} connected={!connection} detaching={detaching}
           setTreesReady={setTreesReady} reload={treeReload} />}
@@ -1380,7 +1392,7 @@ export function Conversation({
           )}
           {activity === "allMessages" && data.has_earlier && (
             <div className="flex justify-center py-2">
-              <Button type="button" variant="ghost" size="sm" disabled={loadingEarlier} onClick={() => void loadEarlier()}>
+              <Button type="button" variant="ghost" size="sm" disabled={loadingEarlier} onClick={() => void loadHistory()}>
                 {t(loadingEarlier ? "loadingEarlierMessages" : "loadEarlierMessages")}
               </Button>
             </div>
@@ -1396,20 +1408,13 @@ export function Conversation({
                 return m?.role !== "user" && !!entry.turn && attention.turns.has(entry.turn.id);
               return true;
             })
-            .filter(
-              (entry) =>
-                !search.trim() ||
-                (entry.message?.prompt ?? entry.turn?.prompt ?? "")
-                  .toLocaleLowerCase()
-                  .includes(search.trim().toLocaleLowerCase()),
-            )
             .map((entry, index, entries) => {
               const m = entry.message;
               const turn = entry.turn;
               // A platform notice (e.g. the execution host changed) is a line, not a message bubble.
               if (m?.role === "notice") {
                 const run = noticeRun(entries, index);
-                if (!search.trim() && run.length >= QUIET_NOTICES && !openNotices.has(run.first)) {
+                if (run.length >= QUIET_NOTICES && !openNotices.has(run.first)) {
                   if (run.first !== m.id) return null;
                   return (
                     <button key={m.id} type="button" data-conversation-notices={run.length}
@@ -1842,7 +1847,7 @@ export function Conversation({
                 </Fragment>
               );
             })}
-          {!search && (activity === "allMessages" || activity === "pending") && data.action_cards
+          {(activity === "allMessages" || activity === "pending") && data.action_cards
             ?.filter(card => activity !== "pending" || card.state === "pending")
             .map(card => (
               <section key={card.id} aria-label={t("actionCardCreateGroup")} className="my-3 min-w-0 space-y-2 rounded-lg border bg-card p-3 text-sm">
@@ -1867,7 +1872,7 @@ export function Conversation({
                 )}
               </section>
             ))}
-          {!search && (activity === "allMessages" || activity === "pending") && data.reminders
+          {(activity === "allMessages" || activity === "pending") && data.reminders
             ?.filter(reminder => activity !== "pending" || reminder.state === "due")
             .map(reminder => {
               const available = reminder.state === "scheduled" || reminder.state === "due";
@@ -1889,7 +1894,7 @@ export function Conversation({
                 </section>
               );
             })}
-          {activity === "allMessages" && !search && outgoing.map(message => (
+          {activity === "allMessages" && outgoing.map(message => (
             <article key={message.client_id} className="my-3 flex min-w-0 flex-col items-end gap-1 px-2">
               <div className="max-w-[85%] min-w-0 rounded-xl bg-primary/10 px-3 py-2 text-sm">
                 <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{message.prompt}</p>
@@ -1903,7 +1908,7 @@ export function Conversation({
           ))}
         </div>
       </div>
-      {newBelow && !search && (
+      {newBelow && (
         <Button
           variant="secondary"
           size="sm"
@@ -1921,19 +1926,6 @@ export function Conversation({
           {t("latestMessages")}
         </Button>
       )}
-      {search && !loadingEarlier &&
-        !data.messages.some((message) =>
-          message.prompt
-            .toLocaleLowerCase()
-            .includes(search.trim().toLocaleLowerCase()),
-        ) && (
-          <p
-            role="status"
-            className="py-3 text-center text-sm text-muted-foreground"
-          >
-            {t("noSearchResults")}
-          </p>
-        )}
       {data.state === "archived" && (
         <p role="status" className="px-3 text-sm text-muted-foreground sm:px-6">{t("archived")}</p>
       )}

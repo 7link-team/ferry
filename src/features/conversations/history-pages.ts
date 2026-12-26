@@ -39,12 +39,35 @@ export function withEarlier<
 }
 
 /** Reject a repeated, reversed or stalled cursor before requesting another page. */
-export function earlierCursor(page: Paged<{ id: string }, unknown>, before: string) {
+function earlierCursor(page: Paged<{ id: string }, unknown>, before: string) {
   const ids = page.messages.map((message) => message.id);
   if (ids.some((id, index) => !beforeMessage(id, ids[index + 1] ?? before))) {
     return undefined;
   }
   return ids[0];
+}
+
+/** Walk backwards while the caller still needs older messages. */
+export async function readEarlier<M extends { id: string }, T extends { id: string }>(
+  before: string,
+  signal: AbortSignal,
+  fetch: (before: string, signal: AbortSignal) => Promise<Paged<M, T>>,
+  shouldContinue: (oldest: string, page: Paged<M, T>) => boolean,
+) {
+  let pages: EarlierPages<M, T> | undefined;
+  while (!signal.aborted) {
+    const page = await fetch(before, signal);
+    if (signal.aborted) return;
+    const oldest = earlierCursor(page, before);
+    if (!oldest && (page.has_earlier || page.messages.length)) {
+      return { pages, stalled: before };
+    }
+    pages = addEarlier(pages, page);
+    if (!oldest || !page.has_earlier || !shouldContinue(oldest, page)) {
+      return { pages, stalled: undefined };
+    }
+    before = oldest;
+  }
 }
 
 /** Records a fetched earlier page in front of those already loaded. */

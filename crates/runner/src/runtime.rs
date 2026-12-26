@@ -218,8 +218,10 @@ async fn hold_sampled(
     send(
         &mut socket,
         &wire::Hello {
+            supports_agent_worktree_search: protected,
             supports_agent_worktree: protected,
             supports_agent_worktree_recycle: protected,
+            supports_agent_worktree_evidence: protected,
             installation_id: installation.as_ref().map(|(_, id)| id.clone()),
             version: wire::VERSION,
             auth,

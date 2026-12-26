@@ -104,6 +104,8 @@ struct Live {
     supports_agent_reconnect: bool,
     supports_agent_worktree: bool,
     supports_agent_worktree_recycle: bool,
+    supports_agent_worktree_evidence: bool,
+    supports_agent_worktree_search: bool,
     installation_id: Option<String>,
     /// Lists and reads the CLIs' own sessions (`SessionKind::NativeSessions`).
     supports_native_sessions: bool,
@@ -123,6 +125,35 @@ static LIVE: LazyLock<Mutex<HashMap<String, Arc<Live>>>> = LazyLock::new(Default
 
 fn live() -> MutexGuard<'static, HashMap<String, Arc<Live>>> {
     LIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// A capability hint for the page. The bound session checks it again on send.
+pub(crate) async fn worktree_evidence_capability(
+    s: &AppState,
+    host: &hosts::Model,
+    installation: &str,
+) -> Result<Option<bool>> {
+    if host.connection != "runner" || host.runner_key_hash.is_empty() {
+        return Ok(Some(false));
+    }
+    let id = host.id.to_string();
+    if let Some(cluster) = &s.cluster {
+        let Some(owner) = cluster.owner(&id).await? else {
+            return Ok(None);
+        };
+        Ok(owner.info.map(|info| {
+            i64::from(owner.workspace) == host.workspace_id
+                && info.worktree.registration == host.runner_key_hash
+                && info.worktree.installation_id.as_deref() == Some(installation)
+                && info.worktree.supports_agent_worktree_evidence
+        }))
+    } else {
+        Ok(live().get(&id).map(|reg| {
+            reg.key_hash == host.runner_key_hash
+                && reg.installation_id.as_deref() == Some(installation)
+                && reg.supports_agent_worktree_evidence
+        }))
+    }
 }
 
 /// A configured IANA zone, trimmed; empty is allowed and means "not set".

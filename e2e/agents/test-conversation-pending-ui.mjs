@@ -208,8 +208,8 @@ try {
       await page.locator('[data-conversation-more]').tap();
       assert.equal(await page.locator('[data-conversation-actions] [data-client-connection-entry]').getAttribute('href'),'app-settings://connection');
       await page.locator('[data-conversation-actions]').getByRole('button',{name:'Search messages',exact:true}).click();
-      await page.getByRole('textbox',{name:'Search messages',exact:true}).fill('report');
-      assert(await page.getByRole('textbox',{name:'Search messages',exact:true}).evaluate(element=>element===document.activeElement),'search receives focus from More');
+      await page.getByRole('combobox',{name:'Search messages',exact:true}).fill('report');
+      assert(await page.getByRole('combobox',{name:'Search messages',exact:true}).evaluate(element=>element===document.activeElement),'search receives focus from More');
       await page.locator('[data-conversation-header]').getByRole('button',{name:'Cancel',exact:true}).click();
       await page.evaluate(()=>{delete document.documentElement.dataset.nativeClient;window.dispatchEvent(new Event('client-shell:ready'));});
       await page.screenshot({path:join(evidence,'compact-chat-default.png'),fullPage:true});

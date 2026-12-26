@@ -19,6 +19,7 @@ mod reminders;
 mod room_agents;
 pub(crate) mod run;
 mod runs;
+mod search;
 mod shared;
 mod steers;
 #[cfg(test)]
@@ -69,6 +70,10 @@ pub fn routes() -> Router<AppState> {
             get(detail).patch(update).delete(remove),
         )
         .route("/{workspace}/conversations/{id}/earlier", get(earlier))
+        .route(
+            "/{workspace}/conversations/{id}/message-search",
+            get(message_search),
+        )
         .merge(worktrees::routes())
         .merge(files::routes())
         .merge(groups::routes())
@@ -565,6 +570,11 @@ async fn message_page(
             let ids: Vec<_> = candidates[start..end].iter().map(|row| row.id).collect();
             groups::view_messages(conn, c, &mut batch, &ids).await?;
             interactions::decorate(conn, scope, c, &mut batch).await?;
+            if view == HistoryView::Earlier
+                && let Some(rows) = batch["messages"].as_array_mut()
+            {
+                search::attach_threads(conn, c.id, rows).await?;
+            }
             if view == HistoryView::Newest {
                 if value["threads"]
                     .as_array()
@@ -719,6 +729,23 @@ async fn page_turn_views(
         }
     }
     Ok(Some(ids))
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    q: String,
+    before: Option<String>,
+}
+
+/// Find visible messages, newest first. Pass next as before to continue.
+async fn message_search(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id)): Path<(String, Id)>,
+    Query(query): Query<SearchQuery>,
+) -> Result<Json<Value>> {
+    let c = find(&s.db, &scope, id).await?;
+    search::page(&s.db, c.id, query).await.map(Json)
 }
 
 #[derive(Deserialize)]

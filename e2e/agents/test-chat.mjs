@@ -142,7 +142,7 @@ try{
  pass('group history survives reload, six languages and mobile width');
  await page.goto(origin+'/en-US'+path);
  await page.getByRole('button',{name:'Members',exact:true}).click();const info=page.getByRole('dialog');await info.waitFor();await info.getByText('Alpha',{exact:true}).waitFor();await info.getByText('Beta',{exact:true}).waitFor();await info.getByText('Peer',{exact:true}).waitFor();await info.getByRole('button',{name:'Cancel',exact:true}).click();
- await page.getByRole('button',{name:'Search messages',exact:true}).click();await page.getByRole('textbox',{name:'Search messages',exact:true}).fill('Human message without mentions');await wait(async()=>await page.locator('article[data-message-id]').count()===1);await page.getByRole('button',{name:'Cancel',exact:true}).click();
+ await page.getByRole('button',{name:'Search messages',exact:true}).click();await page.getByRole('combobox',{name:'Search messages',exact:true}).fill('Human message without mentions');await wait(async()=>await page.getByRole('option').count()===1);await page.getByRole('button',{name:'Cancel',exact:true}).click();
  await wait(async()=>await page.locator('article[data-message-id]').count()===restartedRoom.messages.length);
  assert.deepEqual(await page.locator('article[data-message-id]').evaluateAll(nodes=>nodes.map(n=>n.getAttribute('data-message-id'))),restartedRoom.messages.map(m=>m.id));
  assert(await page.locator('article time').count()>0);assert.equal(await page.getByText('Frozen Agent configuration',{exact:false}).count(),0);

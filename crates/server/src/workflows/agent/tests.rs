@@ -2636,15 +2636,19 @@ async fn ordinary_provider_cancellation_and_optional_deadline_preserve_unknown_o
     let work = execute(0);
     tokio::pin!(work);
     tokio::select! { _ = arrived.notified() => {}, result = &mut work => panic!("request finished early: {}", result.is_ok()) }
-    workflow_executions::Entity::update_many()
+    // Keep the call running meanwhile: it may hold the only SQLite connection.
+    let cancel = workflow_executions::Entity::update_many()
         .col_expr(
             workflow_executions::Column::State,
             Expr::value("cancelling"),
         )
         .filter(workflow_executions::Column::Id.eq(fixture.run.id))
-        .exec(&fixture.s.db)
-        .await
-        .unwrap();
+        .exec(&fixture.s.db);
+    tokio::pin!(cancel);
+    tokio::select! {
+        saved = &mut cancel => { saved.unwrap(); }
+        result = &mut work => panic!("request finished early: {}", result.is_ok()),
+    }
     assert!(
         tokio::time::timeout(Duration::from_secs(3), &mut work)
             .await

@@ -1,8 +1,8 @@
-import { commonText } from "../../shared/i18n/i18n";
+import { commonText, i18n, type TextValues } from "../../shared/i18n/i18n";
 import { api } from "../../shared/api/api";
 import { randomUUID } from "../../shared/uuid";
 
-export const wt = (key: string) => commonText("conversations:conversationExecution." + key);
+export const wt = (key: string, values?: TextValues) => commonText("conversations:conversationExecution." + key, values);
 const reasons = new Map<string,string>([
   ["host_offline", "dashboard.offline"], ["login_required", "agents:logged_out"], ["read_only", "agents:read_only"],
   ["stale_preview","common.refresh"],
@@ -32,8 +32,28 @@ export interface Preview {
   head_oid: string;
   refs: { name: string; oid: string }[];
   probe_token: string;
+  base_info?: {
+    refs_truncated: boolean;
+    default_ref?: string;
+    current_ref?: string;
+    commit_time?: number;
+    behind_default?: boolean;
+  };
 }
 const bytes = (text: string) => new TextEncoder().encode(text).length;
+export function refSearchPath(path: string, query: string) {
+  if (bytes(query) > 255 || /[\x00-\x1f\x7f\ud800-\udfff]/u.test(query)) return null;
+  return path + "?" + new URLSearchParams({ref_search:query});
+}
+export function commitAge(timestamp: number, now = Date.now(), locale = i18n.resolvedLanguage) {
+  const seconds = timestamp - now / 1000;
+  const age = Math.abs(seconds);
+  if (!Number.isFinite(age)) return undefined;
+  const [unit, size] = age >= 86400 ? ["day", 86400] as const
+    : age >= 3600 ? ["hour", 3600] as const
+    : age >= 60 ? ["minute", 60] as const : ["second", 1] as const;
+  return new Intl.RelativeTimeFormat(locale, {numeric:"auto"}).format(Math.trunc(seconds / size), unit);
+}
 const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export function probeInput(draft: Draft, host_id: string, cwd: string, start_ref: string) {
   const agent_ids = draft.kind === "group" ? draft.agent_ids : [draft.agent_id ?? ""];
@@ -79,6 +99,7 @@ export interface Tree {
   current: boolean;
   removing?: boolean;
   recycle_supported?: boolean;
+  orphan_evidence_supported?: boolean;
   state: string;
   version: number;
   operation?: Operation;
@@ -90,7 +111,22 @@ export interface Diff {
   head_oid: string;
   index_token: string;
   truncated: boolean;
-  files: { path: string; kind: string; binary: boolean; patch?: string }[];
+  staged_complete?: boolean;
+  files: { path: string; kind: string; binary: boolean; patch?: string;
+    size_bytes?: number; omitted?: "file_limit" | "response_limit" }[];
+}
+export interface OrphanEvidence {
+  branch: "same" | "ahead" | "unknown";
+  place: "vacant" | "other_directory" | "original_directory" | "unknown" | "runner_unreachable";
+}
+export function orphanEvidenceText(evidence: OrphanEvidence) {
+  const branch = evidence.branch === "same" ? "orphanBranchSame"
+    : evidence.branch === "ahead" ? "orphanBranchAhead" : "orphanBranchUnknown";
+  const place = evidence.place === "vacant" ? "orphanPlaceVacant"
+    : evidence.place === "other_directory" ? "orphanPlaceOther"
+    : evidence.place === "original_directory" ? "orphanPlaceOriginal"
+    : evidence.place === "runner_unreachable" ? "orphanRunnerUnreachable" : "orphanPlaceUnknown";
+  return [wt(branch), wt(place)];
 }
 export const kinds = ["cumulative","staged","unstaged","untracked"];
 export function treeStatus(tree: Tree) {
@@ -128,8 +164,9 @@ export function managementRequest(path:string, version:number, action:Management
 }
 export function canCommit(tree: Tree, diff: Diff, message: string) {
   const text = message.trim();
+  const complete = diff.staged_complete === undefined ? diff.truncated === false : diff.staged_complete === true;
   return tree.current && canMutate(tree) && tree.state === "ready" && oid.test(diff.head_oid) && tree.head_oid === diff.head_oid &&
-    !!diff.index_token && diff.truncated === false && diff.files.length <= 200 &&
+    !!diff.index_token && complete && diff.files.length <= 200 &&
     diff.files.every(file => kinds.includes(file.kind)) && diff.files.some(file => file.kind === "staged") &&
     text.length > 0 && !/[\0\ud800-\udfff]/u.test(text) && Array.from(text).length <= 500;
 }

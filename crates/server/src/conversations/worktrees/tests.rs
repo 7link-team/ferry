@@ -187,8 +187,26 @@ fn worktrees_wg2_legacy_runner_cannot_open_protected_sessions() {
     let old: crate::cluster::RunnerInfo=serde_json::from_value(json!({"managed":false,"ready":true,"version":"1","failed_version":null,"supports_resource_policy":true})).unwrap();
     assert!(!old.worktree.supports_agent_worktree);
     assert!(!old.worktree.supports_agent_worktree_recycle);
+    assert!(!old.worktree.supports_agent_worktree_evidence);
+    assert!(json!(old)["supports_agent_worktree_evidence"].is_null());
     assert!(old.worktree.installation_id.is_none());
     assert!(serde_json::from_value::<Create>(json!({"agent_id":"1","worktree":{}})).is_err());
+}
+
+#[test]
+fn worktree_evidence_commit_preview_requires_complete_staged_list_and_matching_tokens() {
+    let intent = json!({"expected_head":"h","index_token":"t"});
+    let mut preview = json!({"head_oid":"h","index_token":"t","truncated":true,
+        "files":[{"kind":"staged","omitted":"file_limit","size_bytes":1000}]});
+    assert!(!commit_preview_matches(&preview, &intent));
+    preview["staged_complete"] = json!(true);
+    assert!(commit_preview_matches(&preview, &intent));
+    preview["staged_complete"] = json!(false);
+    preview["truncated"] = json!(false);
+    assert!(!commit_preview_matches(&preview, &intent));
+    preview["staged_complete"] = json!(true);
+    preview["index_token"] = json!("stale");
+    assert!(!commit_preview_matches(&preview, &intent));
 }
 
 #[test]
@@ -258,6 +276,27 @@ fn worktrees_wg9_reject_foreign_fields_and_revision_expressions() {
     }
     assert!(valid_ref("HEAD"));
     assert!(valid_ref("refs/remotes/origin/main"));
+}
+
+#[test]
+fn worktree_probe_search_validates_literal_queries_and_typed_base_refs() {
+    assert!(worktree::valid_ref_search(""));
+    assert!(worktree::valid_ref_search("--*["));
+    assert!(!worktree::valid_ref_search("a\n"));
+    assert!(!worktree::valid_ref_search(&"界".repeat(86)));
+    let mut base = worktree::BaseInfo {
+        refs_truncated: true,
+        default_ref: Some("refs/remotes/origin/main".into()),
+        current_ref: Some("refs/heads/main".into()),
+        commit_time: Some(0),
+        behind_default: Some(false),
+    };
+    assert!(valid_base_info(&base));
+    base.current_ref = Some("refs/tags/main".into());
+    assert!(!valid_base_info(&base));
+    base.current_ref = None;
+    base.default_ref = None;
+    assert!(!valid_base_info(&base));
 }
 
 pub(in crate::conversations) async fn registered_tree(s: &AppState, room: Id) {
@@ -465,6 +504,13 @@ async fn worktrees_wg9_tree_parent_visibility_and_sensitive_view() {
             .await
             .is_err()
     );
+    for actor in [scope.clone(), crate::agents::tests::admin(2), other] {
+        let accessible = actor.workspace_id == scope.workspace_id && actor.user.id == scope.user.id;
+        assert_eq!(
+            manage(&s.db, &actor, &t, "orphan_evidence").await.is_ok(),
+            accessible
+        );
+    }
     let mut value = json!({"config":{"cwd":"/secret","name":"agent"},"binding":{"canonical_directory":"/secret"}});
     redact(&mut value);
     assert!(!value.to_string().contains("secret"));
@@ -1709,7 +1755,7 @@ async fn worktrees_r7_historical_owner_requires_loss_of_sponsor_access() {
         .unwrap()
         .id;
     t.sponsor_id = 2;
-    for action in ["head", "restore", "remove", "recycle"] {
+    for action in ["head", "restore", "remove", "recycle", "orphan_evidence"] {
         assert!(manage(&s.db, &owner, &t, action).await.is_err());
     }
     t.current_slot = None;
@@ -1746,7 +1792,7 @@ async fn worktrees_r7_historical_owner_requires_loss_of_sponsor_access() {
         .exec(&s.db)
         .await
         .unwrap();
-    for action in ["head", "restore", "remove", "recycle"] {
+    for action in ["head", "restore", "remove", "recycle", "orphan_evidence"] {
         manage(&s.db, &owner, &t, action).await.unwrap();
         assert!(manage(&s.db, &other, &t, action).await.is_err());
         let mut revoked = owner.clone();

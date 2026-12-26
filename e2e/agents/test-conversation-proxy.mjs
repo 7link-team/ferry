@@ -10,9 +10,12 @@ import { acceptance, percentile, wait } from '../lib/conversation-stream.mjs';
 
 const pieces = n => Array.from({ length: n }, (_, marker) => ({ marker, text: 'p' + String(marker).padStart(4, '0') }));
 const reply = fragments => fragments.map(f => f.text).join('');
+// Two replies are two messages with a name and a time between them: compare the numbered pieces.
 async function visible(page, text, timeout = 12000) {
-  await page.waitForFunction(text => document.querySelector('.conversation-feed')?.innerText.includes(text), text, { timeout });
-  assert((await page.locator('.conversation-feed').innerText()).match(/p\d{4}/g)?.join('') === text, 'incomplete or duplicated text');
+  const shown = text => document.querySelector('.conversation-feed')?.innerText.match(/p\d{4}/g)?.join('') === text;
+  await page.waitForFunction(shown, text, { timeout });
+  await page.waitForTimeout(300);
+  assert(await page.evaluate(shown, text), 'incomplete or duplicated text');
 }
 
 async function watch(page, origin, path, measure = false) {
@@ -170,7 +173,8 @@ async function installed({ origin, room, pageFor, send, work, start, freeBind, r
   });
   const page = await pageFor(), path = await room(), requests = [];
   page.on('request', req => {
-    if (new URL(req.url()).pathname.startsWith('/api/')) requests.push(Date.now());
+    // Only this conversation: the lists beside it refresh on their own timer.
+    if (new URL(req.url()).pathname.startsWith('/api' + path)) requests.push([Date.now(), new URL(req.url()).pathname.slice(4 + path.length)]);
   });
   await watch(page, base, path, true);
   await page.waitForFunction(() => window.connections.at(-1).cursor === 0, null, { timeout: 5000 });
@@ -181,10 +185,11 @@ async function installed({ origin, room, pageFor, send, work, start, freeBind, r
   const { arrivals, painted } = await page.evaluate(() => ({ arrivals: window.arrivals, painted: window.painted }));
   const elapsed = items.map(([i, at]) => painted[fragments[i].text] - at);
   const from = items[0][1], to = painted[fragments.at(-1).text];
-  const rate = requests.filter(t => t >= from && t <= to).length * 1000 / (to - from);
+  const seen = requests.filter(([t]) => t >= from && t <= to), rate = seen.length * 1000 / (to - from);
   const writes = arrivals.filter(x => x.created >= from && x.created <= to).length * 1000 / (to - from);
   const p50 = percentile(elapsed, 50), p95 = percentile(elapsed, 95), delivery = percentile(arrivals.map(x => x.latency), 95);
   console.log('A10', name, { p50, p95, delivery, requests_s: rate, text_events_s: writes });
+  console.log('A10', name, 'requests after the first text', JSON.stringify(seen.map(([t, path]) => [t - from, path || '/'])));
   assert.equal(items.length, fragments.length);
   assert(reply(arrivals) === reply(fragments), 'incomplete or duplicated pushed text');
   assert(p50 <= 150 && p95 <= 300 && delivery <= 100 && rate <= 0.1 && writes <= 10, name + ' missed A1 targets');

@@ -66,6 +66,10 @@ pub struct Hello {
     pub supports_agent_worktree: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_agent_worktree_recycle: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_agent_worktree_evidence: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_agent_worktree_search: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installation_id: Option<String>,
     pub version: u32,
@@ -538,6 +542,8 @@ mod tests {
         assert!(!hello.supports_agent_worktree && hello.installation_id.is_none());
         let old = serde_json::to_value(&hello).unwrap();
         assert!(!hello.supports_agent_worktree_recycle);
+        assert!(!hello.supports_agent_worktree_evidence);
+        assert!(old.get("supports_agent_worktree_evidence").is_none());
         assert!(old.get("supports_agent_worktree_recycle").is_none());
         assert!(
             old.get("supports_agent_worktree").is_none() && old.get("installation_id").is_none()
@@ -556,6 +562,8 @@ mod tests {
         let hello = Hello {
             supports_agent_worktree: false,
             supports_agent_worktree_recycle: true,
+            supports_agent_worktree_evidence: true,
+            supports_agent_worktree_search: true,
             installation_id: None,
             version: VERSION,
             auth: Auth::Enroll {
@@ -589,6 +597,7 @@ mod tests {
         assert_eq!(back.ip_address, "192.168.0.10");
         assert!(back.supports_monitor);
         assert!(back.supports_agent_worktree_recycle);
+        assert!(back.supports_agent_worktree_evidence);
         assert!(back.supports_agent);
         let mut legacy: serde_json::Value = serde_json::from_str(&text).unwrap();
         legacy.as_object_mut().unwrap().remove("ip_address");

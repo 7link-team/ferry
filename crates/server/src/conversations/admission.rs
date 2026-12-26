@@ -34,6 +34,10 @@ pub(super) async fn turn(
     db: &impl ConnectionTrait,
     row: &turns::Model,
 ) -> Result<Option<trees::Model>> {
+    // Runs for every stored event; most rooms never had a tree.
+    if !managed(db, row.conversation_id).await? {
+        return Ok(None);
+    }
     let member = links::Entity::find_by_id(row.id)
         .filter(links::Column::ConversationId.eq(row.conversation_id))
         .filter(links::Column::WorkspaceId.eq(row.workspace_id))
