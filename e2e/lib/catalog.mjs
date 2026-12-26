@@ -56,6 +56,7 @@ export const BY_NAME = {
   'workflows/test-workflow-media-ai.mjs': outdated,
   'agents/probe-chat-performance.mjs': account,
   'agents/test-chat.mjs': account,
+  'agents/test-codex-subagents.mjs': account,
   'agents/test-native-session-import.mjs': account,
   'pipelines/test-build-ui-mutation.py': edits,
   'pipelines/test-pipeline-mutations.py': edits,
