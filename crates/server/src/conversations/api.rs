@@ -809,7 +809,16 @@ mod tests {
             .exec(&s.db)
             .await
             .unwrap();
-        let row = execute_turn(&s, room, "unlimited-native-tools").await;
+        // The test fixture has no worker heartbeat, and 160 tool calls can outlive its ID lease.
+        let mut heartbeat = tokio::time::interval(crate::snowflake::TTL / 4);
+        let turn = execute_turn(&s, room, "unlimited-native-tools");
+        tokio::pin!(turn);
+        let row = loop {
+            tokio::select! {
+                row = &mut turn => break row,
+                _ = heartbeat.tick() => s.ids.heartbeat(std::time::Instant::now()),
+            }
+        };
         assert_eq!(row.state, "completed", "{}", row.error);
         let seen = requests.lock().unwrap();
         assert_eq!(seen.len(), 2);
