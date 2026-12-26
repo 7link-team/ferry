@@ -8,7 +8,7 @@
  * users). FERRY_TEST_RESTART_DOCKER=1 also restarts the Docker service, which
  * stops every other container of this computer for a moment.
  */
-import { builtBinary } from '../lib/env.mjs';
+import { builtBinary, freePort } from '../lib/env.mjs';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -16,7 +16,6 @@ import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdtemp, open, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { createServer as createTcpServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -38,13 +37,6 @@ const until = async (check, label, seconds) => {
     try { const value = await check(); if (value) return value; } catch (error) { last = error; }
   }
   throw new Error(`Timeout: ${label}; ${last?.message || ''}`);
-};
-const freePort = async () => {
-  const server = createTcpServer();
-  await new Promise(done => server.listen(0, '127.0.0.1', done));
-  const { port } = server.address();
-  await new Promise(done => server.close(done));
-  return port;
 };
 const docker = (...args) => {
   const result = spawnSync('docker', args, { encoding: 'utf8' });

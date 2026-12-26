@@ -6,13 +6,13 @@
  *
  * Needs nats-server (NATS_SERVER_BINARY) and openssl on PATH.
  */
-import { builtBinary } from '../lib/env.mjs';
+import { builtBinary, freePort } from '../lib/env.mjs';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
-import { connect, createServer } from 'node:net';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -30,13 +30,6 @@ const until = async (check, label, seconds) => {
     try { const value = await check(); if (value) return value; } catch (error) { last = error; }
   }
   throw new Error(`Timeout: ${label}; ${last?.message || ''}`);
-};
-const freePort = async () => {
-  const server = createServer();
-  await new Promise(done => server.listen(0, '127.0.0.1', done));
-  const { port } = server.address();
-  await new Promise(done => server.close(done));
-  return port;
 };
 const launch = (binary, args, env = process.env) => {
   const child = spawn(binary, args, { env, stdio: ['ignore', log.fd, log.fd], windowsHide: true });

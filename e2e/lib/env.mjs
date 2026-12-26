@@ -3,6 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createServer } from 'node:net';
 
 export const repo = fileURLToPath(new URL('../..', import.meta.url));
 
@@ -42,4 +43,20 @@ export async function servePage(given) {
   const { preview } = await import('vite');
   const server = await preview({ root: repo, preview: { host: '127.0.0.1', port: 0, open: false }, logLevel: 'error' });
   return { origin: `http://127.0.0.1:${server.httpServer.address().port}`, close: () => server.close() };
+}
+
+const givenPorts = new Set();
+/**
+ * A free port on this computer, never the same one twice in a process: the
+ * system may offer a port again as soon as it is released, before the server
+ * it was meant for listens on it.
+ */
+export async function freePort(address = '127.0.0.1') {
+  for (;;) {
+    const server = createServer();
+    await new Promise((done, fail) => server.once('error', fail).listen(0, address, done));
+    const { port } = server.address();
+    await new Promise(done => server.close(done));
+    if (!givenPorts.has(port)) { givenPorts.add(port); return port; }
+  }
 }

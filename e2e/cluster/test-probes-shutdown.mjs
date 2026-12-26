@@ -7,13 +7,13 @@
  * there the desktop control pipe is closed instead: the same drain wait, but
  * running tasks are waited for rather than interrupted afterwards.
  */
-import { builtBinary } from '../lib/env.mjs';
+import { builtBinary, freePort } from '../lib/env.mjs';
 import { previewFetch } from '../lib/preview-test-network.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
-import { connect, createServer as netServer } from 'node:net';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -33,13 +33,6 @@ const until = async (check, label, seconds = 45) => {
     try { const value = await check(); if (value) return value; } catch (error) { last = error; }
   }
   throw new Error(`Timeout: ${label}; ${last?.message || ''}`);
-};
-const freePort = async () => {
-  const server = netServer();
-  await new Promise(done => server.listen(0, '127.0.0.1', done));
-  const { port } = server.address();
-  await new Promise(done => server.close(done));
-  return port;
 };
 const port = await freePort();
 const origin = `http://127.0.0.1:${port}`;

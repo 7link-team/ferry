@@ -9,14 +9,13 @@
  * ferry-runner. It restarts the Docker service, so run it on a machine for
  * tests. The images are built around these programs and served locally.
  */
-import { builtBinary } from '../lib/env.mjs';
+import { builtBinary, freePort } from '../lib/env.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { request as httpsRequest } from 'node:https';
-import { createServer } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect } from 'node:tls';
@@ -35,13 +34,6 @@ const until = async (check, label, seconds) => {
     try { const value = await check(); if (value) return value; } catch (error) { last = error; }
   }
   throw new Error(`Timeout: ${label}; ${last?.message || ''}`);
-};
-const freePort = async () => {
-  const probe = createServer();
-  await new Promise(done => probe.listen(0, '0.0.0.0', done));
-  const { port } = probe.address();
-  await new Promise(done => probe.close(done));
-  return port;
 };
 const run = (command, args, options = {}) => spawnSync(command, args, { encoding: 'utf8', maxBuffer: 1 << 26, ...options });
 const must = (command, ...args) => {
@@ -146,7 +138,7 @@ let registryPort, installed = false, contained = false, failed = false;
 try {
   for (const name of ['ferry', 'database']) assert.notEqual(run('docker', ['container', 'inspect', `ferry-cluster-${name}`]).status, 0, 'this computer already is a cluster host');
   for (const name of [DATABASE, DATA]) assert(!volumeExists(name), `volume ${name} exists`);
-  registryPort = await freePort();
+  registryPort = await freePort('0.0.0.0');
   docker('run', '--detach', '--restart', 'always', '--name', registry, '--publish', `127.0.0.1:${registryPort}:5000`, `${mirror}/registry:2`);
   // The published images' contracts, around the programs just built here.
   const server = await build('server', [[builtBinary('ferry-server'), 'ferry-server']], `FROM ${mirror}/ubuntu:24.04
@@ -166,7 +158,7 @@ ENTRYPOINT ["/usr/local/bin/ferry"]
 
   // ------------------------------------------------------- as a service
   const state = join('/var/lib', service);
-  const [port, clusterPort] = [await freePort(), await freePort()];
+  const [port, clusterPort] = [await freePort('0.0.0.0'), await freePort('0.0.0.0')];
   const given = ['--private-ip', address, '--public-ip', NAT, '--port', port, '--cluster-port', clusterPort].map(String);
   const start = (args = given) => run(builtBinary('ferry-runner'), ['cluster', 'start', '--name', service, ...args], { env: { ...process.env, FERRY_SERVER_IMAGE: server } });
   installed = true;

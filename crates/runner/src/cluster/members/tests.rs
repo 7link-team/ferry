@@ -200,13 +200,12 @@ async fn open_connections_survive_a_renewal_on_both_sides() {
 async fn a_dead_address_is_passed_over_and_a_better_one_taken_up_again() {
     let mut lab = Lab::new(2).await;
     let good = lab.members.active[0].place.addresses().next().unwrap();
-    // The preferred address is one where nobody listens, for now.
-    let free = TcpListener::bind("127.0.0.2:0").await.unwrap();
-    drop(free);
+    // The preferred address is one where nobody listens, for now. It is the
+    // IPv6 one because macOS has no second IPv4 loopback address.
     lab.announce(|members| {
         let place = &mut members.active[0].place;
         place.public = place.private.clone();
-        place.private = vec!["127.0.0.2".parse().unwrap()];
+        place.private = vec!["::1".parse().unwrap()];
     });
     let peers = lab.hosts[1].peers.clone();
     assert!(echo(&mut peers.dial(Purpose::Database).await.unwrap()).await);
