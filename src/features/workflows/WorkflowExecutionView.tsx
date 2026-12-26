@@ -55,6 +55,9 @@ export function WorkflowExecutionView({ workspace, execution, graph, attempts, n
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const loadedNode = useRef("");
+  // Nodes are rebuilt on every refresh. Without their known size the canvas hides them until
+  // measured again, and two refreshes in one frame could leave them hidden for good.
+  const [sizes, setSizes] = useState<Record<string, { width: number; height: number }>>({});
   const latest = new Map(attempts.map(row => [String(row.node_id), row]));
   const chosen = graph?.nodes.find(node => node.id === selected) ?? graph?.nodes.find(node => latest.get(node.id)?.state === "failed") ?? graph?.nodes.find(node => latest.get(node.id)?.state === "running") ?? graph?.nodes[0];
   const nodeAttempts = attempts.filter(row => row.node_id === chosen?.id);
@@ -73,7 +76,7 @@ export function WorkflowExecutionView({ workspace, execution, graph, attempts, n
   }, [workspace, execution.id, attempt?.id, attempt?.state, attempt?.logs_updated_at]);
   if (!graph) return <LoadingSkeleton variant="editor" />;
   const links = graph.connections;
-  const nodes = graph.nodes.map(node => ({id:node.id,type:"workflow",position:{x:node.position[0],y:node.position[1]},selected:chosen?.id===node.id,
+  const nodes = graph.nodes.map(node => ({id:node.id,type:"workflow",measured:sizes[node.id]??{},position:{x:node.position[0],y:node.position[1]},selected:chosen?.id===node.id,
     data:{node,state:String(latest.get(node.id)?.state ?? "not_started"),
       bottomPorts:links.filter(link=>link.from.node===node.id&&connectionDirection(graph,link)==="down").map(link=>`${link.from.port}:${link.from.index}`),
       topPorts:links.filter(link=>link.to.node===node.id&&connectionDirection(graph,link)==="down").map(link=>`${link.to.port}:${link.to.index}`)}}));
@@ -92,7 +95,10 @@ export function WorkflowExecutionView({ workspace, execution, graph, attempts, n
     <p className="text-xs text-muted-foreground">{t("execution.viewerHelp")}</p>
     <div className="grid min-w-0 gap-3 lg:grid-cols-[minmax(0,3fr)_minmax(18rem,2fr)]">
       <div className="h-[380px] min-w-0 overflow-hidden rounded-lg border bg-muted/10 motion-reduce:[&_.react-flow__edge-path]:!animate-none lg:h-[520px]" aria-label={t("execution.graph")}>
-        <ReactFlow key={String(execution.id)} nodes={nodes} edges={edges} nodeTypes={nodeTypes} nodesDraggable={false} nodesConnectable={false} deleteKeyCode={null} fitView minZoom={0.2} maxZoom={1.5} onNodeClick={(_,node)=>setSelected(node.id)}><Background /><Controls showInteractive={false} /></ReactFlow>
+        <ReactFlow key={String(execution.id)} nodes={nodes} edges={edges} nodeTypes={nodeTypes} nodesDraggable={false} nodesConnectable={false} deleteKeyCode={null} fitView minZoom={0.2} maxZoom={1.5} onNodesChange={changes=>{
+          const measured=changes.flatMap(change=>change.type==="dimensions"&&change.dimensions?[[change.id,change.dimensions] as const]:[]);
+          if(measured.length) setSizes(current=>({...current,...Object.fromEntries(measured)}));
+        }} onNodeClick={(_,node)=>setSelected(node.id)}><Background /><Controls showInteractive={false} /></ReactFlow>
       </div>
       <section className="min-w-0 space-y-3 rounded-lg border p-3" aria-label={t("execution.nodeDetails")}>
         <label className="block space-y-1 text-sm"><span>{t("execution.nodeDetails")}</span><select className="h-9 w-full rounded-md border bg-background px-2" aria-label={t("execution.nodeDetails")} value={chosen?.id ?? ""} onChange={event=>setSelected(event.target.value)}>{graph.nodes.map(node=><option key={node.id} value={node.id}>{node.name} · {executionStateText(latest.get(node.id)?.state)}</option>)}</select></label>

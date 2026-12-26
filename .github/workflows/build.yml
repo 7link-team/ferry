@@ -562,6 +562,7 @@ jobs:
           python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-list-default-sort.mjs
           python3 .github/scripts/annotate-failures.py --run node e2e/pipelines/test-actions-canvas.mjs
           python3 .github/scripts/annotate-failures.py --run node e2e/workflows/test-manual-approval.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/workflows/test-execution-view-refresh.mjs
           python3 .github/scripts/annotate-failures.py --run node e2e/repositories/test-named-connection-ui.mjs
           python3 .github/scripts/annotate-failures.py --run node e2e/repositories/test-connection-monitor-ui.mjs
           python3 .github/scripts/annotate-failures.py --run node e2e/repositories/test-repository-monitor-ui.mjs
