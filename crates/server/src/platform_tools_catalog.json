@@ -4796,6 +4796,18 @@
     "permission": "hosts.files"
   },
   {
+    "path": "/nodes/{id}/host-key-checks",
+    "method": "POST",
+    "handler": "hosts::host_key::check",
+    "source": "crates/server/src/main.rs",
+    "signature": "async fn check(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, String)>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "hosts.read"
+    ],
+    "documentation": "`POST .../nodes/{id}/host-key-checks`: the recorded and the presented fingerprint."
+  },
+  {
     "path": "/nodes/{id}/metrics",
     "method": "GET",
     "handler": "hosts::monitor::read",

@@ -81,6 +81,10 @@ pub async fn trust(
     Json(body): Json<Trust>,
 ) -> Result<Json<Value>> {
     let id = id.parse::<Id>().map_err(|_| ApiError::missing())?;
+    // Vouching for a machine's identity is a person's decision.
+    if crate::platform_tools::current_agent().is_some() {
+        return Err(ApiError::forbidden());
+    }
     scope.require("hosts.update")?;
     // The stored credential is sent to whichever machine is trusted here.
     scope.require("credentials.use")?;
@@ -239,6 +243,13 @@ mod tests {
                 }),
             )
         };
+
+        // An Agent may look, but not decide whom to trust.
+        let refused = crate::platform_tools::as_agent(1.into(), accept(&user, "", "x")).await;
+        assert_eq!(
+            axum::response::IntoResponse::into_response(refused.unwrap_err()).status(),
+            StatusCode::FORBIDDEN
+        );
 
         // Looking at a new host records nothing and never sends the password.
         let Json(seen) = review().await.unwrap();
