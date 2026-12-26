@@ -4,7 +4,7 @@ use super::{
         result_review_comments as comments, result_review_revisions as revisions,
         result_reviews as reviews,
     },
-    snapshot,
+    rounds, snapshot,
 };
 use crate::{
     accounts::workspace::Scope,
@@ -50,7 +50,7 @@ pub(super) async fn detail(
         return Ok(json!({
             "version": review.version,
             "unchanged": true,
-            "turn_state": "",
+            "turn_state": rounds::turn_state(conn, review).await?,
             "source_changed": source_changed,
             "hidden_revisions": [],
         }));
@@ -67,10 +67,16 @@ pub(super) async fn detail(
         .order_by_asc(comments::Column::Number)
         .all(conn)
         .await?;
+    let authors = rounds::names(conn, comment_rows.iter().map(|row| row.created_by)).await?;
     let comments = comment_rows
         .iter()
-        .map(comment)
+        .map(|row| {
+            let mut view = comment(row)?;
+            view["created_by_name"] = json!(authors.get(&row.created_by));
+            Ok(view)
+        })
         .collect::<Result<Vec<_>>>()?;
+    let rounds = rounds::views(conn, review).await?;
     let work_item = if review.work_item_id == 0 {
         None
     } else {
@@ -80,6 +86,11 @@ pub(super) async fn detail(
             .await?
     };
     let write = scope.require("collaboration.update").is_ok();
+    // Which conversations may take the comments is decided for each one, when it is chosen.
+    let send = write
+        && ["conversations.run", "conversations.read"]
+            .iter()
+            .all(|permission| scope.require(permission).is_ok());
     let complete_item = write
         && work_item
             .as_ref()
@@ -99,9 +110,9 @@ pub(super) async fn detail(
         "created_by": Id::from(review.created_by),
         "revisions": revision_rows.iter().map(revision).collect::<Vec<_>>(),
         "comments": comments,
-        "rounds": [],
-        "capabilities": {"write": write, "send": false, "complete_item": complete_item},
-        "turn_state": "",
+        "turn_state": rounds.last().map_or(json!(""), |round| round["turn_state"].clone()),
+        "rounds": rounds,
+        "capabilities": {"write": write, "send": send, "complete_item": complete_item},
         "source_changed": source_changed,
         "hidden_revisions": [],
     }))

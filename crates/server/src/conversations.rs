@@ -16,6 +16,7 @@ mod placement;
 mod questions;
 mod relay;
 mod reminders;
+pub(crate) mod review_delivery;
 mod room_agents;
 pub(crate) mod run;
 mod runs;
@@ -1085,26 +1086,7 @@ async fn update(
     if c.state != "interrupted" && body.state == "interrupted" {
         return Err(conflict());
     }
-    let managed = Box::pin(admission::managed(&tx, c.id)).await?;
-    if managed {
-        let fresh = Scope::for_actor_in(&tx, scope.workspace_id, scope.user.id).await?;
-        fresh.require("conversations.update")?;
-        if body.state != "archived" {
-            Box::pin(admission::change(&tx, c.id)).await?;
-        }
-        if c.state == "interrupted" && body.state == "active" {
-            fresh.require("conversations.run")?;
-        }
-    }
-    if !(managed && body.state == "archived") && has_active(&tx, id).await? {
-        return Err(error(StatusCode::CONFLICT, "conversations.busy"));
-    }
-    if c.state == "interrupted" && body.state == "active" {
-        // Explicit recovery starts a fresh native session. Old attempts and
-        // their uncertain effects remain recorded and are never replayed here.
-        scope.require("conversations.run")?;
-        c.native_session_id.clear();
-    }
+    prepare_change(&tx, &scope, &mut c, &body.state).await?;
     let changes = crate::hosts::activity_changes(
         json!({"title":c.title,"state":c.state}),
         json!({"title":body.title.trim(),"state":body.state}),
@@ -1127,6 +1109,59 @@ async fn update(
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
+async fn prepare_change(
+    tx: &sea_orm::DatabaseTransaction,
+    scope: &Scope,
+    c: &mut conversations::Model,
+    state: &str,
+) -> Result<()> {
+    let id = Id::from(c.id);
+    let managed = Box::pin(admission::managed(tx, c.id)).await?;
+    if managed {
+        let fresh = Scope::for_actor_in(tx, scope.workspace_id, scope.user.id).await?;
+        fresh.require("conversations.update")?;
+        if state != "archived" {
+            Box::pin(admission::change(tx, c.id)).await?;
+        }
+        if c.state == "interrupted" && state == "active" {
+            fresh.require("conversations.run")?;
+        }
+    }
+    if !(managed && state == "archived") && has_active(tx, id).await? {
+        return Err(error(StatusCode::CONFLICT, "conversations.busy"));
+    }
+    if c.state == "interrupted" && state == "active" {
+        // Explicit recovery starts a fresh native session. Old attempts and
+        // their uncertain effects remain recorded and are never replayed here.
+        scope.require("conversations.run")?;
+        c.native_session_id.clear();
+    }
+    Ok(())
+}
+
+pub(super) async fn recover_in(
+    tx: &sea_orm::DatabaseTransaction,
+    scope: &Scope,
+    id: Id,
+) -> Result<()> {
+    let mut c = find(tx, scope, id).await?;
+    match c.state.as_str() {
+        "active" => return Ok(()),
+        "interrupted" => {}
+        _ => return Err(error(StatusCode::CONFLICT, "conversations.archived")),
+    }
+    if c.owner_id != i64::from(scope.user.id) {
+        return Err(ApiError::missing());
+    }
+    scope.require("conversations.update")?;
+    prepare_change(tx, scope, &mut c, "active").await?;
+    c.state = "active".into();
+    c.updated_at = db::now();
+    c.version += 1;
+    c.into_active_model().reset_all().update(tx).await?;
+    Ok(())
+}
+
 async fn has_active(conn: &impl ConnectionTrait, id: Id) -> Result<bool> {
     Ok(turns::Entity::find()
         .filter(turns::Column::ConversationId.eq(id))
@@ -1243,10 +1278,36 @@ async fn send(
     let resources = crate::accounts::resource_policy::load(&s.db).await?;
     check_message_resources(&body.prompt, &body.attachments, &resources)?;
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
-    let mut c = find(&tx, &scope, id).await?;
-    available(&tx, &scope, c.agent_id.into()).await?;
-    interactions::parent(&tx, id, body.reply_to).await?;
-    files::validate_refs(&tx, &scope, id, &body.attachments).await?;
+    let sent = send_in(&s, &tx, &scope, id, body, &resources).await?;
+    let status = if sent.created {
+        tx.commit().await?;
+        s.wake_conversation(id.into(), WakeKind::State).await;
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(json!({"id":sent.message}))))
+}
+
+pub(crate) struct Sent {
+    pub(crate) created: bool,
+    pub(crate) message: Id,
+    pub(crate) turns: Vec<Id>,
+}
+
+/// Caller owns the workspace transaction and wakes the conversation after commit.
+pub(super) async fn send_in(
+    s: &AppState,
+    tx: &sea_orm::DatabaseTransaction,
+    scope: &Scope,
+    id: Id,
+    body: Send,
+    resources: &ferry_protocol::resources::ResourcePolicy,
+) -> Result<Sent> {
+    let mut c = find(tx, scope, id).await?;
+    available(tx, scope, c.agent_id.into()).await?;
+    interactions::parent(tx, id, body.reply_to).await?;
+    files::validate_refs(tx, scope, id, &body.attachments).await?;
     let config: Configuration = serde_json::from_str(&c.config).map_err(|_| invalid())?;
     let prompt_bytes = body.attachments.iter().fold(
         config.system_prompt.len().saturating_add(body.prompt.len()),
@@ -1263,11 +1324,11 @@ async fn send(
     if let Some(existing) = turns::Entity::find()
         .filter(turns::Column::ConversationId.eq(id))
         .filter(turns::Column::ClientId.eq(&body.client_id))
-        .one(&tx)
+        .one(tx)
         .await?
     {
         let original = crate::entities::ai_chat_messages::Entity::find_by_id(existing.id)
-            .one(&tx)
+            .one(tx)
             .await?;
         if existing.prompt != body.prompt
             || existing.attachments != serde_json::to_string(&body.attachments).unwrap()
@@ -1275,15 +1336,19 @@ async fn send(
         {
             return Err(conflict());
         }
-        return Ok((StatusCode::OK, Json(json!({"id":Id::from(existing.id)}))));
+        return Ok(Sent {
+            created: false,
+            message: Id::from(existing.id),
+            turns: vec![],
+        });
     }
     if c.state != "active" {
         return Err(error(StatusCode::CONFLICT, "conversations.archived"));
     }
-    let pending = Box::pin(admission::enqueue(&tx, c.id, 0)).await?;
-    if Box::pin(admission::managed(&tx, c.id)).await? {
+    let pending = Box::pin(admission::enqueue(tx, c.id, 0)).await?;
+    if Box::pin(admission::managed(tx, c.id)).await? {
         Box::pin(admission::sender(
-            &tx,
+            tx,
             c.workspace_id,
             c.id,
             scope.user.id.into(),
@@ -1291,8 +1356,8 @@ async fn send(
         .await?;
     }
     if pending {
-        Box::pin(admission::idle(&tx, c.id, 0, true)).await?;
-    } else if has_active(&tx, id).await? {
+        Box::pin(admission::idle(tx, c.id, 0, true)).await?;
+    } else if has_active(tx, id).await? {
         return Err(error(StatusCode::CONFLICT, "conversations.busy"));
     }
     let turn = s.next_id()?;
@@ -1320,7 +1385,7 @@ async fn send(
         created_at: now,
         updated_at: now,
     };
-    messages::insert_private(&tx, &row).await?;
+    messages::insert_private(tx, &row).await?;
     if let Some(parent) = body.reply_to {
         use crate::entities::ai_chat_messages as chat;
         chat::Entity::update_many()
@@ -1329,28 +1394,30 @@ async fn send(
                 sea_orm::sea_query::Expr::value(i64::from(parent)),
             )
             .filter(chat::Column::Id.eq(turn))
-            .exec(&tx)
+            .exec(tx)
             .await?;
     }
     turns::Entity::insert(row.into_active_model())
-        .exec(&tx)
+        .exec(tx)
         .await?;
     c.updated_at = now;
     c.version += 1;
-    c.into_active_model().reset_all().update(&tx).await?;
+    c.into_active_model().reset_all().update(tx).await?;
     crate::hosts::activity_in(
-        &s,
-        &tx,
-        &scope,
+        s,
+        tx,
+        scope,
         "run",
         "conversations",
         &id,
         json!({"turn_id":turn}),
     )
     .await?;
-    tx.commit().await?;
-    s.wake_conversation(id.into(), WakeKind::State).await;
-    Ok((StatusCode::ACCEPTED, Json(json!({"id":turn}))))
+    Ok(Sent {
+        created: true,
+        message: turn,
+        turns: vec![turn],
+    })
 }
 #[derive(Deserialize)]
 pub struct Cursor {

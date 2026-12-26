@@ -1711,6 +1711,23 @@
     "permission": "conversations.run"
   },
   {
+    "path": "/conversations/{id}/changes",
+    "method": "GET",
+    "handler": "runs::changes",
+    "source": "crates/server/src/conversations.rs",
+    "signature": "async fn changes(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Query(query): Query<ChangesQuery>,\n    headers: HeaderMap,\n    credential: Option<Extension<StreamCredential>>,\n) -> Result<Response>",
+    "definitions": [
+      "struct ChangesQuery {\n    pub(super) after: Option<i64>,\n}"
+    ],
+    "permission_checks": [],
+    "query": [
+      {
+        "name": "after",
+        "kind": "param"
+      }
+    ]
+  },
+  {
     "path": "/conversations/{id}/earlier",
     "method": "GET",
     "handler": "earlier",
@@ -2060,8 +2077,7 @@
     ],
     "permission_checks": [
       "conversations.read",
-      "conversations.run",
-      "conversations.update"
+      "conversations.run"
     ],
     "permission": "conversations.run"
   },

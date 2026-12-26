@@ -4,7 +4,7 @@ use super::{
         result_review_comments as comments, result_review_revisions as revisions,
         result_reviews as reviews,
     },
-    service, snapshot,
+    rounds, service, snapshot,
 };
 use crate::{
     accounts::workspace::Scope,
@@ -50,7 +50,7 @@ struct OriginalAnchor {
     body_hash: String,
 }
 
-fn conflict() -> ApiError {
+pub(super) fn conflict() -> ApiError {
     ApiError::localized(
         StatusCode::CONFLICT,
         Message::new("execution.versionConflict"),
@@ -62,6 +62,18 @@ fn invalid_anchor() -> ApiError {
         StatusCode::BAD_REQUEST,
         Message::new("resultReview.anchorInvalid"),
     )
+}
+
+/// A comment's text without the space around it.
+fn checked(body: &str) -> Result<&str> {
+    let body = body.trim();
+    if body.is_empty() || body.chars().count() > 2_000 || body.contains('\0') {
+        return Err(ApiError::localized(
+            StatusCode::BAD_REQUEST,
+            Message::new("resultReview.commentInvalid"),
+        ));
+    }
+    Ok(body)
 }
 
 async fn replay(
@@ -126,9 +138,7 @@ pub(super) async fn create(
 ) -> Result<(comments::Model, bool)> {
     let scope = service::current_scope(&s.db, original_scope).await?;
     let (review, doc) = service::document_review(&s.db, &scope, review_id).await?;
-    scope
-        .require("collaboration.update")
-        .map_err(|_| ApiError::missing())?;
+    service::writable(&scope)?;
 
     if input.client_key.is_empty()
         || input.client_key.trim() != input.client_key
@@ -148,12 +158,7 @@ pub(super) async fn create(
     {
         None
     } else {
-        if body.is_empty() || body.chars().count() > 2_000 || body.contains('\0') {
-            return Err(ApiError::localized(
-                StatusCode::BAD_REQUEST,
-                Message::new("resultReview.commentInvalid"),
-            ));
-        }
+        checked(body)?;
         if !input.anchor.path.is_empty() || input.anchor.side != Side::New {
             return Err(invalid_anchor());
         }
@@ -170,9 +175,7 @@ pub(super) async fn create(
     let tx = variables::transaction(s, scope.workspace_id).await?;
     let scope = service::current_scope(&tx, &scope).await?;
     let (review, _) = service::document_review(&tx, &scope, review_id).await?;
-    scope
-        .require("collaboration.update")
-        .map_err(|_| ApiError::missing())?;
+    service::writable(&scope)?;
     if let Some(row) = replay(&tx, &review, scope.user.id, &input, &body_hash).await? {
         return Ok((row, false));
     }
@@ -230,12 +233,7 @@ pub(super) async fn create(
     comments::Entity::insert(row.clone().into_active_model())
         .exec(&tx)
         .await?;
-    let version = review.version + 1;
-    let mut changed = review.into_active_model();
-    changed.version = Set(version);
-    changed.updated_at = Set(now);
-    changed.updated_by = Set(actor);
-    changed.update(&tx).await?;
+    service::touch(&tx, review, actor, now).await?;
     crate::hosts::activity_in(
         s,
         &tx,
@@ -248,4 +246,214 @@ pub(super) async fn create(
     .await?;
     tx.commit().await?;
     Ok((row, true))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ChangeComment {
+    version: i64,
+    body: Option<String>,
+    state: Option<String>,
+    revision_id: Option<Id>,
+    anchor: Option<CommentRange>,
+}
+
+/// One change at a time: each has its own actors and conditions.
+enum Change {
+    Text(String),
+    Resolve,
+    Reopen(Option<String>),
+    Move(Id, CommentRange),
+}
+
+impl ChangeComment {
+    fn change(self) -> Result<Change> {
+        match (
+            self.body,
+            self.state.as_deref(),
+            self.revision_id,
+            self.anchor,
+        ) {
+            (Some(body), None, None, None) => Ok(Change::Text(checked(&body)?.into())),
+            (None, Some("resolved"), None, None) => Ok(Change::Resolve),
+            (body, Some("open"), None, None) => Ok(Change::Reopen(
+                body.map(|body| checked(&body).map(str::to_owned))
+                    .transpose()?,
+            )),
+            (None, None, Some(revision), Some(anchor)) => Ok(Change::Move(revision, anchor)),
+            _ => Err(super::super::api::invalid()),
+        }
+    }
+}
+
+async fn find(
+    conn: &impl ConnectionTrait,
+    review: &reviews::Model,
+    id: Id,
+) -> Result<comments::Model> {
+    comments::Entity::find_by_id(i64::from(id))
+        .filter(comments::Column::WorkspaceId.eq(review.workspace_id))
+        .filter(comments::Column::ReviewId.eq(review.id))
+        .one(conn)
+        .await?
+        .ok_or_else(ApiError::missing)
+}
+
+/// Cuts the newly chosen range from the stored snapshot, before the transaction.
+async fn chosen(
+    s: &AppState,
+    scope: &Scope,
+    review_id: Id,
+    requested: Id,
+    range: &CommentRange,
+) -> Result<Anchor> {
+    if !range.path.is_empty() || range.side != Side::New {
+        return Err(invalid_anchor());
+    }
+    let scope = service::current_scope(&s.db, scope).await?;
+    let (review, doc) = service::document_review(&s.db, &scope, review_id).await?;
+    service::writable(&scope)?;
+    let revision = latest_open_revision(&s.db, &review, requested).await?;
+    let backend = ArtifactStore::for_state(s).await?;
+    let text = snapshot::read(s, &backend, &scope, doc.id.into(), revision.asset_id.into()).await?;
+    Text::markdown(&text)
+        .cut("", range.start, range.end)
+        .map_err(|_| invalid_anchor())
+}
+
+pub(super) async fn change(
+    s: &AppState,
+    scope: &Scope,
+    review_id: Id,
+    id: Id,
+    input: ChangeComment,
+) -> Result<comments::Model> {
+    let version = input.version;
+    let change = input.change()?;
+    let anchor = match &change {
+        Change::Move(revision, range) => Some(chosen(s, scope, review_id, *revision, range).await?),
+        _ => None,
+    };
+
+    let tx = variables::transaction(s, scope.workspace_id).await?;
+    let scope = service::current_scope(&tx, scope).await?;
+    let (review, _) = service::document_review(&tx, &scope, review_id).await?;
+    service::writable(&scope)?;
+    let row = find(&tx, &review, id).await?;
+    let actor = i64::from(scope.user.id);
+    let author = row.created_by == actor;
+    if !author && (matches!(change, Change::Text(_)) || review.created_by != actor) {
+        return Err(ApiError::forbidden());
+    }
+    if review.state != "open" || row.version != version {
+        return Err(conflict());
+    }
+    if matches!(change, Change::Resolve | Change::Reopen(_))
+        && rounds::holds(&tx, &review, row.id).await?
+    {
+        return Err(ApiError::localized(
+            StatusCode::CONFLICT,
+            Message::new("resultReview.roundActive"),
+        ));
+    }
+
+    let now = db::now();
+    let state = row.state.clone();
+    let (number, comment) = (row.number, row.id);
+    let mut changed = row.into_active_model();
+    let action = match change {
+        Change::Text(body) if state == "open" => {
+            changed.body = Set(body);
+            "edit"
+        }
+        Change::Resolve if matches!(state.as_str(), "open" | "sent" | "replied") => {
+            changed.state = Set("resolved".into());
+            changed.resolved_at = Set(now);
+            changed.resolved_by = Set(actor);
+            "resolve"
+        }
+        Change::Reopen(body) if matches!(state.as_str(), "sent" | "replied" | "resolved") => {
+            // An answered comment sent again unchanged would only repeat the question.
+            let needs_text = match state.as_str() {
+                "sent" => false,
+                "replied" => true,
+                _ => rounds::sent(&tx, comment).await?,
+            };
+            if needs_text && body.is_none() {
+                return Err(ApiError::localized(
+                    StatusCode::BAD_REQUEST,
+                    Message::new("resultReview.reopenNeedsText"),
+                ));
+            }
+            if let Some(body) = body {
+                changed.body = Set(body);
+            }
+            changed.state = Set("open".into());
+            changed.resolved_at = Set(0);
+            changed.resolved_by = Set(0);
+            "reopen"
+        }
+        Change::Move(requested, _) if changed.anchor_kind.as_ref() == "lines" => {
+            let revision = latest_open_revision(&tx, &review, requested).await?;
+            let anchor = anchor.ok_or_else(conflict)?;
+            changed.position_revision_id = Set(revision.id);
+            changed.position_state = Set("manual".into());
+            changed.position_json = Set(serde_json::to_string(&anchor)
+                .map_err(|_| internal_fault("serialize result review comment position"))?);
+            "move"
+        }
+        _ => return Err(conflict()),
+    };
+    changed.version = Set(version + 1);
+    changed.updated_at = Set(now);
+    changed.updated_by = Set(actor);
+    let row = changed.update(&tx).await?;
+    service::touch(&tx, review, actor, now).await?;
+    crate::hosts::activity_in(
+        s,
+        &tx,
+        &scope,
+        "update",
+        "result-reviews",
+        &review_id,
+        json!({ "comment": number, "change": action }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(row)
+}
+
+pub(super) async fn remove(
+    s: &AppState,
+    scope: &Scope,
+    review_id: Id,
+    id: Id,
+    input: service::Versioned,
+) -> Result<()> {
+    let tx = variables::transaction(s, scope.workspace_id).await?;
+    let scope = service::current_scope(&tx, scope).await?;
+    let (review, _) = service::document_review(&tx, &scope, review_id).await?;
+    service::writable(&scope)?;
+    let row = find(&tx, &review, id).await?;
+    let actor = i64::from(scope.user.id);
+    if row.created_by != actor {
+        return Err(ApiError::forbidden());
+    }
+    if review.state != "open" || row.version != input.version || rounds::sent(&tx, row.id).await? {
+        return Err(conflict());
+    }
+    comments::Entity::delete_by_id(row.id).exec(&tx).await?;
+    service::touch(&tx, review, actor, db::now()).await?;
+    crate::hosts::activity_in(
+        s,
+        &tx,
+        &scope,
+        "delete",
+        "result-reviews",
+        &review_id,
+        json!({ "comment": row.number }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }

@@ -52,6 +52,22 @@ pub(super) fn markdown(text: &str) -> Result<Markdown> {
     Ok(Markdown { text, hash })
 }
 
+/// People who open or refresh the same text at once store the same bytes, and the store lets one
+/// of them in at a time. Each attempt starts over, so the later one finds what the first made.
+pub(super) async fn when_free<T, F: Future<Output = Result<T>>>(
+    mut attempt: impl FnMut() -> F,
+) -> Result<T> {
+    for _ in 0..20 {
+        match attempt().await {
+            Err(ApiError(_, _, Some(message))) if message.key == "storage.busy" => {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            result => return result,
+        }
+    }
+    attempt().await
+}
+
 /// Upload and verify the normalized bytes before opening the review transaction.
 pub(super) async fn stage(
     s: &AppState,

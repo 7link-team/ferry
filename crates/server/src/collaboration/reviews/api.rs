@@ -1,6 +1,6 @@
 //! Session-only HTTP handlers. The workspace router registers these after the
 //! review migration and delivery handlers are ready.
-use super::{comments, detail, revisions, service, snapshot};
+use super::{comments, decisions, detail, revisions, service, snapshot};
 use crate::{
     accounts::{auth::Account, workspace::Scope},
     artifact_store::ArtifactStore,
@@ -17,7 +17,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-pub(super) struct ReviewerScope(Scope);
+pub(super) struct ReviewerScope(pub(super) Scope);
 
 impl FromRequestParts<AppState> for ReviewerScope {
     type Rejection = ApiError;
@@ -51,7 +51,9 @@ pub(super) async fn create(
     if body.subject_kind != service::KNOWLEDGE_DOC {
         return Err(super::super::api::invalid());
     }
-    let (review, created) = service::create(&s, &scope, body.subject_id, body.work_item_id).await?;
+    let (review, created) =
+        snapshot::when_free(|| service::create(&s, &scope, body.subject_id, body.work_item_id))
+            .await?;
     let id = Id::from(review.id);
     Ok((
         if created {
@@ -115,7 +117,7 @@ pub(super) async fn load_revision(
     Path((_, id)): Path<(Id, Id)>,
     Json(body): Json<revisions::LoadRevision>,
 ) -> Result<(StatusCode, Json<Value>)> {
-    let (status, value) = revisions::load(&s, &scope, id, body).await?;
+    let (status, value) = snapshot::when_free(|| revisions::load(&s, &scope, id, &body)).await?;
     Ok((status, Json(value)))
 }
 
@@ -136,6 +138,66 @@ pub(super) async fn add_comment(
     ))
 }
 
+pub(super) async fn change_comment(
+    State(s): State<AppState>,
+    ReviewerScope(scope): ReviewerScope,
+    Path((_, id, comment)): Path<(Id, Id, Id)>,
+    Json(body): Json<comments::ChangeComment>,
+) -> Result<Json<Value>> {
+    let row = comments::change(&s, &scope, id, comment, body).await?;
+    Ok(Json(detail::comment(&row)?))
+}
+
+pub(super) async fn remove_comment(
+    State(s): State<AppState>,
+    ReviewerScope(scope): ReviewerScope,
+    Path((_, id, comment)): Path<(Id, Id, Id)>,
+    Json(body): Json<service::Versioned>,
+) -> Result<StatusCode> {
+    comments::remove(&s, &scope, id, comment, body).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(super) async fn list(
+    State(s): State<AppState>,
+    ReviewerScope(scope): ReviewerScope,
+    Query(query): Query<service::ListQuery>,
+) -> Result<Json<Value>> {
+    let tx = access::snapshot(&s.db).await?;
+    let scope = service::current_scope(&tx, &scope).await?;
+    let found = service::list(&tx, &scope, query).await?;
+    tx.commit().await?;
+    Ok(Json(found))
+}
+
+pub(super) async fn link(
+    State(s): State<AppState>,
+    ReviewerScope(scope): ReviewerScope,
+    Path((_, id)): Path<(Id, Id)>,
+    Json(body): Json<service::Link>,
+) -> Result<Json<Value>> {
+    Ok(Json(service::link(&s, &scope, id, body).await?))
+}
+
+pub(super) async fn remove(
+    State(s): State<AppState>,
+    ReviewerScope(scope): ReviewerScope,
+    Path((_, id)): Path<(Id, Id)>,
+    Json(body): Json<service::Versioned>,
+) -> Result<StatusCode> {
+    service::remove(&s, &scope, id, body).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(super) async fn decide(
+    State(s): State<AppState>,
+    ReviewerScope(scope): ReviewerScope,
+    Path((_, id)): Path<(Id, Id)>,
+    Json(body): Json<decisions::Decision>,
+) -> Result<Json<Value>> {
+    Ok(Json(decisions::decide(&s, &scope, id, body).await?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,7 +207,6 @@ mod tests {
         entities::workspace_roles,
     };
     use sea_orm::{EntityTrait, Set};
-    use sea_orm_migration::{MigrationTrait, SchemaManager};
 
     #[tokio::test]
     async fn result_review_creates_one_readable_immutable_document_snapshot() {
@@ -163,10 +224,6 @@ mod tests {
         .exec(&s.db)
         .await
         .unwrap();
-        super::super::migration::Migration
-            .up(&SchemaManager::new(&s.db))
-            .await
-            .unwrap();
         let (_, Json(doc)) = knowledge::create(
             State(s.clone()),
             admin(1),

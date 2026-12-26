@@ -1,5 +1,7 @@
 {
   "title": ["Review result", "审查成果", "審查成果", "成果をレビュー", "결과 검토", "Semak hasil"],
+  "back": ["Back", "返回", "返回", "戻る", "뒤로", "Kembali"],
+  "workItemReviews": ["Result reviews", "成果审查", "成果審查", "成果レビュー", "결과 검토", "Semakan hasil"],
   "add": ["Add comment", "添加批注", "新增批註", "コメントを追加", "댓글 추가", "Tambah ulasan"],
   "send": ["Send {{count}} to agent", "发送 {{count}} 条给智能体", "傳送 {{count}} 條給智能體", "{{count}} 件をエージェントに送信", "{{count}}개를 에이전트에 보내기", "Hantar {{count}} kepada ejen"],
   "open": ["Not sent", "待发送", "待傳送", "未送信", "보내지 않음", "Belum dihantar"],

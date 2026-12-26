@@ -19,11 +19,114 @@ const tree = [
   { id: "2", parent_id: "1", kind: "doc", title: "验收指南", updated_at: 1, updated_by: "1" },
 ];
 const guide = { ...tree[1], body: "运行 **冒烟** 用例", created_at: 1, created_by: "1", path: [{ id: "1", title: "测试空间" }], children: [], referenced_by: [{ id: "30", number: 12, kind: "task", title: "上线", status: "todo" }] };
-const render = (selected: string, permissions: string[], select = vi.fn()) =>
-  act(async () => root.render(<KnowledgeView workspace="1" permissions={new Set(permissions)} selected={selected} select={select} docHref={id => `/kb/${id}`} itemHref={id => `/items/${id}`} />));
+const render = (selected: string, permissions: string[], select = vi.fn(), openReview?: (id: string) => void) =>
+  act(async () => root.render(<KnowledgeView workspace="1" permissions={new Set(permissions)} selected={selected} select={select} docHref={id => `/kb/${id}`} itemHref={id => `/items/${id}`} openReview={openReview} />));
 const type = async (input: HTMLInputElement, value: string) => act(async () => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
   input.dispatchEvent(new Event("input", { bubbles: true }));
+});
+
+const reviewButton = () => [...document.querySelectorAll<HTMLButtonElement>("[data-doc-dialog] button")]
+  .find(button => button.textContent === "Review result");
+const reviewPath = "/api/workspaces/1/result-reviews";
+const listPath = `${reviewPath}?subject_kind=knowledge_doc&subject_id=2`;
+const reader = ["collaboration.read"];
+const editor = [...reader, "collaboration.update"];
+function reviewFetch(list: () => Response, create = () => json({ id: "8" }, 201)) {
+  const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.startsWith(listPath)) return list();
+    if (url === reviewPath && init?.method === "POST") return create();
+    if (url.endsWith("/knowledge-docs?drafts=true")) return json({ items: [] });
+    if (url.endsWith("/knowledge-docs")) return json({ items: tree });
+    if (url.endsWith("/knowledge-docs/2")) return json(guide);
+    return json({}, 404);
+  });
+  vi.stubGlobal("fetch", fetch);
+  return fetch;
+}
+
+it("opens a live document review for a reader and checks only once across rerenders", async () => {
+  await i18n.changeLanguage("en-US");
+  const fetch = reviewFetch(() => json({ items: [{ id: "7", state: "open" }] }));
+  const openReview = vi.fn();
+  await render("2", reader, vi.fn(), openReview);
+  await render("2", reader, vi.fn(), openReview);
+  await act(async () => reviewButton()!.click());
+  expect(openReview).toHaveBeenCalledExactlyOnceWith("7");
+  expect(fetch.mock.calls.filter(([url]) => url.startsWith(reviewPath)).map(([url]) => url)).toEqual([listPath]);
+});
+
+it("can find a reopened review on a later page", async () => {
+  await i18n.changeLanguage("en-US");
+  let page = 0;
+  const fetch = reviewFetch(() => json({
+    items: ++page === 1 ? [{ id: "9", state: "accepted" }] : [{ id: "7", state: "open" }], total: 2, page_size: 1,
+  }));
+  const openReview = vi.fn();
+  await render("2", reader, vi.fn(), openReview);
+  await act(async () => reviewButton()!.click());
+  expect(openReview).toHaveBeenCalledExactlyOnceWith("7");
+  expect(fetch).toHaveBeenCalledWith(`${listPath}&page=2`, expect.anything());
+});
+
+it("creates a review for the open document when the editor clicks", async () => {
+  await i18n.changeLanguage("en-US");
+  const fetch = reviewFetch(() => json({ items: [] }));
+  const openReview = vi.fn();
+  await render("2", editor, vi.fn(), openReview);
+  expect(fetch.mock.calls.some(([url]) => url === reviewPath)).toBe(false);
+  await act(async () => reviewButton()!.click());
+  expect(openReview).toHaveBeenCalledExactlyOnceWith("8");
+  expect(fetch).toHaveBeenCalledWith(reviewPath, expect.objectContaining({
+    method: "POST", body: JSON.stringify({ subject_kind: "knowledge_doc", subject_id: "2" }),
+  }));
+});
+
+it.each([
+  { name: "a reader with no live review", permissions: reader, status: 200 },
+  { name: "an older server", permissions: editor, status: 404 },
+])("hides the review entry for $name", async ({ permissions, status }) => {
+  await i18n.changeLanguage("en-US");
+  const fetch = reviewFetch(() => json({ items: [{ id: "9", state: "accepted" }] }, status));
+  const openReview = vi.fn();
+  await render("2", permissions, vi.fn(), openReview);
+  expect(reviewButton()).toBeUndefined();
+  expect(document.querySelector("[data-doc-dialog] [role=alert]")).toBeNull();
+  expect(fetch).toHaveBeenCalledWith(listPath, expect.anything());
+  expect(openReview).not.toHaveBeenCalled();
+});
+
+it.each([
+  { selected: "1", permissions: editor },
+  { selected: "2", permissions: ["collaboration.update"] },
+])("skips the lookup for a folder or without read permission", async ({ selected, permissions }) => {
+  await i18n.changeLanguage("en-US");
+  const fetch = reviewFetch(() => json({ items: [] }));
+  await render(selected, permissions, vi.fn(), vi.fn());
+  expect(reviewButton()).toBeUndefined();
+  expect(fetch.mock.calls.some(([url]) => url.startsWith(reviewPath))).toBe(false);
+});
+
+it.each(["lookup", "create"] as const)("shows the document review %s failure", async step => {
+  await i18n.changeLanguage("en-US");
+  const failure = () => json({ error: "Review service interrupted" }, 500);
+  reviewFetch(step === "lookup" ? failure : () => json({ items: [] }), failure);
+  const openReview = vi.fn();
+  await render("2", editor, vi.fn(), openReview);
+  if (step === "create") await act(async () => reviewButton()!.click());
+  expect(document.querySelector("[data-doc-dialog] [role=alert]")?.textContent).toContain("Review service interrupted");
+  expect(openReview).not.toHaveBeenCalled();
+  if (step === "create") expect(reviewButton()?.disabled).toBe(false);
+});
+
+it("hides the entry if the server answers 404 when creating the review", async () => {
+  await i18n.changeLanguage("en-US");
+  reviewFetch(() => json({ items: [] }), () => json({}, 404));
+  const openReview = vi.fn();
+  await render("2", editor, vi.fn(), openReview);
+  await act(async () => reviewButton()!.click());
+  expect(reviewButton()).toBeUndefined();
+  expect(openReview).not.toHaveBeenCalled();
 });
 
 it("browses folders like the file library, opens a document over them, and searches", async () => {

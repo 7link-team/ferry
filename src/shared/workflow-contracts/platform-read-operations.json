@@ -652,6 +652,15 @@
     "path": "/conversations/{id}"
   },
   {
+    "path": "/conversations/{id}/changes",
+    "query": [
+      {
+        "name": "after",
+        "kind": "param"
+      }
+    ]
+  },
+  {
     "path": "/conversations/{id}/earlier",
     "query": [
       {

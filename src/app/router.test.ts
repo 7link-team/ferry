@@ -6,6 +6,14 @@ import { nav } from "./nav";
 beforeEach(() => { localStorage.clear(); history.replaceState({}, "", "/en-US/"); setLocale("en-US", false); });
 
 const workspace = "109124796398174208";
+it("parses and builds a localized result review detail outside the menu", () => {
+  const path = `/ms-MY/workspaces/${workspace}/result-reviews/42`;
+  const route = parse(path, "");
+  expect(route).toEqual({ workspace, group: "collaboration", item: "result-reviews", id: "42", mode: "view", locale: "ms-MY" });
+  expect(href(route, {})).toBe(path);
+  expect(parse(`/workspaces/${workspace}/result-reviews`, "").mode).toBe("list");
+  expect(nav.flatMap(group => group.items).some(item => item.resource === "result-reviews")).toBe(false);
+});
 it("routes a workspace-settings list destination to its read-only singleton", () => {
   expect(parse(`/en-US/workspaces/${workspace}/workspace-settings`)).toMatchObject({ workspace, item: "workspace-settings", id: "1", mode: "view" });
   expect(parse(`/en-US/workspaces/${workspace}/workspace-settings/1/edit`)).toMatchObject({ workspace, item: "workspace-settings", id: "1", mode: "edit" });

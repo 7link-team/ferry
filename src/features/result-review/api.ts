@@ -76,15 +76,29 @@ export const isActive = (turnState: string) => ACTIVE.has(turnState);
 export const isPlaced = (position: ReviewComment["position"]): position is Anchor => !!position && "start" in position;
 
 const base = (workspace: string) => `/workspaces/${encodeURIComponent(workspace)}`;
-const one = (workspace: string, id: string) => `${base(workspace)}/result-reviews/${encodeURIComponent(id)}`;
+const reviews = (workspace: string) => `${base(workspace)}/result-reviews`;
+const one = (workspace: string, id: string) => `${reviews(workspace)}/${encodeURIComponent(id)}`;
 const json = (method: string, body: unknown): RequestInit => ({ method, body: JSON.stringify(body) });
 
 export const reviewApi = {
   get: (workspace: string, id: string, knownVersion?: number) =>
     api<Review | ShortReview>(`${one(workspace, id)}${knownVersion === undefined ? "" : `?known_version=${knownVersion}`}`),
   /** The review in progress for an object, if any. */
-  live: async (workspace: string, kind: string, subject: string) =>
-    (await api<{ items: Pick<Review, "id" | "state">[] }>(`${base(workspace)}/result-reviews?${new URLSearchParams({ subject_kind: kind, subject_id: subject })}`)).items.find(review => review.state === "open"),
+  live: async (workspace: string, kind: string, subject: string, signal: AbortSignal | null = null) => {
+    const query = new URLSearchParams({ subject_kind: kind, subject_id: subject });
+    for (let page = 1; ; page++) {
+      if (page > 1) query.set("page", String(page));
+      const result = await api<{ items: Pick<Review, "id" | "state">[]; total: number; page_size: number }>(
+        `${reviews(workspace)}?${query}`, { signal });
+      const live = result.items.find(review => review.state === "open");
+      if (live || !(page * result.page_size < result.total)) return live;
+    }
+  },
+  create: (workspace: string, body: { subject_kind: "knowledge_doc"; subject_id: string }, signal: AbortSignal | null = null) =>
+    api<Pick<Review, "id">>(reviews(workspace), { ...json("POST", body), signal }),
+  forWorkItem: async (workspace: string, id: string, signal: AbortSignal) =>
+    (await api<{ items: Pick<Review, "id" | "title" | "state">[] }>(
+      `${reviews(workspace)}?${new URLSearchParams({ work_item_id: id })}`, { signal })).items,
   text: (workspace: string, id: string, number: number) => api<{ text: string }>(`${one(workspace, id)}/revisions/${number}`),
   loadRevision: (workspace: string, id: string, body: { version: number; source_id?: string }) =>
     api<RevisionResult>(`${one(workspace, id)}/revisions`, json("POST", body)),

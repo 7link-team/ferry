@@ -4,7 +4,7 @@ import { cn } from "cn";
 import { currentLocale, localizedPath } from "../../shared/i18n/locale";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { errorText } from "../../shared/api/api";
+import { ApiError, errorText } from "../../shared/api/api";
 import { useAutoRefresh } from "../../shared/api/use-auto-refresh";
 import { commonText } from "../../shared/i18n/i18n";
 import { formatDate, useWorkspaceTimezone } from "../../shared/timezone";
@@ -14,6 +14,7 @@ import { DeleteConfirmDialog } from "../../shared/ui/DeleteConfirmDialog";
 import { InlineAlert } from "../../shared/ui/inline-alert";
 import { Input } from "../../shared/ui/input";
 import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
+import { reviewApi, rt } from "../result-review/api";
 import { collaborationApi, listAllWorkItems } from "./api";
 import { AttentionCard } from "./AttentionCard";
 import { Breakdown, canHandOver } from "./Assist";
@@ -23,6 +24,43 @@ import { DuplicateHint, relationOf, WorkItemLinks } from "./WorkItemLinks";
 import { WorkItemTime } from "./WorkItemTime";
 import { RequirementTests } from "./RequirementTests";
 import { ct, hours, movesOf, STATUSES, statusLabel, type Assignee, type Iteration, type Kind, type Milestone, type Scheme, type WorkItem, type WorkItemEvent } from "./types";
+
+function WorkItemReviews({ workspace, id, reviewHref }: { workspace: string; id: string; reviewHref: (id: string) => string }) {
+  const [reviews, setReviews] = useState<Awaited<ReturnType<typeof reviewApi.forWorkItem>>>([]);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const request = new AbortController();
+    void reviewApi.forWorkItem(workspace, id, request.signal).then(items => {
+      if (!request.signal.aborted) setReviews(items);
+    }, failure => {
+      if (!request.signal.aborted && !(failure instanceof ApiError && failure.status === 404)) setError(errorText(failure));
+    });
+    return () => request.abort();
+  }, [workspace, id]);
+
+  if (error) return <InlineAlert className="mt-4">{error}</InlineAlert>;
+  if (!reviews.length) return null;
+  return <section className="mt-4 min-w-0" aria-label={rt("workItemReviews")}>
+    <h2 className="text-sm font-semibold">{rt("workItemReviews")}</h2>
+    <ul>
+      {reviews.map(review => <li key={review.id} className="flex min-w-0 flex-wrap items-center gap-x-2">
+        <Button asChild variant="link" className="h-auto min-h-11 min-w-11 max-w-full justify-start whitespace-normal px-0 text-left min-[1200px]:min-h-8">
+          <a href={reviewHref(review.id)}><span className="min-w-0 break-words">{review.title}</span></a>
+        </Button>
+        <span className="text-xs text-muted-foreground">{rt(review.state === "open" || review.state === "accepted" ? `review.${review.state}` : "unknownState")}</span>
+      </li>)}
+    </ul>
+  </section>;
+}
+
+function reviewEventDetail({ action, detail }: WorkItemEvent) {
+  if ((action !== "review_sent" && action !== "review_accepted") || typeof detail !== "object" || !detail) return null;
+  const { round, rounds, revision, comments } = detail as { round?: number; rounds?: number; revision?: number; comments?: number };
+  if (typeof revision !== "number" || typeof comments !== "number") return null;
+  if (action === "review_sent" && typeof round === "number") return ct("event.review_sent.detail", { round, revision, comments });
+  if (action === "review_accepted" && typeof rounds === "number") return ct("event.review_accepted.detail", { rounds, revision, comments });
+  return null;
+}
 
 /** A `worklog` history entry's detail: what happened to whose time. */
 function worklogDetail(event: WorkItemEvent) {
@@ -48,7 +86,7 @@ export function runHref(workspace: string, run: NonNullable<WorkItem["runs"]>[nu
 /** What a sub-item of `kind` may be (the breakdown tree's rules). */
 export const childKinds = (kind: Kind): Kind[] => kind === "goal" ? ["goal", "requirement", "task", "defect"] : kind === "requirement" ? ["requirement", "task", "defect"] : ["task", "defect"];
 
-export function WorkItemDrawer({ workspace, id, create, permissions, parents, milestones = [], iterations = [], assignees, schemes = [], conversationHref, docHref, onClose, onChanged, openItem, createChild, clone, me }: {
+export function WorkItemDrawer({ workspace, id, create, permissions, parents, milestones = [], iterations = [], assignees, schemes = [], conversationHref, docHref, reviewHref, onClose, onChanged, openItem, createChild, clone, me }: {
   workspace: string;
   /** Existing item, or null with `create` for a new one. */
   id: string | null;
@@ -64,6 +102,7 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
   conversationHref: (id: string) => string;
   /** Where a `doc:` link opens (the knowledge base). */
   docHref?: ((id: string) => string) | undefined;
+  reviewHref?: ((id: string) => string) | undefined;
   onClose: () => void;
   onChanged: (item: WorkItem | null) => void;
   /** Open another item (a sub-item or the parent) in place of this one. */
@@ -236,12 +275,15 @@ export function WorkItemDrawer({ workspace, id, create, permissions, parents, mi
             {item && <WorkItemLinks key={item.id} workspace={workspace} item={item} editable={permissions.has("collaboration.update")} open={openItem} onChanged={() => void load()} />}
             {item && item.kind === "requirement" && <RequirementTests key={`tests:${item.id}`} workspace={workspace} item={item} permissions={permissions} openItem={openItem} />}
             {item && <WorkItemTime key={`time:${item.id}`} workspace={workspace} item={item} editable={permissions.has("collaboration.update")} onChanged={() => void load()} />}
+            {item && reviewHref && permissions.has("collaboration.read") &&
+              <WorkItemReviews key={`${workspace}/${item.id}`} workspace={workspace} id={item.id} reviewHref={reviewHref} />}
             {item && <section className="mt-6" aria-label={ct("history")}>
               <h2 className="mb-2 text-sm font-semibold">{ct("history")}</h2>
               {!events.length ? <p className="text-sm text-muted-foreground">{ct("noHistory")}</p> : <ol className="space-y-1.5 text-sm">
                 {events.map(event => <li key={event.id} className="flex min-w-0 flex-wrap gap-x-2 text-muted-foreground">
                   <span className="text-foreground">{event.created_by === "0" ? worklogDetail(event)?.author_name || ct("system") : event.created_by_name ?? event.created_by}</span>
                   <span>{ct(`event.${event.action}`)}</span>
+                  {reviewEventDetail(event)}
                   {event.action === "status" && typeof event.detail === "object" && event.detail && "after" in event.detail && <span>→ {(event.detail as { stage_after?: string | null }).stage_after || statusLabel({ status: (event.detail as { after: WorkItem["status"] }).after, kind: item.kind })}</span>}
                   {(event.action === "linked" || event.action === "unlinked") && typeof event.detail === "object" && event.detail && <span>{(() => {
                     const d = event.detail as { kind: "blocks" | "relates" | "duplicates"; direction?: "outgoing" | "incoming"; number: number; title: string };

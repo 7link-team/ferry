@@ -658,6 +658,7 @@ pub async fn remove(
         .exec(&tx)
         .await?;
     super::search::forget(&tx, row.workspace_id, "doc", row.id).await?;
+    super::reviews::forget(&tx, row.workspace_id, super::reviews::KNOWLEDGE_DOC, row.id).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -24,8 +24,7 @@ pub(crate) mod release;
 pub(crate) mod reports;
 #[cfg(test)]
 mod reports_tests;
-#[allow(dead_code)] // The review service that uses it follows; nothing is registered yet.
-mod reviews;
+pub(crate) mod reviews;
 pub(crate) mod rule_text;
 mod scheme_text;
 pub(crate) mod schemes;
@@ -50,6 +49,7 @@ use axum::{
 pub fn routes() -> Router<AppState> {
     Router::new()
         .merge(goals::routes())
+        .merge(reviews::routes())
         .route("/{workspace}/work-items", get(api::list).post(api::create))
         .route(
             "/{workspace}/work-items/{id}",

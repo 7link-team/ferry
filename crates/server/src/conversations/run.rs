@@ -251,6 +251,11 @@ async fn platform_call_with_slots(
                 "body":{"id":"omit to create; an item of this conversation to update","title":"What is being done","description":"Markdown","kind":"task|defect|requirement","status":"todo|in_progress|review","attention":"human or empty","attention_note":"what the person must decide or do","assignee_kind":"user|agent","assignee_id":"workspace member or Agent ID","parent_id":"work item ID","due_date":"YYYY-MM-DD"},
                 "description":"Track the task you are doing in this conversation as a work item, without approval. Create one when the user asks for real work (not a quick question), then keep it current: status in_progress while working, review when done (a person accepts it). When a person must decide, approve or act, set attention to human with attention_note, and assign that person if you know who; clear attention when resolved. Find this conversation's items with GET /work-items?origin_conversation_id=this conversation ID. Only items of this conversation can be changed here."
             }]);
+            if super::review_delivery::answers_round(&s.db, &current).await?
+                && let Some(actions) = catalogue["conversation_actions"].as_array_mut()
+            {
+                actions.push(super::review_delivery::description(current.conversation_id));
+            }
             return Ok(Some(catalogue));
         }
         let call: crate::platform_tools::Call = serde_json::from_value(arguments.clone()).map_err(|_| invalid())?;
@@ -265,6 +270,13 @@ async fn platform_call_with_slots(
             }
             let item = Box::pin(crate::collaboration::agent::track(&s, scope, current.conversation_id.into(), agent.id.into(), call.body)).await?;
             return Ok(Some(json!({"status":200,"ok":true,"data":item})));
+        }
+        if call.method == "POST" && conversation_action(&call.path, "review-replies") {
+            if call.path != format!("/conversations/{}/review-replies", Id::from(current.conversation_id)) {
+                return Err(ApiError::forbidden());
+            }
+            let saved = Box::pin(crate::platform_tools::as_agent(agent.id.into(), super::review_delivery::reply(&s, &current, &owner, call.body))).await?;
+            return Ok(Some(json!({"status":200,"ok":true,"data":saved})));
         }
         if call.method == "POST" && conversation_action(&call.path, "reminders") {
             let reminder = super::reminders::propose(&s, &current, &owner, &request_id, &call.path, call.body).await?;

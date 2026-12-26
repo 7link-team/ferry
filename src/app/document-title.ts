@@ -20,7 +20,8 @@ function pageTitle(route: Route): string {
       };
       return labels[route.item] ? commonText(`resource-domain:${labels[route.item]}`) : i18n.t("app.platform");
     }
-    default: return findItem(route.group, route.item)?.label ?? "";
+    default: return route.group === "collaboration" && route.item === "result-reviews"
+      ? commonText("resultReview:title") : findItem(route.group, route.item)?.label ?? "";
   }
 }
 

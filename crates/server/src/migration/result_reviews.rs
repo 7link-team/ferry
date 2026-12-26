@@ -151,8 +151,8 @@ const INDEXES: &[(&str, &str, &str)] = &[
 
 #[cfg(test)]
 mod tests {
-    use super::super::entities::*;
     use super::*;
+    use crate::collaboration::reviews::entities::*;
     use sea_orm::{Database, DatabaseConnection, EntityTrait, Iterable, QueryResult, Statement};
 
     async fn database() -> DatabaseConnection {

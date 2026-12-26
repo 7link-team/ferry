@@ -42,13 +42,15 @@ const newLabel: Record<Kind, string> = { goal: "newGoal", requirement: "newRequi
  * actions (open, move, assign). Goals, requirements, tasks and defects each
  * have their own page: the shared resource list, sized like any other list.
  */
-export function CollaborationPage({ workspace, permissions, section, me, goTo, conversationHref, sectionHref, table }: {
+export function CollaborationPage({ workspace, permissions, section, me, goTo, conversationHref, reviewHref, openReview, sectionHref, table }: {
   workspace: string;
   permissions: Set<string>;
   section: Section;
   /** Opens another section with these query values. */
   goTo: (section: Section, query: Record<string, string>) => void;
   conversationHref: (id: string) => string;
+  reviewHref: (id: string) => string;
+  openReview: (id: string) => void;
   /** The signed-in user's id. */
   me?: string | undefined;
   /** A link to a section with these query values. */
@@ -154,6 +156,7 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
     assignees={assignees}
     schemes={schemes}
     conversationHref={conversationHref}
+    reviewHref={reviewHref}
     onClose={() => setOpened("")}
     onChanged={changed}
     openItem={setOpened}
@@ -210,7 +213,7 @@ export function CollaborationPage({ workspace, permissions, section, me, goTo, c
   </>;
   if (section === "automation") return <>{alert}<AutomationView workspace={workspace} permissions={permissions} assignees={assignees} iterations={iterations} milestones={milestones} itemHref={itemHref} /></>;
   if (section === "testing") return <>{alert}<TestingView workspace={workspace} permissions={permissions} iterations={iterations} milestones={milestones} openItem={setOpened} />{drawer}</>;
-  if (section === "knowledge") return <KnowledgeView workspace={workspace} permissions={permissions} selected={docId} select={setDocId} docHref={docHref} itemHref={itemHref} people={assignees} />;
+  if (section === "knowledge") return <KnowledgeView workspace={workspace} permissions={permissions} selected={docId} select={setDocId} docHref={docHref} itemHref={itemHref} openReview={openReview} people={assignees} />;
 
   // A type's list fills the page like every other resource list: this element
   // is the shell's stretched row, and the table inside it grows into it.

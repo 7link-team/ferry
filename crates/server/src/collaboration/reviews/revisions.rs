@@ -42,7 +42,7 @@ pub(super) async fn load(
     s: &AppState,
     scope: &Scope,
     id: Id,
-    input: LoadRevision,
+    input: &LoadRevision,
 ) -> Result<(StatusCode, Value)> {
     if input.source_id.is_some() {
         return Err(super::super::api::invalid());

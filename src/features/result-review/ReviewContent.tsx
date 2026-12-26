@@ -171,7 +171,7 @@ export function ReviewContent({ kind, text, endpoint, docHref, selectable, tapRa
     {places.map(place => <button key={place.marks[0]!.id} type="button" data-review-mark={place.marks[0]!.id}
       onClick={() => onMark(place.marks[0]!.id)} style={{ top: place.top }}
       aria-label={rt("openComments", { numbers: place.marks.map(mark => mark.number).join(", ") })}
-      className="absolute left-0 flex h-11 w-10 items-start justify-center rounded-md pt-0.5 outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      className="absolute left-0 flex size-11 items-start justify-center rounded-md pt-0.5 outline-none focus-visible:ring-2 focus-visible:ring-ring">
       <span className="inline-flex min-w-6 items-center justify-center rounded-full bg-warning px-1 text-xs font-semibold leading-6 text-warning-foreground tabular-nums">{place.marks[0]!.number}{place.marks.length > 1 && "+"}</span>
     </button>)}
     {top !== null && <Button size="sm" data-review-add className="absolute right-1 z-10 -translate-y-1/2 shadow-md pointer-coarse:min-h-11"
