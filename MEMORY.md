@@ -197,6 +197,7 @@
 | T112 | 待验证（已提交，未发版未部署） | SSH 主机指纹变化后核对并一键确认 | 用户 2026-12-26 同意；首次自动记录，变化即拒绝且绝不自动接受；详情页离线时自动核对并并排显示新旧指纹，确认需 hosts.update+credentials.use，记审计 trust-host-key；检测只握手不发送该主机凭据；改地址/端口清空旧指纹。证据：hosts/host_key.rs（进程内真实 SSH 服务端换密钥）、HostKey.test.tsx、e2e/hosts/test-host-key-ui.mjs（桌面/手机/只读，已接入 CI）。ygcloud 离线原因尚未确认，部署后在其详情页核对 |
 | T113 | 待处理（待用户在 Cloudflare 设置） | 线上 http:// 未跳转 https:// | 2026-12-26 实测 http://ferry.7link.top/ 与 /api/status 直接返回 200；需开启 Always Use HTTPS，之后复测 |
 | T114 | 待验证（已提交，未发版未部署） | 工作流执行图刷新后节点可能一直不可见 | 每次刷新重建节点并丢失已测尺寸，两次刷新落在同一帧时不再测量；改为保留尺寸。证据：e2e/workflows/test-execution-view-refresh.mjs 修复前 76/80 失败、修复后 0/80，已接入 CI；CI run 51878530805 的 e2e-build-ui 失败即此问题 |
+| T115 | 待处理（用户 2026-12-26：先不急，攒齐一起发） | 发版 v0.20.1-alpha | 已含 T112、T114；等用户补充事项并明确同意后，待 main CI 全绿再打标签 |
 | T77 | 待验证（已发布，等用户部署生产+升级 Runner） | 发版 v0.17.1-alpha | v0.17.0-alpha 未发布(tag 6a5be59d)；v0.17.1-alpha=93c8f5c9 已发布：标签流水线 48444238456/Server container 48444238479 绿，31 资产，latest.json 5 平台均带签名，runner-update.json 5 目标+sig；已合回本地 main bac20096；下一步：用户部署生产并升级 Runner→复查 T84 |
 
 ## Active task: foreground conversation recovery (2026-11-24)
