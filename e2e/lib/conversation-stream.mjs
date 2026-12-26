@@ -244,6 +244,9 @@ export async function acceptance(run, plans = {}) {
     const owner = await client(), { api } = owner;
     const credentials = { email: 'owner@example.invalid', password: crypto.randomUUID() };
     await api('/setup', { ...credentials, name: 'Owner', token: (await readFile(join(data, 'setup-token'), 'utf8')).trim() });
+    // A new conversation would first introduce its Agent: busy, and with events of its own.
+    const { version, registration_enabled } = await api('/platform/settings/1');
+    await api('/platform/settings/1', { version, registration_enabled, conversation_introduction_enabled: false }, 'PATCH');
     const workspace = await api('/workspaces', { name: 'Stream acceptance', slug: 'stream-acceptance' });
     const root = '/workspaces/' + workspace.id;
     const host = await api(root + '/nodes', { name: 'Stream Runner', connection: 'runner', runner_auto_update: 'off' });
@@ -287,12 +290,13 @@ export async function acceptance(run, plans = {}) {
       return { api: user.api, headers: await user.headers() };
     }
     async function member(name) {
-      const user = await client(), email = name + '@example.invalid';
-      await user.api('/users', { name, email, password: crypto.randomUUID() });
+      const user = await client(), email = name + '@example.invalid', password = crypto.randomUUID();
+      await user.api('/users', { name, email, password });
       await user.api('/workspace-memberships', { code: (await api(root + '/members/invitation')).code });
       const row = (await api(root + '/members')).items.find(m => m.email === email);
       await api(root + '/members/' + row.id, { role_id: role.id, version: row.version }, 'PATCH');
-      return { id: row.user_id, memberId: row.id, roleId: role.id, headers: await user.headers() };
+      return { id: row.user_id, memberId: row.id, roleId: role.id, headers: await user.headers(),
+        login: async () => { await user.api('/sessions', { email, password }); return user.headers(); } };
     }
     async function pageFor() {
       const b = await (browser ??= launchBrowser());

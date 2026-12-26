@@ -70,6 +70,10 @@ await acceptance(async ({ api, root, db, room, send, member, login, stream, stat
   for (let round = 0; round < 20; round++) {
     const [logout, device, revoke, expiry] = await Promise.all([login(), login(), token('revoke-' + round), token('expiry-' + round)]);
     const current = (await device.api('/profile/sessions')).items.find(x => x.current);
+    // The sign-in limit is not under test; this server is the script's own.
+    db.prepare("DELETE FROM login_guards WHERE id LIKE 'login-%' OR id LIKE 'verify-%' OR id LIKE 'challenge-ip:%'").run();
+    // Disabling an account deletes its sign-ins; enabling it again does not bring them back.
+    if (round) disabled.headers = await disabled.login();
     const cases = [
       check('logout', logout.headers, commit(() => logout.api('/sessions', undefined, 'DELETE'))),
       check('device', device.headers, commit(() => api('/profile/sessions/' + current.id, undefined, 'DELETE'))),

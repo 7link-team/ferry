@@ -435,7 +435,10 @@ pub(super) async fn changes(
 
 const READ_GAP: Duration = Duration::from_millis(50);
 const REVISION_GAP: Duration = Duration::from_secs(1);
-const RECHECK_GAP: Duration = Duration::from_millis(900);
+/// Content leaves within this long of the start of the check that allowed it, so
+/// access that was taken away is gone from the stream within a second.
+const CHECK_LIFE: Duration = Duration::from_millis(900);
+const RECHECK_GAP: Duration = Duration::from_millis(700);
 const PING_GAP: Duration = Duration::from_secs(10);
 
 struct Push {
@@ -515,11 +518,12 @@ fn push(
     }
 }
 
-// Tokio cannot preempt synchronous JSON encoding. Check the clock again before yield.
-async fn write_page(write: impl Future<Output = Option<Vec<u8>>>) -> Option<Vec<u8>> {
-    let until = Instant::now() + Duration::from_millis(100);
-    let event = tokio::time::timeout_at(until, write).await.ok()??;
-    (Instant::now() < until).then_some(event)
+/// A busy database may delay a check; only its age matters, not how long it took.
+/// The clock is read again because a timeout cannot interrupt a running poll.
+async fn fresh<T>(started: Instant, check: impl Future<Output = Option<T>>) -> Option<T> {
+    let until = started + CHECK_LIFE;
+    let value = tokio::time::timeout_at(until, check).await.ok()??;
+    (Instant::now() < until).then_some(value)
 }
 
 impl Push {
@@ -592,28 +596,31 @@ impl Push {
 
             // No producer queue: construct and authorize only on a body pull,
             // after any wait for the client, history or revision.
-            return write_page(async {
-                let mut event = format!("event: events\nid: {}\ndata: ", self.cursor).into_bytes();
-                serde_json::to_writer(&mut event, &page).ok()?;
-                event.extend_from_slice(b"\n\n");
-                drop(page);
-                let now = Instant::now();
-                if self
-                    .checked
-                    .is_none_or(|at| now.duration_since(at) >= RECHECK_GAP)
-                {
-                    let scope = self
-                        .credential
-                        .recheck(&self.s, self.scope.workspace_id, self.scope.user.id)
-                        .await
-                        .ok()?;
-                    find(&self.s.db, &scope, self.id).await.ok()?;
-                    self.scope = scope;
-                    self.checked = Some(now);
+            // Encoding comes first: a full page may take longer than the limit, and
+            // the check should be the last thing before the content leaves.
+            let mut event = format!("event: events\nid: {}\ndata: ", self.cursor).into_bytes();
+            serde_json::to_writer(&mut event, &page).ok()?;
+            event.extend_from_slice(b"\n\n");
+            drop(page);
+            let started = match self.checked {
+                Some(at) if at.elapsed() < RECHECK_GAP => at,
+                _ => {
+                    let at = Instant::now();
+                    self.scope = fresh(at, async {
+                        let scope = self
+                            .credential
+                            .recheck(&self.s, self.scope.workspace_id, self.scope.user.id)
+                            .await
+                            .ok()?;
+                        find(&self.s.db, &scope, self.id).await.ok()?;
+                        Some(scope)
+                    })
+                    .await?;
+                    self.checked = Some(at);
+                    at
                 }
-                Some(event)
-            })
-            .await;
+            };
+            return (started.elapsed() < CHECK_LIFE).then_some(event);
         }
     }
 }
@@ -1152,15 +1159,17 @@ mod stream_tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn p1_stream_check_and_write_share_one_deadline() {
-        let start = Instant::now();
-        let result = write_page(async {
-            tokio::time::sleep(Duration::from_millis(80)).await;
-            tokio::time::sleep(Duration::from_millis(30)).await;
-            Some(Vec::new())
-        })
-        .await;
-        assert!(result.is_none());
-        assert!(start.elapsed() < Duration::from_millis(110));
+    async fn p1_stream_check_counts_from_its_start() {
+        // A slow check is fine while it is still recent; an old one is not.
+        for (took, allowed) in [(100, true), (899, true), (900, false), (5000, false)] {
+            let start = Instant::now();
+            let result = fresh(start, async {
+                tokio::time::sleep(Duration::from_millis(took)).await;
+                Some(())
+            })
+            .await;
+            assert_eq!(result.is_some(), allowed, "{took}");
+            assert!(start.elapsed() <= CHECK_LIFE);
+        }
     }
 }
