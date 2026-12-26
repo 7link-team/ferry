@@ -77,7 +77,10 @@ docker compose exec ferry cat /data/setup-token
 | `FERRY_TRUSTED_PROXIES` | 受信任代理的 CIDR，決定登入 IP 等紀錄是否採信轉送標頭 |
 | `FERRY_GEOIP_URL_<NAME>` | 公開位址無法連線時，IP 定位庫的自有下載位址。`<NAME>` 為 `DBIP`、`IP2REGION_V4`、`IP2REGION_V6`、`GEOLITE2` 或 `IP2LOCATION`；檔案壓縮格式與原提供者一致 |
 | `FERRY_REDIS_URL` | 選填的 Redis 連線，顯示於系統監控 |
-| `FERRY_NATS_URL` | 選填的 NATS JetStream 連線，用於多執行個體節點通訊 |
+| `FERRY_NATS_URL` | 選填的 NATS JetStream 位址清單，以逗號分隔，用於多執行個體節點通訊。僅可全用 `nats://` 或全用 `tls://`，各位址的憑證須一致，密碼中的逗號寫作 `%2C`。 |
+| `FERRY_NATS_CA_FILE` | 選填的 PEM CA 憑證組合，加入系統信任根。對整個連線強制使用 TLS，包括自動探索的伺服器。 |
+| `FERRY_NATS_CERT_FILE` | 用於雙向 TLS 的選填 PEM 用戶端憑證鏈，須與 `FERRY_NATS_KEY_FILE` 一起設定。 |
+| `FERRY_NATS_KEY_FILE` | 用戶端憑證的 PEM 私密金鑰，須與 `FERRY_NATS_CERT_FILE` 一起設定。 |
 
 檔案儲存可在平台設定中選擇 **本機檔案（單機）** 或 **S3（單機或叢集）**。多執行個體部署需要共用的 PostgreSQL 或 MySQL 資料庫、相同的主金鑰與叢集命名空間、每個執行個體各自獨立的資料目錄、NATS JetStream 和共用檔案儲存；切勿跨機器共用 SQLite 檔案。反向代理必須支援 WebSocket。
 

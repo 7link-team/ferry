@@ -74,6 +74,15 @@ struct Config {
     /// Optional shared NATS JetStream cluster transport.
     #[arg(long, env = "FERRY_NATS_URL", hide_env_values = true)]
     nats_url: Option<String>,
+    /// PEM bundle of additional NATS root certificates. Requires TLS.
+    #[arg(long, env = "FERRY_NATS_CA_FILE")]
+    nats_ca_file: Option<PathBuf>,
+    /// PEM client certificate chain for NATS mutual TLS.
+    #[arg(long, env = "FERRY_NATS_CERT_FILE", requires = "nats_key_file")]
+    nats_cert_file: Option<PathBuf>,
+    /// PEM private key for the NATS client certificate.
+    #[arg(long, env = "FERRY_NATS_KEY_FILE", requires = "nats_cert_file")]
+    nats_key_file: Option<PathBuf>,
     #[arg(long, env = "FERRY_CLUSTER_NAMESPACE", default_value = "ferry")]
     cluster_namespace: String,
     #[arg(long, env = "FERRY_NATS_REPLICAS", default_value_t = 1)]
@@ -197,11 +206,16 @@ async fn main() -> anyhow::Result<()> {
                 "cluster mode requires a shared FERRY_MASTER_KEY"
             );
             Some(
-                cluster::Cluster::connect(
+                cluster::Cluster::connect_with_options(
                     url,
                     &cfg.cluster_namespace,
                     cfg.nats_replicas,
                     db.clone(),
+                    cluster::nats::TlsFiles {
+                        ca: cfg.nats_ca_file.as_deref(),
+                        cert: cfg.nats_cert_file.as_deref(),
+                        key: cfg.nats_key_file.as_deref(),
+                    },
                 )
                 .await?,
             )

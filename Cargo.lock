@@ -2033,6 +2033,7 @@ dependencies = [
  "russh-sftp",
  "rust-embed",
  "rust_xlsxwriter",
+ "rustls-native-certs",
  "rustls-webpki",
  "sea-orm",
  "sea-orm-migration",

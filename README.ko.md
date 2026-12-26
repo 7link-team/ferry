@@ -77,7 +77,10 @@ docker compose exec ferry cat /data/setup-token
 | `FERRY_TRUSTED_PROXIES` | 신뢰할 프록시 CIDR. 로그인 IP 등의 기록에 전달 헤더를 신뢰할지 결정 |
 | `FERRY_GEOIP_URL_<NAME>` | 공개 주소에 연결할 수 없을 때 사용할 IP 위치 데이터베이스의 자체 다운로드 주소. `<NAME>`은 `DBIP`, `IP2REGION_V4`, `IP2REGION_V6`, `GEOLITE2`, `IP2LOCATION`이며 압축 형식은 제공자와 같아야 합니다 |
 | `FERRY_REDIS_URL` | 선택 사항. Redis 연결로, 시스템 모니터링에 표시 |
-| `FERRY_NATS_URL` | 선택 사항. 다중 인스턴스 노드 통신을 위한 NATS JetStream 연결 |
+| `FERRY_NATS_URL` | 다중 인스턴스 노드 통신에 사용하는 선택적 NATS JetStream 주소 목록입니다. 주소는 쉼표로 구분하며 모두 `nats://` 또는 모두 `tls://`를 사용하고 인증 정보도 같아야 합니다. 비밀번호의 쉼표는 `%2C`로 인코딩합니다. |
+| `FERRY_NATS_CA_FILE` | 시스템 신뢰 루트에 추가하는 선택적 PEM CA 인증서 번들입니다. 자동으로 발견된 서버를 포함한 전체 연결에 TLS가 필요합니다. |
+| `FERRY_NATS_CERT_FILE` | 상호 TLS용 선택적 PEM 클라이언트 인증서 체인입니다. `FERRY_NATS_KEY_FILE`과 함께 설정합니다. |
+| `FERRY_NATS_KEY_FILE` | 클라이언트 인증서의 PEM 개인 키입니다. `FERRY_NATS_CERT_FILE`과 함께 설정합니다. |
 
 파일 저장소는 플랫폼 설정에서 **로컬 파일(단일 호스트)** 또는 **S3(단일 호스트 또는 클러스터)** 중에서 선택합니다. 다중 인스턴스 배포에는 공유 PostgreSQL 또는 MySQL 데이터베이스, 동일한 마스터 키와 클러스터 네임스페이스, 인스턴스별 개별 데이터 디렉터리, NATS JetStream, 공유 파일 저장소가 필요합니다. SQLite 파일을 여러 머신에서 공유하지 마세요. 리버스 프록시는 WebSocket을 지원해야 합니다.
 

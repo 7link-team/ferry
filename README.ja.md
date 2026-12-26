@@ -77,7 +77,10 @@ docker compose exec ferry cat /data/setup-token
 | `FERRY_TRUSTED_PROXIES` | 信頼するプロキシの CIDR。サインイン IP などの記録で転送ヘッダーを信頼するかどうかを決定 |
 | `FERRY_GEOIP_URL_<NAME>` | 公開アドレスに接続できない場合に使う、IP 位置情報データベースの独自ダウンロード先。`<NAME>` は `DBIP`、`IP2REGION_V4`、`IP2REGION_V6`、`GEOLITE2`、`IP2LOCATION`。圧縮形式は提供元と同じにしてください |
 | `FERRY_REDIS_URL` | 任意の Redis 接続。システム監視に表示 |
-| `FERRY_NATS_URL` | 任意の NATS JetStream 接続。マルチインスタンス間のノード通信に使用 |
+| `FERRY_NATS_URL` | インスタンス間のノード通信に使う NATS JetStream アドレス。任意指定で、複数ある場合はカンマで区切ります。全アドレスで `nats://` または `tls://` のどちらか一方と同じ認証情報を使い、パスワード内のカンマは `%2C` と記述します。 |
+| `FERRY_NATS_CA_FILE` | システムの信頼済みルートに追加する任意の PEM CA 証明書バンドル。自動検出されたサーバーを含め、接続全体で TLS を必須にします。 |
+| `FERRY_NATS_CERT_FILE` | 相互 TLS 用の任意の PEM クライアント証明書チェーン。`FERRY_NATS_KEY_FILE` と合わせて設定します。 |
+| `FERRY_NATS_KEY_FILE` | クライアント証明書の PEM 秘密鍵。`FERRY_NATS_CERT_FILE` と合わせて設定します。 |
 
 ファイルストレージはプラットフォーム設定で **ローカルファイル（シングルホスト）** または **S3（シングルホストまたはクラスター）** から選択します。マルチインスタンス構成には、共有の PostgreSQL または MySQL データベース、同一のマスターキーとクラスター名前空間、インスタンスごとに独立したデータディレクトリ、NATS JetStream、共有ファイルストレージが必要です。SQLite ファイルを複数のマシンで共有しないでください。リバースプロキシは WebSocket に対応している必要があります。
 

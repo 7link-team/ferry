@@ -28,6 +28,8 @@ use std::{
 use tokio::sync::{mpsc, oneshot};
 use tracing::Instrument;
 
+pub(crate) mod nats;
+
 const TTL: Duration = Duration::from_secs(30);
 /// Host ownership is renewed this often: three chances within one TTL.
 pub const RENEW_EVERY: Duration = Duration::from_secs(10);
@@ -436,11 +438,22 @@ impl Cluster {
         }
         self.renew(host, owner, revision).await
     }
+    #[cfg(test)]
     pub async fn connect(
         url: &str,
         prefix: &str,
         replicas: usize,
         db: sea_orm::DatabaseConnection,
+    ) -> anyhow::Result<Arc<Self>> {
+        Self::connect_with_options(url, prefix, replicas, db, nats::TlsFiles::default()).await
+    }
+
+    pub async fn connect_with_options(
+        url: &str,
+        prefix: &str,
+        replicas: usize,
+        db: sea_orm::DatabaseConnection,
+        tls: nats::TlsFiles<'_>,
     ) -> anyhow::Result<Arc<Self>> {
         anyhow::ensure!(
             !prefix.is_empty()
@@ -453,29 +466,7 @@ impl Cluster {
             [1, 3, 5].contains(&replicas),
             "NATS replicas must be 1, 3 or 5"
         );
-        // async-nats ignores credentials embedded in the URL, so pass them
-        // explicitly: user:password, or a lone user as a token.
-        let addr: async_nats::ServerAddr = url
-            .parse()
-            .map_err(|_| anyhow::anyhow!("cluster NATS URL is invalid"))?;
-        let decode = |part: &str| {
-            percent_encoding::percent_decode_str(part)
-                .decode_utf8_lossy()
-                .into_owned()
-        };
-        let options = match (addr.username(), addr.password()) {
-            (Some(user), Some(password)) => {
-                async_nats::ConnectOptions::with_user_and_password(decode(user), decode(password))
-            }
-            (Some(token), None) => async_nats::ConnectOptions::with_token(decode(token)),
-            _ => async_nats::ConnectOptions::new(),
-        };
-        // The error kind never contains the URL or its credentials.
-        let client = options
-            .request_timeout(Some(IO_TIMEOUT))
-            .connect(addr)
-            .await
-            .map_err(|e| anyhow::anyhow!("cannot connect to cluster NATS: {}", e.kind()))?;
+        let client = nats::connect(url, tls).await?;
         let js = jetstream::new(client.clone());
         let mut stores = Vec::new();
         for suffix in ["owners", "sessions", "coordination"] {
