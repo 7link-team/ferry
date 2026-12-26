@@ -153,9 +153,25 @@ async fn connected(s: &AppState, host: &Host) -> Result<bool> {
     }
 }
 
+/// A host heard from this long before is not on its way back.
+const RECENTLY: i64 = 10 * 60_000;
+
 /// Queued work is taken as soon as a server starts, before any Runner is back.
-fn reconnecting(serving: Option<std::time::Instant>) -> bool {
+fn starting(serving: Option<std::time::Instant>) -> bool {
     serving.is_some_and(|since| since.elapsed() < RECONNECTING)
+}
+/// Whether the host was connected shortly before; never for one that has yet
+/// to connect at all.
+async fn seen_recently(s: &AppState, host: &Host) -> Result<bool> {
+    use crate::entities::hosts::{Column, Entity};
+    use sea_orm::{EntityTrait, QuerySelect};
+    let seen: Option<i64> = Entity::find_by_id(i64::from(host.id))
+        .select_only()
+        .column(Column::SeenAt)
+        .into_tuple()
+        .one(&s.db)
+        .await?;
+    Ok(seen.is_some_and(|at| at > crate::db::now() - RECENTLY))
 }
 
 /// The factory arm for `connection = 'runner'`. Fails fast when the agent is
@@ -163,7 +179,7 @@ fn reconnecting(serving: Option<std::time::Instant>) -> bool {
 /// socket that opens and immediately closes.
 pub async fn open(s: &AppState, host: &Host) -> Result<Box<dyn HostChannel>> {
     while !connected(s, host).await? {
-        if !reconnecting(SERVING.get().copied()) {
+        if !starting(SERVING.get().copied()) || !seen_recently(s, host).await? {
             return Err(offline(&host.name));
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -835,9 +851,48 @@ mod tests {
     #[test]
     fn only_a_server_that_just_started_waits_for_a_runner() {
         let now = std::time::Instant::now();
-        assert!(reconnecting(Some(now)));
-        assert!(!reconnecting(Some(now - RECONNECTING)));
-        assert!(!reconnecting(None));
+        assert!(starting(Some(now)));
+        assert!(!starting(Some(now - RECONNECTING)));
+        assert!(!starting(None));
+    }
+
+    #[tokio::test]
+    async fn only_a_host_heard_from_lately_is_expected_back() {
+        use crate::entities::hosts;
+        use sea_orm::{ActiveValue::Set, EntityTrait};
+        let (_dir, s) = crate::agents::tests::setup().await;
+        let now = crate::db::now();
+        for (id, seen, expected) in [
+            (71, 0, false),
+            (72, now - RECENTLY - 1, false),
+            (73, now - 5_000, true),
+        ] {
+            hosts::Entity::insert(hosts::ActiveModel {
+                id: Set(id),
+                workspace_id: Set(1),
+                name: Set(format!("host-{id}")),
+                connection: Set("runner".into()),
+                seen_at: Set(seen),
+                created_at: Set(0),
+                updated_at: Set(0),
+                ..Default::default()
+            })
+            .exec(&s.db)
+            .await
+            .unwrap();
+            let host = Host {
+                id: id.into(),
+                workspace_id: 1.into(),
+                credential_id: 0.into(),
+                name: String::new(),
+                address: String::new(),
+                port: 0,
+                username: String::new(),
+                connection: "runner".into(),
+                host_key: String::new(),
+            };
+            assert_eq!(seen_recently(&s, &host).await.unwrap(), expected, "{id}");
+        }
     }
 
     #[tokio::test]
