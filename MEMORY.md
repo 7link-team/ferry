@@ -192,17 +192,20 @@
 | T105-B | 待验证（已推送 feat/ferry-ha，未合并，CI run 51918802965；复杂度 4 / 优先级 5） | 相邻版本兼容，支持滚动升级与回退 | Codex 复核通过；三种数据库实测旧副本在运行时拒绝升级且不改库；首个含此功能的版本升级仍需停机；真实上一版程序混跑须等过渡版本发布后测 |
 | T105-C | 待验证（已推送 feat/ferry-ha，未合并，CI run 51918802965；复杂度 4 / 优先级 5） | 存活/就绪检查、停机前摘流量、停机顺序 | e2e/cluster/test-probes-shutdown.mjs 本机通过；SIGTERM 与 test-cluster.mjs 待 CI；实现未经 Codex 复核 |
 | T105-D | 待验证（已推送 feat/ferry-ha，未合并，CI run 51918802965；复杂度 3 / 优先级 5） | NATS 多地址、TLS、副本数 1→3 | Codex 复核通过；真实三节点加密集群 e2e/cluster/test-nats-replicas.mjs 通过 |
-| T105-CI | 修复通过（复杂度 2 / 优先级 5） | Windows 等待超时，Linux/macOS 最小源码缺文件 | df449c06 的 Runner CI 51954266344 全部通过（Ubuntu、Windows、macOS 及 Windows Actions worker）。包含加入功能的原生 Runner CI 51955411372：Ubuntu、Windows 及 Windows Actions worker 通过；macOS 因 GitHub 未分配到机器被取消、未执行，待重跑。 |
+| T105-CI | 待验证（复杂度 2 / 优先级 5） | 完整 CI 51959455199 的两项失败：NATS 三节点测试、macOS Runner 单测 | 均为测试问题。NATS：逐个取空闲端口会取到重复的，监控请求打到另一台的集群端口；已用真实 NATS 复现相同日志，改为 e2e/lib/env.mjs 的 freePort 不重复给出。macOS：没有 127.0.0.2，改用 ::1。此前的 Windows 超时与源码缺文件已由 df449c06 修复。本机验证：Runner 集群单测 56 项、test-nats-replicas、test-probes-shutdown 通过（Windows）；cluster-start 与 node-plan 只能在 Linux 跑。待推送后的 CI |
 | T105-E | 待验证（51938098998 主机及容器安装通过，未发布；复杂度 5 / 优先级 5） | 一条命令安装第一台：PostgreSQL、服务端、网页入口，主机与 Docker 两种方式 | docs/design/ferry-cluster-bootstrap.md 第 9 版 第 2–5 节；e2e/cluster/test-cluster-start.mjs。未做：--database-url、域名证书上传；Docker 方式下对本机执行命令进入的是节点容器 |
 | T105-J | 已取消（由 T105-L 取代） | 新集群接管自己 | 第一台即自管，不再需要种子接管 |
 | T105-F | 待处理（复杂度 4 / 优先级 5） | 1→2→3 台扩展，目标不停机 | docs/design/ferry-cluster-bootstrap.md 第 6 版 第 5 节 |
-| T105-L | Linux Docker 重跑待验收（复杂度 5 / 优先级 5） | 单命令安装与加入，支持多个公网/内网 IP 和端口、从已有地址加入、成员同步和证书续期 | 0a630cca 的 51955412891 单机安装、节点计划、checks、多数据库、界面构建通过。三节点用例在就绪后抢读尚未发布的 recovery.json。b9d2687b 使用现有等待机制，本机模拟延迟与目录检查通过。待 51959455199 的 e2e-runner，当前等待旧运行释放分支队列。CI 51966860190 是临时分支 ci/ferry-ha-join-check 上的单项 Linux Docker 复测，工作树 .tmp/ci-ferry-ha-join。通过后清理临时分支和工作树，完整 CI 仍继续。 |
+| T105-L | Linux Docker 重跑待验收（复杂度 5 / 优先级 5） | 单命令安装与加入，支持多个公网/内网 IP 和端口、从已有地址加入、成员同步和证书续期 | 0a630cca 的 51955412891 单机安装、节点计划、checks、多数据库、界面构建通过。三节点用例在就绪后抢读尚未发布的 recovery.json。b9d2687b 使用现有等待机制，本机模拟延迟与目录检查通过。待 51959455199 的 e2e-runner，当前等待旧运行释放分支队列。CI 51966860190 是临时分支 ci/ferry-ha-join-check 上的单项 Linux Docker 复测，工作树 .tmp/ci-ferry-ha-join。通过后清理临时分支和工作树，完整 CI 仍继续。CI 51966860190 的真实 Linux Docker 单项复测通过全部 11 个场景，覆盖混合地址加入、无效令牌、运行命令、重连、移除和证书续期。临时验证分支已清理，完整运行 51959455199 继续。 |
 | T105-N | 待处理（方案已通过两方评审，编码前再核对一次；复杂度 5 / 优先级 5） | 每台只有 Ferry 与 PostgreSQL，故障转移由 Ferry 内置，不引入 Patroni、etcd、NATS、HAProxy、SeaweedFS | docs/design/ferry-cluster-bootstrap.md 第 9 版 第 6、7 节；规则模型 docs/design/models 三组边界约 2200 万状态零违反，去掉 16 条规则均能抓到，已进 CI；自动切换须先通过第 9 节故障测试 |
 | T105-M | 待处理（用户 2026-12-26：现阶段不做；优先级 1） | Kubernetes：现状为先有 K8s 再部署 Ferry、由 Ferry 导入管理；以后可考虑由 Ferry 部署 K8s | 仅记录，不进入当前方案 |
 | T105-K | 待处理（复杂度 5 / 优先级 5） | 自带数据库与文件存储：PostgreSQL 三份、文件两份，不用 PXC 与外部 S3 | docs/design/ferry-cluster-bootstrap.md 第 6 版 第 6、7 节 |
 | T105-G | 待处理（复杂度 5 / 优先级 4） | 集群滚动自升级，中断可续 | 第四阶段 |
 | T105-H | 待处理（复杂度 3 / 优先级 3） | 不依赖 Ferry 的离线恢复 | 第四阶段 |
 | T105-I | 待处理（复杂度 3 / 优先级 5） | 三台真实机器逐台断电验收 | 第四阶段，届时需要三台测试机 |
+| T105-O | 待处理（用户 2026-12-27 确认加入；复杂度 4 / 优先级 4） | 在现有 Ferry 网页上部署新集群：选目标机器，由 Ferry 远程执行安装和加入命令，显示进度和结果 | 复用 `cluster start` / `--join`，不另做安装逻辑；新集群仍从第一台起自管。界面设计须先过评审。排在数据库三份与人工切换之后 |
+| T105-P | 进行中：方案第 2 稿复审（复杂度 5 / 优先级 5） | 服务端直连，替代 NATS：租约表、控制连接、每会话一条连接 | docs/design/ferry-cluster-bootstrap.md 第 7 节“服务端互连的实现”。第 1 稿独立评审不通过（数据库中断丢归属、缺本机回环、套接字权限、移除成员的连接），已改。复审通过后编码。编码前先对齐 main，并纳入 feat/live-delivery 的 conversation.changed 主题 |
+| T105-Q | 待处理（复杂度 5 / 优先级 5） | 文件存两份，替代 S3；完成后备用服务端才能开始工作 | docs/design/ferry-cluster-bootstrap.md 第 7 节。依赖 T105-P |
 | T106 | 待验证（v0.20.0-alpha 已上线，待用户验收） | 所有列表操作列统一：查看/编辑/克隆/删除；详情页编辑+克隆；编辑页取消+保存 | 设计与例外表 docs/superpowers/specs/2026-12-25-list-actions-design.md；克隆=打开创建表单并按 id 预填，不带 id/密钥（用户已确认此定义）；智能体/模型新增删除（被引用 409）；守护测试 standard-actions.test.ts，浏览器 test-standard-actions-ui.mjs（8 类资源真实克隆）+list-fill/templates/maintenance/workspace-admin/platform/crud-detail 通过 |
 | T107 | 待验证（v0.20.0-alpha 已上线，待用户验收） | 平台管理员重置平台用户密码，查看/维护其个人资料与登录安全 | 改邮箱/密码/关二步验证需管理员本人密码；重置后退出全部设备并作废令牌；审计不含密码；Rust 5 例、前端 4 例、浏览器真实登录验证 |
 | T108 | 待验证（已推送，main CI 全绿） | 所有 e2e 脚本入库，跨平台可复用，统一目录归纳管理 | e2e/<16 类>/ + e2e/lib，运行器 `npm run e2e`，说明 e2e/README.md，守护检查 e2e/lib/catalog.check.mjs（CI 每次跑）；迁移后在 Windows 实跑，除登记项外全部通过；Docker/多实例/升级/客户端类中接入 CI 的已在 main CI 51832434458 通过 |
