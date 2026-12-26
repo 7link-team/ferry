@@ -1711,6 +1711,23 @@
     "permission": "conversations.run"
   },
   {
+    "path": "/conversations/{id}/changes",
+    "method": "GET",
+    "handler": "runs::changes",
+    "source": "crates/server/src/conversations.rs",
+    "signature": "async fn changes(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Query(query): Query<ChangesQuery>,\n    headers: HeaderMap,\n    credential: Option<Extension<StreamCredential>>,\n) -> Result<Response>",
+    "definitions": [
+      "struct ChangesQuery {\n    pub(super) after: Option<i64>,\n}"
+    ],
+    "permission_checks": [],
+    "query": [
+      {
+        "name": "after",
+        "kind": "param"
+      }
+    ]
+  },
+  {
     "path": "/conversations/{id}/earlier",
     "method": "GET",
     "handler": "earlier",
@@ -1877,6 +1894,30 @@
     ],
     "permission_checks": [
       "conversations.update"
+    ]
+  },
+  {
+    "path": "/conversations/{id}/message-search",
+    "method": "GET",
+    "handler": "message_search",
+    "source": "crates/server/src/conversations.rs",
+    "signature": "async fn message_search(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Query(query): Query<SearchQuery>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct SearchQuery {\n    q: String,\n    before: Option<String>,\n}"
+    ],
+    "permission_checks": [
+      "conversations.read"
+    ],
+    "documentation": "Find visible messages, newest first. Pass next as before to continue.",
+    "query": [
+      {
+        "name": "q",
+        "kind": "param"
+      },
+      {
+        "name": "before",
+        "kind": "param"
+      }
     ]
   },
   {

@@ -815,6 +815,12 @@
     "나",
     "Anda"
   ],
+  "searchOlder": ["Search older messages", "搜索更早的消息", "搜尋更早的訊息", "以前のメッセージを検索", "이전 메시지 검색", "Cari mesej terdahulu"],
+  "searchIncomplete": ["Some older messages have not been searched yet.", "还有更早的消息尚未搜索。", "還有更早的訊息尚未搜尋。", "まだ検索していない古いメッセージがあります。", "아직 검색하지 않은 이전 메시지가 있습니다.", "Sebahagian mesej terdahulu belum dicari."],
+  "searchEmpty": ["No matching messages.", "没有匹配的消息。", "沒有符合的訊息。", "一致するメッセージはありません。", "일치하는 메시지가 없습니다.", "Tiada mesej yang sepadan."],
+  "searchNotice": ["Platform", "平台", "平台", "プラットフォーム", "플랫폼", "Platform"],
+  "searchUnavailable": ["This message is no longer available.", "这条消息已不可用。", "這則訊息已無法查看。", "このメッセージは表示できません。", "이 메시지를 더 이상 볼 수 없습니다.", "Mesej ini tidak lagi tersedia."],
+  "searchKeys": ["Up and Down to choose, Enter to open, Escape to close.", "上下键选择，Enter 打开，Escape 关闭。", "上下鍵選擇，Enter 開啟，Escape 關閉。", "上下キーで選択、Enter で開く、Escape で閉じます。", "위아래 키로 선택, Enter로 열기, Escape로 닫기.", "Anak panah atas dan bawah untuk memilih, Enter untuk membuka, Escape untuk menutup."],
   "searchMessages": [
     "Search messages",
     "搜索消息",
