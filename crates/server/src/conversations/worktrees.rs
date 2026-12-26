@@ -1481,7 +1481,19 @@ fn scrub(v: &mut Value, secrets: &[&str]) {
                         | "private_key"
                 )
             });
-            for child in fields.values_mut() {
+            let truncated = fields.get("truncated") == Some(&Value::Bool(true));
+            for (key, child) in fields {
+                if truncated
+                    && matches!(key.as_str(), "text" | "diff")
+                    && let Value::String(text) = child
+                    && let Some((head, marker, tail)) = clipped_parts(text)
+                {
+                    let mut clean = redact_text(head, secrets, Boundary::Head).0;
+                    clean.push_str(marker);
+                    clean.push_str(&redact_text(tail, secrets, Boundary::Tail).0);
+                    *text = clean;
+                    continue;
+                }
                 scrub(child, secrets);
             }
         }
@@ -1491,11 +1503,7 @@ fn scrub(v: &mut Value, secrets: &[&str]) {
             }
         }
         Value::String(text) => {
-            for secret in secrets.iter().copied().filter(|s| !s.is_empty()) {
-                if text.contains(secret) {
-                    *text = text.replace(secret, "…");
-                }
-            }
+            *text = redact_text(text, secrets, Boundary::End).0;
         }
         _ => (),
     }
@@ -1543,32 +1551,155 @@ pub(super) fn public_event(v: &mut Value, t: &trees::Model, row: &turns::Model) 
     with_secrets(t, row, |secrets| scrub(v, secrets))
 }
 
-// Retain only a proper prefix of a possible match. Prefer the longest
-// match, including when a complete root is also a prefix of the cwd.
-fn filter_text(pending: &mut String, secrets: &[&str], end: bool) -> String {
-    let mut rest = pending.as_str();
-    let mut out = String::new();
-    while !rest.is_empty() {
-        let mut matched = 0;
-        for &secret in secrets {
-            if !end && secret.len() > rest.len() && secret.starts_with(rest) {
-                let consumed = pending.len() - rest.len();
-                pending.drain(..consumed);
-                return out;
-            }
-            if rest.starts_with(secret) {
-                matched = matched.max(secret.len());
-            }
+// Runner clip_output keeps 8 KiB per side, rounding inward by up to three
+// UTF-8 bytes. ACP shares one truncated flag across text and diff, so check
+// the original offsets before replacing anything, even a complete secret.
+fn clipped_parts(text: &str) -> Option<(&str, &str, &str)> {
+    const HALF: usize = 8 * 1024;
+    let sizes = HALF - 3..=HALF;
+    sizes.clone().find_map(|at| {
+        let rest = text.get(at..)?.strip_prefix("\n…[省略 ")?;
+        let (count, tail) = rest.split_once(" 字节]…\n")?;
+        if !sizes.contains(&tail.len())
+            || count.starts_with(['0', '+'])
+            || count.parse::<usize>().ok()? <= 2 * HALF - at - tail.len()
+        {
+            return None;
         }
-        if matched > 0 {
-            out.push('…');
-            rest = &rest[matched..];
-        } else if let Some(ch) = rest.chars().next() {
-            out.push(ch);
-            rest = &rest[ch.len_utf8()..];
+        Some((&text[..at], &text[at..text.len() - tail.len()], tail))
+    })
+}
+
+fn short_escape(ch: char) -> Option<&'static str> {
+    Some(match ch {
+        '\\' => "\\\\",
+        '/' => "\\/",
+        '"' => "\\\"",
+        '\n' => "\\n",
+        '\r' => "\\r",
+        '\t' => "\\t",
+        '\x08' => "\\b",
+        '\x0c' => "\\f",
+        _ => return None,
+    })
+}
+
+fn unicode_escape(ch: char) -> String {
+    ch.encode_utf16(&mut [0; 2])
+        .iter()
+        .map(|unit| format!("\\u{unit:04x}"))
+        .collect()
+}
+
+// Match raw or JSON-escaped text without decoding/re-encoding unrelated bytes.
+// Return the longest complete spelling and whether more input could extend it.
+fn secret_start(text: &str, secret: &str) -> (usize, bool) {
+    let raw = if text.starts_with(secret) {
+        secret.len()
+    } else {
+        0
+    };
+    let partial = secret.len() > text.len() && secret.starts_with(text);
+    let mut rest = text;
+    for ch in secret.chars() {
+        if rest.is_empty() || rest == "\\" {
+            return (raw, true);
+        }
+        if rest.starts_with("\\u") {
+            let escape = unicode_escape(ch);
+            let n = escape.len().min(rest.len());
+            if !rest.as_bytes()[..n].eq_ignore_ascii_case(&escape.as_bytes()[..n]) {
+                return (raw, partial);
+            }
+            rest = &rest[n..];
+            if n < escape.len() {
+                return (raw, true);
+            }
+        } else if rest.starts_with('\\') {
+            let Some(next) = short_escape(ch).and_then(|s| rest.strip_prefix(s)) else {
+                return (raw, partial);
+            };
+            rest = next;
+        } else if let Some(next) = rest.strip_prefix(ch) {
+            rest = next;
+        } else {
+            return (raw, partial);
         }
     }
-    pending.clear();
+    (raw.max(text.len() - rest.len()), partial)
+}
+
+// The first visible byte can even be inside an escape or a surrogate pair.
+fn tail_match(text: &str, secret: &str) -> usize {
+    let mut longest = 0;
+    for (at, ch) in secret.char_indices() {
+        longest = longest.max(secret_start(text, &secret[at..]).0);
+        let after = &secret[at + ch.len_utf8()..];
+        let unicode = unicode_escape(ch);
+        for escape in short_escape(ch).into_iter().chain([unicode.as_str()]) {
+            for cut in 1..escape.len() {
+                let suffix = &escape[cut..];
+                let Some(prefix) = text.get(..suffix.len()) else {
+                    continue;
+                };
+                if prefix == suffix || (escape == unicode && prefix.eq_ignore_ascii_case(suffix)) {
+                    let n = secret_start(&text[suffix.len()..], after).0;
+                    if n > 0 || after.is_empty() {
+                        longest = longest.max(suffix.len() + n);
+                    }
+                }
+            }
+        }
+    }
+    longest
+}
+
+enum Boundary {
+    Head,
+    Tail,
+    Stream,
+    End,
+}
+
+fn redact_text(text: &str, secrets: &[&str], boundary: Boundary) -> (String, usize) {
+    let mut out = String::with_capacity(text.len());
+    let mut hidden = 0;
+    for (at, ch) in text.char_indices() {
+        let rest = &text[at..];
+        let mut matched = 0;
+        for &secret in secrets {
+            if secret.is_empty() {
+                continue;
+            }
+            if at == 0 && matches!(boundary, Boundary::Tail) {
+                matched = matched.max(tail_match(rest, secret));
+            }
+            if ch != '\\' && !secret.starts_with(ch) {
+                continue;
+            }
+            let (len, partial) = secret_start(rest, secret);
+            if partial {
+                match boundary {
+                    Boundary::Stream if at >= hidden => return (out, at),
+                    Boundary::Head => matched = rest.len(),
+                    _ => (),
+                }
+            }
+            matched = matched.max(len);
+        }
+        // Scan inside a match too: another secret can overlap its end.
+        if at >= hidden {
+            out.push(if matched > 0 { '…' } else { ch });
+        }
+        hidden = hidden.max(at + matched);
+    }
+    (out, text.len())
+}
+
+fn filter_text(pending: &mut String, secrets: &[&str], end: bool) -> String {
+    let boundary = if end { Boundary::End } else { Boundary::Stream };
+    let (out, consumed) = redact_text(pending, secrets, boundary);
+    pending.drain(..consumed);
     out
 }
 
