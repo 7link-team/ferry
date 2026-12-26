@@ -1619,6 +1619,7 @@ async fn client_reports_follow_rotation_and_do_not_replace_native_with_web() {
     assert_eq!(row.client_kind.as_deref(), Some("ios"));
     assert_eq!(row.client_changed_at, first.client_changed_at);
     let account = || Account {
+        token_id: None,
         user: crate::agents::tests::admin(1).user,
         session_id: row.id.into(),
         token_workspace: None,
