@@ -1222,6 +1222,9 @@ pub async fn create(
 ) -> Result<Json<Value>> {
     use sea_orm::TransactionTrait;
     let tx = s.db.begin().await?;
+    // Write first: on SQLite a transaction that has already read fails at once
+    // when another process is writing, instead of waiting for its turn.
+    crate::accounts::platform::lock(&tx).await?;
     let value = create_in(&s, account.user.id, body, &tx).await?;
     tx.commit().await?;
     Ok(Json(value))
@@ -1398,6 +1401,65 @@ pub async fn permission_catalogue() -> Json<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn creating_a_workspace_waits_for_another_process() {
+        use sea_orm::{ConnectionTrait, TransactionTrait};
+
+        let (dir, db) = crate::lock::tests::database().await;
+        let s = std::sync::Arc::new(crate::state::State {
+            ids: std::sync::Arc::new(
+                crate::snowflake::Generator::new(1, std::time::Instant::now()).unwrap(),
+            ),
+            db,
+            data_dir: dir.path().into(),
+            instance_id: "workspace-writer-test".into(),
+            server_mode: false,
+            secure_cookie: false,
+            bind: "127.0.0.1:0".parse().unwrap(),
+            vault: crate::vault::Vault::open(dir.path(), false).unwrap(),
+            host_monitor: Default::default(),
+            geoip: Default::default(),
+            scheduler: Default::default(),
+            monitor: Default::default(),
+            cluster: None,
+        });
+        // As in the server; the test database starts in rollback-journal mode.
+        s.db.execute_unprepared("PRAGMA journal_mode=WAL")
+            .await
+            .unwrap();
+        // Another process: the server's own requests share one connection.
+        let other = sea_orm::Database::connect(format!(
+            "sqlite://{}",
+            dir.path().join("test.sqlite").display()
+        ))
+        .await
+        .unwrap();
+        let other = other.begin().await.unwrap();
+        // A real change: it makes whatever was read before the commit stale.
+        assert!(
+            crate::lock::acquire(&other, "other-writer", "test", crate::db::now(), 60_000)
+                .await
+                .unwrap()
+        );
+        let account = Account {
+            user: crate::accounts::auth::User {
+                id: s.next_id().unwrap(),
+                email: "owner@example.test".into(),
+                name: "Owner".into(),
+                is_superadmin: false,
+            },
+            session_id: Id::default(),
+            token_workspace: None,
+        };
+        let body = serde_json::from_value(json!({"name":"Busy","slug":"busy"})).unwrap();
+        let creating = tokio::spawn(create(State(s.clone()), account, Json(body)));
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(!creating.is_finished(), "must wait for the other writer");
+        other.commit().await.unwrap();
+        let created = creating.await.unwrap();
+        assert!(created.is_ok(), "{:?}", created.err());
+    }
 
     #[tokio::test]
     async fn legacy_builtin_roles_receive_insight_permissions_once_without_changing_custom_roles() {
