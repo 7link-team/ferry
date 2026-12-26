@@ -1,4 +1,4 @@
-import { useUpdateGuard } from "../../app/updateSafety";
+import { useUpdateGuard } from "../../shared/api/updateSafety";
 import { usePhone } from "../../shared/ui/use-phone";
 import {
   useEffect,

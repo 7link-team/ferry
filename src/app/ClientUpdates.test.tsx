@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clientHeader, compareVersions, normalizeVersion, prepareReport, resetReport } from "../shared/api/clientInfo";
 import { checkWeb, verifyEntry } from "./ClientUpdates";
-import { canReload, registerSafety } from "./updateSafety";
+import { canReload, registerSafety } from "../shared/api/updateSafety";
 
 const build = "a".repeat(64);
 const target = { kind: "web", os: "any", arch: "any", package: "web" };

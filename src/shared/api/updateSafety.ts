@@ -1,4 +1,4 @@
-import { activitySnapshot, subscribeActivity } from "../shared/api/progress";
+import { activitySnapshot, subscribeActivity } from "./progress";
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
 const guards = new Map<() => boolean, string | undefined>();

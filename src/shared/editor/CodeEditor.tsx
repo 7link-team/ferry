@@ -1,4 +1,4 @@
-import { useUpdateGuard } from "../../app/updateSafety";
+import { useUpdateGuard } from "../api/updateSafety";
 import { LoadingSkeleton } from "../ui/loading-skeleton";
 import Editor, { DiffEditor } from "@monaco-editor/react";
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, type Ref } from "react";

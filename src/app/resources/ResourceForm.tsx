@@ -1,4 +1,4 @@
-import { useUpdateGuard } from "../updateSafety";
+import { useUpdateGuard } from "../../shared/api/updateSafety";
 import { useWorkspaceTimezone, localDateTime } from "../../shared/timezone";
 import { useQueryValue, useScrollSync } from "../router";
 import { ResourceHeading } from "../../shared/ui/resource-heading";

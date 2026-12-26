@@ -1,4 +1,4 @@
-import { useUpdateGuard } from "../../app/updateSafety";
+import { useUpdateGuard } from "../../shared/api/updateSafety";
 import {
   CheckCircle2,
   ChevronDown,

@@ -1,5 +1,5 @@
 import { VersionButton } from "./ClientUpdates";
-import { useUpdateGuard } from "./updateSafety";
+import { useUpdateGuard } from "../shared/api/updateSafety";
 import { detectedTimezone } from "../shared/timezone";
 import { TimezoneField, validTimeZone } from "../shared/forms/TimezoneField";
 import { AutoField,AutoForm } from "../shared/forms/auto-form";

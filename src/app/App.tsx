@@ -1,4 +1,4 @@
-import { useUpdateGuard } from "./updateSafety";
+import { useUpdateGuard } from "../shared/api/updateSafety";
 import { WorkspaceTimezoneContext } from "../shared/timezone";
 import { useWaiting } from "../features/collaboration/use-waiting";
 import { ct as collaborationText } from "../features/collaboration/types";

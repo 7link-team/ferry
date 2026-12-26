@@ -1,4 +1,4 @@
-import { useUpdateGuard } from "../../app/updateSafety";
+import { useUpdateGuard } from "../../shared/api/updateSafety";
 import { EditorContent, useEditor, useEditorState, type Editor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Image from "@tiptap/extension-image";

@@ -1,4 +1,4 @@
-import { useUpdateGuard } from "../../app/updateSafety";
+import { useUpdateGuard } from "../../shared/api/updateSafety";
 import { useEffect, useRef, useState } from "react";
 import { Dialog } from "radix-ui";
 import { Check, File, Folder, Loader2, Upload, X } from "lucide-react";

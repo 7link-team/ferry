@@ -3,7 +3,7 @@ import { Dialog } from "radix-ui";
 import { channels, compareVersions, normalizeVersion, pageInfo, versionChannel, type Channel } from "../shared/api/clientInfo";
 import { commonText as t, useCommonTranslation } from "../shared/i18n/i18n";
 import { Button } from "../shared/ui/button";
-import { canReload, useCanReload } from "./updateSafety";
+import { canReload, useCanReload } from "../shared/api/updateSafety";
 
 const text = (key: string) => t("security:updates." + key);
 const request: RequestInit = { credentials: "omit", mode: "same-origin", redirect: "error", cache: "no-store", referrerPolicy: "no-referrer" };

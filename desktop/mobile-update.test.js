@@ -329,7 +329,7 @@ test('desktop shell marks redirected top documents without disclosing native det
 });
 
 test('desktop workspace leave event respects the active page draft guard', async () => {
-  const { registerSafety } = await import('../src/app/updateSafety');
+  const { registerSafety } = await import('../src/shared/api/updateSafety');
   let unsaved = true;
   const remove = registerSafety(() => unsaved);
   const requestLeave = () => window.dispatchEvent(new Event('client-shell:before-leave', {cancelable:true}));
