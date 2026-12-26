@@ -11,7 +11,8 @@
 | 一 | 全会话搜索，可跳到未加载的消息，区分“没找到”和“没搜完” | 会话 3 | 实施中（feat/conversation-search） |
 | 一 | 插话结果不明时不自动重发，迟到回执可结算；旧“继续”请求不解除新的暂停；立即发送时已等待的插话先行 | 会话 1、2、5 | 写入队列设计 Q19–Q21，随 Q 期实施 |
 | — | 主动停止与真实故障分开显示 | 会话 4 | **核实后不需要**：`crates/runner/src/agent/mod.rs:984` 收到停止即以“已取消”结束，不等 CLI 上报；原生会话保留（`run.rs` 的 `finish`）。停止之前已发生的故障仍显示为失败 |
-| 二 | 上下文剩余量和压缩是否完成；回执显示处理人和答案 | 会话 6、7 | 待实施 |
+| 二 | 上下文剩余量 | 会话 6 | 代码完成（feat/context-usage 2e926975），Rust 测试待跑；压缩是否完成待实施 |
+| 二 | 回执显示处理人和答案 | 会话 7 | 待核实现状后实施 |
 | 二 | 重复启动、查询回包、旧代误停三类故障；输入限长分块；草稿识别 | 终端 1–4、9 | 写入终端视图设计第 14 节，随 T123 实施 |
 | 二 | 历史按字节分页；原生记录按文件代次和行边界读取 | 会话 8、9 | 待实施；后者随 T123 |
 | 三 | 额度用完显示恢复时间，人工继续；自动续跑另行评审 | 会话 11 | 待设计 |
@@ -19,7 +20,12 @@
 | 三 | 普通终端：初始目录命令等 shell 就绪；快慢查看者隔离；画面快照；Linux 与 macOS 后代清理 | 终端 5–8、10、11 | 待实施 |
 | 四 | 不中断会话的 Runner 升级；键盘与输入法 | 终端 13、17 | 单独评审 |
 
-CLI 驱动、工作树两个领域完成后补入本表。
+| 一 | 大文件超限时仍能查看其他改动并提交；丢失的工作树说明哪些内容还能找回 | 工作树 1、2 | 已写任务书，排队中 |
+| 二 | 起点建议与精确查找；检出耗时测量后再决定是否并行 | 工作树 3、4 | 待实施 |
+| 二 | 界面内暂存与取消暂存；差异打不开时仍显示有无冲突、暂存、未跟踪 | 工作树 5、7 | 待设计 |
+| 三 | `.worktreeinclude`、PR 关联的细则并入 T131；LFS 指针识别；冲突只读展示；初始化脚本；Windows 支持 | 工作树 6、8–12 | 并入 T131 或单独立项 |
+
+CLI 驱动领域完成后补入本表。
 
 ## 2. 会话
 
@@ -109,3 +115,51 @@ Orca 对照提交为 `3a03665daa935c4ad60e339295e480e0b48ff496`。最值得带�
 - **未知**　`src/main/runtime/terminal/input/{agent-composer-draft-reader,agent-prompt-writer,agent-prompt-submit-delivery,agent-prompt-submission-verification}.ts` 缺内容。桌面 `terminal-ime-composition-tracker.ts`、`mobile/src/terminal/input-delivery/mobile-terminal-input-owner.ts`、`mobile/src/terminal/live-input/terminal-live-preedit-mirror.ts` 和 `mobile-native-chat-send.ts` 也缺失。T123:13–16 保留了既有 App 调研，不能据此确认 Orca 当前提交状态机或多端互斥。**交 App 任务**。
 - **许可**　Orca 本地 Git 中的 `LICENSE` 已核对为 MIT，`Copyright (c) 2026 Lovecast Inc.`。近移植代码或测试时，随所用内容保留完整版权及许可声明。
 - **验收**　直接完成只读源码对照与原请求核对。未取缺失文件、未启动子代理、未构建或运行测试、未修改文件。以上验收均为后续实现的通过条件，本次无新增接口、部署或样例。
+
+## 4. 工作树、Git 与审查
+
+表中路径省略共同前缀。Orca 的 `G`、`W` 分别是 `src/main/git/`、`src/main/workspaces/`。Ferry 的 `R`、`S` 分别是 `crates/runner/src/agent/worktree/`、`crates/server/src/conversations/`，`Web` 是 `src/features/conversations/ConversationWorktrees.tsx`。采用项按价值／工作量降序排列，同分优先保护数据。**已核实**指已读实现或测试源码，**推断**指预期收益，**未知**指缺关键源码或需要实测。
+
+| 编号 | Orca 做法（文件:行） | Ferry 现状（文件:行，或“没有”） | 用户能感受到的差别 | 结论：采用 / 改造后采用 / 不采用 | 价值 1–5 | 工作量 1–5 | 风险 |
+|---|---|---|---|---|---:|---:|---|
+| 01 | **已核实**。按文件读差异，限制 blob 读取与渲染，超限返回文件元数据。区分可预览图片／PDF、文本指针和普通二进制。`G/source-control/diffs/{file-diff.ts:40,git-blob-read.ts:149,diff-result.ts:103}` | `R/diff.rs:48–104` 先读文件或捕获单文件补丁，再检查整个响应的 200 项／1 MiB 上限。超限时后续组也停止，`R/commit.rs:22` 拒绝截断预览。 | 大文件会遮住后续小改动，也会阻断提交。现有响应上限只约束传回的数据。 | 改造后采用 | 5 | 2 | 把局部预览误当作完整暂存清单 |
+| 02 | **已核实**。按登记项处理缺失 checkout，最多重试一次。测试覆盖锁、子模块存储、原路径被占、相邻失踪工作树、以及有独有提交的既有分支。`G/worktrees/creation/worktree-add-missing-registration.ts:137`、同名测试 `:86–155` | `S/worktrees.rs:1035` 可标记 `orphaned`。`R/remove.rs:86` 的仅复核要求相关位置及登记消失，保留分支必须覆盖已记录提交。 | 用户能知道树已失联，目前难以区分目录被移走、分支仍在、路径被替换或证据不足。 | 改造后采用 | 5 | 2 | 同路径被重用，误指向别人的树 |
+| 03 | **已核实**。显式选择优先，可用的仓库配置优先于探测默认值，过时配置回落，查不到时引导手选。远端刷新失败时可退到精确本地分支并给提示。`W/creation/worktree-create-base.ts:11–41`、`W/creation/local/local-create-settlement.ts:28–105` | `R/git.rs:343–357,400–428` 支持 HEAD、完整 OID、本地和远端跟踪引用，候选最多 200 个。`S/worktrees.rs:594` 保存选定引用及冻结 OID。 | 默认项更好找，离线或引用失效时更容易判断实际从哪次提交开始。 | 改造后采用 | 4 | 2 | 选定后分支移动，候选列表漏掉精确匹配 |
+| 04 | **已核实**。默认尝试 `checkout.workers=4`，尊重有效 Git 配置。创建时记录并发 checkout 与预备任务的竞争。`G/worktrees/creation/checkout-workers-git-args.ts:9,54–77`、`W/creation/worktree-create-concurrency.ts:47–74` | `R/create.rs:47–79` 已把登记锁缩到登记阶段，再执行 `read-tree`、`checkout-index` 和文件验证。 | **推断**。大仓库单次 checkout 有提速机会，多智能体并发时也可能被磁盘争用抵消。 | 改造后采用 | 4 | 2 | 固定开四线程拖慢整台 Runner |
+| 05 | **已核实**。按路径暂存／取消暂存，批量路径经 NUL 分隔的 stdin，减少命令行长度和反复写索引。`G/source-control/mutations/staging.ts:29,115–155,193–208` | `S/worktrees.rs:22–54` 有预览和提交，暂无暂存操作。`R/commit.rs:16–90` 校验索引与 HEAD，再按旧 OID 更新引用。 | 用户可在 Ferry 选好提交内容，混合了暂存和未暂存改动的文件也能明确处理。 | 改造后采用 | 5 | 3 | `git add` 可能调用过滤器，批量误选或覆盖并发暂存 |
+| 06 | **已核实**。`.worktreeinclude` 支持仓库根相对路径、BOM、glob 和否定规则。只收集 Git 已忽略的路径，字面量优先，排除其他工作树，并限制扫描和复制预算。`G/worktrees/content-paths/worktree-include-file.ts:13–20,57–76,119–180`、`W/linked-paths/worktree-include-copy-budget.ts:150` | **已规划**。T131 和会话工作树设计 `:322` 已定义可选能力、逐次确认、群成员可见性、摘要与恢复。 | Orca 补足了宽 glob 吞掉预算、目录内嵌另一棵树、Windows BOM 等兼容细节。 | 改造后采用 | 5 | 3 | 被忽略文件含密钥，或同目录混有已跟踪文件 |
+| 07 | **已核实**。流式收集状态，区分未跟踪和冲突。过早截断时额外读取索引，避免暂存或冲突行被淹没。`G/source-control/status/{status-porcelain-stream.ts:181–200,status-read.ts:125–183}` | `R/diff.rs:10,48–104` 在索引有未合并项时拒绝快照，四组差异共用截断上限。`Web:329–340` 显示已返回项目数。 | 即使差异打不开，用户仍能看到树是否有待提交、未跟踪或冲突项，以及结果是否完整。 | 改造后采用 | 4 | 3 | 扫描中改动导致混合快照，截断被误读成干净 |
+| 08 | **已核实**。先识别 Git 操作和当前停点，再按精确路径解析冲突。测试覆盖同一 rebase 终止重开后旧凭据失效、`git am`、残留冲突标记和 autostash 回放冲突。`G/source-control/mutations/{staging.ts:47–104,git-conflict-operation.ts:39–100,continue-rebase-real-git.test.ts:222–282}` | `R/diff.rs:10` 拒绝未合并索引。`R/recycle.rs:261` 检查未结束操作，`S/worktrees.rs:22–54` 无冲突处理入口。 | 用户能看懂卡在哪类操作、哪个文件。将来才能安全地逐文件确认解决。 | 改造后采用 | 5 | 4 | rebase 改写 HEAD，与现有托管提交和恢复凭据冲突 |
+| 09 | **已核实**。将发布目标与起始上游分开，首发竞态有远端保护，远端 URL 参与 PR head 身份。`G/remotes/{remote.ts:64–104,remote-push-upstream-guard-real-git.test.ts:158,259,review-head-remote-identity.ts:10–31}`。PR 创建／审查提交核心源码缺失。 | **已规划**。`MEMORY.md:226` 的 T131 已含 PR 关联。`R/git.rs:187–208` 的托管 Git 禁用网络与凭据助手。 | 从上游分支开工、向 fork 发布时，不会仅因分支同名就关联到别人的 PR。 | 改造后采用 | 5 | 4 | 归错仓库、误用 Runner 凭据、向上游误推 |
+| 10 | **已核实**。Windows Git 命令统一处理长路径。清理期间绑定 `.git` 标记身份，Windows 短暂锁错误重试前重新核实目录链。`G/command-runner/host-routing/{git-command-resolution.ts:50–64,wsl-command-resolution.test.ts:133–136}`、`G/worktrees/removal/windows-worktree-removal.ts:48–102`、`W/removal/worktree-trash.test.ts:190–236` | `R/mod.rs:333–335` 只开放 Linux worktree 能力。 | 将来支持 Windows 时，长路径能正常使用，文件占用后的重试也不会误操作替换目录。 | 改造后采用 | 4 | 4 | 文件共享模式、junction、大小写别名、Git 子进程寿命 |
+| 11 | **已核实**。LFS 图片预览只读本地缓存，校验大小、图片尺寸和对象摘要。缓存不足时返回空，不触发 smudge。`G/source-control/diffs/git-lfs-image.ts:31–49,79–94,123–148` | `R/git.rs:187–218` 禁网络并收紧 Git 配置。`R/diff.rs:77–91` 没有 LFS 指针分类。T128 首期只审文本差异和 Markdown。 | 用户能区分「这是 LFS 指针」和普通文本改动，后续才有必要加本地图片预览。 | 改造后采用 | 2 | 2 | 对象存储跨用户、指针误识别 |
+| 12 | **已核实**。从目标 checkout 重新读取 setup。目标命令与批准内容不一致时跳过执行，命令标签页也不执行。`W/creation/local/local-create-setup.ts:46–106,123`、`local-create-terminals.ts:93–112,146–174` | 会话工作树设计 `:15` 排除安装脚本，`R/git.rs:199–218` 禁 Git hooks，暂无 worktree setup 接口。 | 需要初始化步骤的仓库可以知道实际要跑什么，分支换掉脚本后须重新审核。 | 改造后采用 | 3 | 4 | 脚本权限、环境变量、重复执行 |
+| 13 | **已核实**。生成名可加后缀，支持显式复用既有分支，精确命名碰撞时拒绝，避开同名 tag。`W/creation/{local/local-create-name.ts:107–205,worktree-create-exact-name.ts:40–59,worktree-create-branch.ts:67–108}` | `S/worktrees.rs:586–608` 生成带会话、成员及树 ID 的分支。`R/create.rs:14–39` 用零旧值原子创建引用。`Web:261–264` 已同时显示智能体名和分支。 | Orca 更适合用户挑分支名。Ferry 的托管分支和展示身份已有各自用途。 | 不采用 | 2 | 3 | 重名后误接管他人分支，恢复时丢失归属 |
+| 14 | **已核实**。预建 checkout 按仓库、宿主、根目录和起点匹配。另有 CoW 模板及 sparse checkout，测试拒绝模板篡改、已初始化子模块和已存在目标。`W/creation/preparation/worktree-create-preparation-claim.ts:109–154`、`G/worktrees/creation/{worktree-cow-clone.test.ts:101,168,worktree-sparse-add.ts:30–79}` | `R/create.rs:3–79` 按操作写阶段凭据，校验目标尚不存在，并验证完整 checkout。 | **推断**。预建和 CoW 可缩短部分仓库的等待。稀疏检出会改变智能体能看到的目录。 | 不采用 | 3 | 5 | 跨租户预热、残留模板、恢复复杂度、漏文件 |
+| 15 | **已核实**。子模块区分 gitlink 与内部差异。删除前检查子模块本地历史、忽略文件和内部改动，进入删除阶段再查。`G/source-control/submodules/submodule-diff.ts:31,64`、`G/worktrees/removal/worktree-removal-preflight.ts:153–175,225–251` | `R/git.rs:430–459` 只允许普通 blob 模式，拒绝 gitlink。`R/recycle.rs:261` 和 `R/tests.rs:1043` 已区分主 checkout 子模块和 linked worktree 的状态。 | Orca 能审查含子模块的项目。Ferry 当前对这类起点明确拒绝。 | 不采用 | 3 | 5 | 跨仓库权限、递归更新、丢失未推送历史 |
+| 16 | **已核实**。清理候选结合活跃度和 Git 证据，保留可能丢失的忽略文件；可按确切 OID 证明合入后删分支。孤立 HEAD 可另建分支保住，测试覆盖列表刷新后新增提交、救援分支名已占。`W/cleanup/scan/workspace-cleanup-candidate.ts:273–293`、`G/worktrees/removal/{worktree-at-risk-local-files.ts:48–72,worktree-branch-removal.ts:102–150,detached-worktree-removal-real-git.test.ts:62–115}` | `R/recycle.rs:598–684` 有原位可恢复的回收过程。`R/remove.rs:86–115` 仅复核且保留分支。`MEMORY.md:226` 要求人确认删除。 | Orca 能释放磁盘并收尾分支。Ferry 当前优先保留未提交内容、索引和分支。 | 不采用自动删除，恢复线索见 02 | 3 | 4 | squash 合入、游离提交、私有文件被永久清除 |
+| 17 | **已核实**。取消调用后继续跟踪 Git 写进程。对目录已失、锁原因为 `initializing` 或本机预备所有者已退出的登记可解锁。`G/command-runner/git-writer-lifetime.ts:3–26`、`W/removal/died-worktree-add-lock.ts:10–45` | `R/git.rs:139–165,235–249` 将写锁传给子进程。`S/worktrees/worker.rs:213–256,793–871` 以数据库版本和租约协调接管。`R/tests.rs:756,1384,1421,1708` 覆盖并发、存活写进程与接管。 | Ferry 已覆盖多个智能体、多个服务节点下的写入所有权。失联时仍可能需要人工核实。 | 不采用 Orca 的解锁条件 | 4 | 4 | 把断线、租约过期或锁文本当作写进程退出 |
+| 18 | **未知**。Orca 文档称支持选行批注、成批发送、改后复看。相关发送组件缺失。`docs/site/content/docs/review/annotate-ai-diff.mdx:15–38` | **已规划**。T128 成果审查设计 `:28–42,60–92,122–169` 已覆盖两侧锚点、重新定位、逐条答复和批次并发。 | Orca 文档中的交互已被 T128 纳入参考；没有源码证据证明 Orca 的重定位更可靠。 | 不采用其批注实现 | 3 | 4 | 用文档替代实现证据，或用工作树提交令牌充当审查版本 |
+
+### 采用项的落地与验收
+
+共用边界。主机上的 Git 和文件操作由绑定 Runner 执行。服务端沿用工作区、会话、工作树、Runner 安装和发起人校验。新写操作复用现有独占检查、操作许可、版本及 Runner 日志。两台服务实例收到重复请求时只允许一个写入。响应沿用现有路径脱敏边界。以下各项均建议借鉴思路、用 Rust／React 重写。若后续直接移植 Orca 源码或测试，须取得并保留原版权和 MIT 许可声明。
+
+1. **01 · 差异预算。** 先改 `R/diff.rs` 和 `R/git.rs`，限制单文件读取和 Git 输出。协议增加单文件内容状态，`Web` 显示超限原因。若以后把清单和补丁拆开分页，提交仍须验证完整暂存清单及原索引令牌。接入 T128 已规划的成果版本接口时复用这一预算。验收用一个超限二进制、一个超限文本和其后一个小暂存文件。小文件仍可见，超限项可辨，清单不完整时提交被拒绝。
+2. **02 · 丢失树诊断。** 扩展 Runner 的核实结果和 `S/worktrees.rs` 的 `orphaned` 摘要，只读报告原位／回收位、登记及已保留分支的可证状态。首步显示「分支及最新已证实 OID 仍可找到」或「证据不足」。验收覆盖移走目录、原位换入同名目录、断开 Runner 及同仓两棵失踪树。只输出有权限查看的目标证据，任何文件、引用、登记均不变动。
+3. **03 · 起点建议。** 在 `R/git.rs::refs` 和现有 `/worktrees/probe` 增加本地可证的推荐引用、来源说明和精确查找。首步从已存在的远端默认引用和本地 HEAD 给建议，保留显式选择及 OID 冻结。验收覆盖第 201 个引用、默认引用失效、同名 tag、确认后引用移动。用户已确认的起点只能以该 OID 创建，失效时要求重新预览。
+4. **04 · 创建性能。** 在 `R/create.rs` 先测登记、物化、验证各段耗时，再在同一 Runner 上对照当前 checkout 与 Git 并行配置。按主机预算控制并发，保留现有阶段凭据及中断恢复规则。验收比较冷、热缓存下一个与多个智能体的总耗时及尾延迟，并核对文件、索引和中断重试结果。收益待实测。
+5. **05 · 暂存。** 在 `S/worktrees.rs` 与 `R/git.rs` 先支持显式路径的暂存和取消暂存。请求带树版本、HEAD、索引基线和路径；Runner 复核精确路径、索引锁及可能执行过滤器的配置，批量路径走 NUL stdin。验收覆盖特殊文件名、部分暂存、已忽略目录、并发外部 `git add` 和两服务重复提交。同一操作只写一次，工作区正文仍在。
+6. **06 · 忽略文件。** 把 Orca 的解析、匹配和预算案例纳入 T131。首步仅预览根相对字面量，逐文件复核 ignored、已跟踪状态和目录身份，列出确认后会复制的项目及跳过原因。Runner 绑定源与目标凭据，沿用 T131 的成员可见性确认。验收覆盖 `.env`、混合已跟踪目录、嵌套 worktree、路径替换、超限及重试。确认范围以外零复制。
+7. **07 · 脏状态。** 给 `R/diff.rs` 增加有界的状态摘要，经授权后的 `/diff` 返回，再由 `Web` 显示已暂存、未暂存、未跟踪、冲突及完整性。首步在补丁失败时返回可证摘要，截断时优先保留冲突与索引信号。验收用数千未跟踪项、一个冲突和一个暂存项，扫描中再改变索引。界面须显示冲突、截断或要求刷新。
+8. **08 · 冲突。** 在 Runner 复用回收预检已有的 Git 操作证据，经 `/diff` 先展示操作类型、冲突路径、当前停点。若后续批准写操作，再在托管锁内重新核对精确路径、停点和提交身份。验收覆盖 rebase 中止后以相同提交重开、修改／删除冲突、已有的合法分隔文本和 `git am`。旧确认失效，识别不出的操作保持只读。
+9. **09 · PR。** 在 T131 的树关联里保存代码平台、仓库标识、PR 编号及已核对的 head 提交，区分 base 与 head 仓库。首步做权限受控的手动关联和只读核对，使用与操作者绑定的代码平台身份。验收用两个 fork 的同名分支、PR head 更新、他人凭据和双节点重复提交。仅正确目标能关联，过期 head 明确提示。**交 App 任务**处理原生 PR 入口和视图。
+10. **10 · Windows。** 把生产方案纳入 Windows 能力交付。首步建立 Runner 实机验证，覆盖进程级长路径配置、目录句柄或文件 ID、以及重试前身份复核。服务端按 Runner 能力展示操作。用超 260 字符的 checkout、另一个进程占用文件、占用解除后的目录替换及 junction 测试。只有身份一致的原目标可以重试。
+11. **11 · LFS。** 先在 `R/diff.rs` 和 `Web` 返回并呈现 LFS 指针摘要。图片阶段再使用绑定 Runner 可证明归属的本地对象存储，校验尺寸、大小和摘要。用合法指针、看似指针的普通文本、缺缓存和损坏对象验收。读取过程不联网，也不执行过滤器。**交 App 任务**处理原生媒体预览。
+12. **12 · Setup。** 若单独立项，先在 Runner 读取已冻结 checkout 的候选命令，经服务端向有权限的发起人显示内容与摘要。执行阶段再绑定本次同意、脚本摘要、Runner、用户及工作树阶段，单独记录结果。验收在批准后替换脚本、撤销权限并从第二服务实例重试。过期批准拒绝，初始化失败有可核实的独立状态。
+
+### Notes
+
+- **不采用的理由**。13 的分支复用触及托管归属，保留现有 ID 命名。14 的预建、CoW 与 sparse checkout 暂无 Ferry 性能数据支撑，先做 04。15 要把子仓库纳入权限、生命周期和恢复契约，当前 gitlink 拒绝规则有明确保护作用。16 的自动删除与现行人工确认及保留规则不相容。17 应沿用 Ferry 的持久凭据与进程持锁。18 按 T128 交付，**交 App 任务**处理原生批注与重审交互。
+- **本地缺件**。本报告用到但 checkout 缺少的 Orca 文件包括 `LICENSE`、`src/main/workspace-hooks/created-worktree-setup-trust.ts`、`src/shared/git/compatibility/windows-long-path-git-args.ts`、`src/main/github/client/create/{create-github-pull-request,submit-pr-review,add-pr-review-comment}.ts`、`src/main/github/pull-requests/start-points/pr-head-tracking-ref.ts`、`src/renderer/src/components/editor/review-note-delivery/{SendNotesButton,NotesSendMenu}.tsx`，以及 `mobile/src/source-control/review/pull-request/sheets/PrCreateSheet.tsx` 和 `mobile/src/source-control/review/review-notes/MobileSessionDiffLineRow.tsx`。PR 写入、批注重定位和 App 行为的细节仍待源码核实。
+- **执行与验收**。直接执行，只读源码、设计、待办和测试。未运行测试或构建，未拉取缺件，未启动子代理。已核对主题覆盖、证据与推断的标记，以及 T122、T128、T131 的交付边界。工作树状态检查为空。
