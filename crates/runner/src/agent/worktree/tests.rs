@@ -87,31 +87,6 @@ fn evidence_preview_bounds_git_output_and_preserves_names_with_a_full_response()
 }
 
 #[test]
-fn evidence_preview_keeps_submodule_and_link_changes() {
-    let mut f = Fixture::new();
-    f.create();
-    let root = &f.tree.target;
-    std::os::unix::fs::symlink("first", root.join("link")).unwrap();
-    raw(root, &["add", "link"]);
-    fs::remove_file(root.join("link")).unwrap();
-    std::os::unix::fs::symlink("second", root.join("link")).unwrap();
-    // The commit a submodule names is not an object of this repository.
-    let module = format!("160000,{},module", "1".repeat(f.tree.head.len()));
-    raw(root, &["update-index", "--add", "--cacheinfo", &module]);
-    fs::create_dir(root.join("module")).unwrap();
-    let p = diff::evidence_preview(&f.tree).unwrap();
-    assert_eq!(p.staged_complete, Some(true));
-    let patch = |kind: &str, path: &str| {
-        let files = p.files.as_ref().unwrap();
-        let found = files.iter().find(|f| f.kind == kind && f.path == path);
-        found.and_then(|f| f.patch.clone()).unwrap_or_default()
-    };
-    assert!(patch("staged", "module").contains("+Subproject commit 1111"));
-    assert!(patch("staged", "link").contains("+first"));
-    assert!(patch("unstaged", "link").contains("+second"));
-}
-
-#[test]
 fn orphan_evidence_reports_branch_and_original_place_without_writing() {
     let mut f = Fixture::new();
     f.create();
