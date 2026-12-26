@@ -273,6 +273,9 @@ with tempfile.TemporaryDirectory(prefix='runner-bootstrap-',
         installed = command(*install_args, env=installer_env, timeout=150)
         if windows:
             assert f'Installing Runner {version} as {name}...' in installed.stdout, installed.stdout
+        for step in range(1, 7):
+            assert f'[{step}/6] ' in installed.stdout, ('installation step missing', step, installed.stdout)
+        assert '\x1b' not in installed.stdout and token not in installed.stdout + installed.stderr, installed.stdout
         wait(lambda: api(host_path)['state'] == 'online', 'bootstrap service enrols automatically')
         wait(lambda: api(update_path)['ready'], 'managed service authenticates worker readiness')
         assert api(update_path)['supported'] is True

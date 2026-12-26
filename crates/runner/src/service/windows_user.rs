@@ -257,8 +257,7 @@ fn stop(name: &str, sid: &str) -> anyhow::Result<()> {
     let Some(running) = open_running(name, sid)? else {
         return Ok(());
     };
-    let event = open_stop(name, sid, EVENT_MODIFY_STATE)?;
-    anyhow::ensure!(unsafe { SetEvent(event.0) } != 0, "无法通知 Runner 停止");
+    signal_stop(name, sid)?;
     match unsafe { WaitForSingleObject(running.0, 30_000) } {
         WAIT_OBJECT_0 | WAIT_ABANDONED => {
             unsafe { ReleaseMutex(running.0) };
@@ -266,6 +265,39 @@ fn stop(name: &str, sid: &str) -> anyhow::Result<()> {
         }
         _ => anyhow::bail!("等待 Runner 进程退出超时，未替换程序"),
     }
+}
+
+fn signal_stop(name: &str, sid: &str) -> anyhow::Result<()> {
+    let event = open_stop(name, sid, EVENT_MODIFY_STATE)?;
+    anyhow::ensure!(unsafe { SetEvent(event.0) } != 0, "无法通知 Runner 停止");
+    Ok(())
+}
+
+/// The running mutex disappears with the keeper process that holds it.
+pub(super) fn service_state(identity: &Identity) -> anyhow::Result<stop::ServiceState> {
+    let running = open_running(&identity.name, &current_sid()?)?.is_some();
+    Ok(stop::ServiceState {
+        stopped: !running,
+        running,
+        text: if running { "Running" } else { "Stopped" }.into(),
+        pid: None,
+    })
+}
+
+pub(super) fn request_stop(identity: &Identity) -> anyhow::Result<bool> {
+    let sid = current_sid()?;
+    if open_running(&identity.name, &sid)?.is_none() {
+        return Ok(false);
+    }
+    signal_stop(&identity.name, &sid)?;
+    Ok(true)
+}
+
+pub(super) fn inspect_command(identity: &Identity) -> String {
+    format!(
+        "Get-ScheduledTask -TaskName '{name}-*' | Get-ScheduledTaskInfo；Get-Content \"$env:LOCALAPPDATA\\{name}\\service.log\" -Tail 50",
+        name = identity.name
+    )
 }
 
 fn open_stop(name: &str, sid: &str, access: u32) -> anyhow::Result<Handle> {

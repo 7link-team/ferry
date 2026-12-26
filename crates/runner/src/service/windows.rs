@@ -145,6 +145,111 @@ impl Identity {
         }
         Ok(())
     }
+    pub(super) fn stop_limits(&self, timeout: Option<u64>) -> super::stop::Limits {
+        // A current-user Runner ends its own worker 25 s after a stop request.
+        let (busy, idle) = if self.user { (30, 30) } else { (600, 60) };
+        super::stop::Limits {
+            // Its keeper process starts the supervisor, which starts the worker.
+            own_levels: if self.user { 2 } else { 1 },
+            ..super::stop::Limits::new(timeout, busy, idle)
+        }
+    }
+    pub(super) fn service_state(&self) -> anyhow::Result<super::stop::ServiceState> {
+        if self.user {
+            return super::windows_user::service_state(self);
+        }
+        let status = self
+            .manager(false)?
+            .open_service(&self.name, ServiceAccess::QUERY_STATUS)?
+            .query_status()?;
+        Ok(super::stop::ServiceState {
+            stopped: status.current_state == ServiceState::Stopped,
+            running: status.current_state == ServiceState::Running,
+            text: format!("{:?}", status.current_state),
+            pid: status.process_id.filter(|pid| *pid != 0),
+        })
+    }
+    /// Asks a running service to stop without waiting; false when it is not running.
+    pub(super) fn request_stop(&self) -> anyhow::Result<bool> {
+        if self.user {
+            return super::windows_user::request_stop(self);
+        }
+        let service = self.manager(false)?.open_service(
+            &self.name,
+            ServiceAccess::QUERY_STATUS | ServiceAccess::STOP,
+        )?;
+        match service.query_status()?.current_state {
+            ServiceState::Stopped => return Ok(false),
+            ServiceState::StopPending => {}
+            _ => {
+                service.stop()?;
+            }
+        }
+        Ok(true)
+    }
+    pub(super) fn force_stop(&self, processes: &[super::stop::Owned]) -> anyhow::Result<()> {
+        if self.user {
+            // The keeper goes first, so that it cannot restart the supervisor.
+            super::stop::kill(processes);
+            return Ok(());
+        }
+        let service = self.manager(false)?.open_service(
+            &self.name,
+            ServiceAccess::QUERY_STATUS
+                | ServiceAccess::QUERY_CONFIG
+                | ServiceAccess::CHANGE_CONFIG
+                | ServiceAccess::START,
+        )?;
+        let Some(pid) = service.query_status()?.process_id.filter(|pid| *pid != 0) else {
+            return Ok(());
+        };
+        // SCM treats a killed service as crashed and would restart the old
+        // program while it is being replaced; suspend recovery meanwhile.
+        let recovery = service.get_failure_actions()?;
+        service.update_failure_actions(ServiceFailureActions {
+            reset_period: recovery.reset_period,
+            reboot_msg: None,
+            command: None,
+            actions: Some(vec![ServiceAction {
+                action_type: ServiceActionType::None,
+                delay: Duration::ZERO,
+            }]),
+        })?;
+        // taskkill holds the debug privilege needed for a LocalSystem process.
+        // The worker and its tasks end with the supervisor's job object.
+        let killed = Command::new("taskkill.exe")
+            .args(["/PID", &pid.to_string(), "/F"])
+            .output();
+        if killed.is_ok() {
+            let _ = wait_for_process_exit(pid, 10_000);
+            for _ in 0..50 {
+                if service.query_status()?.current_state == ServiceState::Stopped {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        service.update_failure_actions(recovery)?;
+        let killed = killed.context("无法结束旧 Runner 进程")?;
+        anyhow::ensure!(
+            killed.status.success() || self.service_state()?.stopped,
+            "无法结束旧 Runner 进程 {pid}，未替换程序。请检查：{}",
+            self.inspect_command()
+        );
+        Ok(())
+    }
+    pub(super) fn force_command(&self) -> Option<String> {
+        None
+    }
+    pub(super) fn inspect_command(&self) -> String {
+        if self.user {
+            return super::windows_user::inspect_command(self);
+        }
+        format!(
+            "sc.exe queryex {}；Get-Content \"$env:ProgramData\\{}\\service.log\" -Tail 50",
+            self.name, self.name
+        )
+    }
     pub(super) fn uninstall(&self) -> anyhow::Result<()> {
         if self.user {
             return super::windows_user::uninstall(self);

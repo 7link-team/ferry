@@ -14,7 +14,7 @@ with tempfile.TemporaryDirectory(prefix='runner-bootstrap-test-') as temp:
     tools = root / 'tools'
     tools.mkdir()
     marker = root / 'executed'
-    payload = b'#!/bin/sh\nprintf "%s\\n" "$@" > "$TEST_MARKER"\nprintf "%s" "$FERRY_TOKEN" > "$TEST_MARKER.token"\n'
+    payload = b'#!/bin/sh\nprintf "%s\\n" "$@" > "$TEST_MARKER"\nprintf "%s" "$FERRY_TOKEN" > "$TEST_MARKER.token"\nprintf "%s" "$FERRY_INSTALL_STEP" > "$TEST_MARKER.step"\n'
     (root / 'payload').write_bytes(payload)
     (tools / 'id').write_text('#!/bin/sh\necho 0\n')
     # Mock the transport boundary, while running the complete installer and
@@ -25,6 +25,26 @@ args = sys.argv[1:]
 assert os.environ['FERRY_TOKEN'] not in ' '.join(args), 'token leaked to argv'
 assert '--max-time' not in args and '--connect-timeout' not in args, 'hidden installer deadline'
 out = pathlib.Path(args[args.index('--output') + 1])
+# TEST_FAILURES: one 'curl exit code/HTTP status/bytes delivered' per failing
+# artifact (or, with TEST_FAIL_METADATA, metadata) request.
+calls = pathlib.Path(os.environ['TEST_MARKER'] + '.calls')
+metadata = '/api/runners/install/' in args[-1]
+if os.environ.get('TEST_FAILURES') and metadata == bool(os.environ.get('TEST_FAIL_METADATA')):
+    failures = os.environ['TEST_FAILURES'].split(',')
+    count = len(calls.read_text().splitlines()) if calls.exists() else 0
+    have = out.stat().st_size if out.exists() else 0
+    with calls.open('a') as log: log.write(f"{'resume' if '--continue-at' in args else 'full'} {have}\\n")
+    if count < len(failures):
+        code, status, size = failures[count].split('/')
+        with out.open('ab') as target:
+            target.write(pathlib.Path(os.environ['TEST_PAYLOAD']).read_bytes()[have:have + int(size)])
+        print(status, end='')
+        print(f'curl: ({code}) simulated failure {status}', file=sys.stderr)
+        sys.exit(int(code))
+    if '--continue-at' in args:
+        with out.open('ab') as target:
+            target.write(pathlib.Path(os.environ['TEST_PAYLOAD']).read_bytes()[have:])
+        sys.exit(0)
 if '/api/runners/install/' in args[-1]:
     header = args[args.index('--header') + 1]
     assert header.startswith('@')
@@ -72,7 +92,75 @@ else:
         if success:
             assert marker.read_text().splitlines() == ['service', 'install', '--server', server, '--name', 'installer-test', '--rebind']
             assert Path(str(marker)+'.token').read_text() == env['FERRY_TOKEN']
+            assert Path(str(marker)+'.step').read_text() == '3', 'the service installer continues the step numbers'
+        assert env['FERRY_TOKEN'] not in result.stdout + result.stderr, (label, 'token printed')
+        assert '\r' not in result.stdout and '\x1b' not in result.stdout, (label, 'terminal codes in plain output')
         print('PASS', label)
+    calls = Path(str(marker) + '.calls')
+    def install(failures, **extra):
+        marker.unlink(missing_ok=True)
+        calls.unlink(missing_ok=True)
+        (root / 'metadata').write_text(valid)
+        return dict(env, TEST_FAILURES=','.join(failures), **extra), ['/bin/sh', str(repo / 'scripts/runner-install.sh'),
+            '--server', 'http://localhost:1234', '--name', 'installer-test']
+    def attempt(failures, **extra):
+        environment, command = install(failures, **extra)
+        result = subprocess.run(command, env=environment, capture_output=True, text=True)
+        assert env['FERRY_TOKEN'] not in result.stdout + result.stderr
+        return result, calls.read_text().splitlines()
+    # Waits between attempts are not what is tested here.
+    (tools / 'sleep').write_text('#!/bin/sh\nexit 0\n')
+    (tools / 'sleep').chmod(0o755)
+    result, requests = attempt(['22/503/0', '18/200/10', '33/206/0'])
+    assert result.returncode == 0 and marker.exists(), (result.stdout, result.stderr)
+    assert requests == ['full 0', 'full 0', 'resume 10', 'full 0'], requests
+    steps = [line.rsplit(' (', 1)[0] for line in result.stdout.splitlines()]
+    assert steps[:2] == ['[1/6] Check release information...', '[1/6] Check release information: Runner 1.2.3'], steps
+    assert steps[2] == '[2/6] Download Runner...' and 'attempt 2/10 in 2s' in result.stdout, steps
+    assert steps[-2:] == ['[3/6] Verify size and SHA256: ok', 'Installing Runner 1.2.3 as installer-test…'], steps
+    print('PASS temporary download failures retry and resume, plain output has one line per change')
+    result, requests = attempt(['7/000/0'] * 20)
+    assert result.returncode == 7 and len(requests) == 10 and not marker.exists(), (result.returncode, requests)
+    assert 'failed, attempt 10/10' in result.stdout and 'curl: (7)' in result.stderr
+    result, requests = attempt(['22/404/0'])
+    assert result.returncode == 22 and len(requests) == 1, 'a permanent failure must not retry'
+    result, requests = attempt(['22/401/0'], TEST_FAIL_METADATA='1')
+    assert result.returncode == 22 and len(requests) == 1 and '401' in result.stderr, 'a refused token must not retry'
+    result, requests = attempt(['22/503/0'], TEST_FAIL_METADATA='1')
+    assert result.returncode == 0 and len(requests) == 2, (result.stdout, result.stderr)
+    print('PASS retries are limited and permanent failures keep curl\'s exit code')
+
+    # A real terminal, 60 columns wide: every refresh stays on one line.
+    import fcntl, pty, re, struct, termios
+    def terminal(failures, term):
+        environment, command = install(failures, TERM=term)
+        primary, secondary = pty.openpty()
+        fcntl.ioctl(secondary, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 60, 0, 0))
+        process = subprocess.Popen(command, env=environment, stdin=secondary, stdout=secondary, stderr=secondary)
+        os.close(secondary)
+        output = b''
+        while True:
+            try: chunk = os.read(primary, 4096)
+            except OSError: break  # Linux reports the closed terminal as EIO.
+            if not chunk: break
+            output += chunk
+        os.close(primary)
+        assert process.wait() == 0, output
+        return output.decode()
+    (tools / 'sleep').unlink()
+    text = terminal(['18/200/10', '22/503/0'], 'xterm')
+    assert env['FERRY_TOKEN'] not in text
+    lines = text.replace('\r\n', '\n').split('\n')
+    final = [line.rsplit('\r\x1b[K', 1)[-1] for line in lines if line]
+    assert len(final) == 4, ('one line per finished step', final)
+    assert [line[:5] for line in final[:3]] == ['[1/6]', '[2/6]', '[3/6]'], final
+    assert 'attempt 1/10 in 2s' in text and 'attempt 1/10 in 1s' in text, ('countdown', text)
+    for frame in re.split(r'[\r\n]', text):
+        assert len(frame.replace('\x1b[K', '')) < 60, ('refreshed line would wrap', frame)
+    print('PASS terminal output refreshes each step on one line')
+    text = terminal([], 'dumb')
+    assert '\x1b' not in text and '\r[' not in text, text
+    print('PASS TERM=dumb prints plain lines')
     # Stream a real executable across the former cutoff, without a large in-memory fixture.
     large_size = 268435457
     large_payload = payload + b'exit 0\n'

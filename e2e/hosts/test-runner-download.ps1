@@ -33,6 +33,7 @@ public class DownloadFixture : HttpMessageHandler {
         if (request.Headers.Range != null) foreach (var range in request.Headers.Range.Ranges) offset = range.From.Value;
         Offsets.Add(offset);
         if (Scenario == "auth") return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized));
+        if (Scenario == "unavailable") return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
         if (Scenario == "transient" && Calls < 4) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
         bool broken = Calls == 1 && (Scenario == "resume" || Scenario == "ignore-range" || Scenario == "invalid-range");
         bool partial = offset > 0 && Scenario != "ignore-range";
@@ -90,6 +91,17 @@ try {
 } finally { $client.Dispose() }
 if ($function.Extent.Text -match 'FromSeconds') { throw 'Hidden installer download cancellation deadline' }
 . ([ScriptBlock]::Create($function.Extent.Text))
+# Its real progress helpers, with redirected-output rendering and recorded lines.
+$state = $ast.Find({ param($node) $node -is [Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -eq '$progress' }, $true)
+. ([ScriptBlock]::Create($state.Extent.Text))
+$progress.Live = $false
+foreach ($helper in @('Get-StepSeconds','Show-Live','Write-StepLine','Start-Step','Complete-Step','Wait-Transfer')) {
+    $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $helper }, $true)
+    if (-not $definition) { throw "Progress helper not found: $helper" }
+    . ([ScriptBlock]::Create($definition.Extent.Text))
+}
+$shown = [Collections.Generic.List[string]]::new()
+function Write-Host { param([string]$Text) $shown.Add($Text) }
 # Skip real backoff in the fixture while executing all production retry logic.
 function Start-Sleep { param([int]$Seconds) }
 $root=Join-Path ([IO.Path]::GetTempPath()) ('runner-download-test-'+[Guid]::NewGuid().ToString('N'))
@@ -117,7 +129,10 @@ try {
     finally { $client.Dispose() }
     if ((Get-Item -LiteralPath $largePath).Length -ne 268435457) { throw 'Large streamed download length mismatch' }
     Write-Output 'PASS large-payload 268435457'
-    foreach ($scenario in @('resume','ignore-range','invalid-range','transient','auth')) {
+    foreach ($scenario in @('resume','ignore-range','invalid-range','transient','auth','unavailable')) {
+        $shown.Clear()
+        $progress.Step = 1
+        Start-Step 'Download Runner'
         $handler=[DownloadFixture]::new($scenario)
         $client=[Net.Http.HttpClient]::new($handler)
         $path=Join-Path $root $scenario
@@ -128,9 +143,10 @@ try {
             $failed=$true
             if ($scenario -eq 'invalid-range' -and $_.ToString() -notlike '*Content-Range*') { throw }
             if ($scenario -eq 'auth' -and $_.ToString() -notlike '*HTTP 401*') { throw }
-            if ($scenario -notin @('invalid-range','auth')) { throw }
+            if ($scenario -eq 'unavailable' -and $_.ToString() -notlike '*HTTP 503*') { throw }
+            if ($scenario -notin @('invalid-range','auth','unavailable')) { throw }
         } finally { $client.Dispose() }
-        if ($failed -ne ($scenario -in @('invalid-range','auth'))) { throw "Unexpected result: $scenario" }
+        if ($failed -ne ($scenario -in @('invalid-range','auth','unavailable'))) { throw "Unexpected result: $scenario" }
         if (-not $failed) {
             $actual=[IO.File]::ReadAllBytes($path)
             if ([Convert]::ToBase64String($actual) -ne [Convert]::ToBase64String($handler.Payload)) { throw "Corrupt resumed output: $scenario" }
@@ -138,6 +154,12 @@ try {
         if ($scenario -in @('resume','ignore-range','invalid-range') -and $handler.Offsets[1] -ne 65536) { throw 'Did not resume at saved byte offset' }
         if ($scenario -eq 'transient' -and $handler.Calls -ne 4) { throw 'Transient retry stopped early' }
         if ($scenario -eq 'auth' -and $handler.Calls -ne 1) { throw 'Invalid token must not retry' }
+        if ($scenario -eq 'unavailable' -and $handler.Calls -ne 10) { throw 'Retry limit differs from the displayed one' }
+        # One plain line per retry, no terminal refresh characters.
+        $text = $shown -join "`n"
+        if ($text.Contains("`r") -or $text.Contains([string][char]27)) { throw 'Terminal codes in plain output' }
+        if ($scenario -eq 'transient' -and ($shown.Count -ne 4 -or $shown[3] -notlike '`[2/6`] Download Runner: attempt 4/10 in 6s;*HTTP 503*')) { throw "Unexpected progress: $text" }
+        if ($scenario -eq 'unavailable' -and $shown[-1] -notlike '`[2/6`] Download Runner: failed, attempt 10/10 (*') { throw "Unexpected failure state: $text" }
         Write-Output "PASS $scenario"
     }
 } finally {

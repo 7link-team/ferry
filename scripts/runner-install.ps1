@@ -7,6 +7,46 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+# Progress: in a console the current step is redrawn in place on one line;
+# redirected output only gets a plain line per state change. The last three
+# steps are shown by the Runner's own service installer.
+$progress = @{ Step = 0; Title = ''; Watch = [Diagnostics.Stopwatch]::new(); Drawn = [Diagnostics.Stopwatch]::StartNew()
+    Live = $Host.Name -eq 'ConsoleHost' -and -not [Console]::IsOutputRedirected -and $env:TERM -ne 'dumb' }
+function Get-StepSeconds { [int][Math]::Floor($progress.Watch.Elapsed.TotalSeconds) }
+function Show-Live([string]$Text) {
+    if (-not $progress.Live) { return }
+    $width = 80
+    try { if ([Console]::WindowWidth -gt 1) { $width = [Console]::WindowWidth } } catch { $width = 80 }
+    # One column short of the edge, so that the line never wraps. System error
+    # texts may be Chinese or Japanese: non-ASCII characters take two columns.
+    $left = $width - 1
+    $line = ''
+    foreach ($character in "[$($progress.Step)/6] $($progress.Title)$Text".ToCharArray()) {
+        $size = if ([int]$character -lt 128) { 1 } else { 2 }
+        if ($size -gt $left) { break }
+        $left -= $size
+        $line += $character
+    }
+    [Console]::Write("`r" + $line + (' ' * $left))
+    $progress.Drawn.Restart()
+}
+function Write-StepLine([string]$Text) {
+    if ($progress.Live) { [Console]::Write("`r" + (' ' * ([Math]::Max(1, [Console]::WindowWidth) - 1)) + "`r") }
+    Write-Host $Text
+}
+function Start-Step([string]$Title) {
+    $progress.Step++
+    $progress.Title = $Title
+    $progress.Watch.Restart()
+    if ($progress.Live) { Show-Live ': 0s' } else { Write-Host "[$($progress.Step)/6] $Title..." }
+}
+# Prints the final state of the current step, if one is open.
+function Complete-Step([string]$Outcome) {
+    if (-not $progress.Title) { return }
+    $text = "[$($progress.Step)/6] $($progress.Title): $Outcome ($(Get-StepSeconds)s)"
+    $progress.Title = ''
+    if ($progress.Live) { [Console]::Write("`r" + $text.PadRight([Math]::Max($text.Length, [Console]::WindowWidth - 1)) + "`r`n") } else { Write-Host $text }
+}
 Write-Host "Preparing Runner installation from $Server..."
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
@@ -62,9 +102,19 @@ try {
     $handler.AllowAutoRedirect = $false
     $client = [Net.Http.HttpClient]::new($handler)
     $client.Timeout = [Threading.Timeout]::InfiniteTimeSpan
+    # Waits for a transfer while keeping the elapsed time visible. Not a deadline.
+    function Wait-Transfer($Task, [string]$State) {
+        while (-not $Task.IsCompleted) {
+            if ([Threading.Tasks.Task]::WaitAny(@($Task), 250) -lt 0) { Show-Live ": $State, $(Get-StepSeconds)s" }
+        }
+        $Task.GetAwaiter().GetResult()
+    }
     function Save-Download([Uri]$Url, [string]$Path, [long]$Limit, [bool]$Metadata) {
         $originalUrl = $Url
+        # Only attempts that add no data count towards the limit.
+        $attempts = 10
         $attempt = 0
+        [long]$previous = 0
         while ($true) {
           $attempt++
           $Url = $originalUrl
@@ -82,7 +132,7 @@ try {
                     if ($Metadata) { $request.Headers.Authorization = [Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $env:FERRY_TOKEN) }
                     if ($offset -gt 0) { $request.Headers.Range = [Net.Http.Headers.RangeHeaderValue]::new($offset, $null) }
                     $retryable = $true
-                    $response = $client.SendAsync($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $deadline.Token).GetAwaiter().GetResult()
+                    $response = Wait-Transfer ($client.SendAsync($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $deadline.Token)) "connecting, attempt $attempt/$attempts"
                     $retryable = $false
                     if ([int]$response.StatusCode -ge 300 -and [int]$response.StatusCode -lt 400) {
                         if ($Metadata -or $redirect -eq 5 -or -not $response.Headers.Location) { throw 'Unexpected download redirect.' }
@@ -99,30 +149,30 @@ try {
                         $range = $response.Content.Headers.ContentRange
                         if ($Metadata -or -not $range -or $range.Unit -ne 'bytes' -or $range.From -ne $offset -or $range.Length -ne $Limit -or $range.To -ge $Limit) { throw 'Invalid download Content-Range; nothing installed.' }
                     } elseif ($status -eq 200) {
-                        if ($offset -gt 0) { Write-Host 'Server does not support resume; restarting download.' }
+                        if ($offset -gt 0) { Write-StepLine 'Server does not support resume; restarting download.' }
                         $offset = 0
                     } else { throw "Unexpected download HTTP $status." }
                     if ($response.Content.Headers.ContentLength -gt ($Limit - $offset)) { throw 'Download exceeds size limit.' }
                     $retryable = $true
-                    $inputStream = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+                    $inputStream = Wait-Transfer ($response.Content.ReadAsStreamAsync()) "connecting, attempt $attempt/$attempts"
                     $retryable = $false
                     $mode = if ($offset -gt 0) { [IO.FileMode]::Append } else { [IO.FileMode]::Create }
                     $outputStream = [IO.File]::Open($Path, $mode, [IO.FileAccess]::Write, [IO.FileShare]::None)
                     try {
                         $buffer = [byte[]]::new(65536)
                         [long]$total = $offset
-                        $progress = [Diagnostics.Stopwatch]::StartNew()
+                        $state = 'receiving'
                         while ($true) {
                             $retryable = $true
-                            $count = $inputStream.ReadAsync($buffer, 0, $buffer.Length, $deadline.Token).GetAwaiter().GetResult()
+                            $count = Wait-Transfer ($inputStream.ReadAsync($buffer, 0, $buffer.Length, $deadline.Token)) $state
                             $retryable = $false
                             if ($count -eq 0) { break }
                             $total += $count
                             if ($total -gt $Limit) { throw 'Download exceeds size limit.' }
                             $outputStream.Write($buffer, 0, $count)
-                            if (-not $Metadata -and $progress.Elapsed.TotalSeconds -ge 3) {
-                                Write-Host ('Downloaded {0:N1} / {1:N1} MiB...' -f ($total / 1MB), ($Limit / 1MB))
-                                $progress.Restart()
+                            if (-not $Metadata -and $progress.Live -and $progress.Drawn.ElapsedMilliseconds -ge 250) {
+                                $state = '{0:N1} / {1:N1} MiB, attempt {2}/{3}' -f ($total / 1MB), ($Limit / 1MB), $attempt, $attempts
+                                Show-Live ": $state, $(Get-StepSeconds)s"
                             }
                         }
                         if ((-not $Metadata -and $total -ne $Limit) -or ($null -ne $response.Content.Headers.ContentLength -and ($total - $offset) -ne $response.Content.Headers.ContentLength)) {
@@ -136,15 +186,23 @@ try {
           } catch {
             if ($_.Exception -is [Management.Automation.PipelineStoppedException]) { throw }
             if (-not $retryable) { throw }
-            $delay = [Math]::Min(10, $attempt * 2)
             [long]$saved = if (-not $Metadata -and (Test-Path -LiteralPath $Path)) { (Get-Item -LiteralPath $Path).Length } else { 0 }
-            Write-Host ('Download interrupted. Retry {0} in {1}s; saved {2:N1} MiB. Press Ctrl+C to cancel.' -f $attempt, $delay, ($saved / 1MB))
-            Start-Sleep -Seconds $delay
+            if ($saved -gt $previous) { $attempt = 0 }
+            $previous = $saved
+            if ($attempt -ge $attempts) { Complete-Step "failed, attempt $attempt/$attempts"; throw }
+            $delay = [Math]::Max(2, [Math]::Min(10, $attempt * 2))
+            $reason = $_.Exception.GetBaseException().Message -replace '\s+', ' '
+            $next = 'attempt {0}/{1} in {2}s; saved {3:N1} MiB; {4}'
+            if (-not $progress.Live) { Write-Host ("[$($progress.Step)/6] $($progress.Title): " + ($next -f ($attempt + 1), $attempts, $delay, ($saved / 1MB), $reason)) }
+            for ($left = $delay; $left -gt 0; $left--) {
+                Show-Live (': ' + ($next -f ($attempt + 1), $attempts, $left, ($saved / 1MB), $reason))
+                Start-Sleep -Seconds 1
+            }
           } finally { $deadline.Dispose() }
         }
     }
     $metadataPath = Join-Path $stage 'metadata'
-    Write-Host 'Fetching verified release metadata...'
+    Start-Step 'Check release information'
     Save-Download ($Server.TrimEnd('/') + '/api/runners/install/x86_64-pc-windows-msvc') $metadataPath 8192 $true
     $metadata = [IO.File]::ReadAllText($metadataPath)
     $lines = $metadata.Split([char]10)
@@ -153,11 +211,14 @@ try {
     if (-not $url.IsAbsoluteUri -or $url.Scheme -ne 'https') { throw 'Artifact URL must use HTTPS.' }
     $size = [long]$lines[3]
     $binary = Join-Path $stage 'ferry-runner.exe'
-    Write-Host ('Downloading Runner {0} ({1:N1} MiB)...' -f $lines[0], ($size / 1MB))
+    Complete-Step "Runner $($lines[0])"
+    Start-Step 'Download Runner'
     Save-Download $url $binary $size $false
-    Write-Host 'Verifying downloaded Runner size and SHA256...'
+    Complete-Step ('{0:N1} MiB' -f ($size / 1MB))
+    Start-Step 'Verify size and SHA256'
     if ((Get-Item -LiteralPath $binary).Length -ne $size) { throw 'Artifact size mismatch; nothing installed.' }
     if ((Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant() -cne $lines[2]) { throw 'Artifact SHA256 mismatch; nothing installed.' }
+    Complete-Step 'ok'
     $installHelp = & $binary service install --help | Out-String
     if ($LASTEXITCODE -ne 0 -or $installHelp -notmatch '(?m)^\s+--rebind\b') {
         throw "Runner $($lines[0]) does not support connection rebinding. Update the Ferry server and copy a new connection command from the updated page. Nothing installed."
@@ -170,11 +231,16 @@ try {
     $scope = @(if ($User) { '--user' })
     Write-Host "Installing Runner $($lines[0]) as ${Name}$(if ($User) { ' for the current user' })..."
     # The token remains in the inherited environment, never the process argv.
-    & $binary service install --server $Server --name $Name --rebind @scope
+    $previousStep = $env:FERRY_INSTALL_STEP
+    try {
+        $env:FERRY_INSTALL_STEP = $progress.Step
+        & $binary service install --server $Server --name $Name --rebind @scope
+    } finally { $env:FERRY_INSTALL_STEP = $previousStep }
     if ($LASTEXITCODE -ne 0) { throw "Native service installation failed (exit $LASTEXITCODE)." }
     if ($User) { Write-Host "Runner ${Name} installed for $($identity.Name); it starts at logon and runs while you are logged on. Check the host connection status in Ferry." }
     else { Write-Host "Runner service ${Name} installed. Check the host connection status in Ferry." }
 } finally {
+    Complete-Step 'failed'
     if ($client) { $client.Dispose() }
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 }

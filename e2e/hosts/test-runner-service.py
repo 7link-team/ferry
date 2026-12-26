@@ -70,6 +70,24 @@ def supervisors():
     return [row['ProcessId'] for row in processes()
             if 'service supervise' in row['CommandLine'] and f'--name {name}' in row['CommandLine']]
 
+def freeze_worker(supervisor):
+    """Suspend the worker, so that the supervisor waits for it without end."""
+    if os.name != 'nt':
+        worker = int(command('pgrep', '-P', str(supervisor)).stdout.split()[0])
+        os.kill(worker, signal.SIGSTOP)
+        return
+    import ctypes
+    worker = next(row['ProcessId'] for row in processes()
+                  if row['ParentProcessId'] == supervisor and 'service worker' in row['CommandLine'])
+    kernel, native = ctypes.WinDLL('kernel32', use_last_error=True), ctypes.WinDLL('ntdll')
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    # A LocalSystem worker can be opened only with the debug privilege.
+    native.RtlAdjustPrivilege(20, 1, 0, ctypes.byref(ctypes.c_ubyte()))
+    handle = kernel.OpenProcess(0x0800, False, worker)
+    assert handle, ('open worker', ctypes.get_last_error())
+    assert native.NtSuspendProcess(ctypes.c_void_p(handle)) == 0
+    kernel.CloseHandle(ctypes.c_void_p(handle))
+
 def visible_agent_windows():
     """Visible top-level windows owned by the agent tree or its console host."""
     import ctypes
@@ -497,6 +515,31 @@ jobs:
         wait(lambda: api(host_path)['state']=='online', 'restarted service reconnects')
         assert (state/'runner.json').read_bytes()==original
         print('PASS explicit stop/start preserves identity', flush=True)
+        # An old Runner that never finishes stopping must not hold the installer:
+        # visible countdown, forced stop of its own processes only, then replacement.
+        stuck = pid()
+        freeze_worker(stuck)
+        bystander = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'],
+                                     **({'creationflags':subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}))
+        try:
+            fresh = api(f'/workspaces/{workspace_service}/runner-tokens', {'host_id':host})['token']
+            began = time.monotonic()
+            replaced = service('install', '--server', origin, '--token', fresh, '--state-dir', state, '--rebind', '--stop-timeout', '5')
+            took = time.monotonic() - began
+            print(replaced.stdout, flush=True)
+            assert 5 <= took < 40, f'stop deadline was not kept: {took:.1f}s'
+            assert '强制结束' in replaced.stdout and '[1/3] 停止旧 Runner 服务：已强制停止' in replaced.stdout, replaced.stdout
+            assert '[3/3] 启动 Runner 服务：已启动' in replaced.stdout, replaced.stdout
+            assert '\r' not in replaced.stdout and '\x1b' not in replaced.stdout, 'plain output must not contain terminal codes'
+            assert fresh not in replaced.stdout + replaced.stderr, 'token printed'
+            assert bystander.poll() is None, 'unrelated process was killed'
+        finally:
+            bystander.kill()
+            bystander.wait()
+        wait(lambda: pid() not in (0, stuck), 'replaced service runs')
+        wait(lambda: api(host_path)['state']=='online' and (state/'runner.json').exists(), 'replaced service reconnects')
+        original = (state/'runner.json').read_bytes()
+        print('PASS an unresponsive old service is replaced after a visible deadline', flush=True)
         service('uninstall')
         wait(lambda: pid()==0, 'uninstalled service should finish stopping')
         assert (state/'runner.json').read_bytes()==original, 'uninstall must preserve identity data'

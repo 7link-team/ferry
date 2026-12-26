@@ -1,5 +1,7 @@
 //! Native service installation and protected configuration for the runner.
 
+mod progress;
+mod stop;
 pub(crate) mod supervisor;
 
 use anyhow::Context;
@@ -195,6 +197,11 @@ enum Action {
         rebind: bool,
         #[arg(long)]
         state_dir: Option<PathBuf>,
+        /// Seconds an old service may take to stop before it is forced to.
+        /// Default: 600 while its tasks are running, 60 otherwise (Windows
+        /// current-user installation: 30).
+        #[arg(long, value_name = "SECONDS")]
+        stop_timeout: Option<u64>,
     },
     /// Verify a signed update for this runner without modifying the service.
     VerifyUpdate {
@@ -272,6 +279,7 @@ pub fn dispatch() -> anyhow::Result<bool> {
             token,
             rebind,
             state_dir,
+            stop_timeout,
         } => {
             validate_name(&service.name)?;
             let state_dir = state_dir.unwrap_or(service.default_state_dir()?);
@@ -282,7 +290,7 @@ pub fn dispatch() -> anyhow::Result<bool> {
                 service_name: service.name.clone(),
                 user_service: service.user,
             };
-            service.install(&settings, rebind)?;
+            service.install(&settings, rebind, stop_timeout)?;
         }
         Action::VerifyUpdate {
             manifest,
@@ -490,7 +498,12 @@ impl Identity {
         Ok(PathBuf::from("/var/lib").join(&self.name))
     }
 
-    fn install(&self, settings: &Settings, rebind: bool) -> anyhow::Result<()> {
+    fn install(
+        &self,
+        settings: &Settings,
+        rebind: bool,
+        stop_timeout: Option<u64>,
+    ) -> anyhow::Result<()> {
         validate_name(&self.name)?;
         settings.validate()?;
         let root = &settings.state_dir;
@@ -506,19 +519,18 @@ impl Identity {
         #[cfg(windows)]
         windows::secure_directory(root, self.user)?;
         let config = root.join("service.json");
-        let mut rebound = false;
+        let mut progress = progress::Progress::stdout();
+        progress.begin("停止旧 Runner 服务");
+        let mut rebinding = false;
         if rebind && regular_file(&config)? {
             let old = Settings::load(&config)?;
             settings.validate_rebind(&old)?;
-            if old.token != settings.token
-                || old.server.trim_end_matches('/') != settings.server.trim_end_matches('/')
-            {
-                println!("正在停止旧 Runner 服务，等待进程退出…");
-                self.control("stop")?;
-                rebound = settings.rebind(&config)?;
-            }
+            rebinding = old.token != settings.token
+                || old.server.trim_end_matches('/') != settings.server.trim_end_matches('/');
         }
-        settings.store(&config)?;
+        if !rebinding {
+            settings.store(&config)?;
+        }
         let legacy_binary = root.join(if cfg!(windows) {
             "runner-service.exe"
         } else {
@@ -537,15 +549,16 @@ impl Identity {
         // service binary even when the connection settings are unchanged.
         let present = regular_file(&binary)?;
         let differs = present && !same_contents(&std::env::current_exe()?, &binary)?;
-        if differs && !rebound {
-            println!("正在停止旧 Runner 服务，等待进程退出…");
-            // Not registered or already stopped is fine; a binary still in use
-            // makes the replacement below fail with its own error.
-            if let Err(error) = self.control("stop") {
-                eprintln!("停止旧 Runner 服务未成功，继续替换：{error:#}");
-            }
+        if rebinding || differs {
+            self.stop_old(&mut progress, stop_timeout, rebinding, &binary)?;
+        } else {
+            progress.finish("无需停止");
         }
-        if rebound || differs || !present {
+        progress.begin("安装程序文件与配置");
+        if rebinding {
+            settings.rebind(&config)?;
+        }
+        if rebinding || differs || !present {
             let mut temporary = tempfile::NamedTempFile::new_in(root)?;
             std::io::copy(
                 &mut std::fs::File::open(std::env::current_exe()?)?,
@@ -559,7 +572,7 @@ impl Identity {
                     .set_permissions(std::fs::Permissions::from_mode(0o700))?;
             }
             temporary.as_file().sync_all()?;
-            if rebound || differs {
+            if rebinding || differs {
                 temporary.persist(&binary).map_err(|e| e.error)?;
             } else {
                 temporary.persist_noclobber(&binary).map_err(|e| e.error)?;
@@ -567,9 +580,12 @@ impl Identity {
         }
         // Older versions staged by earlier automatic updates must not take over again.
         supervisor::reconcile_installed(root, env!("CARGO_PKG_VERSION"))?;
+        // Service-manager tools may print on their own.
+        progress.clear();
         self.register(&binary, &config)?;
-        println!("正在启动 Runner 服务…");
-        self.control("start")
+        progress.finish("完成");
+        progress.begin("启动 Runner 服务");
+        self.start_new(&mut progress)
     }
 }
 
