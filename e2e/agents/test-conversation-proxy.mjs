@@ -173,7 +173,8 @@ async function installed({ origin, room, pageFor, send, work, start, freeBind, r
   });
   const page = await pageFor(), path = await room(), requests = [];
   page.on('request', req => {
-    if (new URL(req.url()).pathname.startsWith('/api/')) requests.push(Date.now());
+    // Only this conversation: the lists beside it refresh on their own timer.
+    if (new URL(req.url()).pathname.startsWith('/api' + path)) requests.push(Date.now());
   });
   await watch(page, base, path, true);
   await page.waitForFunction(() => window.connections.at(-1).cursor === 0, null, { timeout: 5000 });
