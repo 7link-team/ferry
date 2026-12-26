@@ -6,10 +6,13 @@ cd "$(dirname "$0")"
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 rustc -O --edition 2021 -o "$out/failover" failover.rs
-"$out/failover" "" 2 2 3 1
-for rule in one-report removal-barrier stale-history report-floor durable-refusal open-barrier join-refusal; do
-  status=0
-  "$out/failover" "$rule" 2 1 3 1 > "$out/$rule.txt" || status=$?
-  if [ "$status" != 1 ]; then echo "without '$rule' the model found nothing (exit $status)"; exit 1; fi
-  echo "caught without $rule: $(sed -n 1p "$out/$rule.txt")"
-done
+"$out/failover" "" 1 0 3 1
+broken() {
+  local status=0
+  "$out/failover" "$@" > "$out/$1.txt" || status=$?
+  if [ "$status" != 1 ]; then echo "without '$1' the model found nothing (exit $status)"; return 1; fi
+  echo "caught without $1: $(sed -n 1p "$out/$1.txt")"
+}
+for rule in one-report leaving-barrier leaving-first report-floor activation-barrier keep-old-copy new-round step-down; do broken "$rule" 1 0 3 1; done
+for rule in durable-refusal open-barrier listed-only; do broken "$rule" 1 1 3 0; done
+broken lineage 2 0 3 0
