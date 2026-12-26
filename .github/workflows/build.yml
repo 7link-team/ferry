@@ -187,13 +187,15 @@ jobs:
           MYSQL_PWD: integration-only-password
           PGPASSWORD: integration-only-password
         run: |
-          mysql -h 127.0.0.1 -u root -e 'CREATE DATABASE ferry_guard_unit; CREATE DATABASE ferry_guard_start;'
+          mysql -h 127.0.0.1 -u root -e 'CREATE DATABASE ferry_guard_unit; CREATE DATABASE ferry_guard_start; CREATE DATABASE ferry_leases;'
           createdb -h 127.0.0.1 -U postgres ferry_guard_unit
           createdb -h 127.0.0.1 -U postgres ferry_guard_start
+          createdb -h 127.0.0.1 -U postgres ferry_leases
           python3 .github/scripts/annotate-failures.py --run node e2e/cluster/test-migration-guard.mjs
           for server in mysql://root:integration-only-password@127.0.0.1:3306 postgres://postgres:integration-only-password@127.0.0.1:5432; do
             FERRY_TEST_DATABASE_URL="$server/ferry_guard_start" python3 .github/scripts/annotate-failures.py --run node e2e/cluster/test-migration-guard.mjs
             FERRY_SCHEMA_TEST_DATABASE_URL="$server/ferry_guard_unit" python3 .github/scripts/annotate-failures.py --run cargo test --locked -p ferry-server schema::tests::real_database_guard -- --ignored
+            CLUSTER_LEASES_TEST_URL="$server/ferry_leases" python3 .github/scripts/annotate-failures.py --run cargo test --locked -p ferry-server cluster::leases
           done
       - name: Contribution collection, independent insights and attachment persistence
         run: |
@@ -369,7 +371,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        harness: [ssh, runner, pipelines, build-ui, deployments, deployments-docker, deployments-native, deployments-stack, deployments-groups, variables-ui]
+        harness: [ssh, runner, pipelines, build-ui, deployments, deployments-docker, deployments-native, deployments-stack, deployments-groups, variables-ui, cluster]
         round: [all]
         # The slowest harnesses run their three live rounds as parallel jobs
         # (each round starts a fresh server); the others run them in sequence.
@@ -416,19 +418,19 @@ jobs:
             "$compose_path" version --short
           fi
       - uses: actions/setup-node@v4
-        if: matrix.harness == 'build-ui' || startsWith(matrix.harness, 'deployments') || matrix.harness == 'variables-ui' || matrix.harness == 'runner'
+        if: matrix.harness == 'build-ui' || startsWith(matrix.harness, 'deployments') || matrix.harness == 'variables-ui' || matrix.harness == 'cluster' || matrix.harness == 'runner'
         with:
           node-version: "24"
           cache: npm
-      - if: matrix.harness == 'build-ui' || startsWith(matrix.harness, 'deployments') || matrix.harness == 'variables-ui' || matrix.harness == 'runner'
+      - if: matrix.harness == 'build-ui' || startsWith(matrix.harness, 'deployments') || matrix.harness == 'variables-ui' || matrix.harness == 'cluster' || matrix.harness == 'runner'
         run: npm ci
       - uses: actions/cache@v4
-        if: matrix.harness == 'build-ui' || startsWith(matrix.harness, 'deployments') || matrix.harness == 'variables-ui'
+        if: matrix.harness == 'build-ui' || startsWith(matrix.harness, 'deployments') || matrix.harness == 'variables-ui' || matrix.harness == 'cluster'
         id: playwright
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
-      - if: matrix.harness == 'build-ui' || startsWith(matrix.harness, 'deployments') || matrix.harness == 'variables-ui'
+      - if: matrix.harness == 'build-ui' || startsWith(matrix.harness, 'deployments') || matrix.harness == 'variables-ui' || matrix.harness == 'cluster'
         name: Install Chromium and system libraries
         run: |
           npx playwright install-deps chromium
@@ -436,14 +438,14 @@ jobs:
             npx playwright install chromium
           fi
       # Runner's whole-workspace tests also exercise the embedded asset cache policy.
-      - if: matrix.harness == 'build-ui' || startsWith(matrix.harness, 'deployments') || matrix.harness == 'variables-ui' || matrix.harness == 'runner'
+      - if: matrix.harness == 'build-ui' || startsWith(matrix.harness, 'deployments') || matrix.harness == 'variables-ui' || matrix.harness == 'cluster' || matrix.harness == 'runner'
         run: npm run build
       - run: bash scripts/build-actions-workers.sh
       - run: cargo build --locked -p ferry-server -p ferry-runner
-      - if: matrix.harness == 'build-ui'
+      - if: matrix.harness == 'build-ui' || matrix.harness == 'cluster'
         run: cargo build --locked -p ferry-sandbox
       - name: Configure and verify Linux expression isolation
-        if: matrix.harness == 'build-ui'
+        if: matrix.harness == 'build-ui' || matrix.harness == 'cluster'
         run: |
           # Ubuntu 24.04 restricts unprivileged user namespaces with AppArmor.
           # Grant only this executable permission; retain the host policy and
@@ -544,7 +546,7 @@ jobs:
         if: matrix.harness == 'build-ui'
         run: python3 .github/scripts/annotate-failures.py --run node e2e/monitoring/test-alerts-ui.mjs
       - name: Cluster fencing and three-instance Runner acceptance
-        if: matrix.harness == 'build-ui'
+        if: matrix.harness == 'cluster'
         run: |
           go install github.com/nats-io/nats-server/v2@v2.15.2
           export NATS_SERVER_BINARY="$(go env GOPATH)/bin/nats-server"
@@ -604,18 +606,18 @@ jobs:
           python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-select-refresh-ui.mjs
           python3 .github/scripts/annotate-failures.py --run node e2e/shell/test-crud-layout-ui.mjs
       - name: Cluster node plans on real Docker
-        if: matrix.harness == 'runner' && matrix.round == 'all'
+        if: matrix.harness == 'cluster'
         run: >-
           python3 .github/scripts/annotate-failures.py --run
           sudo env "PATH=$PATH" "FERRY_TEST_IMAGE=$FERRY_TEST_IMAGE" FERRY_TEST_RESTART_DOCKER=1
           node e2e/cluster/test-node-plan.mjs
       - name: Cluster on one machine, as a service and as a container
-        if: matrix.harness == 'runner' && matrix.round == 'all'
+        if: matrix.harness == 'cluster'
         run: >-
           python3 .github/scripts/annotate-failures.py --run
           sudo env "PATH=$PATH" node e2e/cluster/test-cluster-start.mjs
       - name: Three machines become one cluster
-        if: matrix.harness == 'runner' && matrix.round == 'all'
+        if: matrix.harness == 'cluster'
         run: >-
           python3 .github/scripts/annotate-failures.py --run
           sudo env "PATH=$PATH" node e2e/cluster/test-cluster-join.mjs
@@ -623,6 +625,7 @@ jobs:
         if: matrix.harness == 'pipelines'
         run: python3 e2e/pipelines/test-pipeline-classification.py
       - name: Three consecutive live runs (no retries)
+        if: matrix.harness != 'cluster'
         env:
           HARNESS: ${{ matrix.harness }}
           ROUND: ${{ matrix.round }}
