@@ -1,0 +1,90 @@
+{
+  "name": "steer-state",
+  "input": {
+    "turn": {
+      "id": "1",
+      "state": "running"
+    },
+    "events": [
+      {
+        "sequence": 1,
+        "turn_id": "1",
+        "created_at": 1000,
+        "event": {
+          "type": "steer",
+          "steer_id": "x",
+          "text": "Switch",
+          "state": "queued"
+        }
+      },
+      {
+        "sequence": 2,
+        "turn_id": "1",
+        "created_at": 2000,
+        "event": {
+          "type": "tool",
+          "item_id": "c",
+          "state": "running",
+          "name": "Bash"
+        }
+      },
+      {
+        "sequence": 3,
+        "turn_id": "1",
+        "created_at": 3000,
+        "event": {
+          "type": "steer",
+          "steer_id": "x",
+          "state": "delivered"
+        }
+      },
+      {
+        "sequence": 4,
+        "turn_id": "1",
+        "created_at": 4000,
+        "event": {
+          "type": "steer",
+          "text": "Again",
+          "state": "pending"
+        }
+      }
+    ],
+    "node_id": "turn:1"
+  },
+  "expected": {
+    "rows": [
+      {
+        "type": "steer",
+        "id": "s:x",
+        "sequence": 1,
+        "text": "Switch",
+        "state": "delivered"
+      },
+      {
+        "type": "step",
+        "id": "t:c",
+        "sequence": 2
+      },
+      {
+        "type": "steer",
+        "id": "s:#4",
+        "sequence": 4,
+        "text": "Again",
+        "state": "pending"
+      }
+    ],
+    "steps": {
+      "t:c": {
+        "sequence": 2,
+        "kind": "command",
+        "name": "Bash",
+        "state": "running",
+        "started_at": 2000,
+        "finished_at": null
+      }
+    },
+    "counts": {
+      "command": 1
+    }
+  }
+}

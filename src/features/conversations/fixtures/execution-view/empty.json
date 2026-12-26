@@ -1,0 +1,12 @@
+{
+  "name": "empty",
+  "input": {
+    "turn": {
+      "id": "1",
+      "state": "completed"
+    },
+    "events": [],
+    "node_id": "turn:1"
+  },
+  "expected": {}
+}

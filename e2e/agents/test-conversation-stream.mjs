@@ -10,13 +10,14 @@ function seed(db, path, turn, count, large) {
     (id,workspace_id,conversation_id,turn_id,sequence,payload,created_at)
     SELECT ?,workspace_id,id,?,?,?,? FROM ai_conversations WHERE id=?`);
   // Text is projected unchanged. Make two raw payloads exactly fill one page.
-  const limit = 4 * 1024 * 1024;
+  const limit = 1024 * 1024;
   db.exec('BEGIN IMMEDIATE');
   try {
     const start = db.prepare('SELECT next_sequence AS n FROM ai_conversations WHERE id=?').get(id).n;
     for (let i = start + 1; i <= count; i++) {
       const event = { type: 'text', item_id: 'reply', text: '界' + String(i).padStart(5, '0'), replace: false };
-      const bytes = !large ? 0 : i <= 2 ? limit / 2 : i === 3 ? limit + 1 : 0;
+      // A page holds about 1 MiB of encoded events: two of these fit, the third travels alone.
+      const bytes = !large ? 0 : i <= 2 ? limit / 2 - 1024 : i === 3 ? limit + 1 : 0;
       if (bytes) event.text += 'x'.repeat(bytes - Buffer.byteLength(JSON.stringify(event)));
       insert.run(large ? i + 10000 : i, turn, i, JSON.stringify(event), Date.now(), id);
     }
@@ -90,7 +91,7 @@ async function replay({ db, room, stream, status, send, pageFor, origin }) {
         const count = Math.min(200, 10000 - cursor);
         assert.equal(page.items.length, count);
         assert.equal(page.next, cursor + count);
-        assert.equal(page.has_more, count === 200 || page.next < 10000);
+        assert.equal(page.has_more, page.next < 10000);
         compare(page.items, expected.slice(cursor, page.next));
         applied.push(...page.items.slice(0, stop - cursor));
         // The whole page, also the part that the cut makes the next connection send again.

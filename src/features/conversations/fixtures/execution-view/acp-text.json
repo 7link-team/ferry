@@ -1,0 +1,114 @@
+{
+  "name": "acp-text",
+  "input": {
+    "turn": {
+      "id": "1",
+      "state": "completed"
+    },
+    "events": [
+      {
+        "sequence": 1,
+        "turn_id": "1",
+        "created_at": 1000,
+        "event": {
+          "type": "text",
+          "item_id": "assistant",
+          "text": "A",
+          "replace": false
+        }
+      },
+      {
+        "sequence": 2,
+        "turn_id": "1",
+        "created_at": 2000,
+        "event": {
+          "type": "tool",
+          "item_id": "c1",
+          "state": "running",
+          "name": "ls"
+        }
+      },
+      {
+        "sequence": 3,
+        "turn_id": "1",
+        "created_at": 3000,
+        "event": {
+          "type": "text",
+          "item_id": "assistant",
+          "text": "\n",
+          "replace": false
+        }
+      },
+      {
+        "sequence": 4,
+        "turn_id": "1",
+        "created_at": 4000,
+        "event": {
+          "type": "tool",
+          "item_id": "c1",
+          "state": "completed",
+          "name": "tool"
+        }
+      },
+      {
+        "sequence": 5,
+        "turn_id": "1",
+        "created_at": 5000,
+        "event": {
+          "type": "text",
+          "item_id": "assistant",
+          "text": "B",
+          "replace": false
+        }
+      },
+      {
+        "sequence": 6,
+        "turn_id": "1",
+        "created_at": 6000,
+        "event": {
+          "type": "text",
+          "item_id": "assistant",
+          "text": "C",
+          "replace": false
+        }
+      }
+    ],
+    "node_id": "turn:1"
+  },
+  "expected": {
+    "rows": [
+      {
+        "type": "text",
+        "id": "m:assistant:0",
+        "sequence": 1,
+        "text": "A"
+      },
+      {
+        "type": "step",
+        "id": "t:c1",
+        "sequence": 2
+      },
+      {
+        "type": "text",
+        "id": "m:assistant:1",
+        "sequence": 5,
+        "text": "\nBC"
+      }
+    ],
+    "steps": {
+      "t:c1": {
+        "sequence": 2,
+        "kind": "other",
+        "name": "ls",
+        "state": "finished",
+        "started_at": 2000,
+        "finished_at": 4000,
+        "duration_ms": 2000,
+        "duration_source": "measured"
+      }
+    },
+    "counts": {
+      "other": 1
+    }
+  }
+}

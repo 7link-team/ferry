@@ -65,24 +65,54 @@ it("fetches the whole output only when asked", async () => {
   expect(full).not.toHaveBeenCalled();
   const more = [...host.querySelectorAll("button")].find(b => b.textContent === conversationText("outputAll"))!;
   await act(async () => more.click());
-  expect(full).toHaveBeenCalledWith(expect.stringMatching(/\/events\/\d+$/));
+  expect(full).toHaveBeenCalledWith(expect.stringMatching(/\/events\/\d+$/), { signal: expect.any(AbortSignal) });
   expect(host.querySelector("[data-step-output]")!.textContent).toBe("all of it");
 });
 
-it("renders only the latest 200 steps until earlier ones are requested", async () => {
+it("expands a long group in batches of 100", async () => {
   await render(Array.from({ length: 250 }, (_, i) => tool(`s${i}`, "Bash", "finished")));
-  expect(host.querySelectorAll("[data-step]")).toHaveLength(200);
-  expect(host.textContent).toContain("Bash s249");
-  expect(host.textContent).not.toContain("Bash s0 ");
-  const earlier = [...host.querySelectorAll("button")].find(b => b.textContent === conversationText("stepsEarlier"))!;
+  const heading = host.querySelector<HTMLButtonElement>("[data-execution-group] > button")!;
+  expect(host.querySelectorAll("[data-step]")).toHaveLength(1);
+  await act(async () => heading.click());
+  const first = host.querySelectorAll("[data-step]").length;
+  expect(first).toBeGreaterThanOrEqual(100);
+  expect(first).toBeLessThanOrEqual(101);
+  const earlier = [...host.querySelectorAll("button")].find(b => b.textContent === conversationText("execMoreSteps"))!;
+  await act(async () => earlier.click());
+  expect(host.querySelectorAll("[data-step]")).toHaveLength(first + 100);
   await act(async () => earlier.click());
   expect(host.querySelectorAll("[data-step]")).toHaveLength(250);
 });
 
-it("folds consecutive reads into one line when asked to merge", async () => {
-  await render([tool("1", "Read", "finished"), tool("2", "Grep", "finished"), tool("3", "Glob", "finished"), tool("4", "Bash", "finished")], { merge: true });
-  expect(host.querySelectorAll("[data-step]")).toHaveLength(2);
-  expect(host.textContent).toContain(conversationText("readGroup").replace("{{count}}", "3"));
+it("keeps a collapsed 5000-step finished turn below 300 DOM nodes", async () => {
+  await render([
+    ...Array.from({ length: 5000 }, (_, i) => tool(`s${i}`, "Bash", "finished")),
+    ev({ type: "text", item_id: "a", text: "Done" }),
+  ], { turn: { id: "1", state: "completed" }, compact: true });
+  expect(host.querySelectorAll("*").length).toBeLessThanOrEqual(300);
+  expect(host.querySelectorAll("[data-step]")).toHaveLength(0);
+});
+
+it("moves the default desktop output preview to the newly finished command", async () => {
+  const output = { text: "command output", truncated: false, exit_code: 0 };
+  const first = tool("first", "Bash", "finished", { output });
+  const second = tool("second", "Bash", "running");
+  await render([first, second]);
+  const preview = (id: string) => host.querySelector(`[data-execution-step="t:${id}"] [data-step-output]`);
+  expect(preview("first")).not.toBeNull();
+  expect(preview("second")).toBeNull();
+  await render([first, second, tool("second", "Bash", "finished", { output })]);
+  expect(preview("first")).toBeNull();
+  expect(preview("second")).not.toBeNull();
+});
+
+it("keeps each read, search and file match accessible in the group", async () => {
+  const path = (id: string) => ({ input: { file_path: `${id}.rs` } });
+  await render([tool("1", "Read", "finished", path("1")), tool("2", "Grep", "finished", path("2")), tool("3", "Glob", "finished", path("3")), tool("4", "Bash", "finished")]);
+  const heading = host.querySelector<HTMLButtonElement>("[data-execution-group] > button")!;
+  await act(async () => heading.click());
+  expect(host.querySelectorAll("[data-step]")).toHaveLength(4);
+  for (const path of ["1.rs", "2.rs", "3.rs"]) expect(host.textContent).toContain(path);
 });
 
 it("opens the diff of a step that has no text output", async () => {
@@ -97,8 +127,9 @@ it("shows what the model thought as a folded thinking step with its first line",
     ev({ type: "tool", item_id: "m:thinking:1", name: "thinking", state: "finished", output: { text, truncated: false } }),
     tool("t1", "Bash", "finished"),
   ]);
-  expect(kinds()).toEqual(["step", "step"]);
-  const step = host.querySelector("[data-step]")!;
+  const heading = host.querySelector<HTMLButtonElement>("[data-execution-group] > button")!;
+  await act(async () => heading.click());
+  const step = host.querySelector('[data-execution-step="t:m:thinking:1"]')!;
   expect(step.textContent).toContain(conversationText("thinking"));
   expect(step.textContent).toContain("Plan the change");
   expect(step.textContent).not.toContain("**");

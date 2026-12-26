@@ -55,7 +55,9 @@ async function sample({ room, pageFor, origin, db, send, api }, kind, slow) {
     const selector = selectors[kind];
     const painted = await page.waitForFunction(([selector, kind]) => {
       const node = document.querySelector('.conversation-feed ' + selector);
-      if (!node || (kind === 'finish' && !node.textContent.includes('complete-marker'))) return false;
+      // The text shows while the turn still runs; it is finished when nothing says "Running" any more.
+      if (!node || (kind === 'finish' && (!node.textContent.includes('complete-marker')
+        || /\bRunning\b/.test(document.querySelector('.conversation-feed').innerText)))) return false;
       const box = node.getBoundingClientRect();
       const top = document.elementFromPoint(box.left + box.width / 2, box.top + Math.min(12, box.height / 2));
       return top && node.contains(top) && Date.now();
@@ -87,7 +89,10 @@ async function sample({ room, pageFor, origin, db, send, api }, kind, slow) {
     assert(ms >= 0, 'render preceded commit');
     if (kind === 'approval') await page.getByRole('button', { name: 'Allow this request', exact: true }).click();
     return ms;
-  } finally { await page.close(); }
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await page.close();
+  }
 }
 
 await acceptance(async env => {

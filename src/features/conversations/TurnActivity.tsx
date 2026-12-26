@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { AlertTriangle, ShieldQuestion, X } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { commonText, type TextValues } from "../../shared/i18n/i18n";
@@ -39,7 +39,7 @@ export interface Decision {
   ended_undecided?: boolean;
   /** The owner continued or dismissed an ended, undecided request. */
   resolved?: "resumed" | "dismissed" | "answered" | "paused" | "abandoned";
-  response?: { answer: string; action: string; option_id?: string | null };
+  response?: { answer?: string; action: string; option_id?: string | null; answers?: NativeReply[] };
   automatic?: boolean;
   approval_mode?: string;
 }
@@ -76,10 +76,110 @@ export const endedDecision = (turn: TurnLike, decision: Decision) =>
   decision.decision === null && !["queued", "running", "stopping"].includes(turn.state) && !decision.resolved;
 
 /** Suggested choices never replace free text or the ability to stop a task. */
-export function QuestionCard({ request, decision, canAnswer, busy, executing, onAnswer }: {
+type NativeReply = { options: number[]; text: string };
+type QuestionResponse = {
+  action: "continue" | "pause" | "abandon";
+  answer?: string;
+  option_id?: string;
+  answers?: NativeReply[];
+};
+type QuestionCardProps = {
   request: string; decision: Decision; canAnswer: boolean; busy: boolean; executing: boolean;
-  onAnswer: (response: { action: "continue" | "pause" | "abandon"; answer: string; option_id?: string }) => Promise<void>;
-}) {
+  onAnswer: (response: QuestionResponse) => Promise<void>;
+};
+type NativeQuestion = {
+  header: string;
+  question: string;
+  multiSelect?: boolean;
+  options: { label: string; description?: string }[];
+};
+
+export function QuestionCard(props: QuestionCardProps) {
+  const questions = record(props.decision.input)?.questions;
+  return Array.isArray(questions)
+    ? <NativeQuestionCard {...props} questions={questions} />
+    : <SavedQuestionCard {...props} />;
+}
+
+function NativeQuestionCard({ request, decision, canAnswer, busy, executing, onAnswer, questions }: QuestionCardProps & { questions: NativeQuestion[] }) {
+  const [answers, setAnswers] = useState<NativeReply[]>(() => questions.map(() => ({ options: [], text: "" })));
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const resolved = decision.resolved ?? (executing ? undefined : "abandoned");
+  const submitted = decision.response?.action === "continue";
+  const editable = canAnswer && !resolved && !submitted;
+  const Content = editable ? AutoForm : "div";
+  const disabled = busy || sending;
+  const status = resolved === "answered" ? "questionAnswered"
+    : resolved === "abandoned" ? "questionAbandoned"
+    : resolved === "paused" ? "nativeQuestionPaused"
+    : submitted ? "nativeQuestionSubmitting" : "questionWaiting";
+
+  function update(index: number, answer: NativeReply) {
+    setAnswers(previous => previous.map((value, i) => i === index ? answer : value));
+  }
+  async function submit(action: QuestionResponse["action"]) {
+    if (!editable || disabled || action === "continue" && !answers.some(answer => answer.options.length || answer.text.trim())) return;
+    setSending(true);
+    setError("");
+    try {
+      await onAnswer(action === "continue" ? { action, answers } : { action });
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return <section data-user-question={request} className="min-w-0 space-y-3 rounded-xl border border-primary/40 bg-card p-3 text-sm [overflow-wrap:anywhere] sm:p-4">
+    <p role="status" className="flex items-center gap-2 text-xs font-medium text-primary"><ShieldQuestion aria-hidden className="size-4 shrink-0" />{tv(status)}</p>
+    <Content className="space-y-3" onSubmit={editable ? (event: FormEvent<HTMLElement>) => { event.preventDefault(); void submit("continue"); } : undefined}>
+      {questions.map((question, index) => {
+        const answer = answers[index]!;
+        const delivered = decision.response?.answers?.[index];
+        const name = `question-${request}-${index}`;
+        return <fieldset key={name} className="min-w-0 space-y-2">
+          <legend className="max-w-full break-words font-semibold">{question.header}</legend>
+          <p id={`${name}-prompt`} className="whitespace-pre-wrap break-words">{question.question}</p>
+          {editable && question.options.length > 0 && <div role="group" aria-labelledby={`${name}-prompt`} className="grid gap-2">
+            {question.options.map((option, choice) => {
+              const selected = answer.options.includes(choice);
+              return <button key={choice} type="button" disabled={disabled} aria-pressed={selected}
+                className={`min-h-11 min-w-0 whitespace-normal rounded-lg border p-3 text-left focus-visible:outline-2 focus-visible:outline-ring ${selected ? "border-primary bg-primary/10" : "border-border hover:bg-muted"}`}
+                onClick={() => update(index, {
+                  options: selected ? answer.options.filter(value => value !== choice) : question.multiSelect ? [...answer.options, choice] : [choice],
+                  text: question.multiSelect ? answer.text : "",
+                })}>
+                <span className="font-medium">{option.label}</span>
+                {option.description && <span className="mt-1 block whitespace-pre-wrap text-xs text-muted-foreground">{option.description}</span>}
+              </button>;
+            })}
+          </div>}
+          {editable && <AutoField name={name} label={tv("questionResponse")}>
+            <FieldControl name={name} field={{name:tv("questionResponse"),type:"textarea",config:{maxLength:4096}}}
+              value={answer.text} onChange={value => update(index, {
+                options: question.multiSelect ? answer.options : [],
+                text: String(value),
+              })} disabled={disabled} />
+          </AutoField>}
+          {delivered && resolved === "answered" && <ul className="space-y-1 whitespace-pre-wrap break-words">
+            {(question.multiSelect || !delivered.text.trim()) && delivered.options.map(choice => <li key={choice}>{question.options[choice]?.label}</li>)}
+            {delivered.text.trim() && <li>{delivered.text}</li>}
+          </ul>}
+        </fieldset>;
+      })}
+      {error && <p role="alert" className="break-words text-destructive">{error}</p>}
+      {editable && <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-2 [&>button]:h-auto [&>button]:min-h-11 [&>button]:min-w-0 [&>button]:whitespace-normal">
+        <Button type="submit" disabled={disabled || !answers.some(answer => answer.options.length || answer.text.trim())}>{tv("questionContinue")}</Button>
+        <Button type="button" variant="outline" disabled={disabled} onClick={() => void submit("pause")}>{tv("questionPause")}</Button>
+        <Button type="button" variant="outline" disabled={disabled} onClick={() => void submit("abandon")}>{tv("questionAbandon")}</Button>
+      </div>}
+      {!canAnswer && !resolved && !submitted && <p className="text-xs text-muted-foreground">{tv("questionOwnerOnly")}</p>}
+    </Content>
+  </section>;
+}
+
+function SavedQuestionCard({ request, decision, canAnswer, busy, executing, onAnswer }: QuestionCardProps) {
   const question = record(decision.input) ?? {};
   const options = Array.isArray(question.options) ? question.options.flatMap(item => {
     const value = record(item);

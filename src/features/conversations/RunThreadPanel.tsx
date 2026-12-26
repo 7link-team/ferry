@@ -1,11 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowLeft, Bot, Square } from "lucide-react";
 import { ApiError, api, errorText } from "../../shared/api/api";
 import { Button } from "../../shared/ui/button";
 import { NodeTimeline } from "./NodeTimeline";
+import { executionRunNodes, type ExecutionCard, type ExecutionNavigate, type ExecutionTarget } from "./ExecutionRows";
+import type { ExecutionIndex } from "./execution-view";
+import type { ExecutionOpen } from "./execution-open";
+import { commonText } from "../../shared/i18n/i18n";
 import { conversationText as t } from "./resource-config";
 import { buildForest, type LiveEvent, type RunNode, type TreeNode } from "./run-tree";
-import { NodeIcon, isActive, nodeStatus } from "./RunTreeBlock";
+import { NodeIcon, nodeStatus } from "./RunTreeBlock";
 
 const RUNNING = ["queued", "running", "stopping", "held", "waiting"];
 /** Unsent panel text per run, so closing (Esc, back key) never loses it. */
@@ -17,7 +21,8 @@ const flatten = (nodes: TreeNode[], depth = 0): { node: TreeNode; depth: number 
  * One run, like a chat thread: the tree of Agents and sub-agents it started,
  * the selected node's live steps, and a way to steer, queue, stop or follow up.
  */
-export function RunThreadPanel({ endpoint, root, node, nodes, events, canAct, reassignAgents, onSelect, onClose, onQueue, onMessage }: {
+export function RunThreadPanel({ endpoint, root, node, nodes, events, indexes, turnEvents, openState, target,
+  scrollPositions, canAct, reassignAgents, onSelect, onClose, onQueue, onMessage, onOpenNode, approval, question }: {
   endpoint: string;
   /** The root message id. */
   root: string;
@@ -25,6 +30,14 @@ export function RunThreadPanel({ endpoint, root, node, nodes, events, canAct, re
   /** Nodes the page already knows (live ones win over the fetched tree). */
   nodes: RunNode[];
   events: readonly LiveEvent[];
+  indexes?: ReadonlyMap<string, ExecutionIndex>;
+  turnEvents?: ReadonlyMap<string, readonly LiveEvent[]>;
+  openState?: ExecutionOpen;
+  target?: ExecutionTarget | undefined;
+  scrollPositions?: Map<string, number>;
+  onOpenNode?: ExecutionNavigate;
+  approval?: (turn: string) => ExecutionCard;
+  question?: (turn: string) => ExecutionCard;
   /** Whether the viewer may steer, stop and follow up on this turn. */
   canAct: (turnId: string) => boolean;
   reassignAgents?: readonly { id: string; name: string }[];
@@ -48,8 +61,19 @@ export function RunThreadPanel({ endpoint, root, node, nodes, events, canAct, re
   const [recipient, setRecipient] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  const [following, setFollowing] = useState(true);
+  const [following, setFollowingState] = useState(true);
+  const follow = useRef(true);
+  const paused = useRef(false);
+  const setFollowing = (value: boolean) => {
+    if (value) paused.current = false;
+    follow.current = value;
+    setFollowingState(value);
+  };
   const body = useRef<HTMLDivElement>(null);
+  const close = useRef<HTMLButtonElement>(null);
+  const localPositions = useRef(new Map<string, number>());
+  const positions = scrollPositions ?? localPositions.current;
+  const jumped = useRef<ExecutionTarget | undefined>(undefined);
   useEffect(() => {
     const controller = new AbortController();
     api<{ items?: unknown }>(`${endpoint}/runs?root=${encodeURIComponent(root)}`, { signal: controller.signal })
@@ -60,9 +84,17 @@ export function RunThreadPanel({ endpoint, root, node, nodes, events, canAct, re
   const tree = useMemo(() => {
     const byId = new Map(fetched.filter(n => n.root_message_id === root).map(n => [n.id, n]));
     for (const n of nodes) if (n.root_message_id === root) byId.set(n.id, n);
+    for (const item of [...byId.values()]) {
+      const index = indexes?.get(item.turn_id);
+      if (item.kind !== "turn" || !index || !turnEvents?.get(item.turn_id)?.length) continue;
+      if (!index.partial) {
+        for (const [id, child] of byId) if (child.kind === "subagent" && child.turn_id === item.turn_id) byId.delete(id);
+      }
+      for (const child of executionRunNodes(index, item, new Map([...fetched, ...nodes].map(n => [n.id, n])))) byId.set(child.id, child);
+    }
     return flatten(buildForest([...byId.values()]).get(root) ?? []);
-  }, [fetched, nodes, root]);
-  const selected = tree.find(row => row.node.id === node)?.node ?? tree[0]?.node;
+  }, [fetched, indexes, nodes, root, turnEvents]);
+  const selected = tree.find(row => row.node.id === node)?.node;
   const turn = selected?.kind === "subagent" ? tree.find(row => row.node.id === `turn:${selected.turn_id}`)?.node ?? selected : selected;
   const turnId = selected?.turn_id ?? "";
   const running = !!turn && RUNNING.includes(turn.state);
@@ -72,16 +104,45 @@ export function RunThreadPanel({ endpoint, root, node, nodes, events, canAct, re
   const canStop = allowed || (!!parent && canAct(parent.turn_id));
   const canReassign = turn?.state === "cancelled" && !!turn.delegation?.revoked_at &&
     !turn.delegation.replacement_turn_id && !!parent && canAct(parent.turn_id) && !!reassignAgents?.length;
-  const count = events.length;
+  const selectedEvents = useMemo(() => turnEvents?.get(turnId) ?? events.filter(item => item.turn_id === turnId),
+    [events, turnEvents, turnId]);
+  const count = selectedEvents.length;
   const mode = running ? (steerable ? "steer" : "queue") : "message";
-  useEffect(() => {
-    if (following && body.current) body.current.scrollTop = body.current.scrollHeight;
-  }, [count, node, following]);
+  useLayoutEffect(() => {
+    const el = body.current;
+    if (!el) return;
+    const top = positions.get(node);
+    el.scrollTop = top ?? el.scrollHeight;
+    const atEnd = top === undefined || el.scrollHeight - el.scrollTop - el.clientHeight <= 0;
+    follow.current = atEnd;
+    paused.current = false;
+    setFollowingState(atEnd);
+  }, [node, positions]);
+  useLayoutEffect(() => {
+    const el = body.current;
+    if (follow.current && el) el.scrollTop = el.scrollHeight;
+  }, [count, node]);
+  useLayoutEffect(() => close.current?.focus({ preventScroll: true }), []);
+  useLayoutEffect(() => {
+    const el = body.current;
+    if (!target || target.node !== node || jumped.current === target || !el) return;
+    const row = Array.from(el.querySelectorAll<HTMLElement>("[data-execution-step]"))
+      .find(item => item.dataset.executionStep === target.step);
+    if (!row) return;
+    jumped.current = target;
+    setFollowing(false);
+    el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    paused.current = true;
+    positions.set(node, el.scrollTop);
+    row.querySelector("button")?.focus({ preventScroll: true });
+  }, [node, count, target, selected, positions]);
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
       // Escape while typing leaves the text alone; close with the button.
-      const typing = event.target instanceof HTMLTextAreaElement && !!event.target.value;
-      if (event.key === "Escape" && !event.defaultPrevented && !typing) onClose();
+      const typing = event.target instanceof HTMLElement
+        && (event.target.matches("textarea, input, [contenteditable=true]") || event.target.isContentEditable);
+      if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing && !typing
+        && !(event.target instanceof HTMLElement && event.target.closest("[role=dialog]"))) onClose();
     };
     document.addEventListener("keydown", escape);
     return () => document.removeEventListener("keydown", escape);
@@ -149,9 +210,9 @@ export function RunThreadPanel({ endpoint, root, node, nodes, events, canAct, re
 
   return (
     <aside data-run-thread aria-label={t("runThread")}
-      className="fixed inset-0 z-40 flex flex-col bg-background pt-[env(safe-area-inset-top)] md:inset-y-0 md:left-auto md:right-0 md:w-[min(80vw,32rem)] md:border-l md:pt-0 md:shadow-xl">
+      className="fixed inset-x-0 top-0 z-40 flex h-dvh min-w-0 flex-col bg-background pt-[env(safe-area-inset-top)] md:start-auto md:w-[min(80vw,32rem)] md:border-s md:pt-0 md:shadow-xl motion-reduce:[&_svg]:animate-none">
       <header className="flex min-h-14 shrink-0 items-center gap-2 border-b px-2">
-        <Button type="button" variant="ghost" size="icon" className="size-11" aria-label={t("closeRunThread")} onClick={onClose}>
+        <Button ref={close} type="button" variant="ghost" size="icon" className="size-11" aria-label={t("closeRunThread")} onClick={onClose}>
           <ArrowLeft className="size-5" />
         </Button>
         <div className="min-w-0 flex-1">
@@ -183,23 +244,36 @@ export function RunThreadPanel({ endpoint, root, node, nodes, events, canAct, re
           {tree.map(({ node: item, depth }) => (
             <button key={item.id} type="button" data-thread-node={item.id} aria-current={item.id === selected?.id ? "true" : undefined}
               onClick={() => onSelect(item.id)} style={{ paddingInlineStart: `${0.5 + depth}rem` }}
-              className={`flex min-h-11 w-full min-w-0 items-center gap-1.5 rounded-md pe-2 text-left md:min-h-9 ${item.id === selected?.id ? "bg-muted font-medium" : "hover:bg-muted/60"} ${item.waiting ? "text-amber-700 dark:text-amber-300" : ""}`}>
+              className={`flex min-h-11 w-full min-w-0 items-center gap-1.5 rounded-md pe-2 text-left min-[1200px]:min-h-9 ${item.id === selected?.id ? "bg-muted font-medium" : "hover:bg-muted/60"} ${item.waiting ? "text-amber-700 dark:text-amber-300" : ""}`}>
               <NodeIcon node={item} />
               {item.kind === "subagent" && <Bot aria-label={t("subagent")} className="size-3.5 shrink-0 text-muted-foreground" />}
               <span className="max-w-[45%] shrink-0 truncate">{item.agent_name || t("agent")}</span>
-              <span className="min-w-0 truncate text-muted-foreground">{nodeStatus(item)}</span>
+              <span className="min-w-0 flex-1 truncate text-muted-foreground">{nodeStatus(item)}</span>
+              {item.steps > 0 && <span className="shrink-0 text-muted-foreground tabular-nums">
+                {commonText("conversations:runSteps", { count: item.steps })}
+              </span>}
             </button>
           ))}
         </nav>
       )}
       {tree.length === 1 && selected && <span hidden data-thread-node={selected.id} aria-current="true" />}
-      <div className="relative min-h-0 flex-1">
+          <div className="relative min-h-0 flex-1">
         <div ref={body} data-thread-body className="h-full overflow-y-auto overscroll-contain px-3 py-3"
           onScroll={() => {
             const el = body.current!;
-            setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
+            positions.set(node, el.scrollTop);
+            if (!paused.current) setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
           }}>
-          {selected && <NodeTimeline key={selected.id} nodeId={selected.id} events={events} endpoint={endpoint} streaming={isActive(selected)} merge={!isActive(selected)} />}
+          {selected ? <NodeTimeline key={selected.id} nodeId={selected.id} events={selectedEvents} endpoint={endpoint}
+            streaming={running} turn={{ id: turnId, state: turn?.state ?? selected.state }}
+            index={indexes?.get(turnId)} openState={openState}
+            target={target?.node === selected.id ? target.step : undefined}
+            renderApproval={approval?.(turnId)} renderQuestion={question?.(turnId)} onOpenNode={onOpenNode}
+            onInteraction={() => {
+              paused.current = true;
+              setFollowing(false);
+            }} />
+            : <p className="text-xs text-muted-foreground">{t("execLoading")}</p>}
         </div>
         {!following && (
           <Button type="button" variant="secondary" size="sm" className="absolute bottom-3 left-1/2 min-h-11 -translate-x-1/2 shadow-sm"

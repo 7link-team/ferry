@@ -1,5 +1,6 @@
 //! Durable user questions. Answering is a human action, never an Agent grant.
 use super::*;
+use ferry_protocol::agent::{NativeQuestions, QuestionAnswer};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -69,19 +70,38 @@ pub(super) fn answerable(item: &Value) -> bool {
     item["tool"] == "ferry_ask_user"
         && item["resolved"].is_null()
         && item["response"].is_null()
-        && serde_json::from_value::<Question>(item["input"].clone())
-            .is_ok_and(|q| q.validate().is_ok())
+        && (native(item)
+            || serde_json::from_value::<Question>(item["input"].clone())
+                .is_ok_and(|q| q.validate().is_ok()))
+}
+
+pub(super) fn native(item: &Value) -> bool {
+    item["tool"] == "ferry_ask_user" && item["input"]["questions"].is_array()
+}
+
+pub(super) fn lease_matches(item: &Value, lease: &str) -> bool {
+    !lease.is_empty() && item["question_lease"] == crate::hosts::runner::fingerprint(lease)
 }
 
 pub(super) fn pending(turn: &turns::Model) -> bool {
+    has_pending(turn, false)
+}
+
+pub(super) fn blocks_platform_calls(turn: &turns::Model) -> bool {
+    has_pending(turn, true)
+}
+
+fn has_pending(turn: &turns::Model, allow_claimed: bool) -> bool {
     serde_json::from_str::<Value>(&turn.decisions)
         .ok()
         .as_ref()
         .and_then(Value::as_object)
         .is_some_and(|items| {
-            items
-                .values()
-                .any(|item| item["tool"] == "ferry_ask_user" && !item["resolved"].is_string())
+            items.values().any(|item| {
+                item["tool"] == "ferry_ask_user"
+                    && !item["resolved"].is_string()
+                    && !(allow_claimed && native(item) && item["dispatching"] == true)
+            })
         })
 }
 
@@ -122,7 +142,7 @@ pub(super) async fn record(
     )
 }
 
-#[derive(Clone, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Answer {
     request_id: String,
@@ -131,6 +151,8 @@ pub(super) struct Answer {
     answer: String,
     #[serde(default)]
     option_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answers: Option<Vec<QuestionAnswer>>,
 }
 
 /// Human-only response to a saved Agent question: continue with arbitrary text
@@ -161,17 +183,85 @@ pub(super) async fn answer(
     if managed {
         Box::pin(admission::sender(&tx, c.workspace_id, c.id, row.owner_id)).await?;
     }
+    let mut decisions: Value = serde_json::from_str(&row.decisions).map_err(|_| invalid())?;
+    let item = decisions
+        .get_mut(&body.request_id)
+        .filter(|item| item["tool"] == "ferry_ask_user")
+        .ok_or_else(ApiError::missing)?;
+    if native(item) {
+        if row.state != "running"
+            || !lease_matches(item, &row.lease_owner)
+            || row.expires_at <= db::now()
+            || item["resolved"] == "abandoned"
+        {
+            return Err(error(StatusCode::CONFLICT, "conversations.leaseLost"));
+        }
+        let response = serde_json::to_value(&body).map_err(|_| invalid())?;
+        if item["response"] == response {
+            let state = item["resolved"].as_str().unwrap_or("dispatching");
+            return Ok(Json(json!({"ok":true,"state":state})));
+        }
+        if !item["response"].is_null() || !item["resolved"].is_null() {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "conversations.questionAnswered",
+            ));
+        }
+        let question: NativeQuestions =
+            serde_json::from_value(item["input"].clone()).map_err(|_| invalid())?;
+        let continuing = body.action == "continue";
+        if !body.answer.is_empty()
+            || body.option_id.is_some()
+            || (continuing
+                && !body
+                    .answers
+                    .as_ref()
+                    .is_some_and(|answers| question.valid_answers(answers)))
+            || (!continuing && body.answers.is_some())
+        {
+            return Err(bad("conversations.questionInvalid"));
+        }
+        if continuing {
+            Box::pin(admission::dispatch(&tx, &row)).await?;
+            let execution = groups::execution(&tx, &row, c.clone()).await?;
+            usable(&tx, &scope, execution.agent_id.into()).await?;
+        } else {
+            item["resolved"] = json!(if body.action == "pause" {
+                "paused"
+            } else {
+                "abandoned"
+            });
+            row.state = "stopping".into();
+        }
+        item["response"] = response;
+        item["decided_by"] = json!(scope.user.id);
+        let state = item["resolved"]
+            .as_str()
+            .unwrap_or("dispatching")
+            .to_owned();
+        row.decisions = decisions.to_string();
+        let generation = row.version;
+        let lease = row.lease_owner.clone();
+        if !managed {
+            row.version += 1;
+        }
+        row.updated_at = db::now();
+        run::save_turn(&tx, row, managed, &lease, generation).await?;
+        crate::hosts::activity_in(&s, &tx, &scope, "decision", "conversations", &id,
+            json!({"kind":"question","turn_id":turn,"request_id":body.request_id,"action":body.action})).await?;
+        tx.commit().await?;
+        s.wake_conversation(id.into(), WakeKind::State).await;
+        return Ok(Json(json!({"ok":true,"state":state})));
+    }
+    if body.answers.is_some() {
+        return Err(bad("conversations.questionInvalid"));
+    }
     // A question can be abandoned even when its interrupted member can no longer execute.
     let execution = if managed && body.action != "continue" {
         c.clone()
     } else {
         groups::execution(&tx, &row, c.clone()).await?
     };
-    let mut decisions: Value = serde_json::from_str(&row.decisions).map_err(|_| invalid())?;
-    let item = decisions
-        .get_mut(&body.request_id)
-        .filter(|item| item["tool"] == "ferry_ask_user")
-        .ok_or_else(ApiError::missing)?;
     let question: Question =
         serde_json::from_value(item["input"].clone()).map_err(|_| invalid())?;
     let option = body

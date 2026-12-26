@@ -1,6 +1,6 @@
 use super::*;
 use crate::state::WakeKind;
-use ferry_protocol::agent::{Event, Input, Outcome, Permission, Request};
+use ferry_protocol::agent::{Event, FailureCause, Input, Outcome, Permission, Request};
 use std::time::Duration;
 use tokio::{
     sync::{mpsc, watch},
@@ -214,7 +214,7 @@ async fn platform_call_with_slots(
             return Err(ApiError::forbidden());
         }
         let post_only = grant.is_some_and(|grant| grant.mode == "post_only");
-        if super::questions::pending(&current) { return Err(error(StatusCode::CONFLICT,"conversations.questionPending")); }
+        if super::questions::blocks_platform_calls(&current) { return Err(error(StatusCode::CONFLICT,"conversations.questionPending")); }
         let execution = groups::execution(&tx, &current, c).await?;
         tx.rollback().await?;
         let scope = actor(&s, &current, &execution).await?;
@@ -1013,10 +1013,13 @@ async fn persist_event(
         let mut decisions: Value =
             serde_json::from_str(&current.decisions).map_err(|_| invalid())?;
         let item = decisions.get_mut(item_id).ok_or_else(invalid)?;
-        if !matches!(
-            item["tool"].as_str(),
-            Some("item/commandExecution/requestApproval" | "item/fileChange/requestApproval")
-        ) || item["parent_item_id"].as_str() != parent_item_id.as_deref()
+        let question = super::questions::native(item);
+        if !(question
+            || matches!(
+                item["tool"].as_str(),
+                Some("item/commandExecution/requestApproval" | "item/fileChange/requestApproval")
+            ))
+            || item["parent_item_id"].as_str() != parent_item_id.as_deref()
             || item["sent"] == true
         {
             return Err(invalid());
@@ -1024,7 +1027,9 @@ async fn persist_event(
         if item["decision"].is_null() {
             item["ended_undecided"] = json!(true);
         }
-        item["resolved"] = json!("dismissed");
+        if !question || item["resolved"].is_null() {
+            item["resolved"] = json!(if question { "abandoned" } else { "dismissed" });
+        }
         current.decisions = decisions.to_string();
         public_event = json!({"type":"approval_expired","request_id":public_event["item_id"],"parent_item_id":public_event["parent_item_id"]});
     }
@@ -1067,6 +1072,13 @@ async fn persist_event(
             if tool == "ferry_ask_user" && super::questions::pending(&current) {
                 return Err(error(StatusCode::CONFLICT, "conversations.questionPending"));
             }
+            if tool == "ferry_ask_user"
+                && input.get("questions").is_some()
+                && !serde_json::from_value::<ferry_protocol::agent::NativeQuestions>(input.clone())
+                    .is_ok_and(|questions| questions.valid())
+            {
+                return Err(bad("conversations.questionInvalid"));
+            }
             let mut decisions: Value =
                 serde_json::from_str(&current.decisions).map_err(|_| invalid())?;
             if decisions.get(request_id).is_some() {
@@ -1074,6 +1086,10 @@ async fn persist_event(
             }
             decisions[request_id] =
                 json!({"tool":tool,"input":input,"decision":null,"dispatching":false,"sent":false});
+            if super::questions::native(&decisions[request_id]) {
+                decisions[request_id]["question_lease"] =
+                    json!(crate::hosts::runner::fingerprint(&current.lease_owner));
+            }
             if let Some(parent) = parent_item_id {
                 decisions[request_id]["parent_item_id"] = json!(parent);
             }
@@ -1109,7 +1125,18 @@ async fn persist_event(
             let mut decisions: Value =
                 serde_json::from_str(&current.decisions).map_err(|_| invalid())?;
             let item = decisions.get_mut(request_id).ok_or_else(invalid)?;
-            if item["decision"] != json!(allowed) || item["dispatching"] != true {
+            if item["dispatching"] != true {
+                return Err(invalid());
+            }
+            if super::questions::native(item) {
+                if !allowed
+                    || item["response"]["action"] != "continue"
+                    || !item["resolved"].is_null()
+                {
+                    return Err(invalid());
+                }
+                item["resolved"] = json!("answered");
+            } else if item["decision"] != json!(allowed) {
                 return Err(invalid());
             }
             item["sent"] = json!(true);
@@ -1167,6 +1194,22 @@ pub(super) async fn heartbeat(
     let mut inputs = vec![];
     if !cancel {
         for (id, item) in decisions.as_object_mut().ok_or_else(invalid)? {
+            if super::questions::native(item) {
+                if item["dispatching"] == false
+                    && item["resolved"].is_null()
+                    && item["response"]["action"] == "continue"
+                    && super::questions::lease_matches(item, owner)
+                {
+                    let answers = serde_json::from_value(item["response"]["answers"].clone())
+                        .map_err(|_| invalid())?;
+                    item["dispatching"] = json!(true);
+                    inputs.push(Input::QuestionAnswer {
+                        request_id: id.clone(),
+                        answers,
+                    });
+                }
+                continue;
+            }
             if let Some(allow) = item["decision"].as_bool() {
                 if item["dispatching"] == false && !item["resolved"].is_string() {
                     item["dispatching"] = json!(true);
@@ -1252,7 +1295,13 @@ pub(super) fn mark_ended_undecided(turn: &mut turns::Model) {
         .into_iter()
         .flat_map(|map| map.values_mut())
     {
-        if item["decision"].is_null() && item["ended_undecided"] != true {
+        if super::questions::native(item) && item["resolved"].is_null() {
+            item["resolved"] = json!("abandoned");
+            changed = true;
+        } else if item["decision"].is_null()
+            && item["ended_undecided"] != true
+            && !super::questions::native(item)
+        {
             item["ended_undecided"] = json!(true);
             changed = true;
         }
@@ -1260,6 +1309,36 @@ pub(super) fn mark_ended_undecided(turn: &mut turns::Model) {
     if changed {
         turn.decisions = decisions.to_string();
     }
+}
+
+fn cli_failure(cause: Option<FailureCause>, resets_at: Option<u64>) -> Option<String> {
+    let cause = cause.filter(|cause| *cause != FailureCause::Unknown)?;
+    let mut message = Message::new("execution.cliFailed").with_message(
+        "cause",
+        Message::new(format!("workflow.agentCause.{}", cause.key())),
+    );
+    if let Some(at) = resets_at
+        .filter(|_| cause == FailureCause::UsageLimit)
+        .and_then(|at| i64::try_from(at).ok())
+        .and_then(|at| chrono::DateTime::from_timestamp(at, 0))
+    {
+        message.key = "execution.cliFailedWithReset".into();
+        message = message.with(
+            "resets_at",
+            at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        );
+    }
+    Some(crate::i18n::store_message(&message))
+}
+
+pub(super) fn cli_failure_reset(message: &Message) -> Option<u64> {
+    if message.key != "execution.cliFailedWithReset"
+        || message.children.get("cause")?.key != "workflow.agentCause.usage_limit"
+    {
+        return None;
+    }
+    let at = chrono::DateTime::parse_from_rfc3339(message.params.get("resets_at")?).ok()?;
+    u64::try_from(at.timestamp()).ok()
 }
 
 pub(super) async fn finish(
@@ -1301,7 +1380,14 @@ pub(super) async fn finish(
     }
     .into();
     let unexplained = failure.is_empty() && matches!(outcome, Some(Outcome::Failed));
-    current.error = if managed && (!failure.is_empty() || unexplained) {
+    current.error = if crate::i18n::decode_stored(failure).is_some_and(|message| {
+        matches!(
+            message.key.as_str(),
+            "execution.cliFailed" | "execution.cliFailedWithReset"
+        )
+    }) {
+        failure.into()
+    } else if managed && (!failure.is_empty() || unexplained) {
         crate::i18n::store_message(&Message::new("conversationExecution.failed"))
     } else if unexplained {
         // The Runner gave no reason: name the CLI and host so the user knows where to look.
@@ -1706,6 +1792,27 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
         if !ferry_protocol::resources::allows(resources.agent_prompt_bytes, prompt.len()) {
             return Err(invalid());
         }
+        let runtime = config.runtime.cli()?;
+        let mut native_questions = runtime == ferry_protocol::agent::Runtime::Claude
+            && config.permission == Permission::OnRequest
+            && !post_only
+            && row.owner_id > 0
+            && row.purpose == "message"
+            && crate::hosts::runner::supports_native_questions(&s, config.host_id).await;
+        if native_questions {
+            let message_id = crate::entities::ai_chat_turns::Entity::find_by_id(row.id)
+                .one(&s.db)
+                .await?
+                .map_or(row.id, |link| link.message_id);
+            native_questions = crate::entities::ai_chat_messages::Entity::find_by_id(message_id)
+                .one(&s.db)
+                .await?
+                .is_some_and(|message| {
+                    message.conversation_id == row.conversation_id
+                        && message.role == "user"
+                        && message.owner_id > 0
+                });
+        }
         Ok((
             channel,
             files,
@@ -1713,7 +1820,7 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
             Request {
                 resource_policy: Some(resources),
                 binding: Some(binding),
-                runtime: config.runtime.cli()?,
+                runtime,
                 cwd: config.cwd,
                 prompt,
                 model: (!config.model.is_empty()).then_some(config.model),
@@ -1729,6 +1836,7 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                 timezone,
                 execution: None,
                 write_workdir: confined,
+                native_questions,
             },
         ))
     };
@@ -1909,8 +2017,13 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                 }
                 continue;
             }
-            if let Event::Finished { outcome: value, .. } = &event {
+            if let Event::Finished { outcome: value, cause, resets_at, .. } = &event {
                 outcome = Some(*value);
+                if *value == Outcome::Failed && failure.is_empty()
+                    && let Some(message) = cli_failure(*cause, *resets_at)
+                {
+                    failure = message;
+                }
             }
             // A task can independently commit an approval or receipt.
             let write = if tool_tasks.is_empty() {
@@ -2140,6 +2253,54 @@ mod write_tests {
     use crate::entities::ai_chat_messages as chat;
     use futures::FutureExt;
 
+    #[test]
+    fn typed_cli_failure_is_localized_before_conversation_storage() {
+        let stored = cli_failure(Some(FailureCause::HandshakeTimeout), None).unwrap();
+        let message = crate::i18n::decode_stored(&stored).unwrap();
+        assert_eq!(message.key, "execution.cliFailed");
+        assert_eq!(
+            message.children["cause"].key,
+            "workflow.agentCause.handshake_timeout"
+        );
+        assert!(cli_failure(Some(FailureCause::Unknown), None).is_none());
+    }
+
+    #[tokio::test]
+    async fn usage_reset_uses_existing_failure_storage_and_turn_view() {
+        let (_dir, s, id) = seeded().await;
+        let turn = sent(&s, id, "usage reset").await;
+        let (row, _, owner) = claim(&s, turn).await.unwrap().unwrap();
+        let reset = 1_800_000_000;
+        let usage_error = cli_failure(Some(FailureCause::UsageLimit), Some(reset)).unwrap();
+        finish(&s, &row, &owner, Some(Outcome::Failed), &usage_error, true)
+            .await
+            .unwrap();
+        let mut row = turns::Entity::find_by_id(row.id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        let view = super::super::view_turn(&row);
+        assert_eq!(view["error_reset_at"], reset);
+        let current_error = cli_failure(Some(FailureCause::UsageLimit), None).unwrap();
+        assert_eq!(
+            view["error"],
+            crate::i18n::render_stored(crate::i18n::current_locale(), &current_error)
+        );
+        row.error = current_error;
+        assert!(
+            super::super::view_turn(&row)
+                .get("error_reset_at")
+                .is_none()
+        );
+        row.error = cli_failure(Some(FailureCause::RateLimited), Some(reset)).unwrap();
+        assert!(
+            super::super::view_turn(&row)
+                .get("error_reset_at")
+                .is_none()
+        );
+    }
+
     fn delta(text: &str, parent: Option<&str>) -> Event {
         Event::Text {
             item_id: "a".into(),
@@ -2159,6 +2320,90 @@ mod write_tests {
             .into_iter()
             .map(|e| serde_json::from_str(&e.payload).unwrap())
             .collect()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires CONVERSATION_WORKTREES=1"]
+    async fn p2_worktree_text_tail_releases_at_block_end_before_tool() {
+        let (_dir, s, id) = seeded().await;
+        let (row, _, owner) = claim(&s, sent(&s, id, "tail").await)
+            .await
+            .unwrap()
+            .unwrap();
+        worktrees::tests::registered_tree(&s, id).await;
+        let mut wakes = s.subscribe_conversation(id.into());
+        let mut buffer = TextBuffer::default();
+        buffer
+            .push(&s, &row, &owner, delta("before /", None))
+            .await
+            .unwrap();
+        assert_eq!(wakes.recv().now_or_never(), Some(Some(WakeKind::Event)));
+        assert_eq!(history(&s, &row).await, vec![json!(delta("before ", None))]);
+        let page = super::super::history_page(&s.db, id, 0).await.unwrap();
+        assert_eq!(page["items"][0]["event"]["text"], "before ");
+        let reply = chat::Entity::find()
+            .filter(chat::Column::TurnId.eq(row.id))
+            .filter(chat::Column::Role.eq("assistant"))
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.prompt, "before ");
+
+        let complete = Event::Text {
+            item_id: "a".into(),
+            text: "before /".into(),
+            replace: true,
+            parent_item_id: None,
+        };
+        buffer
+            .push(&s, &row, &owner, complete.clone())
+            .await
+            .unwrap();
+        assert_eq!(wakes.recv().now_or_never(), Some(Some(WakeKind::Event)));
+        assert_eq!(
+            history(&s, &row).await,
+            vec![json!(delta("before ", None)), json!(complete)]
+        );
+        let page = super::super::history_page(&s.db, id, 0).await.unwrap();
+        assert_eq!(page["items"][1]["event"]["text"], "before /");
+        assert_eq!(
+            turns::Entity::find_by_id(row.id)
+                .one(&s.db)
+                .await
+                .unwrap()
+                .unwrap()
+                .usage,
+            "null"
+        );
+        let tool = Event::Tool {
+            item_id: "tool".into(),
+            name: "Read".into(),
+            input: None,
+            state: "running".into(),
+            duration_ms: None,
+            output: None,
+            parent_item_id: None,
+        };
+        buffer.push(&s, &row, &owner, tool.clone()).await.unwrap();
+        assert_eq!(history(&s, &row).await[2], json!(tool));
+
+        buffer
+            .push(&s, &row, &owner, delta("safe /so", Some("child")))
+            .await
+            .unwrap();
+        let secret = Event::Text {
+            item_id: "a".into(),
+            text: "safe /source".into(),
+            replace: true,
+            parent_item_id: Some("child".into()),
+        };
+        buffer.push(&s, &row, &owner, secret).await.unwrap();
+        assert!(!history(&s, &row).await.iter().any(|event| {
+            event["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("/so"))
+        }));
     }
 
     #[tokio::test]
@@ -2254,6 +2499,7 @@ mod write_tests {
             outcome: Outcome::Completed,
             usage: None,
             cause: None,
+            resets_at: None,
         });
         for event in pieces {
             if buffered {

@@ -755,6 +755,9 @@
     "path": "/conversations/{id}/worktrees/{wt}/operations/{op}"
   },
   {
+    "path": "/conversations/{id}/worktrees/{wt}/orphan-evidence"
+  },
+  {
     "path": "/credentials",
     "permission": "credentials.read",
     "query": [
@@ -2284,7 +2287,13 @@
     "path": "/shared-channels"
   },
   {
-    "path": "/shared-channels/{share}"
+    "path": "/shared-channels/{share}",
+    "query": [
+      {
+        "name": "before",
+        "kind": "param"
+      }
+    ]
   },
   {
     "path": "/shared-channels/{share}/files/{file}"
