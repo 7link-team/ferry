@@ -133,9 +133,141 @@ async fn restored_history_without_lock_directory_still_blocks_upload() {
     // populated journal when its independent reservations are also missing.
     fs::write(f.state.join(journal::HISTORY), unused).unwrap();
     assert!(ordinary(&f.state, &path, None).is_err());
+    assert!(installation(&f.state).is_err());
+    assert!(locks.is_dir());
+    assert!(ordinary(&f.state, &path, None).is_err());
+    assert!(
+        crate::session::open_upload(&f.state, path.to_str().unwrap(), 0)
+            .await
+            .is_err()
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"base\n");
     fs::write(f.state.join(journal::HISTORY), "protected").unwrap();
     fs::write(f.state.join(journal::FILE), "broken").unwrap();
     assert!(ordinary(&f.state, &path, None).is_err());
+}
+
+#[test]
+fn account_state_symlink_cannot_hide_shared_proofs() {
+    let mut f = Fixture::new();
+    f.create();
+    let root = f._tmp.path().join("cli");
+    fs::create_dir(&root).unwrap();
+    journal::share(&f.state, &root).unwrap();
+    let local = f._tmp.path().join(".local");
+    fs::rename(local.join("state"), local.join("original")).unwrap();
+    fs::create_dir(local.join("empty")).unwrap();
+    std::os::unix::fs::symlink("empty", local.join("state")).unwrap();
+    assert!(journal::shared(&f.state, &root).is_err());
+    assert!(journal::share(&f.state, &root).is_err());
+    assert_eq!(fs::read_dir(local.join("empty")).unwrap().count(), 0);
+}
+
+#[test]
+fn failed_retry_does_not_discharge_an_earlier_empty_receipt() {
+    let mut f = Fixture::new();
+    f.create();
+    let root = f._tmp.path().join("cli");
+    let other = f._tmp.path().join("other-cli");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&other).unwrap();
+    for id in ["11", "12"] {
+        let turn = Turn {
+            job: f.begin("turn", id),
+            record: f.tree.clone(),
+            shared: Default::default(),
+        };
+        turn.register_shared(&root).unwrap();
+        turn.publish_shared().unwrap();
+        turn.job.phase("started", &f.tree).unwrap();
+        if id == "11" {
+            turn.finish().unwrap();
+        } else {
+            turn.not_spawned().unwrap();
+        }
+    }
+    assert!(journal::shared(&f.state, &other).is_err());
+    assert_eq!(journal::shared(&f.state, &root).unwrap(), [f.state]);
+}
+
+#[test]
+fn system_and_login_processes_select_proofs_by_uid() {
+    let system = Path::new("/var/lib");
+    let home = journal::account_home(unsafe { libc::geteuid() }).unwrap();
+    assert!(home.is_absolute());
+    for dir in journal::registry_paths(0, &home, system) {
+        assert_eq!(dir.parent(), Some(system));
+    }
+    for dir in journal::registry_paths(1000, &home, system) {
+        assert_eq!(dir.parent().unwrap(), home.join(".local/state"));
+    }
+}
+
+#[test]
+fn user_and_system_installations_find_the_same_owner_proofs() {
+    for system in [false, true] {
+        let mut f = Fixture::new();
+        f.create();
+        let machine = f._tmp.path();
+        let other = machine.join("second-installation");
+        fs::create_dir(&other).unwrap();
+        let root = machine.join("cli");
+        fs::create_dir_all(root.join("sessions")).unwrap();
+        let home = machine.join("account");
+        fs::create_dir(&home).unwrap();
+        let base = if system {
+            machine.join("var/lib")
+        } else {
+            home.join(".local/state")
+        };
+        if system {
+            fs::create_dir_all(&base).unwrap();
+        }
+        let dirs = journal::registry_paths(
+            if system { 0 } else { 1000 },
+            &home,
+            &machine.join("var/lib"),
+        );
+        assert!(dirs.iter().all(|dir| dir.parent() == Some(base.as_path())));
+        assert!(dirs.iter().all(|dir| !dir.exists()));
+        let paths = journal::publish_claim(&f.state, &root, None, &dirs).unwrap();
+        assert_eq!(
+            journal::shared_from(&root, &dirs).unwrap(),
+            [f.state.clone()]
+        );
+        for path in paths {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(
+                fs::metadata(path.parent().unwrap()).unwrap().mode() & 0o777,
+                0o700
+            );
+        }
+        assert_eq!(fs::read_dir(root.join("sessions")).unwrap().count(), 0);
+        assert_eq!(
+            journal::registries(&f.state).unwrap(),
+            journal::registries(&other).unwrap()
+        );
+    }
+}
+
+#[test]
+fn foreign_or_mutable_cli_roots_cannot_bypass_owner_protection() {
+    use super::super::native_sessions::{Format, filtered_list, filtered_transcript};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let mut f = Fixture::new();
+    f.create();
+    let root = f._tmp.path().join("cli");
+    fs::create_dir_all(root.join("sessions")).unwrap();
+    let uid = fs::metadata(&root).unwrap().uid();
+    assert!(journal::check_home(&root, uid.wrapping_add(1)).is_err());
+    for p in [root.clone(), root.join("sessions")] {
+        let old = fs::metadata(&p).unwrap().permissions();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(journal::share(&f.state, &root).is_err());
+        assert!(filtered_list(&f.state, &root, Format::Codex, 1).is_err());
+        assert!(filtered_transcript(&f.state, &root, Format::Codex, "any").is_err());
+        fs::set_permissions(&p, old).unwrap();
+    }
 }
 
 #[test]
@@ -156,6 +288,7 @@ fn first_turn_fills_missing_store_receipts_without_forgetting_protected_ids() {
             shared: Default::default(),
         };
         turn.register_shared(&root).unwrap();
+        turn.publish_shared().unwrap();
         turn.job.phase("started", &f.tree).unwrap();
         turn.native("known").unwrap();
         fs::create_dir(root.join(store)).unwrap();
@@ -967,7 +1100,20 @@ fn reftable_uses_git_for_head_and_receipts_and_checks_table_locks() {
     let head = f.tree.head.clone();
     fs::write(f.tree.cwd().join("file"), "new").unwrap();
     raw(&f.tree.target, &["add", "sub/file"]);
-    let token = diff::preview(&f.tree).unwrap().index_token.unwrap();
+    let index = f.tree.admin().unwrap().join("index");
+    let original = fs::read(&index).unwrap();
+    let before = diff::snapshot(&f.tree, &head).unwrap();
+    let preview = diff::preview_with(&f.tree, || {
+        assert_eq!(f.tree.verify().unwrap(), head);
+        assert_eq!(fs::read(&index).unwrap(), original);
+        assert_eq!(diff::snapshot(&f.tree, &head).unwrap(), before);
+    })
+    .unwrap();
+    assert_eq!(preview.head_oid.as_ref(), Some(&head));
+    assert_eq!(preview.files.as_ref().unwrap().len(), 1);
+    assert_eq!(preview.files.as_ref().unwrap()[0].kind, "staged");
+    let token = preview.index_token.unwrap();
+    assert_eq!(token, before.0);
     let j = f.begin("commit", "2");
     let result = commit::commit(&j, &mut f.tree, &head, &token, "reftable").unwrap();
     assert_eq!(
@@ -1209,6 +1355,71 @@ fn missing_history_and_ledger_do_not_allow_reinitialization_after_manual_removal
     assert!(journal::initialize(&f.state).is_err());
     assert!(ordinary(&f.state, &f.src, None).is_err());
 }
+#[test]
+fn local_locks_release_even_with_a_pre_exec_duplicate() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    assert_ne!(
+        journal::registries(&a.state).unwrap(),
+        journal::registries(&b.state).unwrap()
+    );
+    for key in [
+        "installation",
+        "journal",
+        &a.tree.owner.key(),
+        &a.tree.repo.identity,
+    ] {
+        let guard = identity::lock(&a.state, key).unwrap();
+        let duplicate = guard.0.try_clone().unwrap();
+        let _independent = identity::lock(&b.state, key).unwrap();
+        assert!(identity::lock(&a.state, key).is_err());
+        drop(guard);
+        let _next = identity::lock(&a.state, key).unwrap();
+        drop(duplicate);
+        assert!(identity::lock(&a.state, key).is_err());
+    }
+}
+
+#[test]
+fn early_return_keeps_descendant_writer_locked_until_last_close() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::{fd::OwnedFd, unix::net::UnixStream};
+    use std::process::Stdio;
+    let mut f = Fixture::new();
+    f.create();
+    let output = f.src.join("child-write");
+    // A background shell redirects stdin to /dev/null. Use fd 2 as the
+    // input pipe so no shell redirection can overwrite the writer's fd.
+    let (mut input, pipe) = UnixStream::pair().unwrap();
+    let mut child = None;
+    let launch = || -> Result<()> {
+        let writer = git::writer(&f.tree)?;
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg(r#"(echo ready; cat <&2 > "$1") & exit 0"#)
+            .arg("writer")
+            .arg(&output)
+            .stderr(Stdio::from(OwnedFd::from(pipe)))
+            .stdout(Stdio::piped());
+        git::inherit(&mut cmd, &writer)?;
+        child = Some(cmd.spawn()?);
+        bail!("parent returned early")
+    };
+    assert_eq!(launch().unwrap_err().to_string(), "parent returned early");
+    let mut child = child.unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    assert!(child.wait().unwrap().success());
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    assert_eq!(line, "ready\n");
+    assert!(git::writer(&f.tree).is_err());
+    input.write_all(b"still writing").unwrap();
+    drop(input);
+    assert_eq!(reader.read_line(&mut line).unwrap(), 0);
+    assert_eq!(fs::read(output).unwrap(), b"still writing");
+    git::writer(&f.tree).unwrap();
+}
+
 #[test]
 fn surviving_child_keeps_writer_occupied_after_parent_handle_closes() {
     let mut f = Fixture::new();
@@ -1802,6 +2013,29 @@ fn partial_checkout_cannot_be_ended_as_login_failure() {
 }
 
 #[test]
+fn partial_add_preview_preserves_real_index_and_skips_stat_only_changes() {
+    let mut f = Fixture::new();
+    f.create();
+    fs::write(f.tree.cwd().join("file"), "staged").unwrap();
+    raw(&f.tree.target, &["add", "sub/file"]);
+    let index = f.tree.admin().unwrap().join("index");
+    let original = fs::read(&index).unwrap();
+    let first = diff::preview(&f.tree).unwrap();
+    let files = first.files.unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, "sub/file");
+    assert_eq!(files[0].kind, "staged");
+    fs::write(f.tree.cwd().join("file"), "edited").unwrap();
+    let second = diff::preview(&f.tree).unwrap();
+    assert_eq!(second.index_token, first.index_token);
+    let files = second.files.unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[1].kind, "unstaged");
+    assert_eq!(files[1].path, "sub/file");
+    assert_eq!(fs::read(index).unwrap(), original);
+}
+
+#[test]
 fn git_add_during_diff_invalidates_only_the_preview() {
     let mut f = Fixture::new();
     f.create();
@@ -2047,8 +2281,16 @@ fn damaged_journal_after_reservation_never_authorizes_ordinary_access() {
 }
 
 #[tokio::test]
+async fn start_error_after_publication_settles_only_the_unlaunched_turn() {
+    assert_start_failure("start").await;
+}
+#[tokio::test]
 async fn definite_spawn_failure_ends_turn_and_releases_occupancy() {
     assert_start_failure("absent").await;
+}
+#[tokio::test]
+async fn cancellation_before_exec_does_not_poison_other_cli_homes() {
+    assert_start_failure("cancel").await;
 }
 #[tokio::test]
 async fn executable_open_for_writing_is_a_definite_spawn_failure() {
@@ -2076,14 +2318,24 @@ async fn assert_start_failure(mode: &str) {
         f.src.clone(),
         identity::id(&f.src).unwrap(),
     ));
-    let turn = Turn {
+    let mut turn = Turn {
         job: f.begin("turn", "2"),
         record: f.tree.clone(),
         shared: Default::default(),
     };
+    if mode == "start" {
+        turn.job.stop_after(1);
+    }
+    let root = f._tmp.path().join("empty-cli");
+    let independent = f._tmp.path().join("independent");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir_all(independent.join("projects/p")).unwrap();
+    let body = json!({"type":"user","sessionId":"free","cwd":f.src,"message":{"role":"user","content":"hello"}});
+    fs::write(independent.join("projects/p/free.jsonl"), body.to_string()).unwrap();
+    turn.register_shared(&root).unwrap();
     let (events, _rx) = mpsc::channel(1);
     let (_input, inputs) = mpsc::channel(1);
-    let (_stop, cancel) = watch::channel(false);
+    let (_stop, cancel) = watch::channel(mode == "cancel");
     let program = f.src.join("absent-runtime");
     let _held = if mode == "busy" {
         fs::copy("/usr/bin/true", &program).unwrap();
@@ -2099,27 +2351,48 @@ async fn assert_start_failure(mode: &str) {
     } else {
         tokio::process::Command::new(program)
     };
-    let err = super::super::run_bound_command(req, command, events, inputs, cancel, Some(&turn))
-        .await
-        .unwrap_err();
-    assert_eq!(err.to_string(), "cannot start native Agent runtime");
-    if mode == "busy" {
-        assert_eq!(
-            err.downcast_ref::<std::io::Error>().unwrap().raw_os_error(),
-            Some(libc::ETXTBSY)
-        );
-    }
-    if mode == "pipes" {
-        let pid = super::super::FAILED_PIPE_PID.get();
-        assert_ne!(pid, 0);
-        assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
-        assert_eq!(
-            std::io::Error::last_os_error().raw_os_error(),
-            Some(libc::ESRCH)
-        );
+    let result =
+        super::super::run_bound_command(req, command, events, inputs, cancel, Some(&turn)).await;
+    if mode == "cancel" {
+        assert_eq!(result.unwrap(), ferry_protocol::agent::Outcome::Cancelled);
+    } else if mode == "start" {
+        assert_eq!(result.unwrap_err().to_string(), "injected interruption");
+    } else {
+        let err = result.unwrap_err();
+        assert_eq!(err.to_string(), "cannot start native Agent runtime");
+        if mode == "busy" {
+            assert_eq!(
+                err.downcast_ref::<std::io::Error>().unwrap().raw_os_error(),
+                Some(libc::ETXTBSY)
+            );
+        }
+        if mode == "pipes" {
+            let pid = super::super::FAILED_PIPE_PID.get();
+            assert_ne!(pid, 0);
+            assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::ESRCH)
+            );
+        }
     }
     drop(turn);
     journal::initialize(&f.state).unwrap();
+    use super::super::native_sessions::{Format, filtered_list, filtered_transcript};
+    let listed = filtered_list(&f.state, &independent, Format::Claude, 1);
+    if mode == "pipes" {
+        assert!(listed.is_err());
+    } else {
+        assert_eq!(listed.unwrap()[0].id, "free");
+        assert_eq!(
+            filtered_transcript(&f.state, &independent, Format::Claude, "free")
+                .unwrap()
+                .messages[0]
+                .text,
+            "hello"
+        );
+    }
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
     let observed = journal::inspect(&f.state, &f.tree.owner, "turn", "2", 2, true).unwrap();
     assert_eq!(observed.phase.as_deref(), Some("finished"));
     assert_eq!(observed.result.unwrap().finished, Some(true));

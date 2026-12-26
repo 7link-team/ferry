@@ -4,8 +4,11 @@ const LIMIT: usize = 1024 * 1024;
 
 pub(super) fn snapshot(r: &Record, head: &str) -> Result<(String, String)> {
     let index = identity::read(&r.admin()?.join("index"))?;
+    snapshot_from(r, head, &index)
+}
+fn snapshot_from(r: &Record, head: &str, index: &[u8]) -> Result<(String, String)> {
     ensure!(git::git(r, &["ls-files", "-u", "-z"])?.is_empty(), "unsafe");
-    let tree = git::write_tree(r, &index)?;
+    let tree = git::write_tree(r, index)?;
     git::manifest(r, &tree)?;
     let token = w::digest(&json!([
         r.owner.tree,
@@ -23,7 +26,18 @@ pub(super) fn preview_with(r: &Record, before_recheck: impl FnOnce()) -> Result<
     identity::plain(&r.target)?;
     identity::plain(&r.repo.common)?;
     let head = r.verify()?;
-    let (token, _) = snapshot(r, &head)?;
+    // Even with GIT_OPTIONAL_LOCKS=0, diff can refresh stat-only entries
+    // after a partial add. Keep that refresh (it filters false changes) on
+    // a private index with the original timestamp for Git's racy-file check.
+    use std::io::Read;
+    let mut file = identity::open(&r.admin()?.join("index"))?;
+    let modified = file.metadata()?.modified()?;
+    let mut index = Vec::new();
+    file.read_to_end(&mut index)?;
+    let (token, _) = snapshot_from(r, &head, &index)?;
+    let copy = git::index_copy(r, &index)?;
+    copy.as_file().set_modified(modified)?;
+    let read = |args: &[&str]| git::indexed(r, copy.path(), args);
     let mut response = Response {
         head_oid: Some(head.clone()),
         index_token: Some(token.clone()),
@@ -48,15 +62,11 @@ pub(super) fn preview_with(r: &Record, before_recheck: impl FnOnce()) -> Result<
         ];
         args.extend(range);
         let list = if untracked {
-            git::bytes(
-                r,
-                &["ls-files", "-z", "--others", "--exclude-standard"],
-                None,
-            )?
+            read(&["ls-files", "-z", "--others", "--exclude-standard"])?
         } else {
             let mut names = args.clone();
             names.extend(["--name-only", "-z", "--"]);
-            git::bytes(r, &names, None)?
+            read(&names)?
         };
         for name in std::str::from_utf8(&list)?.split_terminator('\0') {
             identity::valid_name(name)?;
@@ -74,7 +84,7 @@ pub(super) fn preview_with(r: &Record, before_recheck: impl FnOnce()) -> Result<
             } else {
                 let mut one = args.clone();
                 one.extend(["--", name]);
-                let bytes = git::bytes(r, &one, None)?;
+                let bytes = read(&one)?;
                 match String::from_utf8(bytes) {
                     Ok(p) if !p.lines().any(|l| l.starts_with("Binary files ")) => (false, Some(p)),
                     _ => (true, None),

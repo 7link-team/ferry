@@ -212,7 +212,7 @@ fn parents(r: &Record, create: bool) -> Result<(File, File)> {
     );
     Ok((a, identity::beneath(state, bp)?))
 }
-pub(super) struct Reservations(Vec<File>);
+pub(super) struct Reservations(Vec<DirectoryLock>);
 impl Drop for Reservations {
     fn drop(&mut self) {
         while self.0.pop().is_some() {}
@@ -237,7 +237,7 @@ pub(super) fn resources(r: &Record) -> Result<Reservations> {
         locks.push(identity::lock(state, &format!("cwd/{id:?}"))?);
     }
     locks.push(r.repository_lock(state)?);
-    locks.push(git::writer(r)?);
+    locks.push(git::reserve_writer(r)?);
     Ok(held)
 }
 // Git reserves the .lock suffix in ref names. Other components, including

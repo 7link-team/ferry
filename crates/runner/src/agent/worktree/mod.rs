@@ -1,5 +1,6 @@
 //! Persistent reservations live outside all worktrees. No operation infers
 //! ownership from a matching path, branch name or process disappearance.
+use super::DirectoryLock;
 use anyhow::{Context, Result, bail, ensure};
 use ferry_protocol::{
     agent::{Binding, Runtime},
@@ -27,10 +28,9 @@ pub(crate) use session::serve;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 
-// Before enabling: verify review rows 1–4 on enabled installations (ordinary
-// lock-name collisions, restored history without locks, late-created CLI
-// stores, inaccessible registry), pass the Linux release tests, and provide
-// durable shared proof usable by ordinary accounts (/var/lib needs root).
+// Before enabling, pass Linux release tests including restored evidence,
+// failed launches and late stores, and verify user/system proof permissions
+// and refusal of foreign-owned CLI homes on enabled installations.
 const RELEASED: bool = false;
 
 // Scope by the test's unique temporary machine, not by the current thread:
@@ -315,12 +315,12 @@ impl Record {
         self.covers(&head)?;
         Ok(head)
     }
-    fn repository_lock(&self, state: &Path) -> Result<fs::File> {
+    fn repository_lock(&self, state: &Path) -> Result<DirectoryLock> {
         identity::lock(state, &self.repo.identity)
     }
 }
 
-pub(crate) fn installation(state: &Path) -> Result<(fs::File, String)> {
+pub(crate) fn installation(state: &Path) -> Result<(DirectoryLock, String)> {
     ensure!(supported(state), "unsupported");
     identity::id(state)?;
     let guard = identity::lock(state, "installation")?;
@@ -413,28 +413,32 @@ impl Turn {
             self.register_shared(&root)?;
         }
         let id = self.record.directory.context("binding_changed")?;
-        Ok(super::DirectoryLock(identity::lock(
-            &self.job.state,
-            &format!("cwd/{id:?}"),
-        )?))
+        identity::lock(&self.job.state, &format!("cwd/{id:?}"))
     }
     fn register_shared(&self, root: &Path) -> Result<()> {
         let root = root.canonicalize()?;
         let id = identity::id(&root)?;
-        journal::share(&self.job.state, &root)?;
-        ensure!(
-            identity::id(&root)? == id && self.shared.set((root, id)).is_ok(),
-            "unsafe"
-        );
+        ensure!(self.shared.set((root, id)).is_ok(), "unsafe");
+        Ok(())
+    }
+    fn publish_shared(&self) -> Result<()> {
+        if let Some((root, id)) = self.shared.get() {
+            ensure!(identity::id(root)? == *id, "unknown");
+            self.job.share(root, *id)?;
+        }
         Ok(())
     }
     pub fn start(&self) -> Result<()> {
         self.record.verify()?;
         self.record.verify_environment()?;
+        self.publish_shared()?;
         self.job.phase("started", &self.record)
     }
     pub fn native(&self, id: &str) -> Result<()> {
         self.job.native(id)
+    }
+    pub fn not_spawned(&self) -> Result<()> {
+        self.job.not_spawned()
     }
     pub fn finish(&self) -> Result<()> {
         self.job.end(Evidence {
@@ -443,17 +447,13 @@ impl Turn {
         })?;
         // A first CLI run may create the store. A failed proof refresh must
         // not discard a terminal receipt for an already reaped process.
-        if let Some((root, id)) = self.shared.get() {
-            ensure!(identity::id(root)? == *id, "unknown");
-            journal::share(&self.job.state, root)?;
-        }
-        Ok(())
+        self.publish_shared()
     }
 }
 
 // Ordinary operations never initialize an installation. The same decision
 // selects the old native reader and the ordinary Agent and file paths.
-pub(crate) fn connection_installation(state: &Path) -> Option<(fs::File, String)> {
+pub(crate) fn connection_installation(state: &Path) -> Option<(DirectoryLock, String)> {
     if !supported(state) {
         return None;
     }
@@ -484,13 +484,16 @@ pub(super) fn protection(
     // A host file request may reach the other installation directly, including
     // through a symlink. Only a durable owner can identify its actual tree.
     if let Some(path) = path {
+        let registries = journal::registries(state)?;
         let resolved = resolve(path);
         for p in std::iter::once(path).chain(resolved.as_deref()) {
             for ancestor in p.ancestors() {
                 if ancestor == state || !ancestor.is_absolute() {
                     continue;
                 }
-                ensure!(!journal::registry(state, ancestor)?, "unsafe");
+                if registries.iter().any(|dir| dir == ancestor) {
+                    ensure!(identity::absent(ancestor)?, "unsafe");
+                }
                 if (ancestor.join(journal::FILE).is_file()
                     || ancestor.join("worktree-locks").is_dir())
                     && journal::protected(ancestor)?

@@ -515,7 +515,8 @@ async fn claude_shows_thinking(executable: &std::path::Path) -> bool {
     supported
 }
 
-struct DirectoryLock(std::fs::File);
+#[derive(Debug)]
+pub(crate) struct DirectoryLock(std::fs::File);
 
 impl Drop for DirectoryLock {
     fn drop(&mut self) {
@@ -751,7 +752,7 @@ async fn run_bound_command(
     );
     if *cancel.borrow() || events.is_closed() {
         if let Some(t) = turn {
-            t.finish()?;
+            t.not_spawned()?;
         }
         return Ok(Outcome::Cancelled);
     }
@@ -857,8 +858,12 @@ async fn run_bound_command(
     command.creation_flags(0x0800_0000);
     #[cfg(unix)]
     command.process_group(0);
-    if let Some(t) = turn {
-        t.start()?;
+    if let Some(t) = turn
+        && let Err(error) = t.start()
+    {
+        // A shared receipt may already be durable, but spawn has not run.
+        t.not_spawned()?;
+        return Err(error);
     }
     #[cfg(target_os = "linux")]
     let (mut child, group, mut stdin, stdout, mut stderr) = if let Some(t) = turn {
@@ -866,7 +871,7 @@ async fn run_bound_command(
         let mut process = match command.as_std_mut().spawn() {
             Ok(child) => child,
             Err(error) => {
-                t.finish()?;
+                t.not_spawned()?;
                 return Err(error).context("cannot start native Agent runtime");
             }
         };

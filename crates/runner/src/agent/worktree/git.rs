@@ -133,11 +133,14 @@ pub(super) fn check_head(r: &Record) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn inherit(command: &mut Command, file: &fs::File) -> Result<()> {
+// Never LOCK_UN this description. Even after wait(), a descendant may
+// still hold it. A local reservation cannot be passed to inherit().
+pub(super) struct Writer(fs::File);
+pub(super) fn inherit(command: &mut Command, file: &Writer) -> Result<()> {
     #[cfg(target_os = "linux")]
     {
         use std::os::{fd::AsRawFd, unix::process::CommandExt};
-        let fd = file.as_raw_fd();
+        let fd = file.0.as_raw_fd();
         // SAFETY: child-only, async-signal-safe. The same open description
         // holds flock across exec and survives loss of the Runner.
         unsafe {
@@ -152,12 +155,18 @@ pub(super) fn inherit(command: &mut Command, file: &fs::File) -> Result<()> {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (command, file);
+        let _ = (command, &file.0);
         bail!("unsupported")
     }
 }
-pub(super) fn writer(r: &Record) -> Result<fs::File> {
-    identity::lock(r.state()?, &format!("git-writer/{}", r.repo.identity))
+pub(super) fn writer(r: &Record) -> Result<Writer> {
+    Ok(Writer(identity::writer_file(r.state()?, &r.repo.identity)?))
+}
+pub(super) fn reserve_writer(r: &Record) -> Result<DirectoryLock> {
+    Ok(DirectoryLock(identity::writer_file(
+        r.state()?,
+        &r.repo.identity,
+    )?))
 }
 fn run_at(
     cwd: &Path,
@@ -165,7 +174,7 @@ fn run_at(
     args: &[&str],
     input: Option<&[u8]>,
     index: Option<&Path>,
-    guard: Option<&fs::File>,
+    guard: Option<&Writer>,
 ) -> Result<Vec<u8>> {
     safe_config(common)?;
     identity::id(cwd)?;
@@ -267,7 +276,7 @@ pub(super) fn write(
     cwd: &Path,
     args: &[&str],
     input: Option<&[u8]>,
-    guard: &fs::File,
+    guard: &Writer,
 ) -> Result<String> {
     r.repo.verify()?;
     text(run_at(cwd, &r.repo.common, args, input, None, Some(guard))?)
@@ -275,11 +284,9 @@ pub(super) fn write(
 pub(super) fn write_tree(r: &Record, index: &[u8]) -> Result<String> {
     write_tree_locked(r, index, &writer(r)?)
 }
-pub(super) fn write_tree_locked(r: &Record, index: &[u8], guard: &fs::File) -> Result<String> {
+pub(super) fn write_tree_locked(r: &Record, index: &[u8], guard: &Writer) -> Result<String> {
     // write-tree may refresh cache-tree. Never let it touch the real index.
-    let mut copy = tempfile::NamedTempFile::new_in(r.admin()?)?;
-    copy.write_all(index)?;
-    copy.flush()?;
+    let copy = index_copy(r, index)?;
     text(run_at(
         &r.target,
         &r.repo.common,
@@ -288,6 +295,15 @@ pub(super) fn write_tree_locked(r: &Record, index: &[u8], guard: &fs::File) -> R
         Some(copy.path()),
         Some(guard),
     )?)
+}
+pub(super) fn index_copy(r: &Record, index: &[u8]) -> Result<tempfile::NamedTempFile> {
+    let mut copy = tempfile::NamedTempFile::new_in(r.admin()?)?;
+    copy.write_all(index)?;
+    copy.flush()?;
+    Ok(copy)
+}
+pub(super) fn indexed(r: &Record, index: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    run_at(&r.target, &r.repo.common, args, None, Some(index), None)
 }
 pub(super) fn discover(state: &Path, cwd: &Path, start: &str) -> Result<Repo> {
     ensure!(cwd.is_absolute() && cwd.is_dir(), "missing");
