@@ -10,9 +10,12 @@ import { acceptance, percentile, wait } from '../lib/conversation-stream.mjs';
 
 const pieces = n => Array.from({ length: n }, (_, marker) => ({ marker, text: 'p' + String(marker).padStart(4, '0') }));
 const reply = fragments => fragments.map(f => f.text).join('');
+// Two replies are two messages with a name and a time between them: compare the numbered pieces.
 async function visible(page, text, timeout = 12000) {
-  await page.waitForFunction(text => document.querySelector('.conversation-feed')?.innerText.includes(text), text, { timeout });
-  assert((await page.locator('.conversation-feed').innerText()).match(/p\d{4}/g)?.join('') === text, 'incomplete or duplicated text');
+  const shown = text => document.querySelector('.conversation-feed')?.innerText.match(/p\d{4}/g)?.join('') === text;
+  await page.waitForFunction(shown, text, { timeout });
+  await page.waitForTimeout(300);
+  assert(await page.evaluate(shown, text), 'incomplete or duplicated text');
 }
 
 async function watch(page, origin, path, measure = false) {
