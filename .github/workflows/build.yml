@@ -609,6 +609,11 @@ jobs:
           python3 .github/scripts/annotate-failures.py --run
           sudo env "PATH=$PATH" "FERRY_TEST_IMAGE=$FERRY_TEST_IMAGE" FERRY_TEST_RESTART_DOCKER=1
           node e2e/cluster/test-node-plan.mjs
+      - name: Cluster on one machine, as a service and as a container
+        if: matrix.harness == 'runner' && matrix.round == 'all'
+        run: >-
+          python3 .github/scripts/annotate-failures.py --run
+          sudo env "PATH=$PATH" node e2e/cluster/test-cluster-start.mjs
       - name: Pipeline environments and classification acceptance
         if: matrix.harness == 'pipelines'
         run: python3 e2e/pipelines/test-pipeline-classification.py

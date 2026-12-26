@@ -41,7 +41,9 @@ COPY marketplace/index.json ./marketplace/index.json
 # The engine tests check the same converted pipelines as the web tests.
 COPY src/features/pipelines/convert/fixtures/converted ./src/features/pipelines/convert/fixtures/converted
 COPY desktop/tauri.conf.json ./desktop/tauri.conf.json
-COPY scripts/runner-install.sh scripts/runner-install.ps1 ./scripts/
+COPY scripts/runner-install.sh scripts/runner-install.ps1 scripts/postgres-init.sh ./scripts/
+# The node program starts the server with this profile.
+COPY sandbox-seccomp.json ./sandbox-seccomp.json
 COPY --from=web /build/dist ./dist
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
@@ -56,6 +58,20 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM scratch AS artifacts
 COPY --from=server /out/ferry-server /linux/ferry-server
 COPY --from=server /out/ferry-runner /linux/ferry-runner
+
+FROM ${BASE_REGISTRY}/docker:28-cli AS docker-cli
+
+# The node program of a cluster host, for hosts that run it in a container:
+# docker run --network host -v /var/run/docker.sock:/var/run/docker.sock \
+#   -v /var/lib/ferry-cluster:/var/lib/ferry-cluster IMAGE cluster start ...
+# It controls the host's Docker and therefore has the rights of its root user.
+FROM ${BASE_REGISTRY}/debian:bookworm-slim AS node
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=server /out/ferry-runner /usr/local/bin/ferry
+ENV FERRY_CLUSTER_FOREGROUND=true
+ENTRYPOINT ["/usr/local/bin/ferry"]
 
 FROM ${BASE_REGISTRY}/debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git openssh-client \
