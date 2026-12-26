@@ -428,12 +428,11 @@ fn view(c: &conversations::Model) -> Value {
 /// Turns that belong with a page: started within its time span, triggered by
 /// or replying to one of its messages, and (for the newest page) any turn not
 /// yet finished, however old.
-async fn page_turns(
-    conn: &impl ConnectionTrait,
+fn page_turns(
     c: &conversations::Model,
     page: &groups::Page,
     unfinished: bool,
-) -> Result<Vec<turns::Model>> {
+) -> sea_orm::Select<turns::Entity> {
     use crate::entities::{ai_chat_messages as chat, ai_chat_turns as links};
     use sea_orm::{Condition, QueryTrait};
     let upper = page.before.unwrap_or(i64::MAX);
@@ -469,12 +468,257 @@ async fn page_turns(
             "timed_out",
         ]));
     }
-    Ok(turns::Entity::find()
+    turns::Entity::find()
         .filter(turns::Column::ConversationId.eq(c.id))
         .filter(around)
         .order_by_asc(turns::Column::Id)
+}
+
+// A quarter of the existing raw event-page allowance. Count the compact JSON
+// response, including its envelope and the turns and decorations it carries.
+const HISTORY_BYTES: usize = 1024 * 1024;
+
+fn json_bytes(value: &Value) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut bytes = Count(0);
+    serde_json::to_writer(&mut bytes, value).expect("a JSON value serializes");
+    bytes.0
+}
+
+async fn history_snapshot(
+    conn: &sea_orm::DatabaseConnection,
+) -> Result<sea_orm::DatabaseTransaction> {
+    use sea_orm::{AccessMode, DatabaseBackend, IsolationLevel, TransactionTrait};
+
+    Ok(if conn.get_database_backend() == DatabaseBackend::Sqlite {
+        conn.begin().await?
+    } else {
+        conn.begin_with_config(
+            Some(IsolationLevel::RepeatableRead),
+            Some(AccessMode::ReadOnly),
+        )
+        .await?
+    })
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum HistoryView {
+    Newest,
+    Earlier,
+    Shared,
+}
+
+async fn message_page(
+    conn: &sea_orm::DatabaseTransaction,
+    scope: &Scope,
+    c: &conversations::Model,
+    value: &mut Value,
+    before: Option<i64>,
+    view: HistoryView,
+    budget: usize,
+) -> Result<()> {
+    let candidates = groups::message_sizes(conn, c.id, before).await?;
+    let until_at = groups::cursor_time(conn, c.id, before).await?;
+    value["messages"] = json!([]);
+    value["has_earlier"] = json!(false);
+    if view != HistoryView::Shared {
+        value["turns"] = json!([]);
+    }
+    interactions::decorate(conn, scope, c, value).await?;
+    let base_bytes = json_bytes(value);
+    let mut selected: Vec<Value> = Vec::new();
+    let mut message_bytes = 0;
+    let mut turn_views = HashMap::new();
+    let mut selected_turns = Vec::new();
+    let limit = candidates.len().min(groups::PAGE_SIZE as usize);
+
+    loop {
+        let start = selected.len();
+        if start != 0 && base_bytes + message_bytes > budget {
+            break;
+        }
+        let mut end = start;
+        let mut raw_bytes = 0_usize;
+        // A few small rows per query. An oversized raw row is read on its
+        // own, so the lookahead never materializes a batch of giant messages.
+        for candidate in candidates.iter().take(limit).skip(start).take(16) {
+            raw_bytes = raw_bytes.saturating_add(candidate.bytes as usize);
+            if end > start && raw_bytes > budget {
+                break;
+            }
+            end += 1;
+        }
+
+        let mut batch = json!({});
+        if end > start {
+            let ids: Vec<_> = candidates[start..end].iter().map(|row| row.id).collect();
+            groups::view_messages(conn, c, &mut batch, &ids).await?;
+            interactions::decorate(conn, scope, c, &mut batch).await?;
+            if view == HistoryView::Newest {
+                if value["threads"]
+                    .as_array()
+                    .is_some_and(|threads| !threads.is_empty())
+                {
+                    threads::detail(conn, c, &mut batch).await?;
+                } else if let Some(rows) = batch["messages"].as_array_mut() {
+                    for row in rows {
+                        row["thread_id"] = Value::Null;
+                    }
+                }
+            }
+        }
+        let mut messages = match batch["messages"].take() {
+            Value::Array(messages) => messages,
+            _ => Vec::new(),
+        };
+        let sizes: Vec<_> = messages.iter().map(json_bytes).collect();
+        // Try the whole batch first. If it crosses the budget, the first
+        // prefix that fits is the page's end. Only the returned ids advance
+        // the cursor, including when a single message must travel on its own.
+        let mut take = messages.len();
+        loop {
+            let count = start + take;
+            if count == start && start != 0 {
+                break;
+            }
+            let has_earlier = count < candidates.len();
+            let bytes = message_bytes
+                + sizes[..take].iter().sum::<usize>()
+                + (if start == 0 {
+                    take.saturating_sub(1)
+                } else {
+                    take
+                });
+            let total = base_bytes - usize::from(has_earlier) + bytes;
+            let must_progress = count <= 1;
+            if total <= budget || must_progress {
+                let oldest = count.checked_sub(1).map(|last| &candidates[last]);
+                let page = groups::Page {
+                    floor: oldest.map_or(0, |row| row.id),
+                    before,
+                    from_at: if has_earlier {
+                        oldest.map_or(0, |row| row.created_at)
+                    } else {
+                        0
+                    },
+                    until_at,
+                };
+                if view == HistoryView::Shared {
+                    message_bytes = bytes;
+                    selected.extend(messages.drain(..take));
+                    break;
+                }
+                if let Some(ids) = page_turn_views(
+                    conn,
+                    c,
+                    &page,
+                    view == HistoryView::Newest,
+                    budget.saturating_sub(total),
+                    must_progress,
+                    &mut turn_views,
+                )
+                .await?
+                {
+                    message_bytes = bytes;
+                    selected.extend(messages.drain(..take));
+                    selected_turns = ids;
+                    break;
+                }
+            }
+            take -= 1;
+        }
+        if selected.len() < end || selected.len() >= limit || start == selected.len() {
+            break;
+        }
+    }
+
+    value["has_earlier"] = json!(selected.len() < candidates.len());
+    selected.reverse();
+    value["messages"] = Value::Array(selected);
+    if view != HistoryView::Shared {
+        value["turns"] = Value::Array(
+            selected_turns
+                .into_iter()
+                .filter_map(|id| turn_views.remove(&id).map(|(turn, _)| turn))
+                .collect(),
+        );
+    }
+    Ok(())
+}
+
+async fn page_turn_views(
+    conn: &sea_orm::DatabaseTransaction,
+    c: &conversations::Model,
+    page: &groups::Page,
+    newest: bool,
+    budget: usize,
+    must_progress: bool,
+    views: &mut HashMap<i64, (Value, usize)>,
+) -> Result<Option<Vec<i64>>> {
+    let ids: Vec<i64> = page_turns(c, page, newest)
+        .select_only()
+        .column(turns::Column::Id)
+        .into_tuple()
         .all(conn)
-        .await?)
+        .await?;
+    let mut bytes = ids.len().saturating_sub(1)
+        + ids
+            .iter()
+            .filter_map(|id| views.get(id))
+            .map(|(_, size)| size)
+            .sum::<usize>();
+    if !must_progress && bytes > budget {
+        return Ok(None);
+    }
+    for chunk in ids.chunks(8) {
+        let missing: Vec<_> = chunk
+            .iter()
+            .copied()
+            .filter(|id| !views.contains_key(id))
+            .collect();
+        if !missing.is_empty() {
+            let mut stream = turns::Entity::find()
+                .filter(turns::Column::Id.is_in(missing))
+                .stream(conn)
+                .await?;
+            let mut pending = Vec::new();
+            let mut pending_bytes = bytes;
+            while let Some(row) = stream.try_next().await? {
+                let turn = view_turn(&row);
+                pending_bytes += json_bytes(&turn);
+                pending.push((row.id, turn));
+                if !must_progress && pending_bytes > budget {
+                    break;
+                }
+            }
+            drop(stream);
+            let (ids, turns): (Vec<_>, Vec<_>) = pending.into_iter().unzip();
+            let mut value = json!({"turns":turns});
+            groups::link_turns(conn, c, &mut value).await?;
+            if let Value::Array(turns) = value["turns"].take() {
+                for (id, turn) in ids.into_iter().zip(turns) {
+                    let size = json_bytes(&turn);
+                    bytes += size;
+                    views.insert(id, (turn, size));
+                }
+            }
+        }
+        if !must_progress && bytes > budget {
+            return Ok(None);
+        }
+    }
+    Ok(Some(ids))
 }
 
 #[derive(Deserialize)]
@@ -490,18 +734,19 @@ async fn earlier(
     Query(query): Query<EarlierQuery>,
 ) -> Result<Json<Value>> {
     let c = find(&s.db, &scope, id).await?;
-    let page = groups::Page::before(&s.db, c.id, query.before.into()).await?;
-    let mut value = json!({
-        "turns": page_turns(&s.db, &c, &page, false)
-            .await?
-            .iter()
-            .map(view_turn)
-            .collect::<Vec<_>>(),
-        "has_earlier": page.has_earlier,
-    });
-    groups::view_messages(&s.db, &c, &mut value, &page).await?;
-    groups::link_turns(&s.db, &c, &mut value).await?;
-    interactions::decorate(&s.db, &scope, &c, &mut value).await?;
+    let conn = history_snapshot(&s.db).await?;
+    let mut value = json!({});
+    message_page(
+        &conn,
+        &scope,
+        &c,
+        &mut value,
+        Some(query.before.into()),
+        HistoryView::Earlier,
+        HISTORY_BYTES,
+    )
+    .await?;
+    conn.commit().await?;
     Ok(Json(value))
 }
 
@@ -1048,23 +1293,47 @@ async fn detail(
     );
     value["viewer_id"] = json!(scope.user.id);
     value["host"] = placement::host_view(&s.db, &c.config, &c.binding).await?;
-    // The newest page of messages and the turns around it; unfinished turns
-    // always come along. Older pages load from `/earlier`.
-    let page = groups::Page::newest(&s.db, c.id).await?;
-    value["turns"] = json!(
-        page_turns(&s.db, &c, &page, true)
-            .await?
-            .iter()
-            .map(view_turn)
-            .collect::<Vec<_>>()
-    );
-    value["has_earlier"] = json!(page.has_earlier);
-    groups::detail(&s.db, &c, &mut value, &page).await?;
-    interactions::decorate(&s.db, &scope, &c, &mut value).await?;
-    introductions::decorate(&s, &scope, &c, &mut value).await?;
     value["action_cards"] = json!(actions::list(&s.db, &scope, id).await?);
     value["reminders"] = json!(reminders::list(&s.db, &scope, id).await?);
-    Ok(Json(value))
+    let mut budget = HISTORY_BYTES;
+    loop {
+        let conn = history_snapshot(&s.db).await?;
+        groups::detail(&conn, &c, &mut value).await?;
+        message_page(
+            &conn,
+            &scope,
+            &c,
+            &mut value,
+            None,
+            HistoryView::Newest,
+            budget,
+        )
+        .await?;
+        conn.commit().await?;
+        if !value["turns"]
+            .as_array()
+            .is_some_and(|turns| turns.iter().any(|turn| turn["purpose"] == "introduction"))
+        {
+            return Ok(Json(value));
+        }
+
+        // Introduction retry fields depend on separate chain state. Release
+        // the history snapshot before invoking the existing decorator, and
+        // budget for the extra fields if they pushed a multi-message page over.
+        let undecorated = json_bytes(&value);
+        introductions::decorate(&s, &scope, &c, &mut value).await?;
+        let encoded = json_bytes(&value);
+        if encoded <= HISTORY_BYTES
+            || value["messages"]
+                .as_array()
+                .is_none_or(|messages| messages.len() <= 1)
+        {
+            return Ok(Json(value));
+        }
+        budget = budget
+            .saturating_sub(encoded - HISTORY_BYTES)
+            .min(undecorated - 1);
+    }
 }
 #[derive(Deserialize)]
 pub struct Update {
@@ -1389,28 +1658,40 @@ async fn history_page(conn: &sea_orm::DatabaseConnection, id: Id, after: i64) ->
         .filter(events::Column::ConversationId.eq(id))
         .filter(events::Column::Sequence.gt(after))
         .order_by_asc(events::Column::Sequence)
-        .limit(200)
+        .limit(201)
         .stream(conn)
         .await?;
-    let mut rows = Vec::new();
-    let mut bytes = 0;
+    let mut items = Vec::new();
+    let mut raw_bytes = 0;
+    let mut item_bytes = 0;
+    let mut next = after;
     let mut has_more = false;
+    let empty_bytes = json_bytes(&json!({"items":[],"next":0,"has_more":true})) - 1;
     while let Some(row) = stream.try_next().await? {
-        // Keep each event intact. A single large event is delivered alone;
-        // subsequent events are fetched using the existing sequence cursor.
-        if !rows.is_empty() && bytes + row.payload.len() > 4 * 1024 * 1024 {
+        if items.len() == 200
+            || (!items.is_empty() && raw_bytes + row.payload.len() > 4 * 1024 * 1024)
+        {
             has_more = true;
             break;
         }
-        bytes += row.payload.len();
-        rows.push(row);
-        has_more = rows.len() == 200;
+        let item = json!({"sequence":row.sequence,"turn_id":Id::from(row.turn_id),
+            "event":preview(serde_json::from_str::<Value>(&row.payload).unwrap_or(Value::Null)),"created_at":row.created_at});
+        let bytes = json_bytes(&item) + usize::from(!items.is_empty());
+        // Reserve the extra byte for the final "false" flag as well.
+        if !items.is_empty()
+            && empty_bytes + row.sequence.to_string().len() + 1 + item_bytes + bytes > HISTORY_BYTES
+        {
+            has_more = true;
+            break;
+        }
+        raw_bytes += row.payload.len();
+        item_bytes += bytes;
+        next = row.sequence;
+        items.push(item);
     }
-    Ok(
-        json!({"items":rows.iter().map(|r|json!({"sequence":r.sequence,"turn_id":Id::from(r.turn_id),"event":preview(serde_json::from_str::<Value>(&r.payload).unwrap_or(Value::Null)),"created_at":r.created_at})).collect::<Vec<_>>(),
-        "next":rows.last().map_or(after,|r|r.sequence),"has_more":has_more}),
-    )
+    Ok(json!({"items":items,"next":next,"has_more":has_more}))
 }
+
 /// Lines and bytes of tool output an event list carries; the rest is fetched
 /// one event at a time.
 const PREVIEW_LINES: usize = 10;

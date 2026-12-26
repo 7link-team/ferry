@@ -5245,6 +5245,76 @@ async fn room_detail_returns_the_newest_page_and_earlier_pages_on_request() {
     assert_eq!(older["has_earlier"], json!(false));
 }
 
+#[tokio::test]
+async fn history_bytes_pages_keep_escaped_text_and_the_linked_turn() {
+    use crate::entities::ai_chat_messages as chat;
+    use sea_orm::sea_query::Expr;
+
+    let (_dir, s, id) = seeded().await;
+    let turn = sent(&s, id, "root").await;
+    turns::Entity::update_many()
+        .col_expr(turns::Column::State, Expr::value("completed"))
+        .col_expr(turns::Column::Prompt, Expr::value("\u{1}".repeat(75_000)))
+        .filter(turns::Column::Id.eq(turn))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let mut ids = vec![i64::from(turn)];
+    for _ in 0..3 {
+        ids.push(chat_row(&s, id, 0, "assistant", "[]").await);
+    }
+    let escaped = "\"🦀".repeat(90_000);
+    let huge = "文".repeat(400_000);
+    let root = "x".repeat(80_000);
+    for (message, prompt) in ids.iter().zip([&root, &escaped, &huge, &escaped]) {
+        chat::Entity::update_many()
+            .col_expr(chat::Column::Prompt, Expr::value(prompt.clone()))
+            .col_expr(chat::Column::TurnId, Expr::value(i64::from(turn)))
+            .filter(chat::Column::Id.eq(*message))
+            .exec(&s.db)
+            .await
+            .unwrap();
+    }
+
+    let Json(newest) = detail(State(s.clone()), admin(1), Path(("1".into(), id)))
+        .await
+        .unwrap();
+    assert!(serde_json::to_vec(&newest).unwrap().len() <= 1024 * 1024);
+    assert_eq!(node_ids(&newest["messages"]), vec![ids[3].to_string()]);
+    assert_eq!(newest["messages"][0]["prompt"], json!(escaped));
+    assert_eq!(node_ids(&newest["turns"]), vec![turn.to_string()]);
+    assert_eq!(newest["has_earlier"], true);
+
+    let older = |before: i64| {
+        earlier(
+            State(s.clone()),
+            admin(1),
+            Path(("1".into(), id)),
+            Query(EarlierQuery {
+                before: before.into(),
+            }),
+        )
+    };
+    let Json(oversized) = older(ids[3]).await.unwrap();
+    assert_eq!(node_ids(&oversized["messages"]), vec![ids[2].to_string()]);
+    assert_eq!(oversized["messages"][0]["prompt"], json!(huge));
+    assert_eq!(node_ids(&oversized["turns"]), vec![turn.to_string()]);
+    assert_eq!(oversized["has_earlier"], true);
+
+    // Both messages fit on their own, but the linked turn puts the pair
+    // over budget. Each page still carries the same turn.
+    let Json(older_reply) = older(ids[2]).await.unwrap();
+    assert!(serde_json::to_vec(&older_reply).unwrap().len() <= 1024 * 1024);
+    assert_eq!(node_ids(&older_reply["messages"]), vec![ids[1].to_string()]);
+    assert_eq!(node_ids(&older_reply["turns"]), vec![turn.to_string()]);
+    assert_eq!(older_reply["has_earlier"], true);
+
+    let Json(tail) = older(ids[1]).await.unwrap();
+    assert_eq!(node_ids(&tail["messages"]), vec![ids[0].to_string()]);
+    assert_eq!(node_ids(&tail["turns"]), vec![turn.to_string()]);
+    assert_eq!(tail["has_earlier"], false);
+}
+
 #[test]
 fn message_kind_names_outsiders_apart_from_members_and_room_agents() {
     use super::groups::message_kind;

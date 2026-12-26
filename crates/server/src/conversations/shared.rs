@@ -343,28 +343,31 @@ pub(super) async fn guests(conn: &impl ConnectionTrait, room: Id) -> Result<Vec<
     Ok(people)
 }
 
+#[derive(Default, Deserialize)]
+struct HistoryQuery {
+    before: Option<Id>,
+}
+
 async fn history(
     State(s): State<AppState>,
     scope: Scope,
     Path((_, share)): Path<(String, Id)>,
+    Query(query): Query<HistoryQuery>,
 ) -> Result<Json<Value>> {
-    let (_, c) = access(&s.db, &scope, share).await?;
+    let conn = history_snapshot(&s.db).await?;
+    let (_, c) = access(&conn, &scope, share).await?;
     let id = Id::from(c.id);
     let mut value = json!({"title":c.title,"state":c.state,"viewer_id":scope.user.id});
-    let page = groups::Page::newest(&s.db, c.id).await?;
-    value["has_earlier"] = json!(page.has_earlier);
-    groups::view_messages(&s.db, &c, &mut value, &page).await?;
-    interactions::decorate(&s.db, &scope, &c, &mut value).await?;
     let people = members::Entity::find()
         .filter(members::Column::ConversationId.eq(id))
-        .all(&s.db)
+        .all(&conn)
         .await?;
     let mut people = users::Entity::find()
         .filter(users::Column::Active.eq(1))
         .filter(users::Column::Id.is_in(people.iter().map(|m| m.user_id)))
-        .all(&s.db)
+        .all(&conn)
         .await?;
-    people.extend(guests(&s.db, id).await?);
+    people.extend(guests(&conn, id).await?);
     people.sort_unstable_by_key(|user| user.id);
     people.dedup_by_key(|user| user.id);
     value["members"] = json!(
@@ -373,6 +376,17 @@ async fn history(
             .map(|u| json!({"id":Id::from(u.id),"name":u.name}))
             .collect::<Vec<_>>()
     );
+    message_page(
+        &conn,
+        &scope,
+        &c,
+        &mut value,
+        query.before.map(i64::from),
+        HistoryView::Shared,
+        HISTORY_BYTES,
+    )
+    .await?;
+    conn.commit().await?;
     access(&s.db, &scope, share).await?;
     Ok(Json(value))
 }
@@ -625,7 +639,7 @@ mod tests {
         let share: Id = serde_json::from_value(invitation["id"].clone()).unwrap();
         let target_path = || Path((target_id.to_string(), share));
         assert!(
-            matches!(history(State(s.clone()), guest.clone(), target_path()).await, Err(error) if error.0 == StatusCode::NOT_FOUND)
+            matches!(history(State(s.clone()), guest.clone(), target_path(), Query(HistoryQuery::default())).await, Err(error) if error.0 == StatusCode::NOT_FOUND)
         );
         change(
             State(s.clone()),
@@ -662,9 +676,14 @@ mod tests {
             first
         );
         assert_wakes(&mut wakes, 0);
-        let Json(snapshot) = history(State(s.clone()), guest.clone(), target_path())
-            .await
-            .unwrap();
+        let Json(snapshot) = history(
+            State(s.clone()),
+            guest.clone(),
+            target_path(),
+            Query(HistoryQuery::default()),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             snapshot["messages"].as_array().unwrap().last().unwrap()["prompt"],
             "hello from the shared workspace"
@@ -680,10 +699,55 @@ mod tests {
         )
         .await
         .unwrap();
-        let Json(snapshot) = history(State(s.clone()), guest.clone(), target_path())
+        let Json(snapshot) = history(
+            State(s.clone()),
+            guest.clone(),
+            target_path(),
+            Query(HistoryQuery::default()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(snapshot["last_read_id"], first["id"]);
+
+        let mut large = chat::Entity::find_by_id(i64::from(message_id))
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        large.id = s.next_id().unwrap().into();
+        large.client_id = "large-shared-message".into();
+        large.prompt = "文".repeat(400_000);
+        let before = Id::from(large.id);
+        chat::Entity::insert(large.into_active_model())
+            .exec(&s.db)
             .await
             .unwrap();
-        assert_eq!(snapshot["last_read_id"], first["id"]);
+        let Json(newest) = history(
+            State(s.clone()),
+            guest.clone(),
+            target_path(),
+            Query(HistoryQuery::default()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(newest["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(newest["messages"][0]["id"], json!(before));
+        assert_eq!(newest["has_earlier"], true);
+        let Json(older) = history(
+            State(s.clone()),
+            guest.clone(),
+            target_path(),
+            Query(HistoryQuery {
+                before: Some(before),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            older["messages"].as_array().unwrap().last().unwrap()["id"],
+            first["id"]
+        );
+        assert!(older.get("turns").is_none());
         revoke(
             State(s.clone()),
             owner.clone(),
@@ -696,7 +760,7 @@ mod tests {
         );
         assert_wakes(&mut wakes, 0);
         assert!(
-            matches!(history(State(s.clone()), guest, target_path()).await, Err(error) if error.0 == StatusCode::NOT_FOUND)
+            matches!(history(State(s.clone()), guest, target_path(), Query(HistoryQuery::default())).await, Err(error) if error.0 == StatusCode::NOT_FOUND)
         );
     }
 }

@@ -8,6 +8,9 @@ export interface EarlierPages<M, T> {
 
 type Paged<M, T> = { messages: M[]; turns: T[]; has_earlier?: boolean };
 
+export const beforeMessage = (id: string, before: string) =>
+  id.length < before.length || (id.length === before.length && id < before);
+
 const merge = <V extends { id: string }>(older: V[], newer: V[]) => {
   const seen = new Set(newer.map((item) => item.id));
   return [...older.filter((item) => !seen.has(item.id)), ...newer];
@@ -18,18 +21,30 @@ export function withEarlier<
   M extends { id: string },
   T extends { id: string },
   D extends Paged<M, T>,
->(latest: D, earlier: EarlierPages<M, T> | undefined): D {
-  if (!earlier) return latest;
-  // Ids are increasing numbers serialized as strings.
-  const newest = latest.messages[0]?.id;
-  const before = (id: string) =>
-    !newest || id.length < newest.length || (id.length === newest.length && id < newest);
+>(latest: D, earlier: EarlierPages<M, T> | undefined, previous?: Paged<M, T>): D {
+  const first = latest.messages[0]?.id;
+  if (!first || (latest.has_earlier === false && !earlier)) return latest;
+  const retained = merge(earlier?.messages ?? [], previous?.messages ?? [])
+    .filter((message) => beforeMessage(message.id, first));
+  if (!retained.length && !earlier) return latest;
+  // Re-sort retained rows because the previous newest page can overlap an
+  // earlier page, and a refresh can move the newest page boundary.
+  retained.sort((a, b) => beforeMessage(a.id, b.id) ? -1 : 1);
   return {
     ...latest,
-    messages: merge(earlier.messages.filter((m) => before(m.id)), latest.messages),
-    turns: merge(earlier.turns, latest.turns),
-    has_earlier: earlier.hasEarlier,
+    messages: [...retained, ...latest.messages],
+    turns: merge(merge(earlier?.turns ?? [], previous?.turns ?? []), latest.turns),
+    has_earlier: earlier?.hasEarlier ?? previous?.has_earlier ?? latest.has_earlier,
   };
+}
+
+/** Reject a repeated, reversed or stalled cursor before requesting another page. */
+export function earlierCursor(page: Paged<{ id: string }, unknown>, before: string) {
+  const ids = page.messages.map((message) => message.id);
+  if (ids.some((id, index) => !beforeMessage(id, ids[index + 1] ?? before))) {
+    return undefined;
+  }
+  return ids[0];
 }
 
 /** Records a fetched earlier page in front of those already loaded. */

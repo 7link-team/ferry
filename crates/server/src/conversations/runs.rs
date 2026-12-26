@@ -1012,6 +1012,25 @@ mod stream_tests {
     }
 
     #[tokio::test]
+    async fn history_bytes_events_follow_the_encoded_page_budget() {
+        let (_dir, s, id) = seeded().await;
+        append(
+            &s,
+            id,
+            1..=3,
+            json!({"type":"text","text":"文".repeat(190_000)}),
+        )
+        .await;
+        for after in 0..3 {
+            let page = history_page(&s.db, id, after).await.unwrap();
+            assert!(serde_json::to_vec(&page).unwrap().len() <= 1024 * 1024);
+            assert_eq!(page["items"].as_array().unwrap().len(), 1);
+            assert_eq!(page["next"], after + 1);
+            assert_eq!(page["has_more"], after < 2);
+        }
+    }
+
+    #[tokio::test]
     async fn p1_stream_oversized_tool_is_alone_and_previewed() {
         let (_dir, s, id) = seeded().await;
         let auth = session(&s).await;
