@@ -453,7 +453,7 @@ impl Cluster {
         replicas: usize,
         db: sea_orm::DatabaseConnection,
     ) -> anyhow::Result<Arc<Self>> {
-        Self::connect_with_options(url, prefix, replicas, db, nats::TlsFiles::default()).await
+        Self::connect_with_options(url, prefix, replicas, db, nats::Settings::default()).await
     }
 
     pub(crate) async fn connect_with_options(
@@ -461,10 +461,10 @@ impl Cluster {
         prefix: &str,
         replicas: usize,
         db: sea_orm::DatabaseConnection,
-        tls: nats::TlsFiles<'_>,
+        settings: nats::Settings<'_>,
     ) -> anyhow::Result<Arc<Self>> {
         replicas::validate(prefix, replicas)?;
-        let client = nats::connect(url, tls).await?;
+        let client = nats::connect(url, settings).await?;
         let js = jetstream::new(client.clone());
         let mut stores = Vec::new();
         for suffix in replicas::BUCKETS {
@@ -792,6 +792,11 @@ impl Cluster {
             }
         }
         Ok(())
+    }
+
+    /// What tells this cluster from any other: its namespace in NATS.
+    pub fn id(&self) -> &str {
+        &self.prefix
     }
 
     /// Whether the last acknowledged heartbeat write is at most `limit` old.

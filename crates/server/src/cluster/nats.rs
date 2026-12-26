@@ -14,10 +14,12 @@ use tokio_rustls::rustls::{
 };
 
 #[derive(Default)]
-pub(crate) struct TlsFiles<'a> {
+pub(crate) struct Settings<'a> {
     pub ca: Option<&'a Path>,
     pub cert: Option<&'a Path>,
     pub key: Option<&'a Path>,
+    /// Never use an address learned from a server, only the configured ones.
+    pub configured_only: bool,
 }
 
 struct Servers {
@@ -102,7 +104,7 @@ fn certificates(path: &Path, setting: &'static str) -> Result<Vec<CertificateDer
     Ok(certs)
 }
 
-impl TlsFiles<'_> {
+impl Settings<'_> {
     fn client_config(&self) -> Result<ClientConfig> {
         ensure!(
             self.cert.is_some() == self.key.is_some(),
@@ -141,10 +143,12 @@ impl TlsFiles<'_> {
     }
 }
 
-pub(super) async fn connect(url: &str, tls: TlsFiles<'_>) -> Result<Client> {
+pub(super) async fn connect(url: &str, settings: Settings<'_>) -> Result<Client> {
     let servers = Servers::parse(url)?;
-    let require_tls =
-        servers.require_tls || tls.ca.is_some() || tls.cert.is_some() || tls.key.is_some();
+    let require_tls = servers.require_tls
+        || settings.ca.is_some()
+        || settings.cert.is_some()
+        || settings.key.is_some();
     let options = match (servers.username, servers.password) {
         (Some(user), Some(password)) => ConnectOptions::with_user_and_password(user, password),
         (Some(token), None) => ConnectOptions::with_token(token),
@@ -154,11 +158,14 @@ pub(super) async fn connect(url: &str, tls: TlsFiles<'_>) -> Result<Client> {
         .request_timeout(Some(super::IO_TIMEOUT))
         .retain_servers_order()
         .require_tls(require_tls);
+    if settings.configured_only {
+        options = options.ignore_discovered_servers();
+    }
     if require_tls {
         // A supplied ClientConfig replaces the async-nats TLS configuration.
         let discovery_attempt = AtomicUsize::new(0);
         options = options
-            .tls_client_config(tls.client_config()?)
+            .tls_client_config(settings.client_config()?)
             .reconnect_to_server_callback(move |mut servers, _| {
                 let attempt = discovery_attempt.fetch_add(1, Ordering::Relaxed);
                 async move {

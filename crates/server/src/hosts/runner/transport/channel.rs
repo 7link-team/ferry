@@ -132,29 +132,45 @@ pub(crate) async fn cluster_open(
         .map_err(|_| crate::cluster::unavailable())
 }
 
+/// When this server began to take work. Unset in tests.
+static SERVING: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+/// How long after that a missing Runner is taken to be reconnecting.
+const RECONNECTING: std::time::Duration = std::time::Duration::from_secs(15);
+pub fn serving() {
+    let _ = SERVING.set(std::time::Instant::now());
+}
+
+async fn connected(s: &AppState, host: &Host) -> Result<bool> {
+    let id = host.id.to_string();
+    let Some(cluster) = &s.cluster else {
+        return Ok(live()
+            .get(&id)
+            .is_some_and(|r| r.ready.load(std::sync::atomic::Ordering::Acquire)));
+    };
+    match cluster.owner(&id).await? {
+        Some(owner) if owner.workspace != host.workspace_id => Err(ApiError::missing()),
+        owner => Ok(owner.is_some()),
+    }
+}
+
+/// Queued work is taken as soon as a server starts, before any Runner is back.
+fn reconnecting(serving: Option<std::time::Instant>) -> bool {
+    serving.is_some_and(|since| since.elapsed() < RECONNECTING)
+}
+
 /// The factory arm for `connection = 'runner'`. Fails fast when the agent is
 /// not connected, so the operator gets a readable HTTP error instead of a
 /// socket that opens and immediately closes.
 pub async fn open(s: &AppState, host: &Host) -> Result<Box<dyn HostChannel>> {
+    while !connected(s, host).await? {
+        if !reconnecting(SERVING.get().copied()) {
+            return Err(offline(&host.name));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
     let lease =
         crate::hosts::runner::reservations::lease_with(s.cluster.as_ref(), &host.id.to_string())
             .await?;
-    if s.cluster.is_none()
-        && !live()
-            .get(&host.id.to_string())
-            .is_some_and(|r| r.ready.load(std::sync::atomic::Ordering::Acquire))
-    {
-        return Err(offline(&host.name));
-    }
-    if let Some(cluster) = &s.cluster {
-        let owner = cluster
-            .owner(&host.id.to_string())
-            .await?
-            .ok_or_else(|| offline(&host.name))?;
-        if owner.workspace != host.workspace_id {
-            return Err(ApiError::missing());
-        }
-    }
     Ok(Box::new(RunnerChannel {
         _lease: lease,
         policy: crate::accounts::resource_policy::load(&s.db).await?,
@@ -815,6 +831,14 @@ impl HostChannel for RunnerChannel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_server_that_just_started_waits_for_a_runner() {
+        let now = std::time::Instant::now();
+        assert!(reconnecting(Some(now)));
+        assert!(!reconnecting(Some(now - RECONNECTING)));
+        assert!(!reconnecting(None));
+    }
 
     #[tokio::test]
     async fn legacy_runner_refuses_agent_before_opening_local_or_cluster_session() {

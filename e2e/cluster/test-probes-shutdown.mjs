@@ -82,7 +82,7 @@ const statusAs = host => new Promise((done, fail) => {
 try {
   // --- probes ---
   let server = await startServer();
-  assert.deepEqual(await probe('/api/ready'), { status: 200, body: { ready: true, checks: { database: true, worker: true, cluster: null } } });
+  assert.deepEqual(await probe('/api/ready'), { status: 200, body: { ready: true, checks: { database: true, worker: true, cluster: null }, cluster_id: null } });
   for (const host of ['127.0.0.1', 'localhost', '[::1]', 'console.example']) assert.equal(await statusAs(host), 200, host);
   console.log('PASS both probes answer; other host names still reach the ordinary status route');
 
@@ -91,7 +91,8 @@ try {
   const root = `/workspaces/${workspace}`;
   const host = (await api(`${root}/nodes`, { name: 'Runner', connection: 'runner' })).id;
   const { token } = await api(`${root}/runner-tokens`, { host_id: host });
-  launch('ferry-runner', ['--server', origin, '--token', token, '--state-dir', join(work, 'runner')], process.env);
+  const startRunner = () => launch('ferry-runner', ['--server', origin, '--token', token, '--state-dir', join(work, 'runner')], process.env);
+  const runner = startRunner();
   await until(async () => (await api(`${root}/nodes/${host}`)).state === 'online', 'Runner online');
 
   // A held write lock is what a read-only or failed-over database looks like.
@@ -149,7 +150,7 @@ try {
   const stopAt = Date.now();
   requestStop(server);
   const draining = await until(async () => { const answer = await probe('/api/ready'); return answer.status === 503 && answer; }, 'readiness turns off', 5);
-  assert.deepEqual(draining.body, { ready: false, checks: { database: true, worker: true, cluster: null } });
+  assert.deepEqual(draining.body, { ready: false, checks: { database: true, worker: true, cluster: null }, cluster_id: null });
   assert.equal((await probe('/api/status')).status, 200);
 
   const late = await command('late', 0);
@@ -178,12 +179,17 @@ try {
   await stuckClosed;
   console.log(`PASS clean exit ${seconds.toFixed(1)}s after the stop, despite an unfinished request`);
 
+  // The queue is taken at once; the Runner is back only later.
+  runner.kill('SIGKILL');
+  await runner.ended;
   server = await startServer();
+  await sleep(3000);
+  startRunner();
   assert.equal((await probe('/api/ready')).status, 200);
   await until(async () => (await api(`${root}/nodes/${host}`)).state === 'online', 'Runner reconnects', 90);
   await until(async () => await cronState(queued[0]) === 'succeeded' && await executionState(queued[1]) === 'succeeded' && await buildState(queued[2]) === 'succeeded', 'queued work runs after the restart', 90);
   assert.equal(await late.count(), 1, 'exactly once');
-  console.log('PASS work left queued runs exactly once after the restart');
+  console.log('PASS work left queued waits for the Runner after the restart and runs exactly once');
 
   // --- losing the worker ID ---
   assert.equal(database.prepare("UPDATE worker_ids SET instance_id='another-server' WHERE heartbeat_at>0").run().changes, 1);

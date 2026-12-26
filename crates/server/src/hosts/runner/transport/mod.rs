@@ -4,7 +4,7 @@ mod channel;
 mod control;
 mod pty;
 pub(crate) use channel::cluster_open;
-pub use channel::open;
+pub use channel::{open, serving};
 pub use control::connect;
 use pty::{RunnerPty, pump_pty};
 

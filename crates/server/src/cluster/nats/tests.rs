@@ -75,10 +75,11 @@ async fn requires_both_client_certificate_and_key() {
     for (cert, key) in [(Some(path), None), (None, Some(path))] {
         let err = connect(
             "nats://localhost",
-            TlsFiles {
+            Settings {
                 ca: None,
                 cert,
                 key,
+                ..Default::default()
             },
         )
         .await
@@ -156,7 +157,7 @@ async fn connects_with_private_ca_after_unreachable_first_address() {
     unreachable.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let first = unreachable.local_addr().unwrap();
     let url = format!("tls://user:pass%2Cword@{first},tls://user:pass%2Cword@{server}");
-    let tls = TlsFiles {
+    let tls = Settings {
         ca: Some(&ca),
         ..Default::default()
     };
@@ -175,7 +176,7 @@ async fn refuses_tls_server_with_wrong_ca() {
     write_ca(&ca, WRONG_CA);
     let (server, handshake) = tls_listener(Vec::new()).await;
     let url = format!("tls://user:pass%2Cword@{server}");
-    let tls = TlsFiles {
+    let tls = Settings {
         ca: Some(&ca),
         ..Default::default()
     };
@@ -212,7 +213,7 @@ async fn ca_file_requires_tls_even_with_nats_scheme() {
     write_ca(&ca, CA);
     let (server, plaintext) = plaintext_listener().await;
     let url = format!("nats://user:pass%2Cword@{server}");
-    let tls = TlsFiles {
+    let tls = Settings {
         ca: Some(&ca),
         ..Default::default()
     };
@@ -229,6 +230,31 @@ async fn ca_file_requires_tls_even_with_nats_scheme() {
 }
 
 #[tokio::test]
+async fn configured_only_never_dials_a_discovered_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let ca = dir.path().join("ca.pem");
+    write_ca(&ca, CA);
+    let discovered = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let other = discovered.local_addr().unwrap().to_string();
+    let (seed, handshake) = tls_listener(vec![other]).await;
+    let url = format!("tls://user:pass%2Cword@{seed}");
+    let settings = Settings {
+        ca: Some(&ca),
+        configured_only: true,
+        ..Default::default()
+    };
+    let client = connect(&url, settings).await.unwrap();
+    assert!(handshake.await.unwrap());
+    // The seed is gone now, so the client keeps looking for a server.
+    let dialled = tokio::time::timeout(Duration::from_secs(3), discovered.accept()).await;
+    assert!(
+        dialled.is_err(),
+        "dialled an address it was not configured with"
+    );
+    drop(client);
+}
+
+#[tokio::test]
 async fn requires_tls_for_discovered_nats_addresses() {
     let dir = tempfile::tempdir().unwrap();
     let ca = dir.path().join("ca.pem");
@@ -238,7 +264,7 @@ async fn requires_tls_for_discovered_nats_addresses() {
     let ws_url = format!("ws://{}", websocket.local_addr().unwrap());
     let (seed, handshake) = tls_listener(vec![ws_url, discovered.to_string()]).await;
     let url = format!("tls://user:pass%2Cword@{seed}");
-    let tls = TlsFiles {
+    let tls = Settings {
         ca: Some(&ca),
         ..Default::default()
     };

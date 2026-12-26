@@ -36,7 +36,7 @@ pub use enrollment::{
 };
 use enrollment::{enrol, reported_address, verify_key};
 pub(crate) use transport::cluster_open;
-pub use transport::{connect, open, session};
+pub use transport::{connect, open, serving, session};
 pub(crate) use updates::older_version;
 use updates::stored_update_failure;
 pub use updates::{UpdateBody, start_update, update_status};

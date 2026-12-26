@@ -616,12 +616,13 @@ jobs:
             server.stdin.close()
             def stopped_accepting():
                 try:
-                    api('/status')
+                    api('/me')
                     return False
                 except AssertionError as error:
                     return 'HTTP 503' in str(error)
             eventually(stopped_accepting)
             check(kind + ' drain waits for active work', server.poll() is None)
+            check(kind + ' drain keeps the process reported as alive', api('/status')['ok'])
             local_or_ssh(kind, f'touch {marker}.release')
             check(kind + ' graceful server exit', server.wait(timeout=45) == 0)
             server = launch(['target/debug/ferry-server', '--desktop-control'], 'server-restart-' + kind + '.log', env)

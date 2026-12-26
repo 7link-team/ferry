@@ -138,11 +138,11 @@ pub(crate) async fn raise(
     prefix: &str,
     replicas: usize,
     db: &DatabaseConnection,
-    tls: nats::TlsFiles<'_>,
+    settings: nats::Settings<'_>,
     take_over: Option<TakeOver>,
 ) -> anyhow::Result<()> {
     validate(prefix, replicas)?;
-    let js = jetstream::new(nats::connect(url, tls).await?);
+    let js = jetstream::new(nats::connect(url, settings).await?);
     let owner = uuid::Uuid::new_v4().simple().to_string();
     if let Some(request) = take_over {
         ensure!(

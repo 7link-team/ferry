@@ -27,7 +27,7 @@ const DATABASE_STALE: Duration = Duration::from_secs(25);
 /// Cluster heartbeats are written every 5 s: two may be missed.
 const CLUSTER_STALE: Duration = Duration::from_secs(15);
 
-/// Answers the probes ahead of every other layer: those read the database, so
+/// Answers the probes ahead of every layer that reads the database, or
 /// a probe behind them would report a database outage as a dead process. Only
 /// for an IP address or `localhost`; any other name may be a preview domain,
 /// whose `/api/status` belongs to the user's application.
@@ -84,7 +84,11 @@ pub async fn ready(State(s): State<AppState>) -> Response {
     let checks = serde_json::json!({"database":database,"worker":worker,"cluster":cluster});
     (
         status,
-        axum::Json(serde_json::json!({"ready":ready,"checks":checks})),
+        axum::Json(serde_json::json!({
+            "ready": ready,
+            "checks": checks,
+            "cluster_id": s.cluster.as_ref().map(|cluster| cluster.id()),
+        })),
     )
         .into_response()
 }
@@ -269,7 +273,7 @@ mod tests {
             read().await,
             (
                 StatusCode::OK,
-                serde_json::json!({"ready":true,"checks":{"database":true,"worker":true,"cluster":null}})
+                serde_json::json!({"ready":true,"checks":{"database":true,"worker":true,"cluster":null},"cluster_id":null})
             )
         );
         // The last confirmed write is 26 s old: IDs are still safe to issue,

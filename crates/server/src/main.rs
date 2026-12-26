@@ -84,6 +84,10 @@ struct Config {
     /// PEM private key for the NATS client certificate.
     #[arg(long, env = "FERRY_NATS_KEY_FILE", requires = "nats_cert_file")]
     nats_key_file: Option<PathBuf>,
+    /// Ignore NATS servers that are not in FERRY_NATS_URL, even when a listed
+    /// one advertises them.
+    #[arg(long, env = "FERRY_NATS_CONFIGURED_ONLY", default_value_t = false)]
+    nats_configured_only: bool,
     #[arg(long, env = "FERRY_CLUSTER_NAMESPACE", default_value = "ferry")]
     cluster_namespace: String,
     #[arg(long, env = "FERRY_NATS_REPLICAS", default_value_t = 1)]
@@ -117,11 +121,12 @@ struct Config {
 }
 
 impl Config {
-    fn nats_tls(&self) -> cluster::nats::TlsFiles<'_> {
-        cluster::nats::TlsFiles {
+    fn nats_settings(&self) -> cluster::nats::Settings<'_> {
+        cluster::nats::Settings {
             ca: self.nats_ca_file.as_deref(),
             cert: self.nats_cert_file.as_deref(),
             key: self.nats_key_file.as_deref(),
+            configured_only: self.nats_configured_only,
         }
     }
 }
@@ -245,7 +250,7 @@ async fn main() -> anyhow::Result<()> {
                     &cfg.cluster_namespace,
                     cfg.nats_replicas,
                     db.clone(),
-                    cfg.nats_tls(),
+                    cfg.nats_settings(),
                 )
                 .await?,
             )
@@ -317,6 +322,8 @@ async fn main() -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("{}", e.1))?;
 
     let (drain, drain_rx) = tokio::sync::watch::channel(false);
+    // Before anything below takes queued work for a host.
+    hosts::runner::serving();
     let conversation_task = tokio::spawn(conversations::scheduler(s.clone(), drain_rx.clone()));
     let (cluster_stop, cluster_rx) = tokio::sync::watch::channel(false);
     let (cluster_ended, mut cluster_ends) = tokio::sync::watch::channel(false);
@@ -544,10 +551,11 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
         }))
+        // Inside the layers that read no database for these two paths.
+        .layer(middleware::from_fn_with_state(s.clone(), lifecycle::probes))
         .layer(middleware::from_fn(i18n::middleware))
         .layer(middleware::from_fn_with_state(s.clone(),platform_monitor::middleware))
         .layer(TraceLayer::new_for_http().make_span_with(|request: &Request| tracing::debug_span!("http", method=%request.method(), path=%holes::redact(request.uri().path()))))
-        .layer(middleware::from_fn_with_state(s.clone(), lifecycle::probes))
         .with_state(s.clone());
 
     tracing::info!(address=%listener.local_addr()?, "Ferry 服务已启动");
@@ -721,7 +729,8 @@ async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
                 confirmed: confirm_stopped,
             });
             let names = &cfg.cluster_namespace;
-            cluster::replicas::raise(url, names, replicas, &db, cfg.nats_tls(), request).await?;
+            cluster::replicas::raise(url, names, replicas, &db, cfg.nats_settings(), request)
+                .await?;
             println!("所有存储桶已有至少 {replicas} 个同步副本。");
             db.close().await?;
             return Ok(());
