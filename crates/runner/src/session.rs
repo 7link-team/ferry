@@ -1139,9 +1139,15 @@ async fn terminal(
     };
 
     // Closing the browser tab must not leave a shell running on the host.
-    tokio::task::spawn_blocking(move || {
+    // Before Windows 11 24H2 closing the pseudo console blocks until its output
+    // has been read, so keep reading, and never close it on a runtime thread:
+    // the session would not end.
+    #[cfg(windows)]
+    std::thread::spawn(move || while from_shell.blocking_recv().is_some() {});
+    std::thread::spawn(move || {
         let _ = child.kill();
         let _ = child.wait();
+        drop(master);
     });
     drop(to_shell);
     // Only worth telling the server the shell is gone if the server is still
