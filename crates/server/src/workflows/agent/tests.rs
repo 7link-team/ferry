@@ -1360,6 +1360,9 @@ async fn retries_stop_at_the_limit_and_skip_lasting_failures() {
         FailureCause::ContextTooLong,
         FailureCause::BadRequest,
         FailureCause::Sandbox,
+        FailureCause::CliBusy,
+        FailureCause::PromptUnconfirmed,
+        FailureCause::HandshakeTimeout,
     ] {
         let fixture = Fixture::new().await;
         fixture.script(turn_failure(Some(cause)));

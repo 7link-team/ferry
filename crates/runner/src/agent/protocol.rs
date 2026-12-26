@@ -40,6 +40,7 @@ pub(super) struct Step {
     pub writes: Vec<Value>,
     pub events: Vec<Event>,
     pub done: Option<Outcome>,
+    pub retry_startup: bool,
 }
 
 /// The CLI replaced earlier content by a summary. A step like any other, so
@@ -104,6 +105,10 @@ pub(super) struct Protocol {
     usage: Option<Usage>,
     /// Why the turn failed, once the runtime reported it.
     pub(super) cause: Option<FailureCause>,
+    startup_retries: u8,
+    claude_failure: Option<FailureCause>,
+    claude_subagent_failed: bool,
+    claude_gateway: bool,
     /// Prompt size of Claude's latest main-thread request.
     claude_context: Option<u64>,
     /// The model of that request: sub-agents may use others with other limits.
@@ -119,6 +124,7 @@ pub(super) struct Protocol {
 
 impl Protocol {
     pub fn new(request: Request, scope: String) -> Self {
+        let claude_gateway = request.provider.is_some();
         Self {
             mcp_server: None,
             request,
@@ -134,6 +140,10 @@ impl Protocol {
             held: Vec::new(),
             usage: None,
             cause: None,
+            startup_retries: 0,
+            claude_failure: None,
+            claude_subagent_failed: false,
+            claude_gateway,
             claude_context: None,
             claude_model: String::new(),
             scope,
@@ -163,6 +173,45 @@ impl Protocol {
 
     pub fn usage(&self) -> Option<Usage> {
         self.usage.clone()
+    }
+
+    pub(super) fn answers_handshake(&self, value: &Value) -> bool {
+        match self.request.runtime {
+            Runtime::Claude => {
+                value["type"] == "control_response"
+                    && value["response"]["request_id"] == "initialize"
+            }
+            Runtime::Pi => value["type"] == "response" && value["id"] == "initialize",
+            _ => value.get("method").is_none() && value["id"] == 0,
+        }
+    }
+
+    pub(super) fn trace_kind(&self, value: &Value) -> String {
+        if self.request.runtime == Runtime::Claude {
+            return match value["type"].as_str() {
+                Some(
+                    kind @ ("system" | "assistant" | "user" | "result" | "control_response"
+                    | "control_request"),
+                ) => kind,
+                _ => "message",
+            }
+            .into();
+        }
+        value["method"]
+            .as_str()
+            .or(value["type"].as_str())
+            .unwrap_or(if value.get("id").is_some() {
+                "response"
+            } else {
+                "message"
+            })
+            .chars()
+            .take(60)
+            .collect()
+    }
+
+    pub(super) fn codex_prompt_pending(&self) -> bool {
+        self.request.runtime == Runtime::Codex && self.session.is_some() && self.turn.is_none()
     }
 
     pub fn receive(&mut self, value: Value) -> Result<Step> {
@@ -582,13 +631,41 @@ impl Protocol {
                 }
                 return Ok(Step::default());
             }
-            ensure!(
-                value.get("error").is_none(),
-                "Codex rejected a protocol request"
-            );
+            if let Some(error) = value.get("error") {
+                let method = match value["id"].as_u64() {
+                    Some(0) if !self.ready => "initialize",
+                    Some(1) if self.ready && self.session.is_none() => {
+                        if self.request.native_session_id.is_some() {
+                            "thread/resume"
+                        } else {
+                            "thread/start"
+                        }
+                    }
+                    Some(2) if self.session.is_some() => "turn/start",
+                    _ => bail!("unexpected Codex response"),
+                };
+                let cause = codex_startup_cause(method, error);
+                if method != "turn/start"
+                    && cause == FailureCause::CliBusy
+                    && self.startup_retries < 2
+                {
+                    self.startup_retries += 1;
+                    self.cause = Some(cause);
+                    return Ok(Step {
+                        retry_startup: true,
+                        ..Step::default()
+                    });
+                }
+                self.cause = Some(cause);
+                return Ok(Step {
+                    done: Some(Outcome::Failed),
+                    ..Step::default()
+                });
+            }
             let result = &value["result"];
             return match value["id"].as_u64() {
                 Some(0) if !self.ready => {
+                    self.cause = None;
                     self.ready = true;
                     // A working-directory write turn never asks: anything outside
                     // the workspace-write sandbox simply fails.
@@ -619,6 +696,7 @@ impl Protocol {
                     })
                 }
                 Some(1) if self.ready && self.session.is_none() => {
+                    self.cause = None;
                     let event = self.bind(result["thread"]["id"].as_str().unwrap_or(""))?;
                     let sandbox = if self.request.permission == Permission::ReadOnly
                         && !self.request.write_workdir
@@ -861,11 +939,31 @@ impl Protocol {
         match value["type"].as_str() {
             Some("control_response") => {
                 ensure!(
-                    !self.ready
-                        && value["response"]["request_id"] == "initialize"
-                        && value["response"]["subtype"] == "success",
+                    !self.ready && value["response"]["request_id"] == "initialize",
                     "Claude initialization failed"
                 );
+                let response = &value["response"];
+                if response["subtype"] != "success" {
+                    self.cause = Some(claude_cause(
+                        response,
+                        response["error"].as_str().unwrap_or_default(),
+                        self.claude_gateway,
+                    ));
+                    step.done = Some(Outcome::Failed);
+                    return Ok(step);
+                }
+                let account = &response["response"]["account"];
+                self.claude_gateway |= account["apiProvider"]
+                    .as_str()
+                    .is_some_and(|provider| provider != "firstParty")
+                    || matches!(
+                        account["apiKeySource"].as_str(),
+                        Some("ANTHROPIC_API_KEY" | "apiKeyHelper")
+                    )
+                    || matches!(
+                        account["tokenSource"].as_str(),
+                        Some("ANTHROPIC_AUTH_TOKEN" | "CLAUDE_CODE_OAUTH_TOKEN")
+                    );
                 self.ready = true;
                 step.writes.push(json!({"type":"user","message":{"role":"user","content":self.request.prompt},"parent_tool_use_id":null,"session_id":self.request.native_session_id.clone().unwrap_or_default()}));
             }
@@ -905,6 +1003,26 @@ impl Protocol {
                     self.ready && self.session.is_some(),
                     "assistant output before initialization"
                 );
+                if claude_api_error(&value) {
+                    if parent_tool(&value).is_some() {
+                        self.claude_subagent_failed = true;
+                    } else {
+                        let text = value["message"]["content"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|block| block["type"] == "text")
+                            .filter_map(|block| block["text"].as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        self.claude_failure =
+                            Some(claude_cause(&value, &text, self.claude_gateway));
+                    }
+                    return Ok(step);
+                }
+                if parent_tool(&value).is_none() {
+                    self.claude_failure = None;
+                }
                 // Each assistant message is one model request; the last one
                 // shows how full the session is.
                 let usage = &value["message"]["usage"];
@@ -1002,6 +1120,10 @@ impl Protocol {
                 }
             }
             Some("result") => {
+                if parent_tool(&value).is_some() {
+                    self.claude_subagent_failed |= value["is_error"] == true;
+                    return Ok(step);
+                }
                 ensure!(
                     self.ready && self.session.is_some() && self.pending.is_empty(),
                     "Claude completed without valid session or with unresolved approval"
@@ -1024,7 +1146,32 @@ impl Protocol {
                     if value["subtype"] == "success" && value["is_error"] == false {
                         Outcome::Completed
                     } else {
-                        self.cause = Some(text_cause(value["result"].as_str().unwrap_or_default()));
+                        let text = if value["subtype"] == "error_during_execution"
+                            || matches!(
+                                value["terminal_reason"].as_str(),
+                                Some("aborted_streaming" | "aborted_tools")
+                            ) {
+                            ""
+                        } else {
+                            value["result"].as_str().unwrap_or_default()
+                        };
+                        let result_cause = claude_cause(&value, text, self.claude_gateway);
+                        self.cause = Some(
+                            if claude_api_error(&value) && result_cause != FailureCause::Unknown {
+                                result_cause
+                            } else if let Some(cause) = self
+                                .claude_failure
+                                .filter(|cause| *cause != FailureCause::Unknown)
+                            {
+                                cause
+                            } else if result_cause != FailureCause::Unknown {
+                                result_cause
+                            } else if self.claude_subagent_failed {
+                                FailureCause::SubagentError
+                            } else {
+                                FailureCause::Unknown
+                            },
+                        );
                         Outcome::Failed
                     },
                 );
@@ -1032,6 +1179,187 @@ impl Protocol {
             _ => {}
         }
         Ok(step)
+    }
+}
+
+// Matching rules adapted from Orca, MIT License.
+// Copyright (c) 2026 Lovecast Inc.
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+fn codex_startup_cause(method: &str, error: &Value) -> FailureCause {
+    let code = error["code"].as_i64();
+    let data = &error["data"];
+    let message = error["message"].as_str().unwrap_or_default();
+    let thread = matches!(method, "thread/start" | "thread/resume");
+    if thread && code == Some(-32600) && data["action"] == "relogin" {
+        return FailureCause::SignInRequired;
+    }
+    let temporary = match code {
+        Some(-32001) => message == "Server overloaded; retry later.",
+        Some(-32600) if thread => {
+            data["reason"] == "serverShuttingDown"
+                || (data["reason"] == "cloudConfigBundle"
+                    && (data["errorCode"] == "Timeout"
+                        || (data["errorCode"] == "RequestFailed"
+                            && data["detail"]
+                                == "Failed to load cloud config bundle (workspace-managed policies).")))
+                || message == "Workspace change in progress; retry when it completes"
+                || (method == "thread/resume"
+                    && message.starts_with("thread ")
+                    && message
+                        .ends_with(" is closing; retry thread/resume after the thread is closed"))
+        }
+        Some(-32603) if method == "thread/start" => {
+            message.starts_with("error creating thread: ")
+                && message.contains("thread-store retryable error: ")
+        }
+        _ => false,
+    };
+    if temporary {
+        FailureCause::CliBusy
+    } else if matches!(code, Some(-32700 | -32600 | -32601 | -32602)) {
+        FailureCause::BadRequest
+    } else {
+        FailureCause::CliRequestFailed
+    }
+}
+
+// Claude field aliases and upstream-error markers were adapted from Orca
+// (MIT License, Copyright (c) 2026 Lovecast Inc.). Full notice above.
+fn claude_api_error(value: &Value) -> bool {
+    value["is_api_error_message"] == true
+        || [
+            "error",
+            "api_error",
+            "apiError",
+            "api_error_status",
+            "apiErrorStatus",
+            "api_error_code",
+            "apiErrorCode",
+            "api_error_type",
+            "apiErrorType",
+        ]
+        .iter()
+        .any(|key| value.get(*key).is_some_and(|field| !field.is_null()))
+}
+
+fn claude_cause(value: &Value, text: &str, gateway: bool) -> FailureCause {
+    // Claude reports both with a general status (400, 429); a retry cannot
+    // help here, so the more exact reason wins.
+    let exact = text_cause(text);
+    if matches!(
+        exact,
+        FailureCause::ContextTooLong | FailureCause::UsageLimit
+    ) {
+        return exact;
+    }
+    let field = |snake: &str, camel: &str| value[snake].as_str().or_else(|| value[camel].as_str());
+    let kind = field("api_error", "apiError").or_else(|| value["error"].as_str());
+    let code = field("api_error_code", "apiErrorCode");
+    let error_type = field("api_error_type", "apiErrorType");
+    let status = ["api_error_status", "apiErrorStatus"]
+        .iter()
+        .filter_map(|key| value[*key].as_u64())
+        .find(|status| (100..=599).contains(status));
+    for kind in [code, error_type, kind].into_iter().flatten() {
+        match kind {
+            "no_credential" => return FailureCause::SignInRequired,
+            "provider_credentials" => return FailureCause::GatewayDenied,
+            "permission_error" | "api_key_auth_disabled" | "organization_disabled" => {
+                return if gateway {
+                    FailureCause::GatewayDenied
+                } else {
+                    FailureCause::OrganisationDenied
+                };
+            }
+            "token_revoked" if !gateway => return FailureCause::SignInRequired,
+            "rate_limit_error" => return FailureCause::RateLimited,
+            "overloaded_error" => return FailureCause::Overloaded,
+            "api_error"
+            | "server_error"
+            | "service_unavailable"
+            | "internal_error"
+            | "bad_gateway"
+            | "gateway_timeout"
+            | "timeout_error" => return FailureCause::ServerError,
+            "upstream_error" => return FailureCause::UpstreamError,
+            _ => {}
+        }
+    }
+    let text_lower = text.to_ascii_lowercase();
+    let status = status.or_else(|| {
+        let prefixed = ["api error: ", "(http ", "status "]
+            .iter()
+            .filter_map(|prefix| text_lower.split_once(prefix).map(|(_, suffix)| suffix));
+        prefixed
+            .chain(std::iter::once(text_lower.trim_start()))
+            .filter_map(|suffix| suffix.get(..3)?.parse::<u64>().ok())
+            .find(|status| (400..=599).contains(status))
+    });
+    let embedded_error = text.find('{').and_then(|start| {
+        let bytes = &text.as_bytes()[start..];
+        serde_json::Deserializer::from_slice(&bytes[..bytes.len().min(16_384)])
+            .into_iter::<Value>()
+            .next()?
+            .ok()
+    });
+    let embedded_kind = embedded_error.as_ref().and_then(|value| {
+        value["error"]["code"]
+            .as_str()
+            .or(value["error"]["type"].as_str())
+            .or(value["code"].as_str())
+            .or(value["type"].as_str())
+    });
+    let upstream_page = matches!(
+        embedded_kind,
+        Some(
+            "api_error"
+                | "upstream_error"
+                | "server_error"
+                | "bad_gateway"
+                | "gateway_timeout"
+                | "service_unavailable"
+        )
+    ) || [
+        "<!doctype html",
+        "<html",
+        "not an api reply",
+        "bad gateway",
+        "gateway timeout",
+        "service unavailable",
+        "upstream error",
+    ]
+    .iter()
+    .any(|marker| text_lower.contains(marker));
+    match status {
+        Some(401 | 403) if upstream_page => FailureCause::UpstreamError,
+        Some(401 | 403) if gateway => FailureCause::GatewayDenied,
+        Some(401) => FailureCause::SignInRequired,
+        Some(403) => FailureCause::OrganisationDenied,
+        Some(429) => FailureCause::RateLimited,
+        Some(503 | 529) => FailureCause::Overloaded,
+        Some(500..) => FailureCause::ServerError,
+        Some(400..) => FailureCause::BadRequest,
+        _ if upstream_page => FailureCause::UpstreamError,
+        _ if text_lower.contains("not logged in") => FailureCause::SignInRequired,
+        _ if gateway && kind == Some("authentication_failed") => FailureCause::GatewayDenied,
+        _ => exact,
     }
 }
 
@@ -1075,7 +1403,11 @@ fn text_cause(text: &str) -> FailureCause {
     let has = |words: &[&str]| words.iter().any(|word| text.contains(word));
     if has(&["context window", "context length", "prompt is too long"]) {
         FailureCause::ContextTooLong
-    } else if has(&["usage limit", "quota", "credit balance"]) {
+    } else if has(&["usage limit", "quota", "credit balance"])
+        || text
+            .split_once("hit your ")
+            .is_some_and(|(_, rest)| rest.lines().next().unwrap_or_default().contains("limit"))
+    {
         FailureCause::UsageLimit
     } else if has(&["rate limit", "too many requests", "status 429"]) {
         FailureCause::RateLimited

@@ -10,21 +10,31 @@ if (process.env.FERRY_PLATFORM_BRIDGE_URL) {
 }
 const send = value => process.stdout.write(JSON.stringify(value) + '\n');
 const pending = setInterval(() => {}, 1000);
+let startupRefusals = 0;
 if (mode === 'eof') process.exit(0);
 if (mode === 'malformed') { process.stdout.write('not-json\n'); process.exit(0); }
 const lines = readline.createInterface({ input: process.stdin });
 lines.on('close', () => { clearInterval(pending); process.exit(0); });
 lines.on('line', line => {
   const value = JSON.parse(line);
-  if (value.method === 'initialize') send({ id: 0, result: {} });
+  if (value.method === 'initialize' && mode !== 'silent-handshake') send({ id: 0, result: {} });
   if (value.method === 'thread/start') {
     assert.equal(value.params.approvalPolicy, 'untrusted');
     assert.equal(value.params.sandbox, 'workspace-write');
+    if (mode === 'retry-then-drop-receipt' && startupRefusals < 2) {
+      startupRefusals += 1;
+      send({ id: value.id, error: { code: -32001, message: 'Server overloaded; retry later.' } });
+      return;
+    }
     send({ id: 1, result: { thread: { id: 'fixture-thread' } } });
   }
   if (value.method === 'turn/start') {
     assert.equal(value.params.threadId, 'fixture-thread');
     assert.equal(value.params.input[0].text, 'hello');
+    if (mode === 'retry-then-drop-receipt') {
+      assert.equal(startupRefusals, 2);
+      process.exit(0);
+    }
     send({ id: 2, result: { turn: { id: 'fixture-turn' } } });
     send({ method: 'turn/started', params: { threadId: 'fixture-thread', turn: { id: 'fixture-turn' } } });
     if (mode === 'descendant') {
