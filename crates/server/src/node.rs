@@ -10,7 +10,7 @@ use crate::{
     state::AppState,
 };
 use anyhow::Context;
-use sea_orm::{ConnectionTrait, EntityTrait, PaginatorTrait, Set};
+use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter, Set};
 use std::{
     path::{Path, PathBuf},
     sync::OnceLock,
@@ -52,6 +52,7 @@ pub fn configure(
             token: secret(path)?,
             name: host_name.unwrap_or_default(),
         });
+        crate::members::configure();
     }
     Ok(())
 }
@@ -64,26 +65,41 @@ pub fn host() -> Option<&'static Host> {
     HOST.get()
 }
 
-/// Gives the first workspace this host. The runner enrols by itself: its token
-/// is the host's connection token, which it may present again if an answer
-/// gets lost. Runs in the transaction that creates the workspace.
+/// Gives the first workspace the hosts of this cluster, in the transaction
+/// that creates the workspace.
 pub async fn adopt(
     s: &AppState,
     conn: &impl ConnectionTrait,
     workspace: Id,
     host: Option<&Host>,
 ) -> Result<()> {
-    let Some(host) = host else {
-        return Ok(());
-    };
     if workspaces::Entity::find().count(conn).await? != 1 {
         return Ok(());
+    }
+    if let Some(host) = host {
+        add_host(s, conn, workspace, &host.token, &host.name).await?;
+    }
+    crate::members::adopt(s, conn, workspace).await
+}
+
+/// The host that has this token, added to the workspace if there is none. Its
+/// runner enrols by itself: the token is the host's connection token, which
+/// it may present again if an answer gets lost.
+pub async fn add_host(
+    s: &AppState,
+    conn: &impl ConnectionTrait,
+    workspace: Id,
+    token: &str,
+    name: &str,
+) -> Result<i64> {
+    if let Some(id) = host_with(conn, token).await? {
+        return Ok(id);
     }
     let (id, now) = (s.next_id()?, db::now());
     hosts::Entity::insert(hosts::ActiveModel {
         id: Set(id.into()),
         workspace_id: Set(workspace.into()),
-        name: Set(runner::reported_name(&host.name)),
+        name: Set(runner::reported_name(name)),
         address: Set(String::new()),
         port: Set(0),
         username: Set(String::new()),
@@ -93,10 +109,8 @@ pub async fn adopt(
         description: Set(String::new()),
         host_key: Set(String::new()),
         runner_key_hash: Set(String::new()),
-        enroll_token: Set(s
-            .vault
-            .seal(&host.token, &runner::command_aad(workspace, id))?),
-        enroll_token_hash: Set(runner::fingerprint(&host.token)),
+        enroll_token: Set(s.vault.seal(token, &runner::command_aad(workspace, id))?),
+        enroll_token_hash: Set(runner::fingerprint(token)),
         os: Set(String::new()),
         arch: Set(String::new()),
         agent_version: Set(String::new()),
@@ -109,7 +123,15 @@ pub async fn adopt(
     })
     .exec(conn)
     .await?;
-    Ok(())
+    Ok(id.into())
+}
+
+pub async fn host_with(conn: &impl ConnectionTrait, token: &str) -> Result<Option<i64>> {
+    let found = hosts::Entity::find()
+        .filter(hosts::Column::EnrollTokenHash.eq(runner::fingerprint(token)))
+        .one(conn)
+        .await?;
+    Ok(found.map(|host| host.id))
 }
 
 #[cfg(test)]
@@ -131,7 +153,6 @@ mod tests {
 
     #[tokio::test]
     async fn the_first_workspace_gets_this_host_and_its_token_enrols_repeatedly() {
-        use sea_orm::{ColumnTrait, QueryFilter};
         let (_dir, s) = crate::agents::tests::setup().await;
         let host = Host {
             token: "ab".repeat(32),

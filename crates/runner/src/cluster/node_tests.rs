@@ -3,19 +3,29 @@
 
 use super::{
     Cluster,
+    certificates::Certificates,
     container::Spec,
     database::{Database, VOLUME, relay},
     executor::{Executor, Halt},
     fixture::Fake,
     journal::Volume,
-    node::{Arguments, Store, prepare},
+    node::{Arguments, Node, Store, prepare},
 };
-use ferry_protocol::cluster::{Phase, Ready, Status};
-use std::{net::IpAddr, path::Path, sync::Arc, time::Duration};
+use ferry_protocol::cluster::{
+    Phase, Ready, Status,
+    certificates::{Authority, create_authority, create_key},
+    members::{MemberRole, Members},
+};
+use std::{
+    net::{IpAddr, SocketAddr},
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
 
 const TICK: Duration = Duration::from_millis(1);
 
-fn arguments(text: &str) -> anyhow::Result<Arguments> {
+pub(super) fn arguments(text: &str) -> anyhow::Result<Arguments> {
     #[derive(clap::Parser)]
     struct Cli {
         #[command(flatten)]
@@ -94,6 +104,53 @@ fn an_address_behind_a_nat_means_listening_on_all_of_them() {
     );
 }
 
+/// A node as it is once it runs, without a host around it.
+pub(super) fn node(authority: &Authority, id: &str, role: MemberRole, at: SocketAddr) -> Node {
+    let text = format!("--private-ip 10.0.0.1 --cluster-port {}", at.port());
+    let mut given = arguments(&text).unwrap();
+    // Nobody may advertise it, but in here everybody is there.
+    given.private_ip = vec![at.ip()];
+    let mut certificates = Certificates {
+        ca: authority.certificate.clone(),
+        ca_key: Some(authority.key.clone()),
+        node: String::new(),
+        node_key: create_key().unwrap(),
+        serial: String::new(),
+        valid_until: 0,
+    };
+    let (names, id) = (vec![at.ip().to_string()], id.to_owned());
+    let own = Some(id.as_str()).filter(|id| !id.is_empty());
+    certificates
+        .renew_with("c-1", &authority.key, own, names)
+        .unwrap();
+    Node {
+        arguments: given,
+        binds: vec![at.ip()],
+        cluster_id: "c-1".into(),
+        id,
+        role,
+        host_name: "host".into(),
+        image: "ferry:1".into(),
+        pinned: "ferry@sha256:1".into(),
+        master_key: "ab".repeat(32),
+        database_password: "cd".repeat(32),
+        superuser_password: String::new(),
+        setup_token: "ef".repeat(32),
+        host_token: "01".repeat(32),
+        certificates,
+        database: None,
+        members: Members::default(),
+        removed: false,
+    }
+}
+
+pub(super) async fn prepared(dir: &Path) -> Arc<Store> {
+    let authority = create_authority("c-1").unwrap();
+    let at = "127.0.0.1:7443".parse().unwrap();
+    let node = node(&authority, "1", MemberRole::Database, at);
+    Arc::new(Store::create(dir, node).unwrap())
+}
+
 /// Everything `cluster start` and the node program do on a new host.
 async fn whole(host: &Fake, dir: &Path) -> Result<(Arc<Store>, Status), String> {
     let given = arguments("--private-ip 10.0.0.1").unwrap();
@@ -114,7 +171,9 @@ async fn whole(host: &Fake, dir: &Path) -> Result<(Arc<Store>, Status), String> 
     let deploying = async {
         cluster.settled().await;
         let gateway = "172.18.0.1".parse().unwrap();
-        let answer = cluster.plan(store.get().plan(gateway)).await;
+        let answer = cluster
+            .plan(store.get().plan(gateway, &store.image().unwrap(), 1))
+            .await;
         assert_eq!(answer.refused, None);
         cluster.settled().await;
         cluster.status().await.0
@@ -260,8 +319,12 @@ async fn the_same_command_is_accepted_again_and_another_one_is_not() {
             "{text}: {error}"
         );
     }
-    assert!(make(first, Some("ferry:2")).await.is_err());
     assert_eq!(host.calls(), calls, "nothing on the host was touched");
+    // Another image is a wish for the running program, beside its own file.
+    let before = std::fs::read(dir.path().join("node.json")).unwrap();
+    let store = make(first, Some("ferry:2")).await.unwrap();
+    assert!(store.image().unwrap().pinned.starts_with("ferry:2@sha256:"));
+    assert_eq!(std::fs::read(dir.path().join("node.json")).unwrap(), before);
 }
 
 #[tokio::test]
@@ -296,7 +359,7 @@ async fn the_server_gets_its_secrets_in_files_and_trusts_only_the_gateway() {
     let given = arguments("--private-ip 10.0.0.1").unwrap();
     let store = prepare(&host, dir.path(), &given, None, &[]).await.unwrap();
     let node = store.get();
-    let plan = node.plan("172.18.0.1".parse().unwrap());
+    let plan = node.plan("172.18.0.1".parse().unwrap(), &store.image().unwrap(), 1);
     plan.validate().unwrap();
     let role = &plan.roles[0];
     assert_eq!(role.env["FERRY_TRUSTED_PROXIES"].0, "172.18.0.1/32");
@@ -352,4 +415,72 @@ async fn the_gate_ends_database_connections() {
     gate.send_replace(None);
     relaying.await.unwrap().unwrap();
     assert_eq!(near.read(&mut answer).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_joined_host_runs_a_server_that_does_no_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let authority = create_authority("c-1").unwrap();
+    let at = "10.0.0.2:7443".parse().unwrap();
+    let node = node(&authority, "2", MemberRole::Server, at);
+    let store = Store::create(dir.path(), node).unwrap();
+    let image = store.image().unwrap();
+    let plan = store.get().plan("172.18.0.1".parse().unwrap(), &image, 1);
+    let role = &plan.roles[0];
+    assert_eq!(role.env["FERRY_STANDBY"].0, "true");
+    assert!(role.files.is_empty() && !role.env.contains_key("FERRY_SETUP_TOKEN_FILE"));
+    assert!(
+        role.env["FERRY_DATABASE_URL"]
+            .0
+            .contains("host=/run/ferry-database")
+    );
+    assert!(matches!(&role.ready, Ready::Http { path, .. } if path == "/api/status"));
+}
+
+/// As written by the version before there were members.
+#[tokio::test]
+async fn a_host_installed_before_there_were_members_is_taken_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = prepared(dir.path()).await;
+    let mut old = serde_json::to_value(store.get()).unwrap();
+    for later in ["id", "role", "members", "removed"] {
+        old.as_object_mut().unwrap().remove(later).unwrap();
+    }
+    for later in ["serial", "valid_until"] {
+        let certificates = old["certificates"].as_object_mut().unwrap();
+        certificates.remove(later).unwrap();
+    }
+    std::fs::write(dir.path().join("node.json"), old.to_string()).unwrap();
+    let node = Store::load(dir.path()).unwrap().unwrap().get();
+    assert_eq!((node.id.as_str(), node.role), ("", MemberRole::Database));
+    assert!(node.certificates.ca_key.is_some());
+}
+
+#[tokio::test]
+async fn a_certificate_is_renewed_without_a_server_by_the_recovery_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = prepared(dir.path()).await;
+    let recovery = |of: &Store| -> super::certificates::Recovery {
+        serde_json::from_value(of.get().recovery()).unwrap()
+    };
+    let (own, before) = (recovery(&store), store.get().certificates.serial);
+    store
+        .update(|node| node.certificates.ca_key = None)
+        .unwrap();
+    assert!(store.renew_alone(None).is_err(), "no key at hand");
+    let elsewhere = tempfile::tempdir().unwrap();
+    let foreign = recovery(&*prepared(elsewhere.path()).await);
+    assert!(store.renew_alone(Some(&foreign)).is_err());
+    assert_eq!(store.get().certificates.serial, before);
+    let mut seen = store.watch_tls();
+    store.renew_alone(Some(&own)).unwrap();
+    assert_ne!(store.get().certificates.serial, before);
+    assert!(seen.has_changed().unwrap(), "listeners use it at once");
+    seen.mark_unchanged();
+    let kept = Store::load(dir.path()).unwrap().unwrap().get();
+    assert_eq!(kept.certificates.serial, store.get().certificates.serial);
+    assert!(
+        kept.certificates.ca_key.is_none(),
+        "the key stays with the operator"
+    );
 }

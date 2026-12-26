@@ -4,7 +4,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Issuing certificates, for the programs of a cluster only.
+certificates = ["dep:rcgen", "dep:ring"]
+
 [dependencies]
+# Building X.509 is not something to write by hand; with ring, like the rest.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"], optional = true }
+ring = { version = "0.17", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

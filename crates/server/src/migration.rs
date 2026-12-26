@@ -22,6 +22,7 @@ mod chat_external_agents;
 mod chat_interactions;
 mod chat_messages;
 mod chat_reminders;
+mod cluster_members;
 mod collaboration_goals;
 mod conversations;
 mod deploy_specs;
@@ -287,6 +288,7 @@ impl MigratorTrait for Migrator {
             Box::new(work_item_import_instances::Migration),
             Box::new(collaboration_goals::Migration),
             Box::new(login_records::Migration),
+            Box::new(cluster_members::Migration),
         ]
     }
 }

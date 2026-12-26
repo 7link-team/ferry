@@ -1,0 +1,330 @@
+/**
+ * Three machines become one cluster: a second and a third join by private,
+ * public and mixed addresses, also when the first address is dead and with
+ * other ports, and every one of them serves the pages and is a host that runs
+ * commands. Tokens that are used up, expired or foreign and an impostor get
+ * nowhere. All machines restart, the one that was joined through goes away
+ * and is removed, certificates are renewed online and with the recovery file.
+ *
+ * Needs Linux, Docker, root and openssl, and the built ferry-server and
+ * ferry-runner. Every machine is a privileged container with a Docker of its
+ * own, so nothing of this computer's Docker is touched but new objects.
+ */
+import { builtBinary } from '../lib/env.mjs';
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { request as httpsRequest } from 'node:https';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { connect, createServer as createTlsServer } from 'node:tls';
+
+assert.equal(process.platform, 'linux', 'cluster hosts are Linux');
+assert.equal(process.getuid(), 0, 'run as root, e.g. sudo env "PATH=$PATH" node e2e/cluster/test-cluster-join.mjs');
+
+const mirror = process.env.FERRY_TEST_REGISTRY || 'mirror.gcr.io/library';
+const id = randomBytes(3).toString('hex');
+const work = await mkdtemp(join(tmpdir(), 'cluster-join-'));
+const started = Date.now();
+const passed = text => console.log(`PASS ${text} (${Math.round((Date.now() - started) / 1000)}s)`);
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+const until = async (check, label, seconds) => {
+  let last;
+  for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(300)) {
+    try { const value = await check(); if (value) return value; } catch (error) { last = error; }
+  }
+  throw new Error(`Timeout: ${label}; ${last?.message || ''}`);
+};
+const run = (...args) => spawnSync('docker', args, { encoding: 'utf8', maxBuffer: 1 << 26 });
+const docker = (...args) => {
+  const result = run(...args);
+  assert.equal(result.status, 0, `docker ${args.join(' ').slice(0, 200)}: ${result.error?.message || result.stderr || result.stdout}`);
+  return result.stdout.trim();
+};
+
+// Two networks that only meet in the machines that are in both.
+const octet = 16 + randomBytes(1)[0] % 200;
+const nets = {
+  private: { name: `private-${id}`, args: ['--subnet', `10.${octet}.1.0/24`] },
+  public: { name: `public-${id}`, args: ['--ipv6', '--subnet', `10.${octet}.2.0/24`, '--subnet', `fd00:${octet}::/64`] },
+};
+const at = (net, n) => `10.${octet}.${net === 'private' ? 1 : 2}.${n}`;
+const six = n => `fd00:${octet}::${n}`;
+const registry = `registry-${id}`;
+
+class Machine {
+  constructor(n, networks) {
+    Object.assign(this, { n, name: `machine-${n}-${id}`, networks, port: 443 });
+  }
+  create(env = []) {
+    const [first, ...rest] = this.networks;
+    const place = net => [...(net === 'public' ? ['--ip6', six(this.n)] : []), '--ip', at(net, this.n)];
+    docker('create', '--name', this.name, '--hostname', this.name, '--init', '--privileged', '--volume', '/var/lib/docker', '--network', nets[first].name, ...place(first), ...env.flatMap(pair => ['--env', pair]), `machine-${id}`);
+    for (const net of rest) docker('network', 'connect', ...place(net), nets[net].name, this.name);
+    docker('start', this.name);
+  }
+  exec(...args) { return run('exec', this.name, ...args); }
+  must(...args) {
+    const result = this.exec(...args);
+    assert.equal(result.status, 0, `${this.name}: ${args.join(' ').slice(0, 200)}: ${result.stderr || result.stdout}`);
+    return result.stdout.trim();
+  }
+  ferry(...args) { return this.exec('ferry', 'cluster', ...args); }
+  /** The loop in the image runs this again and again, as a service would. */
+  start(args) {
+    const result = spawnSync('docker', ['exec', '--interactive', this.name, 'sh', '-c', 'cat > /args.new && mv /args.new /args'], { input: args.join('\n'), encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  }
+  stop() { this.must('sh', '-c', 'rm -f /args; pkill -x ferry || true; while pgrep -x ferry >/dev/null; do sleep 0.1; done'); }
+  status() { return JSON.parse(this.must('ferry', 'cluster', 'status')); }
+  async ready(seconds = 240) {
+    return until(() => {
+      const { node, phase } = this.status();
+      return phase === 'committed' && [node.database, node.entry, node.channel, node.server, node.membership].every(part => part.state === 'ready') && node.setup_required !== null && node;
+    }, `${this.name} is ready`, seconds);
+  }
+  /** One request to this machine's own web entry. */
+  send(method, path, body, cookies = '') {
+    const data = body === undefined ? undefined : JSON.stringify(body);
+    return new Promise((done, fail) => {
+      const request = httpsRequest({
+        host: at('public', this.n), port: this.port, ca, method, path, agent: false, timeout: 40000,
+        headers: { 'x-ferry-request': '1', cookie: cookies, ...(data ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } : {}) },
+      }, response => {
+        let text = '';
+        response.setEncoding('utf8').on('data', part => { text += part; }).on('end', () => {
+          let json;
+          try { json = JSON.parse(text); } catch { /* a page */ }
+          done({ status: response.statusCode, text, json, cookies: (response.headers['set-cookie'] || []).map(line => line.split(';')[0]).join('; ') });
+        });
+      });
+      request.on('error', fail).on('timeout', () => request.destroy(new Error('no answer')));
+      request.end(data);
+    });
+  }
+  async ok(...args) {
+    const answer = await this.send(...args);
+    assert(answer.status >= 200 && answer.status < 300, `${this.name} ${args[0]} ${args[1]}: ${answer.status} ${answer.text.slice(0, 300)}`);
+    return answer;
+  }
+  shown() {
+    return new Promise((done, fail) => {
+      const socket = connect({ host: at('public', this.n), port: this.port, ca }, () => { done(socket.getPeerCertificate().fingerprint256); socket.destroy(); });
+      socket.on('error', fail);
+    });
+  }
+}
+
+const build = async (name, files, text, tag) => {
+  const directory = join(work, name);
+  await mkdir(directory);
+  for (const [from, to] of files) await copyFile(from, join(directory, to));
+  await writeFile(join(directory, 'start.sh'), START);
+  await writeFile(join(directory, 'Dockerfile'), text);
+  docker('build', '--quiet', '--tag', tag, directory);
+};
+const START = `#!/bin/bash
+rm -f /var/run/docker.pid /var/run/docker/containerd/*.pid
+dind dockerd --insecure-registry registry:5000 >> /var/log/dockerd.log 2>&1 &
+while :; do
+  if [ -f /args ]; then mapfile -t args < /args; ferry cluster start --foreground "\${args[@]}" >> /var/log/ferry.log 2>&1; fi
+  sleep 0.5
+done
+`;
+const person = { name: 'Admin', email: `admin-${id}@example.com`, password: `pw-${id}-Long` };
+const login = async machine => (await machine.ok('POST', '/api/sessions', { email: person.email, password: person.password })).cookies;
+
+let ca, failed = false, impostor;
+const machines = [];
+const [one, two, three, other] = [new Machine(11, ['private', 'public']), new Machine(12, ['private', 'public']), new Machine(13, ['public']), new Machine(14, ['public'])];
+try {
+  for (const net of Object.values(nets)) docker('network', 'create', ...net.args, net.name);
+  docker('run', '--detach', '--name', registry, '--network', nets.private.name, '--network-alias', 'registry', '--publish', '127.0.0.1::5000', `${mirror}/registry:2`);
+  docker('network', 'connect', '--alias', 'registry', nets.public.name, registry);
+  const local = `127.0.0.1:${docker('port', registry, '5000/tcp').split(':').pop()}/server:test`;
+  await build('server', [[builtBinary('ferry-server'), 'ferry-server']], `FROM ${mirror}/ubuntu:24.04
+RUN groupadd --gid 10001 ferry && useradd --uid 10001 --gid ferry --no-create-home ferry && mkdir /data && chown ferry:ferry /data
+COPY ferry-server /usr/local/bin/ferry-server
+ENV FERRY_DATA_DIR=/data FERRY_BIND=0.0.0.0:4290 FERRY_SERVER_MODE=true
+USER 10001:10001
+VOLUME ["/data"]
+ENTRYPOINT ["/usr/local/bin/ferry-server"]
+`, local);
+  await until(() => run('push', '--quiet', local).status === 0, 'the image is pushed', 60);
+  await build('machine', [[builtBinary('ferry-runner'), 'ferry']], `FROM ${mirror}/docker:28-dind AS docker
+FROM ${mirror}/ubuntu:24.04
+RUN apt-get update -q && apt-get install -yq --no-install-recommends iptables ca-certificates procps
+COPY --from=docker /usr/local/bin/ /usr/local/bin/
+COPY ferry /usr/local/bin/ferry
+COPY start.sh /start.sh
+RUN chmod +x /start.sh
+ENTRYPOINT ["/start.sh"]
+`, `machine-${id}`);
+  one.create(['FERRY_SERVER_IMAGE=registry:5000/server:test']);
+  for (const machine of [two, three, other]) machine.create();
+  machines.push(one, two, three, other);
+  passed('four empty machines');
+
+  await until(() => one.exec('docker', 'version').status === 0, 'Docker runs in the first', 60);
+  one.start(['--private-ip', at('private', 11), '--public-ip', at('public', 11)]);
+  await one.ready(400);
+  const recovery = one.must('cat', '/var/lib/ferry-cluster/recovery.json');
+  ca = JSON.parse(recovery).ca_certificate;
+  const token = () => {
+    const result = one.ferry('token');
+    assert.equal(result.status, 0, result.stderr);
+    assert(result.stderr.includes(`${at('private', 11)}:7443`), 'it says where to join');
+    return result.stdout.trim();
+  };
+  passed('the first machine is a cluster of one');
+
+  // ----------------------------------------------------------- joining
+  const second = token();
+  // By the private address; other ports; IPv6 among its own addresses.
+  Object.assign(two, { port: 8443, args: ['--private-ip', at('private', 12), '--public-ip', `${at('public', 12)},${six(12)}`, '--port', '8443', '--cluster-port', '8444'] });
+  two.start([...two.args, '--join', at('private', 11), '--token', second]);
+  await two.ready();
+  // The first address is dead, the second one IPv6 with a port, and it leads
+  // to a member that has no database of its own.
+  const third = token();
+  three.args = ['--public-ip', at('public', 13)];
+  three.start([...three.args, '--join', `${at('private', 11)},[${six(12)}]:8444`, '--token', third]);
+  const joined = await three.ready();
+  assert.equal(joined.members.length, 3);
+  assert.equal(JSON.parse(three.must('docker', 'container', 'inspect', '--format', '{{json .Config.Env}}', 'ferry-cluster-ferry')).filter(pair => pair === 'FERRY_STANDBY=true').length, 1);
+  for (const machine of [two, three]) {
+    assert.notEqual(machine.exec('docker', 'container', 'inspect', 'ferry-cluster-database').status, 0, 'one database only');
+    assert.equal(machine.exec('sh', '-c', 'grep -r PRIVATE /var/lib/ferry-cluster/cluster/node.json | grep -c ca_key').stdout.trim(), '0', 'the CA key stays where it is');
+  }
+  passed('a second and a third machine join, by private, public and IPv6 addresses');
+
+  await until(() => {
+    const { members } = one.status().node;
+    const ways = new Map(members.flatMap(from => from.paths.map(path => [`${from.name.split('-')[1]} ${path.address}`, !path.error])));
+    // Every address of every other member, from both sides: 11 has two, 12 three, 13 one.
+    return members.every(member => member.online) && ways.size === 3 + 1 + 2 + 1 + 2 + 3
+      && ways.get(`11 ${at('private', 12)}:8444`) && ways.get(`12 ${at('public', 13)}:7443`) && ways.get(`13 ${at('public', 11)}:7443`)
+      && ways.get(`13 ${at('private', 11)}:7443`) === false;
+  }, 'every way is reported, also the dead ones', 60);
+  passed('what reaches what is known, way by way');
+
+  // ------------------------------------------------- those who may not
+  await until(() => other.exec('docker', 'version').status === 0, 'Docker runs in the fourth', 60);
+  const attempt = (secret, ...addresses) => {
+    const result = other.exec('timeout', '60', 'ferry', 'cluster', 'start', '--foreground', '--public-ip', at('public', 14), '--join', addresses.join(','), '--token', secret);
+    assert(![0, 124].includes(result.status), `it must be refused: ${result.stdout}`);
+    assert.notEqual(other.exec('test', '-e', '/var/lib/ferry-cluster/cluster/node.json').status, 0);
+    return result.stderr;
+  };
+  assert.match(attempt(second, at('public', 11)), /另一台主机/);
+  const late = token();
+  one.must('docker', 'exec', 'ferry-cluster-database', 'psql', '-U', 'postgres', '-d', 'ferry', '-c', 'update cluster_tokens set expires_at = 1 where used_at = 0');
+  assert.match(attempt(late, at('public', 11)), /过期/);
+  const good = token();
+  assert.match(attempt(`${'0'.repeat(64)}.${good.split('.')[1]}`, at('public', 11)), /不是令牌所属的集群/);
+  assert.match(attempt(`${good.split('.')[0]}.${'0'.repeat(64)}`, at('public', 11)), /不认识/);
+  // Somebody else at the address: hears nothing at all.
+  const openssl = spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=impostor', '-addext', 'subjectAltName=DNS:member.ferry.internal', '-keyout', join(work, 'key.pem'), '-out', join(work, 'cert.pem')], { encoding: 'utf8' });
+  assert.equal(openssl.status, 0, openssl.stderr);
+  let heard = 0, called = 0;
+  impostor = createTlsServer({ key: await readFile(join(work, 'key.pem')), cert: await readFile(join(work, 'cert.pem')), ALPNProtocols: ['ferry-enroll'] }, socket => { socket.on('data', data => { heard += data.length; }).on('error', () => {}); });
+  impostor.on('connection', () => { called++; }).on('tlsClientError', () => {});
+  await new Promise(done => impostor.listen(0, '0.0.0.0', done));
+  // Not spawnSync: the impostor lives in this process.
+  const fooled = await new Promise(done => {
+    const child = spawn('docker', ['exec', other.name, 'timeout', '60', 'ferry', 'cluster', 'start', '--foreground', '--public-ip', at('public', 14), '--join', `${at('public', 1)}:${impostor.address().port}`, '--token', good]);
+    let text = '';
+    child.stderr.on('data', data => { text += data; });
+    child.once('close', status => done({ status, text }));
+  });
+  assert(![0, 124].includes(fooled.status) && called > 0, fooled.text);
+  assert.equal(heard, 0, 'the token was not shown to it');
+  passed('used, expired and foreign tokens and an impostor are refused');
+
+  // --------------------------------------------- one Ferry behind them
+  const link = one.must('cat', '/var/lib/ferry-cluster/setup-link');
+  let { cookies } = await two.ok('POST', '/api/setup', { ...person, token: link.split('#setup=')[1] });
+  const workspace = (await three.ok('POST', '/api/workspaces', { name: 'First', slug: `first-${id}` }, cookies)).json.id;
+  const nodes = await until(async () => {
+    const { items } = (await one.ok('GET', `/api/workspaces/${workspace}/nodes`, undefined, cookies)).json;
+    return items.length === 3 && items.every(node => node.state === 'online') && items;
+  }, 'all three are hosts of the first workspace', 90);
+  const command = async (via, machine, session) => {
+    const node = nodes.find(node => node.name === machine.name);
+    const answer = await via.ok('POST', `/api/workspaces/${workspace}/nodes/${node.id}/commands`, { command: 'hostname', timeout_seconds: 20 }, session);
+    assert(answer.text.includes(machine.name), answer.text);
+  };
+  await command(two, three, cookies);
+  await command(three, one, cookies);
+  assert.equal((await two.send('POST', '/api/internal/cluster/tokens', { minutes: 5 })).status, 404, 'not for browsers');
+  passed('each serves the pages, and all are hosts that run commands');
+
+  // --------------------------------------------------------- certificates
+  const before = await three.shown();
+  const server = three.must('docker', 'container', 'inspect', '--format', '{{.State.StartedAt}}', 'ferry-cluster-ferry');
+  assert.equal(three.ferry('renew-certificates').status, 0);
+  assert.notEqual(await three.shown(), before, 'new visitors see the new one');
+  await command(two, three, cookies);
+  assert.equal(three.must('docker', 'container', 'inspect', '--format', '{{.State.StartedAt}}', 'ferry-cluster-ferry'), server, 'nothing was restarted');
+  passed('a certificate is renewed while everything goes on');
+
+  // ------------------------------------------------- restart and loss
+  // From here on the services start without --join, as after an installation.
+  two.start(two.args);
+  three.start(three.args);
+  docker('restart', '--time', '20', one.name, two.name, three.name);
+  await Promise.all([one, two, three].map(machine => machine.ready()));
+  cookies = await until(() => login(three), 'the pages are back', 60);
+  await until(() => command(one, three, cookies).then(() => true), 'commands work again', 90);
+  passed('all machines restart and find each other');
+
+  docker('stop', '--time', '20', two.name);
+  docker('restart', '--time', '20', three.name);
+  await three.ready();
+  await until(async () => command(three, three, await login(three)).then(() => true), 'it does not need the one it joined through', 90);
+  passed('the machine that was joined through is gone, and nothing else is');
+
+  docker('start', two.name);
+  await two.ready();
+  await until(() => login(two), 'the second is back', 60);
+  const gone = one.status().node.members.find(member => member.name === two.name).id;
+  assert.equal(one.ferry('remove', gone).status, 0);
+  await until(async () => (await two.send('GET', '/api/ready')).status === 502, 'its way in is closed', 10);
+  await until(() => two.status().node.membership.state === 'refused', 'it is told', 60);
+  assert.equal(three.status().node.members.length, 2);
+  await login(three);
+  assert.notEqual(one.ferry('remove', one.status().node.id).status, 0, 'not the one with the data');
+  passed('a removed member is cut off at once');
+
+  three.stop();
+  const input = spawnSync('docker', ['exec', '--interactive', three.name, 'sh', '-c', 'cat > /recovery.json'], { input: recovery, encoding: 'utf8' });
+  assert.equal(input.status, 0);
+  assert.notEqual(three.ferry('renew-certificates').status, 0, 'alone it has no key to sign with');
+  const offline = three.ferry('renew-certificates', '--recovery', '/recovery.json');
+  assert.equal(offline.status, 0, offline.stderr);
+  three.start(three.args);
+  await three.ready();
+  assert(offline.stdout.includes(await three.shown()), 'the one that was printed');
+  await login(three);
+  passed('after a long absence the recovery file is enough');
+} catch (error) {
+  failed = true;
+  for (const machine of machines) {
+    for (const file of ['ferry.log', 'dockerd.log']) {
+      const { stdout } = machine.exec('tail', '-n', file === 'ferry.log' ? '40' : '8', `/var/log/${file}`);
+      console.error(`--- ${machine.name} ${file}\n${stdout}`);
+    }
+    const { stdout, stderr } = machine.exec('docker', 'logs', '--tail', '30', 'ferry-cluster-ferry');
+    console.error(`--- ${machine.name} server\n${stdout}${stderr}`);
+  }
+  throw error;
+} finally {
+  impostor?.close();
+  if (!failed || !process.env.FERRY_TEST_KEEP) {
+    run('rm', '--force', '--volumes', registry, ...[one, two, three, other].map(machine => machine.name));
+    for (const net of Object.values(nets)) run('network', 'rm', net.name);
+    run('image', 'rm', '--force', `machine-${id}`);
+  }
+  await rm(work, { recursive: true, force: true });
+}

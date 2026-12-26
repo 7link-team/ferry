@@ -614,6 +614,11 @@ jobs:
         run: >-
           python3 .github/scripts/annotate-failures.py --run
           sudo env "PATH=$PATH" node e2e/cluster/test-cluster-start.mjs
+      - name: Three machines become one cluster
+        if: matrix.harness == 'runner' && matrix.round == 'all'
+        run: >-
+          python3 .github/scripts/annotate-failures.py --run
+          sudo env "PATH=$PATH" node e2e/cluster/test-cluster-join.mjs
       - name: Pipeline environments and classification acceptance
         if: matrix.harness == 'pipelines'
         run: python3 e2e/pipelines/test-pipeline-classification.py

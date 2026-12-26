@@ -1,0 +1,314 @@
+use super::*;
+use crate::{agents::tests::setup, entities::hosts};
+use ferry_protocol::cluster::certificates::{
+    create_authority, create_key, public_key, secret as random, sign, verify,
+};
+use sea_orm::PaginatorTrait;
+
+struct Host {
+    key: String,
+    applicant: Applicant,
+}
+
+fn host(address: &str) -> Host {
+    let key = create_key().unwrap();
+    Host {
+        applicant: Applicant {
+            name: format!("host {address}"),
+            place: Place {
+                private: vec![address.parse().unwrap()],
+                public: vec![],
+                port: 443,
+                cluster_port: 7443,
+            },
+            domain: None,
+            public_key: public_key(&key).unwrap(),
+            host_token: Secret(random().unwrap()),
+        },
+        key,
+    }
+}
+
+impl Host {
+    fn ask(&self, token: &str, clock: i64) -> SignedJoin {
+        let request = serde_json::to_string(&Join {
+            token: Secret(token.into()),
+            clock,
+            node: self.applicant.clone(),
+        })
+        .unwrap();
+        let nonce = random().unwrap();
+        let signature = sign(&self.key, &SignedJoin::message(&nonce, &request)).unwrap();
+        SignedJoin {
+            nonce,
+            request: Secret(request),
+            signature,
+        }
+    }
+}
+
+async fn first(s: &AppState) -> (Host, Identity) {
+    workspaces::Entity::delete_many().exec(&s.db).await.unwrap();
+    let authority = create_authority("c-1").unwrap();
+    let host = host("10.0.0.1");
+    let body = Register {
+        cluster_id: "c-1".into(),
+        ca: authority.certificate,
+        ca_key: Secret(authority.key),
+        node: host.applicant.clone(),
+    };
+    let answer = register(State(s.clone()), NodeProgram, Json(body.clone())).await;
+    let identity = answer.unwrap().0;
+    // With every start again.
+    let answer = register(State(s.clone()), NodeProgram, Json(body.clone())).await;
+    assert_eq!(answer.unwrap().0, identity);
+    let mut foreign = body;
+    foreign.cluster_id = "c-2".into();
+    let answer = register(State(s.clone()), NodeProgram, Json(foreign)).await;
+    assert_eq!(answer.unwrap_err().0, StatusCode::CONFLICT);
+    (host, identity)
+}
+
+async fn token(s: &AppState, minutes: u32) -> String {
+    let body = NewToken { minutes };
+    let answer = create_token(State(s.clone()), NodeProgram, Json(body)).await;
+    answer.unwrap().0.secret.0
+}
+
+async fn members(s: &AppState, id: &str, version: i64) -> Synced {
+    let body = Sync {
+        id: id.into(),
+        serial: "aa".into(),
+        paths: vec![],
+        version,
+    };
+    sync(State(s.clone()), NodeProgram, Json(body))
+        .await
+        .unwrap()
+        .0
+}
+
+#[test]
+fn only_the_holder_of_the_master_key_is_a_node_program() {
+    let secret = internal_secret("key");
+    assert!(allowed(Some(&secret), Some(&secret)));
+    assert!(!allowed(Some(&secret), Some(&internal_secret("other"))));
+    assert!(!allowed(Some(&secret), None));
+    assert!(!allowed(None, Some(&secret)), "no cluster, nobody");
+    assert!(!allowed(None, None));
+}
+
+#[tokio::test]
+async fn a_token_takes_in_one_key_and_answers_it_again() {
+    let (_dir, s) = setup().await;
+    first(&s).await;
+    let now = db::now();
+    let secret = token(&s, 60).await;
+    let new = host("10.0.0.2");
+    let accepted = decide(&s, &new.ask(&secret, now), now)
+        .await
+        .unwrap()
+        .unwrap();
+    let again = decide(&s, &new.ask(&secret, now), now)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(accepted, again, "a lost answer can be fetched");
+    assert_eq!(active(&s.db).await.unwrap().len(), 2);
+
+    let other = host("10.0.0.3");
+    let answer = decide(&s, &other.ask(&secret, now), now).await.unwrap();
+    assert_eq!(answer, Err(Refused::UsedToken));
+
+    // A day after it has expired the key may still ask, then not any more.
+    let late = now + 3_600_000 + RETRY_MS - 1000;
+    let answer = decide(&s, &new.ask(&secret, late), late).await.unwrap();
+    assert_eq!(answer.unwrap(), accepted);
+    let answer = decide(&s, &new.ask(&secret, late + 2000), late + 2000).await;
+    assert_eq!(answer.unwrap(), Err(Refused::ExpiredToken));
+}
+
+#[tokio::test]
+async fn what_is_wrong_with_a_request_is_said_and_uses_nothing_up() {
+    let (_dir, s) = setup().await;
+    first(&s).await;
+    let now = db::now();
+    let secret = token(&s, 60).await;
+    let new = host("10.0.0.2");
+    let refused =
+        async |signed: SignedJoin, at: i64| decide(&s, &signed, at).await.unwrap().unwrap_err();
+
+    assert_eq!(
+        refused(new.ask(&random().unwrap(), now), now).await,
+        Refused::UnknownToken
+    );
+    let late = now + 3_660_000;
+    assert_eq!(
+        refused(new.ask(&secret, late), late).await,
+        Refused::ExpiredToken
+    );
+    assert_eq!(
+        refused(new.ask(&secret, now + 31_000), now).await,
+        Refused::Clock { ahead: 31_000 }
+    );
+    assert_eq!(
+        refused(new.ask(&secret, now - 31_000), now).await,
+        Refused::Clock { ahead: -31_000 }
+    );
+
+    // Somebody else's request, a request of another attempt, a changed one.
+    let mut stolen = new.ask(&secret, now);
+    stolen.signature = host("10.0.0.2").ask(&secret, now).signature;
+    assert_eq!(refused(stolen, now).await, Refused::BadSignature);
+    let mut replayed = new.ask(&secret, now);
+    replayed.nonce = random().unwrap();
+    assert_eq!(refused(replayed, now).await, Refused::BadSignature);
+    let mut changed = new.ask(&secret, now);
+    changed.request.0 = changed.request.0.replace("10.0.0.2", "10.0.0.9");
+    assert_eq!(refused(changed, now).await, Refused::BadSignature);
+
+    assert!(matches!(
+        refused(host("10.0.0.1").ask(&secret, now), now).await,
+        Refused::AddressTaken { .. }
+    ));
+    assert!(matches!(
+        refused(host("127.0.0.1").ask(&secret, now), now).await,
+        Refused::Invalid { .. }
+    ));
+    decide(&s, &new.ask(&secret, now), now)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_certificate_belongs_to_the_key_and_names_the_member() {
+    let (_dir, s) = setup().await;
+    let (host, identity) = first(&s).await;
+    let body = Renew {
+        id: identity.id.clone(),
+        public_key: host.applicant.public_key.clone(),
+    };
+    let renewed = renew(State(s.clone()), NodeProgram, Json(body))
+        .await
+        .unwrap()
+        .0;
+    assert_ne!(renewed.serial, identity.issued.serial);
+    assert!(renewed.valid_until >= identity.issued.valid_until);
+    let body = Renew {
+        id: identity.id.clone(),
+        public_key: public_key(&create_key().unwrap()).unwrap(),
+    };
+    assert!(
+        renew(State(s.clone()), NodeProgram, Json(body))
+            .await
+            .is_err()
+    );
+    assert!(verify(
+        &host.applicant.public_key,
+        b"x",
+        &sign(&host.key, b"x").unwrap()
+    ));
+    let node = &active(&s.db).await.unwrap()[0];
+    assert_eq!(node.certificate_serial, renewed.serial);
+}
+
+#[tokio::test]
+async fn a_removed_member_is_told_so_and_everybody_else_hears_of_it() {
+    let (_dir, s) = setup().await;
+    let (_, own) = first(&s).await;
+    let now = db::now();
+    let secret = token(&s, 60).await;
+    let new = host("10.0.0.2");
+    let joined = decide(&s, &new.ask(&secret, now), now)
+        .await
+        .unwrap()
+        .unwrap();
+    let Synced::Members(list) = members(&s, &own.id, 0).await else {
+        panic!("a member");
+    };
+    assert_eq!(list.active.len(), 2);
+    assert!(list.denied.is_empty());
+
+    // The list is asked for before, and answered because of the removal.
+    let waiting = {
+        let (s, id) = (s.clone(), own.id.clone());
+        tokio::spawn(async move { members(&s, &id, list.version).await })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!waiting.is_finished());
+    let gone = |id: &str| Json(Remove { id: id.into() });
+    let kept = remove(State(s.clone()), NodeProgram, gone(&own.id)).await;
+    assert_eq!(kept.unwrap_err().0, StatusCode::CONFLICT, "it has the data");
+    for _ in 0..2 {
+        remove(State(s.clone()), NodeProgram, gone(&joined.id))
+            .await
+            .unwrap();
+    }
+    let news = tokio::time::timeout(Duration::from_secs(5), waiting).await;
+    let Synced::Members(list) = news.unwrap().unwrap() else {
+        panic!("a member");
+    };
+    assert_eq!(list.active.len(), 1);
+    assert_eq!(list.denied, [joined.issued.serial]);
+    assert!(matches!(members(&s, &joined.id, 0).await, Synced::Removed));
+    let answer = decide(&s, &new.ask(&secret, now), now).await.unwrap();
+    assert_eq!(
+        answer,
+        Err(Refused::Removed),
+        "its token does not bring it back"
+    );
+    // The address is free for another one.
+    let secret = token(&s, 60).await;
+    decide(&s, &host("10.0.0.2").ask(&secret, now), now)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn members_become_hosts_of_the_first_workspace_whenever_it_appears() {
+    let (_dir, s) = setup().await;
+    hosts::Entity::delete_many().exec(&s.db).await.unwrap();
+    first(&s).await;
+    let now = db::now();
+    let join = async |address: &str| {
+        let secret = token(&s, 60).await;
+        decide(&s, &host(address).ask(&secret, now), now)
+            .await
+            .unwrap()
+            .unwrap();
+    };
+    join("10.0.0.2").await;
+    assert_eq!(hosts::Entity::find().count(&s.db).await.unwrap(), 0);
+    let user = Id::from(1);
+    let workspace = async |slug: &str| {
+        let body = serde_json::json!({"name": slug, "slug": slug});
+        let body = serde_json::from_value(body).unwrap();
+        let tx = s.db.begin().await.unwrap();
+        crate::accounts::platform::lock(&tx).await.unwrap();
+        crate::accounts::workspace::create_in(&s, user, body, &tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    };
+    tokio::join!(workspace("first-one"), join("10.0.0.3"));
+    workspace("second-one").await;
+    join("10.0.0.4").await;
+    let workspace = workspaces::Entity::find()
+        .filter(workspaces::Column::Slug.eq("first-one"))
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let hosts = hosts::Entity::find().all(&s.db).await.unwrap();
+    assert_eq!(hosts.len(), 4);
+    assert!(hosts.iter().all(|host| host.workspace_id == workspace.id));
+    assert!(
+        active(&s.db)
+            .await
+            .unwrap()
+            .iter()
+            .all(|node| node.host_id > 0)
+    );
+}

@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-ferry-protocol.workspace = true
+ferry-protocol = { workspace = true, features = ["certificates"] }
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
@@ -26,9 +26,6 @@ hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
-# Building and signing X.509 is not something to write by hand, and rustls only
-# reads certificates. With ring, like the rest of the tree.
-rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 futures-util = "0.3"

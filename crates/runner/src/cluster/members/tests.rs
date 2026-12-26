@@ -1,0 +1,408 @@
+use super::*;
+use crate::cluster::{
+    channel::{self, Offer, Purpose},
+    node_tests::node,
+};
+use axum::{Json, Router, routing::post};
+use ferry_protocol::cluster::{
+    certificates::{Authority, create_authority, issue},
+    members::{INTERNAL, Member, Members},
+};
+use std::{net::SocketAddr, path::Path, sync::Mutex};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
+
+const TICK: Duration = Duration::from_millis(1);
+
+/// Several hosts on this one, each with its cluster port, and a database
+/// that sends everything back.
+struct Lab {
+    authority: Authority,
+    members: Members,
+    hosts: Vec<Host>,
+}
+
+struct Host {
+    _dir: tempfile::TempDir,
+    store: Arc<Store>,
+    peers: Arc<Peers>,
+    listener: Option<TcpListener>,
+    serving: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Lab {
+    async fn new(count: usize) -> Self {
+        let authority = create_authority("c-1").unwrap();
+        let mut lab = Self {
+            authority,
+            members: Members {
+                version: 1,
+                ..Default::default()
+            },
+            hosts: vec![],
+        };
+        for index in 0..count {
+            lab.add(index).await;
+        }
+        for host in &mut lab.hosts {
+            host.store.update_members(lab.members.clone()).unwrap();
+            host.serve(database().await);
+        }
+        lab
+    }
+
+    async fn add(&mut self, index: usize) {
+        let role = match index {
+            0 => MemberRole::Database,
+            _ => MemberRole::Server,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let node = node(&self.authority, &index.to_string(), role, at);
+        self.members.active.push(Member {
+            id: node.id.clone(),
+            name: format!("host-{index}"),
+            place: node.arguments.place(),
+            role,
+            serial: node.certificates.serial.clone(),
+            online: true,
+            paths: vec![],
+        });
+        let store = Arc::new(Store::create(dir.path(), node).unwrap());
+        self.hosts.push(Host {
+            _dir: dir,
+            peers: Peers::new(store.clone()),
+            store,
+            listener: Some(listener),
+            serving: None,
+        });
+    }
+
+    fn announce(&mut self, change: impl FnOnce(&mut Members)) {
+        change(&mut self.members);
+        self.members.version += 1;
+        for host in &self.hosts {
+            host.store.update_members(self.members.clone()).unwrap();
+        }
+    }
+}
+
+impl Host {
+    fn serve(&mut self, database: SocketAddr) {
+        let (gate, open) = watch::channel(Some(database));
+        let offer = Offer {
+            store: self.store.clone(),
+            server: Arc::new(Upstream::fixed(database, &self.store)),
+            database: open,
+        };
+        let listener = self.listener.take().unwrap();
+        self.serving = Some(tokio::spawn(async move {
+            let _gate = gate;
+            let _ = channel::serve(listener, Arc::new(offer)).await;
+        }));
+    }
+}
+
+async fn database() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let (mut read, mut write) = stream.split();
+                let _ = tokio::io::copy(&mut read, &mut write).await;
+            });
+        }
+    });
+    address
+}
+
+async fn echo(stream: &mut (impl AsyncReadExt + AsyncWriteExt + Unpin)) -> bool {
+    let mut answer = [0; 5];
+    stream.write_all(b"query").await.is_ok()
+        && stream.flush().await.is_ok()
+        && stream.read_exact(&mut answer).await.is_ok()
+        && &answer == b"query"
+}
+
+#[tokio::test]
+async fn members_reach_the_database_and_the_server_of_the_first_host() {
+    let lab = Lab::new(3).await;
+    for host in &lab.hosts[1..] {
+        for purpose in [Purpose::Database, Purpose::Server] {
+            assert!(echo(&mut host.peers.dial(purpose).await.unwrap()).await);
+        }
+    }
+    // A host without either offers neither.
+    let other = &lab.members.active[2];
+    let mut stream = lab.hosts[1]
+        .peers
+        .dial_member(other, Purpose::Database)
+        .await
+        .unwrap();
+    assert!(!echo(&mut stream).await);
+}
+
+#[tokio::test]
+async fn a_removed_member_loses_what_it_has_and_gets_nothing_new() {
+    let mut lab = Lab::new(3).await;
+    let mut gone = lab.hosts[1].peers.dial(Purpose::Database).await.unwrap();
+    let mut stays = lab.hosts[2].peers.dial(Purpose::Database).await.unwrap();
+    assert!(echo(&mut gone).await && echo(&mut stays).await);
+    // Only told to the others: the removed one may not listen any more.
+    let (removed, peers) = (lab.hosts[1].store.get(), lab.hosts[1].peers.clone());
+    let kept = lab.hosts.remove(1);
+    lab.announce(|members| {
+        members.active.remove(1);
+        members.denied.push(removed.certificates.serial.clone());
+    });
+    let ended = tokio::time::timeout(Duration::from_secs(5), gone.read(&mut [0; 1])).await;
+    assert!(
+        matches!(ended.unwrap(), Ok(0) | Err(_)),
+        "its connection ends"
+    );
+    assert!(echo(&mut stays).await, "the others' do not");
+    let mut again = peers.dial(Purpose::Database).await.unwrap();
+    assert!(!echo(&mut again).await);
+    look_around(kept.store.clone(), peers, None).await;
+    assert!(kept.store.get().removed, "it hears why");
+}
+
+#[tokio::test]
+async fn a_stopped_certificate_is_refused_even_for_a_member() {
+    let mut lab = Lab::new(2).await;
+    let serial = lab.hosts[1].store.get().certificates.serial;
+    assert!(echo(&mut lab.hosts[1].peers.dial(Purpose::Database).await.unwrap()).await);
+    lab.announce(|members| members.denied.push(serial));
+    let mut stream = lab.hosts[1].peers.dial(Purpose::Database).await.unwrap();
+    assert!(!echo(&mut stream).await);
+    // Its renewed one is another one.
+    lab.hosts[1].store.renew_alone(None).unwrap();
+    assert!(echo(&mut lab.hosts[1].peers.dial(Purpose::Database).await.unwrap()).await);
+}
+
+#[tokio::test]
+async fn open_connections_survive_a_renewal_on_both_sides() {
+    let lab = Lab::new(2).await;
+    let mut open = lab.hosts[1].peers.dial(Purpose::Database).await.unwrap();
+    assert!(echo(&mut open).await);
+    for host in &lab.hosts {
+        host.store.renew_alone(None).unwrap();
+    }
+    assert!(echo(&mut open).await);
+    assert!(echo(&mut lab.hosts[1].peers.dial(Purpose::Database).await.unwrap()).await);
+}
+
+#[tokio::test]
+async fn a_dead_address_is_passed_over_and_a_better_one_taken_up_again() {
+    let mut lab = Lab::new(2).await;
+    let good = lab.members.active[0].place.addresses().next().unwrap();
+    // The preferred address is one where nobody listens, for now.
+    let free = TcpListener::bind("127.0.0.2:0").await.unwrap();
+    drop(free);
+    lab.announce(|members| {
+        let place = &mut members.active[0].place;
+        place.public = place.private.clone();
+        place.private = vec!["127.0.0.2".parse().unwrap()];
+    });
+    let peers = lab.hosts[1].peers.clone();
+    assert!(echo(&mut peers.dial(Purpose::Database).await.unwrap()).await);
+    peers.check().await;
+    let paths = peers.paths().borrow().clone();
+    assert_eq!(paths.len(), 2, "one result for every way");
+    assert!(paths[0].error.is_some() && paths[1].error.is_none());
+    assert_eq!(paths[1].address, good);
+
+    // Now somebody does, on the same port of the better address.
+    let better = TcpListener::bind(paths[0].address).await.unwrap();
+    let database = database().await;
+    lab.hosts[0].listener = Some(better);
+    let first = lab.hosts[0].serving.take();
+    lab.hosts[0].serve(database);
+    peers.check().await;
+    first.unwrap().abort();
+    assert!(
+        peers
+            .paths()
+            .borrow()
+            .iter()
+            .all(|path| path.error.is_none())
+    );
+    assert!(echo(&mut peers.dial(Purpose::Database).await.unwrap()).await);
+}
+
+/// The address leads somewhere, but not to the member it is said to be.
+#[tokio::test]
+async fn another_member_at_the_address_is_not_taken_for_the_right_one() {
+    let mut lab = Lab::new(3).await;
+    let wrong = lab.members.active[2].place.clone();
+    lab.announce(|members| members.active[0].place = wrong);
+    let error = lab.hosts[1]
+        .peers
+        .dial(Purpose::Database)
+        .await
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("host-0"), "{error}");
+}
+
+/// The server's side of a report, as far as this one can tell.
+#[derive(Default)]
+struct Answers {
+    calls: Vec<String>,
+    next: Vec<Synced>,
+}
+
+async fn server(authority: Authority, answers: Arc<Mutex<Answers>>) -> SocketAddr {
+    let note = answers.clone();
+    let sync = move |Json(report): Json<Sync>| async move {
+        let mut answers = note.lock().unwrap();
+        answers
+            .calls
+            .push(format!("sync {} {}", report.id, report.version));
+        Json(match answers.next.len() {
+            0 => Synced::Members(Members {
+                version: report.version,
+                ..Default::default()
+            }),
+            _ => answers.next.remove(0),
+        })
+    };
+    let note = answers.clone();
+    let signer = authority.clone();
+    let register = move |Json(body): Json<Register>| async move {
+        note.lock().unwrap().calls.push("register".into());
+        let names = vec!["127.0.0.1".to_owned()];
+        let key = body.node.public_key;
+        let issued = issue(&body.cluster_id, &signer, &key, Some("41"), names, 365);
+        Json(Identity {
+            id: "41".into(),
+            issued: issued.unwrap(),
+        })
+    };
+    let note = answers;
+    let renew = move |Json(body): Json<Renew>| async move {
+        note.lock()
+            .unwrap()
+            .calls
+            .push(format!("renew {}", body.id));
+        let names = vec!["127.0.0.1".to_owned()];
+        let id = Some(body.id.as_str());
+        Json(issue("c-1", &authority, &body.public_key, id, names, 365).unwrap())
+    };
+    let app = Router::new()
+        .route(&format!("{INTERNAL}/sync"), post(sync))
+        .route(&format!("{INTERNAL}/register"), post(register))
+        .route(&format!("{INTERNAL}/renew"), post(renew));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    address
+}
+
+async fn alone(
+    dir: &Path,
+    id: &str,
+    role: MemberRole,
+) -> (Arc<Store>, Arc<Mutex<Answers>>, Upstream) {
+    let authority = create_authority("c-1").unwrap();
+    let at = "127.0.0.1:7443".parse().unwrap();
+    let store = Arc::new(Store::create(dir, node(&authority, id, role, at)).unwrap());
+    let answers = Arc::new(Mutex::new(Answers::default()));
+    let address = server(authority, answers.clone()).await;
+    let upstream = Upstream::fixed(address, &store);
+    (store, answers, upstream)
+}
+
+#[tokio::test]
+async fn the_first_host_registers_once_and_keeps_the_list_it_gets() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, answers, server) = alone(dir.path(), "", MemberRole::Database).await;
+    let peers = Peers::new(store.clone());
+    assert!(step(&store, &server, &peers).await.unwrap());
+    assert_eq!(store.get().id, "41");
+    let list = Members {
+        version: 5,
+        denied: vec!["aa".into()],
+        ..Default::default()
+    };
+    answers
+        .lock()
+        .unwrap()
+        .next
+        .push(Synced::Members(list.clone()));
+    assert!(step(&store, &server, &peers).await.unwrap());
+    let kept = Store::load(dir.path()).unwrap().unwrap().get();
+    assert_eq!(
+        (kept.id.as_str(), &kept.members),
+        ("41", &list),
+        "after a restart too"
+    );
+    step(&store, &server, &peers).await.unwrap();
+    // A database from before the registration: it is done again.
+    answers.lock().unwrap().next.push(Synced::Removed);
+    assert!(step(&store, &server, &peers).await.unwrap());
+    assert!(step(&store, &server, &peers).await.unwrap());
+    let calls = answers.lock().unwrap().calls.join(",");
+    assert_eq!(calls, "register,sync 41 0,sync 41 5,sync 41 5,register");
+}
+
+#[tokio::test]
+async fn a_removed_host_stops_asking_also_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, answers, server) = alone(dir.path(), "7", MemberRole::Server).await;
+    answers.lock().unwrap().next.push(Synced::Removed);
+    let (health, seen) = watch::channel(Health::Waiting(String::new()));
+    let (server, peers) = (Arc::new(server), Peers::new(store.clone()));
+    keep(store, server.clone(), peers.clone(), health.clone(), TICK).await;
+    assert!(matches!(&*seen.borrow(), Health::Refused(why) if why.contains("移出")));
+    let again = Arc::new(Store::load(dir.path()).unwrap().unwrap());
+    keep(again, server, peers, health, TICK).await;
+    assert_eq!(answers.lock().unwrap().calls.len(), 1);
+}
+
+#[tokio::test]
+async fn a_certificate_is_renewed_long_before_it_ends() {
+    let day = 24 * 3_600_000;
+    assert!(due(0, 0), "one of unknown end");
+    assert!(!due(365 * day, 0) && !due(121 * day, 0));
+    assert!(due(119 * day, 0) && due(-day, 0));
+
+    let dir = tempfile::tempdir().unwrap();
+    let (store, answers, server) = alone(dir.path(), "7", MemberRole::Server).await;
+    let before = store.get().certificates;
+    store
+        .update(|node| node.certificates.valid_until = now() + 100 * day)
+        .unwrap();
+    let peers = Peers::new(store.clone());
+    for _ in 0..2 {
+        step(&store, &server, &peers).await.unwrap();
+    }
+    assert_ne!(store.get().certificates.serial, before.serial);
+    let calls = answers.lock().unwrap().calls.join(",");
+    assert_eq!(calls, "renew 7,sync 7 0,sync 7 0", "once is enough");
+}
+
+#[tokio::test]
+async fn an_old_server_is_named_as_the_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new({
+        let authority = create_authority("c-1").unwrap();
+        let at = "127.0.0.1:7443".parse().unwrap();
+        Store::create(dir.path(), node(&authority, "", MemberRole::Database, at)).unwrap()
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, Router::new()).await });
+    let server = Arc::new(Upstream::fixed(address, &store));
+    let (health, mut seen) = watch::channel(Health::Waiting(String::new()));
+    let keeping = tokio::spawn(keep(store.clone(), server, Peers::new(store), health, TICK));
+    let refused =
+        |health: &Health| matches!(health, Health::Refused(why) if why.contains("--image"));
+    let waited = tokio::time::timeout(Duration::from_secs(5), seen.wait_for(refused)).await;
+    assert!(waited.is_ok());
+    keeping.abort();
+}

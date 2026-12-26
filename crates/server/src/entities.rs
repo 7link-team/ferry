@@ -653,6 +653,90 @@ pub mod platform_state {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+pub mod cluster_info {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "cluster_info")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub cluster_id: String,
+        #[sea_orm(column_type = "Text")]
+        pub ca_certificate: String,
+        #[sea_orm(column_type = "Text")]
+        pub spec: String,
+        pub version: i64,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod cluster_nodes {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "cluster_nodes")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub name: String,
+        pub role: String,
+        pub state: String,
+        #[sea_orm(column_type = "Text")]
+        pub place: String,
+        pub domain: String,
+        pub public_key: String,
+        #[sea_orm(column_type = "Text")]
+        pub certificate: String,
+        pub certificate_serial: String,
+        pub certificate_until: i64,
+        #[sea_orm(column_type = "Text")]
+        pub host_token: String,
+        pub host_id: i64,
+        #[sea_orm(column_type = "Text")]
+        pub paths: String,
+        pub seen_at: i64,
+        pub seen_by: i64,
+        pub removed_at: i64,
+        pub removed_by: i64,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod cluster_tokens {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "cluster_tokens")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub token_hash: String,
+        pub public_key: String,
+        pub node_id: i64,
+        pub expires_at: i64,
+        pub expires_by: i64,
+        pub used_at: i64,
+        pub used_by: i64,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 pub mod login_records {
     use sea_orm::entity::prelude::*;
     #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]

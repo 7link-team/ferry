@@ -93,6 +93,24 @@ pub async fn ready(State(s): State<AppState>) -> Response {
         .into_response()
 }
 
+/// Answers the probes and nothing else until the process is told to stop.
+pub async fn stand_by(
+    s: &AppState,
+    worker: &crate::worker::Worker,
+    listener: TcpListener,
+) -> anyhow::Result<()> {
+    tracing::info!(address = %listener.local_addr()?, worker = worker.id(), "Ferry 服务已就位，等待接手");
+    let app = axum::Router::new()
+        .route("/api/status", axum::routing::get(crate::status))
+        .route("/api/ready", axum::routing::get(ready))
+        .fallback(|| async { StatusCode::SERVICE_UNAVAILABLE })
+        .with_state(s.clone());
+    axum::serve(listener, app)
+        .with_graceful_shutdown(crate::shutdown())
+        .await?;
+    Ok(())
+}
+
 /// A listener whose open connections all fail once `close` turns true.
 /// axum's graceful shutdown waits for clients without limit.
 pub struct Closable {

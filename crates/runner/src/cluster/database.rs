@@ -4,6 +4,7 @@
 //! running and opens the gate while it answers.
 
 use super::{
+    channel::{Peers, Purpose},
     container::{self, Spec},
     executor::Halt,
     host::Host,
@@ -294,10 +295,34 @@ pub(super) async fn relay(
     }
 }
 
+/// Where this host's server finds the database.
+#[derive(Clone)]
+pub(super) enum Source {
+    Own(Gate),
+    /// On another host; that one's gate decides.
+    Elsewhere(Arc<Peers>),
+}
+
+impl Source {
+    pub(super) async fn serve(
+        &self,
+        mut client: impl AsyncRead + AsyncWrite + Unpin,
+    ) -> anyhow::Result<()> {
+        match self {
+            Self::Own(gate) => relay(client, gate.clone()).await,
+            Self::Elsewhere(peers) => {
+                let mut database = peers.dial(Purpose::Database).await?;
+                tokio::io::copy_bidirectional(&mut client, &mut database).await?;
+                Ok(())
+            }
+        }
+    }
+}
+
 /// Listens where the server's container has its database socket. A file
 /// rather than a port: no other container and no firewall comes in between.
 #[cfg(unix)]
-pub(super) fn listen(directory: &std::path::Path, gate: Gate) -> anyhow::Result<()> {
+pub(super) fn listen(directory: &std::path::Path, source: Source) -> anyhow::Result<()> {
     use std::os::unix::fs::{PermissionsExt, chown};
     let own = |path: &std::path::Path, mode| -> anyhow::Result<()> {
         chown(path, Some(0), Some(super::node::FERRY_USER))?;
@@ -316,9 +341,9 @@ pub(super) fn listen(directory: &std::path::Path, gate: Gate) -> anyhow::Result<
         loop {
             match listener.accept().await {
                 Ok((client, _)) => {
-                    let gate = gate.clone();
+                    let source = source.clone();
                     tokio::spawn(async move {
-                        if let Err(error) = relay(client, gate).await {
+                        if let Err(error) = source.serve(client).await {
                             tracing::debug!(%error, "数据库连接结束");
                         }
                     });

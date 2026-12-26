@@ -25,7 +25,7 @@ const CURRENT: &str = env!("CARGO_PKG_VERSION");
 /// The newest migration `OLDEST_COMPATIBLE` was reviewed against. A test fails
 /// when a migration is added, until both values are reconsidered.
 #[cfg(test)]
-const REVIEWED_MIGRATION: &str = "login_records_v1";
+const REVIEWED_MIGRATION: &str = "cluster_members_v1";
 /// The oldest build that can run beside this one on this build's schema, at
 /// every intermediate step of its migrations. Use the version being released
 /// when any migration changes or removes what the previous release relies on.

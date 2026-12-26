@@ -2,24 +2,35 @@
 //! this host. HTTP/1.1 on both sides, so that upgrades and streamed bodies
 //! pass through as they are.
 
-use super::certificates::Certificates;
+use super::{
+    certificates::Tls,
+    channel::{Peers, Purpose},
+    node::Store,
+};
 use anyhow::Context;
+use ferry_protocol::cluster::members::{INTERNAL, internal_secret};
 use futures_util::future::BoxFuture;
 use http_body_util::{BodyExt, Full, combinators::BoxBody};
 use hyper::{
     HeaderMap, Request, Response, StatusCode,
     body::{Bytes, Incoming},
+    client::conn::http1::SendRequest,
     header::{self, HeaderName, HeaderValue},
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
+use serde::{Serialize, de::DeserializeOwned};
 use std::{
     convert::Infallible,
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::net::{TcpListener, TcpStream};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::{TcpListener, TcpStream},
+    sync::watch,
+};
 use tokio_rustls::TlsAcceptor;
 
 type Body = BoxBody<Bytes, hyper::Error>;
@@ -28,34 +39,137 @@ type Lookup = Box<dyn Fn() -> BoxFuture<'static, anyhow::Result<SocketAddr>> + S
 const HANDSHAKE: Duration = Duration::from_secs(10);
 const HEADERS: Duration = Duration::from_secs(30);
 const CONNECT: Duration = Duration::from_secs(5);
+/// Above the time the server lets a report wait for news.
+const CALL: Duration = Duration::from_secs(25);
 
-/// The server on this host. Its container may come back with another address,
-/// which is looked up again whenever the known one does not answer.
+pub(super) trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
+
+/// The server that does the work: on this host, or on the one it is on.
 pub(super) struct Upstream {
-    lookup: Lookup,
-    known: Mutex<Option<SocketAddr>>,
+    way: Way,
+    /// Shown to the server by this program itself, never for a browser.
+    secret: String,
 }
 
+enum Way {
+    /// Its container may come back with another address, which is looked up
+    /// again whenever the known one does not answer.
+    Local {
+        lookup: Lookup,
+        known: Mutex<Option<SocketAddr>>,
+    },
+    Remote(Arc<Peers>),
+}
+
+/// An answer of the server that is not the one hoped for.
+#[derive(Debug)]
+pub(super) struct Failed {
+    pub(super) status: u16,
+    text: String,
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "服务端回答 {}：{}", self.status, self.text)
+    }
+}
+impl std::error::Error for Failed {}
+
 impl Upstream {
-    pub(super) fn new(lookup: Lookup) -> Self {
-        Self {
-            lookup,
-            known: Mutex::new(None),
-        }
+    pub(super) fn local(lookup: Lookup, store: &Store) -> Self {
+        let known = Mutex::new(None);
+        Self::by(Way::Local { lookup, known }, store)
     }
 
-    async fn connect(&self) -> anyhow::Result<TcpStream> {
-        let known = *self.known.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(address) = known
+    pub(super) fn remote(peers: Arc<Peers>, store: &Store) -> Self {
+        Self::by(Way::Remote(peers), store)
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixed(address: SocketAddr, store: &Store) -> Self {
+        let lookup = move || -> BoxFuture<'static, _> { Box::pin(async move { Ok(address) }) };
+        Self::local(Box::new(lookup), store)
+    }
+
+    fn by(way: Way, store: &Store) -> Self {
+        let secret = internal_secret(&store.get().master_key);
+        Self { way, secret }
+    }
+
+    pub(super) async fn connect(&self) -> anyhow::Result<Box<dyn Io>> {
+        let (lookup, known) = match &self.way {
+            Way::Remote(peers) => return Ok(Box::new(peers.dial(Purpose::Server).await?)),
+            Way::Local { lookup, known } => (lookup, known),
+        };
+        let address = *known.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(address) = address
             && let Ok(stream) = open(address).await
         {
-            return Ok(stream);
+            return Ok(Box::new(stream));
         }
-        let address = (self.lookup)().await?;
+        let address = lookup().await?;
         let stream = open(address).await?;
-        *self.known.lock().unwrap_or_else(|e| e.into_inner()) = Some(address);
-        Ok(stream)
+        *known.lock().unwrap_or_else(|e| e.into_inner()) = Some(address);
+        Ok(Box::new(stream))
     }
+
+    /// What anybody may ask the server.
+    pub(super) async fn get(&self, path: &str) -> anyhow::Result<serde_json::Value> {
+        let request = Request::get(path).header(header::HOST, "localhost");
+        self.ask(request.body(Full::default())?).await
+    }
+
+    /// Asks the server something as this program.
+    pub(super) async fn call<B: Serialize, A: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> anyhow::Result<A> {
+        let body = Full::new(Bytes::from(serde_json::to_vec(body)?));
+        let request = Request::post(format!("{INTERNAL}{path}"))
+            .header(header::HOST, "localhost")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", self.secret))
+            .header("x-ferry-request", "1")
+            .body(body)?;
+        self.ask(request).await
+    }
+
+    async fn ask<A: DeserializeOwned>(&self, request: Request<Full<Bytes>>) -> anyhow::Result<A> {
+        let asking = async {
+            let mut sender = speak(self.connect().await?).await?;
+            let response = sender.send_request(request).await?;
+            let status = response.status();
+            let bytes = response.into_body().collect().await?.to_bytes();
+            anyhow::Ok((status, bytes))
+        };
+        let (status, bytes) = tokio::time::timeout(CALL, asking)
+            .await
+            .context("服务端没有回应")??;
+        if !status.is_success() {
+            let text = String::from_utf8_lossy(&bytes);
+            return Err(anyhow::Error::new(Failed {
+                status: status.as_u16(),
+                text: text.chars().take(200).collect(),
+            }));
+        }
+        serde_json::from_slice(&bytes).context("服务端的回答无法识别")
+    }
+}
+
+async fn speak<B>(stream: Box<dyn Io>) -> anyhow::Result<SendRequest<B>>
+where
+    B: hyper::body::Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
+    tokio::spawn(async move {
+        if let Err(error) = connection.with_upgrades().await {
+            tracing::debug!(%error, "到 Ferry 服务端的连接结束");
+        }
+    });
+    Ok(sender)
 }
 
 async fn open(address: SocketAddr) -> anyhow::Result<TcpStream> {
@@ -68,10 +182,9 @@ async fn open(address: SocketAddr) -> anyhow::Result<TcpStream> {
 
 pub(super) async fn serve(
     listener: TcpListener,
-    certificates: &Certificates,
+    tls: watch::Receiver<Arc<Tls>>,
     upstream: Arc<Upstream>,
 ) -> anyhow::Result<Infallible> {
-    let acceptor = TlsAcceptor::from(certificates.server()?);
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(accepted) => accepted,
@@ -82,7 +195,9 @@ pub(super) async fn serve(
                 continue;
             }
         };
-        let (acceptor, upstream) = (acceptor.clone(), upstream.clone());
+        // Of this moment: a renewed certificate needs no restart.
+        let acceptor = TlsAcceptor::from(tls.borrow().web.clone());
+        let upstream = upstream.clone();
         tokio::spawn(async move {
             let _ = stream.set_nodelay(true);
             let Ok(Ok(stream)) = tokio::time::timeout(HANDSHAKE, acceptor.accept(stream)).await
@@ -111,7 +226,7 @@ async fn answer(request: Request<Incoming>, client: IpAddr, upstream: &Upstream)
     forward(request, client, upstream)
         .await
         .unwrap_or_else(|error| {
-            tracing::warn!(error = %format!("{error:#}"), "本机 Ferry 没有回应");
+            tracing::warn!(error = %format!("{error:#}"), "Ferry 服务端没有回应");
             let text = "Ferry is not available on this host right now.\n";
             let body = Full::new(Bytes::from_static(text.as_bytes()));
             let mut response = Response::new(body.map_err(|never| match never {}).boxed());
@@ -129,19 +244,18 @@ async fn forward(
 ) -> anyhow::Result<Response<Body>> {
     let upgrade = upgrade_of(request.headers());
     let near = upgrade.is_some().then(|| hyper::upgrade::on(&mut request));
+    // The programs of the cluster have their own way to these.
+    if request.uri().path().starts_with(INTERNAL) {
+        let mut response = Response::new(BoxBody::default());
+        *response.status_mut() = StatusCode::NOT_FOUND;
+        return Ok(response);
+    }
     // The target of a proxy request names a server; ours is always the same.
     let path = request.uri().path_and_query();
     *request.uri_mut() = path.map_or("/", |path| path.as_str()).parse()?;
     clean_request(request.headers_mut(), client, upgrade.as_ref())?;
 
-    let stream = upstream.connect().await?;
-    let (mut sender, connection) =
-        hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
-    tokio::spawn(async move {
-        if let Err(error) = connection.with_upgrades().await {
-            tracing::debug!(%error, "到本机 Ferry 的连接结束");
-        }
-    });
+    let mut sender = speak(upstream.connect().await?).await?;
     let mut response = sender.send_request(request).await?;
     if response.status() == StatusCode::SWITCHING_PROTOCOLS {
         let near = near.context("没有请求切换协议")?;
@@ -227,7 +341,7 @@ fn clean_request(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cluster::certificates;
+    use crate::cluster::{certificates::Certificates, node_tests::prepared};
     use axum::{
         Router,
         body::Body as AxumBody,
@@ -255,15 +369,15 @@ mod tests {
     }
 
     async fn behind(server: SocketAddr) -> Lab {
-        let certificates = certificates::create("c", vec!["127.0.0.1".into()]).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = prepared(dir.path()).await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let entry = listener.local_addr().unwrap();
-        let upstream = Upstream::new(Box::new(move || Box::pin(async move { Ok(server) })));
-        let used = certificates.clone();
-        tokio::spawn(async move { serve(listener, &used, Arc::new(upstream)).await });
+        let upstream = Arc::new(Upstream::fixed(server, &store));
+        tokio::spawn(serve(listener, store.watch_tls(), upstream));
         Lab {
             entry,
-            certificates,
+            certificates: store.get().certificates,
         }
     }
 
@@ -323,6 +437,20 @@ mod tests {
             &format!("host: {}", lab.entry),
         ] {
             assert!(text.lines().any(|found| found == line), "{line}: {text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_paths_of_node_programs_are_not_reached_from_outside() {
+        let app = Router::new().fallback(any(|| async { "reached" }));
+        let lab = lab(app).await;
+        let ask = async |path: &str| {
+            let request = lab.client().post(lab.url(path));
+            request.send().await.unwrap().text().await.unwrap()
+        };
+        assert_eq!(ask("/api/setup").await, "reached");
+        for path in ["/sync", "/join?x=1", "", "/../cluster/sync"] {
+            assert_eq!(ask(&format!("{INTERNAL}{path}")).await, "", "{path}");
         }
     }
 
@@ -428,19 +556,21 @@ mod tests {
         let gone = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let place = Arc::new(Mutex::new(gone.local_addr().unwrap()));
         drop(gone);
-        let certificates = certificates::create("c", vec!["127.0.0.1".into()]).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = prepared(dir.path()).await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let entry = listener.local_addr().unwrap();
         let known = place.clone();
-        let upstream = Upstream::new(Box::new(move || {
+        let lookup = move || -> BoxFuture<'static, _> {
             let address = *known.lock().unwrap();
             Box::pin(async move { Ok(address) })
-        }));
+        };
+        let upstream = Arc::new(Upstream::local(Box::new(lookup), &store));
         let lab = Lab {
             entry,
-            certificates: certificates.clone(),
+            certificates: store.get().certificates,
         };
-        tokio::spawn(async move { serve(listener, &certificates, Arc::new(upstream)).await });
+        tokio::spawn(serve(listener, store.watch_tls(), upstream));
         let answer = lab.client().get(lab.url("/")).send().await.unwrap();
         assert_eq!(answer.status(), 502);
 

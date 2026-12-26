@@ -1,0 +1,345 @@
+//! The cluster port: everything between hosts goes through here, encrypted
+//! and with both sides known. What a connection is for is said by its ALPN
+//! name, so a connection serves one purpose and the certificate rules follow
+//! from the purpose before anything is read.
+
+use super::{
+    database::{self, Gate},
+    entry::Upstream,
+    join,
+    node::Store,
+};
+use anyhow::{Context, anyhow, bail, ensure};
+use ferry_protocol::cluster::{
+    certificates::{node_name, serial},
+    members::{Member, MemberRole, Members, Path},
+};
+use std::{
+    collections::HashMap,
+    convert::Infallible,
+    net::SocketAddr,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    sync::watch,
+};
+use tokio_rustls::{
+    LazyConfigAcceptor, TlsConnector, client,
+    rustls::{
+        client::verify_server_name,
+        pki_types::{CertificateDer, ServerName},
+        server::ParsedCertificate,
+    },
+    server,
+};
+
+const HANDSHAKE: Duration = Duration::from_secs(10);
+/// For one address, before the next one is tried.
+const REACH: Duration = Duration::from_secs(4);
+
+/// Both answers to a check.
+const WELCOME: [u8; 2] = *b"ok";
+const REMOVED: [u8; 2] = *b"no";
+
+#[derive(Debug)]
+struct Removed;
+impl std::fmt::Display for Removed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("本机已被移出集群")
+    }
+}
+impl std::error::Error for Removed {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Purpose {
+    /// Asking to become a member. Needs no certificate and offers nothing else.
+    Enroll,
+    /// To the server that does the work.
+    Server,
+    Database,
+    /// Whether this way works at all.
+    Check,
+}
+
+impl Purpose {
+    pub(super) const MEMBERS: [Self; 3] = [Self::Server, Self::Database, Self::Check];
+
+    pub(super) fn name(self) -> &'static [u8] {
+        match self {
+            Self::Enroll => b"ferry-enroll",
+            Self::Server => b"ferry-server",
+            Self::Database => b"ferry-database",
+            Self::Check => b"ferry-check",
+        }
+    }
+}
+
+/// What this host lets the other members use.
+pub(super) struct Offer {
+    pub(super) store: Arc<Store>,
+    /// The server that does the work, wherever it is.
+    pub(super) server: Arc<Upstream>,
+    /// This host's own database; never opens if there is none.
+    pub(super) database: Gate,
+}
+
+pub(super) async fn serve(listener: TcpListener, offer: Arc<Offer>) -> anyhow::Result<Infallible> {
+    // Joining needs no certificate, so strangers must not use up everything.
+    let strangers = Arc::new(tokio::sync::Semaphore::new(16));
+    loop {
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(error) => {
+                tracing::warn!(%error, "集群端口无法接受连接");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            }
+        };
+        let (offer, strangers) = (offer.clone(), strangers.clone());
+        tokio::spawn(async move {
+            if let Err(error) = answer(stream, &offer, &strangers).await {
+                tracing::debug!(error = %format!("{error:#}"), "集群连接结束");
+            }
+        });
+    }
+}
+
+async fn answer(
+    stream: TcpStream,
+    offer: &Offer,
+    strangers: &tokio::sync::Semaphore,
+) -> anyhow::Result<()> {
+    stream.set_nodelay(true)?;
+    let tls = offer.store.tls();
+    let accepting = async {
+        let start = LazyConfigAcceptor::new(Default::default(), stream).await?;
+        let asked = |purpose: &Purpose| {
+            let hello = start.client_hello();
+            let names = hello.alpn().into_iter().flatten();
+            names.into_iter().any(|name| name == purpose.name())
+        };
+        if asked(&Purpose::Enroll) {
+            return anyhow::Ok((
+                Purpose::Enroll,
+                start.into_stream(tls.enroll.clone()).await?,
+            ));
+        }
+        let purpose = Purpose::MEMBERS.into_iter().find(asked);
+        let purpose = purpose.context("对方没有说明用途")?;
+        Ok((purpose, start.into_stream(tls.member.clone()).await?))
+    };
+    let (purpose, mut stream) = tokio::time::timeout(HANDSHAKE, accepting)
+        .await
+        .context("握手超时")??;
+    if purpose == Purpose::Enroll {
+        let _permit = strangers.try_acquire().context("同时加入的主机过多")?;
+        return join::answer(stream, offer).await;
+    }
+    let mut members = offer.store.members();
+    let shown = certificate(&stream)?;
+    let member = identify(&shown, &members.borrow_and_update());
+    if purpose == Purpose::Check && denied(&shown, &members.borrow()) {
+        // It cannot hear it from the server any more.
+        stream.write_all(&REMOVED).await?;
+        stream.shutdown().await?;
+        return Ok(());
+    }
+    let member = member?;
+    let own = offer.store.get().role == MemberRole::Database;
+    let working = async {
+        match purpose {
+            Purpose::Check => {
+                stream.write_all(&WELCOME).await?;
+                stream.shutdown().await?;
+                Ok(())
+            }
+            // Passing on what belongs to a third host would hide a dead path.
+            _ if !own => bail!("本机没有数据库，也不处理请求"),
+            Purpose::Server => {
+                let mut server = offer.server.connect().await?;
+                tokio::io::copy_bidirectional(&mut stream, &mut server).await?;
+                Ok(())
+            }
+            Purpose::Database => database::relay(stream, offer.database.clone()).await,
+            Purpose::Enroll => unreachable!("answered above"),
+        }
+    };
+    let removed = async {
+        while members.changed().await.is_ok() {
+            if identify(&shown, &members.borrow_and_update()).is_err() {
+                return;
+            }
+        }
+        std::future::pending().await
+    };
+    tokio::select! {
+        result = working => result,
+        () = removed => bail!("成员 {member} 已被移出集群，连接断开"),
+    }
+}
+
+fn certificate(stream: &server::TlsStream<TcpStream>) -> anyhow::Result<CertificateDer<'static>> {
+    let shown = stream.get_ref().1.peer_certificates().unwrap_or_default();
+    let first = shown.first().context("对方没有出示证书")?;
+    Ok(first.clone().into_owned())
+}
+
+fn denied(shown: &CertificateDer<'_>, members: &Members) -> bool {
+    serial(shown).is_none_or(|number| members.denied.contains(&number))
+}
+
+/// Which member this is. The certificate is known to be the cluster's; that
+/// alone does not make anybody a member still.
+fn identify(shown: &CertificateDer<'_>, members: &Members) -> anyhow::Result<String> {
+    ensure!(!denied(shown, members), "证书已被停用");
+    let parsed = ParsedCertificate::try_from(shown)?;
+    let is = |member: &&Member| {
+        ServerName::try_from(node_name(&member.id))
+            .is_ok_and(|name| verify_server_name(&parsed, &name).is_ok())
+    };
+    let member = members.active.iter().find(is);
+    Ok(member.context("对方不是集群成员")?.id.clone())
+}
+
+/// The ways from this host to the others.
+pub(super) struct Peers {
+    store: Arc<Store>,
+    /// The address that works, per member. Every check looks for a better one.
+    best: Mutex<HashMap<String, SocketAddr>>,
+    found: watch::Sender<Vec<Path>>,
+    removed: AtomicBool,
+}
+
+type Stream = client::TlsStream<TcpStream>;
+
+impl Peers {
+    pub(super) fn new(store: Arc<Store>) -> Arc<Self> {
+        Arc::new(Self {
+            store,
+            best: Mutex::default(),
+            found: watch::Sender::new(vec![]),
+            removed: AtomicBool::new(false),
+        })
+    }
+
+    pub(super) fn paths(&self) -> watch::Receiver<Vec<Path>> {
+        self.found.subscribe()
+    }
+
+    /// Whether another member has said that this host is none any more.
+    pub(super) fn removed(&self) -> bool {
+        self.removed.load(Ordering::Acquire)
+    }
+
+    /// To the host that has the database, which is another one.
+    pub(super) async fn dial(&self, purpose: Purpose) -> anyhow::Result<Stream> {
+        let members = self.store.members().borrow().clone();
+        let has = |member: &&Member| member.role == MemberRole::Database;
+        let member = members.active.iter().find(has);
+        self.dial_member(member.context("没有已知的数据库主机")?, purpose)
+            .await
+    }
+
+    pub(super) async fn dial_member(
+        &self,
+        member: &Member,
+        purpose: Purpose,
+    ) -> anyhow::Result<Stream> {
+        let best = self.best().get(&member.id).copied();
+        let addresses = member.place.addresses();
+        let rest = addresses.filter(|address| Some(*address) != best);
+        let mut errors = vec![];
+        for address in best.into_iter().chain(rest) {
+            match self.reach(&member.id, address, purpose).await {
+                Ok(stream) => {
+                    self.best().insert(member.id.clone(), address);
+                    return Ok(stream);
+                }
+                Err(error) => errors.push(format!("{address}：{error:#}")),
+            }
+        }
+        bail!("无法连接 {}：{}", member.name, errors.join("；"))
+    }
+
+    fn best(&self) -> std::sync::MutexGuard<'_, HashMap<String, SocketAddr>> {
+        self.best.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    async fn reach(
+        &self,
+        id: &str,
+        address: SocketAddr,
+        purpose: Purpose,
+    ) -> anyhow::Result<Stream> {
+        let mut config = (*self.store.tls().client).clone();
+        config.alpn_protocols = vec![purpose.name().to_vec()];
+        let name = ServerName::try_from(node_name(id))?;
+        let connecting = async {
+            let stream = TcpStream::connect(address).await?;
+            stream.set_nodelay(true)?;
+            // Not just any member: the address must still be that of this one.
+            anyhow::Ok(
+                TlsConnector::from(Arc::new(config))
+                    .connect(name, stream)
+                    .await?,
+            )
+        };
+        tokio::time::timeout(REACH, connecting)
+            .await
+            .map_err(|_| anyhow!("没有回应"))?
+    }
+
+    /// Tries every address of every other member, and prefers the first in
+    /// the operator's order from now on that works.
+    pub(super) async fn check(&self) {
+        let members = self.store.members().borrow().clone();
+        let own = self.store.get().id;
+        let tries = members
+            .active
+            .iter()
+            .filter(|member| member.id != own)
+            .flat_map(|member| {
+                member
+                    .place
+                    .addresses()
+                    .map(|address| (&member.id, address))
+            })
+            .map(|(id, address)| async move {
+                let error = self.greet(id, address).await.err();
+                if error.as_ref().is_some_and(|error| error.is::<Removed>()) {
+                    self.removed.store(true, Ordering::Release);
+                }
+                Path {
+                    to: id.clone(),
+                    address,
+                    error: error.map(|error| format!("{error:#}")),
+                }
+            });
+        let found = futures_util::future::join_all(tries).await;
+        let mut best = HashMap::new();
+        for path in found.iter().filter(|path| path.error.is_none()) {
+            best.entry(path.to.clone()).or_insert(path.address);
+        }
+        *self.best() = best;
+        self.found.send_replace(found);
+    }
+
+    /// Through to the first answer: only then has the other side accepted us.
+    async fn greet(&self, id: &str, address: SocketAddr) -> anyhow::Result<()> {
+        let mut stream = self.reach(id, address, Purpose::Check).await?;
+        let mut answer = [0; 2];
+        let reading = tokio::time::timeout(REACH, stream.read_exact(&mut answer));
+        reading.await.map_err(|_| anyhow!("没有回应"))??;
+        if answer == REMOVED {
+            return Err(Removed.into());
+        }
+        ensure!(answer == WELCOME, "回应无法识别");
+        Ok(())
+    }
+}

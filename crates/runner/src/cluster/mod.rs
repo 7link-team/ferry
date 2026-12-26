@@ -3,13 +3,16 @@
 //! depends on no connection.
 
 mod certificates;
+mod channel;
 mod container;
 mod database;
 mod entry;
 mod executor;
 mod host;
+mod join;
 mod journal;
 pub(crate) mod local;
+mod members;
 mod node;
 
 use ferry_protocol::cluster::{Phase, Plan, Refusal, Status};
@@ -161,6 +164,11 @@ impl Cluster {
 
     pub(crate) fn is_node(&self) -> bool {
         self.node.is_some()
+    }
+
+    /// The plan the host has last taken on.
+    fn current(&self) -> Option<Arc<Plan>> {
+        self.shared.view.borrow().plan.clone()
     }
 
     /// Takes on a plan, or reports about it if it is the current one. A plan

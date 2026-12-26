@@ -30,6 +30,7 @@ mod lifecycle;
 mod lock;
 mod maintenance;
 mod marketplace;
+mod members;
 mod migration;
 mod monitoring;
 mod node;
@@ -117,6 +118,10 @@ struct Config {
     /// traffic away; no new background work is taken meanwhile.
     #[arg(long, env = "FERRY_DRAIN_SECONDS", default_value_t = 0)]
     drain_seconds: u64,
+    /// Keep a place in the cluster but do no work: another server on the same
+    /// database does it. Two at work need a way to talk to each other.
+    #[arg(long, env = "FERRY_STANDBY", default_value_t = false)]
+    standby: bool,
     /// Holds the only setup token to accept; by default one is generated.
     #[arg(long, env = "FERRY_SETUP_TOKEN_FILE")]
     setup_token_file: Option<PathBuf>,
@@ -292,6 +297,10 @@ async fn main() -> anyhow::Result<()> {
         ids: worker.generator.clone(),
     });
 
+    if cfg.standby {
+        // Counts as a live node that gets no work.
+        s.scheduler.stop_claiming();
+    }
     worker.describe(&s).await?;
     let monitor_writer = s.monitor.start(&s);
     let metrics_state = s.clone();
@@ -306,6 +315,21 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     });
+    if cfg.standby {
+        // Before anything below, which takes what is unfinished in the
+        // database for this server's own.
+        lifecycle::stand_by(&s, &worker, listener).await?;
+        let _ = metrics_stop.send(true);
+        metrics_task.await?;
+        s.monitor.stop();
+        monitor_writer.await?;
+        let _ = heartbeat_stop.send(true);
+        let heartbeat_result = heartbeat_task.await;
+        worker.release(&s.db).await?;
+        s.db.clone().close().await?;
+        heartbeat_result?;
+        return Ok(());
+    }
     hosts::runner::recover_updates(&s)
         .await
         .map_err(|e| anyhow::anyhow!("{}", e.1))?;
@@ -454,6 +478,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/runners/install.ps1", get(hosts::runner::install::powershell))
         .route("/api/runners/install/{target}", get(hosts::runner::install::artifact))
         .route("/api/runners/sessions/{session}", get(hosts::runner::session))
+        .merge(members::routes())
         // Generated files shared by expiring, sealed links (e.g. in notifications).
         .merge(file_links::routes())
         // Preview holes are public by token; see docs/design/preview-holes-design.md.

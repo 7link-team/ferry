@@ -2,6 +2,10 @@
 //! keeps it and carries it out on its own. Typed fields only: nothing in a
 //! plan is ever a shell command or an extra container option.
 
+#[cfg(feature = "certificates")]
+pub mod certificates;
+pub mod members;
+
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 use std::{
