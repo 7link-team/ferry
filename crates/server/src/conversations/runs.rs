@@ -3,8 +3,21 @@
 //! sub-agents inside each turn. Computed from turns, relay links and events;
 //! nothing here is stored.
 use super::*;
-use crate::entities::{ai_chat_agents as agents, ai_chat_messages as chat, ai_chat_turns as links};
-use std::collections::{BTreeMap, HashSet};
+use crate::{
+    accounts::workspace::StreamCredential,
+    entities::{ai_chat_agents as agents, ai_chat_messages as chat, ai_chat_turns as links},
+    state::{ConversationSubscription, WakeKind},
+};
+use axum::{
+    Extension,
+    http::HeaderMap,
+    response::{IntoResponse, Response},
+};
+use std::{
+    collections::{BTreeMap, HashSet},
+    time::Duration,
+};
+use tokio::time::Instant;
 
 const ACTIVE: [&str; 5] = ["queued", "running", "stopping", "held", "waiting"];
 /// Roots per page of the full listing.
@@ -387,13 +400,231 @@ const CHANGE_TICK: std::time::Duration = std::time::Duration::from_millis(1500);
 /// Streams end after this long; the browser reconnects, re-authenticating.
 const CHANGE_LIFETIME: std::time::Duration = std::time::Duration::from_secs(600);
 
-/// Server-sent `changed` events whenever the room's revision moves, so an
-/// open view refreshes at once and can poll slowly while it stays connected.
-/// Each node checks the database itself, so it works behind any balancer.
+#[derive(Default, Deserialize)]
+pub(super) struct ChangesQuery {
+    pub(super) after: Option<i64>,
+}
+
 pub(super) async fn changes(
     State(s): State<AppState>,
     scope: Scope,
     Path((_, id)): Path<(String, Id)>,
+    Query(query): Query<ChangesQuery>,
+    headers: HeaderMap,
+    credential: Option<Extension<StreamCredential>>,
+) -> Result<Response> {
+    let Some(after) = query.after else {
+        return Ok(legacy_changes(s, scope, id).await?.into_response());
+    };
+    if after < 0 {
+        return Err(invalid());
+    }
+    let mut ids = headers.get_all("last-event-id").iter();
+    let cursor = match ids.next() {
+        Some(value) => value
+            .to_str()
+            .ok()
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|n| *n >= 0 && ids.next().is_none())
+            .ok_or_else(invalid)?,
+        None => after,
+    };
+    let Extension(credential) = credential.ok_or_else(ApiError::forbidden)?;
+    push(s, scope, id, credential, cursor).await
+}
+
+const READ_GAP: Duration = Duration::from_millis(50);
+const REVISION_GAP: Duration = Duration::from_secs(1);
+const RECHECK_GAP: Duration = Duration::from_millis(900);
+const PING_GAP: Duration = Duration::from_secs(10);
+
+struct Push {
+    s: AppState,
+    scope: Scope,
+    id: Id,
+    credential: StreamCredential,
+    wakes: ConversationSubscription,
+    cursor: i64,
+    revision: String,
+    checked: Option<Instant>,
+    revised: Instant,
+    read: Instant,
+    tick: Instant,
+    ping: Instant,
+    first: bool,
+    reset: bool,
+    more: bool,
+    changed: bool,
+    skipped: bool,
+}
+
+// Subscribe synchronously so even commits during the opening queries leave a wake.
+fn push(
+    s: AppState,
+    scope: Scope,
+    id: Id,
+    credential: StreamCredential,
+    cursor: i64,
+) -> impl Future<Output = Result<Response>> {
+    let wakes = s.subscribe_conversation(id.into());
+    async move {
+        let c = find(&s.db, &scope, id).await?;
+        let now = Instant::now();
+        let revision = revision(&s.db, &c, scope.user.id).await?;
+        // Axum's Event::data("") omits the data field, so EventSource would
+        // discard our empty ping. Frame only numeric revisions and compact JSON.
+        let ready = format!("retry: 1000\nevent: ready\ndata: {revision}\n\n").into_bytes();
+        let until = now + CHANGE_LIFETIME;
+        let push = Push {
+            s,
+            scope,
+            id,
+            credential,
+            wakes,
+            cursor: cursor.min(c.next_sequence),
+            revision,
+            checked: None,
+            revised: now,
+            read: now,
+            tick: now + CHANGE_TICK,
+            ping: now + PING_GAP,
+            first: true,
+            reset: cursor > c.next_sequence,
+            more: false,
+            changed: false,
+            skipped: false,
+        };
+        let stream =
+            futures::stream::unfold((push, Some(ready)), move |(mut push, ready)| async move {
+                let event = match ready {
+                    Some(event) => event,
+                    None => tokio::time::timeout_at(until, push.next()).await.ok()??,
+                };
+                (Instant::now() < until)
+                    .then_some((Ok::<_, std::convert::Infallible>(event), (push, None)))
+            });
+        Ok((
+            [
+                ("content-type", "text/event-stream"),
+                ("x-accel-buffering", "no"),
+                ("cache-control", "no-cache, no-transform"),
+            ],
+            axum::body::Body::from_stream(stream),
+        )
+            .into_response())
+    }
+}
+
+// Tokio cannot preempt synchronous JSON encoding. Check the clock again before yield.
+async fn write_page(write: impl Future<Output = Option<Vec<u8>>>) -> Option<Vec<u8>> {
+    let until = Instant::now() + Duration::from_millis(100);
+    let event = tokio::time::timeout_at(until, write).await.ok()??;
+    (Instant::now() < until).then_some(event)
+}
+
+impl Push {
+    async fn next(&mut self) -> Option<Vec<u8>> {
+        use futures::FutureExt;
+        loop {
+            if std::mem::take(&mut self.changed) {
+                return Some(format!("event: changed\ndata: {}\n\n", self.revision).into_bytes());
+            }
+            let first = std::mem::take(&mut self.first);
+            let mut state = false;
+            if !first {
+                let now = Instant::now();
+                if now >= self.ping {
+                    self.ping = now + PING_GAP;
+                    return Some(b"event: ping\ndata:\n\n".to_vec());
+                }
+                let mut due = self.tick;
+                if self.skipped {
+                    due = due.min(self.revised + REVISION_GAP);
+                }
+                if !self.more {
+                    tokio::select! {
+                        _ = tokio::time::sleep_until(due.min(self.ping)) => {
+                            if self.ping < due { continue; }
+                        }
+                        kind = self.wakes.recv() => state = kind? == WakeKind::State,
+                    }
+                }
+                tokio::time::sleep_until(self.read + READ_GAP).await;
+                // Merge wakes accumulated during throttling or a slow pull. Never
+                // let a queued state change sit behind a backlog of text wakes.
+                while let Some(kind) = self.wakes.recv().now_or_never() {
+                    state |= kind? == WakeKind::State;
+                }
+            }
+            self.read = Instant::now();
+            let periodic = self.read >= self.tick;
+            if periodic {
+                self.tick = self.read + CHANGE_TICK;
+            }
+            let page = if std::mem::take(&mut self.reset) {
+                self.changed = true;
+                json!({"items":[],"next":self.cursor,"has_more":false,"reset":true})
+            } else {
+                history_page(&self.s.db, self.id, self.cursor).await.ok()?
+            };
+            let items = page["items"].as_array()?;
+            self.cursor = page["next"].as_i64()?;
+            self.more = page["has_more"].as_bool()?;
+            if !first {
+                self.skipped = !state
+                    && !periodic
+                    // The next read cannot start sooner than READ_GAP.
+                    && self.read + READ_GAP <= self.revised + REVISION_GAP
+                    && self.revised.elapsed() < REVISION_GAP
+                    && !items.is_empty()
+                    && items.iter().all(|row| row["event"]["type"] == "text");
+                if !self.skipped {
+                    self.revised = Instant::now();
+                    let c = find(&self.s.db, &self.scope, self.id).await.ok()?;
+                    let current = revision(&self.s.db, &c, self.scope.user.id).await.ok()?;
+                    self.changed = current != self.revision;
+                    self.revision = current;
+                }
+                if items.is_empty() {
+                    continue;
+                }
+            }
+
+            // No producer queue: construct and authorize only on a body pull,
+            // after any wait for the client, history or revision.
+            return write_page(async {
+                let mut event = format!("event: events\nid: {}\ndata: ", self.cursor).into_bytes();
+                serde_json::to_writer(&mut event, &page).ok()?;
+                event.extend_from_slice(b"\n\n");
+                drop(page);
+                let now = Instant::now();
+                if self
+                    .checked
+                    .is_none_or(|at| now.duration_since(at) >= RECHECK_GAP)
+                {
+                    let scope = self
+                        .credential
+                        .recheck(&self.s, self.scope.workspace_id, self.scope.user.id)
+                        .await
+                        .ok()?;
+                    find(&self.s.db, &scope, self.id).await.ok()?;
+                    self.scope = scope;
+                    self.checked = Some(now);
+                }
+                Some(event)
+            })
+            .await;
+        }
+    }
+}
+
+/// Server-sent `changed` events whenever the room's revision moves, so an
+/// open view refreshes at once and can poll slowly while it stays connected.
+/// Each node checks the database itself, so it works behind any balancer.
+async fn legacy_changes(
+    s: AppState,
+    scope: Scope,
+    id: Id,
 ) -> Result<
     axum::response::Sse<
         impl futures::Stream<
@@ -537,4 +768,399 @@ pub(super) async fn runs(
         "next": next,
         "has_more": next.is_some(),
     })))
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+    use crate::{agents::tests::admin, conversations::tests::seeded, entities::sessions};
+    use axum::body::Body;
+    use http_body_util::BodyExt;
+    use sea_orm::{TransactionTrait, sea_query::Expr};
+    use tokio::time::{advance, pause, timeout};
+
+    async fn session(s: &AppState) -> StreamCredential {
+        crate::accounts::auth::start_session(s, &1.into(), &s.db)
+            .await
+            .unwrap();
+        let row = sessions::Entity::find().one(&s.db).await.unwrap().unwrap();
+        StreamCredential::Session(row.id.into())
+    }
+
+    async fn open(
+        s: &AppState,
+        id: Id,
+        after: Option<i64>,
+        last: Option<&str>,
+        auth: Option<StreamCredential>,
+    ) -> Result<Response> {
+        let mut headers = HeaderMap::new();
+        if let Some(last) = last {
+            headers.insert("last-event-id", last.parse().unwrap());
+        }
+        changes(
+            State(s.clone()),
+            admin(1),
+            Path(("1".into(), id)),
+            Query(ChangesQuery { after }),
+            headers,
+            auth.map(Extension),
+        )
+        .await
+    }
+
+    async fn frame(body: &mut Body) -> String {
+        let bytes = timeout(Duration::from_secs(4), body.frame())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_data()
+            .unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    async fn page(body: &mut Body) -> Value {
+        let raw = frame(body).await;
+        assert!(raw.starts_with("event: events\n"));
+        let data: Value =
+            serde_json::from_str(raw.lines().find_map(|l| l.strip_prefix("data: ")).unwrap())
+                .unwrap();
+        assert!(raw.contains(&format!("\nid: {}\n", data["next"])));
+        data
+    }
+
+    async fn append(s: &AppState, id: Id, range: std::ops::RangeInclusive<i64>, event: Value) {
+        let tx = s.db.begin().await.unwrap();
+        let end = *range.end();
+        events::Entity::insert_many(range.map(|sequence| {
+            events::Model {
+                id: sequence,
+                conversation_id: id.into(),
+                workspace_id: 1,
+                turn_id: 1,
+                sequence,
+                payload: event.to_string(),
+                created_at: db::now(),
+            }
+            .into_active_model()
+        }))
+        .exec(&tx)
+        .await
+        .unwrap();
+        conversations::Entity::update_many()
+            .col_expr(conversations::Column::NextSequence, Expr::value(end))
+            .col_expr(conversations::Column::Version, Expr::value(end + 1))
+            .filter(conversations::Column::Id.eq(i64::from(id)))
+            .exec(&tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn p1_stream_legacy_bytes_and_cursor_errors() {
+        let (_dir, s, id) = seeded().await;
+        let c = find(&s.db, &admin(1), id).await.unwrap();
+        let rev = revision(&s.db, &c, 1.into()).await.unwrap();
+        let response = open(&s, id, None, Some("bad"), None).await.unwrap();
+        assert!(!response.headers().contains_key("x-accel-buffering"));
+        let mut body = response.into_body();
+        assert_eq!(
+            frame(&mut body).await,
+            format!("event: ready\ndata: {rev}\n\n")
+        );
+        append(&s, id, 1..=1, json!({"type":"text"})).await;
+        let c = find(&s.db, &admin(1), id).await.unwrap();
+        let rev = revision(&s.db, &c, 1.into()).await.unwrap();
+        assert_eq!(
+            frame(&mut body).await,
+            format!("event: changed\ndata: {rev}\n\n")
+        );
+        assert_eq!(
+            open(&s, id, Some(0), None, None).await.unwrap_err().0,
+            StatusCode::FORBIDDEN
+        );
+        let auth = session(&s).await;
+        for (after, last) in [
+            (-1, "0"),
+            (0, "-1"),
+            (0, ""),
+            (0, "x"),
+            (0, "9223372036854775808"),
+        ] {
+            assert_eq!(
+                open(&s, id, Some(after), Some(last), Some(auth))
+                    .await
+                    .unwrap_err()
+                    .0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        for query in [
+            "after=x",
+            "after=",
+            "after=9223372036854775808",
+            "after=1&after=2",
+        ] {
+            let uri = format!("/?{query}").parse().unwrap();
+            assert!(axum::extract::Query::<ChangesQuery>::try_from_uri(&uri).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn p1_stream_empty_resume_and_reset() {
+        let (_dir, s, id) = seeded().await;
+        let auth = session(&s).await;
+        let response = open(&s, id, Some(0), None, Some(auth)).await.unwrap();
+        assert_eq!(response.headers()["x-accel-buffering"], "no");
+        assert_eq!(
+            response.headers()["cache-control"],
+            "no-cache, no-transform"
+        );
+        let mut body = response.into_body();
+        assert!(
+            frame(&mut body)
+                .await
+                .starts_with("retry: 1000\nevent: ready\ndata: ")
+        );
+        assert_eq!(
+            page(&mut body).await,
+            json!({"items":[],"next":0,"has_more":false})
+        );
+        append(&s, id, 1..=2, json!({"type":"text"})).await;
+        let mut body = open(&s, id, Some(99), Some("1"), Some(auth))
+            .await
+            .unwrap()
+            .into_body();
+        frame(&mut body).await;
+        assert_eq!(
+            page(&mut body).await,
+            history_page(&s.db, id, 1).await.unwrap()
+        );
+        for (after, last) in [(3, None), (0, Some("3"))] {
+            let mut body = open(&s, id, Some(after), last, Some(auth))
+                .await
+                .unwrap()
+                .into_body();
+            frame(&mut body).await;
+            assert_eq!(
+                page(&mut body).await,
+                json!({"items":[],"next":2,"has_more":false,"reset":true})
+            );
+            assert!(frame(&mut body).await.starts_with("event: changed\n"));
+        }
+    }
+
+    #[tokio::test]
+    async fn p1_stream_drains_preview_pages_without_wakes() {
+        let (_dir, s, id) = seeded().await;
+        let auth = session(&s).await;
+        append(&s, id, 1..=200, json!({"type":"text"})).await;
+        let mut body = push(s.clone(), admin(1), id, auth, 0)
+            .await
+            .unwrap()
+            .into_body();
+        frame(&mut body).await;
+        let start = Instant::now();
+        let first = page(&mut body).await;
+        assert_eq!(first["next"], 200);
+        assert_eq!(first["has_more"], true);
+        append(
+            &s,
+            id,
+            201..=201,
+            json!({"type":"tool","output":{"text":"x".repeat(2048)}}),
+        )
+        .await;
+        let second = timeout(Duration::from_millis(500), page(&mut body))
+            .await
+            .unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(50));
+        assert_eq!(second, history_page(&s.db, id, 200).await.unwrap());
+        assert_eq!(second["items"][0]["event"]["output"]["truncated"], true);
+        assert!(frame(&mut body).await.starts_with("event: changed\n"));
+    }
+
+    #[tokio::test]
+    async fn p1_stream_oversized_tool_is_alone_and_previewed() {
+        let (_dir, s, id) = seeded().await;
+        let auth = session(&s).await;
+        append(&s, id, 1..=1, json!({"type":"text"})).await;
+        append(
+            &s,
+            id,
+            2..=2,
+            json!({"type":"tool","output":{"text":"x".repeat(4 * 1024 * 1024)}}),
+        )
+        .await;
+        append(&s, id, 3..=3, json!({"type":"text"})).await;
+        let mut body = push(s.clone(), admin(1), id, auth, 0)
+            .await
+            .unwrap()
+            .into_body();
+        frame(&mut body).await;
+        for n in 1..=3 {
+            let data = page(&mut body).await;
+            assert_eq!(data["next"], n);
+            assert_eq!(data["has_more"], n < 3);
+            if n == 2 {
+                assert_eq!(data["items"][0]["event"]["output"]["truncated"], true);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn p1_stream_idle_releases_pool_and_lag_checks_state() {
+        let (_dir, s, id) = seeded().await;
+        let auth = session(&s).await;
+        let mut body = push(s.clone(), admin(1), id, auth, 0)
+            .await
+            .unwrap()
+            .into_body();
+        frame(&mut body).await;
+        page(&mut body).await;
+        append(&s, id, 1..=1, json!({"type":"text"})).await;
+        s.wake_conversation_local(0, WakeKind::State);
+        assert!(
+            timeout(Duration::from_millis(80), body.frame())
+                .await
+                .is_err()
+        );
+        let pool = s.db.get_sqlite_connection_pool();
+        assert_eq!(pool.num_idle(), pool.size() as usize);
+        for _ in 0..1025 {
+            s.wake_conversation_local(0, WakeKind::Event);
+        }
+        assert_eq!(
+            timeout(Duration::from_millis(250), page(&mut body))
+                .await
+                .unwrap()["next"],
+            1
+        );
+        assert!(
+            timeout(Duration::from_millis(250), frame(&mut body))
+                .await
+                .unwrap()
+                .starts_with("event: changed\n")
+        );
+    }
+
+    #[tokio::test]
+    async fn p1_stream_state_overrides_text_and_periodic_read_recovers_missed_commits() {
+        let (_dir, s, id) = seeded().await;
+        let auth = session(&s).await;
+        let mut body = open(&s, id, Some(0), None, Some(auth))
+            .await
+            .unwrap()
+            .into_body();
+        frame(&mut body).await;
+        page(&mut body).await;
+        for n in 1..=3 {
+            append(&s, id, n..=n, json!({"type":"text"})).await;
+            if n != 3 {
+                s.wake_conversation_local(id.into(), WakeKind::Event);
+            }
+            if n == 2 {
+                s.wake_conversation_local(id.into(), WakeKind::State);
+            }
+            let start = Instant::now();
+            assert_eq!(page(&mut body).await["next"], n);
+            if n == 3 {
+                assert!(start.elapsed() >= Duration::from_millis(1100));
+            }
+            if n != 1 {
+                assert!(frame(&mut body).await.starts_with("event: changed\n"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn p1_stream_revocation_before_first_page_and_slow_pull() {
+        let (_dir, s, id) = seeded().await;
+        let auth = session(&s).await;
+        append(&s, id, 1..=201, json!({"type":"text"})).await;
+        let mut slow = open(&s, id, Some(0), None, Some(auth))
+            .await
+            .unwrap()
+            .into_body();
+        frame(&mut slow).await;
+        assert_eq!(page(&mut slow).await["next"], 200);
+        let mut first = open(&s, id, Some(0), None, Some(auth))
+            .await
+            .unwrap()
+            .into_body();
+        frame(&mut first).await;
+        sessions::Entity::delete_many().exec(&s.db).await.unwrap();
+        assert!(first.frame().await.is_none());
+        jump(900).await;
+        assert!(slow.frame().await.is_none());
+    }
+
+    async fn jump(ms: u64) {
+        pause();
+        advance(Duration::from_millis(ms)).await;
+        tokio::time::resume();
+    }
+
+    #[tokio::test]
+    async fn p1_stream_wake_between_subscription_and_read_is_retained() {
+        let (_dir, s, id) = seeded().await;
+        let auth = session(&s).await;
+        // The future itself is the barrier. Commit before its first poll.
+        let opening = push(s.clone(), admin(1), id, auth, 0);
+        append(&s, id, 1..=1, json!({"type":"text"})).await;
+        s.wake_conversation_local(id.into(), WakeKind::State);
+        let mut body = opening.await.unwrap().into_body();
+        frame(&mut body).await;
+        assert_eq!(page(&mut body).await["next"], 1);
+        // Only the wake queued before the first read can trigger this early check.
+        append(&s, id, 2..=2, json!({"type":"text"})).await;
+        assert_eq!(
+            timeout(Duration::from_millis(250), page(&mut body))
+                .await
+                .unwrap()["next"],
+            2
+        );
+        assert!(frame(&mut body).await.starts_with("event: changed\n"));
+    }
+
+    #[tokio::test]
+    async fn p1_stream_text_revision_deadline_ping_and_lifetime() {
+        let (_dir, s, id) = seeded().await;
+        let auth = session(&s).await;
+        let mut body = open(&s, id, Some(0), None, Some(auth))
+            .await
+            .unwrap()
+            .into_body();
+        frame(&mut body).await;
+        page(&mut body).await;
+        append(&s, id, 1..=1, json!({"type":"text"})).await;
+        s.wake_conversation_local(id.into(), WakeKind::Event);
+        page(&mut body).await;
+        jump(1000).await;
+        assert!(
+            timeout(Duration::from_millis(250), frame(&mut body))
+                .await
+                .unwrap()
+                .starts_with("event: changed\n")
+        );
+        jump(9000).await;
+        assert_eq!(frame(&mut body).await, "event: ping\ndata:\n\n");
+        jump(590000).await;
+        assert!(body.frame().await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn p1_stream_check_and_write_share_one_deadline() {
+        let start = Instant::now();
+        let result = write_page(async {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            Some(Vec::new())
+        })
+        .await;
+        assert!(result.is_none());
+        assert!(start.elapsed() < Duration::from_millis(110));
+    }
 }
