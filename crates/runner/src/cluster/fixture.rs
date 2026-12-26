@@ -4,10 +4,12 @@ use super::{
     container::Spec,
     host::{Container, Host},
     journal::{Journal, Volume},
+    node::Store,
 };
 use ferry_protocol::cluster::{File, Mount, Plan, Port, Ready, Role, Secret};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -25,6 +27,7 @@ fn role(name: &str, volume: Option<&str>) -> Role {
         files: vec![],
         ports: vec![],
         volumes: mounts.collect(),
+        database_socket: None,
         seccomp: None,
         stop_grace_seconds: 30,
         ready: Ready::Process,
@@ -50,6 +53,7 @@ pub(crate) fn plan(generation: u64) -> Plan {
             container: 4290,
         })
         .into();
+    ferry.database_socket = Some("/run/ferry-database".into());
     ferry.seccomp = Some("{}".into());
     Plan {
         cluster_id: "c-1".into(),
@@ -81,6 +85,8 @@ pub(crate) struct World {
     /// Generation whose containers never become ready, per role.
     pub(crate) broken: Option<(&'static str, u64)>,
     pub(crate) offline: bool,
+    /// The database runs but does not answer.
+    pub(crate) silent: bool,
     /// The next create or start fails this many times.
     pub(crate) failures: u32,
     /// Distinct journals seen on disk, as phase and volume states.
@@ -171,10 +177,17 @@ impl World {
     /// The rule everything here is about.
     fn demand_volumes(&self, volumes: &[String]) {
         for volume in volumes {
-            let journal = Journal::load(&self.dir).unwrap().expect("a journal");
+            let state = if volume == super::database::VOLUME {
+                // Until its first answer the database is allowed to start over.
+                let node = Store::load(&self.dir).unwrap().expect("a node").get();
+                node.database.map(|_| Volume::Established)
+            } else {
+                let journal = Journal::load(&self.dir).unwrap().expect("a journal");
+                journal.volumes.get(volume).copied()
+            };
             assert_eq!(
-                journal.volumes.get(volume),
-                Some(&Volume::Established),
+                state,
+                Some(Volume::Established),
                 "a container would use {volume} before it is recorded"
             );
             assert!(self.volumes.contains_key(volume), "{volume} is missing");
@@ -285,6 +298,38 @@ impl Host for Fake {
             Ok(())
         })
         .await
+    }
+    async fn remove_volume(&self, name: &str) -> anyhow::Result<()> {
+        self.call(|world| {
+            let used = |(_, volumes): &(Container, Vec<String>)| volumes.iter().any(|v| v == name);
+            assert!(!world.containers.values().any(used), "{name} is in use");
+            world.volumes.remove(name).unwrap();
+            world.act(format!("remove volume {name}"));
+            Ok(())
+        })
+        .await
+    }
+    async fn pin(&self, image: &str) -> anyhow::Result<String> {
+        self.call(|_| Ok(format!("{image}@sha256:{}", "b".repeat(64))))
+            .await
+    }
+    async fn gateway(&self) -> anyhow::Result<IpAddr> {
+        self.call(|_| Ok("172.18.0.1".parse().unwrap())).await
+    }
+    async fn address(&self, name: &str) -> anyhow::Result<IpAddr> {
+        self.call(|world| {
+            anyhow::ensure!(world.containers[name].0.running, "stopped");
+            Ok("172.19.0.2".parse().unwrap())
+        })
+        .await
+    }
+    async fn accepts(&self, _: SocketAddr) -> bool {
+        self.call(|world| {
+            anyhow::ensure!(!world.silent);
+            Ok(())
+        })
+        .await
+        .is_ok()
     }
     async fn ready(&self, role: &Role) -> Result<(), String> {
         self.call(|world| {

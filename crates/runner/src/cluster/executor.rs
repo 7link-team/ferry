@@ -23,7 +23,7 @@ use tokio::sync::mpsc;
 const ATTEMPTS: u32 = 3;
 
 /// Why a plan did not get through.
-enum Halt {
+pub(super) enum Halt {
     /// Trying again cannot help.
     Final(anyhow::Error),
     /// A command failed; Docker may just be restarting.
@@ -560,5 +560,6 @@ fn spec<'a>(stage: &'a Stage, role: &'a Role) -> anyhow::Result<Spec<'a>> {
         generation: stage
             .generation(&role.name)
             .context("日志缺少角色的 generation")?,
+        database: false,
     })
 }

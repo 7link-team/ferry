@@ -465,6 +465,27 @@ pub(crate) fn system_state_dir(name: &str) -> anyhow::Result<PathBuf> {
     service.default_state_dir()
 }
 
+/// Installs and starts a machine-wide service with the given state.
+pub(crate) fn install_system(
+    name: &str,
+    server: String,
+    token: String,
+    state_dir: PathBuf,
+) -> anyhow::Result<()> {
+    let settings = Settings {
+        server,
+        token: Some(token),
+        state_dir,
+        service_name: name.to_owned(),
+        user_service: false,
+    };
+    let service = Identity {
+        name: name.to_owned(),
+        user: false,
+    };
+    service.install(&settings, false, None)
+}
+
 impl Identity {
     fn resolve_legacy(&mut self) -> anyhow::Result<()> {
         if self.name == "ferry-runner-agent" {

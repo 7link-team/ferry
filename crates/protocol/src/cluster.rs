@@ -61,7 +61,8 @@ pub struct Tls {
 pub enum Ready {
     /// The process runs; for a role that still waits for other hosts.
     Process,
-    /// The address accepts a connection.
+    /// The address accepts a connection. Here and below, an unspecified IP
+    /// stands for the container's own address, for ports that are not published.
     Tcp { address: SocketAddr },
     /// The address answers with a success status and the expected values.
     Http {
@@ -91,6 +92,10 @@ pub struct Role {
     pub ports: Vec<Port>,
     #[serde(default)]
     pub volumes: Vec<Mount>,
+    /// Directory in the container with the socket of this host's database
+    /// proxy, the only way from a role to the database.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database_socket: Option<String>,
     /// Docker seccomp profile (JSON).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seccomp: Option<String>,
@@ -207,9 +212,13 @@ impl Role {
             name(&mount.volume, "volume")?;
             path(&mount.path)?;
         }
+        if let Some(directory) = &self.database_socket {
+            path(directory)?;
+        }
         let files = self.files.iter().map(|file| &file.path);
+        let mounts = self.volumes.iter().map(|mount| &mount.path);
         ensure!(
-            unique(files.chain(self.volumes.iter().map(|mount| &mount.path))),
+            unique(files.chain(mounts).chain(&self.database_socket)),
             "two files or volumes share a path"
         );
         if let Some(profile) = &self.seccomp {
@@ -350,6 +359,7 @@ mod tests {
                 volume: format!("{name}-1"),
                 path: "/data".into(),
             }],
+            database_socket: Some("/run/database".into()),
             seccomp: Some("{}".into()),
             stop_grace_seconds: 30,
             ready: Ready::Http {

@@ -2,17 +2,21 @@
 //! reads the status; the plan is kept and carried out here, by one task that
 //! depends on no connection.
 
+mod certificates;
 mod container;
+mod database;
+mod entry;
 mod executor;
 mod host;
 mod journal;
 pub(crate) mod local;
+mod node;
 
 use ferry_protocol::cluster::{Phase, Plan, Refusal, Status};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -99,6 +103,9 @@ pub(crate) struct Cluster {
     commands: mpsc::UnboundedSender<Command>,
     shared: Arc<Shared>,
     supported: bool,
+    /// The node this host is, if `cluster start` has made it one.
+    node: Option<Arc<node::Store>>,
+    running: Arc<OnceLock<node::Running>>,
 }
 
 impl Cluster {
@@ -108,6 +115,8 @@ impl Cluster {
             commands,
             shared: Shared::new(),
             supported,
+            node: None,
+            running: Default::default(),
         };
         (cluster, inbox)
     }
@@ -120,9 +129,16 @@ impl Cluster {
         let supported = unsafe { libc::geteuid() } == 0;
         #[cfg(not(target_os = "linux"))]
         let supported = false;
-        let (cluster, inbox) = Self::new(supported);
+        let (mut cluster, inbox) = Self::new(supported);
         if supported {
-            let (dir, shared) = (state_dir.join("cluster"), cluster.shared.clone());
+            let (dir, shared) = (directory(state_dir), cluster.shared.clone());
+            match own_node(&dir) {
+                Ok(node) => cluster.node = node,
+                Err(error) => {
+                    let error = format!("{error:#}");
+                    tracing::error!(%error, "此主机不能作为集群节点运行");
+                }
+            }
             let handle = cluster.clone();
             tokio::spawn(async move {
                 if let Err(error) = serve(&dir, handle, shared.clone(), inbox).await {
@@ -141,6 +157,10 @@ impl Cluster {
 
     pub(crate) fn supported(&self) -> bool {
         self.supported
+    }
+
+    pub(crate) fn is_node(&self) -> bool {
+        self.node.is_some()
     }
 
     /// Takes on a plan, or reports about it if it is the current one. A plan
@@ -201,7 +221,6 @@ impl Cluster {
 }
 
 /// For local commands, which arrive over a Unix socket.
-#[cfg_attr(not(unix), allow(dead_code))]
 impl Cluster {
     /// The latest status, checked again unless a plan is being carried out.
     async fn status(&self) -> (Status, Result<(), String>) {
@@ -260,6 +279,23 @@ impl Watch {
     }
 }
 
+fn directory(state_dir: &Path) -> PathBuf {
+    state_dir.join("cluster")
+}
+
+fn own_node(dir: &Path) -> anyhow::Result<Option<Arc<node::Store>>> {
+    let Some(store) = node::Store::load(dir)? else {
+        return Ok(None);
+    };
+    let node = store.get();
+    crate::transport::own_server(
+        &node.arguments.local_url(),
+        node.local_entry(),
+        node.certificates.client()?,
+    )?;
+    Ok(Some(Arc::new(store)))
+}
+
 async fn serve(
     dir: &Path,
     cluster: Cluster,
@@ -276,11 +312,17 @@ async fn serve(
         tracing::warn!(%error, "另一个代理进程正在使用集群目录，等待它结束");
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
+    let sockets = dir.join("sockets");
+    std::fs::create_dir_all(&sockets)?;
+    let docker = host::Docker::new(dir, &sockets)?;
+    if let Some(store) = cluster.node.clone() {
+        let own = node::start(dir, store, docker.clone(), &sockets, cluster.clone())?;
+        let _ = cluster.running.set(own);
+    }
     #[cfg(unix)]
     local::listen(dir, cluster)?;
     #[cfg(not(unix))]
     drop(cluster);
-    let docker = host::Docker::new(dir)?;
     executor::Executor::new(dir.to_owned(), docker, shared, Duration::from_secs(1))
         .run(inbox)
         .await;
@@ -289,5 +331,7 @@ async fn serve(
 
 #[cfg(test)]
 mod fixture;
+#[cfg(test)]
+mod node_tests;
 #[cfg(test)]
 mod tests;

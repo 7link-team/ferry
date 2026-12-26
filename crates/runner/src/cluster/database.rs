@@ -1,0 +1,334 @@
+//! This host's PostgreSQL: its container, and the proxy that is the only way
+//! to it. Docker never starts it; whether it may run is decided here. With
+//! one database there is nothing to decide, so `supervise` simply keeps it
+//! running and opens the gate while it answers.
+
+use super::{
+    container::{self, Spec},
+    executor::Halt,
+    host::Host,
+    journal::Volume,
+    node::{Health, Store},
+};
+use anyhow::{Context, anyhow, ensure};
+use ferry_protocol::cluster::{File, Mount, Ready, Role, Secret};
+use std::{collections::BTreeMap, net::SocketAddr, sync::Arc, time::Duration};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    net::TcpStream,
+    sync::watch,
+};
+
+/// postgres:17.12-trixie, amd64 and arm64.
+const IMAGE: &str =
+    "postgres@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57";
+const ROLE: &str = "database";
+pub(super) const VOLUME: &str = "ferry-cluster-database-1";
+const PORT: u16 = 5432;
+/// Name PostgreSQL clients expect in a socket directory.
+#[cfg(unix)]
+const SOCKET: &str = ".s.PGSQL.5432";
+/// The settings below; raised when they change, so that the container is
+/// created again around the same volume.
+const GENERATION: u64 = 1;
+/// The first start creates the database files.
+const FIRST_START: u32 = 600;
+
+/// Open while clients may reach the database at this address.
+pub(super) type Gate = watch::Receiver<Option<SocketAddr>>;
+
+fn role(superuser: &str, password: &str) -> Role {
+    let settings = [
+        // Fixed at start, so set for the replicas that may join later.
+        "wal_level=replica",
+        "max_wal_senders=10",
+        "max_replication_slots=10",
+        "hot_standby=on",
+        // A crashed database is started again from here, never by itself.
+        "restart_after_crash=off",
+    ];
+    let env = [
+        ("POSTGRES_DB", "ferry"),
+        ("POSTGRES_USER", "postgres"),
+        ("POSTGRES_PASSWORD", superuser),
+        ("DATABASE_PASSWORD", password),
+        // The built-in locale sorts the same in every image version.
+        (
+            "POSTGRES_INITDB_ARGS",
+            "--data-checksums --encoding=UTF8 --locale-provider=builtin --locale=C --builtin-locale=C.UTF-8",
+        ),
+    ];
+    Role {
+        name: ROLE.into(),
+        image: IMAGE.into(),
+        args: std::iter::once("postgres".to_owned())
+            .chain(settings.iter().flat_map(|s| ["-c".to_owned(), (*s).into()]))
+            .collect(),
+        env: env
+            .map(|(key, value)| (key.to_owned(), Secret(value.into())))
+            .into_iter()
+            .collect::<BTreeMap<_, _>>(),
+        files: vec![File {
+            path: "/docker-entrypoint-initdb.d/10-ferry.sh".into(),
+            content: Secret(include_str!("../../../../scripts/postgres-init.sh").into()),
+            user: 0,
+            group: 0,
+            // Run as a program: sourced, its shell options would stay in force.
+            mode: 0o555,
+        }],
+        ports: vec![],
+        volumes: vec![Mount {
+            volume: VOLUME.into(),
+            path: "/var/lib/postgresql/data".into(),
+        }],
+        database_socket: None,
+        seccomp: None,
+        stop_grace_seconds: 120,
+        ready: Ready::Process,
+    }
+}
+
+pub(super) struct Database<H> {
+    host: H,
+    store: Arc<Store>,
+    second: Duration,
+}
+
+impl<H: Host> Database<H> {
+    pub(super) fn new(host: H, store: Arc<Store>, second: Duration) -> Self {
+        Self {
+            host,
+            store,
+            second,
+        }
+    }
+
+    /// Keeps the database running and `gate` telling the truth. Never ends.
+    pub(super) async fn supervise(
+        self,
+        gate: watch::Sender<Option<SocketAddr>>,
+        health: watch::Sender<Health>,
+    ) {
+        loop {
+            match self.start().await {
+                Ok(address) => {
+                    health.send_replace(Health::Ready);
+                    gate.send_replace(Some(address));
+                    self.watch().await;
+                    tracing::warn!("数据库已停止，重新启动");
+                    gate.send_replace(None);
+                    health.send_replace(Health::Waiting("数据库已停止".into()));
+                }
+                Err(Halt::Final(error)) => {
+                    let error = format!("{error:#}");
+                    tracing::error!(%error, "数据库不能启动");
+                    health.send_replace(Health::Refused(error));
+                }
+                Err(Halt::Action(error)) => {
+                    let error = format!("{error:#}");
+                    tracing::warn!(%error, "数据库尚未启动，稍后重试");
+                    health.send_replace(Health::Waiting(error));
+                }
+            }
+            tokio::time::sleep(5 * self.second).await;
+        }
+    }
+
+    /// Returns once the container is known not to run.
+    async fn watch(&self) {
+        loop {
+            tokio::time::sleep(2 * self.second).await;
+            // Docker not answering says nothing about the container.
+            match self.host.container(&container::name(ROLE)).await {
+                Ok(Some(found)) if found.running => {}
+                Ok(_) => return,
+                Err(error) => tracing::warn!(%error, "无法查询数据库容器"),
+            }
+        }
+    }
+
+    /// Creates what is missing, starts the container and waits for answers.
+    pub(super) async fn start(&self) -> Result<SocketAddr, Halt> {
+        let node = self.store.get();
+        let role = role(&node.superuser_password, &node.database_password);
+        let spec = Spec {
+            role: &role,
+            cluster_id: &node.cluster_id,
+            generation: GENERATION,
+            database: true,
+        };
+        let name = container::name(ROLE);
+        let fresh = self.check_volume(&node.cluster_id).await?;
+        let found = self.host.container(&name).await?;
+        if let Some(found) = &found
+            && found.cluster_id.as_ref() != Some(&node.cluster_id)
+        {
+            return Err(Halt::Final(anyhow!("容器 {name} 不属于本集群")));
+        }
+        let mut found = found;
+        if fresh
+            || found
+                .as_ref()
+                .is_some_and(|found| found.generation != Some(GENERATION))
+        {
+            if found.is_some() {
+                self.stop().await?;
+                self.host.remove(&name).await?;
+                found = None;
+            }
+            if fresh {
+                self.create_volume(&node.cluster_id).await?;
+            }
+        }
+        if found.is_none() {
+            self.host.pull(&role.image).await?;
+            self.host.write_files(&spec).await?;
+            self.host.create(&spec).await?;
+        }
+        if !found.is_some_and(|found| found.running) {
+            self.host.start(&name).await?;
+        }
+        let address = self.wait(&name, fresh).await?;
+        if fresh {
+            self.store
+                .update(|node| node.database = Some(Volume::Established))?;
+        }
+        Ok(address)
+    }
+
+    pub(super) async fn stop(&self) -> anyhow::Result<()> {
+        self.host.stop(&container::name(ROLE)).await
+    }
+
+    /// Whether the database still has to be created. Until it has answered
+    /// once, nothing has stored data in it, and an interrupted creation cannot
+    /// be continued by PostgreSQL's image: it starts over on an empty volume.
+    async fn check_volume(&self, cluster_id: &str) -> Result<bool, Halt> {
+        let state = self.store.get().database;
+        let found = self.host.volume(VOLUME).await?;
+        if let Some(owner) = &found
+            && owner.as_deref() != Some(cluster_id)
+        {
+            return Err(Halt::Final(anyhow!("数据卷 {VOLUME} 不属于本集群")));
+        }
+        match (state, found) {
+            (Some(Volume::Established), Some(_)) => Ok(false),
+            (Some(Volume::Established), None) => Err(Halt::Final(anyhow!(
+                "数据卷 {VOLUME} 已丢失，不会用空卷代替"
+            ))),
+            (None, Some(_)) => Err(Halt::Final(anyhow!("主机上已有未记录的数据卷 {VOLUME}"))),
+            (None, None) => {
+                self.store
+                    .update(|node| node.database = Some(Volume::Creating))?;
+                Ok(true)
+            }
+            (Some(Volume::Creating), _) => Ok(true),
+        }
+    }
+
+    async fn create_volume(&self, cluster_id: &str) -> anyhow::Result<()> {
+        if self.host.volume(VOLUME).await?.is_some() {
+            self.host.remove_volume(VOLUME).await?;
+        }
+        self.host.create_volume(VOLUME, cluster_id).await?;
+        let created = self.host.volume(VOLUME).await?.flatten();
+        ensure!(
+            created.as_deref() == Some(cluster_id),
+            "数据卷 {VOLUME} 创建后核对不符"
+        );
+        Ok(())
+    }
+
+    async fn wait(&self, name: &str, fresh: bool) -> anyhow::Result<SocketAddr> {
+        let deadline = tokio::time::Instant::now() + FIRST_START * self.second;
+        loop {
+            let running = self.host.container(name).await?.is_some_and(|c| c.running);
+            ensure!(running, "数据库容器启动后退出，请查看 docker logs {name}");
+            if let Ok(ip) = self.host.address(name).await {
+                let address = SocketAddr::new(ip, PORT);
+                if self.host.accepts(address).await {
+                    return Ok(address);
+                }
+            }
+            // Recovery after a crash takes as long as it takes.
+            ensure!(
+                !fresh || tokio::time::Instant::now() < deadline,
+                "数据库初始化超时"
+            );
+            tokio::time::sleep(self.second).await;
+        }
+    }
+}
+
+/// Asks for a session and leaves: a server that asks for the password is one
+/// that accepts connections. It answers with an error while it recovers.
+pub(super) async fn accepts(address: SocketAddr) -> anyhow::Result<()> {
+    let mut stream = TcpStream::connect(address).await?;
+    let protocol = 3_u32 << 16;
+    let parameters = b"user\0ferry\0database\0ferry\0\0";
+    let length = 8 + parameters.len() as u32;
+    let mut request = length.to_be_bytes().to_vec();
+    request.extend(protocol.to_be_bytes());
+    request.extend(parameters);
+    stream.write_all(&request).await?;
+    ensure!(stream.read_u8().await? == b'R', "数据库尚未就绪");
+    Ok(())
+}
+
+/// Copies one client connection. It ends when the gate closes: what the
+/// database confirms after that must not reach anybody.
+pub(super) async fn relay(
+    mut client: impl AsyncRead + AsyncWrite + Unpin,
+    mut gate: Gate,
+) -> anyhow::Result<()> {
+    let address = (*gate.borrow_and_update()).context("数据库尚未开放")?;
+    let copying = async {
+        let mut database = TcpStream::connect(address).await?;
+        database.set_nodelay(true)?;
+        tokio::io::copy_bidirectional(&mut client, &mut database).await?;
+        anyhow::Ok(())
+    };
+    tokio::select! {
+        _ = gate.changed() => Ok(()),
+        result = copying => result,
+    }
+}
+
+/// Listens where the server's container has its database socket. A file
+/// rather than a port: no other container and no firewall comes in between.
+#[cfg(unix)]
+pub(super) fn listen(directory: &std::path::Path, gate: Gate) -> anyhow::Result<()> {
+    use std::os::unix::fs::{PermissionsExt, chown};
+    let own = |path: &std::path::Path, mode| -> anyhow::Result<()> {
+        chown(path, Some(0), Some(super::node::FERRY_USER))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+        Ok(())
+    };
+    own(directory, 0o750)?;
+    let path = directory.join(SOCKET);
+    match std::fs::remove_file(&path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
+    let listener = tokio::net::UnixListener::bind(&path).context("无法创建数据库套接字")?;
+    own(&path, 0o660)?;
+    tokio::spawn(async move {
+        loop {
+            match listener.accept().await {
+                Ok((client, _)) => {
+                    let gate = gate.clone();
+                    tokio::spawn(async move {
+                        if let Err(error) = relay(client, gate).await {
+                            tracing::debug!(%error, "数据库连接结束");
+                        }
+                    });
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "数据库套接字出错");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }
+        }
+    });
+    Ok(())
+}

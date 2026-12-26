@@ -8,6 +8,10 @@ pub(super) const LABEL_CLUSTER: &str = "ferry.cluster_id";
 pub(super) const LABEL_GENERATION: &str = "ferry.generation";
 const ENV: &str = "env";
 const SECCOMP: &str = "seccomp.json";
+/// Both networks belong to this host alone. They are separate so that no role
+/// reaches the database except through the proxy.
+pub(super) const NETWORK: &str = "ferry-cluster";
+pub(super) const DATABASE_NETWORK: &str = "ferry-cluster-database";
 
 pub(super) fn name(role: &str) -> String {
     format!("ferry-cluster-{role}")
@@ -28,6 +32,9 @@ pub(super) struct Spec<'a> {
     pub(super) role: &'a Role,
     pub(super) cluster_id: &'a str,
     pub(super) generation: u64,
+    /// The database: in its own network, and never started by Docker itself,
+    /// which could not know whether it still may run.
+    pub(super) database: bool,
 }
 
 /// A file on the host for one container.
@@ -39,6 +46,14 @@ pub(super) struct HostFile {
 }
 
 impl Spec<'_> {
+    pub(super) fn network(&self) -> &'static str {
+        if self.database {
+            DATABASE_NETWORK
+        } else {
+            NETWORK
+        }
+    }
+
     pub(super) fn files(&self) -> Vec<HostFile> {
         let lines = |(key, Secret(value)): (&String, &Secret)| format!("{key}={value}\n");
         let file = |name: &str, content: String, owner| HostFile {
@@ -62,7 +77,7 @@ impl Spec<'_> {
 
     /// Arguments of `docker create`. Secrets are not among them: arguments of
     /// a process are visible to every user of the host.
-    pub(super) fn create_args(&self, files: &Path) -> Vec<OsString> {
+    pub(super) fn create_args(&self, files: &Path, sockets: &Path) -> Vec<OsString> {
         let role = self.role;
         let joined = |prefix: &str, file: &str, suffix: &str| {
             let mut text = OsString::from(prefix);
@@ -73,7 +88,13 @@ impl Spec<'_> {
         let mut args: Vec<OsString> = vec!["create".into()];
         let mut option = |name: &str, value: OsString| args.extend([name.into(), value]);
         option("--name", name(&role.name).into());
-        option("--restart", "unless-stopped".into());
+        let restart = if self.database {
+            "no"
+        } else {
+            "unless-stopped"
+        };
+        option("--restart", restart.into());
+        option("--network", self.network().into());
         option("--security-opt", "no-new-privileges:true".into());
         option("--stop-timeout", role.stop_grace_seconds.to_string().into());
         option(
@@ -105,6 +126,12 @@ impl Spec<'_> {
                 joined("type=bind,src=", &index.to_string(), &target),
             );
         }
+        if let Some(directory) = &role.database_socket {
+            let mut text = OsString::from("type=bind,src=");
+            text.push(sockets);
+            text.push(format!(",dst={directory}"));
+            option("--mount", text);
+        }
         // The plan says how readiness is judged, not the image.
         args.push("--no-healthcheck".into());
         args.push(role.image.clone().into());
@@ -126,8 +153,9 @@ mod tests {
             role,
             cluster_id: &plan.cluster_id,
             generation: 3,
+            database: false,
         };
-        let args = spec.create_args(Path::new("files"));
+        let args = spec.create_args(Path::new("files"), Path::new("sockets"));
         let has = |option: &str, value: &str| {
             let found = args.windows(2).any(|pair| pair == [option, value]);
             assert!(found, "{option} {value}: {args:?}");
@@ -136,6 +164,9 @@ mod tests {
         has("--label", "ferry.cluster_id=c-1");
         has("--label", "ferry.generation=3");
         has("--stop-timeout", "30");
+        has("--restart", "unless-stopped");
+        has("--network", NETWORK);
+        has("--mount", "type=bind,src=sockets,dst=/run/ferry-database");
         has("--publish", "10.0.0.1:4290:4290/tcp");
         has("--publish", "[fd00::1]:4290:4290/tcp");
         has("--mount", "type=volume,src=data-1,dst=/data");
