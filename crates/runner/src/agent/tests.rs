@@ -2212,13 +2212,15 @@ fn claude_usage_keeps_cache_and_the_last_main_request_size_apart() {
     assert_eq!(usage.cache_write_tokens, Some(35_014));
     // The final main-thread request; sub-agent requests do not count.
     assert_eq!(usage.context_tokens, Some(2 + 201 + 34_813));
+    assert_eq!(usage.context_window, Some(1_000_000));
 }
 
 #[test]
 fn codex_usage_reports_cached_input_and_context() {
     let mut p = codex();
-    p.receive(json!({"method":"thread/tokenUsage/updated","params":{"threadId":"thread-a","tokenUsage":{"last":{"inputTokens":120,"cachedInputTokens":100,"outputTokens":4}}}})).unwrap();
+    p.receive(json!({"method":"thread/tokenUsage/updated","params":{"threadId":"thread-a","tokenUsage":{"last":{"inputTokens":120,"cachedInputTokens":100,"outputTokens":4},"modelContextWindow":258400}}})).unwrap();
     let usage = p.usage().unwrap();
+    assert_eq!(usage.context_window, Some(258_400));
     assert_eq!(usage.cache_read_tokens, Some(100));
     assert_eq!(usage.cache_write_tokens, None, "unknown is not zero");
     assert_eq!(usage.context_tokens, Some(120));

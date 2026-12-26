@@ -92,6 +92,8 @@ pub(super) struct Protocol {
     pub(super) cause: Option<FailureCause>,
     /// Prompt size of Claude's latest main-thread request.
     claude_context: Option<u64>,
+    /// The model of that request: sub-agents may use others with other limits.
+    claude_model: String,
     /// A new invocation gets a distinct token namespace, even if native ids repeat.
     scope: String,
     next_request: u64,
@@ -119,6 +121,7 @@ impl Protocol {
             usage: None,
             cause: None,
             claude_context: None,
+            claude_model: String::new(),
             scope,
             next_request: 0,
             acp_tools: HashMap::new(),
@@ -782,6 +785,7 @@ impl Protocol {
                         cache_read_tokens: usage["cachedInputTokens"].as_u64(),
                         cache_write_tokens: None,
                         context_tokens: Some(input_tokens),
+                        context_window: params["tokenUsage"]["modelContextWindow"].as_u64(),
                     });
             }
             "turn/completed" => {
@@ -880,6 +884,7 @@ impl Protocol {
                             + usage["cache_read_input_tokens"].as_u64().unwrap_or(0)
                             + usage["cache_creation_input_tokens"].as_u64().unwrap_or(0),
                     );
+                    self.claude_model = value["message"]["model"].as_str().unwrap_or("").into();
                 }
                 let parent = parent_tool(&value);
                 if let Some(content) = value["message"]["content"].as_array() {
@@ -979,6 +984,9 @@ impl Protocol {
                         cache_read_tokens: value["usage"]["cache_read_input_tokens"].as_u64(),
                         cache_write_tokens: value["usage"]["cache_creation_input_tokens"].as_u64(),
                         context_tokens: self.claude_context,
+                        context_window: value["modelUsage"]
+                            .get(&self.claude_model)
+                            .and_then(|model| model["contextWindow"].as_u64()),
                     });
                 step.done = Some(
                     if value["subtype"] == "success" && value["is_error"] == false {
