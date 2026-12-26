@@ -164,6 +164,8 @@ for file in source.rglob('*.rs'):
         route=match.group(1).removeprefix('/{workspace}') or '/'
         for method,handler in re.findall(r'\b(get|post|put|patch|delete|any)\(\s*([\w:]+)\s*\)',text[start:end]):
             operations[(route,method)]={'path':route,'method':method.upper(),'handler':handler,'source':str(file.relative_to(root)).replace('\\','/'),**contract(handler,file)}
+# Only a person may vouch for a host's identity; the handler refuses Agents too.
+operations.pop(('/nodes/{id}/host-key','put'),None)
 # Server-sent event streams stay open for minutes; they are for browsers, not Agent calls.
 operations={key:value for key,value in operations.items() if 'Sse<' not in value.get('signature','')}
 rows=sorted(operations.values(),key=lambda v:(v['path'],v['method']))
