@@ -10,7 +10,7 @@ use std::{
     path::Path,
 };
 
-const FILE: &str = "journal.json";
+pub(super) const FILE: &str = "journal.json";
 
 /// A plan and the generation each of its containers was created for. Kept
 /// instead of comparing rendered options, which may change with the runner.
@@ -40,6 +40,18 @@ pub(super) struct Journal {
     /// Every role this host has had: a failed plan may have left a container
     /// that no current plan mentions.
     pub(super) names: BTreeSet<String>,
+}
+
+/// Replaces a private file as a whole; on return it survives a power loss.
+pub(super) fn write(dir: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<()> {
+    // tempfile creates with 0600 on Unix.
+    let mut pending = tempfile::NamedTempFile::new_in(dir)?;
+    pending.write_all(bytes)?;
+    pending.as_file().sync_all()?;
+    crate::update::durable_rename(&pending.into_temp_path(), &dir.join(name), true)?;
+    #[cfg(unix)]
+    std::fs::File::open(dir)?.sync_all()?;
+    Ok(())
 }
 
 impl Stage {
@@ -79,14 +91,7 @@ impl Journal {
     }
 
     pub(super) fn store(&self, dir: &Path) -> anyhow::Result<()> {
-        // tempfile creates with 0600 on Unix.
-        let mut pending = tempfile::NamedTempFile::new_in(dir)?;
-        pending.write_all(&serde_json::to_vec(self)?)?;
-        pending.as_file().sync_all()?;
-        crate::update::durable_rename(&pending.into_temp_path(), &dir.join(FILE), true)?;
-        #[cfg(unix)]
-        std::fs::File::open(dir)?.sync_all()?;
-        Ok(())
+        write(dir, FILE, &serde_json::to_vec(self)?)
     }
 
     /// The plan whose containers the host has, or is on its way to.

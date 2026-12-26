@@ -32,6 +32,7 @@ mod maintenance;
 mod marketplace;
 mod migration;
 mod monitoring;
+mod node;
 mod notifications;
 mod pipelines;
 mod platform_monitor;
@@ -116,6 +117,15 @@ struct Config {
     /// traffic away; no new background work is taken meanwhile.
     #[arg(long, env = "FERRY_DRAIN_SECONDS", default_value_t = 0)]
     drain_seconds: u64,
+    /// Holds the only setup token to accept; by default one is generated.
+    #[arg(long, env = "FERRY_SETUP_TOKEN_FILE")]
+    setup_token_file: Option<PathBuf>,
+    /// Token with which the host this server runs on enrols; that host is
+    /// added to the first workspace.
+    #[arg(long, env = "FERRY_HOST_TOKEN_FILE")]
+    host_token_file: Option<PathBuf>,
+    #[arg(long, env = "FERRY_HOST_NAME", requires = "host_token_file")]
+    host_name: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -189,6 +199,11 @@ async fn main() -> anyhow::Result<()> {
     if let Some(Command::Admin(command)) = cfg.command.take() {
         return admin(&cfg, command).await;
     }
+    node::configure(
+        cfg.setup_token_file.take(),
+        cfg.host_token_file.as_deref(),
+        cfg.host_name.take(),
+    )?;
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)

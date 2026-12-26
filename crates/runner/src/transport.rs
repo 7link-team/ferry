@@ -32,6 +32,28 @@ pub(super) fn ws_url(base: &str, path: &str) -> anyhow::Result<String> {
     Ok(format!("{rest}{path}"))
 }
 
+/// The server of a cluster host is reached on the host itself, whatever its
+/// address leads to from here, and trusted by the cluster's own authority.
+struct OwnServer {
+    prefix: String,
+    address: std::net::SocketAddr,
+    tls: std::sync::Arc<tokio_rustls::rustls::ClientConfig>,
+}
+static OWN_SERVER: std::sync::OnceLock<OwnServer> = std::sync::OnceLock::new();
+
+pub(crate) fn own_server(
+    base: &str,
+    address: std::net::SocketAddr,
+    tls: std::sync::Arc<tokio_rustls::rustls::ClientConfig>,
+) -> anyhow::Result<()> {
+    let _ = OWN_SERVER.set(OwnServer {
+        prefix: ws_url(base, "/")?,
+        address,
+        tls,
+    });
+    Ok(())
+}
+
 /// Parsed, not matched as text: `ws://localhost@example.com` is a remote host.
 fn loopback(url: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(url) else {
@@ -62,6 +84,24 @@ pub(super) async fn dial_with_policy(
     let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
         .max_message_size(limit)
         .max_frame_size(limit);
+    if let Some(own) = OWN_SERVER.get()
+        && url.starts_with(&own.prefix)
+    {
+        let stream = tokio::net::TcpStream::connect(own.address)
+            .await
+            .with_context(|| format!("无法连接 {}", own.address))?;
+        stream.set_nodelay(true)?;
+        let connector = tokio_tungstenite::Connector::Rustls(own.tls.clone());
+        let (socket, _) = tokio_tungstenite::client_async_tls_with_config(
+            url,
+            stream,
+            Some(config),
+            Some(connector),
+        )
+        .await
+        .with_context(|| format!("无法连接 {url}"))?;
+        return Ok(socket);
+    }
     let (socket, _) = tokio_tungstenite::connect_async_with_config(url, Some(config), false)
         .await
         .with_context(|| format!("无法连接 {url}"))?;

@@ -30,7 +30,7 @@ mod transport;
 mod update_reason_tests;
 mod updates;
 
-pub(crate) use enrollment::bootstrap_token;
+pub(crate) use enrollment::{bootstrap_token, command_aad, reported_name};
 pub use enrollment::{
     connection_command, create_token, fingerprint, reset_connection_command, secret, token_status,
 };

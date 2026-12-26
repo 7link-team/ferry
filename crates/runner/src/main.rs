@@ -7,6 +7,8 @@
 
 mod agent;
 mod cli;
+// Cluster hosts are Linux; elsewhere it is only checked and tested.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod cluster;
 mod enrollment;
 mod exec_stream;

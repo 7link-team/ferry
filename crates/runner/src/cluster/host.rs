@@ -11,6 +11,7 @@ use std::{
     ffi::{OsStr, OsString},
     future::Future,
     io::Write,
+    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -45,11 +46,24 @@ pub(super) trait Host: Send + Sync + 'static {
         name: &str,
         cluster_id: &str,
     ) -> impl Future<Output = Answer<()>> + Send;
+    fn remove_volume(&self, name: &str) -> impl Future<Output = Answer<()>> + Send;
+    /// The image by digest, fetched if it is not here yet.
+    fn pin(&self, image: &str) -> impl Future<Output = Answer<String>> + Send;
+    /// This host's address in the network of the roles, from which they see
+    /// everything the node program forwards.
+    fn gateway(&self) -> impl Future<Output = Answer<IpAddr>> + Send;
+    /// A running container's own address.
+    fn address(&self, name: &str) -> impl Future<Output = Answer<IpAddr>> + Send;
+    /// Whether PostgreSQL there answers a client of this user and database.
+    fn accepts(&self, database: SocketAddr) -> impl Future<Output = bool> + Send;
     fn ready(&self, role: &Role) -> impl Future<Output = Result<(), String>> + Send;
 }
 
+#[derive(Clone)]
 pub(super) struct Docker {
     files: PathBuf,
+    /// Where the database proxy listens.
+    sockets: PathBuf,
 }
 
 const QUICK: Duration = Duration::from_secs(120);
@@ -87,15 +101,17 @@ async fn inspect(kind: &str, name: &str) -> anyhow::Result<Option<Value>> {
         Ok(text) => Ok(Some(
             serde_json::from_str(&text).context("docker inspect 的输出无法解析")?,
         )),
-        Err(error)
-            if error
-                .to_string()
-                .to_lowercase()
-                .contains(&format!("no such {kind}")) =>
-        {
-            Ok(None)
+        Err(error) => {
+            let text = error.to_string().to_lowercase();
+            let missing = [
+                format!("no such {kind}"),
+                format!("{kind} {} not found", name.to_lowercase()),
+            ];
+            match missing.iter().any(|missing| text.contains(missing)) {
+                true => Ok(None),
+                false => Err(error),
+            }
         }
-        Err(error) => Err(error),
     }
 }
 
@@ -104,7 +120,7 @@ fn label(value: &Value, name: &str) -> Option<String> {
 }
 
 impl Docker {
-    pub(super) fn new(dir: &Path) -> anyhow::Result<Self> {
+    pub(super) fn new(dir: &Path, sockets: &Path) -> anyhow::Result<Self> {
         let files = dir.join("files");
         // `docker --mount` separates its fields with commas.
         ensure!(
@@ -114,12 +130,27 @@ impl Docker {
             "状态目录的路径不能包含逗号、引号或换行"
         );
         std::fs::create_dir_all(&files)?;
-        Ok(Self { files })
+        let sockets = sockets.to_owned();
+        Ok(Self { files, sockets })
     }
 
     fn files_of(&self, spec: &Spec<'_>) -> PathBuf {
         self.files
             .join(container::files_name(&spec.role.name, spec.generation))
+    }
+
+    async fn network(&self, name: &str) -> anyhow::Result<Value> {
+        if let Some(found) = inspect("network", name).await? {
+            return Ok(found);
+        }
+        let mut args = vec!["network", "create"];
+        if name == container::DATABASE_NETWORK {
+            args.push("--internal");
+        }
+        args.push(name);
+        self.run(&args, QUICK).await?;
+        let created = inspect("network", name).await?;
+        created.with_context(|| format!("Docker 网络 {name} 未能创建"))
     }
 
     async fn run(&self, args: &[&str], limit: Duration) -> anyhow::Result<()> {
@@ -203,7 +234,8 @@ impl Host for Docker {
     }
 
     async fn create(&self, spec: &Spec<'_>) -> Answer<()> {
-        let args: Vec<OsString> = spec.create_args(&self.files_of(spec));
+        self.network(spec.network()).await?;
+        let args: Vec<OsString> = spec.create_args(&self.files_of(spec), &self.sockets);
         docker(&args, PULL).await.map(drop)
     }
 
@@ -236,20 +268,80 @@ impl Host for Docker {
             .await
     }
 
+    async fn remove_volume(&self, name: &str) -> Answer<()> {
+        self.run(&["volume", "rm", name], QUICK).await
+    }
+
+    async fn pin(&self, image: &str) -> Answer<String> {
+        self.pull(image).await?;
+        let found = inspect("image", image).await?.context("镜像不存在")?;
+        // A reference by digest stays what the operator asked for.
+        if image.contains("@sha256:") {
+            return Ok(image.to_owned());
+        }
+        let digests = found["RepoDigests"].as_array().into_iter().flatten();
+        let repository = image
+            .rsplit_once(':')
+            .filter(|(_, tag)| !tag.contains('/'))
+            .map_or(image, |(name, _)| name);
+        digests
+            .filter_map(Value::as_str)
+            .find(|digest| digest.split('@').next() == Some(repository))
+            .map(str::to_owned)
+            .with_context(|| format!("镜像 {image} 没有来自仓库的摘要，无法固定版本"))
+    }
+
+    async fn gateway(&self) -> Answer<IpAddr> {
+        let found = self.network(container::NETWORK).await?;
+        let configs = found["IPAM"]["Config"].as_array().into_iter().flatten();
+        configs
+            .filter_map(|config| config["Gateway"].as_str()?.parse().ok())
+            .next()
+            .context("Docker 网络没有网关地址")
+    }
+
+    async fn address(&self, name: &str) -> Answer<IpAddr> {
+        let found = inspect("container", name).await?.context("容器不存在")?;
+        own_address(&found)
+    }
+
+    async fn accepts(&self, database: SocketAddr) -> bool {
+        tokio::time::timeout(PROBE, super::database::accepts(database))
+            .await
+            .is_ok_and(|answer| answer.is_ok())
+    }
+
     async fn ready(&self, role: &Role) -> Result<(), String> {
         let check = async {
             // Another process may be the one that answers.
             let found = inspect("container", &container::name(&role.name)).await?;
-            let state = found.context("容器不存在")?["State"].clone();
+            let found = found.context("容器不存在")?;
+            let state = &found["State"];
             ensure!(
                 state["Running"] == true && state["Restarting"] != true,
                 "容器没有持续运行（退出码 {}）",
                 state["ExitCode"]
             );
-            judge(&role.ready).await
+            let mut ready = role.ready.clone();
+            if let Ready::Tcp { address } | Ready::Http { address, .. } = &mut ready
+                && address.ip().is_unspecified()
+            {
+                address.set_ip(own_address(&found)?);
+            }
+            judge(&ready).await
         };
         check.await.map_err(|error| format!("{error:#}"))
     }
+}
+
+fn own_address(container: &Value) -> anyhow::Result<IpAddr> {
+    let networks = container["NetworkSettings"]["Networks"].as_object();
+    networks
+        .into_iter()
+        .flat_map(|networks| networks.values())
+        .filter_map(|network| network["IPAddress"].as_str()?.parse().ok())
+        .next()
+        .context("容器没有地址，可能没有运行")
 }
 
 /// The part of a readiness check that does not need Docker.

@@ -157,7 +157,9 @@ pub(super) async fn run_with_cluster(
                 activation = Some(error.downcast::<update::Prepared>()?.0);
                 break;
             }
-            Err(error) if error.is::<Rejected>() => {
+            // A cluster host also is the entry to its server, and has to wait
+            // for the first workspace before the server takes it on.
+            Err(error) if error.is::<Rejected>() && !cluster.is_node() => {
                 tracing::error!(%error, "接入被拒绝，不再重试");
                 // The host finishes its plan whatever this server thinks of it.
                 tokio::select! {
