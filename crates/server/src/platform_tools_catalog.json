@@ -3571,6 +3571,20 @@
     "permission": "holes.update"
   },
   {
+    "path": "/inbox",
+    "method": "GET",
+    "handler": "inbox::list",
+    "source": "crates/server/src/conversations.rs",
+    "signature": "async fn list(State(s): State<AppState>, scope: Scope) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "conversations.create",
+      "conversations.read",
+      "conversations.run"
+    ],
+    "permission": "conversations.read"
+  },
+  {
     "path": "/iterations",
     "method": "GET",
     "handler": "planning::list_iterations",

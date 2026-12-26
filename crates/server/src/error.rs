@@ -232,6 +232,23 @@ impl<T, E: std::fmt::Display> LogCause for std::result::Result<T, E> {
     }
 }
 
+// Public wire values are independent of the localization keys. Keep the
+// published list in docs/design/mobile-inbox-api.md in sync.
+fn public_code(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "error.unauthorized" => "unauthorized",
+        "error.forbidden" => "forbidden",
+        "error.missing" => "not_found",
+        "conversations.staleDecision" => "approval_expired",
+        "conversations.questionAnswered" => "question_answered",
+        "conversations.busy" => "conversation_busy",
+        "conversations.archived" => "conversation_archived",
+        "conversations.changed" => "content_mismatch",
+        "runner.clusterUnavailable" | "storage.unavailable" => "service_unavailable",
+        _ => return None,
+    })
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let detail = self.render(crate::i18n::current_locale());
@@ -240,6 +257,11 @@ impl IntoResponse for ApiError {
         // Internal callers can classify failures without matching translated copy.
         // Extensions are not serialized: the public error body remains unchanged.
         if let Some(message) = identity {
+            if let Some(code) = public_code(&message.key) {
+                response
+                    .headers_mut()
+                    .insert("x-error-code", axum::http::HeaderValue::from_static(code));
+            }
             response.extensions_mut().insert(message);
         }
         response
@@ -276,6 +298,71 @@ mod extraction_tests {
         routing::{get, post},
     };
     use serde::Deserialize;
+
+    #[tokio::test]
+    async fn public_error_codes_are_allowlisted_and_preserve_body() {
+        use crate::i18n::Message;
+        for (error, code) in [
+            (ApiError::unauthorized(), "unauthorized"),
+            (ApiError::forbidden(), "forbidden"),
+            (ApiError::missing(), "not_found"),
+            (crate::cluster::unavailable(), "service_unavailable"),
+            (
+                crate::artifact_store::storage_unavailable(),
+                "service_unavailable",
+            ),
+            (
+                ApiError::localized(
+                    StatusCode::CONFLICT,
+                    Message::new("conversations.staleDecision"),
+                ),
+                "approval_expired",
+            ),
+            (
+                ApiError::localized(
+                    StatusCode::CONFLICT,
+                    Message::new("conversations.questionAnswered"),
+                ),
+                "question_answered",
+            ),
+            (
+                ApiError::localized(StatusCode::CONFLICT, Message::new("conversations.busy")),
+                "conversation_busy",
+            ),
+            (
+                ApiError::localized(StatusCode::CONFLICT, Message::new("conversations.archived")),
+                "conversation_archived",
+            ),
+            (
+                ApiError::localized(StatusCode::CONFLICT, Message::new("conversations.changed")),
+                "content_mismatch",
+            ),
+        ] {
+            let expected = json!({"error": error.render(crate::i18n::current_locale())});
+            let response = error.into_response();
+            assert_eq!(response.headers()["x-error-code"], code);
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(bytes.as_ref(), expected.to_string().as_bytes());
+        }
+        for response in [
+            ApiError::conflict("conversations.busy").into_response(),
+            ApiError::localized(
+                StatusCode::CONFLICT,
+                Message::new("conversations.questionPending"),
+            )
+            .into_response(),
+            ExtractionError {
+                status: StatusCode::BAD_REQUEST,
+                key: "request.path",
+                detail: String::new(),
+            }
+            .into_response(),
+        ] {
+            assert!(!response.headers().contains_key("x-error-code"));
+        }
+    }
 
     #[tokio::test]
     async fn localized_error_identity_stays_internal_without_changing_the_http_body() {

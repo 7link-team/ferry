@@ -1290,6 +1290,10 @@
     "path": "/holes/{id}"
   },
   {
+    "path": "/inbox",
+    "permission": "conversations.read"
+  },
+  {
     "path": "/iterations",
     "permission": "collaboration.read",
     "query": [

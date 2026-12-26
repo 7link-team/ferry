@@ -7,6 +7,7 @@ pub(crate) mod external;
 mod files;
 mod groups;
 mod imports;
+mod inbox;
 mod interactions;
 mod introductions;
 pub(crate) mod messages;
@@ -55,6 +56,7 @@ use std::collections::HashMap;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/{workspace}/inbox", get(inbox::list))
         .route("/{workspace}/conversations", get(list).post(create))
         .route("/{workspace}/native-sessions", get(imports::list))
         .route(
@@ -497,7 +499,7 @@ async fn earlier(
     Ok(Json(value))
 }
 
-pub(super) fn view_turn(t: &turns::Model) -> Value {
+fn public_decisions(t: &turns::Model) -> Value {
     let mut decisions = serde_json::from_str::<Value>(&t.decisions).unwrap_or(json!({}));
     if let Some(items) = decisions.as_object_mut() {
         for item in items.values_mut() {
@@ -506,6 +508,11 @@ pub(super) fn view_turn(t: &turns::Model) -> Value {
             }
         }
     }
+    decisions
+}
+
+pub(super) fn view_turn(t: &turns::Model) -> Value {
+    let decisions = public_decisions(t);
     // The message identity lets the page offer the matching action (e.g. another host).
     let error_key = crate::i18n::decode_stored(&t.error).map(|message| message.key);
     json!({"id":Id::from(t.id),"state":t.state,"prompt":t.prompt,"purpose":t.purpose,"introduction_id":Id::from(t.introduction_id),"introduction_locale":t.introduction_locale,"attachments":serde_json::from_str::<Value>(&t.attachments).unwrap_or(json!([])),
