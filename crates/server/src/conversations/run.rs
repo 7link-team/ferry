@@ -2476,7 +2476,10 @@ mod write_tests {
                 }
             }
         }
-        let result = run.await;
+        // Only the turn is timed: preparing the database takes longer under load.
+        let result = tokio::time::timeout(Duration::from_secs(15), run)
+            .await
+            .expect("the turn did not settle");
         assert_eq!(result.is_err(), end == "error");
         let row = turns::Entity::find_by_id(id)
             .one(&s.db)
@@ -2514,9 +2517,7 @@ mod write_tests {
 
     #[tokio::test]
     async fn p1_write_buffer_runner_stop_and_platform() {
-        tokio::time::timeout(Duration::from_secs(15), runner_exit("stop"))
-            .await
-            .expect("stop did not settle");
+        runner_exit("stop").await;
         runner_exit("platform").await;
     }
 
