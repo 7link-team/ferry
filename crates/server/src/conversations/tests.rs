@@ -5062,10 +5062,17 @@ async fn change_stream_signals_when_a_new_message_arrives() {
     use axum::response::IntoResponse;
     use http_body_util::BodyExt;
     let (_dir, s, id, owner, _member) = sponsored_room().await;
-    let response = runs::changes(State(s.clone()), owner.clone(), Path(("1".into(), id)))
-        .await
-        .unwrap()
-        .into_response();
+    let response = runs::changes(
+        State(s.clone()),
+        owner.clone(),
+        Path(("1".into(), id)),
+        Query(runs::ChangesQuery::default()),
+        axum::http::HeaderMap::new(),
+        None,
+    )
+    .await
+    .unwrap()
+    .into_response();
     assert_eq!(
         response.headers()["content-type"],
         "text/event-stream",
