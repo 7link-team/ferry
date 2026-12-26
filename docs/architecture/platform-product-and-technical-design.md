@@ -301,6 +301,8 @@ DELETE /api/workspaces/{workspaceId}/nodes/{id}            删除       → 204
 
 ```
 POST   /api/workspaces/{workspaceId}/nodes/{id}/connection-tests
+POST   /api/workspaces/{workspaceId}/nodes/{id}/host-key-checks
+PUT    /api/workspaces/{workspaceId}/nodes/{id}/host-key
 DELETE /api/workspaces/{workspaceId}/nodes        批量（体内带 ids）
 POST   /api/workspaces/{workspaceId}/pipelines/{id}/runs
 ```

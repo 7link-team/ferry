@@ -1,6 +1,7 @@
 import { cn } from "cn";
 import { Activity,Bell,CopyPlus,FolderOpen,Info,Link2,Pencil,Plus,SquareTerminal } from "lucide-react";
 import { useEffect,useState } from "react";
+import { HostKey } from "../../features/hosts/HostKey";
 import { HostMonitor } from "../../features/hosts/HostMonitor";
 import { api,errorText } from "../../shared/api/api";
 import { commonText,useCommonTranslation } from "../../shared/i18n/i18n";
@@ -43,14 +44,14 @@ export function HostDetail({
     if (tab === "terminal" || tab === "files") navigate({ workspace, group: "ops", item: "hosts", id: hostId, mode: "workspace" }, { tool: tab }, { replace: true });
   }, [tab, workspace, hostId]);
   const canEnroll = permissions.has("hosts.enroll");
-  const [connection, setConnection] = useState<{ workspace: string; hostId: string; kind: string; name: string }>();
+  const [connection, setConnection] = useState<{ workspace: string; hostId: string; kind: string; name: string; hostKey: string; offline: boolean }>();
   const [connectionError, setConnectionError] = useState("");
   useEffect(() => {
     setConnection(undefined); setConnectionError("");
     if (!permissions.has("hosts.read")) return;
     const controller = new AbortController();
-    void api<{ connection: string; name: string }>(`/workspaces/${encodeURIComponent(workspace)}/nodes/${encodeURIComponent(hostId)}`, { signal: controller.signal })
-      .then(host => { if (!controller.signal.aborted) setConnection({ workspace, hostId, kind: host.connection, name: host.name }); })
+    void api<{ connection: string; name: string; host_key?: string; state?: string }>(`/workspaces/${encodeURIComponent(workspace)}/nodes/${encodeURIComponent(hostId)}`, { signal: controller.signal })
+      .then(host => { if (!controller.signal.aborted) setConnection({ workspace, hostId, kind: host.connection, name: host.name, hostKey: host.host_key ?? "", offline: host.state === "offline" }); })
       .catch(cause => { if (!controller.signal.aborted) setConnectionError(errorText(cause)); });
     return () => controller.abort();
   }, [workspace, hostId, permissions]);
@@ -91,6 +92,7 @@ export function HostDetail({
             : <ResourceTable key={`${hostId}/events`} config={{ ...alertEvents, fixed: { target_kind: "host", target_ref: hostId }, filters: (alertEvents.filters ?? []).filter(filter => filter.key !== "rule_id"), actions: alertEvents.actions?.map(action => action.to ? { ...action, to: (row: Parameters<NonNullable<typeof action.to>>[0]) => ({ group: "deploy", item: "alert-events", ...action.to!(row) }) } : action) ?? [] }} workspace={workspace} permissions={permissions} />}
         </div> : <>
         {connectionError && <InlineAlert className="mb-3">{commonText("shell.agentUnknown")}{connectionError}</InlineAlert>}
+        {connection?.workspace === workspace && connection.hostId === hostId && connection.kind === "ssh" && <HostKey key={`${workspace}/${hostId}`} workspace={workspace} hostId={hostId} recorded={connection.hostKey} offline={connection.offline} canTrust={permissions.has("hosts.update") && permissions.has("credentials.use")} />}
         <div className={cn("grid w-full min-w-0 items-start gap-6", canConnect && "2xl:grid-cols-[minmax(0,1.5fr)_minmax(22rem,1fr)]")}>
           {form && <ResourceForm config={form} workspace={workspace} permissions={permissions} showViewNavigation={false} showHeading={false} />}
           {canConnect && <HostConnectionCommand workspace={workspace} hostId={hostId} compact />}

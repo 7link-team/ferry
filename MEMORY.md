@@ -194,7 +194,7 @@
 | T109 | 待处理 | 更新 17 个过时 e2e 脚本 | 按旧界面/旧规则编写，搬迁前已失效且不在 CI；清单见 e2e/lib/catalog.mjs 的 `BY_NAME`（outdated）；逐个修好后删除登记 |
 | T110 | 待验证（v0.20.0-alpha 已上线，待用户验收） | 收紧已保存凭据的使用边界，标签颜色与重名校验 | 密钥只发往随它保存的地址，否则需连接编辑权限；AI 密钥只能由 AI 连接使用；仓库连接需 credentials.use 或 update；SSH 主机新增/换地址/换凭据需 credentials.use，内置运维升级时自动补 credentials.read/use（用户 2026-12-26 同意）；验证 e2e/security/test-secret-boundaries.mjs 与 Rust 测试 |
 | T111 | 待验证（服务端已上线，Runner pve 升级未完成） | 发版 v0.20.0-alpha 并部署 | 标签→318d04ec，main CI 51832434458 全绿；Release 31 个文件（发布 run 51851450080 第 2 次通过，首次因 iOS 模拟器启动超时）；5 平台更新签名齐全，5 个 Runner 校验和一致；镜像 sha256:a693d2f1… amd64/arm64 已签名、可匿名拉取。2026-12-26 用户部署，线上 /api/status 6 次均为 0.20.0-alpha；Mac mini、ASPEED 的 Runner 已是 0.20.0-alpha。下一步：pve 仍 0.19.0-alpha 且断开，原因未知，待用户提供升级结果/日志（服务端约 7 分钟后给出结论）；验收 T106/T107/T110 |
-| T112 | 待处理（待用户定） | SSH 主机指纹变化后的处理 | 现状：首次连接自动记录，变化即拒绝；提示让用户“清空指纹”但界面和接口都没有入口，改地址也不会重置。建议：不静默接受，改为显示新旧指纹、由有权限的人一键确认并记审计；改地址/端口时重新记录。ygcloud 离线原因尚未确认 |
+| T112 | 待验证（已提交，未发版未部署） | SSH 主机指纹变化后核对并一键确认 | 用户 2026-12-26 同意；首次自动记录，变化即拒绝且绝不自动接受；详情页离线时自动核对并并排显示新旧指纹，确认需 hosts.update+credentials.use，记审计 trust-host-key；检测只握手不发送该主机凭据；改地址/端口清空旧指纹。证据：hosts/host_key.rs（进程内真实 SSH 服务端换密钥）、HostKey.test.tsx、e2e/hosts/test-host-key-ui.mjs（桌面/手机/只读，已接入 CI）。ygcloud 离线原因尚未确认，部署后在其详情页核对 |
 | T113 | 待处理（待用户在 Cloudflare 设置） | 线上 http:// 未跳转 https:// | 2026-12-26 实测 http://ferry.7link.top/ 与 /api/status 直接返回 200；需开启 Always Use HTTPS，之后复测 |
 | T77 | 待验证（已发布，等用户部署生产+升级 Runner） | 发版 v0.17.1-alpha | v0.17.0-alpha 未发布(tag 6a5be59d)；v0.17.1-alpha=93c8f5c9 已发布：标签流水线 48444238456/Server container 48444238479 绿，31 资产，latest.json 5 平台均带签名，runner-update.json 5 目标+sig；已合回本地 main bac20096；下一步：用户部署生产并升级 Runner→复查 T84 |
 

@@ -5,6 +5,7 @@ pub(crate) mod channel;
 pub(crate) mod execution;
 #[cfg(test)]
 pub(crate) mod fake;
+pub(crate) mod host_key;
 pub(crate) mod monitor;
 pub(crate) mod remote;
 pub(crate) mod runner;
@@ -852,6 +853,10 @@ pub async fn update_host(
         );
     if existing.connection == "ssh" {
         update = update.col_expr(hosts::Column::Address, Expr::value(body.address.trim()));
+        // Another address is another machine; its fingerprint is recorded on the next connection.
+        if existing.address != body.address.trim() || existing.port != body.port {
+            update = update.col_expr(hosts::Column::HostKey, Expr::value(""));
+        }
     }
     let affected = update
         .filter(hosts::Column::WorkspaceId.eq(scope.workspace_id))

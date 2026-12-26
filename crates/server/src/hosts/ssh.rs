@@ -42,6 +42,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 连接空着不动时的探活间隔。默认 `keepalive_max` 是 3，所以大约 90 秒内能
 /// 发现一条已经死掉的连接，终端不会一直挂在那里。
 const KEEPALIVE: Duration = Duration::from_secs(30);
+/// Upper limit for reading a host's fingerprint, including a jump host.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(25);
 /// 一次性命令的输出要留在内存里，所以必须有上限：一条跑飞的命令
 /// （`cat /dev/urandom`）不该把服务撑爆。
 #[cfg(test)]
@@ -159,53 +161,86 @@ pub async fn open(s: &AppState, host: &Host) -> Result<Box<dyn HostChannel>> {
     let mut channel = if target.jump_host_id == 0 {
         SshChannel::open(host, credential).await?
     } else {
-        let jump = hosts::Entity::find_by_id(target.jump_host_id)
-            .filter(hosts::Column::WorkspaceId.eq(host.workspace_id))
-            .filter(hosts::Column::Connection.eq("ssh"))
-            .filter(hosts::Column::JumpHostId.eq(0))
-            .one(&s.db)
-            .await?
-            .ok_or_else(|| {
-                ApiError::localized(
-                    StatusCode::BAD_REQUEST,
-                    crate::i18n::Message::new("ssh.jumpUnavailable"),
-                )
-            })?;
-        let jump_host = Host {
-            id: Id::from(jump.id),
-            workspace_id: host.workspace_id,
-            credential_id: Id::from(jump.credential_id),
-            name: jump.name,
-            address: jump.address,
-            port: jump.port as u16,
-            username: jump.username,
-            connection: jump.connection,
-            host_key: jump.host_key,
-        };
-        let jump_credential =
-            Credential::load(s, &host.workspace_id, &jump_host.credential_id).await?;
-        let jump_channel = SshChannel::open(&jump_host, jump_credential).await?;
-        record_fingerprint(s, &jump_host, &jump_channel).await?;
-        let stream = jump_channel
-            .session
-            .channel_open_direct_tcpip(host.address.clone(), u32::from(host.port), "127.0.0.1", 0)
-            .await
-            .map_err(|error| {
-                ApiError::localized(
-                    StatusCode::BAD_GATEWAY,
-                    crate::i18n::Message::new("ssh.jumpConnect")
-                        .with("address", &host.address)
-                        .with("port", host.port.to_string())
-                        .with("error", error.to_string()),
-                )
-            })?
-            .into_stream();
+        let jump_channel = open_jump(s, host, target.jump_host_id).await?;
+        let stream = through_jump(&jump_channel, host).await?;
         SshChannel::connect_stream(host, credential, stream, Some(jump_channel.session.clone()))
             .await?
     };
     channel.resource_policy = crate::accounts::resource_policy::load(&s.db).await?;
     record_fingerprint(s, host, &channel).await?;
     Ok(Box::new(channel))
+}
+
+/// Connects to the jump host in front of `host`.
+async fn open_jump(s: &AppState, host: &Host, jump_host_id: i64) -> Result<SshChannel> {
+    let jump = hosts::Entity::find_by_id(jump_host_id)
+        .filter(hosts::Column::WorkspaceId.eq(host.workspace_id))
+        .filter(hosts::Column::Connection.eq("ssh"))
+        .filter(hosts::Column::JumpHostId.eq(0))
+        .one(&s.db)
+        .await?
+        .ok_or_else(|| {
+            ApiError::localized(
+                StatusCode::BAD_REQUEST,
+                crate::i18n::Message::new("ssh.jumpUnavailable"),
+            )
+        })?;
+    let jump_host = Host {
+        id: Id::from(jump.id),
+        workspace_id: host.workspace_id,
+        credential_id: Id::from(jump.credential_id),
+        name: jump.name,
+        address: jump.address,
+        port: jump.port as u16,
+        username: jump.username,
+        connection: jump.connection,
+        host_key: jump.host_key,
+    };
+    let jump_credential = Credential::load(s, &host.workspace_id, &jump_host.credential_id).await?;
+    let jump_channel = SshChannel::open(&jump_host, jump_credential).await?;
+    record_fingerprint(s, &jump_host, &jump_channel).await?;
+    Ok(jump_channel)
+}
+
+async fn through_jump(jump: &SshChannel, host: &Host) -> Result<russh::ChannelStream<client::Msg>> {
+    Ok(jump
+        .session
+        .channel_open_direct_tcpip(host.address.clone(), u32::from(host.port), "127.0.0.1", 0)
+        .await
+        .map_err(|error| {
+            ApiError::localized(
+                StatusCode::BAD_GATEWAY,
+                crate::i18n::Message::new("ssh.jumpConnect")
+                    .with("address", &host.address)
+                    .with("port", host.port.to_string())
+                    .with("error", error.to_string()),
+            )
+        })?
+        .into_stream())
+}
+
+/// The fingerprint the server at this address presents right now. The connection
+/// ends after the key exchange, so the host's credential is never sent to it.
+pub async fn presented_key(s: &AppState, host: &Host, jump_host_id: i64) -> Result<String> {
+    let unchecked = Host {
+        host_key: String::new(),
+        ..host.clone()
+    };
+    let probe = async {
+        let (session, fingerprint) = if jump_host_id == 0 {
+            handshake(&unchecked, connect_tcp(&unchecked).await?).await?
+        } else {
+            let jump = open_jump(s, &unchecked, jump_host_id).await?;
+            handshake(&unchecked, through_jump(&jump, &unchecked).await?).await?
+        };
+        let _ = session
+            .disconnect(russh::Disconnect::ByApplication, "", "en")
+            .await;
+        Ok(fingerprint)
+    };
+    tokio::time::timeout(PROBE_TIMEOUT, probe)
+        .await
+        .unwrap_or_else(|_| Err(connect_timeout(&format!("{}:{}", host.address, host.port))))
 }
 
 async fn record_fingerprint(s: &AppState, host: &Host, channel: &SshChannel) -> Result<()> {
@@ -216,6 +251,9 @@ async fn record_fingerprint(s: &AppState, host: &Host, channel: &SshChannel) -> 
             .col_expr(hosts::Column::HostKey, Expr::value(fingerprint.clone()))
             .filter(hosts::Column::Id.eq(host.id))
             .filter(hosts::Column::HostKey.eq(""))
+            // The host may have been moved while this connection was opening.
+            .filter(hosts::Column::Address.eq(&host.address))
+            .filter(hosts::Column::Port.eq(i64::from(host.port)))
             .exec(&s.db)
             .await?;
     }
@@ -233,27 +271,72 @@ pub struct SshChannel {
     pub learned_host_key: Option<String>,
 }
 
+fn connect_timeout(address: &str) -> ApiError {
+    ApiError::localized(
+        StatusCode::BAD_GATEWAY,
+        crate::i18n::Message::new("ssh.unreachable")
+            .with("address", address)
+            .with_message("detail", crate::i18n::Message::new("ssh.connectTimeout")),
+    )
+}
+
+/// 自己做 TCP 连接而不是用 `client::connect`：这样「连不上」和
+/// 「认证不过」从一开始就是两条路径，操作员拿到的提示才有区别。
+async fn connect_tcp(host: &Host) -> Result<tokio::net::TcpStream> {
+    let address = format!("{}:{}", host.address, host.port);
+    tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(&address))
+        .await
+        .map_err(|_| connect_timeout(&address))?
+        .map_err(|error| unreachable(&address, &error.to_string()))
+}
+
+/// 密钥交换并核对主机指纹，此时还没有发送任何凭据。
+async fn handshake<S>(host: &Host, stream: S) -> Result<(Handle<Tofu>, String)>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let address = format!("{}:{}", host.address, host.port);
+    let config = Arc::new(client::Config {
+        keepalive_interval: Some(KEEPALIVE),
+        ..Default::default()
+    });
+    let seen = Arc::new(Mutex::new(None));
+    let session = client::connect_stream(
+        config,
+        stream,
+        Tofu {
+            expected: host.host_key.clone(),
+            seen: seen.clone(),
+        },
+    )
+    .await
+    .map_err(|error| match error {
+        Handshake::HostKeyChanged { expected, actual } => ApiError::localized(
+            StatusCode::CONFLICT,
+            crate::i18n::Message::new("ssh.hostKeyChanged")
+                .with("address", &address)
+                .with("expected", expected)
+                .with("actual", actual),
+        ),
+        Handshake::Ssh(error) => ApiError::localized(
+            StatusCode::BAD_GATEWAY,
+            crate::i18n::Message::new("ssh.handshakeFailed")
+                .with("address", &address)
+                .with("error", error.to_string()),
+        ),
+    })?;
+    // 走到这里 `check_server_key` 一定跑过了，所以 `seen` 必有值。
+    let fingerprint = seen
+        .lock()
+        .expect("fingerprint lock")
+        .clone()
+        .expect("host key checked");
+    Ok((session, fingerprint))
+}
+
 impl SshChannel {
     pub async fn open(host: &Host, credential: Credential) -> Result<Self> {
-        let address = format!("{}:{}", host.address, host.port);
-        // 自己做 TCP 连接而不是用 `client::connect`：这样「连不上」和
-        // 「认证不过」从一开始就是两条路径，操作员拿到的提示才有区别。
-        let stream =
-            tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(&address))
-                .await
-                .map_err(|_| {
-                    ApiError::localized(
-                        StatusCode::BAD_GATEWAY,
-                        crate::i18n::Message::new("ssh.unreachable")
-                            .with("address", &address)
-                            .with_message(
-                                "detail",
-                                crate::i18n::Message::new("ssh.connectTimeout"),
-                            ),
-                    )
-                })?
-                .map_err(|error| unreachable(&address, &error.to_string()))?;
-
+        let stream = connect_tcp(host).await?;
         Self::connect_stream(host, credential, stream, None).await
     }
 
@@ -267,35 +350,7 @@ impl SshChannel {
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
         let address = format!("{}:{}", host.address, host.port);
-        let config = Arc::new(client::Config {
-            keepalive_interval: Some(KEEPALIVE),
-            ..Default::default()
-        });
-        let seen = Arc::new(Mutex::new(None));
-        let mut session = client::connect_stream(
-            config,
-            stream,
-            Tofu {
-                expected: host.host_key.clone(),
-                seen: seen.clone(),
-            },
-        )
-        .await
-        .map_err(|error| match error {
-            Handshake::HostKeyChanged { expected, actual } => ApiError::localized(
-                StatusCode::CONFLICT,
-                crate::i18n::Message::new("ssh.hostKeyChanged")
-                    .with("address", &address)
-                    .with("expected", expected)
-                    .with("actual", actual),
-            ),
-            Handshake::Ssh(error) => ApiError::localized(
-                StatusCode::BAD_GATEWAY,
-                crate::i18n::Message::new("ssh.handshakeFailed")
-                    .with("address", &address)
-                    .with("error", error.to_string()),
-            ),
-        })?;
+        let (mut session, fingerprint) = handshake(host, stream).await?;
 
         let result = match &credential {
             Credential::Password(password) => {
@@ -348,14 +403,12 @@ impl SshChannel {
             ));
         }
 
-        // 走到这里 `check_server_key` 一定跑过了，所以 `seen` 必有值。
-        let fingerprint = seen.lock().expect("fingerprint lock").clone();
         Ok(Self {
             timezone: None,
             resource_policy: Default::default(),
             session: Arc::new(session),
             jump,
-            learned_host_key: host.host_key.is_empty().then_some(fingerprint).flatten(),
+            learned_host_key: host.host_key.is_empty().then_some(fingerprint),
         })
     }
 

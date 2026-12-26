@@ -1236,6 +1236,14 @@ fn workspace_routes() -> Router<state::AppState> {
             "/{workspace}/nodes/{id}/connection-tests",
             post(hosts::remote::test_connection),
         )
+        .route(
+            "/{workspace}/nodes/{id}/host-key-checks",
+            post(hosts::host_key::check),
+        )
+        .route(
+            "/{workspace}/nodes/{id}/host-key",
+            axum::routing::put(hosts::host_key::trust),
+        )
         .route("/{workspace}/nodes/{id}/metrics", get(hosts::monitor::read))
         .route(
             "/{workspace}/nodes/{id}/file-tools",
