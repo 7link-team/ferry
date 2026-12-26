@@ -19,17 +19,16 @@ export interface SearchHit {
 }
 interface Page { items: SearchHit[]; complete: boolean; next: string | null }
 
-export function MessageSearch({ endpoint, query, input, onChange, onClose, onChoose, sender }: {
+export function MessageSearch({ endpoint, input, onClose, onChoose, sender }: {
   endpoint: string;
-  query: string;
   input: RefObject<HTMLInputElement | null>;
-  onChange: (query: string) => void;
   onClose: () => void;
   onChoose: (hit: SearchHit) => void;
   sender: (hit: SearchHit) => string;
 }) {
   const timezone = useWorkspaceTimezone();
   const list = useId();
+  const [query, setQuery] = useState("");
   const q = query.trim();
   const [page, setPage] = useState<Page>();
   const [active, setActive] = useState(-1);
@@ -86,7 +85,7 @@ export function MessageSearch({ endpoint, query, input, onChange, onClose, onCho
         aria-label={t("searchMessages")} placeholder={t("searchMessages")}
         aria-controls={list} aria-expanded={!!q} aria-describedby={`${list}-help`}
         aria-activedescendant={active >= 0 ? `${list}-${active}` : undefined}
-        value={query} onChange={event => onChange(event.target.value)}
+        value={query} onChange={event => setQuery(event.target.value)}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing || !items.length) return;
           if (event.key === "Enter") {

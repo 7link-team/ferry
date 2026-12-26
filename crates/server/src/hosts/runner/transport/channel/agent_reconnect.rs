@@ -324,6 +324,7 @@ mod tests {
                         outcome: wire::agent::Outcome::Completed,
                         usage: None,
                         cause: None,
+                        resets_at: None,
                     },
                 },
             ] {

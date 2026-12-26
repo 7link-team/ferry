@@ -7,6 +7,7 @@ use crate::{
     },
     hosts::runner,
 };
+use axum::extract::Query;
 use ferry_protocol::{
     Session,
     worktree::{self, digest},
@@ -31,6 +32,10 @@ pub(super) fn routes() -> Router<AppState> {
         .route(
             "/{workspace}/conversations/{id}/worktrees/{wt}/diff",
             get(diff),
+        )
+        .route(
+            "/{workspace}/conversations/{id}/worktrees/{wt}/orphan-evidence",
+            get(orphan_evidence),
         )
         .route(
             "/{workspace}/conversations/{id}/worktrees/{wt}/retry",
@@ -182,6 +187,10 @@ struct Probe {
     #[serde(default = "head")]
     start_ref: String,
 }
+#[derive(Deserialize)]
+struct ProbeSearch {
+    ref_search: Option<String>,
+}
 
 pub(super) async fn runtime(
     db: &impl ConnectionTrait,
@@ -286,6 +295,7 @@ struct Preview {
     relative: String,
     oid: String,
     refs: Vec<worktree::Reference>,
+    base_info: Option<worktree::BaseInfo>,
 }
 impl Preview {
     fn token(&self) -> String {
@@ -326,6 +336,24 @@ async fn preview_tree(
     scope: &Scope,
     p: &Probe,
 ) -> Result<std::result::Result<Preview, &'static str>> {
+    preview_start(s, scope, p, None).await
+}
+fn valid_base_info(base: &worktree::BaseInfo) -> bool {
+    base.default_ref
+        .as_deref()
+        .is_none_or(|name| name.starts_with("refs/remotes/") && valid_ref(name))
+        && base
+            .current_ref
+            .as_deref()
+            .is_none_or(|name| name.starts_with("refs/heads/") && valid_ref(name))
+        && (base.behind_default.is_none() || base.default_ref.is_some())
+}
+async fn preview_start(
+    s: &AppState,
+    scope: &Scope,
+    p: &Probe,
+    ref_search: Option<String>,
+) -> Result<std::result::Result<Preview, &'static str>> {
     let (host, state) = settings(&s.db, scope, p).await?;
     let installation = runner::worktree_installation(s, &host).await?;
     let runtimes = p
@@ -343,6 +371,7 @@ async fn preview_tree(
         source_cwd: p.cwd.clone(),
         runtimes,
         start_ref: p.start_ref.clone(),
+        ref_search,
     };
     let answer = worker::exchange(s, &host, request, None).await?;
     if answer.status != "ok" {
@@ -355,8 +384,12 @@ async fn preview_tree(
     if repo.len() != 64
         || !hex_id(&repo)
         || !oid(&oid_value)
-        || refs.len() > 200
+        || refs.len() > worktree::PROBE_REF_LIMIT
         || refs.iter().any(|r| !valid_ref(&r.name) || !oid(&r.oid))
+        || answer
+            .base_info
+            .as_ref()
+            .is_some_and(|base| !valid_base_info(base))
     {
         return Err(conflict());
     }
@@ -367,11 +400,13 @@ async fn preview_tree(
         relative,
         oid: oid_value,
         refs,
+        base_info: answer.base_info,
     }))
 }
 async fn probe(
     State(s): State<AppState>,
     scope: Scope,
+    Query(search): Query<ProbeSearch>,
     Json(p): Json<Probe>,
 ) -> Result<Json<Value>> {
     scope.require("conversations.create")?;
@@ -382,7 +417,11 @@ async fn probe(
     if !enabled() {
         return Ok(Json(json!({"supported":false,"reason":"unsupported"})));
     }
-    let result = match preview_tree(&s, &scope, &p).await {
+    let search = search.ref_search.unwrap_or_default();
+    if !worktree::valid_ref_search(&search) {
+        return Err(invalid());
+    }
+    let result = match preview_start(&s, &scope, &p, Some(search)).await {
         Ok(Ok(v)) => {
             let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
             let fresh = refresh(&tx, &scope).await?;
@@ -390,9 +429,11 @@ async fn probe(
             if settings(&tx, &fresh, &p).await?.1 != v.settings {
                 return Err(conflict());
             }
-            return Ok(Json(
-                json!({"supported":true,"relative_dir":v.relative,"head_oid":v.oid,"refs":v.refs,"probe_token":v.token()}),
-            ));
+            let mut answer = json!({"supported":true,"relative_dir":v.relative,"head_oid":v.oid,"refs":v.refs,"probe_token":v.token()});
+            if let Some(base_info) = v.base_info {
+                answer["base_info"] = json!(base_info);
+            }
+            return Ok(Json(answer));
         }
         Ok(Err(reason)) => reason,
         Err(e) if e.0 == StatusCode::SERVICE_UNAVAILABLE => "host_offline",
@@ -768,8 +809,17 @@ async fn list_trees(
     // No network or Git under the workspace lock. Capability is only a hint,
     // checked again on every command and on the actual channel.
     let mut capable = HashMap::new();
+    let mut evidence_capable = HashMap::new();
     if enabled() {
         for t in &snapshots {
+            if t.state == "orphaned"
+                && let Ok(h) = admission::host(&s.db, t).await
+                && runner::worktree_evidence_capability(&s, &h, &t.installation_id)
+                    .await
+                    .is_ok_and(|supported| supported == Some(true))
+            {
+                evidence_capable.insert(t.id, t);
+            }
             if capable.contains_key(&t.host_id) {
                 continue;
             }
@@ -815,6 +865,12 @@ async fn list_trees(
         let mut item = json!({"id":Id::from(t.id),"chat_agent_id":Id::from(t.chat_agent_id),"current":t.current_slot==Some(1),"host_id":Id::from(t.host_id),"branch":t.branch,"state":t.state,"version":t.version});
         if source(&t)?["removing"] == true {
             item["removing"] = json!(true);
+        }
+        if evidence_capable.get(&t.id) == Some(&&t)
+            && manage(&tx, &scope, &t, "orphan_evidence").await.is_ok()
+            && admission::host(&tx, &t).await.is_ok()
+        {
+            item["orphan_evidence_supported"] = json!(true);
         }
         if let Some((reg, installation)) = capable.get(&t.host_id)
             && installation == &t.installation_id
@@ -890,7 +946,10 @@ async fn manage(
     {
         return Err(ApiError::missing());
     }
-    let management = matches!(action, "remove" | "restore" | "recycle" | "head");
+    let management = matches!(
+        action,
+        "remove" | "restore" | "recycle" | "head" | "orphan_evidence"
+    );
     if actor != t.sponsor_id {
         if !management
             || t.current_slot.is_some()
@@ -954,7 +1013,7 @@ async fn manage(
                 }
             }
         }
-        "diff" => (),
+        "diff" | "orphan_evidence" => (),
         _ => return Err(invalid()),
     }
     Ok(())
@@ -1032,6 +1091,82 @@ async fn diff(
     apply_diff(tx, now, answer).await
 }
 
+async fn orphan_evidence(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, room, wt)): Path<Target>,
+) -> Result<Json<Value>> {
+    let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    let scope = refresh(&tx, &scope).await?;
+    let t = tree(&tx, &scope, room, wt).await?;
+    manage(&tx, &scope, &t, "orphan_evidence").await?;
+    if t.state != "orphaned" || !enabled() {
+        return Err(unsupported());
+    }
+    let h = admission::host(&tx, &t).await?;
+    let src = source(&t)?;
+    let recorded = binding(&t)?["head_oid"]
+        .as_str()
+        .filter(|v| oid(v))
+        .map(str::to_owned);
+    let request = worktree::Request::OrphanEvidence {
+        request_id: key(),
+        installation_id: t.installation_id.clone(),
+        workspace_id: t.workspace_id.to_string(),
+        host_id: t.host_id.to_string(),
+        conversation_id: t.conversation_id.to_string(),
+        chat_agent_id: t.chat_agent_id.to_string(),
+        agent_id: t.agent_id.to_string(),
+        runtime: serde_json::from_value(src["runtime"].clone()).map_err(|_| conflict())?,
+        tree: worktree::Tree {
+            worktree_id: t.id.to_string(),
+            repo_identity: t.repo_identity.clone(),
+            branch: t.branch.clone(),
+            relative_dir: field(&src, "relative_dir")?.into(),
+        },
+        start_oid: field(&src, "start_oid")?.into(),
+        recorded_head: recorded,
+    };
+    tx.commit().await?;
+
+    let unavailable = json!({"branch":"unknown","place":"runner_unreachable"});
+    let unknown = json!(worktree::OrphanEvidence {
+        branch: worktree::OrphanBranch::Unknown,
+        place: worktree::OrphanPlace::Unknown,
+    });
+    let result = match runner::worktree_evidence_capability(&s, &h, &t.installation_id).await? {
+        None => unavailable,
+        Some(false) => return Err(unsupported()),
+        Some(true) => match tokio::time::timeout(
+            Duration::from_secs(25),
+            worker::exchange(&s, &h, request, None),
+        )
+        .await
+        {
+            Ok(Ok(answer)) => answer.orphan_evidence.map_or(unknown, |v| json!(v)),
+            Err(_) => unavailable,
+            Ok(Err(e)) if e.0 == StatusCode::SERVICE_UNAVAILABLE => unavailable,
+            Ok(Err(_)) => {
+                match runner::worktree_evidence_capability(&s, &h, &t.installation_id).await? {
+                    None => unavailable,
+                    Some(false) => return Err(unsupported()),
+                    Some(true) => unknown,
+                }
+            }
+        },
+    };
+
+    let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    let scope = refresh(&tx, &scope).await?;
+    let now = tree(&tx, &scope, room, wt).await?;
+    manage(&tx, &scope, &now, "orphan_evidence").await?;
+    if now != t || admission::host(&tx, &now).await?.runner_key_hash != h.runner_key_hash {
+        return Err(conflict());
+    }
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
 async fn apply_head(
     tx: &DatabaseTransaction,
     t: &mut trees::Model,
@@ -1087,7 +1222,10 @@ async fn apply_diff(
     }) {
         return Err(conflict());
     }
-    let result = json!({"head_oid":head,"index_token":answer.index_token.ok_or_else(conflict)?,"files":files,"truncated":answer.truncated.ok_or_else(conflict)?});
+    let mut result = json!({"head_oid":head,"index_token":answer.index_token.ok_or_else(conflict)?,"files":files,"truncated":answer.truncated.ok_or_else(conflict)?});
+    if let Some(complete) = answer.staged_complete {
+        result["staged_complete"] = json!(complete);
+    }
     if files.len() > 200 || result.to_string().len() > 1048576 {
         return Err(conflict());
     }
@@ -1348,13 +1486,7 @@ async fn submit(
     }
     if let Some(preview) = preview {
         let Json(v) = preview?;
-        if v["truncated"] != false
-            || v["head_oid"] != intent["expected_head"]
-            || v["index_token"] != intent["index_token"]
-            || !v["files"]
-                .as_array()
-                .is_some_and(|files| files.iter().any(|f| f["kind"] == "staged"))
-        {
+        if !commit_preview_matches(&v, &intent) {
             return Err(conflict());
         }
     }
@@ -1387,6 +1519,19 @@ async fn submit(
         });
     }
     Ok((StatusCode::ACCEPTED, Json(result)))
+}
+
+fn commit_preview_matches(v: &Value, intent: &Value) -> bool {
+    let complete = match v.get("staged_complete") {
+        Some(value) => value == true,
+        None => v["truncated"] == false,
+    };
+    complete
+        && v["head_oid"] == intent["expected_head"]
+        && v["index_token"] == intent["index_token"]
+        && v["files"]
+            .as_array()
+            .is_some_and(|files| files.iter().any(|f| f["kind"] == "staged"))
 }
 fn evidence(v: &Value) -> Option<Value> {
     let phase = v["phase"].as_str()?;

@@ -123,6 +123,7 @@ pub(super) fn request(runtime: Runtime) -> Request {
         provider: None,
         timezone: None,
         write_workdir: false,
+        native_questions: false,
     }
 }
 
@@ -539,8 +540,229 @@ fn pi_agent_end_preserves_final_text_and_failed_outcomes() {
     assert!(validate(&r).is_err());
 }
 
+#[test]
+fn codex_startup_refusals_retry_only_before_the_prompt() {
+    use ferry_protocol::agent::FailureCause;
+
+    for (resume, failed_id) in [(false, 0), (false, 1), (true, 1), (false, 2)] {
+        let mut req = request(Runtime::Codex);
+        req.native_session_id = resume.then(|| "thread-a".into());
+        let mut p = protocol::Protocol::new(req, "startup".into());
+        if failed_id >= 1 {
+            p.receive(json!({"id":0,"result":{}})).unwrap();
+        }
+        if failed_id == 2 {
+            p.receive(json!({"id":1,"result":{"thread":{"id":"thread-a"}}}))
+                .unwrap();
+        }
+        let error = json!({"id":failed_id,"error":{
+            "code":-32001,"message":"Server overloaded; retry later."
+        }});
+        if failed_id < 2 {
+            for _ in 0..2 {
+                let step = p.receive(error.clone()).unwrap();
+                assert!(step.retry_startup);
+                assert!(step.done.is_none());
+            }
+        }
+        let step = p.receive(error).unwrap();
+        assert!(!step.retry_startup);
+        assert_eq!(step.done, Some(Outcome::Failed));
+        assert_eq!(p.cause, Some(FailureCause::CliBusy));
+    }
+}
+
+#[test]
+fn claude_api_failures_are_scoped_and_never_publish_the_diagnostic() {
+    use ferry_protocol::agent::FailureCause;
+
+    for (fields, parent, expected) in [
+        (
+            json!({"api_error":"no_credential"}),
+            None,
+            FailureCause::SignInRequired,
+        ),
+        (
+            json!({"apiErrorStatus":403}),
+            None,
+            FailureCause::OrganisationDenied,
+        ),
+        (
+            json!({"api_error_status":401,"api_error":"provider_credentials"}),
+            None,
+            FailureCause::GatewayDenied,
+        ),
+        (
+            json!({"api_error_status":401,"apiErrorType":"upstream_error"}),
+            None,
+            FailureCause::UpstreamError,
+        ),
+        (
+            json!({"api_error_status":403}),
+            Some("subagent"),
+            FailureCause::SubagentError,
+        ),
+    ] {
+        let mut p = protocol::Protocol::new(request(Runtime::Claude), "errors".into());
+        p.receive(json!({"type":"control_response","response":{"request_id":"initialize","subtype":"success"}})).unwrap();
+        p.receive(json!({"type":"system","subtype":"api_retry","error_status":401}))
+            .unwrap();
+        let mut assistant = json!({
+            "type":"assistant","session_id":"session-a","is_api_error_message":true,
+            "error":"authentication_failed","parent_tool_use_id":parent,
+            "message":{"content":[{"type":"text","text":"Not logged in. https://example.invalid/private"}]}
+        });
+        assistant
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let step = p.receive(assistant).unwrap();
+        assert!(step.done.is_none());
+        assert!(
+            !serde_json::to_string(&step.events)
+                .unwrap()
+                .contains("example.invalid")
+        );
+        assert_eq!(p.receive(json!({"type":"result","session_id":"session-a","subtype":"error_during_execution","is_error":true})).unwrap().done, Some(Outcome::Failed));
+        assert_eq!(p.cause, Some(expected));
+    }
+}
+
+#[test]
+fn claude_limits_win_over_the_general_status() {
+    use ferry_protocol::agent::FailureCause;
+
+    for (status, text, expected) in [
+        (400, "Prompt is too long", FailureCause::ContextTooLong),
+        (400, "Credit balance is too low", FailureCause::UsageLimit),
+        (
+            429,
+            "You've hit your session limit · resets 3pm (UTC)",
+            FailureCause::UsageLimit,
+        ),
+        (429, "API Error: 429", FailureCause::RateLimited),
+        (500, "API Error: 500", FailureCause::ServerError),
+    ] {
+        let mut p = protocol::Protocol::new(request(Runtime::Claude), "limits".into());
+        p.receive(json!({"type":"control_response","response":{"request_id":"initialize","subtype":"success"}})).unwrap();
+        p.receive(json!({"type":"result","session_id":"session-a","subtype":"success","is_error":true,"api_error_status":status,"result":text})).unwrap();
+        assert_eq!(p.cause, Some(expected), "{text}");
+    }
+}
+
+#[test]
+fn claude_usage_reset_belongs_to_the_rejected_session_window() {
+    let now = protocol::unix_seconds();
+    for (meter, status, reset, expected) in [
+        ("five_hour", "rejected", now + 3600, Some(now + 3600)),
+        ("seven_day", "rejected", now + 3600, None),
+        ("five_hour", "allowed", now + 3600, None),
+        ("five_hour", "rejected", now - 1, None),
+        ("five_hour", "rejected", now + 9 * 86400, None),
+    ] {
+        let mut p = protocol::Protocol::new(request(Runtime::Claude), "limits".into());
+        p.receive(json!({"type":"control_response","response":{"request_id":"initialize","subtype":"success"}})).unwrap();
+        for session in ["other-session", "session-a"] {
+            let frame = p
+                .receive(json!({"type":"rate_limit_event","session_id":session,
+                "rate_limit_info":{"status":status,"rateLimitType":meter,"resetsAt":reset}}))
+                .unwrap();
+            assert!(frame.events.is_empty());
+            if session == "other-session" {
+                p.receive(json!({"type":"system","subtype":"init","session_id":"session-a"}))
+                    .unwrap();
+            }
+        }
+        let end = p
+            .receive(
+                json!({"type":"result","session_id":"session-a","is_error":true,
+            "result":"You've hit your session limit"}),
+            )
+            .unwrap();
+        assert_eq!(end.done, Some(Outcome::Failed));
+        assert_eq!(p.cause, Some(FailureCause::UsageLimit));
+        assert_eq!(p.usage_reset(), expected, "{meter} {status} {reset}");
+    }
+}
+
+#[test]
+fn claude_usage_reset_line_requires_an_exact_time_and_zone() {
+    let now = 1_768_478_400; // 2026-01-15 12:00 UTC.
+    let reset = now + 5400;
+    for (line, expected) in [
+        ("Claude AI usage limit reached|1768483800", Some(reset)),
+        (
+            "You’ve hit your 5-hour limit · resets 1:30pm (UTC)",
+            Some(reset),
+        ),
+        (
+            "API Error: Request rejected (429) · Example Gateway: You've hit your session limit · resets Jan 15, 2026 at 1:30pm (UTC) (HTTP 429, rate_limit_error)",
+            Some(reset),
+        ),
+        ("You've hit your session limit · resets 1:30pm", None),
+        ("You've hit your session limit · resets 1:30pm (EST)", None),
+        (
+            "You've hit your session limit · resets Jan 14 at 1:30pm (UTC)",
+            None,
+        ),
+        (
+            "You've hit your session limit · resets Jan 24 at 1:30pm (UTC)",
+            None,
+        ),
+        (
+            "You've hit your session limit · resets 1:30pm (UTC) is just an example",
+            None,
+        ),
+        (
+            "API Error: Request rejected (429) · You've hit your session limit · resets 1:30pm (UTC) (HTTP 503)",
+            None,
+        ),
+    ] {
+        assert_eq!(protocol::claude_line_reset(line, now), expected, "{line}");
+    }
+}
+
+#[test]
+fn claude_late_retry_does_not_classify_the_current_turn() {
+    let mut p = protocol::Protocol::new(request(Runtime::Claude), "current".into());
+    p.receive(json!({"type":"control_response","response":{"request_id":"initialize","subtype":"success"}}))
+        .unwrap();
+    p.receive(json!({
+        "type":"system","subtype":"api_retry","session_id":"session-a",
+        "user_message_uuid":"previous-prompt","error_status":401,"error":"authentication_failed"
+    }))
+    .unwrap();
+    let done = p.receive(json!({
+        "type":"result","session_id":"session-a","subtype":"error_during_execution","is_error":true
+    })).unwrap();
+    assert_eq!(done.done, Some(Outcome::Failed));
+    assert_eq!(p.cause, Some(FailureCause::Unknown));
+}
+
+#[test]
+fn claude_gateway_account_takes_precedence_over_login_text() {
+    let mut p = protocol::Protocol::new(request(Runtime::Claude), "gateway".into());
+    p.receive(json!({
+        "type":"control_response","response":{"request_id":"initialize","subtype":"success",
+          "response":{"account":{"apiProvider":"bedrock"}}}
+    }))
+    .unwrap();
+    let step = p
+        .receive(json!({
+            "type":"result","session_id":"session-a","subtype":"success","is_error":true,
+            "apiErrorStatus":401,"result":"Not logged in"
+        }))
+        .unwrap();
+    assert_eq!(step.done, Some(Outcome::Failed));
+    assert_eq!(p.cause, Some(FailureCause::GatewayDenied));
+}
+
 fn codex() -> protocol::Protocol {
-    let mut p = protocol::Protocol::new(request(Runtime::Codex), "invocation-a".into());
+    codex_with_request(request(Runtime::Codex))
+}
+
+fn codex_with_request(request: Request) -> protocol::Protocol {
+    let mut p = protocol::Protocol::new(request, "invocation-a".into());
     p.receive(json!({"id":0,"result":{}})).unwrap();
     p.receive(json!({"id":1,"result":{"thread":{"id":"thread-a"}}}))
         .unwrap();
@@ -549,6 +771,135 @@ fn codex() -> protocol::Protocol {
     )
     .unwrap();
     p
+}
+
+#[test]
+fn p2_claude_partials_flag_requires_an_unlimited_turn() {
+    for (limit, supported, expected) in [
+        (None, true, true),
+        (Some(1024), true, false),
+        (None, false, false),
+    ] {
+        let mut command = Command::new("claude");
+        let policy = ResourcePolicy {
+            agent_turn_output_bytes: limit,
+            ..Default::default()
+        };
+        apply_claude_options(
+            &mut command,
+            probe::ClaudeOptions {
+                partial_messages: supported,
+                thinking_display: false,
+            },
+            false,
+            &policy,
+        );
+        assert_eq!(
+            command
+                .as_std()
+                .get_args()
+                .any(|arg| arg == "--include-partial-messages"),
+            expected,
+        );
+    }
+}
+
+#[test]
+fn p2_codex_only_unlimited_worktrees_replace_matching_text_at_item_end() {
+    for (worktree, limit) in [(false, None), (true, None), (true, Some(1024))] {
+        let mut request = request(Runtime::Codex);
+        request.resource_policy = Some(ResourcePolicy {
+            agent_turn_output_bytes: limit,
+            ..Default::default()
+        });
+        if worktree {
+            request.execution = Some(serde_json::from_value(json!({
+                "operation_id":"op","generation":1,"fingerprint":"fingerprint",
+                "installation_id":"runner","workspace_id":"1","host_id":"1",
+                "conversation_id":"1","chat_agent_id":"1","agent_id":"1",
+                "tree":{"worktree_id":"1","repo_identity":"repo","branch":"branch","relative_dir":"."}
+            })).unwrap());
+        }
+        let mut p = codex_with_request(request);
+        let partial = p
+            .receive(json!({"method":"item/agentMessage/delta","params":{
+                "threadId":"thread-a","turnId":"turn-a","itemId":"a","delta":"before /"
+            }}))
+            .unwrap();
+        assert!(matches!(
+            &partial.events[..],
+            [Event::Text { replace: false, .. }]
+        ));
+        let complete = p.receive(json!({"method":"item/completed","params":{
+            "threadId":"thread-a","turnId":"turn-a","item":{"id":"a","type":"agentMessage","text":"before /"}
+        }})).unwrap();
+        if worktree && limit.is_none() {
+            assert!(
+                matches!(&complete.events[..], [Event::Text { item_id, text, replace:true, .. }]
+                if item_id == "a" && text == "before /")
+            );
+        } else {
+            assert!(complete.events.is_empty());
+        }
+    }
+}
+
+#[test]
+fn codex_usage_reset_requires_current_turn_and_an_exact_exhausted_window() {
+    let now = protocol::unix_seconds();
+    for (thread, turn, limit, primary, secondary, expected) in [
+        ("thread-a", "turn-a", "codex", 100, 99, Some(now + 3600)),
+        ("thread-a", "turn-a", "codex", 99, 90, None),
+        ("thread-a", "turn-a", "codex", 100, 100, None),
+        ("thread-a", "turn-a", "other", 100, 0, None),
+        ("thread-a", "turn-old", "codex", 100, 0, None),
+        ("thread-old", "turn-a", "codex", 100, 0, None),
+    ] {
+        let mut p = codex();
+        let step = p.receive(json!({"method":"account/rateLimits/updated","params":{
+            "threadId":thread,"turnId":turn,"rateLimits":{"limitId":limit,
+                "primary":{"usedPercent":primary,"windowDurationMins":300,"resetsAt":now+3600},
+                "secondary":{"usedPercent":secondary,"windowDurationMins":10080,"resetsAt":now+7200}}
+        }})).unwrap();
+        assert!(step.events.is_empty() && step.writes.is_empty());
+        let step = p
+            .receive(
+                json!({"method":"error","params":{"threadId":"thread-a","turnId":"turn-a",
+            "willRetry":false,"error":{"codexErrorInfo":"usageLimitExceeded"}}}),
+            )
+            .unwrap();
+        assert_eq!(step.done, Some(Outcome::Failed));
+        assert_eq!(p.cause, Some(FailureCause::UsageLimit));
+        assert_eq!(
+            p.usage_reset(),
+            expected,
+            "{thread} {turn} {limit} {primary} {secondary}"
+        );
+    }
+}
+
+#[test]
+fn codex_usage_reset_does_not_take_the_account_snapshot_before_the_turn() {
+    let mut p = protocol::Protocol::new(request(Runtime::Codex), "invocation".into());
+    p.receive(json!({"id":0,"result":{}})).unwrap();
+    p.receive(json!({"id":1,"result":{"thread":{"id":"thread-a"}}}))
+        .unwrap();
+    p.receive(json!({"method":"account/rateLimits/updated","params":{
+        "rateLimits":{"primary":{"usedPercent":100,"resetsAt":protocol::unix_seconds()+3600}}
+    }}))
+    .unwrap();
+    p.receive(
+        json!({"method":"turn/started","params":{"threadId":"thread-a","turn":{"id":"turn-a"}}}),
+    )
+    .unwrap();
+    p.receive(
+        json!({"method":"turn/completed","params":{"threadId":"thread-a","turn":{
+            "id":"turn-a","status":"failed","error":{"codexErrorInfo":"usageLimitExceeded"}
+        }}}),
+    )
+    .unwrap();
+    assert_eq!(p.cause, Some(FailureCause::UsageLimit));
+    assert_eq!(p.usage_reset(), None);
 }
 
 #[test]
@@ -902,6 +1253,87 @@ fn claude_tool_decisions_preserve_input_and_never_grant_a_session() {
 }
 
 #[test]
+fn claude_questions_answer_once_and_ignore_withdrawn_or_foreign_requests() {
+    let mut req = request(Runtime::Claude);
+    req.native_questions = true;
+    let mut p = protocol::Protocol::new(req, "current".into());
+    p.receive(json!({"type":"control_response","response":{"request_id":"initialize","subtype":"success"}})).unwrap();
+    p.receive(json!({"type":"system","session_id":"session"}))
+        .unwrap();
+    let original = json!({"questions":[
+        {"header":"Target","question":"Where?","options":[{"label":"Here","description":"Local"}]},
+        {"header":"Parts","question":"Which?","multiSelect":true,"options":[{"label":"One"},{"label":"Two"}]},
+        {"header":"Skip","question":"Optional?","options":[]}
+    ],"metadata":{"preserve":true}});
+    let ask = |id: &str| {
+        json!({"type":"control_request","request_id":id,"request":{
+            "subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"tool-1","input":original
+        }})
+    };
+    let first = p.receive(ask("native-1")).unwrap();
+    let Event::Approval {
+        request_id, tool, ..
+    } = &first.events[0]
+    else {
+        panic!()
+    };
+    assert_eq!(tool, "ferry_ask_user");
+    let id = request_id.clone();
+    assert!(
+        p.input(Input::Decision {
+            request_id: id.clone(),
+            allow: true
+        })
+        .is_err()
+    );
+    let answer = |request_id: &str| Input::QuestionAnswer {
+        request_id: request_id.into(),
+        answers: serde_json::from_value(json!([
+            {"text":"Elsewhere"},{"options":[0,1],"text":" Three "},{}
+        ]))
+        .unwrap(),
+    };
+    assert!(p.input(answer("previous:1")).unwrap().writes.is_empty());
+    let step = p.input(answer(&id)).unwrap();
+    let mut updated = original.clone();
+    updated["answers"] = json!({"Where?":"Elsewhere","Which?":["One","Two","Three"]});
+    assert_eq!(
+        step.writes,
+        vec![json!({"type":"control_response","response":{
+            "subtype":"success","request_id":"native-1","response":{
+                "behavior":"allow","updatedInput":updated,"toolUseID":"tool-1"
+            }
+        }})]
+    );
+    assert!(p.input(answer(&id)).unwrap().writes.is_empty());
+    let second = p.receive(ask("native-2")).unwrap();
+    let Event::Approval { request_id, .. } = &second.events[0] else {
+        panic!()
+    };
+    let withdrawn = p
+        .receive(json!({"type":"control_cancel_request","request_id":"native-2"}))
+        .unwrap();
+    assert!(withdrawn.writes.is_empty());
+    assert!(
+        matches!(&withdrawn.events[0], Event::Tool { item_id, name, state, .. }
+        if item_id == request_id && name == "approval" && state == "expired")
+    );
+    assert!(p.input(answer(request_id)).unwrap().writes.is_empty());
+}
+
+#[test]
+fn claude_native_question_fails_when_the_turn_has_no_human_input() {
+    let mut p = protocol::Protocol::new(request(Runtime::Claude), "unattended".into());
+    p.receive(json!({"type":"control_response","response":{"request_id":"initialize","subtype":"success"}})).unwrap();
+    p.receive(json!({"type":"system","session_id":"session"}))
+        .unwrap();
+    let result = p.receive(json!({"type":"control_request","request_id":"native","request":{
+        "subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"tool","input":{"questions":[]}
+    }}));
+    assert!(matches!(result, Err(error) if error.to_string().contains("human owner")));
+}
+
+#[test]
 fn read_only_does_not_accept_runtime_tool_approvals() {
     let mut p = codex();
     // Use an otherwise valid initialized session with a read-only policy.
@@ -1001,6 +1433,160 @@ fn fixture(mode: &str) -> Command {
     )
     .arg(mode);
     c
+}
+
+#[tokio::test]
+async fn codex_usage_reset_reaches_finished_without_native_error_text() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut req = request(Runtime::Codex);
+    req.cwd = directory.path().to_str().unwrap().into();
+    let (events, mut received) = mpsc::channel(8);
+    let (_input, inputs) = mpsc::channel(2);
+    let (_stop, cancel) = watch::channel(false);
+    let start = protocol::unix_seconds();
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(20),
+        run_command(req, fixture("usage-limit"), events, inputs, cancel),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(outcome, Outcome::Failed);
+    let mut last = None;
+    while let Some(event) = received.recv().await {
+        assert!(
+            !serde_json::to_string(&event)
+                .unwrap()
+                .contains("fixture-private")
+        );
+        last = Some(event);
+    }
+    assert!(matches!(last, Some(Event::Finished {
+        outcome: Outcome::Failed,
+        cause: Some(FailureCause::UsageLimit),
+        resets_at: Some(at),
+        ..
+    }) if (start + 3600..=protocol::unix_seconds() + 3600).contains(&at)));
+}
+
+#[tokio::test]
+async fn cli_first_handshake_has_its_own_deadline() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut req = request(Runtime::Codex);
+    req.cwd = directory.path().to_str().unwrap().into();
+    let (events, mut received) = mpsc::channel(8);
+    let (_input, inputs) = mpsc::channel(2);
+    let (_stop, cancel) = watch::channel(false);
+    let result = tokio::time::timeout(
+        Duration::from_secs(25),
+        run_command(req, fixture("silent-handshake"), events, inputs, cancel),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(result, Outcome::Failed);
+    assert!(matches!(
+        received.recv().await,
+        Some(Event::Finished {
+            cause: Some(FailureCause::HandshakeTimeout),
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn codex_startup_retries_then_stops_on_a_missing_prompt_receipt() {
+    let (events, mut received) = mpsc::channel(8);
+    let (_input, inputs) = mpsc::channel(2);
+    let (_stop, cancel) = watch::channel(false);
+    let result = tokio::time::timeout(
+        Duration::from_secs(8),
+        run_command(
+            request(Runtime::Codex),
+            fixture("retry-then-drop-receipt"),
+            events,
+            inputs,
+            cancel,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(result, Outcome::Failed);
+    assert!(matches!(received.recv().await, Some(Event::Session { .. })));
+    assert!(matches!(
+        received.recv().await,
+        Some(Event::Finished {
+            cause: Some(FailureCause::PromptUnconfirmed),
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn cli_handshake_deadline_does_not_run_during_a_turn() {
+    for mode in ["complete", "hang"] {
+        let (events, mut received) = mpsc::channel(1);
+        let (input, inputs) = mpsc::channel(2);
+        let (stop, cancel) = watch::channel(false);
+        let mut task = tokio::spawn(run_command(
+            request(Runtime::Codex),
+            fixture(mode),
+            events,
+            inputs,
+            cancel,
+        ));
+        assert!(
+            tokio::time::timeout(HANDSHAKE_TIMEOUT + Duration::from_secs(1), &mut task)
+                .await
+                .is_err()
+        );
+        assert!(matches!(received.recv().await, Some(Event::Session { .. })));
+        if mode == "complete" {
+            let Some(Event::Approval { request_id, .. }) =
+                tokio::time::timeout(Duration::from_secs(3), received.recv())
+                    .await
+                    .unwrap()
+            else {
+                panic!("expected approval after the reader resumed");
+            };
+            input
+                .send(Input::Decision {
+                    request_id,
+                    allow: true,
+                })
+                .await
+                .unwrap();
+            while !matches!(
+                tokio::time::timeout(Duration::from_secs(3), received.recv())
+                    .await
+                    .unwrap(),
+                Some(Event::Finished {
+                    outcome: Outcome::Completed,
+                    ..
+                })
+            ) {
+                assert!(
+                    !task.is_finished() || !received.is_empty(),
+                    "CLI did not complete"
+                );
+            }
+        } else {
+            stop.send_replace(true);
+        }
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(8), task)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+            if mode == "complete" {
+                Outcome::Completed
+            } else {
+                Outcome::Cancelled
+            }
+        );
+    }
 }
 
 #[tokio::test]
@@ -1778,6 +2364,172 @@ fn claude_fixture() -> (protocol::Protocol, Vec<Event>) {
         events.extend(step.events);
     }
     (p, events)
+}
+
+fn claude_partials_driver() -> protocol::Protocol {
+    let mut driver = protocol::Protocol::new(request(Runtime::Claude), "partials".into());
+    driver
+        .receive(json!({"type":"control_response","response":{"request_id":"initialize","subtype":"success"}}))
+        .unwrap();
+    driver
+}
+
+#[test]
+fn p2_claude_recorded_partials_match_whole_frames() {
+    for (fixture, expected) in [
+        // Trimmed and anonymized from the Claude 2.1.358 recordings. The
+        // sub-agent run contains a nested user frame but no child text delta.
+        (
+            include_str!("fixtures/claude-partials-tools.jsonl"),
+            vec![
+                ("first", "Read "),
+                ("first", "this/"),
+                ("last", "All "),
+                ("last", "done."),
+            ],
+        ),
+        (
+            include_str!("fixtures/claude-partials-subagent.jsonl"),
+            vec![("main", "Delegating."), ("reply", "Finished.")],
+        ),
+    ] {
+        let replay = |partials: bool| {
+            let mut driver = claude_partials_driver();
+            driver
+                .receive(json!({"type":"system","session_id":"session"}))
+                .unwrap();
+            let mut deltas = Vec::new();
+            let mut complete = Vec::new();
+            for line in fixture.lines() {
+                let value: serde_json::Value = serde_json::from_str(line).unwrap();
+                if !partials && value["type"] == "stream_event" {
+                    continue;
+                }
+                let step = driver.receive(value).unwrap();
+                for event in step.events {
+                    match event {
+                        Event::Text {
+                            item_id,
+                            text,
+                            replace: false,
+                            parent_item_id: None,
+                        } => {
+                            deltas.push((item_id, text));
+                        }
+                        event => complete.push(serde_json::to_value(event).unwrap()),
+                    }
+                }
+            }
+            (deltas, complete)
+        };
+        let (no_deltas, whole) = replay(false);
+        let (deltas, streamed) = replay(true);
+        assert!(no_deltas.is_empty());
+        assert_eq!(
+            deltas
+                .iter()
+                .map(|(id, text)| (id.as_str(), text.as_str()))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(streamed, whole);
+    }
+}
+
+#[test]
+fn p2_claude_whole_frames_repair_missing_repeated_and_reordered_partials() {
+    let mut driver = claude_partials_driver();
+    let stream = |uuid: &str, event| json!({"type":"stream_event","session_id":"session","uuid":uuid,"event":event});
+    let start = |id| stream(id, json!({"type":"message_start","message":{"id":id}}));
+    let block = |index| {
+        stream(
+            "block",
+            json!({"type":"content_block_start","index":index,"content_block":{"type":"text","text":""}}),
+        )
+    };
+    let delta = |id, index, text| {
+        stream(
+            id,
+            json!({"type":"content_block_delta","index":index,"delta":{"type":"text_delta","text":text}}),
+        )
+    };
+    let final_text = |id, text| json!({"type":"assistant","session_id":"session","message":{"id":id,"content":[{"type":"text","text":text}]}});
+    let mut child_delta = delta("child", 0, "ignored");
+    child_delta["parent_tool_use_id"] = json!("spawn");
+    let mut child_final = final_text("child", "Child whole.");
+    child_final["parent_tool_use_id"] = json!("spawn");
+    let mut items = std::collections::BTreeMap::<_, String>::new();
+    let mut appends = Vec::new();
+    for frame in [
+        start("first"),
+        block(0),
+        delta("2", 0, "two"),
+        delta("2", 0, "two"),
+        delta("1", 0, "one"),
+        child_delta,
+        child_final,
+        final_text("first", "one two"),
+        delta("late", 0, "ignored"),
+        // A second text block sharing the first message ID (synthetic).
+        block(2),
+        delta("3", 2, "sec"),
+        final_text("first", "second"),
+        // A whole frame arrives before the stream start for its block.
+        final_text("first", "third"),
+        block(3),
+        delta("4", 3, "ignored"),
+        // No message_stop preceded this message, and it has no stream deltas.
+        start("next"),
+        start("first"),
+        final_text("next", "whole only"),
+        final_text("legacy", "Old CLI."),
+        start("blank"),
+        block(0),
+        delta("blank text", 0, " "),
+        stream("blank stop", json!({"type":"message_stop"})),
+    ] {
+        for event in driver.receive(frame).unwrap().events {
+            if let Event::Text {
+                item_id,
+                text,
+                replace,
+                parent_item_id,
+            } = event
+            {
+                let item = items.entry((parent_item_id, item_id.clone())).or_default();
+                if replace {
+                    *item = text;
+                } else {
+                    item.push_str(&text);
+                    appends.push((item_id, text));
+                }
+            }
+        }
+    }
+    assert_eq!(
+        appends,
+        [
+            ("first".into(), "two".into()),
+            ("first".into(), "one".into()),
+            ("first:text:2".into(), "sec".into()),
+        ]
+    );
+    assert_eq!(
+        items,
+        [
+            ((None, "first".into()), "one two".into()),
+            ((None, "first:text:2".into()), "second".into()),
+            ((None, "first:text:3".into()), "third".into()),
+            ((None, "legacy".into()), "Old CLI.".into()),
+            ((None, "next".into()), "whole only".into()),
+            (
+                (Some("spawn".into()), "child".into()),
+                "Child whole.".into()
+            ),
+        ]
+        .into_iter()
+        .collect()
+    );
 }
 
 fn last_tool(

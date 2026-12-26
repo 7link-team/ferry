@@ -12,13 +12,17 @@ import { InlineAlert } from "../../shared/ui/inline-alert";
 import { cliToolLabel } from "../../shared/forms/cli-tools";
 import { randomUUID } from "../../shared/uuid";
 import { IdentityAvatar, type AvatarValue } from "../../shared/ui/identity-avatar";
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode, type SetStateAction } from "react";
-import { addEarlier, withEarlier, type EarlierPages } from "./history-pages";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type SetStateAction } from "react";
+import { addEarlier, beforeMessage, readEarlier, withEarlier, type EarlierPages } from "./history-pages";
 import { MessageSearch, type SearchHit } from "./MessageSearch";
 import { api, ApiError, errorText } from "../../shared/api/api";
-import { useLive } from "./use-live";
+import { turnHasMoreEvents, useLive } from "./use-live";
 import { NodeTimeline } from "./NodeTimeline";
 import { buildForest, withApprovers, type LiveEvent, type RunNode } from "./run-tree";
+import { createExecutionViewCache } from "./execution-view";
+import { executionRunNodes, type ExecutionTarget } from "./ExecutionRows";
+import { executionOpenKey, useExecutionOpen } from "./execution-open";
+import { BackgroundStrip, backgroundItems } from "./BackgroundStrip";
 import { RunTreeBlock } from "./RunTreeBlock";
 import { RunStatusBar } from "./RunStatusBar";
 import { RunThreadPanel } from "./RunThreadPanel";
@@ -96,6 +100,7 @@ interface Turn {
   error: string;
   /** Identity of the error message, for the action that answers it. */
   error_key?: string | null;
+  error_reset_at?: number;
   usage: import("./TurnActivity").TokenUsage | null;
   decisions: Record<string, Decision>;
   created_at?: number;
@@ -194,11 +199,7 @@ const runUrl = (view: { root: string; node: string } | undefined) => {
 };
 const fetchConversation = (endpoint: string, init?: RequestInit) =>
   api<ConversationData>(endpoint, init).then(row => normalizeRoom(row));
-interface Event {
-  sequence: number;
-  turn_id: string;
-  event: ActivityEvent & { text?: string; replace?: boolean };
-}
+type Event = LiveEvent;
 export interface ConversationSnapshot {
   id: string;
   data: ConversationData;
@@ -333,13 +334,34 @@ export function Conversation({
   const setData = (next: SetStateAction<ConversationData | undefined>) =>
     setRawData((previous) => {
       const value = typeof next === "function" ? next(previous) : next;
-      return value ? withEarlier(value, earlier.current) : value;
+      if (!value) return value;
+      const prior = previous?.id === value.id ? previous : undefined;
+      const last = prior?.messages.at(-1)?.id;
+      const first = value.messages[0]?.id;
+      if (last && first && value.has_earlier && beforeMessage(last, first)) {
+        // The live refresh fills this gap before replacing the displayed page.
+        return prior;
+      }
+      return withEarlier(value, earlier.current, prior);
     });
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   // Runs of platform notices fold into one quiet line until opened.
   const [openNotices, setOpenNotices] = useState<ReadonlySet<string>>(new Set());
-  // Scroll height before older messages were added above, to keep the view still.
-  const prepended = useRef<number | undefined>(undefined);
+  const prepended = useRef<{ id?: string | undefined; top: number; height: number; scrollTop: number }>(undefined);
+  const earlierRequest = useRef<AbortController>(undefined);
+  const autoEarlier = useRef<string>(undefined);
+  const displayed = useRef(data);
+  useLayoutEffect(() => {
+    displayed.current = data;
+  }, [data]);
+  useLayoutEffect(() => {
+    return () => {
+      earlierRequest.current?.abort();
+      earlierRequest.current = undefined;
+      prepended.current = undefined;
+      autoEarlier.current = undefined;
+    };
+  }, [endpoint]);
   // Invalidate reads started before a decision write completed.
   const decisionRevision = useRef(0);
   const [events, setEvents] = useState<Event[]>(restored?.events ?? []);
@@ -421,15 +443,11 @@ export function Conversation({
   const [searchOpen, setSearchOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const searchInput = useRef<HTMLInputElement>(null);
-  const [search, setSearch] = useState("");
   const [destination, setDestination] = useState<SearchHit>();
-  const paging = useRef<AbortController | null>(null);
   useEffect(() => {
-    setSearch("");
     setSearchOpen(false);
     setDestination(undefined);
     setLoadingEarlier(false);
-    return () => paging.current?.abort();
   }, [endpoint]);
   const [newBelow, setNewBelow] = useState(false);
   const [error, setError] = useState("");
@@ -521,6 +539,15 @@ export function Conversation({
   }, [id, data, attention.count, onPendingChange]);
   const scroll = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
+  const followPaused = useRef(false);
+  const stopExecutionFollow = () => {
+    followPaused.current = true;
+    follow.current = false;
+  };
+  const executionCache = useMemo(() => createExecutionViewCache(), [endpoint, data?.viewer_id]);
+  const completeTurns = useMemo(() => new Set<string>(), [executionCache]);
+  const executionOpen = useExecutionOpen(data ? executionOpenKey(data.viewer_id, endpoint) : undefined);
+  const runScroll = useMemo(() => new Map<string, number>(), [executionCache]);
   const readCursor = useRef("");
   const lastMessage = data?.messages.at(-1)?.id;
   const executing = !!data?.turns.some((turn) => active(turn.state));
@@ -559,6 +586,14 @@ export function Conversation({
       node?.removeEventListener("scroll", mark);
     };
   }, [lastMessage, endpoint, activity, thread, onRead]);
+  type HistoryPage = { messages: ChatMessage[]; turns: Turn[]; has_earlier: boolean };
+  const fetchEarlier = async (room: ConversationData, before: string, signal: AbortSignal) => {
+    const page = await api<HistoryPage>(endpoint + "/earlier?before=" + encodeURIComponent(before), { signal });
+    const agents = room.agents.map((agent) => agent.room_agent_id && agent.agent_id
+      ? { ...agent, id: agent.agent_id } : agent);
+    const normalized = normalizeRoom({ ...room, agents, ...page });
+    return { ...page, messages: normalized.messages, turns: normalized.turns };
+  };
   const liveFeed = useLive(endpoint, {
     cursor,
     load: async (signal) => {
@@ -566,17 +601,44 @@ export function Conversation({
       const row = await fetchConversation(endpoint, { signal });
       if (signal.aborted) return;
       const snapshot = JSON.stringify(row);
-      if (revision === decisionRevision.current && snapshot !== applied.current) {
-        applied.current = snapshot;
-        setData(row);
+      if (revision !== decisionRevision.current || snapshot === applied.current) return;
+      // A byte-limited refresh can move wholly past the last displayed page.
+      // Fill that gap before using the older page's cursor again.
+      const previous = displayed.current;
+      const last = previous?.id === row.id ? previous.messages.at(-1)?.id : undefined;
+      const before = row.messages[0]?.id;
+      let bridge: EarlierPages<ChatMessage, Turn> | undefined;
+      if (last && before && beforeMessage(last, before) && row.has_earlier) {
+        const result = await readEarlier(before, signal,
+          (cursor, signal) => fetchEarlier(row, cursor, signal),
+          oldest => beforeMessage(last, oldest),
+        );
+        if (!result || result.stalled) return;
+        bridge = result.pages;
       }
+      if (revision !== decisionRevision.current) return;
+      applied.current = snapshot;
+      const contiguous = withEarlier(row, bridge);
+      setRawData((current) => withEarlier(contiguous, earlier.current, current?.id === row.id ? current : undefined));
     },
-    onEvents: (fresh) => setEvents((old) => [...old, ...(fresh as Event[])]),
-    onReset: () => setEvents([]),
+    onEvents: (fresh) => setEvents((old) => [...old, ...fresh]),
+    onReset: () => {
+      executionCache.clear();
+      completeTurns.clear();
+      setEvents([]);
+    },
     onLost: () => {
-      paging.current?.abort();
+      earlierRequest.current?.abort();
+      earlierRequest.current = undefined;
+      autoEarlier.current = undefined;
+      prepended.current = undefined;
+      displayed.current = undefined;
       setLoadingEarlier(false);
+      setDestination(undefined);
+      setSearchOpen(false);
       earlier.current = undefined;
+      executionCache.clear();
+      completeTurns.clear();
       setData(undefined);
       setEvents([]);
       cursor.current = 0;
@@ -620,35 +682,102 @@ export function Conversation({
     () => (data ? withApprovers(liveFeed.nodes, data.turns, data.members ?? [], data.viewer_id) : liveFeed.nodes),
     [liveFeed.nodes, data],
   );
+  const indexes = useMemo(() => {
+    const nodes = new Map<string, RunNode[]>();
+    for (const node of [...listed, ...liveNodes]) {
+      let list = nodes.get(node.turn_id);
+      if (!list) nodes.set(node.turn_id, list = []);
+      list.push(node);
+    }
+    return new Map((data?.turns ?? []).map(turn => {
+      const items = turnLive.get(turn.id) ?? [];
+      const has_more = turnHasMoreEvents(turn, items, events[0], liveFeed.historyPending, completeTurns.has(turn.id));
+      return [turn.id, executionCache.index({ turn, events: items, has_more, nodes: nodes.get(turn.id) ?? [] })];
+    }));
+  }, [completeTurns, data?.turns, events, executionCache, listed, liveFeed.historyPending, liveNodes, turnLive]);
+  useEffect(() => {
+    if (liveFeed.historyPending) return;
+    for (const turn of data?.turns ?? []) {
+      if (turnLive.get(turn.id)?.length && !active(turn.state) && turn.state !== "held" && !indexes.get(turn.id)?.partial) {
+        completeTurns.add(turn.id);
+      }
+    }
+  }, [completeTurns, data?.turns, indexes, liveFeed.historyPending, turnLive]);
+  const knownNodes = useMemo(() => {
+    const server = new Map([...listed, ...liveNodes].map(node => [node.id, node]));
+    const nodes = new Map(server);
+    for (const turn of data?.turns ?? []) {
+      const index = indexes.get(turn.id);
+      if (!index || !turnLive.get(turn.id)?.length) continue;
+      const serverRoot = nodes.get(index.root);
+      const root = serverRoot ? { ...serverRoot, state: turn.state } : {
+        id: index.root, kind: "turn" as const, parent: null, turn_id: turn.id,
+        root_message_id: data?.kind === "private" ? turn.id : turn.message_id ?? turn.id,
+        agent_name: data?.agents.find(agent => agent.id === turn.agent_id)?.name ?? data?.config.name ?? "",
+        state: turn.state, current: null, waiting: null,
+        steps: index.nodes.get(index.root)?.steps.length ?? 0, steer: false,
+        started_at: turn.created_at ?? 0, updated_at: turn.updated_at ?? turn.created_at ?? 0,
+      };
+      nodes.set(root.id, root);
+      if (!index.partial) {
+        for (const [id, child] of nodes) if (child.kind === "subagent" && child.turn_id === turn.id) nodes.delete(id);
+      }
+      for (const child of executionRunNodes(index, root, server)) nodes.set(child.id, child);
+    }
+    return nodes;
+  }, [data?.agents, data?.config.name, data?.kind, data?.turns, indexes, listed, liveNodes, turnLive]);
   const forest = useMemo(() => {
-    const live = new Set(liveNodes.map((node) => node.root_message_id));
-    return buildForest([...listed.filter((node) => !live.has(node.root_message_id)), ...liveNodes]);
-  }, [listed, liveNodes]);
+    return buildForest([...knownNodes.values()]);
+  }, [knownNodes]);
+  const background = useMemo(() => [...indexes.values()].flatMap(backgroundItems), [indexes]);
   // The open run thread lives in the address (?run=<root>&node=<node>), so
   // reload, share and the phone's back button all work.
   const [runView, setRunView] = useState(readRunView);
+  const [runTarget, setRunTarget] = useState<ExecutionTarget>();
+  const runAnchor = useRef<{ top: number; focus: HTMLElement | null }>(undefined);
   useEffect(() => {
-    const sync = () => setRunView(readRunView());
+    const sync = () => {
+      setRunTarget(undefined);
+      setRunView(readRunView());
+    };
     window.addEventListener("popstate", sync);
     return () => window.removeEventListener("popstate", sync);
   }, []);
-  const openRun = (nodeId: string) => {
-    const node = [...listed, ...liveFeed.nodes].find((item) => item.id === nodeId);
+  useLayoutEffect(() => {
+    const anchor = runAnchor.current;
+    if (runView || !anchor) return;
+    runAnchor.current = undefined;
+    if (scroll.current) scroll.current.scrollTop = anchor.top;
+    if (anchor.focus?.isConnected) anchor.focus.focus({ preventScroll: true });
+    else scroll.current?.focus({ preventScroll: true });
+  }, [runView]);
+  const openRun = (nodeId: string, step?: string) => {
+    const node = knownNodes.get(nodeId);
     if (!node) return;
     const view = { root: node.root_message_id, node: nodeId };
     if (runView) history.replaceState(history.state, "", runUrl(view));
-    else history.pushState({ ...(history.state ?? {}), ferryRun: true }, "", runUrl(view));
+    else {
+      runAnchor.current = {
+        top: scroll.current?.scrollTop ?? 0,
+        focus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+      };
+      stopExecutionFollow();
+      history.pushState({ ...(history.state ?? {}), ferryRun: true }, "", runUrl(view));
+    }
+    setRunTarget(step ? { node: nodeId, step } : undefined);
     setRunView(view);
   };
   const selectRunNode = (nodeId: string) => {
     if (!runView) return;
     const view = { root: runView.root, node: nodeId };
     history.replaceState(history.state, "", runUrl(view));
+    setRunTarget(undefined);
     setRunView(view);
   };
   const closeRun = () => {
     if ((history.state as { ferryRun?: boolean } | null)?.ferryRun) history.back();
     else history.replaceState(history.state, "", runUrl(undefined));
+    setRunTarget(undefined);
     setRunView(undefined);
   };
   useEffect(() => {
@@ -657,16 +786,105 @@ export function Conversation({
   const messageVersion = data?.messages
     .map((message) => `${message.id}:${message.prompt.length}`)
     .join(",");
-  useEffect(() => {
-    if (prepended.current !== undefined && scroll.current) {
-      scroll.current.scrollTop += scroll.current.scrollHeight - prepended.current;
+  useLayoutEffect(() => {
+    const node = scroll.current;
+    const anchor = prepended.current;
+    if (anchor && node) {
       prepended.current = undefined;
+      const row = anchor.id && node.querySelector<HTMLElement>('[data-message-id="' + anchor.id + '"]');
+      node.scrollTop = row
+        ? node.scrollTop + row.getBoundingClientRect().top - anchor.top
+        : anchor.scrollTop + node.scrollHeight - anchor.height;
       return;
     }
     if (follow.current && scroll.current)
       scroll.current.scrollTop = scroll.current.scrollHeight;
     else if (data?.messages.length) setNewBelow(true);
   }, [messageVersion, data?.turns.length, events.length, outgoing.length]);
+  const loadHistory = async (hit?: SearchHit) => {
+    const room = displayed.current;
+    if (!room || earlierFor.current !== endpoint || (!hit && earlierRequest.current)) return;
+    if (earlierRequest.current) {
+      earlierRequest.current.abort();
+      autoEarlier.current = undefined;
+    }
+    const request = new AbortController();
+    earlierRequest.current = request;
+    setLoadingEarlier(true);
+    setDestination(undefined);
+    if (hit) setSearchOpen(false);
+    try {
+      const before = room.messages[0]?.id;
+      if (before && room.has_earlier && (!hit || beforeMessage(hit.id, before))) {
+        autoEarlier.current = before;
+        const result = await readEarlier(before, request.signal,
+          (cursor, signal) => fetchEarlier(room, cursor, signal),
+          oldest => !!hit && beforeMessage(hit.id, oldest),
+        );
+        if (!result || request.signal.aborted) return;
+        if (result.stalled) autoEarlier.current = result.stalled;
+        const fetched = result.pages;
+        if (fetched) {
+          const node = scroll.current;
+          if (node && fetched.messages.length) {
+            const top = node.getBoundingClientRect().top;
+            const row = Array.from(node.querySelectorAll<HTMLElement>("[data-message-id]"))
+              .find((message) => message.getBoundingClientRect().bottom > top);
+            prepended.current = {
+              id: row?.dataset.messageId,
+              top: row?.getBoundingClientRect().top ?? top,
+              height: node.scrollHeight,
+              scrollTop: node.scrollTop,
+            };
+          }
+          earlier.current = addEarlier(earlier.current, {
+            messages: fetched.messages, turns: fetched.turns, has_earlier: fetched.hasEarlier,
+          });
+          setData(old => old && { ...old });
+        }
+      }
+      if (!hit) return;
+      const history = withEarlier(displayed.current ?? room, earlier.current);
+      const message = history.messages.find(m => m.id === hit.id);
+      if (!message || message.retracted_at) {
+        toast.error(t("searchUnavailable"));
+        return;
+      }
+      follow.current = false;
+      setActivity("allMessages");
+      if (hit.thread_id) setOpenThread(hit.thread_id);
+      else if (message.role === "notice") {
+        const entries = conversationTimeline(history.messages.filter(m => !m.thread_id), history.turns);
+        const run = noticeRun(entries, entries.findIndex(entry => entry.message?.id === hit.id));
+        setOpenNotices(old => new Set(old).add(run.first));
+      }
+      setDestination(hit);
+    } catch (error) {
+      if (!request.signal.aborted) toast.error(errorText(error));
+    } finally {
+      if (earlierRequest.current === request) {
+        earlierRequest.current = undefined;
+        setLoadingEarlier(false);
+      }
+    }
+  };
+  useEffect(() => {
+    const node = scroll.current;
+    const cursor = data?.messages[0]?.id;
+    if (!node || activity !== "allMessages" || thread || destination ||
+        !cursor || !data?.has_earlier || loadingEarlier || autoEarlier.current === cursor) return;
+    const fill = () => {
+      if (autoEarlier.current !== cursor && node.clientHeight > 0 && node.scrollHeight <= node.clientHeight) {
+        void loadHistory();
+      }
+    };
+    fill();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(fill);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [endpoint, data, activity, thread, destination, loadingEarlier]);
+
   const loaded = !!data;
   useEffect(() => {
     if (!destination || !data) return;
@@ -970,54 +1188,35 @@ export function Conversation({
     <div className="flex shrink-0 items-center gap-2 border-b px-2 py-1 md:hidden">{navigationAction}<div className="ml-auto flex min-w-0 flex-wrap items-center gap-1">{appActions}</div></div>
     {connection ? <p role="alert">{connection}</p> : <LoadingSkeleton variant="form" />}
   </>;
-  const closeSearch = () => {
-    setSearchOpen(false);
-    setSearch("");
+  const executionApproval = (turn: Turn) => (request: string) => {
+    const decision = turn.decisions[request];
+    if (!decision || decision.tool === "ferry_ask_user" || !liveDecision(turn, decision)) return null;
+    return <PendingDecisionCard key={request} request={request} decision={decision}
+      canDecide={runnable && turn.owner_id === data.viewer_id}
+      ownerName={data.members.find(member => member.id === turn.owner_id)?.name || t("member")}
+      busy={busy}
+      onDecide={allow => void act(`/turns/${turn.id}/decisions`, { request_id: request, allow },
+        () => updateDecision(turn.id, request, { decision: allow }))} />;
   };
-  const loadHistory = async (hit?: SearchHit) => {
-    paging.current?.abort();
-    const controller = new AbortController();
-    paging.current = controller;
-    setLoadingEarlier(true);
-    if (hit) closeSearch();
-    try {
-      let history = data;
-      const agents = data.agents.map(agent => agent.room_agent_id && agent.agent_id ? { ...agent, id: agent.agent_id } : agent);
-      while (history.has_earlier && (!hit || !history.messages.some(m => m.id === hit.id))) {
-        const oldest = history.messages[0]?.id;
-        if (!oldest) break;
-        const page = await api<{ messages: ChatMessage[]; turns: Turn[]; has_earlier: boolean }>(
-          `${endpoint}/earlier?before=${encodeURIComponent(oldest)}`, { signal: controller.signal },
-        );
-        if (controller.signal.aborted || earlierFor.current !== endpoint) return;
-        if (!page.messages.length || page.messages[0]?.id === oldest) break;
-        const room = normalizeRoom({ ...data, agents, ...page });
-        earlier.current = addEarlier(earlier.current, { ...page, messages: room.messages, turns: room.turns });
-        if (!hit) prepended.current = scroll.current?.scrollHeight;
-        setData(old => old && { ...old });
-        if (!hit) return;
-        history = withEarlier(data, earlier.current);
-      }
-      if (!hit) return;
-      const message = history.messages.find(m => m.id === hit.id);
-      if (!message || message.retracted_at) {
-        toast.error(t("searchUnavailable"));
-        return;
-      }
-      follow.current = false;
-      setActivity("allMessages");
-      if (hit.thread_id) setOpenThread(hit.thread_id);
-      else if (message.role === "notice") {
-        const entries = conversationTimeline(history.messages.filter(m => !m.thread_id), history.turns);
-        const run = noticeRun(entries, entries.findIndex(entry => entry.message?.id === hit.id));
-        setOpenNotices(old => new Set(old).add(run.first));
-      }
-      setDestination(hit);
-    } catch (error) {
-      if (!controller.signal.aborted) toast.error(errorText(error));
-    } finally {
-      if (!controller.signal.aborted) setLoadingEarlier(false);
-    }
+  const executionQuestion = (turn: Turn) => (request: string) => {
+    const decision = turn.decisions[request];
+    if (!decision || decision.tool !== "ferry_ask_user") return null;
+    return <QuestionCard key={request} request={request} decision={decision}
+      canAnswer={turn.owner_id === data.viewer_id && permissions.has("conversations.run")}
+      busy={busy} executing={active(turn.state)} onAnswer={async response => {
+        setBusy(true);
+        try {
+          if (response.action === "continue") await recoverInterruptedConversation();
+          await api(endpoint + `/turns/${turn.id}/question-answers`, {
+            method: "POST", body: JSON.stringify({ request_id: request, ...response }),
+          });
+          decisionRevision.current++;
+        } finally {
+          const latest = await fetchConversation(endpoint).catch(() => undefined);
+          if (latest) setData(latest);
+          setBusy(false);
+        }
+      }} />;
   };
   const managementActions = <>
             <ConversationApproval showLabel endpoint={endpoint} mode={data.config.approval_mode??"request"} version={data.version} canManage={!!data.can_manage&&permissions.has("conversations.update")} executing={executing} onSaved={(mode,version)=>setData(old=>old?{...old,version,config:{...old.config,approval_mode:mode}}:old)}/>
@@ -1033,11 +1232,14 @@ export function Conversation({
               aria-label={t("searchMessages")}
               aria-pressed={searchOpen}
               onClick={() => {
-                paging.current?.abort();
+                if (earlierRequest.current) {
+                  earlierRequest.current.abort();
+                  earlierRequest.current = undefined;
+                  autoEarlier.current = undefined;
+                }
                 setLoadingEarlier(false);
                 setDestination(undefined);
                 setMoreOpen(false); setSearchOpen(!searchOpen);
-                setSearch("");
               }}
             >
               <Search /><span data-conversation-action-label className="md:hidden">{t("searchMessages")}</span>
@@ -1153,7 +1355,7 @@ export function Conversation({
           </Dialog.Root>
         </div>
         {searchOpen && <MessageSearch key={`search:${endpoint}`} endpoint={endpoint} input={searchInput}
-          query={search} onChange={setSearch} onClose={closeSearch} onChoose={hit => void loadHistory(hit)}
+          onClose={() => setSearchOpen(false)} onChoose={hit => void loadHistory(hit)}
           sender={hit => {
             const m = data.messages.find(message => message.id === hit.id);
             return hit.sender_name || m?.sender_name || (hit.role === "user"
@@ -1259,11 +1461,15 @@ export function Conversation({
         ref={scroll}
         onScroll={() => {
           const node = scroll.current!;
+          if (followPaused.current) return;
           follow.current =
             node.scrollHeight - node.scrollTop - node.clientHeight < 80;
           if (follow.current) setNewBelow(false);
         }}
-        className="conversation-feed min-h-0 flex-1 overflow-auto overscroll-contain px-2 pb-6 pt-3 sm:px-6"
+        onWheel={() => { followPaused.current = false; }}
+        onTouchMove={() => { followPaused.current = false; }}
+        tabIndex={-1}
+        className="conversation-feed min-h-0 flex-1 overflow-auto overscroll-contain [overflow-anchor:none] px-2 pb-6 pt-3 motion-reduce:[&_svg]:animate-none [&_[data-run-tree]_button]:min-h-11 [&_[data-run-done]]:min-h-11 [&_[data-run-node]_.tabular-nums]:inline sm:px-6"
         aria-label={t("messages")}
       >
         <div className={`mx-auto w-full max-w-4xl ${!data.turns.length && !data.messages.length ? "flex min-h-full flex-col" : ""}`}>
@@ -1318,13 +1524,6 @@ export function Conversation({
                 return m?.role !== "user" && !!entry.turn && attention.turns.has(entry.turn.id);
               return true;
             })
-            .filter(
-              (entry) =>
-                !search.trim() ||
-                (entry.message?.prompt ?? entry.turn?.prompt ?? "")
-                  .toLocaleLowerCase()
-                  .includes(search.trim().toLocaleLowerCase()),
-            )
             .map((entry, index, entries) => {
               const m = entry.message;
               const turn = entry.turn;
@@ -1374,6 +1573,17 @@ export function Conversation({
               const reply = m?.role === "assistant" ? m : undefined;
               // While a reply runs and its events are here, show them as they happen.
               const running = !!turn && m?.role !== "user" && active(turn.state) && !!turnLive.get(turn.id)?.length;
+              const turnIndex = turn ? indexes.get(turn.id) : undefined;
+              const turnHistory = turn ? turnLive.get(turn.id) : undefined;
+              const compactExecution = !!turn && !active(turn.state) && turn.state !== "held";
+              const inlineText = running && turnIndex?.nodes.get(turnIndex.root)?.breaks.some(row => row.type === "text");
+              const execution = turn && m?.role !== "user" && turnIndex && !!turnHistory?.length ? (
+                <NodeTimeline nodeId={turnIndex.root} index={turnIndex} events={turnHistory} endpoint={endpoint}
+                  streaming={running} compact={compactExecution}
+                  excerptText={!running && !!reply && !reply.retracted_at}
+                  openState={executionOpen} onInteraction={stopExecutionFollow} onOpenNode={openRun}
+                  renderApproval={compactExecution ? undefined : executionApproval(turn)} renderQuestion={executionQuestion(turn)} />
+              ) : null;
               const items =
                 (m?.role !== "user" && turn ? turnItems.get(turn.id) : undefined) ?? NO_ITEMS;
               return (
@@ -1512,7 +1722,8 @@ export function Conversation({
                       )}
                       <div className="space-y-3">
                         {turn?.purpose === "introduction" && <p data-model-introduction className="text-xs text-muted-foreground">{t("modelIntroduction")}</p>}
-                        {reply && !reply.retracted_at && !running && (
+                        {!running && execution}
+                        {reply && !reply.retracted_at && !inlineText && (
                           <div
                             data-agent-text
                             className="min-w-0 text-sm leading-relaxed break-words"
@@ -1543,42 +1754,16 @@ export function Conversation({
                           const turnActivity = turnEvents.get(turn.id) ?? NO_EVENTS;
                           const hasDetails = !!turnActivity.length || !!items.size || !!turn.usage || Object.values(turn.decisions).some((decision) => decision.decision !== null || turn.state !== "running");
                           const counts = timelineSummary(turnActivity, turn.decisions, turn);
-                          const card = ([request, decision]: (typeof live)[number]) => (
-                            <PendingDecisionCard
-                              key={request}
-                              request={request}
-                              decision={decision}
-                              canDecide={runnable && owner}
-                              ownerName={ownerName}
-                              busy={busy}
-                              onDecide={(allow) => void act(`/turns/${turn.id}/decisions`, { request_id: request, allow }, () => updateDecision(turn.id, request, { decision: allow }))}
-                            />
-                          );
-                          const placed = running
-                            ? new Set((turnLive.get(turn.id) ?? []).flatMap(({ event }) => event.type === "approval" && event.request_id ? [event.request_id] : []))
+                          const placed = execution && !compactExecution
+                            ? new Set(turnIndex?.nodes.get(turnIndex.root)?.waiting.map(id => id.slice(2)))
                             : new Set<string>();
                           return (
                             <>
-                              {running && (
-                                <NodeTimeline nodeId={`turn:${turn.id}`} events={turnLive.get(turn.id)!} endpoint={endpoint} streaming
-                                  renderApproval={(request) => { const found = live.find(([id]) => id === request); return found ? card(found) : null; }} />
-                              )}
-                              {questions.map(([request,decision])=><QuestionCard key={request} request={request} decision={decision} canAnswer={owner&&permissions.has("conversations.run")} busy={busy} executing={active(turn.state)} onAnswer={async response=>{
-                                setBusy(true);
-                                try {
-                                  if (response.action === "continue") await recoverInterruptedConversation();
-                                  await api(endpoint + `/turns/${turn.id}/question-answers`, {
-                                    method: "POST",
-                                    body: JSON.stringify({ request_id: request, ...response }),
-                                  });
-                                  decisionRevision.current++;
-                                } finally {
-                                  const latest = await fetchConversation(endpoint).catch(() => undefined);
-                                  if (latest) setData(latest);
-                                  setBusy(false);
-                                }
-                              }}/>) }
-                              {live.filter(([request]) => !placed.has(request)).map(card)}
+                              {running && execution}
+                              {questions.filter(([request]) => !execution || !turnIndex?.nodes.get(turnIndex.root)?.steps.some(
+                                ({ id, step }) => id === "r:" + request && step.kind === "question",
+                              )).map(([request]) => executionQuestion(turn)(request))}
+                              {live.filter(([request]) => !placed.has(request)).map(([request]) => executionApproval(turn)(request))}
                               {ended.map(([request, decision]) => (
                                 <EndedDecisionCard
                                   key={request}
@@ -1633,7 +1818,12 @@ export function Conversation({
                             {(["failed", "interrupted", "timed_out", "cancelled"].includes(turn.state) || (turn.error && turn.state !== "waiting")) && (
                               <div data-turn-failure={turn.id} className="space-y-1.5">
                                 <p role="status" className="break-words text-sm text-destructive">
-                                  {turn.error || t(turn.state)}
+                                  {turn.error && turn.error_reset_at
+                                    ? commonText("conversations:usageLimitReset", {
+                                      error: turn.error,
+                                      time: formatDate(turn.error_reset_at * 1000, timezone, "datetime", i18n.language),
+                                    })
+                                    : turn.error || t(turn.state)}
                                 </p>
                                 {/* A conversation in a chosen directory does not move by itself; the user may. */}
                                 {turn.error_key === "conversations.hostUnavailable" && permissions.has("conversations.run") && turn.id === (data.kind === "group" ? data.turns.filter(item => item.agent_id === turn.agent_id).at(-1)?.id : lastTurn?.id) && (
@@ -1760,7 +1950,7 @@ export function Conversation({
                 </Fragment>
               );
             })}
-          {!search && (activity === "allMessages" || activity === "pending") && data.action_cards
+          {(activity === "allMessages" || activity === "pending") && data.action_cards
             ?.filter(card => activity !== "pending" || card.state === "pending")
             .map(card => (
               <section key={card.id} aria-label={t("actionCardCreateGroup")} className="my-3 min-w-0 space-y-2 rounded-lg border bg-card p-3 text-sm">
@@ -1785,7 +1975,7 @@ export function Conversation({
                 )}
               </section>
             ))}
-          {!search && (activity === "allMessages" || activity === "pending") && data.reminders
+          {(activity === "allMessages" || activity === "pending") && data.reminders
             ?.filter(reminder => activity !== "pending" || reminder.state === "due")
             .map(reminder => {
               const available = reminder.state === "scheduled" || reminder.state === "due";
@@ -1807,7 +1997,7 @@ export function Conversation({
                 </section>
               );
             })}
-          {activity === "allMessages" && !search && outgoing.map(message => (
+          {activity === "allMessages" && outgoing.map(message => (
             <article key={message.client_id} className="my-3 flex min-w-0 flex-col items-end gap-1 px-2">
               <div className="max-w-[85%] min-w-0 rounded-xl bg-primary/10 px-3 py-2 text-sm">
                 <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{message.prompt}</p>
@@ -1821,12 +2011,13 @@ export function Conversation({
           ))}
         </div>
       </div>
-      {newBelow && !search && (
+      {newBelow && (
         <Button
           variant="secondary"
           size="sm"
           className="shrink-0 self-center shadow-sm"
           onClick={() => {
+            followPaused.current = false;
             follow.current = true;
             setNewBelow(false);
             scroll.current?.scrollTo({
@@ -1850,8 +2041,16 @@ export function Conversation({
           endpoint={endpoint}
           root={runView.root}
           node={runView.node}
-          nodes={[...listed, ...liveNodes]}
-          events={events as LiveEvent[]}
+          nodes={[...knownNodes.values()]}
+          events={events}
+          indexes={indexes}
+          turnEvents={turnLive}
+          openState={executionOpen}
+          target={runTarget}
+          scrollPositions={runScroll}
+          onOpenNode={openRun}
+          approval={turnId => { const turn = data.turns.find(item => item.id === turnId); return turn ? executionApproval(turn) : () => null; }}
+          question={turnId => { const turn = data.turns.find(item => item.id === turnId); return turn ? executionQuestion(turn) : () => null; }}
           canAct={(turnId) => permissions.has("conversations.run") && data.turns.find((turn) => turn.id === turnId)?.owner_id === data.viewer_id}
           reassignAgents={data.agents.filter(agent => agent.state === "active" && !blockedTargets([agent.id])).map(agent => ({ id: agent.room_agent_id ?? agent.id, name: agent.name }))}
           onSelect={selectRunNode}
@@ -1868,13 +2067,14 @@ export function Conversation({
           onMessage={runMessage}
         />
       )}
-      <div className="shrink-0 px-3 pb-3 pt-2 sm:px-6 sm:pb-5">
+      <div className={`shrink-0 px-3 pb-3 pt-2 sm:px-6 sm:pb-5 ${background.length ? "[&_[data-composer-queue]]:max-h-[15dvh] [&_[data-composer-queue]]:overflow-auto" : ""}`}>
         <ConversationWork workspace={workspace} conversation={id} me={data.viewer_id} permissions={permissions} refreshKey={`${data.turns.length}:${data.turns.at(-1)?.state ?? ""}`} />
         {error && (
           <InlineAlert className="mb-2" onDismiss={() => setError("")}>
             {error}
           </InlineAlert>
         )}
+        <BackgroundStrip key={endpoint} items={background} onOpen={openRun} queued={!!queue && data.kind !== "group"} />
         {!permissions.has("conversations.run") ? (
           // Like messaging apps: say plainly that this member cannot send, instead of an inert input.
           <p data-read-only-composer role="status" className="rounded-2xl border bg-muted px-4 py-3 text-center text-sm text-muted-foreground">{t("readOnlyComposer")}</p>

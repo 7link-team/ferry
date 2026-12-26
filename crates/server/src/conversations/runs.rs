@@ -449,7 +449,9 @@ pub(super) async fn changes(
     push(s, scope, id, credential, cursor).await
 }
 
-const READ_GAP: Duration = Duration::from_millis(50);
+/// As long as the writer collects one answer's text: a single answer waits for
+/// nothing extra, several at once are read together.
+const READ_GAP: Duration = Duration::from_millis(100);
 const REVISION_GAP: Duration = Duration::from_secs(1);
 /// Content leaves within this long of the start of the check that allowed it, so
 /// access that was taken away is gone from the stream within a second.
@@ -985,7 +987,7 @@ mod stream_tests {
     async fn p1_stream_drains_preview_pages_without_wakes() {
         let (_dir, s, id) = seeded().await;
         let auth = session(&s).await;
-        append(&s, id, 1..=200, json!({"type":"text"})).await;
+        append(&s, id, 1..=201, json!({"type":"text"})).await;
         let mut body = push(s.clone(), admin(1), id, auth, 0)
             .await
             .unwrap()
@@ -998,7 +1000,7 @@ mod stream_tests {
         append(
             &s,
             id,
-            201..=201,
+            202..=202,
             json!({"type":"tool","output":{"text":"x".repeat(2048)}}),
         )
         .await;
@@ -1007,8 +1009,27 @@ mod stream_tests {
             .unwrap();
         assert!(start.elapsed() >= Duration::from_millis(50));
         assert_eq!(second, history_page(&s.db, id, 200).await.unwrap());
-        assert_eq!(second["items"][0]["event"]["output"]["truncated"], true);
+        assert_eq!(second["items"][1]["event"]["output"]["truncated"], true);
         assert!(frame(&mut body).await.starts_with("event: changed\n"));
+    }
+
+    #[tokio::test]
+    async fn history_bytes_events_follow_the_encoded_page_budget() {
+        let (_dir, s, id) = seeded().await;
+        append(
+            &s,
+            id,
+            1..=3,
+            json!({"type":"text","text":"文".repeat(190_000)}),
+        )
+        .await;
+        for after in 0..3 {
+            let page = history_page(&s.db, id, after).await.unwrap();
+            assert!(serde_json::to_vec(&page).unwrap().len() <= 1024 * 1024);
+            assert_eq!(page["items"].as_array().unwrap().len(), 1);
+            assert_eq!(page["next"], after + 1);
+            assert_eq!(page["has_more"], after < 2);
+        }
     }
 
     #[tokio::test]

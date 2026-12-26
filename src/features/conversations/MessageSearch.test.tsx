@@ -7,6 +7,11 @@ import { MessageSearch } from "./MessageSearch";
 import { Conversation } from "./Conversation";
 
 const hit = { id: "9", role: "user", created_at: 123, snippet: "😀Hello", start: 2, length: 5 };
+function typeQuery(input: HTMLInputElement, query: string) {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, query);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
 function setup() {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.useFakeTimers();
@@ -15,11 +20,14 @@ function setup() {
   const root = createRoot(host);
   const api = vi.spyOn(apiModule, "api");
   const input = createRef<HTMLInputElement>();
-  const close = vi.fn(), choose = vi.fn(), change = vi.fn();
-  const render = (query: string, endpoint = "/room") => act(async () => {
-    root.render(<MessageSearch endpoint={endpoint} query={query} input={input} onChange={change}
-      onClose={close} onChoose={choose} sender={() => "Alice"} />);
-  });
+  const close = vi.fn(), choose = vi.fn();
+  const render = async (query: string, endpoint = "/room") => {
+    await act(async () => {
+      root.render(<MessageSearch endpoint={endpoint} input={input}
+        onClose={close} onChoose={choose} sender={() => "Alice"} />);
+    });
+    await act(async () => typeQuery(input.current!, query));
+  };
   const tick = (ms = 300) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
   const key = (key: string, shiftKey = false, ctrlKey = false) => act(async () => {
     input.current!.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key, shiftKey, ctrlKey }));
@@ -81,7 +89,12 @@ it("highlights UTF-16 spans, moves both ways and opens a thread hit by keyboard"
   } finally { await dispose(); }
 });
 
-it.each([false, true])("loads two earlier pages and focuses the selected message (thread %s)", async inThread => {
+it.each([
+  { inThread: false, stop: undefined },
+  { inThread: true, stop: undefined },
+  { inThread: false, stop: "empty" },
+  { inThread: false, stop: "stalled" },
+])("loads smaller pages for the chosen hit ($inThread, $stop)", async ({ inThread, stop }) => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   const host = document.createElement("div");
@@ -95,7 +108,7 @@ it.each([false, true])("loads two earlier pages and focuses the selected message
   });
   const room = {
     id: "2", title: "History", kind: "group", state: "active", viewer_id: "2", owner_id: "2",
-    can_manage: true, members: [], agents: [], messages: [message("11")], has_earlier: true, turns: [],
+    can_manage: true, members: [], agents: [], messages: [message("12")], has_earlier: true, turns: [],
     threads: inThread ? [{ id: "4", name: "Thread", kind: "pipeline", resource_id: "1" }] : [],
     version: 1, revision_id: "1", members_version: "1",
     config: { name: "Agent", runtime: "api", model: "", cwd: "" }, binding: null, host: null,
@@ -105,7 +118,12 @@ it.each([false, true])("loads two earlier pages and focuses the selected message
     if (path.includes("/message-search?")) return { items: [{ ...hit, thread_id }], complete: true, next: null } as never;
     if (path.includes("/earlier?")) {
       pages.push(path.split("before=")[1]!);
-      return { messages: [message(pages.length === 1 ? "10" : "9")], turns: [], has_earlier: pages.length === 1 } as never;
+      const cursor = pages.at(-1);
+      const messages = cursor === "12" ? [message("11")]
+        : cursor === "11" ? [message("10")]
+        : stop === "empty" ? []
+        : [message(stop === "stalled" ? "10" : "9")];
+      return { messages, turns: [], has_earlier: stop !== undefined || cursor !== "10" } as never;
     }
     if (/\/(events|live)\?|\/runs$/.test(path)) return { items: [], next: 0, has_more: false } as never;
     return structuredClone(room) as never;
@@ -114,15 +132,17 @@ it.each([false, true])("loads two earlier pages and focuses the selected message
     await act(async () => root.render(<Conversation workspace="1" id="2" permissions={new Set(["conversations.read"])} />));
     await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("searchMessages")}"]`)!.click());
     const field = host.querySelector<HTMLInputElement>('input[role="combobox"]')!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "hello");
-      field.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    expect(host.querySelector('[data-message-id="11"]')).toBeNull();
+    await act(async () => typeQuery(field, "hello"));
+    expect(host.querySelector('[data-message-id="12"]')).not.toBeNull();
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 350)); });
     await act(async () => host.querySelector<HTMLButtonElement>('[role="option"]')!.click());
-    expect(pages).toEqual(["11", "10"]);
+    expect(pages).toEqual(["12", "11", "10"]);
     expect(host.querySelector('[role="listbox"]')).toBeNull();
+    if (stop) {
+      expect(host.querySelector('[data-message-id="10"]')).not.toBeNull();
+      expect(host.querySelector('[data-message-id="9"]')).toBeNull();
+      return;
+    }
     const selector = inThread ? "[data-thread-panel] article" : '[data-message-id="9"]';
     await vi.waitFor(() => expect(document.activeElement?.matches(selector)).toBe(true));
     expect(document.activeElement?.textContent).toContain("Hello");

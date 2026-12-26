@@ -1,6 +1,12 @@
 use super::*;
 use sha2::{Digest, Sha256};
 const LIMIT: usize = 1024 * 1024;
+const FILE_LIMIT: usize = 256 * 1024;
+const MAX_FILES: usize = 200;
+
+pub(super) fn evidence_token(token: &str) -> String {
+    format!("{}{}", w::EVIDENCE_INDEX_PREFIX, w::digest(&json!(token)))
+}
 
 pub(super) fn snapshot(r: &Record, head: &str) -> Result<(String, String)> {
     let index = identity::read(&r.admin()?.join("index"))?;
@@ -22,6 +28,27 @@ pub(super) fn preview(r: &Record) -> Result<Response> {
     preview_with(r, || {})
 }
 pub(super) fn preview_with(r: &Record, before_recheck: impl FnOnce()) -> Result<Response> {
+    preview_using(r, before_recheck, legacy_files)
+}
+pub(super) fn evidence_preview(r: &Record) -> Result<Response> {
+    preview_using(
+        r,
+        || {},
+        |r, index, response| evidence_files(r, index, response, false),
+    )
+}
+pub(super) fn staged_preview(r: &Record) -> Result<Response> {
+    preview_using(
+        r,
+        || {},
+        |r, index, response| evidence_files(r, index, response, true),
+    )
+}
+fn preview_using(
+    r: &Record,
+    before_recheck: impl FnOnce(),
+    files: impl FnOnce(&Record, &Path, &mut Response) -> Result<()>,
+) -> Result<Response> {
     r.registration()?;
     identity::plain(&r.target)?;
     identity::plain(&r.repo.common)?;
@@ -37,7 +64,6 @@ pub(super) fn preview_with(r: &Record, before_recheck: impl FnOnce()) -> Result<
     let (token, _) = snapshot_from(r, &head, &index)?;
     let copy = git::index_copy(r, &index)?;
     copy.as_file().set_modified(modified)?;
-    let read = |args: &[&str]| git::indexed(r, copy.path(), args);
     let mut response = Response {
         head_oid: Some(head.clone()),
         index_token: Some(token.clone()),
@@ -45,6 +71,29 @@ pub(super) fn preview_with(r: &Record, before_recheck: impl FnOnce()) -> Result<
         truncated: Some(false),
         ..Default::default()
     };
+    files(r, copy.path(), &mut response)?;
+    before_recheck();
+    ensure!(
+        r.verify()? == head && snapshot(r, &head)?.0 == token,
+        w::STALE_PREVIEW
+    );
+    Ok(response)
+}
+fn diff_args<'a>(range: &[&'a str]) -> Vec<&'a str> {
+    let mut args = vec![
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--no-color",
+        "--ignore-submodules=none",
+    ];
+    args.extend_from_slice(range);
+    args
+}
+fn legacy_files(r: &Record, index: &Path, response: &mut Response) -> Result<()> {
+    let read = |args: &[&str]| git::indexed(r, index, args);
+    let head = response.head_oid.clone().context("failed")?;
     'groups: for (kind, range) in [
         ("cumulative", vec![r.repo.oid.as_str(), head.as_str()]),
         ("staged", vec!["--cached", head.as_str()]),
@@ -52,15 +101,7 @@ pub(super) fn preview_with(r: &Record, before_recheck: impl FnOnce()) -> Result<
         ("untracked", vec![]),
     ] {
         let untracked = kind == "untracked";
-        let mut args = vec![
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "--no-color",
-            "--ignore-submodules=none",
-        ];
-        args.extend(range);
+        let args = diff_args(&range);
         let list = if untracked {
             read(&["ls-files", "-z", "--others", "--exclude-standard"])?
         } else {
@@ -70,7 +111,7 @@ pub(super) fn preview_with(r: &Record, before_recheck: impl FnOnce()) -> Result<
         };
         for name in std::str::from_utf8(&list)?.split_terminator('\0') {
             identity::valid_name(name)?;
-            if response.files.as_ref().unwrap().len() >= 200 {
+            if response.files.as_ref().unwrap().len() >= MAX_FILES {
                 response.truncated = Some(true);
                 break 'groups;
             }
@@ -95,6 +136,8 @@ pub(super) fn preview_with(r: &Record, before_recheck: impl FnOnce()) -> Result<
                 kind: kind.into(),
                 binary,
                 patch,
+                size_bytes: None,
+                omitted: None,
             });
             if serde_json::to_vec(&response)?.len() > LIMIT - 512 {
                 response.files.as_mut().unwrap().pop();
@@ -103,10 +146,172 @@ pub(super) fn preview_with(r: &Record, before_recheck: impl FnOnce()) -> Result<
             }
         }
     }
-    before_recheck();
-    ensure!(
-        r.verify()? == head && snapshot(r, &head)?.0 == token,
-        w::STALE_PREVIEW
-    );
-    Ok(response)
+    Ok(())
+}
+
+fn evidence_files(
+    r: &Record,
+    index: &Path,
+    response: &mut Response,
+    staged_only: bool,
+) -> Result<()> {
+    let head = response.head_oid.clone().context("failed")?;
+    let token = response.index_token.as_deref().context("failed")?;
+    response.index_token = Some(evidence_token(token));
+    response.staged_complete = Some(false);
+    let groups: [(&str, &[&str]); 4] = [
+        ("staged", &["--cached", &head]),
+        ("cumulative", &[&r.repo.oid, &head]),
+        ("unstaged", &[]),
+        ("untracked", &[]),
+    ];
+    // Reserve room for paths before spending any of the response on patches.
+    for (kind, range) in groups {
+        let untracked = kind == "untracked";
+        let mut args = diff_args(range);
+        args.extend(["--raw", "--no-abbrev", "-z", "--"]);
+        let (list, clipped) = git::indexed_limited(
+            r,
+            index,
+            if untracked {
+                &["ls-files", "-z", "--others", "--exclude-standard"]
+            } else {
+                &args
+            },
+            LIMIT,
+        )?;
+        let mut fields = list.split_inclusive(|byte| *byte == 0);
+        let mut complete = !clipped;
+        while let Some(first) = fields.next() {
+            let (header, name) = if untracked {
+                (None, first)
+            } else if let Some(name) = fields.next() {
+                (Some(first), name)
+            } else {
+                ensure!(clipped, "unsafe");
+                break;
+            };
+            let Some(name) = name.strip_suffix(&[0]) else {
+                ensure!(clipped, "unsafe");
+                break;
+            };
+            let name = std::str::from_utf8(name)?;
+            identity::valid_name(name)?;
+            if response.files.as_ref().unwrap().len() == MAX_FILES {
+                complete = false;
+                break;
+            }
+            let size = file_size(r, index, kind, header, name)?;
+            response.files.as_mut().unwrap().push(w::FileChange {
+                path: name.into(),
+                kind: kind.into(),
+                binary: false,
+                patch: None,
+                size_bytes: Some(size),
+                omitted: if size > FILE_LIMIT as u64 {
+                    Some(w::Omission::FileLimit)
+                } else if !untracked {
+                    Some(w::Omission::ResponseLimit)
+                } else {
+                    None
+                },
+            });
+            if serde_json::to_vec(response)?.len() > LIMIT - 512 {
+                response.files.as_mut().unwrap().pop();
+                complete = false;
+                break;
+            }
+        }
+        if !complete {
+            response.truncated = Some(true);
+        }
+        if kind == "staged" {
+            response.staged_complete = Some(complete);
+            if staged_only {
+                return Ok(());
+            }
+        }
+        if response.files.as_ref().unwrap().len() == MAX_FILES && !complete {
+            break;
+        }
+    }
+
+    for (kind, range) in groups {
+        let args = diff_args(range);
+        for i in 0..response.files.as_ref().unwrap().len() {
+            let f = &mut response.files.as_mut().unwrap()[i];
+            if f.kind != kind || f.omitted == Some(w::Omission::FileLimit) {
+                continue;
+            }
+            if kind == "untracked" {
+                let mut content = Vec::new();
+                use std::io::Read;
+                let mut file = identity::beneath(&r.target, &r.target.join(&f.path))?;
+                (&mut file)
+                    .take(FILE_LIMIT as u64 + 1)
+                    .read_to_end(&mut content)?;
+                f.size_bytes = Some(file.metadata()?.len());
+                if content.len() > FILE_LIMIT {
+                    f.omitted = Some(w::Omission::FileLimit);
+                } else {
+                    f.binary = content.iter().take(8000).any(|b| *b == 0)
+                        || std::str::from_utf8(&content).is_err();
+                }
+                continue;
+            }
+            let mut one = args.clone();
+            one.extend(["--", &f.path]);
+            let (bytes, clipped) = git::indexed_limited(r, index, &one, FILE_LIMIT)?;
+            if clipped {
+                f.omitted = Some(w::Omission::FileLimit);
+                continue;
+            }
+            f.omitted = None;
+            match String::from_utf8(bytes) {
+                Ok(p) if !p.lines().any(|l| l.starts_with("Binary files ")) => f.patch = Some(p),
+                _ => f.binary = true,
+            }
+            if serde_json::to_vec(response)?.len() > LIMIT - 512 {
+                let f = &mut response.files.as_mut().unwrap()[i];
+                f.patch = None;
+                f.omitted = Some(w::Omission::ResponseLimit);
+            }
+        }
+    }
+    Ok(())
+}
+
+// Use the larger side, so a deletion or replacement of a large blob also
+// avoids asking Git to render it. A zero object ID has no stored blob.
+fn file_size(
+    r: &Record,
+    index: &Path,
+    kind: &str,
+    header: Option<&[u8]>,
+    name: &str,
+) -> Result<u64> {
+    let mut size = 0;
+    let mut working = kind == "untracked";
+    if let Some(header) = header {
+        let mut fields = std::str::from_utf8(header)?.split_ascii_whitespace();
+        fields.next().context("unsafe")?;
+        let new_mode = fields.next().context("unsafe")?;
+        for oid in fields.by_ref().take(2) {
+            ensure!(hex(oid, r.repo.oid.len()), "unsafe");
+            if oid.bytes().any(|b| b != b'0') {
+                let (out, clipped) = git::indexed_limited(r, index, &["cat-file", "-s", oid], 32)?;
+                ensure!(!clipped, "unsafe");
+                size = size.max(git::text(out)?.parse()?);
+            }
+        }
+        // The tree holds no links or submodules: they were refused above.
+        working = kind == "unstaged" && new_mode != "000000";
+    }
+    if working {
+        let file = identity::beneath(&r.target, &r.target.join(name))?;
+        let meta = file.metadata()?;
+        ensure!(meta.is_file(), "unsafe");
+        size = size.max(meta.len());
+    }
+    Ok(size)
 }

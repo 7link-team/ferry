@@ -207,6 +207,9 @@ pub struct Request {
     /// runner's setting. Absent for older servers and models without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timezone: Option<String>,
+    /// Enable native questions only for a turn with an eligible human owner.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub native_questions: bool,
     /// Unattended file production: with `Permission::ReadOnly`, the CLI may
     /// write only inside `cwd` (OS sandbox for Codex, path-scoped edit tools for
     /// Claude) and is never asked for approval. Sent only to Runners whose probe
@@ -228,11 +231,83 @@ pub enum Input {
         request_id: String,
         allow: bool,
     },
+    QuestionAnswer {
+        request_id: String,
+        answers: Vec<QuestionAnswer>,
+    },
     /// A message for the running turn. Sent only to Runners advertising
     /// `supports_agent_steer`: older Runners reject unknown inputs.
     Steer {
         text: String,
     },
+}
+
+/// Claude's questions as shown in Ferry's question card. Choices use their
+/// position in the original question so labels never have to act as IDs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NativeQuestions {
+    pub questions: Vec<NativeQuestion>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NativeQuestion {
+    pub header: String,
+    pub question: String,
+    #[serde(default, rename = "multiSelect")]
+    pub multi_select: bool,
+    pub options: Vec<NativeQuestionOption>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NativeQuestionOption {
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuestionAnswer {
+    #[serde(default)]
+    pub options: Vec<usize>,
+    #[serde(default)]
+    pub text: String,
+}
+
+impl NativeQuestions {
+    pub fn valid(&self) -> bool {
+        let bounded = |s: &str, limit| {
+            !s.trim().is_empty() && !s.contains('\0') && s.chars().count() <= limit
+        };
+        let mut keys = std::collections::HashSet::new();
+        (1..=6).contains(&self.questions.len())
+            && self.questions.iter().all(|q| {
+                bounded(&q.header, 120)
+                    && bounded(&q.question, 2048)
+                    && keys.insert(&q.question)
+                    && q.options.len() <= 6
+                    && q.options
+                        .iter()
+                        .all(|o| bounded(&o.label, 160) && o.description.len() <= 2048)
+            })
+            && serde_json::to_vec(self).is_ok_and(|data| data.len() <= 24 * 1024)
+    }
+
+    pub fn valid_answers(&self, answers: &[QuestionAnswer]) -> bool {
+        self.questions.len() == answers.len()
+            && answers
+                .iter()
+                .any(|a| !a.options.is_empty() || !a.text.trim().is_empty())
+            && self.questions.iter().zip(answers).all(|(q, a)| {
+                a.text.len() <= 4096
+                    && !a.text.contains('\0')
+                    && (q.multi_select || a.options.len() <= 1)
+                    && a.options.len() <= q.options.len()
+                    && a.options.iter().enumerate().all(|(i, &option)| {
+                        option < q.options.len() && !a.options[..i].contains(&option)
+                    })
+            })
+    }
 }
 
 /// What a finished tool produced, already clipped by the Runner.
@@ -266,6 +341,15 @@ pub enum FailureCause {
     ServerError,
     BadRequest,
     Sandbox,
+    SignInRequired,
+    OrganisationDenied,
+    GatewayDenied,
+    SubagentError,
+    UpstreamError,
+    CliBusy,
+    CliRequestFailed,
+    PromptUnconfirmed,
+    HandshakeTimeout,
     /// Unrecognized, including values added by newer Runners.
     #[serde(other)]
     Unknown,
@@ -282,6 +366,15 @@ impl FailureCause {
             Self::ServerError => "server_error",
             Self::BadRequest => "bad_request",
             Self::Sandbox => "sandbox",
+            Self::SignInRequired => "sign_in_required",
+            Self::OrganisationDenied => "organisation_denied",
+            Self::GatewayDenied => "gateway_denied",
+            Self::SubagentError => "subagent_error",
+            Self::UpstreamError => "upstream_error",
+            Self::CliBusy => "cli_busy",
+            Self::CliRequestFailed => "cli_request_failed",
+            Self::PromptUnconfirmed => "prompt_unconfirmed",
+            Self::HandshakeTimeout => "handshake_timeout",
             Self::Unknown => "unknown",
         }
     }
@@ -381,6 +474,9 @@ pub enum Event {
         /// absent on success and from older Runners.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cause: Option<FailureCause>,
+        /// Unix seconds for the usage limit that ended this turn.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resets_at: Option<u64>,
     },
 }
 
@@ -404,6 +500,44 @@ impl Event {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn finished_reset_is_backward_compatible() {
+        #[derive(Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum OldEvent {
+            Finished {
+                outcome: Outcome,
+                cause: Option<FailureCause>,
+            },
+        }
+
+        let old = serde_json::json!({"type":"finished","outcome":"failed","usage":null,"cause":"usage_limit"});
+        let event: Event = serde_json::from_value(old.clone()).unwrap();
+        assert!(matches!(
+            event,
+            Event::Finished {
+                resets_at: None,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_value(&event).unwrap(), old);
+
+        let mut new = old;
+        new["resets_at"] = serde_json::json!(1_800_000_000);
+        let event: Event = serde_json::from_value(new.clone()).unwrap();
+        assert!(matches!(
+            event,
+            Event::Finished {
+                resets_at: Some(1_800_000_000),
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_value(event).unwrap(), new);
+        let OldEvent::Finished { outcome, cause } = serde_json::from_value(new).unwrap();
+        assert_eq!(outcome, Outcome::Failed);
+        assert_eq!(cause, Some(FailureCause::UsageLimit));
+    }
 
     #[test]
     fn approval_parent_is_optional() {

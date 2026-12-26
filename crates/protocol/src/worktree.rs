@@ -6,6 +6,8 @@ use sha2::{Digest, Sha256};
 /// Optional error_code on a failed diff or commit. Refresh the preview;
 /// the worktree's identity has not been invalidated.
 pub const STALE_PREVIEW: &str = "stale_preview";
+/// Binds a commit token to the staged-list semantics of the negotiated preview.
+pub const EVIDENCE_INDEX_PREFIX: &str = "evidence:";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -58,6 +60,42 @@ pub struct Reference {
     pub oid: String,
 }
 
+pub const PROBE_REF_LIMIT: usize = 200;
+
+pub fn valid_ref_search(query: &str) -> bool {
+    query.len() <= 255 && !query.bytes().any(|b| b < 32 || b == 127)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BaseInfo {
+    pub refs_truncated: bool,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub default_ref: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub current_ref: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub commit_time: Option<i64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub behind_default: Option<bool>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileChange {
@@ -66,6 +104,49 @@ pub struct FileChange {
     pub binary: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patch: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub size_bytes: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub omitted: Option<Omission>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Omission {
+    FileLimit,
+    ResponseLimit,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OrphanBranch {
+    Same,
+    Ahead,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OrphanPlace {
+    Vacant,
+    OtherDirectory,
+    OriginalDirectory,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct OrphanEvidence {
+    pub branch: OrphanBranch,
+    pub place: OrphanPlace,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -122,6 +203,12 @@ pub struct Response {
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
+    pub base_info: Option<BaseInfo>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub binding: Option<Binding>,
     #[serde(
         default,
@@ -141,6 +228,18 @@ pub struct Response {
         skip_serializing_if = "Option::is_none"
     )]
     pub truncated: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub staged_complete: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub orphan_evidence: Option<OrphanEvidence>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -231,6 +330,12 @@ pub enum Request {
         source_cwd: String,
         runtimes: Vec<Runtime>,
         start_ref: String,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        ref_search: Option<String>,
     },
     Create {
         request_id: String,
@@ -308,6 +413,26 @@ pub enum Request {
         tree: Tree,
         start_oid: String,
         binding: Binding,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        evidence: bool,
+    },
+    OrphanEvidence {
+        request_id: String,
+        installation_id: String,
+        workspace_id: String,
+        host_id: String,
+        conversation_id: String,
+        chat_agent_id: String,
+        agent_id: String,
+        runtime: Runtime,
+        tree: Tree,
+        start_oid: String,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        recorded_head: Option<String>,
     },
     Commit {
         request_id: String,
@@ -450,10 +575,13 @@ pub(crate) fn response<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Respons
         r.relative_dir.is_some(),
         r.head_oid.is_some(),
         r.refs.is_some(),
+        r.base_info.is_some(),
         r.binding.is_some(),
         r.index_token.is_some(),
         r.files.is_some(),
         r.truncated.is_some(),
+        r.staged_complete.is_some(),
+        r.orphan_evidence.is_some(),
         r.commit_oid.is_some(),
         r.branch_kept.is_some(),
         r.original.is_some(),
@@ -478,27 +606,35 @@ pub(crate) fn response<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Respons
                     count == 2 && r.head_oid.is_some() && r.branch_kept == Some(true)
                 }
                 "probe" => {
-                    count == 4
+                    count == 4 + usize::from(r.base_info.is_some())
                         && r.repo_identity.is_some()
                         && r.relative_dir.is_some()
                         && r.head_oid.is_some()
-                        && r.refs.as_ref().is_some_and(|v| v.len() <= 200)
+                        && r.refs.as_ref().is_some_and(|v| v.len() <= PROBE_REF_LIMIT)
                 }
                 "diff" => {
-                    count == 4
+                    count == 4 + usize::from(r.staged_complete.is_some())
                         && r.head_oid.is_some()
                         && r.index_token.is_some()
                         && r.truncated.is_some()
+                        && (r.staged_complete != Some(false) || r.truncated == Some(true))
                         && r.files.as_ref().is_some_and(|files| {
                             files.len() <= 200
                                 && files.iter().all(|f| {
                                     matches!(
                                         f.kind.as_str(),
                                         "cumulative" | "staged" | "unstaged" | "untracked"
-                                    ) && (!(f.binary || f.kind == "untracked") || f.patch.is_none())
+                                    ) && (!(f.binary
+                                        || f.kind == "untracked"
+                                        || f.omitted.is_some())
+                                        || f.patch.is_none())
+                                        && (r.staged_complete.is_some()
+                                            || (f.size_bytes.is_none() && f.omitted.is_none()))
+                                        && (f.omitted.is_none() || f.size_bytes.is_some())
                                 })
                         })
                 }
+                "orphan_evidence" => count == 1 && r.orphan_evidence.is_some(),
                 "create" => count == 2 && r.binding.is_some() && r.head_oid.is_some(),
                 "commit" => count == 1 && r.commit_oid.is_some(),
                 "remove" => {
@@ -529,7 +665,10 @@ pub(crate) fn response<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Respons
                 _ => false,
             }
     };
-    if valid && valid_id && (leased || matches!(action, "probe" | "diff" | "head")) {
+    if valid
+        && valid_id
+        && (leased || matches!(action, "probe" | "diff" | "head" | "orphan_evidence"))
+    {
         Ok(r)
     } else {
         Err(serde::de::Error::custom("invalid worktree result"))
