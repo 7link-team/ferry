@@ -59,7 +59,6 @@ use axum::{
 use clap::Parser;
 use fs2::FileExt;
 use sea_orm::{ConnectOptions, Database};
-use sea_orm_migration::MigratorTrait;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use tower_http::trace::TraceLayer;
 
@@ -590,7 +589,7 @@ async fn connect(cfg: &Config) -> anyhow::Result<sea_orm::DatabaseConnection> {
             Database::connect(db::utc_options(options)).await?
         }
     };
-    migration::Migrator::up(&db, None).await?;
+    migration::migrate_and_verify(&db).await?;
     Ok(db)
 }
 

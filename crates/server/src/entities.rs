@@ -136,6 +136,68 @@ pub mod ai_chat_saves {
     pub enum Relation {}
     impl ActiveModelBehavior for ActiveModel {}
 }
+pub mod ai_chat_worktrees {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "ai_chat_worktrees")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        pub conversation_id: i64,
+        pub chat_agent_id: i64,
+        pub agent_id: i64,
+        pub sponsor_id: i64,
+        pub current_slot: Option<i16>,
+        pub host_id: i64,
+        pub installation_id: String,
+        pub repo_identity: String,
+        pub branch: String,
+        pub source_json: String,
+        pub binding_json: Option<String>,
+        pub state: String,
+        pub version: i64,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+pub mod conversation_worktree_operations {
+    use sea_orm::entity::prelude::*;
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]
+    #[sea_orm(table_name = "conversation_worktree_operations")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub operation_id: i64,
+        pub workspace_id: i64,
+        pub conversation_id: i64,
+        pub actor_id: i64,
+        pub request_id: String,
+        pub fingerprint: String,
+        pub active_slot: Option<i16>,
+        pub state: String,
+        pub error_code: Option<String>,
+        pub version: i64,
+        pub lease_owner: Option<String>,
+        pub lease_until: i64,
+        pub worktree_id: i64,
+        pub batch_index: i32,
+        pub action: String,
+        pub intent_json: String,
+        pub result_json: Option<String>,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+    }
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
 pub mod ai_chat_agents {
     use sea_orm::entity::prelude::*;
     #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]

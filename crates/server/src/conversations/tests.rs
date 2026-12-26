@@ -2326,7 +2326,7 @@ async fn room_agent_sponsors_backfill_owner_and_mode_and_allow_one_copy_per_spon
 }
 
 /// A room with human members 1 (owner) and 2, and the seeded Agent sponsored by 1.
-async fn sponsored_room() -> (tempfile::TempDir, AppState, Id, Scope, Scope) {
+pub(super) async fn sponsored_room() -> (tempfile::TempDir, AppState, Id, Scope, Scope) {
     use crate::entities::{
         ai_chat_agents as room_rows, ai_chat_members as members, workspace_members,
     };
@@ -2389,6 +2389,267 @@ async fn sponsored_room() -> (tempfile::TempDir, AppState, Id, Scope, Scope) {
 
 fn message(json: Value) -> Json<groups::MessageBody> {
     Json(serde_json::from_value(json).unwrap())
+}
+
+#[tokio::test]
+async fn worktrees_r7_unavailable_instance_does_not_block_human_chat() {
+    use crate::entities::ai_chat_agents as members;
+    let (_dir, s, room, owner, _) = sponsored_room().await;
+    let mut t = worktrees::tests::protected(&s, room).await;
+    t.chat_agent_id = members::Entity::find()
+        .filter(members::Column::ConversationId.eq(room))
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    for state in ["recycling", "recycled", "restoring", "orphaned"] {
+        t.state = state.into();
+        t.clone()
+            .into_active_model()
+            .reset_all()
+            .update(&s.db)
+            .await
+            .unwrap();
+        let (status, _) = groups::send_message(
+            State(s.clone()),
+            owner.clone(),
+            Path(("1".into(), room)),
+            message(json!({"prompt":"hello","client_id":state})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert!(admission::admit(&s.db, &t, true).await.is_err());
+    }
+    assert_eq!(turns::Entity::find().count(&s.db).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn worktrees_r7_reused_member_isolated_from_original_stop_evidence() {
+    use crate::entities::{
+        ai_chat_agents as members, ai_chat_turns as links, ai_chat_worktrees as trees,
+    };
+    let (_dir, s, room, owner, _) = sponsored_room().await;
+    let member = members::Entity::find()
+        .filter(members::Column::ConversationId.eq(room))
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    groups::send_message(
+        State(s.clone()),
+        owner,
+        Path(("1".into(), room)),
+        message(json!({"prompt":"hello","client_id":"first","agents":[Id::from(member)]})),
+    )
+    .await
+    .unwrap();
+    let mut row = turns::Entity::find()
+        .filter(turns::Column::ConversationId.eq(room))
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut old = worktrees::tests::protected(&s, room).await;
+    let mut source = worktrees::source(&old).unwrap();
+    source["stopped"] = json!(true);
+    source["turn_ids"] = json!([Id::from(row.id)]);
+    old.chat_agent_id = member;
+    old.current_slot = None;
+    old.source_json = source.to_string();
+    old.clone()
+        .into_active_model()
+        .reset_all()
+        .update(&s.db)
+        .await
+        .unwrap();
+    assert!(admission::tree_idle(&s.db, &old, false).await.is_err());
+    row.state = "interrupted".into();
+    row.clone()
+        .into_active_model()
+        .reset_all()
+        .update(&s.db)
+        .await
+        .unwrap();
+    admission::tree_idle(&s.db, &old, false).await.unwrap();
+    let mut new = worktrees::tests::protected(&s, room).await;
+    new.chat_agent_id = member;
+    new.clone()
+        .into_active_model()
+        .reset_all()
+        .update(&s.db)
+        .await
+        .unwrap();
+    assert!(admission::turn(&s.db, &row).await.is_err());
+    let mut link = links::Entity::find_by_id(row.id)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    row.id = s.next_id().unwrap().into();
+    link.id = row.id;
+    row.state = "running".into();
+    row.client_id = row.id.to_string();
+    links::Entity::insert(link.into_active_model())
+        .exec(&s.db)
+        .await
+        .unwrap();
+    turns::Entity::insert(row.clone().into_active_model())
+        .exec(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        admission::turn(&s.db, &row).await.unwrap().unwrap().id,
+        new.id
+    );
+    admission::tree_idle(&s.db, &old, false).await.unwrap();
+    assert!(admission::tree_idle(&s.db, &new, false).await.is_err());
+    assert_eq!(trees::Entity::find().count(&s.db).await.unwrap(), 2);
+}
+
+#[tokio::test]
+async fn worktrees_r7_unproven_historical_stops_block_all_delete_paths() {
+    use crate::hosts::{bulk_delete_hosts, delete_host};
+    let (_dir, s, room) = seeded().await;
+    let mut t = worktrees::tests::protected(&s, room).await;
+    t.chat_agent_id = 42;
+    t.current_slot = None;
+    t.state = "removed".into();
+    let mut source = worktrees::source(&t).unwrap();
+    for proof in [
+        json!({"stopped":false,"turn_ids":[]}),
+        json!({"stopped":true,"turn_ids":["99"]}),
+    ] {
+        source["turn_ids"] = proof["turn_ids"].clone();
+        source["stopped"] = proof["stopped"].clone();
+        t.source_json = source.to_string();
+        t.clone()
+            .into_active_model()
+            .reset_all()
+            .update(&s.db)
+            .await
+            .unwrap();
+        assert!(admission::tree_idle(&s.db, &t, false).await.is_err());
+        assert_eq!(
+            remove(State(s.clone()), admin(1), Path(("1".into(), room)))
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            delete_host(State(s.clone()), admin(1), Path(("1".into(), "1".into())))
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            bulk_delete_hosts(
+                State(s.clone()),
+                admin(1),
+                Json(serde_json::from_value(json!({"ids":["1"]})).unwrap())
+            )
+            .await
+            .unwrap_err()
+            .0,
+            StatusCode::CONFLICT
+        );
+    }
+    source["turn_ids"] = json!([]);
+    t.source_json = source.to_string();
+    t.into_active_model()
+        .reset_all()
+        .update(&s.db)
+        .await
+        .unwrap();
+    admission::host_free(&s.db, 1.into(), 1.into())
+        .await
+        .unwrap();
+    remove(State(s.clone()), admin(1), Path(("1".into(), room)))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn worktrees_r7_reconnect_checks_in_flight_and_recycled_trees() {
+    use crate::entities::{ai_chat_worktrees as trees, hosts};
+    let (_dir, s, room) = seeded().await;
+    let mut t = worktrees::tests::protected(&s, room).await;
+    let registration = "c".repeat(64);
+    hosts::Entity::update_many()
+        .filter(hosts::Column::Id.eq(1_i64))
+        .col_expr(
+            hosts::Column::RunnerKeyHash,
+            sea_orm::sea_query::Expr::value(registration.clone()),
+        )
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let replacement = uuid::Uuid::new_v4().to_string();
+    let checks = std::sync::atomic::AtomicUsize::new(0);
+    assert!(
+        admission::reconnect(
+            &s,
+            1.into(),
+            1.into(),
+            &registration,
+            Some(&replacement),
+            None,
+            || checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        trees::Entity::find_by_id(t.id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap(),
+        t
+    );
+    for state in ["recycling", "recycled", "restoring", "removed"] {
+        t.state = state.into();
+        t.clone()
+            .into_active_model()
+            .reset_all()
+            .update(&s.db)
+            .await
+            .unwrap();
+        for installation in [
+            None,
+            Some(t.installation_id.as_str()),
+            Some(replacement.as_str()),
+        ] {
+            admission::reconnect(
+                &s,
+                1.into(),
+                1.into(),
+                &registration,
+                installation,
+                None,
+                || true,
+            )
+            .await
+            .unwrap();
+            let stored = trees::Entity::find_by_id(t.id)
+                .one(&s.db)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                stored.state,
+                if state != "removed" && installation == Some(replacement.as_str()) {
+                    "orphaned"
+                } else {
+                    state
+                }
+            );
+        }
+    }
 }
 
 #[tokio::test]

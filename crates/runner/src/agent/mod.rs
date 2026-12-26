@@ -11,6 +11,7 @@ mod provider;
 pub(super) mod provision;
 #[cfg(test)]
 mod tests;
+pub(crate) mod worktree;
 
 use anyhow::{Context, Result, ensure};
 use ferry_protocol::agent::{Event, FailureCause, Input, Outcome, Permission, Request, Runtime};
@@ -390,21 +391,29 @@ pub(super) async fn run_managed(
 ) -> Result<Outcome> {
     validate(&request)?;
     let policy = request.resource_policy.clone().unwrap_or_default();
-    let environment = provision::environment_with_policy(
+    let turn = worktree::Turn::reserve(state_dir, &request)?;
+    let environment = provision::configured(
         state_dir,
         request.runtime,
         &request.cwd,
         false,
         request.binding.as_ref(),
         &policy,
+        turn.as_ref().map(worktree::Turn::agent),
     )
     .await?;
     // A kernel lock stays held until native process cleanup completes. Canonical
     // paths also exclude symlink/drive aliases and separate Runner processes.
     let directory = tokio::fs::canonicalize(&request.cwd).await?;
-    let _lock = directory_lock(&directory)?;
+    let _lock = match &turn {
+        Some(turn) => turn.lock(&environment)?,
+        None => directory_lock(&directory)?,
+    };
     if let Some(binding) = &request.binding {
         let inspected = probe::probe_with(request.runtime, &request.cwd, &environment).await?;
+        if turn.is_some() {
+            ensure!(inspected.authentication == "logged_in", "login_required");
+        }
         ensure!(
             inspected.canonical_directory.as_deref() == Some(&binding.canonical_directory)
                 && inspected.execution_user == binding.execution_user
@@ -468,7 +477,7 @@ pub(super) async fn run_managed(
             });
         }
     }
-    run_command(request, command, events, inputs, cancel).await
+    run_bound_command(request, command, events, inputs, cancel, turn.as_ref()).await
 }
 
 /// Whether this Claude CLI accepts `--thinking-display` (newer versions only;
@@ -630,6 +639,7 @@ async fn drive(
     mut inputs: mpsc::Receiver<Input>,
     bridge: Option<&platform::Bridge>,
     policy: &ResourcePolicy,
+    turn: Option<&worktree::Turn>,
 ) -> Result<Outcome> {
     write(stdin, driver.initial()).await?;
     let mut reader = BufReader::new(stdout);
@@ -665,6 +675,9 @@ async fn drive(
             write(stdin, value).await?;
         }
         for event in step.events {
+            if let (Some(turn), Event::Session { native_session_id }) = (turn, &event) {
+                turn.native(native_session_id)?;
+            }
             if policy.agent_event_bytes.is_some() {
                 ensure!(
                     allows(policy.agent_event_bytes, serde_json::to_vec(&event)?.len()),
@@ -682,12 +695,54 @@ async fn drive(
     }
 }
 
+#[cfg(test)]
 async fn run_command(
+    request: Request,
+    command: Command,
+    events: mpsc::Sender<Event>,
+    inputs: mpsc::Receiver<Input>,
+    cancel: watch::Receiver<bool>,
+) -> Result<Outcome> {
+    run_bound_command(request, command, events, inputs, cancel, None).await
+}
+
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    static PIPE_FAILURE:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
+    static FAILED_PIPE_PID:std::cell::Cell<u32>=const{std::cell::Cell::new(0)};
+}
+
+#[cfg(target_os = "linux")]
+enum RuntimeChild {
+    Ordinary(tokio::process::Child),
+    Managed(tokio::task::JoinHandle<std::io::Result<std::process::ExitStatus>>),
+    Reaped(std::process::ExitStatus),
+    WaitFailed,
+}
+#[cfg(target_os = "linux")]
+impl RuntimeChild {
+    async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        match self {
+            Self::Ordinary(child) => child.wait().await,
+            Self::Reaped(status) => Ok(*status),
+            Self::WaitFailed => Err(std::io::Error::other("native runtime wait failed")),
+            Self::Managed(task) => {
+                let result = task.await;
+                *self = Self::WaitFailed;
+                let status = result.map_err(std::io::Error::other)??;
+                *self = Self::Reaped(status);
+                Ok(status)
+            }
+        }
+    }
+}
+async fn run_bound_command(
     request: Request,
     mut command: Command,
     events: mpsc::Sender<Event>,
     inputs: mpsc::Receiver<Input>,
     mut cancel: watch::Receiver<bool>,
+    turn: Option<&worktree::Turn>,
 ) -> Result<Outcome> {
     validate(&request)?;
     ensure!(
@@ -695,6 +750,9 @@ async fn run_command(
         "Agent workdir must be a directory"
     );
     if *cancel.borrow() || events.is_closed() {
+        if let Some(t) = turn {
+            t.finish()?;
+        }
         return Ok(Outcome::Cancelled);
     }
     let policy = request.resource_policy.clone().unwrap_or_default();
@@ -799,16 +857,79 @@ async fn run_command(
     command.creation_flags(0x0800_0000);
     #[cfg(unix)]
     command.process_group(0);
+    if let Some(t) = turn {
+        t.start()?;
+    }
+    #[cfg(target_os = "linux")]
+    let (mut child, group, mut stdin, stdout, mut stderr) = if let Some(t) = turn {
+        // Keep the process handle through every fallible post-exec step.
+        let mut process = match command.as_std_mut().spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                t.finish()?;
+                return Err(error).context("cannot start native Agent runtime");
+            }
+        };
+        let group = crate::exec_stream::ProcessGroup(process.id());
+        let pipes = (|| -> Result<_> {
+            let stdin =
+                tokio::process::ChildStdin::from_std(process.stdin.take().context("stdin")?)?;
+            #[cfg(test)]
+            if PIPE_FAILURE.replace(false) {
+                FAILED_PIPE_PID.set(process.id());
+                anyhow::bail!("pipe registration failed");
+            }
+            let stdout =
+                tokio::process::ChildStdout::from_std(process.stdout.take().context("stdout")?)?;
+            let stderr =
+                tokio::process::ChildStderr::from_std(process.stderr.take().context("stderr")?)?;
+            Ok((stdin, stdout, stderr))
+        })();
+        let mut child = RuntimeChild::Managed(tokio::task::spawn_blocking(move || process.wait()));
+        match pipes {
+            Ok((stdin, stdout, stderr)) => (child, group, stdin, stdout, stderr),
+            Err(error) => {
+                group.signal(true);
+                tokio::time::timeout(Duration::from_secs(5), child.wait())
+                    .await
+                    .context("native runtime did not stop")??;
+                t.finish()?;
+                return Err(error).context("cannot start native Agent runtime");
+            }
+        }
+    } else {
+        let mut child = command
+            .spawn()
+            .context("cannot start native Agent runtime")?;
+        let group =
+            crate::exec_stream::ProcessGroup(child.id().context("missing native process id")?);
+        let pipes = (
+            child.stdin.take().unwrap(),
+            child.stdout.take().unwrap(),
+            child.stderr.take().unwrap(),
+        );
+        (
+            RuntimeChild::Ordinary(child),
+            group,
+            pipes.0,
+            pipes.1,
+            pipes.2,
+        )
+    };
+    #[cfg(not(target_os = "linux"))]
     let mut child = command
         .spawn()
         .context("cannot start native Agent runtime")?;
     #[cfg(windows)]
     let job = crate::process_job::ProcessJob::attach(&child)?;
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "linux")))]
     let group = crate::exec_stream::ProcessGroup(child.id().context("missing native process id")?);
-    let mut stdin = child.stdin.take().unwrap();
-    let stdout = child.stdout.take().unwrap();
-    let mut stderr = child.stderr.take().unwrap();
+    #[cfg(not(target_os = "linux"))]
+    let (mut stdin, stdout, mut stderr) = (
+        child.stdin.take().unwrap(),
+        child.stdout.take().unwrap(),
+        child.stderr.take().unwrap(),
+    );
     // Drain diagnostics, but never publish inherited-runtime diagnostics as chat
     // messages or logs: they can contain local paths and authentication material.
     // Keep only a bounded tail in memory, read for a cause category.
@@ -845,6 +966,7 @@ async fn run_command(
             inputs,
             bridge.as_ref(),
             &policy,
+            turn,
         );
         tokio::pin!(execution);
         tokio::select! {
@@ -881,6 +1003,9 @@ async fn run_command(
     diagnostics.abort();
     cleanup?;
     let status = reaped.context("native runtime did not stop")??;
+    if let Some(t) = turn {
+        t.finish()?;
+    }
     let result = result.map_err(|error| {
         if error.to_string() == ENDED {
             let tail = tail.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

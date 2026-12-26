@@ -291,9 +291,9 @@ async fn collect_inbox(conn: &impl ConnectionTrait, scope: &Scope) -> Result<Val
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sea_orm::ActiveValue::Set;
     use crate::agents::tests::admin;
     use crate::conversations::tests::{seeded, sent};
+    use sea_orm::ActiveValue::Set;
 
     async fn read(s: &AppState, scope: Scope) -> Value {
         list(State(s.clone()), scope).await.unwrap().0

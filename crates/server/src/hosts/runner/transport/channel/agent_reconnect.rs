@@ -42,7 +42,13 @@ impl RunnerChannel {
         mut cancel: watch::Receiver<bool>,
     ) -> Result<()> {
         let execution = secret();
-        let mut socket = self.session(wire::SessionKind::Agent).await?;
+        let installation = request
+            .execution
+            .as_ref()
+            .map(|e| e.installation_id.clone());
+        let mut socket = self
+            .checked_session(wire::SessionKind::Agent, installation.as_deref())
+            .await?;
         // This is the only start frame. Even ambiguous failures reattach using
         // its key. A rejected attachment can never launch another CLI.
         let start = send(
@@ -62,7 +68,10 @@ impl RunnerChannel {
             if let Some(since) = disconnected.take() {
                 socket = timeout(RECONNECT_GRACE.saturating_sub(since.elapsed()), async {
                     loop {
-                        if let Ok(mut socket) = self.session(wire::SessionKind::Agent).await {
+                        if let Ok(mut socket) = self
+                            .checked_session(wire::SessionKind::Agent, installation.as_deref())
+                            .await
+                        {
                             let frame = wire::Session::AgentAttach {
                                 execution: execution.clone(),
                                 after: state.event_ack,

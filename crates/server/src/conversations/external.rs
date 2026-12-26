@@ -321,6 +321,7 @@ async fn event(
         .one(&tx)
         .await?
         .ok_or_else(ApiError::missing)?;
+    Box::pin(admission::message(&tx, &c)).await?;
     if grants::Entity::find_by_id((c.id, identity.id))
         .one(&tx)
         .await?

@@ -436,6 +436,7 @@ async fn send(
     files::canonicalize(&s, &storage_scope, room.id.into(), &mut body.attachments).await?;
     let tx = crate::variables::transaction(&s, grant.source_workspace_id.into()).await?;
     let (_, mut c) = access(&tx, &scope, share).await?;
+    Box::pin(admission::message(&tx, &c)).await?;
     check_message_resources(
         &body.prompt,
         &body.attachments,

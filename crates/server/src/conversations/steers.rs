@@ -40,9 +40,16 @@ pub(super) async fn create(
             "conversations.steerUnsupported",
         ));
     }
+    let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    let c = find(&tx, &scope, id).await?;
+    let row = find_turn(&tx, &c, turn).await?;
+    if row.state != "running" || row.owner_id != i64::from(scope.user.id) {
+        return Err(conflict());
+    }
+    Box::pin(admission::dispatch(&tx, &row)).await?;
     let taken = steers::Entity::find()
         .filter(steers::Column::TurnId.eq(row.id))
-        .count(&s.db)
+        .count(&tx)
         .await?;
     if taken >= STEER_LIMIT {
         return Err(error(StatusCode::CONFLICT, "conversations.steerLimit"));
@@ -64,8 +71,9 @@ pub(super) async fn create(
         }
         .into_active_model(),
     )
-    .exec(&s.db)
+    .exec(&tx)
     .await?;
+    tx.commit().await?;
     Ok((
         StatusCode::ACCEPTED,
         Json(json!({"id": steer_id, "state": "pending"})),
@@ -102,11 +110,24 @@ async fn record(
 /// Claims the pending steers of a running turn for the dispatch loop. They stay
 /// "sending" until handed to the Runner; none is reported delivered before that.
 pub(super) async fn take(s: &AppState, turn: i64) -> Result<Vec<(i64, String)>> {
+    let row = turns::Entity::find_by_id(turn)
+        .one(&s.db)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    let tx = crate::variables::transaction(s, row.workspace_id.into()).await?;
+    if Box::pin(admission::managed(&tx, row.conversation_id)).await? {
+        let current = turns::Entity::find_by_id(turn)
+            .filter(turns::Column::State.eq("running"))
+            .one(&tx)
+            .await?
+            .ok_or_else(conflict)?;
+        Box::pin(admission::dispatch(&tx, &current)).await?;
+    }
     let pending = steers::Entity::find()
         .filter(steers::Column::TurnId.eq(turn))
         .filter(steers::Column::State.eq("pending"))
         .order_by_asc(steers::Column::Id)
-        .all(&s.db)
+        .all(&tx)
         .await?;
     let mut out = Vec::with_capacity(pending.len());
     for steer in pending {
@@ -121,12 +142,13 @@ pub(super) async fn take(s: &AppState, turn: i64) -> Result<Vec<(i64, String)>> 
             )
             .filter(steers::Column::Id.eq(steer.id))
             .filter(steers::Column::State.eq("pending"))
-            .exec(&s.db)
+            .exec(&tx)
             .await?;
         if claimed.rows_affected == 1 {
             out.push((steer.id, steer.text));
         }
     }
+    tx.commit().await?;
     Ok(out)
 }
 
@@ -142,6 +164,14 @@ pub(super) async fn delivered(s: &AppState, id: i64) -> Result<()> {
     else {
         return Ok(());
     };
+    if Box::pin(admission::managed(&tx, c.id)).await? {
+        steer = steers::Entity::find_by_id(id)
+            .filter(steers::Column::ConversationId.eq(c.id))
+            .filter(steers::Column::State.eq("sending"))
+            .one(&tx)
+            .await?
+            .ok_or_else(conflict)?;
+    }
     record(&tx, &mut c, &steer, s.next_id()?, "delivered").await?;
     c.into_active_model().reset_all().update(&tx).await?;
     steer.state = "delivered".into();
@@ -153,6 +183,10 @@ pub(super) async fn delivered(s: &AppState, id: i64) -> Result<()> {
 
 /// Steers taken but never handed over go back to pending, for settle to queue.
 pub(super) async fn release(s: &AppState, turn: i64) -> Result<()> {
+    let Some(row) = turns::Entity::find_by_id(turn).one(&s.db).await? else {
+        return Ok(());
+    };
+    let tx = crate::variables::transaction(s, row.workspace_id.into()).await?;
     steers::Entity::update_many()
         .col_expr(
             steers::Column::State,
@@ -160,8 +194,9 @@ pub(super) async fn release(s: &AppState, turn: i64) -> Result<()> {
         )
         .filter(steers::Column::TurnId.eq(turn))
         .filter(steers::Column::State.eq("sending"))
-        .exec(&s.db)
+        .exec(&tx)
         .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -172,6 +207,16 @@ pub(super) async fn enqueue(
     turn: &turns::Model,
     steer: &steers::Model,
 ) -> Result<()> {
+    let origin = if Box::pin(admission::managed(&s.db, turn.conversation_id)).await? {
+        let tx = crate::variables::transaction(s, turn.workspace_id.into()).await?;
+        let tree = Box::pin(admission::dispatch(&tx, turn))
+            .await?
+            .ok_or_else(conflict)?;
+        tx.commit().await?;
+        Some((turn.id, tree.id))
+    } else {
+        None
+    };
     let scope = Scope::for_actor_in(&s.db, turn.workspace_id.into(), turn.owner_id.into()).await?;
     let conversation = Id::from(turn.conversation_id);
     let client = format!("steer-{}", Id::from(steer.id));
@@ -184,13 +229,7 @@ pub(super) async fn enqueue(
             "prompt": steer.text, "client_id": client, "agents": [Id::from(link.chat_agent_id)],
         }))
         .map_err(|_| invalid())?;
-        groups::send_message(
-            State(s.clone()),
-            scope,
-            Path((String::new(), conversation)),
-            Json(body),
-        )
-        .await?;
+        groups::send_from(s.clone(), scope, conversation, body, origin).await?;
     } else {
         let body: Send = serde_json::from_value(json!({"prompt": steer.text, "client_id": client}))
             .map_err(|_| invalid())?;
@@ -230,6 +269,7 @@ pub(crate) async fn settle(s: &AppState) -> Result<()> {
                 "failed"
             }
         };
+        let tx = crate::variables::transaction(s, steer.workspace_id.into()).await?;
         let claimed = steers::Entity::update_many()
             .col_expr(
                 steers::Column::State,
@@ -241,12 +281,11 @@ pub(crate) async fn settle(s: &AppState) -> Result<()> {
             )
             .filter(steers::Column::Id.eq(steer.id))
             .filter(steers::Column::State.eq(steer.state.clone()))
-            .exec(&s.db)
+            .exec(&tx)
             .await?;
         if claimed.rows_affected != 1 {
             continue;
         }
-        let tx = crate::variables::transaction(s, steer.workspace_id.into()).await?;
         let Some(mut c) = conversations::Entity::find_by_id(steer.conversation_id)
             .one(&tx)
             .await?

@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Dialog } from "radix-ui";
+import { AlertDialog, Dialog } from "radix-ui";
 import { ArrowLeft, MessageSquare, Search, X } from "lucide-react";
 import { api, errorText } from "../../shared/api/api";
 import { base } from "../../shared/api/resource";
@@ -7,6 +7,8 @@ import { Button } from "../../shared/ui/button";
 import { Input } from "../../shared/ui/input";
 import { IdentityAvatar, type AvatarValue } from "../../shared/ui/identity-avatar";
 import { conversationText as t } from "./resource-config";
+import { commonText } from "../../shared/i18n/i18n";
+import { wt, type Tree } from "./worktrees";
 import { MemberActivity, type ActivityItems, type ActivityTurn } from "./MemberActivity";
 import { InlineAlert } from "../../shared/ui/inline-alert";
 
@@ -23,6 +25,9 @@ export interface ConversationMember {
   canEditMode?: boolean | undefined;
   /** The sponsor or the room owner may remove a room Agent. */
   canRemove?: boolean | undefined;
+  worktreeStatus?: string | undefined;
+  removing?: boolean;
+  removalTarget?: Pick<Tree, "id" | "version"> | undefined;
 }
 type MemberTurn = ActivityTurn;
 const NO_ACTIVITY: ActivityItems = new Map();
@@ -36,7 +41,7 @@ export function memberWorkState(turns: MemberTurn[], connected: boolean) {
 }
 export function ConversationMembers({ open, onOpenChange, selected, onSelect, title, members, turns, connected,
   ownerId, viewerId, primaryAgentId, workspace, permissions, onOpenConversation, manage, executionDetails, activity, files, onJumpToTurn,
-  roomControls, onApprovalMode, onRemoveAgent }: {
+  roomControls, onApprovalMode, onRemoveAgent, onCancelRemoval }: {
   open: boolean; onOpenChange: (value: boolean) => void;
   selected: string; onSelect: (value: string) => void; title: string;
   members: ConversationMember[]; turns: MemberTurn[]; connected: boolean;
@@ -53,11 +58,13 @@ export function ConversationMembers({ open, onOpenChange, selected, onSelect, ti
   roomControls?: ReactNode;
   onApprovalMode?: ((agentId: string, mode: string) => Promise<void>) | undefined;
   onRemoveAgent?: ((agentId: string) => Promise<void>) | undefined;
+  onCancelRemoval?: (agentId:string, target:Pick<Tree, "id" | "version">) => Promise<void>;
 }) {
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const member = members.find(item => `${item.kind}:${item.id}` === selected);
+  const target = member?.removalTarget;
   const memberTurns = (item: ConversationMember) => item.kind === "agent" ? turns.filter(turn => (turn.agent_id || primaryAgentId) === item.id) : [];
   const status = (item: ConversationMember) => memberWorkState(memberTurns(item), connected);
   const filtered = members.filter(item => `${item.name} ${item.id}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
@@ -95,7 +102,40 @@ export function ConversationMembers({ open, onOpenChange, selected, onSelect, ti
                 : t(`approval${member.approvalMode[0]!.toUpperCase()}${member.approvalMode.slice(1)}`)}</dd></>}</>}
               {member.kind === "user" && <><dt className="text-muted-foreground">{t("memberRole")}</dt><dd>{t(member.id === ownerId ? "conversationOwner" : "member")}</dd></>}
             </dl>
-            {member.kind === "agent" && member.canRemove && onRemoveAgent && <Button variant="outline" className="mt-3 min-h-11 w-full" disabled={busy} onClick={() => void act(async () => { await onRemoveAgent(member.id); onSelect(""); })}>{t("removeAgent")}</Button>}
+            {member.kind === "agent" && member.worktreeStatus && <div className="mt-3 space-y-1 text-sm [overflow-wrap:anywhere]">
+              <p>{t("conversationExecution.tree")} · {t("conversationExecution." + member.worktreeStatus)}</p>
+              {member.worktreeStatus !== "removed" && <p>{t("conversationExecution.protected")}</p>}
+            </div>}
+            {member.removing && <p role="status" className="mt-3 text-sm font-medium">{wt("removalPending")}</p>}
+            {member.kind === "agent" && member.canRemove && onRemoveAgent && <>
+              <Button variant="outline" className="mt-3 h-auto min-h-11 w-full whitespace-normal"
+                data-continue-removal={member.removing || undefined} disabled={busy || (member.removing && !connected)}
+                onClick={() => void act(async () => { await onRemoveAgent(member.id); onSelect(""); })}>
+                {member.removing ? wt("continueRemoval") : t("removeAgent")}
+              </Button>
+              {member.removing && target && onCancelRemoval && <AlertDialog.Root key={JSON.stringify([member.id,target.id,target.version,connected])}>
+                <AlertDialog.Trigger asChild>
+                  <Button data-cancel-removal variant="outline" className="mt-2 h-auto min-h-11 w-full whitespace-normal"
+                    disabled={busy || !connected}>{wt("cancelRemoval")}</Button>
+                </AlertDialog.Trigger>
+                <AlertDialog.Portal>
+                  <AlertDialog.Overlay className="fixed inset-0 z-50 bg-black/40"/>
+                  <AlertDialog.Content className="fixed left-1/2 top-1/2 z-50 max-h-[85dvh] w-[min(28rem,92vw)] -translate-x-1/2 -translate-y-1/2 space-y-3 overflow-y-auto rounded-lg border bg-background p-4 shadow-lg [overflow-wrap:anywhere]">
+                    <AlertDialog.Title className="font-semibold">{wt("cancelRemoval")} · <bdi>{member.name}</bdi></AlertDialog.Title>
+                    <AlertDialog.Description>{wt("cancelRemovalHint")}</AlertDialog.Description>
+                    <div className="flex flex-wrap justify-end gap-2">
+                      <AlertDialog.Cancel asChild><Button className="min-h-11" variant="outline">{commonText("common.cancel")}</Button></AlertDialog.Cancel>
+                      <AlertDialog.Action asChild>
+                        <Button data-confirm-cancel-removal className="min-h-11" disabled={busy || !connected}
+                          onClick={() => void act(() => onCancelRemoval(member.id,target))}>
+                          {commonText("common.confirm")}
+                        </Button>
+                      </AlertDialog.Action>
+                    </div>
+                  </AlertDialog.Content>
+                </AlertDialog.Portal>
+              </AlertDialog.Root>}
+            </>}
             {member.kind === "agent" && <MemberActivity turns={memberTurns(member)} items={activity ?? NO_ACTIVITY} files={files} onJump={turnId => { onOpenChange(false); onJumpToTurn?.(turnId); }} />}
             <p className="mt-3 text-xs leading-relaxed text-muted-foreground">{t(member.kind === "agent" ? "memberStatusScope" : "humanPresenceUnavailable")}</p>
           </> : <>

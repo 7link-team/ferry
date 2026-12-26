@@ -107,8 +107,9 @@ fn the_model_time_zone_reaches_the_cli_process_only() {
     assert_eq!(tz(&command(&request(Runtime::Codex))), None);
 }
 
-fn request(runtime: Runtime) -> Request {
+pub(super) fn request(runtime: Runtime) -> Request {
     Request {
+        execution: None,
         binding: None,
         runtime,
         cwd: std::env::temp_dir().to_string_lossy().into_owned(),
@@ -1000,6 +1001,68 @@ fn fixture(mode: &str) -> Command {
     )
     .arg(mode);
     c
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn ordinary_agent_runs_with_damaged_journal_only_with_independent_empty_history_proof() {
+    let state = tempfile::tempdir().unwrap();
+    let _scope = worktree::TestRelease::new(state.path());
+    let directory = tempfile::tempdir().unwrap();
+    let _installation = worktree::installation(state.path()).unwrap();
+    let journal = state.path().join("worktree-journal.json");
+    std::fs::write(&journal, "broken").unwrap();
+    let mut req = request(Runtime::Codex);
+    req.cwd = directory.path().to_str().unwrap().into();
+    assert!(
+        worktree::Turn::reserve(state.path(), &req)
+            .unwrap()
+            .is_none()
+    );
+    let _held = directory_lock(directory.path()).unwrap();
+    let (events, mut received) = mpsc::channel(8);
+    let (input, inputs) = mpsc::channel(2);
+    let (_stop, cancel) = watch::channel(false);
+    let task = tokio::spawn(run_command(
+        req.clone(),
+        fixture("complete"),
+        events,
+        inputs,
+        cancel,
+    ));
+    let mut reply = String::new();
+    while let Some(event) = received.recv().await {
+        match event {
+            Event::Approval { request_id, .. } => input
+                .send(Input::Decision {
+                    request_id,
+                    allow: true,
+                })
+                .await
+                .unwrap(),
+            Event::Text { text, .. } => reply.push_str(&text),
+            _ => {}
+        }
+    }
+    assert_eq!(task.await.unwrap().unwrap(), Outcome::Completed);
+    assert_eq!(reply, "fixture reply");
+    assert_eq!(std::fs::read(&journal).unwrap(), b"broken");
+    let unknown = tempfile::tempdir().unwrap();
+    std::fs::write(unknown.path().join("worktree-journal.json"), "broken").unwrap();
+    // A journal alone can be a failed initial publication, not protected history.
+    assert!(
+        worktree::Turn::reserve(unknown.path(), &req)
+            .unwrap()
+            .is_none()
+    );
+    std::fs::create_dir(state.path().join("worktrees")).unwrap();
+    assert!(
+        worktree::Turn::reserve(state.path(), &req)
+            .unwrap()
+            .is_none()
+    );
+    std::fs::write(state.path().join("worktree-history"), "protected").unwrap();
+    assert!(worktree::Turn::reserve(state.path(), &req).is_err());
 }
 
 #[tokio::test]
@@ -2025,6 +2088,22 @@ fn discovers_skill_and_mcp_names() {
         probe::discover(Runtime::Codex, Some(empty.path())),
         (Vec::new(), Vec::new())
     );
+}
+
+#[test]
+fn recycle_history_cannot_be_reinitialized_or_imported() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(!super::worktree::supported(tmp.path()));
+    let _scope = super::worktree::TestRelease::new(tmp.path());
+    let b = tmp.path().join("worktree-recycle/2/5");
+    std::fs::create_dir_all(&b).unwrap();
+    let locks = tmp.path().join("worktree-locks");
+    std::fs::create_dir(&locks).unwrap();
+    let reservation = ferry_protocol::worktree::digest(&serde_json::json!("tree/2/5"));
+    std::fs::File::create_new(locks.join(reservation)).unwrap();
+    std::fs::write(tmp.path().join("worktree-history"), "protected").unwrap();
+    assert!(super::worktree::ordinary(tmp.path(), &b, None).is_err());
+    assert!(super::worktree::installation(tmp.path()).is_err());
 }
 
 #[test]

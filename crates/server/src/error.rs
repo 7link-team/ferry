@@ -249,6 +249,32 @@ fn public_code(key: &str) -> Option<&'static str> {
     })
 }
 
+/// The reason of a worktree refusal, for clients that explain it themselves.
+fn execution_code(key: &str) -> Option<&str> {
+    key.strip_prefix("conversationExecution.").filter(|code| {
+        matches!(
+            *code,
+            "notRepo"
+                | "bare"
+                | "empty"
+                | "missing"
+                | "noGit"
+                | "unsafe"
+                | "occupied"
+                | "cross_volume"
+                | "diverged"
+                | "protected"
+                | "unsupported"
+                | "identity"
+                | "busy"
+                | "failed"
+                | "orphan"
+                | "prepare"
+                | "recovering"
+        )
+    })
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let detail = self.render(crate::i18n::current_locale());
@@ -257,10 +283,11 @@ impl IntoResponse for ApiError {
         // Internal callers can classify failures without matching translated copy.
         // Extensions are not serialized: the public error body remains unchanged.
         if let Some(message) = identity {
-            if let Some(code) = public_code(&message.key) {
-                response
-                    .headers_mut()
-                    .insert("x-error-code", axum::http::HeaderValue::from_static(code));
+            let code = public_code(&message.key).or_else(|| execution_code(&message.key));
+            if let Some(code) = code
+                && let Ok(header) = axum::http::HeaderValue::from_str(code)
+            {
+                response.headers_mut().insert("x-error-code", header);
             }
             response.extensions_mut().insert(message);
         }

@@ -88,8 +88,30 @@ pub struct Owner {
     #[serde(default)]
     pub info: Option<RunnerInfo>,
 }
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct WorktreeInfo {
+    #[serde(default)]
+    pub supports_agent_worktree: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_agent_worktree_recycle: bool,
+    #[serde(default)]
+    pub supports_agent: bool,
+    #[serde(default)]
+    pub installation_id: Option<String>,
+    #[serde(default)]
+    pub registration: String,
+}
+impl WorktreeInfo {
+    fn unsupported(&self) -> bool {
+        !self.supports_agent_worktree
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RunnerInfo {
+    // Keep the original flat contract for capable peers. A forwarded Owner
+    // from an earlier node must also omit the entire unnegotiated extension.
+    #[serde(flatten, skip_serializing_if = "WorktreeInfo::unsupported")]
+    pub worktree: WorktreeInfo,
     #[serde(default)]
     pub supports_process_timezone: bool,
     #[serde(default)]
@@ -120,6 +142,10 @@ pub enum Request {
         fence: String,
         session: String,
         kind: ferry_protocol::SessionKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        installation_id: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        require_recycle: bool,
         #[serde(default)]
         resource_policy: Option<ferry_protocol::resources::ResourcePolicy>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -899,6 +925,8 @@ impl Cluster {
                 fence,
                 session,
                 kind,
+                installation_id,
+                require_recycle,
                 resource_policy,
                 timezone,
             } => {
@@ -913,6 +941,9 @@ impl Cluster {
                     kind,
                     resource_policy,
                     timezone.as_deref(),
+                    installation_id.as_deref(),
+                    Some(&fence),
+                    require_recycle,
                 )
                 .await?;
                 Ok(Value::Null)
@@ -1429,6 +1460,100 @@ fn append_packet(output: &mut Vec<u8>, bytes: &[u8], limit: Option<u64>) -> Resu
 mod tests {
     use super::*;
 
+    // Wire snapshots from main fdc1936747. Compare bytes, not parsed objects:
+    // new fields (including null or false) and changes in ordering matter.
+    #[test]
+    fn worktrees_r10_ordinary_cluster_and_runner_frames_match_main() {
+        use ferry_protocol::{Control, Session, SessionKind, agent};
+        let owner_bytes = r#"{"node":"n","fence":"f","workspace":"1","info":{"supports_process_timezone":false,"supports_resource_policy":true,"supports_agent_steer":false,"supports_agent_reconnect":true,"managed":false,"installation_scope":null,"ready":true,"version":"fixture","failed_version":null,"failed_reason":null}}"#;
+        let owner: Owner = serde_json::from_str(owner_bytes).unwrap();
+        assert_eq!(serde_json::to_string(&owner).unwrap(), owner_bytes);
+        // A mixed deployment may forward an older development node's owner.
+        let mut mixed = serde_json::to_value(&owner).unwrap();
+        mixed["info"]["supports_agent"] = serde_json::json!(true);
+        mixed["info"]["supports_agent_worktree"] = serde_json::json!(false);
+        mixed["info"]["registration"] = serde_json::json!("must-not-leak");
+        mixed["info"]["installation_id"] = serde_json::json!("prior");
+        let route = SessionRoute {
+            host: "7".into(),
+            owner: serde_json::from_value(mixed).unwrap(),
+        };
+        assert_eq!(
+            serde_json::to_string(&route).unwrap(),
+            format!(r#"{{"host":"7","owner":{owner_bytes}}}"#)
+        );
+
+        let hello = r#"{"version":1,"auth":{"type":"key","host_id":"7","key":"fixture"},"hostname":"host","ip_address":"","os":"linux","arch":"x86_64","agent_version":"fixture","managed_updates":false,"supports_monitor":false,"supports_agent":true,"supports_agent_probe":true,"supports_forward":false,"supports_timezone":false,"supports_process_timezone":false,"supports_resource_policy":true,"supports_agent_tree":true,"supports_agent_steer":false,"supports_agent_reconnect":true,"supports_native_sessions":true,"timezone":""}"#;
+        let parsed: ferry_protocol::Hello = serde_json::from_str(hello).unwrap();
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), hello);
+        let policy = r#"{"http_body_bytes":null,"websocket_message_bytes":null,"cluster_message_bytes":null,"tool_request_bytes":null,"tool_response_bytes":null,"agent_native_line_bytes":null,"agent_event_bytes":null,"agent_turn_output_bytes":null,"agent_prompt_bytes":null,"agent_schema_bytes":null,"agent_tool_calls":null,"agent_tool_concurrency":null,"provider_concurrency":null,"provider_requests_per_second":null,"task_timeout_seconds":null,"preview_connections_per_entry":null,"preview_connections_per_host":null,"preview_body_bytes":null,"host_task_concurrency":null,"pipeline_concurrent_runs":null,"conversation_concurrent_runs":null,"workflow_concurrent_runs":null,"cron_concurrent_runs":null,"file_upload_bytes":null,"file_count":null,"file_total_bytes":null,"directory_entries":null,"command_output_bytes":null,"command_bytes":null,"workflow_definition_bytes":null,"workflow_pinned_bytes":null,"workflow_nodes":null,"workflow_node_executions":null,"workflow_code_bytes":null,"workflow_packet_bytes":null,"workflow_items":null,"workflow_platform_pages":null,"workflow_evaluations":null,"sandbox_memory_bytes":null,"sandbox_process_memory_bytes":null,"sandbox_timeout_ms":null,"report_input_bytes":null,"report_pages":null,"report_sections":null,"report_metrics":null,"report_concurrency":null,"report_timeout_seconds":null,"log_output_bytes":null}"#;
+        let open = Envelope {
+            expires_at: 123,
+            reply_acknowledgements: true,
+            request: Request::Open {
+                host: "7".into(),
+                fence: "f".into(),
+                session: "s".into(),
+                kind: SessionKind::Agent,
+                installation_id: None,
+                require_recycle: false,
+                resource_policy: Some(Default::default()),
+                timezone: None,
+            },
+        };
+        assert_eq!(serde_json::to_string(&open).unwrap(),r#"{"expires_at":123,"reply_acknowledgements":true,"request":{"Open":{"host":"7","fence":"f","session":"s","kind":"agent","resource_policy":POLICY}}}"#.replace("POLICY",policy));
+        let control = Control::OpenSession {
+            session: "s".into(),
+            kind: SessionKind::Agent,
+            resource_policy: Some(Default::default()),
+        };
+        assert_eq!(
+            serde_json::to_string(&control).unwrap(),
+            r#"{"type":"open_session","session":"s","kind":"agent","resource_policy":POLICY}"#
+                .replace("POLICY", policy)
+        );
+        let request = agent::Request {
+            execution: None,
+            resource_policy: Some(Default::default()),
+            binding: None,
+            runtime: agent::Runtime::Codex,
+            cwd: "/project".into(),
+            prompt: "hello".into(),
+            model: None,
+            native_session_id: None,
+            permission: agent::Permission::OnRequest,
+            timeout_seconds: 60,
+            platform_tools: false,
+            provider: None,
+            timezone: None,
+            write_workdir: false,
+        };
+        let payload=r#"{"resource_policy":POLICY,"binding":null,"runtime":"codex","cwd":"/project","prompt":"hello","model":null,"native_session_id":null,"permission":"on_request","timeout_seconds":60,"platform_tools":false}"#.replace("POLICY",policy);
+        assert_eq!(
+            serde_json::to_string(&Session::AgentStart {
+                request: request.clone()
+            })
+            .unwrap(),
+            format!(r#"{{"type":"agent_start","request":{payload}}}"#)
+        );
+        assert_eq!(
+            serde_json::to_string(&Session::AgentStartRecoverable {
+                execution: "e".into(),
+                request
+            })
+            .unwrap(),
+            format!(r#"{{"type":"agent_start_recoverable","execution":"e","request":{payload}}}"#)
+        );
+        for snapshot in [
+            r#"{"type":"agent_event","event":{"type":"text","item_id":"a","text":"reply","replace":false}}"#,
+            r#"{"type":"native_sessions","runtime":"codex","limit":50}"#,
+            r#"{"type":"native_transcript","runtime":"codex","session_id":"sample"}"#,
+        ] {
+            let frame: Session = serde_json::from_str(snapshot).unwrap();
+            assert_eq!(serde_json::to_string(&frame).unwrap(), snapshot);
+        }
+    }
+
     #[test]
     fn rpc_envelopes_keep_legacy_acknowledgement_default_and_advertise_new_receivers() {
         let legacy: Envelope<Value> =
@@ -1716,6 +1841,8 @@ mod tests {
             fence: "fixture".into(),
             session: "x".repeat(size),
             kind: ferry_protocol::SessionKind::Agent,
+            installation_id: None,
+            require_recycle: false,
             resource_policy: None,
             timezone: None,
         };

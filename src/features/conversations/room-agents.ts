@@ -1,6 +1,16 @@
 // Rooms can hold the same Agent once per developer (its sponsor). The server
 // keeps `id` as the Agent definition for older clients and adds the room row;
 // the conversation UI works with room rows so copies stay distinct.
+import { treeStatus, type Tree } from "./worktrees";
+
+export function worktreeBlocksRun(trees: Tree[], targets: string[]) {
+  return trees.some(tree => {
+    if (!tree.current || !targets.includes(tree.chat_agent_id)) return false;
+    if (tree.removing) return true;
+    const status = treeStatus(tree);
+    return status !== "ready" && !(tree.state === "pending" && status === "prepare");
+  });
+}
 
 export interface RoomAgentFields {
   id: string;
@@ -11,6 +21,7 @@ export interface RoomAgentFields {
   added_by?: string;
   sponsor_name?: string;
   approval_mode?: string;
+  removing?: boolean;
 }
 interface RoomTurn { id: string; agent_id?: string; room_agent_id?: string; message_id?: string }
 interface RoomMessage { id: string; turn_id: string | null; agent_id: string; owner_id: string; targets: string[] }

@@ -22,6 +22,7 @@ pub mod contribution;
 pub mod release;
 pub mod resources;
 pub mod sandbox;
+pub mod worktree;
 
 use serde::{Deserialize, Serialize};
 
@@ -61,6 +62,12 @@ pub enum Auth {
 /// Runner -> server, first frame on the control connection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Hello {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_agent_worktree: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_agent_worktree_recycle: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation_id: Option<String>,
     pub version: u32,
     pub auth: Auth,
     pub hostname: String,
@@ -242,6 +249,7 @@ pub enum SessionKind {
     Monitor,
     Agent,
     AgentProbe,
+    AgentWorktree,
     /// Raw bytes between the server and a loopback port on the runner host.
     Forward,
     /// Read-only listing and reading of the CLIs' own sessions.
@@ -268,6 +276,10 @@ pub struct Entry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Session {
+    AgentWorktree(worktree::Request),
+    AgentWorktreeResult(#[serde(deserialize_with = "worktree::response")] worktree::Response),
+    ExecutionCheck(worktree::Check),
+    ExecutionPermit(worktree::Permit),
     // ---- server -> runner requests
     TerminalStart {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -521,6 +533,13 @@ mod tests {
         let legacy = r#"{"version":1,"auth":{"type":"enroll","token":"t"},"hostname":"h",
             "ip_address":"","os":"linux","arch":"x86_64","agent_version":"0.1.0"}"#;
         let hello: super::Hello = serde_json::from_str(legacy).unwrap();
+        assert!(!hello.supports_agent_worktree && hello.installation_id.is_none());
+        let old = serde_json::to_value(&hello).unwrap();
+        assert!(!hello.supports_agent_worktree_recycle);
+        assert!(old.get("supports_agent_worktree_recycle").is_none());
+        assert!(
+            old.get("supports_agent_worktree").is_none() && old.get("installation_id").is_none()
+        );
         assert!(
             !hello.supports_agent_tree
                 && !hello.supports_agent_steer
@@ -531,6 +550,9 @@ mod tests {
     #[test]
     fn frames_survive_a_round_trip() {
         let hello = Hello {
+            supports_agent_worktree: false,
+            supports_agent_worktree_recycle: true,
+            installation_id: None,
             version: VERSION,
             auth: Auth::Enroll {
                 token: "7f3a".into(),
@@ -561,6 +583,7 @@ mod tests {
         assert!(matches!(back.auth, Auth::Enroll { token } if token == "7f3a"));
         assert_eq!(back.ip_address, "192.168.0.10");
         assert!(back.supports_monitor);
+        assert!(back.supports_agent_worktree_recycle);
         assert!(back.supports_agent);
         let mut legacy: serde_json::Value = serde_json::from_str(&text).unwrap();
         legacy.as_object_mut().unwrap().remove("ip_address");
@@ -733,6 +756,7 @@ mod tests {
             Session::Failed { error: "no".into() },
             Session::AgentStart {
                 request: agent::Request {
+                    execution: None,
                     resource_policy: None,
                     binding: None,
                     runtime: agent::Runtime::Codex,
@@ -837,6 +861,7 @@ mod tests {
     #[test]
     fn agent_request_time_zone_is_optional_on_the_wire() {
         let request = agent::Request {
+            execution: None,
             resource_policy: None,
             binding: None,
             runtime: agent::Runtime::Codex,
@@ -853,6 +878,7 @@ mod tests {
         };
         let text = serde_json::to_string(&request).unwrap();
         assert!(!text.contains("timezone"), "{text}");
+        assert!(!text.contains("execution"), "{text}");
         assert!(
             serde_json::from_str::<agent::Request>(&text)
                 .unwrap()

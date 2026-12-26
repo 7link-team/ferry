@@ -36,6 +36,8 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   localStorage.clear();
+  // A dialog of an earlier test may leave the page focused, which adds read receipts.
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -87,7 +89,7 @@ it.each(['visibilitychange','focus','pageshow','online','session:renewed'])("rec
   let firstSignal: AbortSignal | null | undefined;
   let reads = 0;
   vi.spyOn(apiModule, "api").mockImplementation(async (path, options) => {
-    if (/\/(events|live)\?|\/runs$/.test(String(path))) return {items:[],next:0,has_more:false} as never;
+    if (path !== "/workspaces/1/conversations/2") return {items:[],total:0,next:0,has_more:false} as never;
     if (++reads === 1) { firstSignal = options?.signal; return new Promise<never>(resolve => {release=resolve;}); }
     return {...row,title:'Recovered conversation'} as never;
   });
@@ -98,6 +100,79 @@ it.each(['visibilitychange','focus','pageshow','online','session:renewed'])("rec
   await act(async () => release({...row,title:'Stale response'} as never));
   expect(host.textContent).not.toContain('Stale response');
   expect(host.querySelector('textarea')?.value).toBe('Keep my draft');
+});
+
+it.each(['visibilitychange','focus','pageshow','online','session:renewed'])("restarts a suspended worktree list on %s and discards its late page", async event => {
+  const row = conversation([], []);
+  const tree = {id:"7",chat_agent_id:"0",current:true,state:"recycled",version:4,branch:"worktree/c2-w7",host_id:"3"};
+  const list = (state:string) => ({items:[{...tree,state}],page:1,page_size:100,total:1});
+  let release!: (value:never) => void;
+  let signal:AbortSignal | null | undefined;
+  let reads=0;
+  vi.spyOn(apiModule,"api").mockImplementation(async (path,options) => {
+    if (path === "/workspaces/1/conversations/2") return row as never;
+    if (!path.startsWith("/workspaces/1/conversations/2/worktrees?")) return {items:[],next:0,has_more:false} as never;
+    if (++reads === 1) {
+      signal=options?.signal;
+      return new Promise<never>(resolve=>{release=resolve;});
+    }
+    return list("recycled") as never;
+  });
+  await act(async()=>root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
+  expect(reads).toBe(1);
+  await act(async()=>{ (event==="visibilitychange"?document:window).dispatchEvent(new Event(event)); });
+  expect(signal?.aborted).toBe(true);
+  expect(reads).toBe(2);
+  const status = () => host.querySelector("[data-worktrees]")?.textContent;
+  expect(status()).toContain(conversationText("conversationExecution.recycled"));
+  await act(async()=>release(list("ready") as never));
+  expect(status()).toContain(conversationText("conversationExecution.recycled"));
+});
+
+it.each(["private","group"])("skips worktree reads for an API-only %s conversation", async kind => {
+  const row=conversation([],[],{kind,config:{name:"API",runtime:"api",model:"",cwd:""},
+    agents:kind==="group"?[{id:"8",name:"API",runtime:"api",state:"active"}]:[]});
+  const requests=vi.spyOn(apiModule,"api").mockImplementation(async path=>
+    (path==="/workspaces/1/conversations/2"?row:{items:[],next:0,has_more:false}) as never);
+  await act(async()=>root.render(<Conversation workspace="1" id="2" permissions={permissions}/>));
+  expect(host.textContent).toContain(row.title);
+  await act(async()=>{ window.dispatchEvent(new Event("focus")); });
+  expect(requests.mock.calls.some(([path])=>path.includes("/worktrees"))).toBe(false);
+});
+
+it("takes back only a frozen current room instance and asks again after a stale version", async () => {
+  const endpoint="/workspaces/1/conversations/2";
+  let version=6, removing=true;
+  const writes: unknown[]=[];
+  vi.spyOn(apiModule,"api").mockImplementation(async (path,options)=>{
+    if (path===endpoint) return conversation([],[],{kind:"group",version,
+      agents:[{id:"7",room_agent_id:"91",added_by:"2",state:"active",runtime:"codex",name:"Builder",...(removing&&{removing})}]}) as never;
+    if (path.startsWith(endpoint+"/worktrees?")) {
+      const tree={id:"52",chat_agent_id:"91",current:true,state:"ready",version,branch:"test",host_id:"5",...(removing&&{removing})};
+      return {items:[{...tree,id:"41",current:false,version:88},tree],page:1,page_size:100,total:2} as never;
+    }
+    if (options?.method==="POST" && path.includes("/agents/")) {
+      writes.push([path,JSON.parse(String(options.body))]);
+      version++;
+      if (writes.length===1) throw new apiModule.ApiError("Conflict",409);
+      removing=false;
+      return {removing:false,version} as never;
+    }
+    return {items:[],next:0,has_more:false} as never;
+  });
+  await act(async()=>root.render(<Conversation workspace="1" id="2" permissions={permissions}/>));
+  await act(async()=>host.querySelector<HTMLButtonElement>(`button[aria-label="${conversationText("conversationMembers")}"]`)!.click());
+  await act(async()=>[...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] li button')].find(b=>b.textContent?.includes("Builder"))!.click());
+  const cancel=()=>document.querySelector<HTMLButtonElement>("[data-cancel-removal]");
+  for (const expected of [6,7]) {
+    expect(cancel()?.disabled).toBe(false);
+    await act(async()=>cancel()!.click());
+    expect(writes).toHaveLength(expected-6);
+    await act(async()=>document.querySelector<HTMLButtonElement>("[data-confirm-cancel-removal]")!.click());
+    expect(writes.at(-1)).toEqual([endpoint+"/agents/91/removal-cancellations",{worktree_id:"52",version:expected,confirm:true}]);
+  }
+  expect(writes).toHaveLength(2);
+  expect(cancel()).toBeNull();
 });
 
 it("retains messages during access renewal and recovers on the renewed event", async () => {

@@ -337,14 +337,33 @@ pub(super) async fn detail(
             .map(|u| u.name.clone())
             .unwrap_or_default()
     };
+    use crate::entities::ai_chat_worktrees as trees;
+    let mut removing = std::collections::HashSet::new();
+    if !snapshots.is_empty() {
+        for tree in trees::Entity::find()
+            .filter(trees::Column::WorkspaceId.eq(c.workspace_id))
+            .filter(trees::Column::ConversationId.eq(c.id))
+            .filter(trees::Column::CurrentSlot.eq(1_i16))
+            .all(conn)
+            .await?
+        {
+            if worktrees::source(&tree)?["removing"] == true {
+                removing.insert(tree.chat_agent_id);
+            }
+        }
+    }
     let mut listed = vec![];
     for a in snapshots.iter().filter(|a| a.state != "removed") {
         let config: Value = serde_json::from_str(&a.config).unwrap_or(Value::Null);
         let host = super::placement::host_view(conn, &a.config, &a.binding).await?;
         // `id` stays the Agent definition for older clients; `room_agent_id` is the row.
-        listed.push(json!({"id":Id::from(a.agent_id),"room_agent_id":Id::from(a.id),"added_by":Id::from(a.added_by),
+        let mut entry = json!({"id":Id::from(a.agent_id),"room_agent_id":Id::from(a.id),"added_by":Id::from(a.added_by),
             "sponsor_name":sponsor_name(a.added_by),"approval_mode":a.approval_mode,"name":config["name"],"state":a.state,
-            "runtime":config["runtime"],"model":config["model"],"revision_id":Id::from(a.revision_id),"avatar":avatar(a.agent_id),"has_model":has_model(a.agent_id),"host":host}));
+            "runtime":config["runtime"],"model":config["model"],"revision_id":Id::from(a.revision_id),"avatar":avatar(a.agent_id),"has_model":has_model(a.agent_id),"host":host});
+        if removing.contains(&a.id) {
+            entry["removing"] = json!(true);
+        }
+        listed.push(entry);
     }
     value["agents"] = json!(listed);
     view_messages(conn, c, value, page).await?;
@@ -568,7 +587,19 @@ pub(super) async fn send_message(
     State(s): State<AppState>,
     scope: Scope,
     Path((_, id)): Path<(String, Id)>,
-    Json(mut body): Json<MessageBody>,
+    Json(body): Json<MessageBody>,
+) -> Result<(StatusCode, Json<Value>)> {
+    send_from(s, scope, id, body, None).await
+}
+
+/// A continuation must still target the same incarnation after the response
+/// transaction released the workspace lock.
+pub(super) async fn send_from(
+    s: AppState,
+    scope: Scope,
+    id: Id,
+    mut body: MessageBody,
+    origin: Option<(i64, i64)>,
 ) -> Result<(StatusCode, Json<Value>)> {
     scope.require("conversations.run")?;
     find(&s.db, &scope, id).await?;
@@ -603,6 +634,22 @@ pub(super) async fn send_message(
     if !is_group(&tx, id).await? {
         return Err(invalid());
     }
+    if let Some((turn, tree)) = origin {
+        let row = turns::Entity::find_by_id(turn)
+            .filter(turns::Column::ConversationId.eq(id))
+            .filter(turns::Column::WorkspaceId.eq(scope.workspace_id))
+            .one(&tx)
+            .await?
+            .ok_or_else(conflict)?;
+        let t = Box::pin(admission::dispatch(&tx, &row))
+            .await?
+            .ok_or_else(conflict)?;
+        if t.id != tree || t.chat_agent_id == 0 || t.sponsor_id != i64::from(scope.user.id) {
+            return Err(conflict());
+        }
+        body.targets.clear();
+        body.agents = vec![t.chat_agent_id.into()];
+    }
     let attachments = serde_json::to_string(&body.attachments).unwrap();
     let candidates = super::room_agents::resolve(&tx, id, &body.agents, &body.targets).await?;
     // Stored for display: the Agent definitions addressed (rows are in turn links).
@@ -630,6 +677,16 @@ pub(super) async fn send_message(
     }
     if c.state != "active" {
         return Err(error(StatusCode::CONFLICT, "conversations.archived"));
+    }
+    if Box::pin(admission::managed(&tx, c.id)).await? {
+        Box::pin(admission::sender(
+            &tx,
+            c.workspace_id,
+            c.id,
+            scope.user.id.into(),
+        ))
+        .await?;
+        Box::pin(admission::message(&tx, &c)).await?;
     }
     let mut selected = vec![];
     for a in candidates {
@@ -1113,6 +1170,7 @@ pub(super) async fn queue_turn(
     a: &agents::Model,
     q: Queued<'_>,
 ) -> Result<Id> {
+    Box::pin(admission::enqueue(tx, a.conversation_id, a.id)).await?;
     let turn = s.next_id()?;
     let now = db::now();
     turns::Entity::insert(
