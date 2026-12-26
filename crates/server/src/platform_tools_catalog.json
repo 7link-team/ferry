@@ -2177,7 +2177,7 @@
     "source": "crates/server/src/conversations.rs",
     "signature": "async fn answer(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id, turn)): Path<(String, Id, Id)>,\n    Json(body): Json<Answer>,\n) -> Result<Json<Value>>",
     "definitions": [
-      "struct Answer {\n    request_id: String,\n    action: String,\n    #[serde(default)]\n    answer: String,\n    #[serde(default)]\n    option_id: Option<String>,\n}"
+      "struct Answer {\n    request_id: String,\n    action: String,\n    #[serde(default)]\n    answer: String,\n    #[serde(default)]\n    option_id: Option<String>,\n    #[serde(default, skip_serializing_if = \"Option::is_none\")]\n    answers: Option<Vec<QuestionAnswer>>,\n}"
     ],
     "permission_checks": [
       "conversations.run"
