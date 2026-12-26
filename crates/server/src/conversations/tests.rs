@@ -5210,6 +5210,291 @@ async fn unread_counts_follow_the_read_mark_and_who_a_message_concerns() {
     assert_eq!(counts.get(&room.id), Some(&(4, 0)));
 }
 
+async fn search_page(
+    s: &AppState,
+    scope: Scope,
+    room: Id,
+    q: &str,
+    before: Option<String>,
+) -> Result<Value> {
+    let Json(value) = message_search(
+        State(s.clone()),
+        scope,
+        Path(("1".into(), room)),
+        Query(SearchQuery {
+            q: q.into(),
+            before,
+        }),
+    )
+    .await?;
+    Ok(value)
+}
+
+#[tokio::test]
+async fn message_search_permission_and_query_limits() {
+    let (_dir, s, room) = seeded().await;
+    let mut denied = admin(1);
+    denied.permissions.clear();
+    let mut outsider = admin(1);
+    outsider.user.id = 99.into();
+    for (scope, status) in [
+        (denied, StatusCode::FORBIDDEN),
+        (outsider, StatusCode::NOT_FOUND),
+        (admin(2), StatusCode::NOT_FOUND),
+    ] {
+        assert_eq!(
+            search_page(&s, scope, room, "hello", None)
+                .await
+                .unwrap_err()
+                .0,
+            status
+        );
+    }
+    for q in ["  ".to_owned(), "界".repeat(201)] {
+        assert_eq!(
+            search_page(&s, admin(1), room, &q, None)
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let empty = search_page(&s, admin(1), room, &"界".repeat(200), None)
+        .await
+        .unwrap();
+    assert_eq!(empty, json!({"items":[],"complete":true,"next":null}));
+    sent(&s, room, "private").await;
+    assert_eq!(
+        search_page(&s, admin(1), room, "HELLO", None)
+            .await
+            .unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn message_search_visible_literal_unicode_and_thread() {
+    use crate::entities::{
+        ai_chat_messages as chat, ai_chat_thread_items as links, ai_chat_threads as threads,
+    };
+    let (_dir, s, room, owner, member) = sponsored_room().await;
+    let mut other = find(&s.db, &owner, room).await.unwrap();
+    other.id = s.next_id().unwrap().into();
+    let other_id = Id::from(other.id);
+    conversations::Entity::insert(other.into_active_model())
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let mut hit = 0;
+    for (id, retracted, hidden) in [
+        (room, false, false),
+        (room, true, false),
+        (other_id, false, false),
+        (room, false, true),
+    ] {
+        let key = chat_row(&s, id, 2, "user", "[]").await;
+        let mut row = chat::Entity::find_by_id(key)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        row.prompt = if hidden {
+            "visible".into()
+        } else {
+            format!("İ😀É_%.* {}", "界".repeat(200))
+        };
+        row.text_items = Some("É_%.* internal".into());
+        row.retracted_at = retracted.then_some(1);
+        row.into_active_model()
+            .reset_all()
+            .update(&s.db)
+            .await
+            .unwrap();
+        if !hidden && !retracted && id == room {
+            hit = key;
+        }
+    }
+    let thread = s.next_id().unwrap();
+    threads::Entity::insert(
+        threads::Model {
+            id: thread.into(),
+            workspace_id: 1,
+            conversation_id: room.into(),
+            kind: "pipeline".into(),
+            resource_id: 1,
+            linked: 1,
+            created_by: 1,
+            created_at: 1,
+        }
+        .into_active_model(),
+    )
+    .exec(&s.db)
+    .await
+    .unwrap();
+    links::Entity::insert(
+        links::Model {
+            message_id: hit,
+            thread_id: thread.into(),
+        }
+        .into_active_model(),
+    )
+    .exec(&s.db)
+    .await
+    .unwrap();
+    let page = search_page(&s, member.clone(), room, " é_%.* ", None)
+        .await
+        .unwrap();
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    let item = &page["items"][0];
+    assert_eq!(item["id"], json!(Id::from(hit)));
+    assert_eq!(item["thread_id"], json!(thread));
+    assert_eq!(item["start"], 3);
+    assert_eq!(item["length"], 5);
+    assert!(item["snippet"].as_str().unwrap().chars().count() <= 160);
+    assert!(!page.to_string().contains("internal"));
+    let Json(old) = earlier(
+        State(s.clone()),
+        member,
+        Path(("1".into(), room)),
+        Query(EarlierQuery {
+            before: s.next_id().unwrap(),
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(old["messages"][0]["thread_id"], json!(thread));
+}
+
+#[tokio::test]
+async fn message_search_paging_while_appending() {
+    let (_dir, s, room) = seeded().await;
+    let mut ids = Vec::new();
+    for _ in 0..61 {
+        ids.push(json!(Id::from(chat_row(&s, room, 1, "user", "[]").await)));
+    }
+    let mut before = None;
+    for count in [30, 30, 1] {
+        let page = search_page(&s, admin(1), room, "message", before)
+            .await
+            .unwrap();
+        let rows = page["items"].as_array().unwrap();
+        assert_eq!(rows.len(), count);
+        for row in rows {
+            assert_eq!(row["id"], ids.pop().unwrap());
+        }
+        assert_eq!(page["complete"], ids.is_empty());
+        before = page["next"].as_str().map(str::to_owned);
+        assert_eq!(before.is_none(), ids.is_empty());
+        chat_row(&s, room, 1, "user", "[]").await;
+    }
+}
+
+#[tokio::test]
+async fn message_search_scan_limits() {
+    use crate::entities::ai_chat_messages as chat;
+    let (_dir, s, room) = seeded().await;
+    let first = chat_row(&s, room, 1, "user", "[]").await;
+    let mut row = chat::Entity::find_by_id(first)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    row.prompt = "x".into();
+    for _ in 0..100 {
+        let batch = (0..50)
+            .map(|_| {
+                row.id = s.next_id().unwrap().into();
+                row.client_id = row.id.to_string();
+                row.clone().into_active_model()
+            })
+            .collect::<Vec<_>>();
+        chat::Entity::insert_many(batch).exec(&s.db).await.unwrap();
+    }
+    for bytes in [false, true] {
+        if bytes {
+            row.prompt = "x".repeat(8 * 1024 * 1024);
+            row.clone()
+                .into_active_model()
+                .reset_all()
+                .update(&s.db)
+                .await
+                .unwrap();
+        }
+        let page = search_page(&s, admin(1), room, "message", None)
+            .await
+            .unwrap();
+        assert_eq!(page["items"], json!([]));
+        assert_eq!(page["complete"], false);
+        let older = search_page(
+            &s,
+            admin(1),
+            room,
+            "message",
+            Some(page["next"].as_str().unwrap().into()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(older["items"][0]["id"], json!(Id::from(first)));
+        assert_eq!(older["complete"], true);
+    }
+}
+
+#[tokio::test]
+async fn message_search_oversized_text_and_localized_notices() {
+    use crate::entities::ai_chat_messages as chat;
+    let (_dir, s, room) = seeded().await;
+    let key = chat_row(&s, room, 1, "assistant", "[]").await;
+    let mut row = chat::Entity::find_by_id(key)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    row.prompt = format!("{}abCD{}", "😀".repeat(2 * 1024 * 1024 - 2), "x".repeat(16));
+    row.into_active_model()
+        .reset_all()
+        .update(&s.db)
+        .await
+        .unwrap();
+    let first = search_page(&s, admin(1), room, "abcd", None).await.unwrap();
+    assert_eq!(first["complete"], false);
+    assert_eq!(first["items"], json!([]));
+    let last = search_page(
+        &s,
+        admin(1),
+        room,
+        "abcd",
+        Some(first["next"].as_str().unwrap().into()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(last["items"][0]["id"], json!(Id::from(key)));
+    assert_eq!(last["complete"], true);
+    let key = chat_row(&s, room, 1, "notice", "[]").await;
+    let mut row = chat::Entity::find_by_id(key)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    row.prompt = crate::i18n::store_message(&Message::new("conversations.invalid"));
+    let visible = crate::i18n::render_stored(crate::i18n::current_locale(), &row.prompt);
+    row.into_active_model()
+        .reset_all()
+        .update(&s.db)
+        .await
+        .unwrap();
+    let hidden = search_page(&s, admin(1), room, "conversations.invalid", None)
+        .await
+        .unwrap();
+    assert_eq!(hidden["items"], json!([]));
+    let notice = search_page(&s, admin(1), room, &visible, None)
+        .await
+        .unwrap();
+    assert_eq!(notice["items"][0]["snippet"], visible);
+}
+
 #[tokio::test]
 async fn room_detail_returns_the_newest_page_and_earlier_pages_on_request() {
     let (_dir, s, id, owner, _member) = sponsored_room().await;

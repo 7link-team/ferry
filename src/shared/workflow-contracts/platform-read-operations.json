@@ -703,6 +703,19 @@
     ]
   },
   {
+    "path": "/conversations/{id}/message-search",
+    "query": [
+      {
+        "name": "q",
+        "kind": "param"
+      },
+      {
+        "name": "before",
+        "kind": "param"
+      }
+    ]
+  },
+  {
     "path": "/conversations/{id}/runs",
     "query": [
       {

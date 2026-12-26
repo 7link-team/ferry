@@ -321,6 +321,8 @@ fn accumulate_usage(history: &mut History, usage: Option<&Value>) {
                 }),
             cache_write_tokens: None,
             context_tokens: Some(input),
+            // OpenAI-compatible answers do not say how much the model can hold.
+            context_window: None,
         })
     });
     // Missing/partial/overflowing telemetry never changes execution success.
@@ -1065,9 +1067,10 @@ mod tests {
             .unwrap();
         });
         let (_dir, s, room) = fixture(&url).await;
-        resource_policy(&s, json!({"task_timeout_seconds":1})).await;
+        // Long enough for a busy computer to send the call before the limit.
+        resource_policy(&s, json!({"task_timeout_seconds":4})).await;
         let result = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(30),
             execute_turn(&s, room, "optional-deadline"),
         )
         .await

@@ -1897,6 +1897,30 @@
     ]
   },
   {
+    "path": "/conversations/{id}/message-search",
+    "method": "GET",
+    "handler": "message_search",
+    "source": "crates/server/src/conversations.rs",
+    "signature": "async fn message_search(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Query(query): Query<SearchQuery>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct SearchQuery {\n    q: String,\n    before: Option<String>,\n}"
+    ],
+    "permission_checks": [
+      "conversations.read"
+    ],
+    "documentation": "Find visible messages, newest first. Pass next as before to continue.",
+    "query": [
+      {
+        "name": "q",
+        "kind": "param"
+      },
+      {
+        "name": "before",
+        "kind": "param"
+      }
+    ]
+  },
+  {
     "path": "/conversations/{id}/messages",
     "method": "POST",
     "handler": "send_message",

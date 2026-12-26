@@ -314,6 +314,9 @@ pub struct Usage {
     /// is, used to decide when continuing it costs more than starting fresh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_tokens: Option<u64>,
+    /// How much context the model that answered can hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
