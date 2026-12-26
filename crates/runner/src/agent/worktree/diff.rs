@@ -294,22 +294,18 @@ fn file_size(
     let mut working = kind == "untracked";
     if let Some(header) = header {
         let mut fields = std::str::from_utf8(header)?.split_ascii_whitespace();
-        let old_mode = fields.next().context("unsafe")?.trim_start_matches(':');
+        fields.next().context("unsafe")?;
         let new_mode = fields.next().context("unsafe")?;
-        for mode in [old_mode, new_mode] {
-            let oid = fields.next().context("unsafe")?;
+        for oid in fields.by_ref().take(2) {
             ensure!(hex(oid, r.repo.oid.len()), "unsafe");
-            // A submodule names a commit of another repository; it has no
-            // blob here and its patch is one line.
-            if mode != "160000" && oid.bytes().any(|b| b != b'0') {
+            if oid.bytes().any(|b| b != b'0') {
                 let (out, clipped) = git::indexed_limited(r, index, &["cat-file", "-s", oid], 32)?;
                 ensure!(!clipped, "unsafe");
                 size = size.max(git::text(out)?.parse()?);
             }
         }
-        // Only a regular file can be large. Links and submodules cannot be
-        // opened as one, and Git prints just their target.
-        working = kind == "unstaged" && new_mode.starts_with("100");
+        // The tree holds no links or submodules: they were refused above.
+        working = kind == "unstaged" && new_mode != "000000";
     }
     if working {
         let file = identity::beneath(&r.target, &r.target.join(name))?;
