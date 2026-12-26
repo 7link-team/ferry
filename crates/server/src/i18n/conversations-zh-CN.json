@@ -1,4 +1,6 @@
 {
+  "conversations.steerUnconfirmed": "这条插话可能已送达，请在重发前确认。",
+  "conversations.steerConfirmedLate": "原插话的送达已在稍后确认。",
   "conversations.queueUnavailable": "升级期间，服务端队列暂不可用。",
   "conversations.queueLimit": "此会话已有 20 条未发送消息。",
   "conversations.queueEditing": "消息正在其他设备编辑，或你的编辑占用已过期。",

@@ -1,4 +1,6 @@
 {
+  "conversations.steerUnconfirmed": "Mesej celahan ini mungkin telah dihantar. Semak sebelum menghantarnya semula.",
+  "conversations.steerConfirmedLate": "Penghantaran mesej celahan asal disahkan kemudian.",
   "conversations.queueUnavailable": "Baris gilir pelayan tidak tersedia semasa naik taraf.",
   "conversations.queueLimit": "Perbualan ini sudah mempunyai 20 mesej yang belum dihantar.",
   "conversations.queueEditing": "Mesej sedang disunting pada peranti lain, atau tempoh suntingan anda telah tamat.",

@@ -410,9 +410,10 @@ pub(crate) async fn housekeeping(s: &AppState, round: u64) {
     {
         tracing::warn!(error = %error.1, "Cannot retry turns waiting for a host");
     }
-    // Steers whose turn ended before taking them become messages.
     if let Err(error) = super::steers::settle(s).await {
-        tracing::warn!(error = %error.1, "Cannot queue undelivered steers");
+        tracing::warn!(error = %error.1, "Cannot settle undelivered steers");
+    } else if let Err(error) = super::queue::sweep(s).await {
+        tracing::warn!(error = %error.1, "Cannot sweep conversation queues");
     }
 }
 
@@ -463,7 +464,11 @@ pub async fn scheduler(s: AppState, mut stop: watch::Receiver<bool>) {
                         let s=s.clone();let stop=stop.clone();
                         tasks.spawn(async move {
                             if let Err(e)=execute(s.clone(),row.id.into(),stop).await {tracing::warn!(error=%e.1,"Conversation execution interrupted");}
-                            if let Err(e)=super::steers::settle(&s).await {tracing::warn!(error=%e.1,"Cannot queue undelivered steers");}
+                            if let Err(e) = super::steers::settle(&s).await {
+                                tracing::warn!(error = %e.1, "Cannot settle undelivered steers");
+                            } else if let Err(e) = super::queue::dispatch(&s, row.conversation_id).await {
+                                tracing::warn!(error = %e.1, "Cannot dispatch conversation queue");
+                            }
                         });
                     },
                     Err(e)=>tracing::warn!(error=%e,"Cannot poll conversation turns"),
@@ -1887,6 +1892,7 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
         ))
     });
     let mut pending_inputs = std::collections::VecDeque::<(Input, Option<i64>)>::new();
+    let mut unhanded_steers = Vec::new();
     let workdir = request.cwd.clone();
     let (cancel, cancelled) = watch::channel(false);
     let (events, mut receiver) = mpsc::channel(32);
@@ -1931,12 +1937,23 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                         match permit {
                             Ok(permit) => {
                                 let (input, steer) = pending_inputs.pop_front().unwrap();
-                                if steer.is_some() {
-                                    text.flush(&s, &row, &owner).await?;
-                                }
-                                permit.send(input);
                                 if let Some(id) = steer {
-                                    super::steers::delivered(&s, id).await?;
+                                    if let Err(e) = text.flush(&s, &row, &owner).await {
+                                        if e.2.as_ref().is_some_and(|message| message.key == "conversations.leaseLost") {
+                                            unhanded_steers.push(id);
+                                            continue;
+                                        }
+                                        return Err(e);
+                                    }
+                                    if let Some(tx) = super::steers::handover(&s, row.id, &owner, id).await? {
+                                        permit.send(input);
+                                        tx.rollback().await?;
+                                        super::steers::delivered(&s, id).await?;
+                                    } else {
+                                        unhanded_steers.push(id);
+                                    }
+                                } else {
+                                    permit.send(input);
                                 }
                             }
                             Err(_) => {
@@ -1998,7 +2015,7 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                                 }
                                 pending_inputs.push_back((input, None));
                             }
-                            for (id, text) in super::steers::take(&s, row.id).await? {
+                            for (id, text) in super::steers::take(&s, row.id, &owner).await? {
                                 pending_inputs.push_back((Input::Steer { text }, Some(id)));
                             }
                         }
@@ -2062,7 +2079,8 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
     result?;
     flushed?;
     // Steers still waiting here never reached the CLI; settle queues them.
-    super::steers::release(&s, row.id).await?;
+    unhanded_steers.extend(pending_inputs.into_iter().filter_map(|(_, steer)| steer));
+    super::steers::release(&s, row.id, &owner, &unhanded_steers).await?;
     // Do not cancel a task between receiving a call and storing its approval.
     // The CLI has ended, so results cannot be delivered to it, but the durable
     // receipt must survive for the owner to continue in another turn.

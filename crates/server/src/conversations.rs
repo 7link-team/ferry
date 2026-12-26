@@ -1403,6 +1403,8 @@ async fn update(
         return Err(conflict());
     }
     prepare_change(&tx, &scope, &mut c, &body.state).await?;
+    let archive_changed =
+        c.state != body.state && (c.state == "archived" || body.state == "archived");
     let changes = crate::hosts::activity_changes(
         json!({"title":c.title,"state":c.state}),
         json!({"title":body.title.trim(),"state":body.state}),
@@ -1412,6 +1414,9 @@ async fn update(
     c.version += 1;
     c.updated_at = db::now();
     c.into_active_model().reset_all().update(&tx).await?;
+    if archive_changed && body.state == "archived" {
+        queue::pause(&tx, id.into(), true).await?;
+    }
     crate::hosts::activity_in(
         &s,
         &tx,
@@ -1423,6 +1428,9 @@ async fn update(
     )
     .await?;
     tx.commit().await?;
+    if archive_changed {
+        s.wake_conversation(id.into(), WakeKind::State).await;
+    }
     Ok(Json(json!({"ok":true})))
 }
 async fn prepare_change(
@@ -1508,6 +1516,7 @@ pub(crate) async fn remove(
     }
     Box::pin(admission::delete(&tx, c.id)).await?;
     crate::collaboration::reviews::forget_conversation(&tx, scope.workspace_id, id).await?;
+    queue::delete_in(&tx, id).await?;
     files::detach_all(&tx, id).await?;
     crate::entities::ai_chat_api_sessions::Entity::delete_many()
         .filter(crate::entities::ai_chat_api_sessions::Column::WorkspaceId.eq(scope.workspace_id))
@@ -1938,8 +1947,9 @@ async fn cancel_all(
         )
         .await?;
     }
+    let paused = queue::pause(&tx, conversation.id, false).await?;
     tx.commit().await?;
-    if count > 0 {
+    if count > 0 || paused {
         s.wake_conversation(conversation.id, WakeKind::State).await;
     }
     Ok(Json(json!({"ok":true,"count":count})))
@@ -2028,8 +2038,9 @@ async fn cancel(
         )
         .await?;
     }
+    let paused = queue::pause(&tx, c.id, false).await?;
     tx.commit().await?;
-    if changed {
+    if changed || paused {
         s.wake_conversation(c.id, WakeKind::State).await;
     }
     Ok(Json(json!({"ok":true})))

@@ -109,7 +109,7 @@ async fn p1_commit_automatic_decision() {
 
 #[tokio::test]
 async fn p1_commit_question_answers() {
-    for (action, expected) in [("pause", 1), ("abandon", 1), ("continue", 3)] {
+    for (action, expected) in [("pause", 1), ("abandon", 1), ("continue", 1)] {
         let (_dir, s, id) = seeded().await;
         let turn = sent(&s, id, "question").await;
         let (row, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
@@ -136,7 +136,6 @@ async fn p1_commit_question_answers() {
             .await
             .unwrap();
         let mut wakes = s.subscribe_conversation(id.into());
-        // Ordinary continuation commits the decision, send and receipt separately.
         for count in [expected, 0] {
             let body = serde_json::from_value(
                 json!({"request_id":"ask","action":action,"answer":"/health"}),
@@ -164,7 +163,7 @@ async fn p1_commit_steers() {
     for (state, expected) in [("delivered", 1), ("queued", 2), ("failed", 1)] {
         let (_dir, s, id) = seeded().await;
         let turn = sent(&s, id, "steer").await;
-        let (mut row, _, _) = run::claim(&s, turn).await.unwrap().unwrap();
+        let (mut row, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
         let mut wakes = s.subscribe_conversation(id.into());
         steers::create(
             State(s.clone()),
@@ -174,11 +173,14 @@ async fn p1_commit_steers() {
         )
         .await
         .unwrap();
-        let taken = steers::take(&s, row.id).await.unwrap();
+        let taken = steers::take(&s, row.id, &owner).await.unwrap();
         assert_wakes(&mut wakes, 0);
         if state == "delivered" {
             steers::delivered(&s, taken[0].0).await.unwrap();
         } else {
+            steers::release(&s, row.id, &owner, &[taken[0].0])
+                .await
+                .unwrap();
             row.state = "completed".into();
             if state == "failed" {
                 row.owner_id = 999;

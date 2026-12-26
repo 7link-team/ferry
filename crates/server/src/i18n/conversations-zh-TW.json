@@ -1,4 +1,6 @@
 {
+  "conversations.steerUnconfirmed": "這則插話可能已送達，請在重送前確認。",
+  "conversations.steerConfirmedLate": "原插話的送達已在稍後確認。",
   "conversations.queueUnavailable": "升級期間，伺服器佇列暫時無法使用。",
   "conversations.queueLimit": "此對話已有 20 則未傳送的訊息。",
   "conversations.queueEditing": "其他裝置正在編輯這則訊息，或你的編輯期限已過。",

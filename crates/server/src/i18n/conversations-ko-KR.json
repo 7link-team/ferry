@@ -1,4 +1,6 @@
 {
+  "conversations.steerUnconfirmed": "이 개입 메시지가 전달되었을 수 있습니다. 다시 보내기 전에 확인하세요.",
+  "conversations.steerConfirmedLate": "원래 개입 메시지의 전달이 나중에 확인되었습니다.",
   "conversations.queueUnavailable": "업그레이드 중에는 서버 대기열을 사용할 수 없습니다.",
   "conversations.queueLimit": "이 대화에 아직 보내지 않은 메시지가 이미 20개 있습니다.",
   "conversations.queueEditing": "다른 기기에서 이 메시지를 편집 중이거나 편집 시간이 만료되었습니다.",

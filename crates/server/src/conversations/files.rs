@@ -310,12 +310,13 @@ async fn remove(
     }
     // Only unsent draft uploads can be removed independently of their conversation.
     let needle = format!("\"file_id\":\"{}\"", file);
-    if turns::Entity::find()
-        .filter(turns::Column::ConversationId.eq(id))
-        .filter(turns::Column::Attachments.contains(&needle))
-        .count(&tx)
-        .await?
-        > 0
+    if super::queue::references_file(&tx, id, &needle).await?
+        || turns::Entity::find()
+            .filter(turns::Column::ConversationId.eq(id))
+            .filter(turns::Column::Attachments.contains(&needle))
+            .count(&tx)
+            .await?
+            > 0
         || crate::entities::ai_chat_messages::Entity::find()
             .filter(crate::entities::ai_chat_messages::Column::ConversationId.eq(id))
             .filter(crate::entities::ai_chat_messages::Column::Attachments.contains(&needle))

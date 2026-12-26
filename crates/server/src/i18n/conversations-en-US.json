@@ -1,4 +1,6 @@
 {
+  "conversations.steerUnconfirmed": "This steer may have been delivered. Check before sending it again.",
+  "conversations.steerConfirmedLate": "Delivery of the original steer was confirmed later.",
   "conversations.queueUnavailable": "The server queue is unavailable during the upgrade.",
   "conversations.queueLimit": "This conversation already has 20 unsent messages.",
   "conversations.queueEditing": "Another device is editing this message or your editing claim expired.",
