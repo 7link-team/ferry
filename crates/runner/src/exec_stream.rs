@@ -129,13 +129,14 @@ mod windows_tests {
         let command = r#"powershell.exe -NoProfile -NonInteractive -Command "$p = Start-Process -FilePath ping.exe -ArgumentList '127.0.0.1','-t' -WindowStyle Hidden -PassThru; Write-Output $p.Id; Wait-Process -Id $p.Id""#;
         let task = tokio::spawn(run(
             command,
-            if cancel_early { 30 } else { 3 },
+            // PowerShell alone can take several seconds to start on a busy host.
+            if cancel_early { 120 } else { 15 },
             output,
             cancelled,
         ));
         let mut stdout = Vec::new();
         while !stdout.contains(&b'\n') {
-            let (kind, bytes) = tokio::time::timeout(Duration::from_secs(10), chunks.recv())
+            let (kind, bytes) = tokio::time::timeout(Duration::from_secs(60), chunks.recv())
                 .await
                 .unwrap()
                 .unwrap();

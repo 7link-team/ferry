@@ -34,8 +34,10 @@ with tempfile.TemporaryDirectory(prefix='runner-upgrade-') as temp:
     source = root/'source'
     for crate in ['runner', 'protocol', 'sandbox']:
         shutil.copytree(repo/'crates'/crate, source/'crates'/crate)
-    (source/'desktop').mkdir(parents=True)
-    shutil.copy2(repo/'desktop/tauri.conf.json', source/'desktop/tauri.conf.json')
+    # Files outside the crates that the Runner is built with.
+    for name in ['desktop/tauri.conf.json', 'sandbox-seccomp.json', 'scripts/postgres-init.sh']:
+        (source/name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(repo/name, source/name)
     shutil.copy2(repo/'Cargo.lock', source/'Cargo.lock')
     manifest = (repo/'Cargo.toml').read_text(encoding='utf-8').replace('"crates/server", ', '').replace(', "crates/desktop-updater"', '')
     update_source = source/'crates/runner/src/update.rs'
@@ -147,7 +149,7 @@ with tempfile.TemporaryDirectory(prefix='runner-upgrade-') as temp:
         (source/fixture).parent.mkdir(parents=True)
         shutil.copy2(repo/fixture, source/fixture)
         shutil.copytree(repo/'dist', source/'dist')
-        (source/'scripts').mkdir()
+        (source/'scripts').mkdir(exist_ok=True)
         for script in ['runner-install.sh', 'runner-install.ps1']:
             shutil.copy2(repo/'scripts'/script, source/'scripts'/script)
         config = json.loads((source/'desktop/tauri.conf.json').read_text(encoding='utf-8'))
