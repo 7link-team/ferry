@@ -122,7 +122,7 @@ Orca 只参考交互：选行弹出输入框，未发送数量常驻，发送前
 ## 8. 发给智能体与逐条答复
 **一个事务完成**（H2）。事务外只读资源策略。事务内：锁工作空间 → 重新鉴权 → 按 `request_id` 查重 → 核对 V 与下列条件 → 渲染消息 → 写会话消息和 ai_turns → 写轮次与条目、批注转 `sent` → 工作项转换与事件 → 提交。之后才执行 `automation::settle`。任何失败都整体回滚，批注仍为原状态，没有“发送中”可卡住。
 - 同一 `request_id`：参数相同返回已有轮次，不同返回 409；此检查先于 V。响应丢失、页面关闭、服务重启都只有“已提交”或“没发生”两种结果。
-- 条件（预览与发送都检查，不满足时说明原因）：没有进行中的轮次；私聊空闲，且（排队功能上线后）没有 `queued`、`steering` 状态的排队消息，`paused` 不阻塞（N6）；目标成员启用且未移除；智能体有平台角色，否则 `authorized_scope` 会拒绝答复和保存文档（M9）。该函数走 `s.db`，事务内改用 `S/platform_tools.rs::intersect_agent(&tx, …)`，由 P6 改为 `pub(crate)`（N4）；目标智能体的赞助人能读并能改该文档；会话文件的目标须是能交付文件的 CLI，且会话不是固定目录。
+- 条件（预览与发送都检查，不满足时说明原因）：没有进行中的轮次；私聊空闲，且（排队功能上线后）事务内 `queue::blocks_send(tx, c)` 为假：队列已暂停（含由上一回合失败推出的暂停）不阻塞，正在送达或未暂停的排队消息阻塞（N6）；上一回合失败后私聊为 `interrupted`，发送前在同一事务内调用 `conversations::recover_in(tx, scope, id)` 恢复，需 `conversations.update`，无权限则提示“请先恢复会话”并整体回滚；随后调用 `queue::lift_stopped(tx, 会话)` 解除“已停止”的暂停；目标成员启用且未移除；智能体有平台角色，否则 `authorized_scope` 会拒绝答复和保存文档（M9）。该函数走 `s.db`，事务内改用 `S/platform_tools.rs::intersect_agent(&tx, …)`，由 P6 改为 `pub(crate)`（N4）；目标智能体的赞助人能读并能改该文档；会话文件的目标须是能交付文件的 CLI，且会话不是固定目录。
 - 工作项只在同时满足时由 review 转 in_progress：`conversation_id` 是本会话、不指派给人、`attention` 为空，即 `on_turn_finished` 能转回的条件（M10）。否则只记事件。
 - **现有发送代码的改动**（对照 integration aaed4bf0；行为、签名、返回码均不变）：
 
@@ -313,7 +313,7 @@ CREATE UNIQUE INDEX ux_rri_comment ON result_review_round_items(round_id,comment
 | P2 迁移与实体 | `K/reviews/migration.rs`、`K/reviews/entities.rs` | §10 全部 DDL，直接调用 `up` 测试；R2 迁移部分 | 现在 |
 | P3 服务（文档） | `K/mod.rs`、`K/reviews/{mod,snapshot,service,api}.rs`、`K/knowledge.rs`、`S/content_assets.rs`、`S/platform_monitor/catalog.rs`（L5）、`S/i18n.rs`、新 `S/i18n/result-review-*.json` | 发起、版本、批注、解决、接受、写回、文档删除；处理函数直接测试，**先不挂路由**；R2、R5、R6、R7 的文档部分 | 现在；依赖 P1、P2 |
 | P4 界面组件 | 新 `W/result-review/**`、新 `locales/result-review.json`、`src/shared/i18n/i18n.ts`、`RichText.tsx`、`ConversationMarkdown.tsx` | 页面、选行、批注卡、发送预览、三档布局；按 §11 用模拟数据测试 | 现在；只依赖 §11 |
-| P5 发送抽取 | `C/groups.rs`、`S/conversations.rs` | §8 表中两处抽取，无行为变化；与排队设计合并为一次改动 | **等合入**，或由 T122 负责人在其分支直接做 |
+| P5 发送抽取 | `C/groups.rs`、`S/conversations.rs` | §8 表中两处抽取，并从 `update` 抽取 `recover_in`，无行为变化；与排队设计（包 W3）合并为一次改动 | **等合入**，或由 T122 负责人在其分支直接做 |
 | P6 发送、答复、会话文件 | `C/review_delivery.rs`、`C/run.rs`、`C/files.rs`、`C/worktrees.rs`（只加 `public_text`）、`S/platform_tools.rs`（只改可见性）、`K/reviews/service.rs` | 单事务发送、答复动作、文件版本与撤回检查；R3、R4、R5、R7 其余部分 | **等合入**；依赖 P3、P5 |
 | P7 接线 | `S/migration.rs`、`S/migration/result_reviews.rs`（由 P2 移入）、`migration.lock`、路由、生成脚本与目录、`App.tsx` | 注册迁移、开放接口与页面 | **等合入**；依赖 P3、P4、P6 |
 | P8 入口与验收 | `KnowledgeView.tsx`、`WorkItemDrawer.tsx`、`Timeline.tsx`、`locales/collaboration.json`、`ConversationReport.tsx`、`e2e/collaboration/**` | 四处入口、事件文案；R8、R9 | 文件不重叠，但**须等 P7** |
