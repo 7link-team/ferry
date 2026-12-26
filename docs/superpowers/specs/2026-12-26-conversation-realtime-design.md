@@ -51,7 +51,7 @@
 ## 3. 安全约束：只推送已公开的事件
 工作树会话先跨片段脱敏，再写库：`record_event`（`run.rs:851`）→ `worktrees::fragment`（`S/worktrees.rs:1602`）→ `persist_event`（`run.rs:958`）。
 - 推送内容**只能**来自已提交的 `ai_events.payload`，经现有 `history_page`、`preview` 投影（`crates/server/src/conversations.rs:1372,1401`）。推送代码不接收 `Event`，不接触 Runner 通道。
-- 唤醒消息只含会话编号，不含正文、路径、序号；NATS 同样如此。日志不记录正文。
+- 唤醒消息只含会话编号和种类（事件或状态），不含正文、路径、序号；NATS 同样如此。日志不记录正文。
 - 写前合并发生在 `append` **之前**，只在内存中，合并后仍走完整脱敏；它不能调用唤醒。
 - 唤醒只在 `tx.commit()` 成功**之后**发出。事务内（包括 `publish_in` 通知）不得唤醒；回滚不唤醒。
 
@@ -74,14 +74,14 @@
 响应头加 `X-Accel-Buffering: no`、`Cache-Control: no-cache, no-transform`；流开头发 `retry: 1000`。
 ### 4.2 服务端
 1. `State` 增加一个 `tokio::sync::broadcast::Sender<i64>`（容量 1024，值为会话编号）。每个 SSE 自行过滤；`Lagged` 视为被唤醒，不丢数据。**先订阅，再首次读库**，否则其间的提交要等到下个周期。
-2. 唤醒点（均在提交后）：`append_with_policy`、`finish`（含提前返回的分支）、`wait_for_host`、`claim`、插话的 `create/delivered/settle`、`flush_revoked` 的两个调用方（`questions.rs:266`、`worktrees/worker.rs:830`）、API 模型完成（`S/api.rs:233` 所在事务）、发送消息、审批决定、停止请求（`cancel`、`cancel_all`）、队列内容或状态变化（Q 期）。漏掉的点最多晚 1.5 秒，不会丢。
+2. 唤醒点（均在提交后）：`append_with_policy`、`finish`（含提前返回的分支）、`wait_for_host`、`claim`、插话的 `delivered/settle`（`create` 没有可见变化，不唤醒）、`flush_revoked` 的两个调用方（`questions.rs:266`、`worktrees/worker.rs:830`）、API 模型完成（`S/api.rs:233` 所在事务）、发送消息、审批决定、停止请求（`cancel`、`cancel_all`）、队列内容或状态变化（Q 期）。漏掉的点最多晚 1.5 秒，不会丢。
 3. SSE 循环等待“唤醒或 1500 ms 周期”，然后读 `sequence > cursor` 直到读完；同一连接两次读取至少间隔 50 ms。周期检查**也读事件**，以覆盖旧节点写入。
 4. 仅文字的批次不计算版本；含工具、审批、插话、结束，或批次为空时才计算，减少整表读取。
 5. 写前合并：`execute` 收到无 `replace` 的文字后，若距上次写入已满 100 ms 立即写；否则与后续**同 `item_id`、同 `parent_item_id`** 的文字拼接，到时写入，单次不超过 64 KB。以下情况先写出缓存：任何其他事件；调用 `steers::delivered` 之前（它从同一循环另一分支写时间线，`run.rs:1634-1637`）；启动平台调用之前；以及所有仍持有租约的退出路径，包括各处 `?`。
-6. **丢失上限**：停止工作树回合、取消提问、恢复回合会在请求中直接收回租约（`apply_cancellation`、`questions.rs:265`），之后不能再写库；服务端崩溃同理。此时最多丢失一个缓存，即最近 100 ms 内收到的文字。`flush_revoked` 只能找回数据库中的扣留尾部。普通会话点停止时租约仍在，不丢。
+6. **丢失上限**：停止工作树回合、取消提问、恢复回合会在请求中直接收回租约（`apply_cancellation`、`questions.rs:265`），之后不能再写库；服务端崩溃同理。此时最多丢失一个缓存和一个正在处理的事件，通常是最近 100 ms 内收到的文字，数据库阻塞时可能更长。`flush_revoked` 只能找回数据库中的扣留尾部。普通会话点停止时租约仍在，不丢。
 ### 4.3 有序续传
 - 序号在工作空间锁内分配，与事件同事务提交；(`conversation_id`,`sequence`) 有唯一索引（`migration/conversations.rs:107`）。所以提交顺序等于序号顺序，按序号读不会漏掉“后提交的小序号”。
-- 起点：优先 `Last-Event-ID`（浏览器自动重连时带上），其次 `after`。非法值返回 400；大于当前序号时按当前序号处理，并立即发 `changed`。
+- 起点：优先 `Last-Event-ID`（浏览器自动重连时带上），其次 `after`。非法值返回 400；大于当前序号时按当前序号处理，首个 `events` 带 `reset:true`，并立即发 `changed`。
 - 客户端：丢弃 `sequence <= cursor`；下一条不是 `cursor+1` 时停止应用，用 `/events?after=cursor` 补齐。
 - **必须修正**：`take` 现在直接写 `cursor.current = next`（`W/use-live.ts:51`）。推送与 `/live` 并行后，较慢的旧响应会让游标倒退并造成重复，改为只增不减。
 ### 4.4 权限复查
