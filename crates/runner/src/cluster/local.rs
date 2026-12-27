@@ -81,6 +81,16 @@ enum Command {
         #[arg(long)]
         s3_credentials: Option<PathBuf>,
     },
+    /// Recover a platform administrator from the local database host.
+    RecoverAdmin {
+        email: String,
+        #[arg(long)]
+        password_file: Option<PathBuf>,
+    },
+    RotateSecrets {
+        #[arg(long)]
+        confirm_name: Option<String>,
+    },
     Pause,
     Continue,
     Leave {
@@ -177,6 +187,9 @@ enum Action {
     },
     Renew {
         recovery: Option<Recovery>,
+    },
+    RotateSecrets {
+        confirm_name: String,
     },
 }
 
@@ -288,6 +301,50 @@ pub(crate) fn dispatch(container: bool) -> anyhow::Result<()> {
             {
                 let _ = (to, s3_credentials);
                 bail!("集群主机需要 Linux");
+            }
+        }
+        Command::RecoverAdmin {
+            email,
+            password_file,
+        } => {
+            #[cfg(target_os = "linux")]
+            {
+                ensure!(
+                    unsafe { libc::geteuid() } == 0,
+                    recovery::message("runner.recoverAdminRoot")
+                );
+                let password = recovery::admin_password(password_file.as_deref())?;
+                runtime()?.block_on(super::backup::recover_admin(
+                    &directory(&state_dir),
+                    &email,
+                    &password,
+                ))?;
+                println!("{}", recovery::message("runner.recoverAdminDone"));
+                return Ok(());
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (email, password_file);
+                bail!(recovery::message("runner.recoverAdminLinux"));
+            }
+        }
+        Command::RotateSecrets { confirm_name } => {
+            #[cfg(target_os = "linux")]
+            {
+                ensure!(
+                    unsafe { libc::geteuid() } == 0,
+                    recovery::message("runner.rotationRoot")
+                );
+                let confirm_name = match confirm_name {
+                    Some(name) => name,
+                    None => super::rotation::confirm_from_terminal()?,
+                };
+                Action::RotateSecrets { confirm_name }
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = confirm_name;
+                bail!(recovery::message("runner.rotationLinux"));
             }
         }
         Command::Token { minutes } => return token(&directory(&state_dir), minutes),
@@ -640,6 +697,15 @@ async fn manage(cluster: &super::Cluster, action: Action) -> anyhow::Result<Opti
         Action::Token { minutes } => return running.token(minutes).await.map(Some),
         Action::Remove { id, confirm_lost } => running.remove(&id, confirm_lost).await?,
         Action::Renew { recovery } => running.renew(recovery.as_ref()).await?,
+        Action::RotateSecrets { confirm_name } => {
+            #[cfg(target_os = "linux")]
+            super::rotation::rotate(running, cluster, &confirm_name).await?;
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = confirm_name;
+                bail!(recovery::message("runner.rotationLinux"));
+            }
+        }
         Action::Redeploy => running.redeploy(),
         Action::Probe | Action::Status | Action::Resume | Action::Rollback => {}
     }
@@ -658,6 +724,17 @@ async fn answer(
         .read_to_end(&mut request)
         .await?;
     let action = serde_json::from_slice(&request)?;
+    #[cfg(target_os = "linux")]
+    if matches!(action, Action::RotateSecrets { .. }) && stream.peer_cred()?.uid() != 0 {
+        let answer = Answer {
+            status: Status::default(),
+            node: None,
+            problem: Some(recovery::message("runner.rotationRoot").into()),
+            token: None,
+        };
+        stream.write_all(&serde_json::to_vec(&answer)?).await?;
+        return Ok(());
+    }
     if matches!(action, Action::Probe) {
         ensure!(cluster.running.get().is_some(), "本机没有运行节点程序");
         let answer = Answer {

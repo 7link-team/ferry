@@ -96,19 +96,28 @@ pub(crate) async fn cancel_for_machine(
                 .add(runs::Column::TargetRef.eq(group)),
         );
     }
-    runs::Entity::update_many()
-        .col_expr(runs::Column::State, Expr::value("skipped"))
-        .col_expr(runs::Column::FinishedAt, Expr::value(db::now()))
-        .col_expr(runs::Column::UpdatedAt, Expr::value(db::now()))
-        .col_expr(
-            runs::Column::Output,
-            Expr::value(StoredText::from_message(Message::new("cron.targetUnavailable")).stored()),
-        )
-        .filter(runs::Column::WorkspaceId.eq(workspace))
-        .filter(runs::Column::State.eq("queued"))
-        .filter(target)
-        .exec(conn)
-        .await?;
+    for (previous, terminal) in [("queued", "skipped"), ("running", "needs-review")] {
+        runs::Entity::update_many()
+            .col_expr(runs::Column::State, Expr::value(terminal))
+            .col_expr(runs::Column::FinishedAt, Expr::value(db::now()))
+            .col_expr(runs::Column::UpdatedAt, Expr::value(db::now()))
+            .col_expr(
+                runs::Column::Version,
+                Expr::col(runs::Column::Version).add(1),
+            )
+            .col_expr(
+                runs::Column::Output,
+                Expr::value(
+                    StoredText::from_message(Message::new("execution.machinePermissionRevoked"))
+                        .stored(),
+                ),
+            )
+            .filter(runs::Column::WorkspaceId.eq(workspace))
+            .filter(runs::Column::State.eq(previous))
+            .filter(target.clone())
+            .exec(conn)
+            .await?;
+    }
     Ok(())
 }
 #[cfg(test)]
@@ -967,15 +976,18 @@ async fn downstream(
     let started = std::time::Instant::now();
     let policy = crate::accounts::resource_policy::load(&s.db).await?;
     loop {
-        let (state, detail) = if kind == "pipeline-runs" {
+        let (state, detail, revoked) = if kind == "pipeline-runs" {
             let r = pipeline_runs::Entity::find_by_id(id)
                 .filter(pipeline_runs::Column::WorkspaceId.eq(run.workspace_id))
                 .one(&s.db)
                 .await?
                 .ok_or_else(ApiError::missing)?;
+            let revoked = r.state == "cancelled"
+                && crate::pipelines::runs::permission_revoked(&s.db, id).await?;
             (
                 r.state,
                 Message::new("cron.pipelineRun").with("id", id.to_string()),
+                revoked,
             )
         } else if kind == "workflow-executions" {
             let r = workflow_executions::Entity::find_by_id(id)
@@ -986,6 +998,7 @@ async fn downstream(
             (
                 r.state,
                 Message::new("cron.workflowRun").with("id", id.to_string()),
+                r.end_reason == "permission_revoked",
             )
         } else {
             let r = deployment_revisions::Entity::find_by_id(id)
@@ -993,11 +1006,24 @@ async fn downstream(
                 .one(&s.db)
                 .await?
                 .ok_or_else(ApiError::missing)?;
+            let revoked = r.output == crate::deployments::permission_revoked_output();
             (
                 r.state,
                 Message::new("cron.deploymentRun").with("id", id.to_string()),
+                revoked,
             )
         };
+        if revoked {
+            return Ok(Outcome::message(
+                if state == "needs-review" {
+                    "needs-review"
+                } else {
+                    "failed"
+                },
+                Message::new("execution.machinePermissionRevoked"),
+                false,
+            ));
+        }
         match state.as_str() {
             "succeeded" => {
                 return Ok(Outcome::message(
@@ -1122,11 +1148,22 @@ async fn once(
                 result = channel.exec(&b.command, Duration::from_secs(policy.task_timeout_seconds.unwrap_or(0))) => result,
                 _ = stop.changed() => return Ok(Outcome::message("needs-review", Message::new("cron.remoteInterrupted"), false)),
                 _ = crate::members::ownership::wait_for_revocation(|| async {
-                    let scope = Scope::for_actor(s, run.workspace_id.into(), run.triggered_by.into()).await?;
-                    scope.require("hosts.terminal")?;
-                    scope.require("cron-jobs.run")?;
-                    crate::members::ownership::require_machine_share(&s.db, id.into(), run.workspace_id).await
-                }), if machine => return Ok(Outcome::message("needs-review", Message::new("cron.remoteInterrupted"), false)),
+                    if runs::Entity::find_by_id(run.id)
+                        .filter(runs::Column::State.eq("running"))
+                        .one(&s.db)
+                        .await?
+                        .is_none()
+                    {
+                        return Err(ApiError::forbidden());
+                    }
+                    if machine {
+                        let scope = Scope::for_actor(s, run.workspace_id.into(), run.triggered_by.into()).await?;
+                        scope.require("hosts.terminal")?;
+                        scope.require("cron-jobs.run")?;
+                        crate::members::ownership::require_machine_share(&s.db, id.into(), run.workspace_id).await?;
+                    }
+                    Ok(())
+                }), if crate::members::ownership::enabled() => return Ok(Outcome::message("needs-review", Message::new("execution.machinePermissionRevoked"), false)),
             };
             let out = match result {
                 Ok(out) => out,
@@ -1256,11 +1293,15 @@ async fn execute(
     })?;
     let mut output = StoredText::from_stored(&run.output);
     for attempt in std::cmp::max(run.attempt, 1)..=i64::from(b.max_retries) + 1 {
-        runs::Entity::update_many()
+        let attempt_started = runs::Entity::update_many()
             .col_expr(runs::Column::Attempt, Expr::value(attempt))
             .filter(runs::Column::Id.eq(run.id))
+            .filter(runs::Column::State.eq("running"))
             .exec(&s.db)
             .await?;
+        if attempt_started.rows_affected == 0 {
+            return Ok(());
+        }
         let result = match crate::members::ownership::with_token_origin(
             api_token,
             once(&s, &run, &b, &mut stop, &mut drain),
@@ -1293,6 +1334,7 @@ async fn execute(
             .col_expr(runs::Column::DownstreamKind, Expr::value(""))
             .col_expr(runs::Column::Output, Expr::value(output.stored()))
             .filter(runs::Column::Id.eq(run.id))
+            .filter(runs::Column::State.eq("running"))
             .exec(&s.db)
             .await?;
     }
@@ -2210,6 +2252,42 @@ mod scheduler_tests {
         handle.set_active(true);
         handle.set_handover(gap);
         handle
+    }
+
+    #[tokio::test]
+    async fn revoking_a_machine_settles_queued_and_running_host_work() {
+        let (_dir, s) = crate::agents::tests::setup().await;
+        let mut job = job(&s, 0).await;
+        for (started, terminal) in [("queued", "skipped"), ("running", "needs-review")] {
+            let id = insert_run(&s, &s.db, &job, 1.into(), "manual", started, None, 0)
+                .await
+                .unwrap();
+            cancel_for_machine(&s.db, 1, job.target_ref + 1, 0)
+                .await
+                .unwrap();
+            let before = runs::Entity::find_by_id(i64::from(id))
+                .one(&s.db)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(before.state, started);
+            cancel_for_machine(&s.db, 1, job.target_ref, 0)
+                .await
+                .unwrap();
+            let after = runs::Entity::find_by_id(i64::from(id))
+                .one(&s.db)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(after.state, terminal);
+            assert_eq!(after.version, before.version + 1);
+            assert!(after.finished_at > 0);
+            assert_eq!(
+                i18n::render_text_stored(i18n::Locale::EnUs, &after.output),
+                "Permission to use the machine was revoked."
+            );
+            job.target_ref += 1;
+        }
     }
 
     #[tokio::test]

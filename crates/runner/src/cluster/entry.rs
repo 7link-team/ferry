@@ -10,7 +10,7 @@ use super::{
 use anyhow::Context;
 use ferry_protocol::cluster::{
     certificates,
-    members::{INTERNAL, SignedCall, internal_secret},
+    members::{INTERNAL, SignedCall},
 };
 use futures_util::future::BoxFuture;
 use http_body_util::{BodyExt, Full, combinators::BoxBody};
@@ -39,6 +39,24 @@ use tokio_rustls::TlsAcceptor;
 type Body = BoxBody<Bytes, hyper::Error>;
 type Lookup = Box<dyn Fn() -> BoxFuture<'static, anyhow::Result<SocketAddr>> + Send + Sync>;
 
+fn signed_call(
+    node: &super::node::Node,
+    path: &str,
+    body: &impl Serialize,
+) -> anyhow::Result<SignedCall> {
+    let mut proof = SignedCall {
+        id: node.id.clone(),
+        sent_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis()
+            .try_into()?,
+        payload: ferry_protocol::cluster::Secret(serde_json::to_string(body)?),
+        signature: String::new(),
+    };
+    proof.signature = certificates::sign(&node.certificates.node_key, &proof.message(path))?;
+    Ok(proof)
+}
+
 const HANDSHAKE: Duration = Duration::from_secs(10);
 const HEADERS: Duration = Duration::from_secs(30);
 const CONNECT: Duration = Duration::from_secs(5);
@@ -52,8 +70,7 @@ impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
 pub(super) struct Upstream {
     way: Way,
     /// Shown to the server by this program itself, never for a browser.
-    secret: String,
-    operator_secret: String,
+    keys: watch::Receiver<(String, String)>,
 }
 
 enum Way {
@@ -105,13 +122,9 @@ impl Upstream {
     }
 
     fn by(way: Way, store: &Store) -> Self {
-        let node = store.get();
-        let secret = internal_secret(&node.master_key);
-        let operator_secret = node.operator_token().unwrap_or_default();
         Self {
             way,
-            secret,
-            operator_secret,
+            keys: store.watch_operator_keys(),
         }
     }
 
@@ -174,17 +187,69 @@ impl Upstream {
         path: &str,
         body: &B,
     ) -> anyhow::Result<A> {
+        let (secret, operator_secret) = self.keys.borrow().clone();
+        self.call_with(path, body, &secret, &operator_secret).await
+    }
+
+    async fn call_with<B: Serialize, A: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+        secret: &str,
+        operator_secret: &str,
+    ) -> anyhow::Result<A> {
         let body = Full::new(Bytes::from(serde_json::to_vec(body)?));
         let mut request = Request::post(format!("{INTERNAL}{path}"))
             .header(header::HOST, "localhost")
             .header(header::CONTENT_TYPE, "application/json")
-            .header(header::AUTHORIZATION, format!("Bearer {}", self.secret))
+            .header(header::AUTHORIZATION, format!("Bearer {secret}"))
             .header("x-ferry-request", "1");
-        if matches!(path, "/register" | "/tokens" | "/remove") && !self.operator_secret.is_empty() {
-            request = request.header("x-ferry-local-operator", self.operator_secret.as_str());
+        if matches!(path, "/register" | "/tokens" | "/remove") && !operator_secret.is_empty() {
+            request = request.header("x-ferry-local-operator", operator_secret);
         }
         let request = request.body(body)?;
         self.ask(request).await
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) async fn verify_rotated_master(
+        &self,
+        node: &super::node::Node,
+        old: &str,
+    ) -> anyhow::Result<()> {
+        use ferry_protocol::cluster::members::{Sync, Synced, internal_secret};
+        let proof = signed_call(
+            node,
+            "/sync",
+            &Sync {
+                id: node.id.clone(),
+                paths: node
+                    .members
+                    .active
+                    .iter()
+                    .find(|member| member.id == node.id)
+                    .map(|member| member.paths.clone())
+                    .unwrap_or_default(),
+                version: 0,
+            },
+        )?;
+        let current: Synced = self.call("/sync", &proof).await?;
+        anyhow::ensure!(
+            matches!(current, Synced::Members(_)),
+            "{}",
+            super::recovery::message("runner.rotationIdentity")
+        );
+        let refused = self
+            .call_with::<_, Synced>("/sync", &proof, &internal_secret(old), "")
+            .await
+            .err()
+            .and_then(|error| error.downcast::<Failed>().ok());
+        anyhow::ensure!(
+            refused.is_some_and(|error| error.status == 404),
+            "{}",
+            super::recovery::message("runner.rotationIdentity")
+        );
+        Ok(())
     }
 
     pub(super) async fn call_as<A: DeserializeOwned>(
@@ -193,17 +258,7 @@ impl Upstream {
         path: &str,
         body: &impl Serialize,
     ) -> anyhow::Result<A> {
-        let mut proof = SignedCall {
-            id: node.id.clone(),
-            sent_at: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)?
-                .as_millis()
-                .try_into()?,
-            payload: ferry_protocol::cluster::Secret(serde_json::to_string(body)?),
-            signature: String::new(),
-        };
-        proof.signature = certificates::sign(&node.certificates.node_key, &proof.message(path))?;
-        self.call(path, &proof).await
+        self.call(path, &signed_call(node, path, body)?).await
     }
 
     async fn ask<A: DeserializeOwned>(&self, request: Request<Full<Bytes>>) -> anyhow::Result<A> {

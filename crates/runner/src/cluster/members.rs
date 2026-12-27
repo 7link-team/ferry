@@ -126,8 +126,8 @@ async fn step(store: &Store, server: &Upstream, peers: &Peers) -> anyhow::Result
                 .iter()
                 .find(|member| member.id == node.id)
                 .and_then(|member| member.host_id.clone());
+            store.refresh_share(&node, host, sent);
             store.update_members(members)?;
-            store.update_share(host, sent);
         }
         // The host with the database cannot be removed; it is unknown to a
         // database that was restored from before it had registered.

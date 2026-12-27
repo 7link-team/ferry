@@ -229,6 +229,30 @@ async fn an_unready_role_takes_every_role_back_from_every_stop() {
 }
 
 #[tokio::test]
+async fn a_cutover_with_revoked_credentials_only_resumes_forward() {
+    let lab = Lab::deployed().await;
+    let mut target = grown(plan(2));
+    target.ready_timeout_seconds = 1;
+    let host = lab.host.clone();
+    host.with(|world| world.broken = Some(("ferry", 2)));
+    lab.life(|cluster| async move {
+        cluster.submit_plan(target, false).await;
+        cluster.settled().await;
+        let (status, _) = cluster.status().await;
+        assert_eq!(status.phase, Some(Phase::Failed));
+        assert_eq!(status.committed_generation, None);
+        assert!(cluster.rollback().await.1.is_err());
+
+        host.with(|world| world.broken = None);
+        cluster.resume().await.1.unwrap();
+        cluster.settled().await;
+        let (status, _) = cluster.status().await;
+        assert_eq!(status.committed_generation, Some(2));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_failed_first_deployment_is_left_in_place_and_can_be_resumed() {
     let lab = Lab::new();
     lab.host.with(|world| world.broken = Some(("entry", 1)));

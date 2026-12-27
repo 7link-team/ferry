@@ -94,7 +94,7 @@ pub(crate) async fn download(
         .ok_or_else(gone)?;
     let claims: Claims = s
         .vault
-        .open_secret(&sealed, AAD)
+        .open_proof(&sealed, AAD)
         .ok()
         .and_then(|plain| serde_json::from_str(&plain).ok())
         .ok_or_else(gone)?;

@@ -29,7 +29,7 @@ mod oauth;
 mod provider;
 
 pub use provider::ensure_fresh;
-pub(crate) use provider::{MonitorAccess, OAuthSettings};
+pub(crate) use provider::{MonitorAccess, OAuthSettings, SETTINGS_AAD};
 // Keep the existing request and response types available at the domain entry point.
 pub(crate) use connection::owned_connection;
 pub(crate) use connection::repository_api_access;
@@ -64,7 +64,7 @@ use provider::{
 fn hash(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
 }
-fn connection_aad(workspace: Id, id: Id) -> String {
+pub(crate) fn connection_aad(workspace: Id, id: Id) -> String {
     format!("repository-refresh:{workspace}:{id}")
 }
 #[derive(Deserialize)]

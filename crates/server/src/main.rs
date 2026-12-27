@@ -174,10 +174,7 @@ impl Config {
                     .is_some_and(|id| !id.is_empty()),
                 "FERRY_CLUSTER_LINK requires FERRY_CLUSTER_MEMBER"
             );
-            anyhow::ensure!(
-                master_key,
-                "cluster mode requires a shared FERRY_MASTER_KEY"
-            );
+            anyhow::ensure!(master_key, "cluster mode requires a shared Vault key");
         }
         Ok(())
     }
@@ -239,7 +236,16 @@ enum AdminCommand {
     /// 重置账号密码：新密码从标准输入读取一行，并使该账号所有会话失效。
     ResetPassword { email: String },
     /// 重置管理员的密码和二次验证，并退出全部会话。
-    RecoverAdministrator { email: String },
+    RecoverAdministrator {
+        email: String,
+        #[arg(long, hide = true)]
+        machine_name: Option<String>,
+    },
+    #[command(hide = true)]
+    RotateClusterSecrets {
+        #[arg(long)]
+        input: PathBuf,
+    },
     /// 只升级数据库然后退出，供集群在启动副本前执行。
     Migrate {
         /// 仅 MySQL：接管由指定进程留下的未完成升级。
@@ -301,9 +307,9 @@ async fn main() -> anyhow::Result<()> {
     if let Some(Command::Admin(command)) = cfg.command.take() {
         return admin(&cfg, command).await;
     }
-    cfg.validate_cluster_options(
-        std::env::var("FERRY_MASTER_KEY").is_ok_and(|key| !key.is_empty()),
-    )?;
+    let keys = vault::KeySources::read()?;
+    let shared_key = keys.current().is_some();
+    cfg.validate_cluster_options(shared_key)?;
     anyhow::ensure!(
         !artifact_store::cluster_selected() || cfg.cluster_link.is_some(),
         "cluster file storage requires Direct"
@@ -318,6 +324,7 @@ async fn main() -> anyhow::Result<()> {
         cfg.cluster_member
             .as_deref()
             .is_some_and(|id| !id.is_empty()),
+        keys.current(),
     )?;
     let lock = std::fs::OpenOptions::new()
         .create(true)
@@ -359,7 +366,7 @@ async fn main() -> anyhow::Result<()> {
                 || cfg.cluster_link.is_some(),
         )?;
     }
-    let vault = vault::Vault::open(&cfg.data_dir, cfg.server_mode)?;
+    let vault = vault::Vault::open_with(&cfg.data_dir, cfg.server_mode, keys)?;
     let listener = tokio::net::TcpListener::bind(cfg.bind).await?;
     let worker = Arc::new(
         worker::Worker::allocate(&db, &instance_id)
@@ -439,10 +446,7 @@ async fn main() -> anyhow::Result<()> {
                 cfg.database_url.is_some(),
                 "cluster mode requires a shared database URL"
             );
-            anyhow::ensure!(
-                std::env::var("FERRY_MASTER_KEY").is_ok_and(|key| !key.is_empty()),
-                "cluster mode requires a shared FERRY_MASTER_KEY"
-            );
+            anyhow::ensure!(shared_key, "cluster mode requires a shared Vault key");
             Some(
                 cluster::Cluster::connect_with_options(
                     url,
@@ -1045,7 +1049,7 @@ async fn connect(cfg: &Config) -> anyhow::Result<sea_orm::DatabaseConnection> {
 /// Operator commands share the database and master key with the server but
 /// start no HTTP listener or background work, so they run beside it.
 async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
-    let (email, recover) = match command {
+    let account_or_rotation = match command {
         AdminCommand::Backup {
             target,
             control,
@@ -1115,12 +1119,17 @@ async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
             println!("{}", manifest.report());
             return Ok(());
         }
-        AdminCommand::ResetPassword { email } => (email, false),
-        AdminCommand::RecoverAdministrator { email } => (email, true),
+        command @ AdminCommand::ResetPassword { .. } => command,
+        command @ (AdminCommand::RecoverAdministrator { .. }
+        | AdminCommand::RotateClusterSecrets { .. }) => {
+            accounts::admin_cli::require_local_root()?;
+            command
+        }
         AdminCommand::Migrate {
             take_over,
             confirm_stopped,
         } => {
+            vault::KeySources::read()?;
             let db = connect(cfg).await?;
             let request = take_over.map(|owner| schema::TakeOver {
                 owner,
@@ -1156,8 +1165,14 @@ async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
         }
     };
     let mut password = String::new();
-    std::io::stdin().read_line(&mut password)?;
-    let password = password.trim_end_matches(['\r', '\n']).to_owned();
+    if !matches!(
+        &account_or_rotation,
+        AdminCommand::RotateClusterSecrets { .. }
+    ) {
+        std::io::stdin().read_line(&mut password)?;
+    }
+    let password = password.trim_end_matches(['\r', '\n']);
+    let vault = vault::Vault::open(&cfg.data_dir, cfg.server_mode)?;
     let db = connect(cfg).await?;
     let _database_in_use = schema::hold(&db).await?;
     let instance_id = instance_id(&cfg.data_dir)?;
@@ -1188,20 +1203,51 @@ async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
         server_mode: cfg.server_mode,
         secure_cookie: cfg.secure_cookie,
         bind: cfg.bind,
-        vault: vault::Vault::open(&cfg.data_dir, cfg.server_mode)?,
+        vault,
         ids: worker.generator.clone(),
     });
+    if let AdminCommand::RotateClusterSecrets { input } = &account_or_rotation {
+        let result = async {
+            let rotation = serde_json::from_slice(&std::fs::read(input)?)?;
+            members::rotation::apply(&s, rotation).await
+        }
+        .await;
+        worker.release(&db).await?;
+        println!("{}", result?);
+        return Ok(());
+    }
+    let recovering = matches!(
+        &account_or_rotation,
+        AdminCommand::RecoverAdministrator { .. }
+    );
     let outcome = accounts::sessions::RESET
         .scope((s.clone(), true), async {
-            if recover {
-                accounts::admin_cli::recover_administrator(&s, &email, &password).await
-            } else {
-                accounts::admin_cli::reset_password(&s, &email, &password).await
+            match account_or_rotation {
+                AdminCommand::RecoverAdministrator {
+                    email,
+                    machine_name,
+                } => {
+                    let machine_name = machine_name.unwrap_or_else(worker::hostname);
+                    accounts::admin_cli::recover_administrator(&s, &email, password, &machine_name)
+                        .await
+                }
+                AdminCommand::ResetPassword { email } => {
+                    accounts::admin_cli::reset_password(&s, &email, password).await
+                }
+                _ => unreachable!(),
             }
         })
         .await;
     worker.release(&db).await?;
     match outcome.map_err(|error| anyhow::anyhow!("{}", error.1))? {
+        accounts::admin_cli::Outcome::Reset if recovering => {
+            println!("{}", i18n::message("runner.recoverAdminDone"));
+            Ok(())
+        }
+        accounts::admin_cli::Outcome::NoSuchUser if recovering => {
+            eprintln!("{}", i18n::message("runner.recoverAdminMissing"));
+            std::process::exit(2);
+        }
         accounts::admin_cli::Outcome::Reset => {
             println!("密码已重置，该账号的所有登录会话已失效。");
             Ok(())

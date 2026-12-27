@@ -91,6 +91,23 @@ pub(super) fn create(cluster_id: &str, names: Vec<String>) -> anyhow::Result<Cer
 }
 
 impl Certificates {
+    #[cfg(target_os = "linux")]
+    pub(super) fn verify_rotation(&self, previous: &str) -> anyhow::Result<()> {
+        let verifier =
+            WebPkiClientVerifier::builder_with_provider(roots(der(&self.ca)?)?, provider())
+                .build()?;
+        let now = UnixTime::now();
+        verifier.verify_client_cert(&der(&self.node)?, &[], now)?;
+        ensure!(
+            verifier
+                .verify_client_cert(&der(previous)?, &[], now)
+                .is_err(),
+            "{}",
+            super::recovery::message("runner.rotationIdentity")
+        );
+        Ok(())
+    }
+
     pub(super) fn public_key(&self) -> anyhow::Result<String> {
         certificates::public_key(&self.node_key)
     }

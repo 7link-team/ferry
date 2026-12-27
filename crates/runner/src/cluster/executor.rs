@@ -94,9 +94,9 @@ impl<H: Host> Executor<H> {
                     let (reply, asked) = command.split();
                     (reply, Err(anyhow!(unusable.clone().unwrap())), asked)
                 }
-                Command::Plan(plan, reply) => {
+                Command::Plan(plan, allow_rollback, reply) => {
                     let asked = (plan.cluster_id.clone(), plan.generation);
-                    (reply, self.accept(*plan).await, Some(asked))
+                    (reply, self.accept(*plan, allow_rollback).await, Some(asked))
                 }
                 Command::Status(reply) => {
                     self.probe().await;
@@ -139,7 +139,7 @@ impl<H: Host> Executor<H> {
         self.journal.as_ref().expect("only used with a plan")
     }
 
-    async fn accept(&mut self, plan: Plan) -> anyhow::Result<()> {
+    async fn accept(&mut self, plan: Plan, allow_rollback: bool) -> anyhow::Result<()> {
         plan.validate()?;
         let next = match &self.journal {
             None => {
@@ -174,6 +174,7 @@ impl<H: Host> Executor<H> {
                 Journal {
                     names: journal.names.iter().cloned().chain(names(&plan)).collect(),
                     current: Stage::after(plan, journal.committed.as_ref()),
+                    committed: journal.committed.clone().filter(|_| allow_rollback),
                     phase: Phase::Applying,
                     error: None,
                     ..journal.clone()

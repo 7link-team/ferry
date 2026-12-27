@@ -84,12 +84,40 @@ const PULL: Duration = Duration::from_secs(3600);
 const PROBE: Duration = Duration::from_secs(5);
 
 pub(super) async fn docker(args: &[impl AsRef<OsStr>], limit: Duration) -> anyhow::Result<String> {
+    docker_input(args, limit, None).await
+}
+
+pub(super) async fn docker_input(
+    args: &[impl AsRef<OsStr>],
+    limit: Duration,
+    input: Option<&[u8]>,
+) -> anyhow::Result<String> {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+
     let action = args[0].as_ref().to_string_lossy().into_owned();
-    let output = tokio::process::Command::new("docker")
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
+    let output = async {
+        let mut child = tokio::process::Command::new("docker")
+            .args(args)
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let stdin = child.stdin.take();
+        let write = async {
+            if let (Some(mut stdin), Some(bytes)) = (stdin, input) {
+                // Docker may reject the command before it reads any stdin.
+                let _ = stdin.write_all(bytes).await;
+            }
+        };
+        let (output, ()) = tokio::join!(child.wait_with_output(), write);
+        output
+    };
     let output = tokio::time::timeout(limit, output)
         .await
         .with_context(|| format!("docker {action} 超过 {}s 未完成", limit.as_secs()))?
@@ -352,9 +380,8 @@ impl Host for Docker {
 
     #[cfg(target_os = "linux")]
     async fn primary_sql(&self, sql: &str) -> Answer<String> {
-        // The existing primary has POSTGRES_PASSWORD. Its value never appears in an exec argument.
-        let shell = r#"export PGPASSWORD="$POSTGRES_PASSWORD"
-exec psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d postgres"#;
+        let shell =
+            "exec psql -XAtqw -h /var/run/postgresql -v ON_ERROR_STOP=1 -U postgres -d postgres";
         let name = container::name(super::database::ROLE);
         private_exec(&name, shell, sql).await
     }
@@ -444,7 +471,7 @@ fi"#;
 }
 
 #[cfg(target_os = "linux")]
-async fn private_exec(name: &str, shell: &str, input: &str) -> Answer<String> {
+pub(super) async fn private_exec(name: &str, shell: &str, input: &str) -> Answer<String> {
     use std::process::Stdio;
     use tokio::io::AsyncWriteExt;
     let call = async {

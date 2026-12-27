@@ -23,6 +23,8 @@ mod preflight;
 mod recovery;
 #[cfg(target_os = "linux")]
 mod replica;
+#[cfg(target_os = "linux")]
+mod rotation;
 
 use ferry_protocol::cluster::{Phase, Plan, Refusal, Status};
 use std::{
@@ -38,7 +40,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 type Reply = oneshot::Sender<(Status, Result<(), String>)>;
 
 enum Command {
-    Plan(Box<Plan>, Reply),
+    Plan(Box<Plan>, bool, Reply),
     Status(Reply),
     Resume(Reply),
     Rollback(Reply),
@@ -48,7 +50,7 @@ impl Command {
     /// Where to answer, and which plan the answer is about.
     fn split(self) -> (Reply, Option<(String, u64)>) {
         match self {
-            Self::Plan(plan, reply) => (reply, Some((plan.cluster_id, plan.generation))),
+            Self::Plan(plan, _, reply) => (reply, Some((plan.cluster_id, plan.generation))),
             Self::Status(reply) | Self::Resume(reply) | Self::Rollback(reply) => (reply, None),
         }
     }
@@ -175,12 +177,8 @@ impl Cluster {
         self.node.is_some()
     }
 
-    pub(crate) fn shared_host(&self) -> Option<String> {
-        self.share_grant().map(|(host, _)| host)
-    }
-
-    pub(crate) fn share_grant(&self) -> Option<(String, tokio::time::Instant)> {
-        self.node.as_ref().and_then(|node| node.share_grant())
+    pub(crate) fn watch_share(&self) -> Option<watch::Receiver<Option<ShareGrant>>> {
+        self.node.as_ref().map(|node| node.watch_share())
     }
 
     /// The plan the host has last taken on.
@@ -191,6 +189,10 @@ impl Cluster {
     /// Takes on a plan, or reports about it if it is the current one. A plan
     /// that is not taken on comes back as `refused`.
     pub(crate) async fn plan(&self, plan: Plan) -> Status {
+        self.submit_plan(plan, true).await
+    }
+
+    async fn submit_plan(&self, plan: Plan, allow_rollback: bool) -> Status {
         let (cluster_id, generation) = (plan.cluster_id.clone(), plan.generation);
         let refuse = |mut status: Status, reason: &str| {
             status.refused = Some(Refusal {
@@ -209,7 +211,9 @@ impl Cluster {
                 refuse(view.status, "上一个计划仍在执行")
             };
         }
-        let answer = self.ask(|reply| Command::Plan(Box::new(plan), reply)).await;
+        let answer = self
+            .ask(|reply| Command::Plan(Box::new(plan), allow_rollback, reply))
+            .await;
         answer.map_or_else(
             |reason| refuse(self.shared.status(), &reason),
             |(status, _)| status,
@@ -243,6 +247,13 @@ impl Cluster {
             let _ = view.wait_for(|view| view.loaded && !view.busy()).await;
         }
     }
+}
+
+#[derive(Clone)]
+pub(crate) struct ShareGrant {
+    pub(crate) host: String,
+    pub(crate) expires: tokio::time::Instant,
+    pub(crate) identity: Arc<()>,
 }
 
 /// For local commands, which arrive over a Unix socket.
@@ -313,12 +324,12 @@ fn own_node(dir: &Path) -> anyhow::Result<Option<Arc<node::Store>>> {
         return Ok(None);
     };
     let node = store.get();
-    crate::transport::own_server(
-        &node.arguments.local_url(),
-        node.local_entry(),
-        node.certificates.client()?,
-    )?;
-    Ok(Some(Arc::new(store)))
+    let store = Arc::new(store);
+    let trust = Arc::clone(&store);
+    crate::transport::own_server(&node.arguments.local_url(), node.local_entry(), move || {
+        trust.get().certificates.client()
+    })?;
+    Ok(Some(store))
 }
 
 async fn serve(

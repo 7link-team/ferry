@@ -37,19 +37,26 @@ pub(super) fn ws_url(base: &str, path: &str) -> anyhow::Result<String> {
 struct OwnServer {
     prefix: String,
     address: std::net::SocketAddr,
-    tls: std::sync::Arc<tokio_rustls::rustls::ClientConfig>,
+    tls: Box<
+        dyn Fn() -> anyhow::Result<std::sync::Arc<tokio_rustls::rustls::ClientConfig>>
+            + Send
+            + Sync,
+    >,
 }
 static OWN_SERVER: std::sync::OnceLock<OwnServer> = std::sync::OnceLock::new();
 
 pub(crate) fn own_server(
     base: &str,
     address: std::net::SocketAddr,
-    tls: std::sync::Arc<tokio_rustls::rustls::ClientConfig>,
+    tls: impl Fn() -> anyhow::Result<std::sync::Arc<tokio_rustls::rustls::ClientConfig>>
+    + Send
+    + Sync
+    + 'static,
 ) -> anyhow::Result<()> {
     let _ = OWN_SERVER.set(OwnServer {
         prefix: ws_url(base, "/")?,
         address,
-        tls,
+        tls: Box::new(tls),
     });
     Ok(())
 }
@@ -91,7 +98,7 @@ pub(super) async fn dial_with_policy(
             .await
             .with_context(|| format!("无法连接 {}", own.address))?;
         stream.set_nodelay(true)?;
-        let connector = tokio_tungstenite::Connector::Rustls(own.tls.clone());
+        let connector = tokio_tungstenite::Connector::Rustls((own.tls)()?);
         let (socket, _) = tokio_tungstenite::client_async_tls_with_config(
             url,
             stream,

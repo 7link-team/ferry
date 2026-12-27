@@ -8,9 +8,8 @@
 //! credential row into another — or into another workspace's row — would still
 //! decrypt. With it, a moved ciphertext fails to open.
 //!
-//! The master key comes from `FERRY_MASTER_KEY` (Docker) or a 0600 file in the
-//! data directory (desktop). A deployment that configures neither is refused
-//! at startup rather than quietly storing secrets in the clear.
+//! The master key comes from a mounted file, `FERRY_MASTER_KEY`, or the
+//! private key file in the data directory.
 //!
 //! Rotation is a key ring, not a re-encryption pass: set the new key and list
 //! the old ones in `FERRY_MASTER_KEY_PREVIOUS` (comma-separated). New values
@@ -22,7 +21,10 @@
 // destroying its key; nothing needs that yet. Add the layer when workspace
 // deletion has to be provably irreversible.
 
-use crate::error::{ApiError, Result};
+use crate::{
+    error::{ApiError, Result},
+    i18n::{self, Message},
+};
 use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,
     aead::{Aead, KeyInit, Payload},
@@ -62,6 +64,88 @@ fn previous_keys(raw: &str) -> anyhow::Result<Vec<[u8; KEY_BYTES]>> {
         .collect()
 }
 
+pub(crate) struct KeySources {
+    current: Option<String>,
+    previous: Vec<[u8; KEY_BYTES]>,
+}
+
+impl KeySources {
+    pub(crate) fn read() -> anyhow::Result<Self> {
+        let (env, file) = configured_sources("FERRY_MASTER_KEY", "FERRY_MASTER_KEY_FILE")?;
+        let current = merge_sources(env, file, |key| {
+            anyhow::ensure!(
+                key.len() == KEY_BYTES * 2 && key.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                key_source_error("vault.keySourceInvalid", "FERRY_MASTER_KEY")
+            );
+            Ok(key.to_ascii_lowercase())
+        })?;
+        let (env, file) = configured_sources(
+            "FERRY_MASTER_KEY_PREVIOUS",
+            "FERRY_MASTER_KEY_PREVIOUS_FILE",
+        )?;
+        let previous = merge_sources(env, file, previous_keys)?.unwrap_or_default();
+        Ok(Self { current, previous })
+    }
+
+    pub(crate) fn current(&self) -> Option<&str> {
+        self.current.as_deref()
+    }
+}
+
+fn configured_sources(env: &str, file: &str) -> anyhow::Result<(Option<String>, Option<String>)> {
+    let env = match std::env::var(env) {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(error.into()),
+    };
+    let file = std::env::var_os(file)
+        .map(|path| read_key_file(Path::new(&path), file))
+        .transpose()?;
+    Ok((env, file))
+}
+
+fn read_key_file(path: &Path, setting: &str) -> anyhow::Result<String> {
+    use anyhow::Context as _;
+    use std::io::Read as _;
+    let mut input = std::fs::File::open(path).with_context(|| format!("cannot open {setting}"))?;
+    let meta = input.metadata()?;
+    anyhow::ensure!(
+        meta.is_file(),
+        key_source_error("vault.keySourceFileMode", setting)
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        anyhow::ensure!(
+            meta.permissions().mode() & 0o7777 == 0o600,
+            key_source_error("vault.keySourceFileMode", setting)
+        );
+    }
+    let mut value = String::new();
+    input.read_to_string(&mut value)?;
+    Ok(value)
+}
+
+fn key_source_error(key: &'static str, setting: &str) -> String {
+    i18n::render(
+        i18n::current_locale(),
+        &Message::new(key).with("setting", setting),
+    )
+}
+
+fn merge_sources<T: PartialEq>(
+    env: Option<String>,
+    file: Option<String>,
+    parse: impl Fn(&str) -> anyhow::Result<T>,
+) -> anyhow::Result<Option<T>> {
+    let env = env.as_deref().map(str::trim).map(&parse).transpose()?;
+    let file = file.as_deref().map(str::trim).map(parse).transpose()?;
+    if let (Some(env), Some(file)) = (&env, &file) {
+        anyhow::ensure!(env == file, i18n::message("vault.keySourceConflict"));
+    }
+    Ok(file.or(env))
+}
+
 impl Vault {
     pub(crate) fn key_ids(&self) -> Vec<String> {
         use sha2::{Digest, Sha256};
@@ -74,7 +158,7 @@ impl Vault {
         ids
     }
 
-    /// `FERRY_MASTER_KEY` wins; otherwise a key file in the data directory,
+    /// An explicitly configured key wins; otherwise a key file in the data directory,
     /// generated on first run.
     ///
     /// Generating it is safe in every deployment because the key lands beside
@@ -88,29 +172,27 @@ impl Vault {
     /// Supplying `FERRY_MASTER_KEY` is still the better operational choice: it
     /// keeps the key out of the backup that contains the ciphertext.
     pub fn open(data_dir: &Path, server_mode: bool) -> anyhow::Result<Self> {
-        let previous =
-            previous_keys(&std::env::var("FERRY_MASTER_KEY_PREVIOUS").unwrap_or_default())?;
-        let mut vault = Self::open_current(data_dir, server_mode)?;
-        vault.previous = previous;
+        Self::open_with(data_dir, server_mode, KeySources::read()?)
+    }
+
+    pub(crate) fn open_with(
+        data_dir: &Path,
+        server_mode: bool,
+        sources: KeySources,
+    ) -> anyhow::Result<Self> {
+        let mut vault = Self::open_current(data_dir, server_mode, sources.current())?;
+        vault.previous = sources.previous;
         Ok(vault)
     }
 
-    fn open_current(data_dir: &Path, server_mode: bool) -> anyhow::Result<Self> {
-        if let Ok(configured) = std::env::var("FERRY_MASTER_KEY") {
-            let raw = configured.trim();
-            anyhow::ensure!(
-                !raw.is_empty(),
-                "FERRY_MASTER_KEY 为空。请用 `openssl rand -hex 32` 生成一个 64 位十六进制密钥。"
-            );
-            let bytes = hex::decode(raw).map_err(|_| {
-                anyhow::anyhow!("FERRY_MASTER_KEY 必须是 64 位十六进制字符（32 字节）。")
-            })?;
-            let key: [u8; KEY_BYTES] = bytes.as_slice().try_into().map_err(|_| {
-                anyhow::anyhow!(
-                    "FERRY_MASTER_KEY 必须是 32 字节，当前为 {} 字节。",
-                    bytes.len()
-                )
-            })?;
+    fn open_current(
+        data_dir: &Path,
+        server_mode: bool,
+        configured: Option<&str>,
+    ) -> anyhow::Result<Self> {
+        if let Some(configured) = configured {
+            let mut key = [0; KEY_BYTES];
+            hex::decode_to_slice(configured, &mut key)?;
             return Ok(Self::current(key));
         }
 
@@ -187,21 +269,27 @@ impl Vault {
     }
 
     pub fn open_secret(&self, stored: &str, aad: &str) -> Result<String> {
-        String::from_utf8(self.open_bytes(stored, aad)?).map_err(|_| {
-            ApiError::localized(
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                crate::i18n::Message::new("vault.decryptionFailed"),
-            )
-        })
+        decode_text(self.open_bytes(stored, aad)?)
+    }
+
+    pub(crate) fn open_proof(&self, stored: &str, aad: &str) -> Result<String> {
+        if crate::node::is_cluster_machine() {
+            decode_text(self.open_with_previous(stored, aad, &[])?)
+        } else {
+            self.open_secret(stored, aad)
+        }
     }
 
     pub(crate) fn open_bytes(&self, stored: &str, aad: &str) -> Result<Vec<u8>> {
-        let broken = || {
-            ApiError::localized(
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                crate::i18n::Message::new("vault.decryptionFailed"),
-            )
-        };
+        self.open_with_previous(stored, aad, &self.previous)
+    }
+
+    fn open_with_previous(
+        &self,
+        stored: &str,
+        aad: &str,
+        previous: &[[u8; KEY_BYTES]],
+    ) -> Result<Vec<u8>> {
         let mut parts = stored.splitn(3, '.');
         let version = parts.next().unwrap_or_default();
         let (Some(nonce), Some(body)) = (parts.next(), parts.next()) else {
@@ -217,7 +305,7 @@ impl Vault {
         }
         let nonce = XNonce::from(<[u8; NONCE_BYTES]>::try_from(&nonce[..]).map_err(|_| broken())?);
         std::iter::once(&self.key)
-            .chain(&self.previous)
+            .chain(previous)
             .find_map(|key| {
                 XChaCha20Poly1305::new(key.into())
                     .decrypt(
@@ -233,6 +321,17 @@ impl Vault {
             // failure here on purpose: the response must not say which.
             .ok_or_else(broken)
     }
+}
+
+fn broken() -> ApiError {
+    ApiError::localized(
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        crate::i18n::Message::new("vault.decryptionFailed"),
+    )
+}
+
+fn decode_text(bytes: Vec<u8>) -> Result<String> {
+    String::from_utf8(bytes).map_err(|_| broken())
 }
 
 /// The identity a secret is bound to. Changing the shape invalidates existing
@@ -385,6 +484,80 @@ mod tests {
             v.open_secret(&sealed, "ws/credentials/c1").unwrap(),
             "hunter2-correct-horse"
         );
+    }
+
+    #[test]
+    fn mounted_and_environment_sources_must_agree() {
+        let key = hex::encode([1u8; KEY_BYTES]);
+        let old = hex::encode([2u8; KEY_BYTES]);
+        assert_eq!(
+            merge_sources(Some(key.clone()), Some(format!("{key}\n")), previous_keys).unwrap(),
+            Some(vec![[1; KEY_BYTES]]),
+        );
+        assert!(
+            merge_sources(
+                Some(key.clone()),
+                Some(format!("{key},{old}")),
+                previous_keys,
+            )
+            .is_err()
+        );
+        assert_eq!(
+            merge_sources(None, Some(old), previous_keys).unwrap(),
+            Some(vec![[2; KEY_BYTES]]),
+        );
+    }
+
+    #[tokio::test]
+    async fn old_keys_can_read_rows_but_cannot_authenticate_cluster_requests() {
+        let old = vault();
+        let current = Vault {
+            key: [8; KEY_BYTES],
+            previous: vec![old.key],
+        };
+        let old_ciphertext = old.seal("proof", "platform/reauth").unwrap();
+        assert_eq!(
+            current
+                .open_secret(&old_ciphertext, "platform/reauth")
+                .unwrap(),
+            "proof"
+        );
+        assert!(
+            current
+                .open_proof(&old_ciphertext, "platform/reauth")
+                .is_ok()
+        );
+        let new_ciphertext = current.seal("proof", "platform/reauth").unwrap();
+        crate::node::TEST_CLUSTER_MACHINE
+            .scope((), async {
+                assert!(
+                    current
+                        .open_proof(&old_ciphertext, "platform/reauth")
+                        .is_err()
+                );
+                assert_eq!(
+                    current
+                        .open_proof(&new_ciphertext, "platform/reauth")
+                        .unwrap(),
+                    "proof"
+                );
+            })
+            .await;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mounted_secret_reader_requires_private_permissions() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mounted = tempfile::NamedTempFile::new().unwrap();
+        let key = hex::encode([3u8; KEY_BYTES]);
+        std::fs::write(mounted.path(), &key).unwrap();
+        assert_eq!(
+            read_key_file(mounted.path(), "FERRY_MASTER_KEY_FILE").unwrap(),
+            key
+        );
+        std::fs::set_permissions(mounted.path(), std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(read_key_file(mounted.path(), "FERRY_MASTER_KEY_FILE").is_err());
     }
 
     #[test]

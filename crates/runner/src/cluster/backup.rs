@@ -2,7 +2,7 @@
 
 use super::{
     container, database,
-    host::{Docker, Host, docker},
+    host::{Docker, Host, docker, docker_input},
     journal::{self, Journal, Stage, Volume},
     node::{self, Arguments, Node, Store},
     recovery,
@@ -315,8 +315,6 @@ fn restricted(args: &mut Vec<String>, memory: &str) {
     ]));
 }
 
-// The values in this file are generated hex keys and a locally constructed URL.
-// The shell exports them inside the one-shot without putting them in Config.Env.
 fn admin_env(
     control: &Path,
     keys: Option<(&str, &[String])>,
@@ -329,11 +327,10 @@ fn admin_env(
             valid(current) && previous.iter().all(|key| valid(key)),
             "主密钥格式无效"
         );
-        scripts.push_str(&format!("export FERRY_MASTER_KEY={current}\n"));
-        scripts.push_str(&format!(
-            "export FERRY_MASTER_KEY_PREVIOUS={}\n",
-            previous.join(",")
-        ));
+        private_file(control, "master.key", current.as_bytes())?;
+        private_file(control, "master.previous", previous.join(",").as_bytes())?;
+        scripts.push_str("export FERRY_MASTER_KEY_FILE=/control/master.key\n");
+        scripts.push_str("export FERRY_MASTER_KEY_PREVIOUS_FILE=/control/master.previous\n");
     }
     if let Some(password) = password {
         ensure!(
@@ -346,6 +343,133 @@ fn admin_env(
         scripts.push_str(&format!("export PGPASSWORD={password}\n"));
     }
     private_file(control, "env", scripts.as_bytes())
+}
+
+pub(super) async fn one_shot_admin(
+    dir: &Path,
+    image: &str,
+    keys: (&str, &[String]),
+    database_password: &str,
+    operation: &[&str],
+    input: &[u8],
+    rotation: bool,
+) -> anyhow::Result<String> {
+    let suffix = if rotation {
+        "rotate-secrets"
+    } else {
+        "recover-admin"
+    };
+    let name = format!("ferry-cluster-{suffix}");
+    let valid = |secret: &str| secret.len() == 64 && secret.bytes().all(|b| b.is_ascii_hexdigit());
+    ensure!(
+        valid(keys.0) && keys.1.iter().all(|key| valid(key)) && valid(database_password),
+        recovery::message("runner.rotationIdentity")
+    );
+    let mut stdin = zeroize::Zeroizing::new(
+        format!("{}\n{}\n{database_password}\n", keys.0, keys.1.join(",")).into_bytes(),
+    );
+    stdin.extend_from_slice(input);
+    let primary = container::name(database::ROLE);
+    let host = Docker::new(dir, &dir.join("sockets"))?;
+    let cluster = Store::load(dir)?
+        .context(recovery::message("runner.recoveryNode"))?
+        .get();
+    ensure!(
+        host.container(&primary).await?.is_some_and(|container| {
+            container.running
+                && container.cluster_id.as_deref() == Some(cluster.cluster_id.as_str())
+        }),
+        recovery::message("runner.recoverAdminDatabaseHost")
+    );
+    let address = host.address(&primary).await?;
+    if rotation && let Some(found) = host.container(&name).await? {
+        ensure!(
+            found.cluster_id.as_deref() == Some(cluster.cluster_id.as_str()),
+            recovery::message("runner.rotationIdentity")
+        );
+        remove(&host, &name).await?;
+    }
+    let mut args = one_shot(&name, &format!("container:{primary}"));
+    let script = r#"
+umask 077
+IFS= read -r master
+IFS= read -r previous
+IFS= read -r password
+printf '%s' "$master" >/data/master.key
+printf '%s' "$previous" >/data/master.previous
+export FERRY_MASTER_KEY_FILE=/data/master.key
+export FERRY_MASTER_KEY_PREVIOUS_FILE=/data/master.previous
+export FERRY_DATABASE_URL="postgres://ferry:$password@$1/ferry"
+shift
+exec /usr/local/bin/ferry-server admin "$@"
+"#;
+    args.extend(command(&[
+        "-i",
+        "--label",
+        &format!("{}={}", container::LABEL_CLUSTER, cluster.cluster_id),
+        "--tmpfs",
+        "/data:rw,size=8m",
+        "--entrypoint",
+        "/bin/sh",
+        image,
+        "-ec",
+        script,
+        "admin",
+        &address.to_string(),
+    ]));
+    args.extend(command(operation));
+    let result = docker_input(
+        &args,
+        if rotation { LONG } else { QUICK },
+        Some(stdin.as_slice()),
+    )
+    .await;
+    if rotation
+        && result.is_err()
+        && host.container(&name).await.is_ok_and(|found| {
+            found.is_some_and(|found| {
+                found.cluster_id.as_deref() == Some(cluster.cluster_id.as_str())
+            })
+        })
+    {
+        if let Err(error) = remove(&host, &name).await {
+            tracing::warn!(%error, "failed to remove the one-shot admin container");
+        }
+    }
+    result
+}
+
+pub(super) async fn recover_admin(
+    dir: &Path,
+    email: &str,
+    password: &[u8],
+) -> anyhow::Result<String> {
+    ensure!(
+        !super::rotation::pending(dir),
+        recovery::message("runner.rotationPending")
+    );
+    let store = Store::load(dir)?.context(recovery::message("runner.recoverAdminDatabaseHost"))?;
+    let node = store.get();
+    ensure!(
+        node.role == ferry_protocol::cluster::members::MemberRole::Database && !node.removed,
+        recovery::message("runner.recoverAdminDatabaseHost")
+    );
+    one_shot_admin(
+        dir,
+        &store.image()?.pinned,
+        (&node.master_key, &node.previous_master_keys),
+        &node.database_password,
+        &[
+            "recover-administrator",
+            "--machine-name",
+            &node.host_name,
+            "--",
+            email,
+        ],
+        password,
+        false,
+    )
+    .await
 }
 
 fn admin(
@@ -363,6 +487,12 @@ fn admin(
         restricted(&mut args, "256m");
     }
     bind(&mut args, control, "/control", false)?;
+    for file in ["master.key", "master.previous"] {
+        let path = control.join(file);
+        if path.is_file() {
+            bind(&mut args, &path, &format!("/control/{file}"), true)?;
+        }
+    }
     repository.attach(&mut args, operation != "backup")?;
     if let Some(sockets) = sockets {
         bind(&mut args, sockets, SOCKET, true)?;

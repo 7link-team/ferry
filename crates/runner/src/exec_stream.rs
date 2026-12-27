@@ -39,7 +39,7 @@ pub async fn run(
     output: mpsc::Sender<Chunk>,
     cancel: watch::Receiver<bool>,
 ) -> anyhow::Result<i32> {
-    run_with_timezone(command, seconds, output, cancel, None).await
+    run_with_timezone(command, seconds, output, cancel, None, None).await
 }
 
 pub(crate) async fn run_with_timezone(
@@ -48,11 +48,15 @@ pub(crate) async fn run_with_timezone(
     output: mpsc::Sender<Chunk>,
     mut cancel: watch::Receiver<bool>,
     timezone: Option<&str>,
+    execution: Option<&str>,
 ) -> anyhow::Result<i32> {
     if let Some(zone) = timezone {
         anyhow::ensure!(crate::timezone::valid(zone), "invalid process timezone");
     }
     let mut process = crate::session::shell_command_with_timezone(command, timezone);
+    if let Some(execution) = execution {
+        process.env("FERRY_RUNNER_EXECUTION", execution);
+    }
     process
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -91,6 +91,25 @@ func generate() error {
 	if err := os.WriteFile(contextSource, []byte(strings.Replace(string(contextData), original, replacement, 1)), 0600); err != nil {
 		return err
 	}
+	dockerSource := filepath.Join(moduleDir, "pkg", "container", "docker_run.go")
+	dockerData, err := os.ReadFile(dockerSource)
+	if err != nil {
+		return err
+	}
+	create := "createResult, err := cr.cli.ContainerCreate(ctx, client.ContainerCreateOptions{"
+	if strings.Count(string(dockerData), create) != 1 {
+		return fmt.Errorf("act Runner session label patch no longer applies")
+	}
+	label := `if session := os.Getenv("FERRY_RUNNER_EXECUTION"); session != "" {
+			if config.Labels == nil {
+				config.Labels = make(map[string]string)
+			}
+			config.Labels["io.ferry.runner-execution"] = session
+		}
+		`
+	if err := os.WriteFile(dockerSource, []byte(strings.Replace(string(dockerData), create, label+create, 1)), 0600); err != nil {
+		return err
+	}
 	mod, err := os.ReadFile("go.mod")
 	if err != nil {
 		return err

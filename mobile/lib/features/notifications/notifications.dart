@@ -52,9 +52,21 @@ final _pageProvider = FutureProvider.autoDispose
           );
     });
 
+final _sessionProvider = StreamProvider.autoDispose.family<SessionState, String>(
+  (ref, id) => ref.watch(authRepositoryProvider).watch(id),
+);
+final _machineJoinProvider = FutureProvider.autoDispose
+    .family<List<Json>, ServerScope>((ref, scope) async {
+      final data = await ref
+          .watch(apiClientProvider(scope.serverId))
+          .get('/platform/machine-join-alerts');
+      return asJsonList(data['items']);
+    });
+
 void _invalidate(WidgetRef ref, ServerScope scope) {
   ref.invalidate(notificationUnreadProvider(scope));
   ref.invalidate(_pageProvider);
+  ref.invalidate(_machineJoinProvider(scope));
 }
 
 class NotificationHost extends ConsumerStatefulWidget {
@@ -346,6 +358,41 @@ class _InboxState extends ConsumerState<_Inbox> {
       actions(item, expanded: true),
     ],
   );
+  Widget machineJoins(AsyncValue<List<Json>> result) {
+    final t = AppStrings.of(context).t;
+    final title = t('common-domain.cluster.machineJoined');
+    return result.when(
+      loading: () => LinearProgressIndicator(semanticsLabel: t('common.loading')),
+      error: (error, _) => error is ApiException &&
+              [ApiErrorKind.unauthorized, ApiErrorKind.forbidden].contains(error.kind)
+          ? const SizedBox.shrink()
+          : ErrorState(message: t(_error(error)), onRetry: reload),
+      data: (items) => items.isEmpty
+          ? const SizedBox.shrink()
+          : ExpansionTile(
+              title: Text(title),
+              initiallyExpanded: true,
+              children: [
+                for (final item in items)
+                  ListTile(
+                    title: Text(item['name']?.toString() ?? ''),
+                    subtitle: Text(
+                      [
+                        if (item['created_at'] case final int timestamp)
+                          formatMoment(
+                            context,
+                            DateTime.fromMillisecondsSinceEpoch(timestamp).toLocal(),
+                          ),
+                        if (item['fingerprint'] case final String fingerprint)
+                          fingerprint,
+                      ].join(' · '),
+                    ),
+                  ),
+              ],
+            ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = AppStrings.of(context).t;
@@ -361,6 +408,13 @@ class _InboxState extends ConsumerState<_Inbox> {
       if (old?.value == false && next.value == true) reload();
     });
     final count = ref.watch(notificationUnreadProvider(scope));
+    final session = ref.watch(_sessionProvider(scope.serverId)).value;
+    final joins = !offline &&
+            session is SessionActive &&
+            session.identity.userId == scope.userId &&
+            session.identity.clusterMachineAlerts
+        ? ref.watch(_machineJoinProvider(scope))
+        : null;
     final denied = [result.error, count.error].any(
       (e) =>
           e is ApiException &&
@@ -399,6 +453,7 @@ class _InboxState extends ConsumerState<_Inbox> {
                     _label(context, 'inbox'),
                     style: Theme.of(context).textTheme.headlineSmall,
                   ),
+                  if (joins != null) machineJoins(joins),
                   if (count.hasValue)
                     Text(
                       '${_label(context, 'unread')} · ${count.value}',
@@ -531,6 +586,7 @@ class _InboxState extends ConsumerState<_Inbox> {
               child: failure != null
                   ? ListView(
                       children: [
+                        if (joins != null) machineJoins(joins),
                         ErrorState(message: t(failure), onRetry: reload),
                       ],
                     )

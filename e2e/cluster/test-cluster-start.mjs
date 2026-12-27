@@ -14,12 +14,12 @@
 import { builtBinary, freePort, launchBrowser } from '../lib/env.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { request as httpsRequest } from 'node:https';
 import { networkInterfaces, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { connect } from 'node:tls';
 import { fileURLToPath } from 'node:url';
 
@@ -30,6 +30,7 @@ const mirror = process.env.FERRY_TEST_REGISTRY || 'mirror.gcr.io/library';
 const suffix = randomBytes(4).toString('hex');
 const service = `ferry-cluster-test-${suffix}`;
 const work = await mkdtemp(join(tmpdir(), 'cluster-start-'));
+const serviceOverride = `/run/systemd/system/${service}.service.d`;
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 const until = async (check, label, seconds) => {
   let last;
@@ -69,7 +70,7 @@ class Browser {
     return new Promise((done, fail) => {
       const request = httpsRequest({
         host: address, port: this.port, ca: this.ca, method, path, agent: false, timeout: 60000,
-        headers: { 'x-ferry-request': '1', ...(data ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } : {}), cookie: [...this.cookies].map(pair => pair.join('=')).join('; '), ...headers },
+        headers: { 'x-ferry-request': '1', 'accept-language': 'en-US', ...(data ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } : {}), cookie: [...this.cookies].map(pair => pair.join('=')).join('; '), ...headers },
       }, response => {
         let text = '';
         response.setEncoding('utf8');
@@ -101,16 +102,40 @@ class Browser {
   }
 }
 const person = { name: 'Admin', email: `admin-${suffix}@example.com`, password: `pw-${suffix}-Long` };
-const login = async (port, ca) => {
+const login = async (port, ca, password = person.password) => {
   const browser = new Browser(port, ca);
-  await browser.ok('POST', '/api/sessions', { email: person.email, password: person.password });
+  await browser.ok('POST', '/api/sessions', { email: person.email, password });
   assert.equal((await browser.ok('GET', '/api/me')).user.email, person.email);
   return browser;
+};
+const otp = secret => {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const bits = [...secret].map(char => alphabet.indexOf(char).toString(2).padStart(5, '0')).join('');
+  const key = Buffer.from(bits.match(/.{8}/g).map(byte => parseInt(byte, 2)));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+  const hash = createHmac('sha1', key).update(counter).digest();
+  return String((hash.readUInt32BE(hash.at(-1) & 15) & 0x7fffffff) % 1000000).padStart(6, '0');
+};
+const keyMount = (env, path) => {
+  const { Config, Mounts } = container('ferry');
+  assert(Config.Env.includes(`${env}_FILE=${path}`));
+  assert(!Config.Env.some(value => value.startsWith(`${env}=`)), `${env} is not passed in Config.Env`);
+  assert.equal(Mounts.find(mount => mount.Destination === path)?.RW, false, `${path} is mounted read-only`);
+  assert.equal(docker('exec', 'ferry-cluster-ferry', 'stat', '-c', '%a %u:%g', path), '600 10001:10001');
+  docker('exec', 'ferry-cluster-ferry', 'test', '-r', path);
 };
 const command = async (browser, workspace, node, hostname = must('hostname')) => {
   const result = await browser.ok('POST', `/api/workspaces/${workspace}/nodes/${node}/commands`, { command: 'echo "ran on $(hostname)"', timeout_seconds: 30 });
   assert(JSON.stringify(result).includes(`ran on ${hostname}`));
 };
+const pipelineProbe = (name, target, command, targetKind = 'host') => ({
+  name, definition_format: 'github-actions',
+  definition: JSON.stringify({ on: { workflow_dispatch: {} }, jobs: { probe: {
+    'runs-on': 'self-hosted', steps: [{ run: command, shell: 'bash' }],
+  } } }),
+  executor_bindings: [{ job_id: 'probe', target_kind: targetKind, target_ref: target, image: 'host' }],
+});
 const machineAction = async (browser, machine, action, operation, body) => {
   const { proof } = await browser.ok('POST', '/api/platform/reauth', {
     operation, target_id: machine.id, password: person.password,
@@ -147,13 +172,7 @@ const setUp = async (port, ca, link, hostname = must('hostname')) => {
   const apiToken = { cookie: '', authorization: `Bearer ${token}` };
   assert.equal((await browser.send('POST', `${root}/nodes/${machine.id}/commands`,
     { command: 'hostname', timeout_seconds: 10 }, apiToken)).status, 404);
-  const pipelineBody = host => ({
-    name: 'Ownership probe', definition_format: 'github-actions',
-    definition: JSON.stringify({ on: { workflow_dispatch: {} }, jobs: { probe: {
-      'runs-on': 'self-hosted', steps: [{ run: 'hostname', shell: 'bash' }],
-    } } }),
-    executor_bindings: [{ job_id: 'probe', target_kind: 'host', target_ref: host, image: 'host' }],
-  });
+  const pipelineBody = host => pipelineProbe('Ownership probe', host, 'hostname');
   const pipeline = await browser.send('POST', `${root}/pipelines`, pipelineBody(machine.id));
   assert(pipeline.status >= 400, 'an unshared machine cannot be a pipeline target');
   const shared = await machineAction(browser, machine, 'share', 'share_machine', {
@@ -190,9 +209,16 @@ try {
   registryPort = await freePort('0.0.0.0');
   docker('run', '--detach', '--restart', 'always', '--name', registry, '--publish', `127.0.0.1:${registryPort}:5000`, `${mirror}/registry:2`);
   // The published images' contracts, around the programs just built here.
-  const server = await build('server', [[builtBinary('ferry-server'), 'ferry-server']], `FROM ${mirror}/ubuntu:24.04
+  const serverBinary = builtBinary('ferry-server');
+  const worker = `actions-worker-linux-${process.arch === 'arm64' ? 'arm64' : 'amd64'}`;
+  const workerDirectory = process.env.ACTIONS_WORKER_DIR || join(dirname(serverBinary), 'actions-workers');
+  const server = await build('server', [
+    [serverBinary, 'ferry-server'],
+    [join(workerDirectory, worker), worker],
+  ], `FROM ${mirror}/ubuntu:24.04
 RUN groupadd --gid 10001 ferry && useradd --uid 10001 --gid ferry --no-create-home ferry && mkdir /data && chown ferry:ferry /data
 COPY ferry-server /usr/local/bin/ferry-server
+COPY --chmod=0755 ${worker} /usr/local/bin/actions-workers/${worker}
 ENV FERRY_DATA_DIR=/data FERRY_BIND=0.0.0.0:4290 FERRY_SERVER_MODE=true
 USER 10001:10001
 VOLUME ["/data"]
@@ -221,6 +247,29 @@ COPY --chmod=0755 docker-shim /usr/local/bin/docker
 
   // ------------------------------------------------------- as a service
   const state = join('/var/lib', service);
+  const fixtureBin = join(work, 'bin');
+  await mkdir(fixtureBin);
+  await writeFile(join(fixtureBin, 'codex'), `#!/bin/sh
+case "$1" in
+  --version) echo 'codex-cli 0.0.0-revocation-probe';;
+  login) echo 'Logged in using a stand-in';;
+  --help) exit 0;;
+  app-server) exec sh '${work}/agent-probe';;
+  *) exit 2;;
+esac
+`, { mode: 0o755 });
+  await writeFile(join(fixtureBin, 'docker'), `#!/bin/sh
+if [ -f '${work}/deployment-project' ]; then
+  read -r project < '${work}/deployment-project'
+  case " $* " in
+    *" --project-name $project "*' up -d '*) exec sh '${work}/deployment-probe';;
+  esac
+fi
+exec '${must('sh', '-c', 'command -v docker')}' "$@"
+`, { mode: 0o755 });
+  await mkdir(serviceOverride, { recursive: true });
+  await writeFile(join(serviceOverride, 'probe.conf'),
+    `[Service]\nEnvironment="PATH=${fixtureBin}:${process.env.PATH}"\n`);
   const [port, clusterPort] = [await freePort('0.0.0.0'), await freePort('0.0.0.0')];
   const given = ['--private-ip', address, '--public-ip', NAT, '--port', port, '--cluster-port', clusterPort].map(String);
   const start = (args = given) => run(builtBinary('ferry-runner'), ['cluster', 'start', '--name', service, ...args], { env: { ...process.env, FERRY_SERVER_IMAGE: server } });
@@ -252,6 +301,8 @@ COPY --chmod=0755 docker-shim /usr/local/bin/docker
     const response=await new Browser(port,caCertificate).send('GET','/api/ready');
     return response.status===200;
   },'registered member deploys the Direct plan',180);
+  keyMount('FERRY_MASTER_KEY', '/etc/ferry/master.key');
+  console.log('PASS the server reads a private mounted Vault key without a key environment variable');
   const { browser: signedIn, workspace, node: own, machine } = await setUp(port, caCertificate, link);
   let replacementHost = own;
   const monitor=await signedIn.ok('GET','/api/platform/monitor/nats');
@@ -294,9 +345,189 @@ COPY --chmod=0755 docker-shim /usr/local/bin/docker
   console.log('PASS single-member Direct monitor and interactive terminal over HTTPS');
   console.log('PASS the setup link creates the administrator, and this machine runs a command');
 
+  const root = `/api/workspaces/${workspace}`;
+  const group = await signedIn.ok('POST', `${root}/node-groups`, { name: 'Machine revocation probes' });
+  const revokeRunning = async (kind, start, finalState, reason, containerProbe) => {
+    const host = await signedIn.ok('GET', `${root}/nodes/${replacementHost}`);
+    await signedIn.ok('PATCH', `${root}/nodes/${host.id}`, {
+      name: host.name, version: host.version, connection: 'runner', group_id: group.id,
+    });
+    const pidFile = join(work, `${kind}-pid`);
+    const script = `echo $$ > '${pidFile}'; exec sleep 90`;
+    const path = await start(script);
+    const stillRunning = containerProbe ? await containerProbe(path) : await until(async () => {
+      const pid = Number(await readFile(pidFile, 'utf8'));
+      return Number.isSafeInteger(pid) && pid > 1 && (() => existsSync(`/proc/${pid}`));
+    }, `${kind} started a real Runner process`, 60);
+    const deadline = Date.now() + 5000;
+    await machineAction(signedIn, machine, 'unshare', 'unshare_machine', { confirm: true });
+    let ended = false;
+    while (Date.now() < deadline) {
+      const row = await signedIn.ok('GET', path);
+      ended = (!finalState || row.state === finalState) && !stillRunning() && await reason(path, row);
+      if (ended) break;
+      await sleep(75);
+    }
+    assert(ended && Date.now() <= deadline, `${kind} stopped and settled with a reason within five seconds`);
+    const share = await machineAction(signedIn, machine, 'share', 'share_machine', {
+      workspace_id: workspace, confirm_name: machine.name,
+    });
+    await until(async () => (await signedIn.ok('GET', `${root}/nodes`)).items
+      .some(host => host.id === share.host_id && host.state === 'online'), 'reshared machine reconnects', 90);
+    replacementHost = share.host_id;
+  };
+  const revokedText = 'Permission to use the machine was revoked.';
+  const revokedPipeline = async path => {
+    const { items } = await signedIn.ok('GET', `${path}/logs`);
+    return items.some(log => log.chunk.includes(revokedText));
+  };
+  await revokeRunning('pipeline', async script => {
+    const pipeline = await signedIn.ok('POST', `${root}/pipelines`,
+      pipelineProbe('Running ownership probe', group.id, script, 'host-group'));
+    const run = await signedIn.ok('POST', `${root}/pipelines/${pipeline.id}/runs`, {});
+    return `${root}/pipeline-runs/${run.id}`;
+  }, 'cancelled', revokedPipeline);
+  await revokeRunning('container pipeline', async () => {
+    const spec = pipelineProbe('Container ownership probe', group.id, 'echo runner-container-active; exec sleep 90', 'host-group');
+    spec.executor_bindings[0].image = container('database').Config.Image;
+    const pipeline = await signedIn.ok('POST', `${root}/pipelines`, spec);
+    const run = await signedIn.ok('POST', `${root}/pipelines/${pipeline.id}/runs`, {});
+    return `${root}/pipeline-runs/${run.id}`;
+  }, 'cancelled', revokedPipeline, path => until(async () => {
+    const { items } = await signedIn.ok('GET', `${path}/logs`);
+    if (!items.some(log => log.chunk.includes('runner-container-active'))) return false;
+    const id = docker('ps', '-q', '--filter', 'label=io.ferry.runner-execution');
+    assert.match(id, /^[0-9a-f]+$/);
+    return () => run('docker', ['container', 'inspect', id]).status === 0;
+  }, 'the Actions container is running', 60));
+  await revokeRunning('workflow', async script => {
+    const definition = {
+      engine: 'ferry-graph', schema: 1, settings: { timezone: 'UTC' },
+      nodes: [
+        { id: 'start', name: 'Start', type: 'core.trigger.manual', type_version: 1,
+          params: { input_schema: { type: 'object' } }, position: [0, 0] },
+        { id: 'command', name: 'Command', type: 'host.command', type_version: 1,
+          settings: { runtime: 'host', target_kind: 'host_group', target_ref: group.id },
+          params: { shell: 'sh', command: script, input_env: {}, input_assets: {} }, position: [300, 0] },
+      ],
+      connections: [{ from: { node: 'start', port: 'main', index: 0 }, to: { node: 'command', port: 'main', index: 0 } }],
+    };
+    const created = await signedIn.ok('POST', `${root}/workflows`, {
+      name: 'Running ownership probe', definition: JSON.stringify(definition),
+    });
+    const run = await signedIn.ok('POST', `${root}/workflows/${created.id}/executions`, {
+      mode: 'manual', revision: 'draft', version: created.version, entry_node_id: 'start', inputs: {},
+    });
+    return `${root}/workflow-executions/${run.id}`;
+  }, 'failed', async (_, row) => row.end_reason === 'permission_revoked');
+  await revokeRunning('cron', async script => {
+    const job = await signedIn.ok('POST', `${root}/cron-jobs`, {
+      name: 'Running ownership probe', scope: 'host', schedule: '0 0 1 1 *',
+      timezone: 'UTC', enabled: false, action: 'command', target_kind: 'host-group',
+      target_ref: group.id, command: script, max_retries: 0,
+    });
+    const run = await signedIn.ok('POST', `${root}/cron-jobs/${job.id}/runs`, {});
+    return `${root}/cron-runs/${run.id}`;
+  }, 'needs-review', async (_, row) => row.output.includes(revokedText));
+  await revokeRunning('deployment', async script => {
+    const deployment = await signedIn.ok('POST', `${root}/deployments`, {
+      name: 'Running ownership probe', mode: 'compose', target_kind: 'host-group',
+      target_ref: group.id, workdir: join(work, 'deployment'),
+      manifest: JSON.stringify({ apiVersion: 'ferry/v1', kind: 'Application',
+        metadata: { name: 'probe' }, services: [{ name: 'probe', image: container('database').Config.Image }] }),
+    });
+    await writeFile(join(work, 'deployment-probe'), script);
+    await writeFile(join(work, 'deployment-project'), `deployment-${workspace}-${deployment.id}\n`);
+    const path = `${root}/deployments/${deployment.id}`;
+    const { version, expected_hash, preview_token, target_hashes } = await signedIn.ok('POST', `${path}/previews`, {});
+    const revision = await signedIn.ok('POST', `${path}/executions`, {
+      version, expected_hash, preview_token, target_hashes,
+    });
+    return `${root}/deployment-revisions/${revision.id}`;
+  }, 'needs-review', async (_, row) => row.output.includes('Execution permission was revoked'));
+
+  const { user } = await signedIn.ok('GET', '/api/me');
+  const agentProbe = async script => {
+    await writeFile(join(work, 'agent-probe'), script);
+    const profile = await signedIn.ok('POST', `${root}/ai-models`, {
+      name: `Stand-in CLI ${replacementHost}`, kind: 'cli', runtime: 'codex', models: ['stand-in'],
+      default_model: 'stand-in', hosts: [replacementHost], state: 'enabled',
+    });
+    const agent = await signedIn.ok('POST', `${root}/ai-agents`, {
+      name: `Stand-in ${replacementHost}`, model_profile_id: profile.id, runtime: 'codex', model: '',
+      host_id: replacementHost, owner_id: user.id, cwd: work, permission: 'on_request',
+      visibility: 'workspace', state: 'enabled',
+    });
+    const { status } = await signedIn.ok('POST', `${root}/ai-agents/${agent.id}/probes`, {});
+    assert.equal(status.version, 'codex-cli 0.0.0-revocation-probe');
+    return agent.id;
+  };
+  const cancelledTurn = room => room.turns.some(turn => turn.state === 'cancelled' && turn.error?.includes(revokedText));
+  await revokeRunning('conversation', async script => {
+    const room = await signedIn.ok('POST', `${root}/conversations`, {
+      agent_id: await agentProbe(script), title: 'Running ownership probe',
+    });
+    const path = `${root}/conversations/${room.id}`;
+    await signedIn.ok('POST', `${path}/turns`, { prompt: 'Wait for share revocation.', client_id: 'revocation-probe' });
+    return path;
+  }, undefined, async (_, row) => cancelledTurn(row));
+  await revokeRunning('work-item', async script => {
+    const item = await signedIn.ok('POST', `${root}/work-items`, {
+      kind: 'task', title: 'Running ownership probe', assignee_kind: 'agent', assignee_id: await agentProbe(script),
+    });
+    const path = `${root}/work-items/${item.id}`;
+    await signedIn.ok('POST', `${path}/execute`, {});
+    return path;
+  }, undefined, async (_, row) => row.blocked?.kind === 'stopped' &&
+    cancelledTurn(await signedIn.ok('GET', `${root}/conversations/${row.conversation_id}`)));
+  await revokeRunning('code-insights', async script => {
+    const { id: connection } = await signedIn.ok('POST', `${root}/code-connections`, { name: 'Revocation probe', provider: 'git' });
+    const repository = 'https://example.invalid/revocation-probe.git';
+    const spec = pipelineProbe('Code Insights ownership probe', group.id, script, 'host-group');
+    const definition = JSON.parse(spec.definition);
+    definition.on.workflow_dispatch.inputs = Object.fromEntries([
+      'analysis_task_id', 'analysis_generation', 'analysis_repository', 'analysis_coverage_start', 'analysis_known_complete',
+    ].map(name => [name, { type: 'string', required: true }]));
+    definition.jobs.probe.steps.push({ id: 'source', uses: 'actions/checkout@v4', with: { path: 'source' } });
+    spec.definition = JSON.stringify(definition);
+    spec.checkout_bindings = [{ job_id: 'probe', step_id: 'source', connection_id: connection, repository_url: repository, path: 'source' }];
+    const pipeline = await signedIn.ok('POST', `${root}/pipelines`, spec);
+    const path = `${root}/code-connections/${connection}/analysis`;
+    await signedIn.ok('PATCH', path, { version: 0, config: {
+      enabled: true, all_repositories: false, repositories: [repository], full_history: true, pipeline_id: pipeline.id,
+    } });
+    return path;
+  }, undefined, async (_, row) => row.sources.some(source =>
+    source.job?.state === 'failed' && source.job.last_error.includes(revokedText)));
+  console.log('PASS unsharing stops pipeline, workflow, cron, deployment, conversation, work-item and Code Insights execution within five seconds');
+
   const database = container('database');
   assert.equal(database.HostConfig.RestartPolicy.Name, 'no');
   const ask = query => docker('exec', 'ferry-cluster-database', 'psql', '-U', 'postgres', '-d', 'ferry', '-Atc', query);
+  const role = await signedIn.ok('POST', `${root}/roles`, { name: 'Command operator', permissions: ['hosts.terminal'] });
+  const operatorEmail = `operator-${suffix}@example.com`;
+  const administrator = (await signedIn.ok('GET', '/api/me')).user.id;
+  assert([workspace, role.id, administrator].every(id => /^\d+$/.test(id)));
+  ask(`INSERT INTO users (id, email, name, password_hash, is_superadmin, active, version, created_at, updated_at)
+    SELECT 17, '${operatorEmail}', 'Command operator', password_hash, 0, 1, 1, 0, 0 FROM users WHERE id = ${administrator};
+    INSERT INTO workspace_members (id, workspace_id, user_id, role_id, state, created_at, updated_at, version)
+    VALUES (17, ${workspace}, 17, ${role.id}, 'active', 0, 0, 1)`);
+  const operator = new Browser(port, caCertificate);
+  await operator.ok('POST', '/api/sessions', { email: operatorEmail, password: person.password });
+  const commandPath = `${root}/nodes/${replacementHost}/commands`;
+  const operatorPid = join(work, 'operator-pid');
+  const pendingCommand = operator.send('POST', commandPath, {
+    command: `echo $$ > '${operatorPid}'; exec sleep 90`, timeout_seconds: 90,
+  });
+  const pid = await until(async () => Number(await readFile(operatorPid, 'utf8')) > 1 && Number(await readFile(operatorPid, 'utf8')),
+    'the operator command is running', 30);
+  const permissionDeadline = Date.now() + 5000;
+  await signedIn.ok('PATCH', `${root}/roles/${role.id}`, { name: 'Command operator', permissions: [], version: role.version });
+  const refused = await Promise.race([pendingCommand, sleep(Math.max(0, permissionDeadline - Date.now())).then(() => null)]);
+  assert.equal(refused?.status, 403, 'permission loss closes the running command within five seconds');
+  while (Date.now() < permissionDeadline && existsSync(`/proc/${pid}`)) await sleep(75);
+  assert(!existsSync(`/proc/${pid}`), 'the unprivileged command is gone');
+  assert.equal((await operator.send('POST', commandPath, { command: 'exit 0', timeout_seconds: 5 })).status, 403);
   assert.deepEqual(['data_checksums', 'wal_level', 'restart_after_crash'].map(name => ask(`show ${name}`)), ['on', 'replica', 'off']);
   assert(Number(ask('show max_wal_senders')) >= 3 && Number(ask('show max_replication_slots')) >= 3);
   assert.equal(ask("select rolsuper from pg_roles where rolname = 'ferry'"), 'f');
@@ -325,6 +556,107 @@ COPY --chmod=0755 docker-shim /usr/local/bin/docker
   await command(browser, workspace, replacementHost);
   assert.deepEqual(['ferry', 'database'].map(name => container(name).Id), before, 'the same containers with the same data');
   console.log('PASS Docker and the service restart, and everything returns');
+
+  const settings = await browser.ok('GET', '/api/platform/settings/1');
+  await browser.ok('PATCH', '/api/platform/settings/1', { ...settings, otp_enabled: true });
+  const { secret: otpSecret } = await browser.ok('POST', '/api/profile/otp/enrollment', { current_password: person.password });
+  await browser.ok('POST', '/api/profile/otp/enrollment/confirm', { code: otp(otpSecret) });
+  assert.equal((await browser.ok('GET', '/api/profile/otp')).enabled, true);
+  const oldSession = new Browser(port, caCertificate);
+  oldSession.cookies = new Map(browser.cookies);
+  const recoveredPassword = `new-${suffix}-Password`;
+  const passwordFile = join(work, 'recovery-password');
+  await writeFile(passwordFile, `${recoveredPassword}\n`, { mode: 0o600 });
+  must('systemctl', 'stop', service);
+  if (container('ferry').State.Running) docker('stop', 'ferry-cluster-ferry');
+  if (!container('database').State.Running) docker('start', 'ferry-cluster-database');
+  await until(() => run('docker', ['exec', 'ferry-cluster-database', 'pg_isready', '-U', 'postgres', '-d', 'ferry']).status === 0,
+    'PostgreSQL is available for offline recovery', 60);
+  must(builtBinary('ferry-runner'), 'cluster', '--name', service, 'recover-admin', person.email, '--password-file', passwordFile);
+  assert.equal(container('ferry').State.Running, false, 'administrator recovery runs with the server stopped');
+  must('systemctl', 'start', service);
+  const recovered = await until(() => login(port, caCertificate, recoveredPassword), 'the recovered administrator signs in', 180);
+  assert.equal((await recovered.ok('GET', '/api/profile/otp')).enabled, false);
+  assert.equal((await oldSession.send('GET', '/api/me')).status, 401);
+  assert.equal((await new Browser(port, caCertificate).send('POST', '/api/sessions', { email: person.email, password: person.password })).status, 401);
+  console.log('PASS root recovers the administrator offline, replacing the password and removing the second factor and old sessions');
+
+  const local = async () => JSON.parse(await readFile(join(state, 'cluster/node.json'), 'utf8'));
+  const previous = await local();
+  const runner = async () => JSON.parse(await readFile(join(state, 'runner.json'), 'utf8'));
+  const oldRunner = await runner();
+  const storedValues = await Promise.all(['plain', 'secret'].map(async kind => {
+    const value = `rotation-${kind}-${suffix}`;
+    const { id } = await recovered.ok('POST', `${root}/variables`, { name: `rotation_${kind}`, kind, value });
+    assert.match(id, /^\d+$/);
+    const ciphertext = () => ask(`SELECT value FROM variables WHERE id = ${id}`);
+    return { id, value, ciphertext, before: ciphertext() };
+  }));
+  const rotate = () => run(builtBinary('ferry-runner'), [
+    'cluster', '--name', service, 'rotate-secrets', '--confirm-name', machine.name,
+  ]);
+  ask(`CREATE FUNCTION refuse_rotation_fixture() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'rotation interruption fixture'; END; $$;
+    CREATE TRIGGER refuse_rotation_fixture BEFORE UPDATE OF ca_certificate ON cluster_info
+      FOR EACH ROW EXECUTE FUNCTION refuse_rotation_fixture()`);
+  try {
+    assert.notEqual(rotate().status, 0, 'the server cannot commit the identity step');
+  } finally {
+    ask('DROP TRIGGER refuse_rotation_fixture ON cluster_info; DROP FUNCTION refuse_rotation_fixture()');
+  }
+  const rotationJournal = join(state, 'cluster/rotation.json');
+  const intent = JSON.parse(await readFile(rotationJournal, 'utf8'));
+  assert.equal(intent.step, 'prepared');
+  assert.equal(container('ferry').State.Running, false);
+  must('systemctl', 'restart', service);
+  const resumed = rotate();
+  assert.equal(resumed.status, 0, resumed.stdout + resumed.stderr);
+  const changed = await local();
+  assert.equal(changed.master_key, intent.master, 'the interrupted rotation uses the persisted credentials');
+  assert.equal(existsSync(rotationJournal), false);
+  assert.notEqual(changed.certificates.ca, previous.certificates.ca);
+  assert.notEqual(changed.certificates.node, previous.certificates.node);
+  assert.notEqual(changed.master_key, previous.master_key);
+  assert.notEqual(changed.database_password, previous.database_password);
+  assert.notEqual(changed.superuser_password, previous.superuser_password);
+  assert.equal(changed.previous_master_keys[0], previous.master_key);
+  assert.notEqual((await runner()).key, oldRunner.key);
+  await assert.rejects(new Browser(port, caCertificate).send('GET', '/api/ready'));
+  keyMount('FERRY_MASTER_KEY', '/etc/ferry/master.key');
+  keyMount('FERRY_MASTER_KEY_PREVIOUS', '/etc/ferry/master.previous');
+  const rotated = await until(() => login(port, changed.certificates.ca, recoveredPassword),
+    'the administrator signs in after rotation', 90);
+  for (const { id, value, ciphertext, before } of storedValues) {
+    assert.notEqual(ciphertext(), before, 'rotation re-seals the stored variable');
+    assert.equal((await rotated.ok('POST', `${root}/variables/${id}/disclosures`)).value, value);
+  }
+  await until(async () => (await rotated.ok('GET', `${root}/nodes`)).items
+    .some(host => host.id === replacementHost && host.state === 'online'), 'the new Runner key reconnects', 90);
+  await command(rotated, workspace, replacementHost);
+  const verificationBrowser = await launchBrowser();
+  try {
+    const context = await verificationBrowser.newContext({ ignoreHTTPSErrors: true });
+    const page = await context.newPage();
+    await page.goto(`https://${address}:${port}/api/status`);
+    const refusal = await page.evaluate(({ url, runner }) => new Promise((resolve, reject) => {
+      const socket = new WebSocket(url);
+      const timer = setTimeout(() => { socket.close(); reject(new Error('Runner authentication timed out')); }, 5000);
+      socket.onopen = () => socket.send(JSON.stringify({
+        version: 1, auth: { type: 'key', host_id: runner.host_id, key: runner.key },
+        hostname: 'rotation-probe', os: 'linux', arch: 'x86_64', agent_version: 'fixture',
+      }));
+      socket.onmessage = event => {
+        clearTimeout(timer);
+        socket.close();
+        resolve(JSON.parse(event.data).type);
+      };
+      socket.onerror = () => { clearTimeout(timer); reject(new Error('Runner connection failed')); };
+    }), { url: `wss://${address}:${port}/api/runners/connect`, runner: oldRunner });
+    assert.equal(refusal, 'rejected');
+  } finally {
+    await verificationBrowser.close();
+  }
+  console.log('PASS rotation replaces the cluster credentials and retains the current workspace');
 
   must('systemctl', 'stop', service);
   docker('rm', '--force', 'ferry-cluster-database');
@@ -486,6 +818,8 @@ COPY --chmod=0755 docker-shim /usr/local/bin/docker
 } finally {
   if (compose) run('docker', [...compose.args, 'down'], { env: compose.env });
   if (installed) run(builtBinary('ferry-runner'), ['service', 'uninstall', '--name', service]);
+  await rm(serviceOverride, { recursive: true, force: true });
+  run('systemctl', ['daemon-reload']);
   if (contained) run('docker', ['rm', '--force', contained]);
   clean();
   run('docker', ['rm', '--force', '--volumes', registry]);

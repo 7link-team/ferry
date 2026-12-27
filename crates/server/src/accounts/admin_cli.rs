@@ -14,10 +14,10 @@ pub(crate) enum Outcome {
 /// Sets a new password for `email`, signs out every session and records the
 /// change as a system action.
 pub(crate) async fn reset_password(s: &AppState, email: &str, new: &str) -> Result<Outcome> {
-    reset(s, email, new, false).await
+    reset(s, email, new, None).await
 }
 
-pub(crate) async fn recover_administrator(s: &AppState, email: &str, new: &str) -> Result<Outcome> {
+pub(crate) fn require_local_root() -> Result<()> {
     let status = std::fs::read_to_string("/proc/self/status")?;
     if !status
         .lines()
@@ -27,10 +27,26 @@ pub(crate) async fn recover_administrator(s: &AppState, email: &str, new: &str) 
     {
         return Err(crate::error::ApiError::forbidden());
     }
-    reset(s, email, new, true).await
+    Ok(())
 }
 
-async fn reset(s: &AppState, email: &str, new: &str, recover: bool) -> Result<Outcome> {
+pub(crate) async fn recover_administrator(
+    s: &AppState,
+    email: &str,
+    new: &str,
+    machine_name: &str,
+) -> Result<Outcome> {
+    require_local_root()?;
+    reset(s, email, new, Some(machine_name)).await
+}
+
+async fn reset(
+    s: &AppState,
+    email: &str,
+    new: &str,
+    recovery_machine: Option<&str>,
+) -> Result<Outcome> {
+    let recover = recovery_machine.is_some();
     let email = auth::email(email)?;
     auth::password(new)?;
     let tx = crate::notifications::devices::begin_change(&s.db).await?;
@@ -63,10 +79,10 @@ async fn reset(s: &AppState, email: &str, new: &str, recover: bool) -> Result<Ou
     let revoked = sessions::revoke_all(&tx, id, None).await?;
     let tokens_revoked = super::api_tokens::revoke_all(&tx, id, Id::from(0)).await?;
     let mut details = serde_json::json!({"via": "cli", "sessions_revoked": revoked, "tokens_revoked": tokens_revoked});
-    let (name, action) = if recover {
+    let (name, action) = if let Some(machine_name) = recovery_machine {
         details["second_factor_reset"] = serde_json::json!(true);
         (
-            format!("{} (local root)", crate::worker::hostname()),
+            format!("{machine_name} (local root)"),
             "admin.recover_administrator",
         )
     } else {
@@ -121,7 +137,9 @@ mod tests {
         }
         let new = "local-recovery-password-2";
         assert_eq!(
-            reset(&s, "user1@example.invalid", new, true).await.unwrap(),
+            reset(&s, "user1@example.invalid", new, Some("database-host"))
+                .await
+                .unwrap(),
             Outcome::Reset
         );
         let user = users::Entity::find_by_id(1)
@@ -152,6 +170,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(audit.resource_id, 1);
+        assert_eq!(audit.actor_name, "database-host (local root)");
     }
 
     #[tokio::test]

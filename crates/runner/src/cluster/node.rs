@@ -237,9 +237,10 @@ pub(super) struct Image {
 pub(super) struct Store {
     dir: PathBuf,
     node: Mutex<Node>,
+    operator_keys: watch::Sender<(String, String)>,
     tls: watch::Sender<Arc<Tls>>,
     members: watch::Sender<Arc<Members>>,
-    share: Mutex<Option<(String, tokio::time::Instant)>>,
+    share: watch::Sender<Option<super::ShareGrant>>,
     pub(super) member_id: watch::Sender<String>,
     consensus: Mutex<Option<Consensus>>,
     pub(super) raft_membership: tokio::sync::Mutex<()>,
@@ -265,9 +266,10 @@ impl Store {
     fn new(dir: &Path, node: Node) -> anyhow::Result<Self> {
         Ok(Self {
             dir: dir.to_owned(),
+            operator_keys: watch::Sender::new(node.operator_keys()),
             tls: watch::Sender::new(Arc::new(node.certificates.tls()?)),
             members: watch::Sender::new(Arc::new(node.members.clone())),
-            share: Mutex::new(None),
+            share: watch::Sender::new(None),
             member_id: watch::Sender::new(node.id.clone()),
             consensus: Mutex::new(None),
             raft_membership: tokio::sync::Mutex::new(()),
@@ -279,17 +281,49 @@ impl Store {
         self.node.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    pub(super) fn update_share(&self, host: Option<String>, requested_at: tokio::time::Instant) {
-        *self.share.lock().unwrap_or_else(|e| e.into_inner()) =
-            host.map(|host| (host, requested_at + Duration::from_secs(30)));
+    pub(super) fn watch_operator_keys(&self) -> watch::Receiver<(String, String)> {
+        self.operator_keys.subscribe()
     }
 
-    pub(super) fn share_grant(&self) -> Option<(String, tokio::time::Instant)> {
-        let share = self.share.lock().unwrap_or_else(|e| e.into_inner());
-        share
-            .as_ref()
-            .filter(|(_, until)| *until > tokio::time::Instant::now())
-            .cloned()
+    pub(super) fn update_share(&self, host: Option<String>, requested_at: tokio::time::Instant) {
+        self.share.send_modify(|grant| {
+            *grant = host.map(|host| {
+                let identity = grant
+                    .as_ref()
+                    .filter(|old| old.host == host && old.expires > tokio::time::Instant::now())
+                    .map_or_else(|| Arc::new(()), |old| old.identity.clone());
+                super::ShareGrant {
+                    host,
+                    expires: requested_at + Duration::from_secs(30),
+                    identity,
+                }
+            });
+        });
+    }
+
+    pub(super) fn refresh_share(
+        &self,
+        reported_as: &Node,
+        host: Option<String>,
+        requested_at: tokio::time::Instant,
+    ) {
+        let current = self.node.lock().unwrap_or_else(|e| e.into_inner());
+        if current.removed
+            || current.id != reported_as.id
+            || current.master_key != reported_as.master_key
+            || current.certificates.node_key != reported_as.certificates.node_key
+        {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if super::rotation::pending(&self.dir) {
+            return;
+        }
+        self.update_share(host, requested_at);
+    }
+
+    pub(super) fn watch_share(&self) -> watch::Receiver<Option<super::ShareGrant>> {
+        self.share.subscribe()
     }
 
     pub(super) fn tls(&self) -> Arc<Tls> {
@@ -335,6 +369,9 @@ impl Store {
             false => Some(next.certificates.tls()?),
         };
         journal::write_versioned(&self.dir, FILE, &next)?;
+        if next.removed || next.id != node.id || next.master_key != node.master_key {
+            self.update_share(None, tokio::time::Instant::now());
+        }
         if let Some(tls) = tls {
             self.tls.send_replace(Arc::new(tls));
         }
@@ -343,6 +380,9 @@ impl Store {
         }
         if next.id != node.id {
             self.member_id.send_replace(next.id.clone());
+        }
+        if next.master_key != node.master_key || next.host_token != node.host_token {
+            self.operator_keys.send_replace(next.operator_keys());
         }
         *node = next;
         Ok(())
@@ -539,6 +579,13 @@ impl Node {
         })
     }
 
+    fn operator_keys(&self) -> (String, String) {
+        (
+            ferry_protocol::cluster::members::internal_secret(&self.master_key),
+            self.operator_token().unwrap_or_default(),
+        )
+    }
+
     /// What this host runs apart from the database.
     pub(super) fn plan(
         &self,
@@ -560,7 +607,7 @@ impl Node {
         );
         let mut env = vec![
             ("FERRY_DATABASE_URL", database),
-            ("FERRY_MASTER_KEY", self.master_key.clone()),
+            ("FERRY_MASTER_KEY_FILE", "/etc/ferry/master.key".into()),
             ("FERRY_SECURE_COOKIE", "true".into()),
             // The node program is the only one who speaks from this address.
             (
@@ -568,11 +615,19 @@ impl Node {
                 format!("{gateway}/{}", prefix(gateway)),
             ),
         ];
+        let mut files = vec![File {
+            mode: 0o600,
+            ..file("master.key", &self.master_key)
+        }];
         if !self.previous_master_keys.is_empty() {
             env.push((
-                "FERRY_MASTER_KEY_PREVIOUS",
-                self.previous_master_keys.join(","),
+                "FERRY_MASTER_KEY_PREVIOUS_FILE",
+                "/etc/ferry/master.previous".into(),
             ));
+            files.push(File {
+                mode: 0o600,
+                ..file("master.previous", &self.previous_master_keys.join(","))
+            });
         }
         // The initial server must serve /register before this node has an ID.
         // Once registered, standby servers also take part in file storage.
@@ -584,7 +639,7 @@ impl Node {
             ]);
         }
         let first = self.role == MemberRole::Database;
-        let files = if first {
+        if first {
             env.extend([
                 ("FERRY_SETUP_TOKEN_FILE", "/etc/ferry/setup-token".into()),
                 ("FERRY_HOST_TOKEN_FILE", "/etc/ferry/host-token".into()),
@@ -593,10 +648,10 @@ impl Node {
                     self.host_name.replace(char::is_control, ""),
                 ),
             ]);
-            let mut files = vec![
+            files.extend([
                 file("setup-token", &self.setup_token),
                 file("host-token", &self.host_token),
-            ];
+            ]);
             if let Some(token) = self.operator_token() {
                 env.push((
                     "FERRY_LOCAL_OPERATOR_TOKEN_FILE",
@@ -604,10 +659,7 @@ impl Node {
                 ));
                 files.push(file("local-operator-token", &token));
             }
-            files
-        } else {
-            vec![]
-        };
+        }
         let (probe, expected) = if first || active {
             ("/api/ready", "/ready")
         } else {
@@ -715,8 +767,9 @@ struct ActivationStatus {
 /// The running parts of this node, as far as others ask about them.
 #[derive(Clone)]
 pub(super) struct Running {
-    store: Arc<Store>,
-    upstream: Arc<Upstream>,
+    pub(super) store: Arc<Store>,
+    pub(super) upstream: Arc<Upstream>,
+    pub(super) maintenance: Arc<tokio::sync::Mutex<()>>,
     peers: Arc<Peers>,
     database: watch::Receiver<Health>,
     entry: watch::Receiver<Health>,
@@ -951,6 +1004,7 @@ pub(super) fn start(
     let running = Running {
         store,
         upstream,
+        maintenance: Arc::new(tokio::sync::Mutex::new(())),
         peers,
         database: database_seen,
         entry: entry_seen,
@@ -1021,6 +1075,13 @@ async fn deploy(
     let mut reported_failure = None;
     let mut member_id = store.member_id.subscribe();
     loop {
+        let maintenance = running.maintenance.lock().await;
+        #[cfg(target_os = "linux")]
+        if super::rotation::pending(&store.dir) {
+            drop(maintenance);
+            running.redeploy.notified().await;
+            continue;
+        }
         cluster.settled().await;
         let (status, _) = cluster.status().await;
         let plans = async {
@@ -1142,6 +1203,7 @@ async fn deploy(
         // Counting the copies costs the database more the more files there are.
         let settled = activation.borrow().health == Health::Ready;
         let pause = Duration::from_secs(if settled { 15 } else { 3 });
+        drop(maintenance);
         redeploy = tokio::select! {
             _ = running.redeploy.notified() => true,
             result = member_id.changed() => if result.is_err() { return; } else { false },

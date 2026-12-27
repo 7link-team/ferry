@@ -200,11 +200,12 @@ fn postgres(db: &DatabaseConnection) -> Result<()> {
 }
 
 pub(crate) fn vault(data: &Path) -> Result<Vault> {
+    let keys = crate::vault::KeySources::read()?;
     ensure!(
-        std::env::var_os("FERRY_MASTER_KEY").is_some(),
+        keys.current().is_some(),
         "backup needs the configured cluster Vault key"
     );
-    Vault::open(data, true)
+    Vault::open_with(data, true, keys)
 }
 
 /// The shared transaction lock lives across filesystem deletion. The exclusive

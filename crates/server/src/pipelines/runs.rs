@@ -1551,23 +1551,70 @@ async fn finish_in(conn: &impl ConnectionTrait, id: i64, state: &str) -> Result<
     Ok((Vec::new(), false))
 }
 
+async fn finish_revoked(s: &AppState, conn: &impl ConnectionTrait, id: i64) -> Result<Vec<i64>> {
+    let (previews, changed) = finish_in(conn, id, "cancelled").await?;
+    if changed {
+        logs::Entity::insert(logs::ActiveModel {
+            id: Set(s.next_id()?.into()),
+            run_id: Set(id),
+            // Live writers can still hold a snapshot of the running row.
+            seq: Set((1_i64 << 53) - 1),
+            step_index: Set(-1),
+            stream: Set("stderr".into()),
+            chunk: Set(revocation_log()),
+        })
+        .exec(conn)
+        .await?;
+    }
+    Ok(previews)
+}
+
+fn revocation_log() -> String {
+    crate::i18n::StoredText::from_message(Message::new("execution.machinePermissionRevoked"))
+        .stored()
+}
+
+pub(crate) async fn permission_revoked(conn: &impl ConnectionTrait, id: i64) -> Result<bool> {
+    Ok(logs::Entity::find()
+        .filter(logs::Column::RunId.eq(id))
+        .filter(logs::Column::Chunk.eq(revocation_log()))
+        .one(conn)
+        .await?
+        .is_some())
+}
+
 pub(crate) async fn cancel_for_machine(
+    s: &AppState,
     conn: &impl ConnectionTrait,
     workspace: i64,
     host: i64,
 ) -> Result<Vec<i64>> {
+    use crate::entities::host_execution_slots as slots;
+    let assigned: std::collections::HashSet<i64> = slots::Entity::find()
+        .select_only()
+        .column(slots::Column::RunId)
+        .filter(slots::Column::HostId.eq(host))
+        .filter(slots::Column::JobKey.not_like("workflow:%"))
+        .filter(slots::Column::ExpiresAt.gt(db::now()))
+        .into_tuple::<i64>()
+        .all(conn)
+        .await?
+        .into_iter()
+        .collect();
     let mut previews = Vec::new();
     for run in runs::Entity::find()
         .filter(runs::Column::WorkspaceId.eq(workspace))
-        .filter(runs::Column::State.eq("queued"))
+        .filter(runs::Column::State.is_in(["queued", "running", "cancelling"]))
         .all(conn)
         .await?
     {
         if run.host_id == host
-            || crate::pipelines::actions::snapshot(&run.definition)
-                .is_some_and(|snapshot| snapshot.jobs.iter().any(|job| job.host_id == host))
+            || assigned.contains(&run.id)
+            || (run.state == "queued"
+                && crate::pipelines::actions::snapshot(&run.definition)
+                    .is_some_and(|snapshot| snapshot.jobs.iter().any(|job| job.host_id == host)))
         {
-            previews.extend(finish_in(conn, run.id, "cancelled").await?.0);
+            previews.extend(finish_revoked(s, conn, run.id).await?);
         }
     }
     Ok(previews)
@@ -1828,10 +1875,40 @@ async fn dispatch_in_cluster(
     }
     let machine = !machines.is_empty();
     let check = || async {
+        if runs::Entity::find_by_id(r.id)
+            .filter(runs::Column::State.is_in(["running", "cancelling"]))
+            .one(&s.db)
+            .await?
+            .is_none()
+        {
+            return Err(ApiError::forbidden());
+        }
         for host in &machines {
             crate::members::ownership::require_machine_share(&s.db, *host, r.workspace_id).await?;
         }
-        if r.triggered_by == 0 {
+        use crate::entities::host_execution_slots as slots;
+        let mut on_machine = machine;
+        if !on_machine && crate::members::ownership::enabled() {
+            let assigned: Vec<i64> = slots::Entity::find()
+                .select_only()
+                .column(slots::Column::HostId)
+                .filter(slots::Column::RunId.eq(r.id))
+                .filter(slots::Column::ExpiresAt.gt(db::now()))
+                .into_tuple::<i64>()
+                .all(&s.db)
+                .await?;
+            for host in assigned {
+                if crate::members::ownership::is_machine(&s.db, host).await? {
+                    crate::members::ownership::require_machine_share(&s.db, host, r.workspace_id)
+                        .await?;
+                    on_machine = true;
+                }
+            }
+        }
+        if on_machine && api_token {
+            return Err(ApiError::forbidden());
+        }
+        if !on_machine || r.triggered_by == 0 {
             return Ok(());
         }
         let scope = Scope::for_actor(s, r.workspace_id.into(), r.triggered_by.into()).await?;
@@ -1839,14 +1916,26 @@ async fn dispatch_in_cluster(
         access::require_pipeline(&s.db, &scope, r.pipeline_id.into(), Operation::Run).await?;
         Ok::<(), ApiError>(())
     };
-    let recheck = machine;
-    if machine && (api_token || (recheck && check().await.is_err())) {
-        return finish(s, r.id, "cancelled").await;
+    if !machine || (!api_token && check().await.is_ok()) {
+        tokio::select! {
+            result = crate::members::ownership::with_token_origin(api_token, execute(s, r, stop)) => return result,
+            _ = crate::members::ownership::wait_for_revocation(check), if crate::members::ownership::enabled() => {}
+        }
     }
-    tokio::select! {
-        result = crate::members::ownership::with_token_origin(api_token, execute(s, r, stop)) => result,
-        _ = crate::members::ownership::wait_for_revocation(check), if recheck => finish(s, r.id, "cancelled").await,
+    let tx = crate::variables::transaction(s, r.workspace_id.into()).await?;
+    let active = runs::Entity::find_by_id(r.id)
+        .filter(runs::Column::State.is_in(["queued", "running", "cancelling"]))
+        .one(&tx)
+        .await?
+        .is_some();
+    if !active {
+        // Whoever revoked the machine, or the run itself, already settled it.
+        return Ok(());
     }
+    let previews = finish_revoked(s, &tx, r.id).await?;
+    tx.commit().await?;
+    crate::holes::close_all(&previews);
+    Ok(())
 }
 pub(crate) fn quote(v: &str) -> String {
     format!("'{}'", v.replace('\'', "'\\''"))

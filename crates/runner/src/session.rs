@@ -123,6 +123,7 @@ pub async fn run(
     kind: wire::SessionKind,
     state_dir: &std::path::Path,
     policy: ResourcePolicy,
+    shared: bool,
 ) -> anyhow::Result<()> {
     let mut socket = dial_session(url, &policy, SESSION_DIAL_DELAYS).await?;
     crate::transport::send(&mut socket, &hello).await?;
@@ -171,7 +172,7 @@ pub async fn run(
             .await;
         }
         wire::Session::AgentStartRecoverable { execution, request } => {
-            return agent_reconnect::start(socket, execution, request, state_dir).await;
+            return agent_reconnect::start(socket, execution, request, state_dir, shared).await;
         }
         wire::Session::AgentAttach { execution, after } => {
             return agent_reconnect::attach(
@@ -186,7 +187,7 @@ pub async fn run(
         }
         request => request,
     };
-    let outcome = dispatch_with_policy(&mut socket, request, state_dir, &policy).await;
+    let outcome = dispatch_with_policy(&mut socket, request, state_dir, &policy, shared).await;
     if let Err(error) = &outcome {
         // The operator sees this sentence in the browser, so say it rather
         // than closing the socket and leaving them to guess.
@@ -208,7 +209,14 @@ async fn dispatch(
     request: wire::Session,
     state_dir: &std::path::Path,
 ) -> anyhow::Result<()> {
-    dispatch_with_policy(socket, request, state_dir, &ResourcePolicy::default()).await
+    dispatch_with_policy(
+        socket,
+        request,
+        state_dir,
+        &ResourcePolicy::default(),
+        false,
+    )
+    .await
 }
 
 async fn dispatch_with_policy(
@@ -216,6 +224,7 @@ async fn dispatch_with_policy(
     request: wire::Session,
     state_dir: &std::path::Path,
     policy: &ResourcePolicy,
+    shared: bool,
 ) -> anyhow::Result<()> {
     match &request {
         wire::Session::ReadFile { path }
@@ -235,7 +244,7 @@ async fn dispatch_with_policy(
             cols,
             rows,
             timezone,
-        } => terminal(socket, cols, rows, timezone.as_deref(), PATIENCE).await,
+        } => terminal(socket, cols, rows, timezone.as_deref(), PATIENCE, shared).await,
         wire::Session::ExecStart {
             command,
             timeout_seconds,
@@ -258,7 +267,15 @@ async fn dispatch_with_policy(
                 allows(policy.command_bytes, command.len()),
                 "command exceeds size limit"
             );
-            exec_stream(socket, &command, policy, timezone.as_deref(), PATIENCE).await
+            exec_stream(
+                socket,
+                &command,
+                policy,
+                timezone.as_deref(),
+                PATIENCE,
+                shared,
+            )
+            .await
         }
         wire::Session::ReadFile { path } => read_file(socket, &path).await,
         wire::Session::WriteFile { path, mode } => {
@@ -269,7 +286,7 @@ async fn dispatch_with_policy(
         wire::Session::CreateDir { path } => create_dir(socket, &path).await,
         wire::Session::DeleteFile { path } => delete_file(socket, &path).await,
         wire::Session::Monitor => monitor(socket).await,
-        wire::Session::AgentStart { request } => agent(socket, request, state_dir).await,
+        wire::Session::AgentStart { request } => agent(socket, request, state_dir, shared).await,
         wire::Session::ForwardStart { port, host } => forward(socket, &host, port).await,
         wire::Session::AgentProbe {
             runtime,
@@ -428,13 +445,14 @@ async fn agent(
     socket: &mut Socket,
     request: wire::agent::Request,
     state_dir: &std::path::Path,
+    shared: bool,
 ) -> anyhow::Result<()> {
     use tokio::sync::{mpsc, watch};
     let (events, receiver) = mpsc::channel(16);
     let (inputs, commands) = mpsc::channel(16);
     let (stop, cancelled) = watch::channel(false);
     let execution = crate::agent::run_managed(state_dir, request, events, commands, cancelled);
-    pump_agent(socket, execution, receiver, inputs, stop).await
+    pump_agent(socket, execution, receiver, inputs, stop, shared).await
 }
 
 /// How often an Agent session proves the connection is alive. The traffic
@@ -450,9 +468,10 @@ async fn pump_agent(
     receiver: tokio::sync::mpsc::Receiver<wire::agent::Event>,
     inputs: tokio::sync::mpsc::Sender<wire::agent::Input>,
     stop: tokio::sync::watch::Sender<bool>,
+    shared: bool,
 ) -> anyhow::Result<()> {
     pump_agent_with(
-        socket, execution, receiver, inputs, stop, AGENT_PING, AGENT_LOST,
+        socket, execution, receiver, inputs, stop, AGENT_PING, AGENT_LOST, shared,
     )
     .await
 }
@@ -465,6 +484,7 @@ async fn pump_agent_with(
     stop: tokio::sync::watch::Sender<bool>,
     ping: Duration,
     lost: Duration,
+    shared: bool,
 ) -> anyhow::Result<()> {
     let (mut sink, mut source) = socket.split();
     let (outbound, mut messages) = tokio::sync::mpsc::channel::<wire::Session>(1);
@@ -535,7 +555,9 @@ async fn pump_agent_with(
         }
     };
     let _ = stop.send(true);
-    let _ = execution.await;
+    if !shared {
+        let _ = execution.await;
+    }
     outcome
 }
 
@@ -736,13 +758,57 @@ async fn exec(
     .await
 }
 
+struct ActionsContainers(String);
+
+impl Drop for ActionsContainers {
+    fn drop(&mut self) {
+        let filter = format!("label=io.ferry.runner-execution={}", self.0);
+        tokio::spawn(async move {
+            // Docker may finish an in-flight create after its client is dropped.
+            for pause in [
+                Duration::ZERO,
+                Duration::from_millis(250),
+                Duration::from_secs(1),
+            ] {
+                tokio::time::sleep(pause).await;
+                let sweep = async {
+                    let rows = tokio::process::Command::new("docker")
+                        .args(["ps", "-aq", "--filter", &filter])
+                        .kill_on_drop(true)
+                        .output()
+                        .await?;
+                    let ids = String::from_utf8_lossy(&rows.stdout);
+                    if rows.status.success() && !ids.trim().is_empty() {
+                        let status = tokio::process::Command::new("docker")
+                            .args(["rm", "--force", "--volumes"])
+                            .args(ids.split_ascii_whitespace())
+                            .stdin(std::process::Stdio::null())
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .kill_on_drop(true)
+                            .status()
+                            .await?;
+                        if !status.success() {
+                            tracing::warn!(%filter, "failed to stop Actions containers");
+                        }
+                    }
+                    Ok::<(), std::io::Error>(())
+                };
+                let _ = tokio::time::timeout(Duration::from_secs(1), sweep).await;
+            }
+        });
+    }
+}
+
 async fn exec_stream(
     socket: &mut Socket,
     command: &str,
     policy: &ResourcePolicy,
     timezone: Option<&str>,
     patience: Patience,
+    shared: bool,
 ) -> anyhow::Result<()> {
+    let containers = shared.then(|| ActionsContainers(uuid::Uuid::new_v4().simple().to_string()));
     let (output, mut chunks) = tokio::sync::mpsc::channel(16);
     let (stop, cancelled) = tokio::sync::watch::channel(false);
     let execution = crate::exec_stream::run_with_timezone(
@@ -751,6 +817,7 @@ async fn exec_stream(
         output,
         cancelled,
         timezone,
+        containers.as_ref().map(|scope| scope.0.as_str()),
     );
     let (mut sink, mut source) = socket.split();
     let (outbound, mut messages) = tokio::sync::mpsc::channel::<wire::Session>(1);
@@ -811,7 +878,7 @@ async fn exec_stream(
         }
     };
     let _ = stop.send(true);
-    if exit.is_none() {
+    if exit.is_none() && !shared {
         let _ = execution.await;
     }
     outcome
@@ -1152,19 +1219,68 @@ impl KeystrokeReader {
     }
 }
 
+struct TerminalChild {
+    child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
+    shared: bool,
+}
+
+impl TerminalChild {
+    fn take(&mut self) -> Option<Box<dyn portable_pty::Child + Send + Sync>> {
+        let child = self.child.take()?;
+        #[cfg(target_os = "linux")]
+        if self.shared
+            && let Some(session) = child.process_id()
+        {
+            // PTY job control puts foreground and background jobs in separate groups.
+            let session = session as libc::pid_t;
+            unsafe { libc::kill(-session, libc::SIGKILL) };
+            if let Ok(processes) = std::fs::read_dir("/proc") {
+                for entry in processes.flatten() {
+                    let name = entry.file_name();
+                    if let Some(pid) = name
+                        .to_str()
+                        .and_then(|name| name.parse::<libc::pid_t>().ok())
+                        && unsafe { libc::getsid(pid) } == session
+                    {
+                        unsafe { libc::kill(pid, libc::SIGKILL) };
+                    }
+                }
+            }
+        }
+        Some(child)
+    }
+}
+
+impl Drop for TerminalChild {
+    fn drop(&mut self) {
+        if self.shared
+            && let Some(mut child) = self.take()
+        {
+            std::thread::spawn(move || {
+                let _ = child.kill();
+                let _ = child.wait();
+            });
+        }
+    }
+}
+
 async fn terminal(
     socket: &mut Socket,
     cols: u16,
     rows: u16,
     timezone: Option<&str>,
     patience: Patience,
+    shared: bool,
 ) -> anyhow::Result<()> {
     use std::io::{Read, Write};
     let pty = portable_pty::native_pty_system()
         .openpty(pty_size(cols, rows))
         .context("无法分配伪终端")?;
     let command = terminal_command(timezone)?;
-    let mut child = pty.slave.spawn_command(command).context("无法启动 shell")?;
+    let mut child = TerminalChild {
+        child: Some(pty.slave.spawn_command(command).context("无法启动 shell")?),
+        shared,
+    };
     // Dropping the slave is what lets the reader see EOF when the shell exits.
     drop(pty.slave);
 
@@ -1221,7 +1337,7 @@ async fn terminal(
             tokio::select! {
                 result = &mut outgoing => break result.is_ok(),
                 _ = child_poll.tick(), if cfg!(windows) && master.is_some() => {
-                    match child.try_wait() {
+                    match child.child.as_mut().unwrap().try_wait() {
                         Ok(Some(_)) => {
                             // ConPTY keeps its output pipe open after cmd exits
                             // while the master still owns the pseudo console.
@@ -1269,6 +1385,7 @@ async fn terminal(
     // the session would not end.
     #[cfg(windows)]
     std::thread::spawn(move || while from_shell.blocking_recv().is_some() {});
+    let mut child = child.take().unwrap();
     std::thread::spawn(move || {
         let _ = child.kill();
         let _ = child.wait();
@@ -1522,9 +1639,11 @@ setTimeout(()=>process.exit(0),2500);
                 let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
                 let policy = ResourcePolicy::default();
                 let _ = match kind {
-                    Kind::Terminal => terminal(&mut socket, 80, 24, None, PATIENCE).await,
+                    Kind::Terminal => terminal(&mut socket, 80, 24, None, PATIENCE, false).await,
                     Kind::Exec => exec(&mut socket, wait, &policy, None, PATIENCE).await,
-                    Kind::Stream => exec_stream(&mut socket, wait, &policy, None, PATIENCE).await,
+                    Kind::Stream => {
+                        exec_stream(&mut socket, wait, &policy, None, PATIENCE, false).await
+                    }
                     Kind::Upload => {
                         write_file(&mut socket, dir.path(), &path, 0, &policy, PATIENCE).await
                     }
@@ -1595,6 +1714,7 @@ setTimeout(()=>process.exit(0),2500);
                     stop,
                     Duration::from_millis(50),
                     Duration::from_millis(300),
+                    false,
                 )
                 .await;
                 (stopped.load(std::sync::atomic::Ordering::SeqCst), result)
@@ -1667,7 +1787,7 @@ setTimeout(()=>process.exit(0),2500);
                 stopped.send(()).unwrap();
                 Ok(wire::agent::Outcome::Cancelled)
             };
-            pump_agent(&mut socket, execution, receiver, inputs, stop).await
+            pump_agent(&mut socket, execution, receiver, inputs, stop, false).await
         });
         let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
             .await
@@ -1725,7 +1845,7 @@ setTimeout(()=>process.exit(0),2500);
                         Ok(wire::agent::Outcome::Completed)
                     }
                 };
-                pump_agent(&mut socket, execution, receiver, inputs, stop).await
+                pump_agent(&mut socket, execution, receiver, inputs, stop, false).await
             });
             let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
                 .await
@@ -2207,7 +2327,7 @@ mod process_timezone_tests {
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         let (_stop, cancelled) = tokio::sync::watch::channel(false);
         let (result, stdout) = tokio::join!(
-            crate::exec_stream::run_with_timezone(command, 10, tx, cancelled, Some(zone)),
+            crate::exec_stream::run_with_timezone(command, 10, tx, cancelled, Some(zone), None),
             async {
                 let mut bytes = Vec::new();
                 while let Some((kind, chunk)) = rx.recv().await {
@@ -2248,7 +2368,8 @@ mod process_timezone_tests {
                 10,
                 tokio::sync::mpsc::channel(1).0,
                 tokio::sync::watch::channel(false).1,
-                Some("UTC;echo unsafe")
+                Some("UTC;echo unsafe"),
+                None,
             )
             .await
             .is_err()

@@ -616,6 +616,7 @@ pub(super) async fn revoke_host(
     use crate::entities::{host_tags, runner_tokens};
     let mut previews = Vec::new();
     if let Some(host) = hosts::Entity::find_by_id(node.host_id).one(conn).await? {
+        crate::accounts::workspace_admin::lock_workspace(conn, host.workspace_id.into()).await?;
         runner_tokens::Entity::delete_many()
             .filter(runner_tokens::Column::HostId.eq(host.id))
             .exec(conn)
@@ -635,14 +636,13 @@ pub(super) async fn revoke_host(
             permissions: Default::default(),
         };
         previews =
-            crate::pipelines::runs::cancel_for_machine(conn, host.workspace_id, host.id).await?;
+            crate::pipelines::runs::cancel_for_machine(s, conn, host.workspace_id, host.id).await?;
         crate::cron_jobs::cancel_for_machine(conn, host.workspace_id, host.id, host.group_id)
             .await?;
-        crate::deployments::cancel_queued_for_machine(conn, host.workspace_id, host.id).await?;
+        crate::deployments::cancel_for_machine(conn, host.workspace_id, host.id).await?;
         crate::conversations::cancel_machine_turns(s, conn, host.workspace_id, host.id).await?;
         previews.extend(
-            crate::workflows::run::cancel_queued_for_machine(conn, host.workspace_id, host.id)
-                .await?,
+            crate::workflows::run::cancel_for_machine(conn, host.workspace_id, host.id).await?,
         );
         previews.extend(crate::holes::delete_for_host(s, conn, &scope, host.id.into()).await?);
         hosts::Entity::delete_by_id(host.id).exec(conn).await?;

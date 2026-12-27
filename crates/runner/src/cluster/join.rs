@@ -557,9 +557,17 @@ mod tests {
         let image = Store::load(dir.path()).unwrap().unwrap().image().unwrap();
         let plan = first.plan("10.0.0.1".parse().unwrap(), &image, 1, false);
         assert_eq!(
-            plan.roles[0].env["FERRY_MASTER_KEY_PREVIOUS"].0,
-            "bc".repeat(32)
+            plan.roles[0].env["FERRY_MASTER_KEY_PREVIOUS_FILE"].0,
+            "/etc/ferry/master.previous"
         );
+        let previous = plan.roles[0]
+            .files
+            .iter()
+            .find(|file| file.path == "/etc/ferry/master.previous")
+            .unwrap();
+        assert_eq!(previous.content.0, "bc".repeat(32));
+        assert_eq!(previous.mode, 0o600);
+        assert!(!plan.roles[0].env.contains_key("FERRY_MASTER_KEY_PREVIOUS"));
         // Stopped after the answer, before it was written.
         std::fs::remove_file(dir.path().join("node.json")).unwrap();
         std::fs::write(dir.path().join(PENDING), kept).unwrap();

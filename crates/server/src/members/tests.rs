@@ -87,6 +87,69 @@ async fn first(s: &AppState) -> (Host, Identity) {
     (host, identity)
 }
 
+#[tokio::test]
+async fn rotation_is_repeatable_and_refuses_multiple_members() {
+    let (_dir, s) = setup().await;
+    let (previous, own) = first(&s).await;
+    let authority = create_authority("c-1").unwrap();
+    let replacement = host("10.0.0.1");
+    let next = certificates::issue(
+        "c-1",
+        &authority,
+        &replacement.applicant.public_key,
+        Some(&own.id),
+        vec!["10.0.0.1".into()],
+        certificates::NODE_DAYS,
+    )
+    .unwrap();
+    let current = info::Entity::find_by_id(1)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let request = serde_json::json!({
+        "rotation_id": "test-rotation",
+        "cluster_id": "c-1",
+        "member_id": own.id,
+        "previous_ca": current.ca_certificate,
+        "ca_certificate": authority.certificate,
+        "ca_key": authority.key,
+        "public_key": replacement.applicant.public_key,
+        "certificate": next.certificate,
+        "certificate_serial": next.serial,
+        "certificate_until": next.valid_until,
+        "host_token": replacement.applicant.host_token.0,
+        "runner_key": random().unwrap(),
+        "old_runner_key": null,
+    });
+    let invited = token(&s, 60).await;
+    let proof = signed(&previous.key, &own.id, "/sync", ());
+    authenticate_call(&s.db, "/sync", &proof.0).await.unwrap();
+    for _ in 0..2 {
+        let rotation = serde_json::from_value(request.clone()).unwrap();
+        assert_eq!(rotation::apply(&s, rotation).await.unwrap(), 0);
+    }
+    assert!(authenticate_call(&s.db, "/sync", &proof.0).await.is_err());
+    let signed = signed(&replacement.key, &own.id, "/sync", ());
+    authenticate_call(&s.db, "/sync", &signed.0).await.unwrap();
+    let second = host("10.0.0.2");
+    assert!(
+        decide(&s, &second.ask(&invited, db::now()), db::now())
+            .await
+            .unwrap()
+            .is_err()
+    );
+    let invited = token(&s, 60).await;
+    decide(&s, &second.ask(&invited, db::now()), db::now())
+        .await
+        .unwrap()
+        .unwrap();
+    let error = rotation::apply(&s, serde_json::from_value(request).unwrap())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("multiple machines"));
+}
+
 async fn token(s: &AppState, minutes: u32) -> String {
     let body = NewToken { minutes };
     let answer = create_token(State(s.clone()), operator(), Json(body)).await;

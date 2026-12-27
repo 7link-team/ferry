@@ -15,6 +15,31 @@ pub(super) fn assert_wakes(rx: &mut crate::state::ConversationSubscription, coun
 }
 
 #[tokio::test]
+async fn unsharing_stops_a_running_cli_turn_and_fences_its_owner() {
+    let (_dir, s, room) = seeded().await;
+    let id = sent(&s, room, "running-on-machine").await;
+    let (row, _, owner) = run::claim(&s, id).await.unwrap().unwrap();
+    assert_eq!(row.state, "running");
+    let tx = s.db.begin().await.unwrap();
+    cancel_machine_turns(&s, &tx, 1, 2).await.unwrap();
+    cancel_machine_turns(&s, &tx, 1, 1).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let stopped = turns::Entity::find_by_id(id)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stopped.state, "cancelled");
+    assert!(stopped.lease_owner.is_empty());
+    assert_eq!(
+        crate::i18n::decode_stored(&stopped.error).unwrap().key,
+        "execution.machinePermissionRevoked"
+    );
+    assert!(run::leased(&s, &row, &owner).await.is_err());
+}
+
+#[tokio::test]
 async fn p1_commit_send_and_cancel() {
     let (_dir, s, id) = seeded().await;
     let mut wakes = s.subscribe_conversation(id.into());
