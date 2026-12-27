@@ -318,8 +318,8 @@ async fn content_deduplicates_isolates_workspace_and_survives_restart_case(clust
     };
     assert_eq!(store.read(&f.db, 11, a.id).await.unwrap(), plain);
     // Copying the encrypted bytes across workspace/asset identity must fail.
-    f.backend.delete(&key(&b)).await.unwrap();
-    f.backend.create(&key(&b), bytes).await.unwrap();
+    reopened.delete(&key(&b)).await.unwrap();
+    reopened.create(&key(&b), bytes).await.unwrap();
     assert!(store.read(&f.db, 12, b.id).await.is_err());
 }
 
@@ -551,7 +551,7 @@ async fn cluster_content_delete_retires_the_name_and_retries_locked_bytes() {
     let copy = catalogue.file_for_test(&key(&asset)).await;
     let held = std::fs::OpenOptions::new()
         .read(true)
-        .share_mode(0)
+        .share_mode(1) // may be read, not deleted
         .open(&copy)
         .unwrap();
 

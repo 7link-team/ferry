@@ -19,6 +19,7 @@ impl MigrationTrait for Migration {
                 "LONGBLOB",
                 " ENGINE=InnoDB",
             ),
+            _ => return Err(DbErr::Custom("unsupported database".into())),
         };
         let audit = "
             created_at BIGINT NOT NULL,

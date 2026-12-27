@@ -39,8 +39,8 @@ async fn queued<T, E: std::fmt::Display>(
         .map_err(failed)
 }
 
-async fn reconnected(connects: &std::sync::atomic::AtomicU64, sent_on: u64) {
-    while connects.load(Ordering::Acquire) == sent_on {
+async fn reconnected(connects: impl Fn() -> u64, sent_on: u64) {
+    while connects() == sent_on {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
@@ -1085,7 +1085,7 @@ impl Broker {
         tokio::select! {
             biased;
             _ = stopped.changed() => Err(unavailable()),
-            _ = reconnected(&stats.connects, sent_on) => {
+            _ = reconnected(|| stats.connects.load(Ordering::Acquire), sent_on) => {
                 if !closing { diagnostic("nats", "stream_send", "broker_reconnected"); }
                 Err(unavailable())
             }
@@ -1203,7 +1203,7 @@ impl Broker {
             loop {
                 tokio::select! {
                     _ = stopped.changed() => break,
-                    _ = reconnected(&stats.connects, connected_on) => {
+                    _ = reconnected(|| stats.connects.load(Ordering::Acquire), connected_on) => {
                         diagnostic("nats", "stream_recv", "broker_reconnected"); break;
                     },
                     notice = revoked.next() => {
@@ -1365,7 +1365,7 @@ mod tests {
     #[tokio::test]
     async fn reconnect_ends_an_ack_wait_without_a_broker() {
         let connects = std::sync::atomic::AtomicU64::new(1);
-        let reconnect = reconnected(&connects, 1);
+        let reconnect = reconnected(|| connects.load(Ordering::Acquire), 1);
         tokio::pin!(reconnect);
         assert!(
             tokio::time::timeout(Duration::from_millis(20), &mut reconnect)

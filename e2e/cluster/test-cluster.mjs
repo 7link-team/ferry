@@ -217,8 +217,8 @@ try {
     assert.equal(bootstrap.exitCode,0,'schema bootstrap must stop before starting Direct');
     await database.query(`
       INSERT INTO cluster_info (id,cluster_id,ca_certificate,spec) VALUES (1,'${namespace}','','{}');
-      INSERT INTO cluster_nodes (id,name,role,state,place,public_key,certificate,host_token,paths) VALUES
-      ${members.map(id=>`(${id},'Member ${id}','server','active','{}','${id}','','','[]')`).join(',')};
+      INSERT INTO cluster_nodes (id,name,role,state,place,public_key,certificate,host_token,host_id,paths) VALUES
+      ${members.map(id=>`(${id},'Member ${id}','server','active','{}','${id}','','',-1,'[]')`).join(',')};
     `);
   }
   for(let n=0;n<3;n++){

@@ -789,11 +789,6 @@ impl ArtifactStore {
         .await
     }
     /// Inspect a format header without materializing the object body.
-    pub(crate) async fn header(&self, key: &str, length: usize) -> anyhow::Result<Option<Bytes>> {
-        self.header_on(None::<&sea_orm::DatabaseConnection>, key, length)
-            .await
-    }
-
     pub(crate) async fn header_on(
         &self,
         db: Option<&impl sea_orm::ConnectionTrait>,
