@@ -63,6 +63,14 @@ function mcp() {
   };
 }
 
+function reviewReplyTarget(prompt) {
+  const path = /POST (\/conversations\/\d+\/review-replies)/.exec(prompt)?.[1];
+  const roundId = /"round_id":"(\d+)"/.exec(prompt)?.[1];
+  assert(path && roundId, 'Review prompt omitted the reply route or round ID');
+  const numbers = [...prompt.matchAll(/^### Comment (\d+) · /gm)].map(match => Number(match[1]));
+  return { path, roundId, numbers };
+}
+
 async function work(prompt, call) {
   const setup = /review-fixture-setup (\d+) (\d+) (\d+)/.exec(prompt);
   if (setup) {
@@ -75,10 +83,8 @@ async function work(prompt, call) {
   }
 
   const document = /GET (\/knowledge-docs\/\d+)/.exec(prompt)?.[1];
-  const repliesPath = /POST (\/conversations\/\d+\/review-replies)/.exec(prompt)?.[1];
-  const roundId = /"round_id":"(\d+)"/.exec(prompt)?.[1];
-  assert(document && repliesPath && roundId, 'Review prompt omitted the document, reply route or round ID');
-  const numbers = [...prompt.matchAll(/^### Comment (\d+) · /gm)].map(match => Number(match[1]));
+  const { path: repliesPath, roundId, numbers } = reviewReplyTarget(prompt);
+  assert(document, 'Review prompt omitted the document');
   const { body } = await call('GET', document);
   let edited;
   let replies;

@@ -425,6 +425,22 @@ jobs:
         run: npm run build
       - run: bash scripts/build-actions-workers.sh
       - run: cargo build --locked -p ferry-server -p ferry-runner
+      - name: Real result review acceptance
+        if: matrix.harness == 'runner' && matrix.round == 'all'
+        env:
+          FERRY_REQUIRE_WORKTREES: "1"
+          FERRY_BROWSER_CHANNEL: chrome
+        run: |
+          timeout --kill-after=5s 170s bash -c '
+            node e2e/agents/test-result-review-diff.mjs & diff_pid=$!
+            node e2e/agents/test-result-review-file.mjs & file_pid=$!
+            node e2e/collaboration/test-result-review-document.mjs & document_pid=$!
+            result=0
+            for pid in "$diff_pid" "$file_pid" "$document_pid"; do
+              wait "$pid" || result=1
+            done
+            exit "$result"
+          '
       - if: matrix.harness == 'build-ui'
         run: cargo build --locked -p ferry-sandbox
       - name: Configure and verify Linux expression isolation
