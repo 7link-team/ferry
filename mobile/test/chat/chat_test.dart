@@ -18,12 +18,14 @@ class _Repo extends Fake implements ConversationRepository {
   final updates = StreamController<ConversationView>.broadcast();
   final pages = <int>[];
   final answers = <String?>[];
+  final nativeAnswersSent = <List<Json>>[];
   final approvals = <bool>[];
   ConversationView? fresh;
   Object? listFailure;
   bool empty = false;
   String? lastSearch;
   bool loseResponse = false;
+  bool alreadyAnswered = false;
   @override
   Stream<ConversationView> watch(String conversationId) => updates.stream;
   @override
@@ -52,8 +54,16 @@ class _Repo extends Fake implements ConversationRepository {
     required String action,
     String answer = '',
     String? optionId,
+    List<Json>? nativeAnswers,
   }) async {
     answers.add(optionId);
+    if (nativeAnswers != null) nativeAnswersSent.add(nativeAnswers);
+    if (alreadyAnswered) {
+      throw const ApiException(
+        ApiErrorKind.conflict,
+        code: 'question_answered',
+      );
+    }
   }
 
   @override
@@ -89,6 +99,7 @@ Widget _app(
   bool online = true,
   bool read = true,
   double scale = 1,
+  Brightness brightness = Brightness.light,
 }) => ProviderScope(
   overrides: [
     activeScopeProvider.overrideWithValue(
@@ -104,7 +115,7 @@ Widget _app(
     conversationRepositoryProvider.overrideWith((ref, scope) => repo),
   ],
   child: MaterialApp(
-    theme: buildTheme(AppStyle.modern, Brightness.light),
+    theme: buildTheme(AppStyle.modern, brightness),
     home: Builder(
       builder: (context) => MediaQuery(
         data: MediaQuery.of(
@@ -120,6 +131,7 @@ ConversationView _view({
   List<LiveEvent> events = const [],
   bool? allowed,
   bool question = false,
+  List<Json>? nativeQuestions,
   bool pending = false,
   String kind = 'private',
 }) => ConversationView(
@@ -132,18 +144,20 @@ ConversationView _view({
       {
         'id': 't',
         'owner_id': 'u',
-        'state': question ? 'completed' : 'running',
+        'state': question && nativeQuestions == null ? 'completed' : 'running',
         'decisions': {
           if (pending || allowed != null || question)
             'r': {
               'tool': question ? askUserTool : 'shell',
               'decision': allowed,
-              'input': {
-                'question': 'Pick',
-                'options': [
-                  {'id': '1', 'label': 'Choice'},
-                ],
-              },
+              'input': nativeQuestions != null
+                  ? {'questions': nativeQuestions}
+                  : {
+                      'question': 'Pick',
+                      'options': [
+                        {'id': '1', 'label': 'Choice'},
+                      ],
+                    },
             },
         },
       },
@@ -177,6 +191,65 @@ void main() {
   tearDown(() async {
     await repo.updates.close();
   });
+
+  testWidgets(
+    'live native conversation form submits above keyboard and retains a refused reply',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 700);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final view = _view(
+        question: true,
+        nativeQuestions: [
+          {
+            'header': 'Target',
+            'question': 'Which target?',
+            'options': [
+              {'label': 'Staging'},
+            ],
+          },
+          {
+            'header': 'Notes',
+            'question': 'What should we check?',
+            'options': [],
+          },
+        ],
+      );
+      repo.fresh = view;
+      repo.alreadyAnswered = true;
+      await tester.pumpWidget(
+        _app(repo, _screen(), scale: 2, brightness: Brightness.dark),
+      );
+      repo.updates.add(view);
+      await tester.pumpAndSettle();
+      final choice = find.text('Staging');
+      await tester.ensureVisible(choice);
+      await tester.tap(choice);
+      await tester.pumpAndSettle();
+      final field = find.byType(TextField).at(1);
+      await tester.ensureVisible(field);
+      await tester.enterText(field, 'Keep my draft');
+      tester.view.viewInsets = const FakeViewPadding(bottom: 250);
+      await tester.pumpAndSettle();
+      final submit = find.widgetWithText(FilledButton, 'Submit');
+      expect(tester.getBottomLeft(submit).dy, lessThanOrEqualTo(450));
+      expect(tester.getSize(submit).height, greaterThanOrEqualTo(48));
+      await tester.tap(submit);
+      await tester.pumpAndSettle();
+      expect(repo.nativeAnswersSent, [
+        [
+          {
+            'options': [0],
+            'text': '',
+          },
+          {'options': [], 'text': 'Keep my draft'},
+        ],
+      ]);
+      expect(find.text('Already answered'), findsOneWidget);
+      expect(tester.widget<TextField>(field).controller!.text, 'Keep my draft');
+      expect(tester.takeException(), isNull);
+    },
+  );
   final capture = jsonDecode(recording) as Json;
   final messages = asJsonList(capture['messages']);
   final turn = messages.first['turn_id'];
@@ -581,6 +654,89 @@ void main() {
     repo.updates.add(_view(events: [_event(1)]));
     await tester.pumpAndSettle();
     expect(find.text('line 1'), findsOneWidget);
+  });
+  testWidgets(
+    '500 grouped tools build lazily, pin failures and keep expansion',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 690));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final builds = <String>[];
+      final screen = ConversationScreen(
+        conversationId: 'c',
+        composer: const SizedBox.shrink(),
+        messageBuilder: (context, message) => Text(message.text),
+        rowBuilder: (context, row) {
+          if (row is! ExecutionToolRow) return const SizedBox.shrink();
+          builds.add(row.name);
+          return SizedBox(height: 48, child: Text(row.name));
+        },
+      );
+      LiveEvent read(int i) => LiveEvent({
+        'turn_id': 't',
+        'sequence': i,
+        'created_at': i,
+        'event': {
+          'type': 'tool',
+          'tool_kind': 'read',
+          'item_id': '$i',
+          'name': 'Read $i',
+          'state': i == 12 ? 'failed' : 'finished',
+        },
+      });
+      await tester.pumpWidget(_app(repo, screen, scale: 2));
+      final tools = List.generate(500, (i) => read(i + 1));
+      await emit(tester, _view(events: tools, pending: true));
+      final group = find.text('500 reads · 1 failed');
+      expect(group, findsOneWidget);
+      expect(find.text('Allow'), findsOneWidget);
+      expect(find.text('Read 12'), findsOneWidget);
+      expect(builds.toSet(), {'Read 12', 'Read 500'});
+      builds.clear();
+      await tester.tap(group);
+      await tester.pumpAndSettle();
+      expect(find.text('Read 499'), findsOneWidget);
+      expect(builds.toSet().length, inInclusiveRange(1, 35));
+      await emit(tester, _view(events: [...tools, read(501)], pending: true));
+      expect(find.text('Read 499'), findsOneWidget);
+      expect(find.text('Read 501'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets('a future usage reset uses a local date and time', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_app(repo, _screen()));
+    final future = DateTime.now().add(const Duration(days: 2));
+    ConversationView failure(int? seconds) => ConversationView(
+      detail: ConversationDetail({
+        'id': 'c',
+        'state': 'active',
+        'turns': [
+          {
+            'id': 't',
+            'state': 'failed',
+            'error': 'Usage limit reached',
+            if (seconds != null) 'error_reset_at': seconds,
+          },
+        ],
+      }),
+    );
+    await emit(tester, failure(future.millisecondsSinceEpoch ~/ 1000));
+    final notice = find.textContaining('Available again at');
+    final local = MaterialLocalizations.of(tester.element(notice));
+    expect(notice, findsOneWidget);
+    expect(
+      tester.widget<Text>(notice).data,
+      contains(
+        '${local.formatShortDate(future)} '
+        '${local.formatTimeOfDay(TimeOfDay.fromDateTime(future))}',
+      ),
+    );
+    for (final seconds in [1, null]) {
+      await emit(tester, failure(seconds));
+      expect(notice, findsNothing);
+      expect(find.text('Usage limit reached'), findsOneWidget);
+    }
   });
   testWidgets('offline list handles errors, empty results and new searches', (
     tester,

@@ -10,6 +10,8 @@ import '../../contracts/providers.dart';
 import '../../contracts/routes.dart';
 import '../../core/design/design.dart';
 import '../../rendering/rendering.dart' show commandText, toolLabel;
+import '../conversations/data/native_questions.dart';
+import '../conversations/ui/question_fields.dart';
 import 'inbox_actions.dart';
 
 part 'request_sheet.dart';
@@ -224,6 +226,10 @@ class _InboxState extends ConsumerState<_Inbox> {
   Future<void> open(List<InboxItem> items) async {
     if (submitting || refreshing) return;
     final at = revision.value;
+    if (items.length == 1 && _canAnswer(items.single)) {
+      await answerQuestion(items.single);
+      return;
+    }
     final choice = await AppSheet.show<InboxChoice>(
       context,
       // Tall enough to show a usual request together with its buttons.
@@ -245,6 +251,15 @@ class _InboxState extends ConsumerState<_Inbox> {
         !online ||
         at != revision.value ||
         submitting) {
+      return;
+    }
+    if (choice.action == 'edit_question') {
+      await answerQuestion(choice.item);
+      return;
+    }
+    if (choice.action == 'open_conversation') {
+      if (mounted)
+        await context.push(Routes.conversation(choice.item.conversationId));
       return;
     }
     setState(() {
@@ -269,19 +284,7 @@ class _InboxState extends ConsumerState<_Inbox> {
       awaitingUpdate = true;
       await submitChoice(ref, widget.scope, choice);
     } catch (e) {
-      notice = switch (e) {
-        ApiException(maybeDelivered: true) => 'mobile.unknownResult',
-        ApiException(code: 'approval_expired') => 'mobile.approvalExpired',
-        ApiException(code: 'question_answered') => 'mobile.answered',
-        ApiException(kind: ApiErrorKind.forbidden) => 'mobile.forbidden',
-        ApiException(code: 'conversation_busy') => 'mobile.busy',
-        ApiException(code: 'conversation_archived') => 'mobile.archived',
-        ApiException(code: 'content_mismatch') => 'mobile.failed',
-        ApiException(kind: ApiErrorKind.conflict) => 'mobile.failed',
-        ApiException(kind: ApiErrorKind.unauthorized) => 'mobile.expired',
-        ApiException(kind: ApiErrorKind.invalid) => 'mobile.failed',
-        _ => 'mobile.unknownResult',
-      };
+      notice = _choiceError(e);
     } finally {
       if (current) {
         setState(() {
@@ -291,6 +294,51 @@ class _InboxState extends ConsumerState<_Inbox> {
         await refresh();
       }
     }
+  }
+
+  /// Other requests may come and go while somebody writes an answer.
+  bool _lists(InboxItem item) =>
+      data?.items.any(
+        (other) =>
+            other.kind == item.kind &&
+            other.conversationId == item.conversationId &&
+            other.turnId == item.turnId &&
+            other.requestId == item.requestId,
+      ) ==
+      true;
+
+  Future<void> answerQuestion(InboxItem item) async {
+    var attempted = false;
+    await showModalBottomSheet<void>(
+      context: context,
+      useRootNavigator: true,
+      useSafeArea: true,
+      isScrollControlled: true,
+      enableDrag: false,
+      constraints: const BoxConstraints(maxWidth: 720),
+      builder: (context) => _QuestionAnswerSheet(
+        item: item,
+        revision: revision,
+        scope: widget.scope,
+        listed: () => data == null || _lists(item),
+        submit: (choice) async {
+          if (!verified || awaitingUpdate) await refresh();
+          if (!current || !online || !verified) {
+            throw const ApiException(ApiErrorKind.network);
+          }
+          if (!_lists(item)) {
+            throw const ApiException(
+              ApiErrorKind.conflict,
+              code: 'question_answered',
+            );
+          }
+          attempted = true;
+          awaitingUpdate = true;
+          await submitChoice(ref, widget.scope, choice);
+        },
+      ),
+    );
+    if (attempted && current) await refresh();
   }
 
   List<Widget> group(

@@ -49,6 +49,13 @@ class Turn extends Model {
   String get state => str('state');
   String get ownerId => str('owner_id');
   String get error => str('error');
+  DateTime? get errorResetAt {
+    final seconds = integer('error_reset_at');
+    return seconds > 0 && seconds <= 8640000000000
+        ? DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true)
+        : null;
+  }
+
   bool get active => const {'queued', 'running', 'waiting'}.contains(state);
   List<Decision> get decisions => [
     for (final e in map('decisions').entries) Decision(e.key, asJson(e.value)),
@@ -193,6 +200,7 @@ abstract interface class ConversationRepository {
     required String action,
     String answer = '',
     String? optionId,
+    List<Json>? nativeAnswers,
   });
 }
 

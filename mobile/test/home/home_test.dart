@@ -35,7 +35,10 @@ class Backend extends Fake implements InboxRepository {
 
 class Chats extends Fake implements ConversationRepository {
   final calls = <String>[];
+  final nativeReplies = <List<Json>>[];
   bool lost = false;
+  bool alreadyAnswered = false;
+  bool busy = false;
   @override
   Future<void> decide(
     String conversationId,
@@ -57,8 +60,22 @@ class Chats extends Fake implements ConversationRepository {
     required String action,
     String answer = '',
     String? optionId,
+    List<Json>? nativeAnswers,
   }) async {
     calls.add('$action/$optionId/$answer');
+    if (nativeAnswers != null) nativeReplies.add(nativeAnswers);
+    if (busy) {
+      throw const ApiException(
+        ApiErrorKind.conflict,
+        code: 'conversation_busy',
+      );
+    }
+    if (alreadyAnswered) {
+      throw const ApiException(
+        ApiErrorKind.conflict,
+        code: 'question_answered',
+      );
+    }
   }
 
   @override
@@ -173,6 +190,7 @@ void main() {
     Widget? screen,
     bool small = false,
     bool allowed = true,
+    double? scale,
   }) async {
     if (small) {
       await tester.binding.setSurfaceSize(const Size(320, 700));
@@ -204,7 +222,7 @@ void main() {
           builder: (context, child) => MediaQuery(
             data: MediaQuery.of(
               context,
-            ).copyWith(textScaler: TextScaler.linear(small ? 2 : 1)),
+            ).copyWith(textScaler: TextScaler.linear(scale ?? (small ? 2 : 1))),
             child: child!,
           ),
           home: screen ?? InboxScreen(onResume: (_) async => false),
@@ -265,6 +283,54 @@ void main() {
       expect(chats.calls, hasLength(1));
     },
   );
+  testWidgets('a half written answer survives other requests and a refusal', (
+    tester,
+  ) async {
+    Json question() => item('question', ['continue']);
+    await show(tester, items: [question()]);
+    await tap(tester, 'Room 10');
+    final field = find.byType(TextField);
+    await tester.enterText(field, 'Half written');
+    String text() => tester.widget<TextField>(field).controller!.text;
+
+    // Another conversation asks for something meanwhile.
+    backend.value = Inbox({
+      'items': [
+        question(),
+        {
+          ...item('approval', ['allow']),
+          'conversation_id': '11',
+          'conversation_title': 'Room 11',
+          'request_id': 'other',
+        },
+      ],
+    });
+    backend.events.add(backend.value);
+    await tester.pumpAndSettle();
+    expect(text(), 'Half written');
+
+    chats.busy = true;
+    await tap(tester, 'Submit');
+    expect(chats.calls, ['continue/null/Half written']);
+    expect(text(), 'Half written');
+
+    // A plain refusal can be sent again without typing it again.
+    chats.busy = false;
+    await tap(tester, 'Submit');
+    expect(chats.calls, hasLength(2));
+    expect(field, findsNothing);
+
+    await tap(tester, 'Room 10');
+    await tester.enterText(field, 'Too late');
+    backend.events.add(const Inbox({'items': []}));
+    await tester.pumpAndSettle();
+    expect(text(), 'Too late');
+    expect(find.text('Already answered'), findsOneWidget);
+    expect(find.text('Submit'), findsNothing);
+    await tap(tester, 'Close');
+    expect(field, findsNothing);
+    expect(chats.calls, hasLength(2));
+  });
   testWidgets('question selection never sends until submit', (tester) async {
     await show(
       tester,
@@ -278,6 +344,83 @@ void main() {
     await tap(tester, 'Submit');
     expect(chats.calls, ['continue/a/']);
   });
+  testWidgets(
+    'native question sheet sends every reply and keeps refused text',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 700);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      chats.alreadyAnswered = true;
+      await show(
+        tester,
+        scale: 2,
+        items: [
+          {
+            ...item('question', ['continue']),
+            'input': {
+              'questions': [
+                {
+                  'header': 'Destination',
+                  'question': 'Which destination?',
+                  'options': [
+                    {'label': 'One'},
+                    {'label': 'Two'},
+                  ],
+                },
+                {
+                  'header': 'Checks',
+                  'question': 'Which checks?',
+                  'multiSelect': true,
+                  'options': [
+                    {'label': 'Short'},
+                    {'label': 'Full'},
+                  ],
+                },
+                {
+                  'header': 'Notes',
+                  'question': 'Anything else?',
+                  'options': [],
+                },
+              ],
+            },
+          },
+        ],
+      );
+      await tap(tester, 'Room 10');
+      await tap(tester, 'One');
+      await tap(tester, 'Two');
+      await tap(tester, 'Short');
+      await tap(tester, 'Full');
+      final field = find.byType(TextField).at(1);
+      await tester.ensureVisible(field);
+      await tester.enterText(field, '  Keep this text  ');
+      tester.view.viewInsets = const FakeViewPadding(bottom: 250);
+      await tester.pumpAndSettle();
+      final submit = find.widgetWithText(FilledButton, 'Submit');
+      expect(tester.getBottomLeft(submit).dy, lessThanOrEqualTo(450));
+      expect(tester.getSize(submit).height, greaterThanOrEqualTo(48));
+      await tap(tester, 'Submit');
+      expect(chats.nativeReplies, [
+        [
+          {
+            'options': [1],
+            'text': '',
+          },
+          {
+            'options': [0, 1],
+            'text': '  Keep this text  ',
+          },
+          {'options': [], 'text': ''},
+        ],
+      ]);
+      expect(
+        tester.widget<TextField>(field).controller!.text,
+        '  Keep this text  ',
+      );
+      expect(find.text('Already answered'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
   testWidgets('an approval shows readable names, not protocol ones', (
     tester,
   ) async {

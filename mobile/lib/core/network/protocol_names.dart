@@ -8,3 +8,5 @@ const challengePath = '/sessions/challenge';
 const verifyPath = '/sessions/challenge/verify';
 const otpPath = '/sessions/otp';
 const askUserTool = 'ferry_ask_user';
+const platformToolPrefix = 'ferry_';
+const platformMcpPrefix = 'mcp__ferry__';

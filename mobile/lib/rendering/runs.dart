@@ -214,6 +214,107 @@ class _Step {
 
 typedef FullEventLoader = Future<Json> Function(int sequence);
 
+String executionStatusLabel(BuildContext context, String state, [String? raw]) {
+  if (state == 'unknown' && raw != null && raw.isNotEmpty) return raw;
+  final key = switch (state) {
+    'not_reported' => 'execBackgroundUnknown',
+    'unknown' => 'execResultUnknown',
+    'loading' => 'execLoading',
+    'waiting' => 'waiting',
+    'undecided' => 'decisionEnded',
+    'finished' => 'completed',
+    'running' || 'failed' || 'cancelled' || 'stopped' => state,
+    _ => 'execResultUnknown',
+  };
+  return AppStrings.of(context).t('conversations.$key');
+}
+
+class ToolRunStep extends StatelessWidget {
+  const ToolRunStep({
+    super.key,
+    required this.name,
+    required this.title,
+    required this.state,
+    required this.rawState,
+    required this.input,
+    required this.output,
+    required this.duration,
+    required this.sequence,
+    required this.loadFull,
+  });
+
+  final String name, title, state;
+  final String? rawState;
+  final Object? input;
+  final Json output;
+  final int? duration, sequence;
+  final FullEventLoader loadFull;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = name.isEmpty
+        ? AppStrings.of(context).t('conversations.platformResult')
+        : toolLabel(context, name);
+    final status = executionStatusLabel(context, state, rawState);
+    final color = state == 'failed'
+        ? AppTokens.of(context).destructive
+        : AppTokens.of(context).mutedForeground;
+    return Semantics(
+      button: true,
+      child: InkWell(
+        onTap: () => AppSheet.show<void>(
+          context,
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: _Detail(
+              step: _Step()
+                ..name = label
+                ..state = state
+                ..input = _input(input)
+                ..output = output
+                ..duration = duration
+                ..sequence = sequence,
+              loadFull: sequence == null ? null : loadFull,
+              status: status,
+            ),
+          ),
+        ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
+            child: Row(
+              children: [
+                Icon(
+                  state == 'failed' ? Icons.error_outline : Icons.chevron_right,
+                  color: color,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        [label, if (title.isNotEmpty) title].join(' · '),
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      Text(
+                        status,
+                        style: AppType.subtitle.copyWith(color: color),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Supply a consecutive run of ordered events. Key by scope and conversation.
 class ToolRunGroup extends StatefulWidget {
   const ToolRunGroup({super.key, required this.events, this.loadFull});
@@ -324,9 +425,15 @@ class _ToolRunGroupState extends State<ToolRunGroup> {
 }
 
 class _Detail extends StatefulWidget {
-  const _Detail({super.key, required this.step, required this.loadFull});
+  const _Detail({
+    super.key,
+    required this.step,
+    required this.loadFull,
+    this.status,
+  });
   final _Step step;
   final FullEventLoader? loadFull;
+  final String? status;
   @override
   State<_Detail> createState() => _DetailState();
 }
@@ -381,7 +488,8 @@ class _DetailState extends State<_Detail> {
         Text(
           [
             toolLabel(context, step.name),
-            _status(context, step.failed ? 'failed' : step.state),
+            widget.status ??
+                _status(context, step.failed ? 'failed' : step.state),
             if (exit is int) '($exit)',
           ].where((v) => v.isNotEmpty).join(' · '),
           style: AppType.title.copyWith(

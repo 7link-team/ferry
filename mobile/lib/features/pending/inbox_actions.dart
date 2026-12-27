@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../contracts/api.dart';
 import '../../contracts/conversations.dart';
+import '../../contracts/json.dart';
 import '../../contracts/providers.dart';
 
 const actionLabels = {
@@ -29,6 +30,7 @@ typedef InboxChoice = ({
   String action,
   String answer,
   String? option,
+  List<Json>? nativeAnswers,
 });
 
 /// One dispatch per confirmed choice. Only the two operations missing from
@@ -38,7 +40,7 @@ Future<void> submitChoice(
   ServerScope scope,
   InboxChoice choice,
 ) async {
-  final (:item, :action, :answer, :option) = choice;
+  final (:item, :action, :answer, :option, :nativeAnswers) = choice;
   if (!item.actions.contains(action) ||
       actionLabels[item.kind]?[action] == null) {
     throw const ApiException(ApiErrorKind.invalid);
@@ -63,6 +65,7 @@ Future<void> submitChoice(
         action: action,
         answer: answer,
         optionId: option,
+        nativeAnswers: nativeAnswers,
       );
     case InboxKind.actionCard:
       await client().send(

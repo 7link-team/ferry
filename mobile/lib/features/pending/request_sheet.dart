@@ -1,5 +1,23 @@
 part of 'inbox_screen.dart';
 
+bool _canAnswer(InboxItem item) =>
+    item.kind == InboxKind.question &&
+    item.actions.any((action) => action == 'continue' || action == 'abandon');
+
+String _choiceError(Object e) => switch (e) {
+  ApiException(maybeDelivered: true) => 'mobile.unknownResult',
+  ApiException(code: 'approval_expired') => 'mobile.approvalExpired',
+  ApiException(code: 'question_answered') => 'mobile.answered',
+  ApiException(kind: ApiErrorKind.forbidden) => 'mobile.forbidden',
+  ApiException(code: 'conversation_busy') => 'mobile.busy',
+  ApiException(code: 'conversation_archived') => 'mobile.archived',
+  ApiException(code: 'content_mismatch') => 'mobile.failed',
+  ApiException(kind: ApiErrorKind.conflict) => 'mobile.failed',
+  ApiException(kind: ApiErrorKind.unauthorized) => 'mobile.expired',
+  ApiException(kind: ApiErrorKind.invalid) => 'mobile.failed',
+  _ => 'mobile.unknownResult',
+};
+
 class _RequestSheet extends ConsumerStatefulWidget {
   const _RequestSheet(this.scope, this.requests, this.revision, this.verified);
   final bool verified;
@@ -71,25 +89,16 @@ class _RequestSheetState extends ConsumerState<_RequestSheet> {
   }
 }
 
-class _Request extends StatefulWidget {
+class _Request extends StatelessWidget {
   const _Request(this.item, this.pick);
   final InboxItem item;
   final ValueChanged<InboxChoice>? pick;
   @override
-  State<_Request> createState() => _RequestState();
-}
-
-class _RequestState extends State<_Request> {
-  String? selected;
-  String answer = '';
-  @override
   Widget build(BuildContext context) {
     final t = AppStrings.of(context).t;
-    final item = widget.item;
     final input = item.map('input');
     final question = item.kind == InboxKind.question;
-    final editable = question && item.actions.contains('continue');
-    final options = asJsonList(input['options']);
+    final native = question ? NativeQuestion.fromInput(input) : null;
     final labels = actionLabels[item.kind] ?? const <String, String>{};
     final env = input['environment'] ?? input['env'] ?? item.raw['environment'];
     final command = input['command'] ?? input['cmd'];
@@ -151,75 +160,284 @@ class _RequestState extends State<_Request> {
           for (final key in ['title', 'question', 'reason'])
             if (input[key]?.toString().isNotEmpty == true)
               Text(input[key].toString()),
-          for (final o in options)
-            if (o['id'] != null)
-              Semantics(
-                selected: selected == o['id'],
-                button: editable,
-                child: ListRow(
-                  title: (o['label'] ?? o['id']).toString(),
-                  subtitle: o['description']?.toString().isNotEmpty == true
-                      ? o['description'].toString()
-                      : null,
-                  leading: editable
-                      ? Icon(
-                          selected == o['id']
-                              ? Icons.radio_button_checked
-                              : Icons.radio_button_off,
-                        )
-                      : null,
-                  onTap: editable && widget.pick != null
-                      ? () => setState(
-                          () => selected = selected == o['id']
-                              ? null
-                              : o['id'].toString(),
-                        )
-                      : null,
-                ),
-              ),
-          if (editable)
-            TextInput(
-              label: t('mobile.answer'),
-              hint: t('mobile.answerHint'),
-              enabled: widget.pick != null,
-              minLines: 1,
-              maxLines: 7,
-              onChanged: (value) => setState(() => answer = value.trim()),
-            ),
+          if (native != null)
+            NativeQuestionFields(questions: native)
+          else
+            for (final option in asJsonList(input['options']))
+              Text((option['label'] ?? option['id'] ?? '').toString()),
         ],
-        if (item.actions.isEmpty)
+        if (native != null && item.str('reason') == 'turn_active')
+          button('mobile.openConversation', 'open_conversation')
+        else if (item.actions.isEmpty)
           Text(switch (item.str('reason')) {
             'turn_active' => t('mobile.answerLater'),
             'forbidden' => t('mobile.forbidden'),
             'agent_unavailable' => t('mobile.agentUnavailable'),
             _ => t('mobile.readOnly'),
           }),
-        for (final action in item.actions)
-          if (labels.containsKey(action))
-            AppButton(
-              label: t(labels[action]!),
-              secondary: const {
-                'deny',
-                'dismissed',
-                'abandon',
-                'reject',
-                'snooze',
-                'cancel',
-              }.contains(action),
-              onPressed:
-                  widget.pick == null ||
-                      (action == 'continue' &&
-                          selected == null &&
-                          answer.isEmpty)
-                  ? null
-                  : () => widget.pick!((
-                      item: item,
-                      action: action,
-                      answer: action == 'continue' ? answer : '',
-                      option: action == 'continue' ? selected : null,
-                    )),
-            ),
+        if (_canAnswer(item))
+          button('mobile.answer', 'edit_question')
+        else
+          for (final action in item.actions)
+            if (labels.containsKey(action))
+              button(
+                labels[action]!,
+                action,
+                secondary: const {
+                  'deny',
+                  'dismissed',
+                  'reject',
+                  'snooze',
+                  'cancel',
+                }.contains(action),
+              ),
       ],
+    );
+  }
+
+  Widget button(String label, String action, {bool secondary = false}) =>
+      Builder(
+        builder: (context) => ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: AppButton(
+            label: AppStrings.of(context).t(label),
+            secondary: secondary,
+            onPressed: pick == null
+                ? null
+                : () => pick!((
+                    item: item,
+                    action: action,
+                    answer: '',
+                    option: null,
+                    nativeAnswers: null,
+                  )),
+          ),
+        ),
+      );
+}
+
+class _QuestionAnswerSheet extends ConsumerStatefulWidget {
+  const _QuestionAnswerSheet({
+    required this.item,
+    required this.scope,
+    required this.revision,
+    required this.listed,
+    required this.submit,
+  });
+
+  final InboxItem item;
+  final ServerScope scope;
+  final ValueNotifier<int> revision;
+  final bool Function() listed;
+  final Future<void> Function(InboxChoice) submit;
+
+  @override
+  ConsumerState<_QuestionAnswerSheet> createState() =>
+      _QuestionAnswerSheetState();
+}
+
+class _QuestionAnswerSheetState extends ConsumerState<_QuestionAnswerSheet> {
+  late final input = widget.item.map('input');
+  late final questions = NativeQuestion.fromInput(input);
+  late final draft = questions == null ? null : NativeQuestionDraft(questions!);
+  String? option, error;
+  String text = '';
+  bool submitted = false;
+  bool sending = false;
+
+  bool get valid =>
+      draft?.canSend ??
+      (validQuestionText(text) && (option != null || text.trim().isNotEmpty));
+
+  Future<void> send(String action) async {
+    if (submitted || sending || (action == 'continue' && !valid)) return;
+    setState(() {
+      sending = true;
+      submitted = true;
+      error = null;
+    });
+    try {
+      final continuing = action == 'continue';
+      await widget.submit((
+        item: widget.item,
+        action: action,
+        answer: continuing ? text.trim() : '',
+        option: continuing ? option : null,
+        nativeAnswers: continuing ? draft?.toJson() : null,
+      ));
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        error = _choiceError(e);
+        // Only a plain refusal is safe to send again.
+        submitted =
+            e is! ApiException ||
+            e.maybeDelivered ||
+            const {'question_answered', 'approval_expired'}.contains(e.code);
+      });
+    } finally {
+      if (mounted) setState(() => sending = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = AppStrings.of(context).t;
+    final online = ref.watch(onlineProvider).value == true;
+    if (ref.watch(activeScopeProvider) != widget.scope ||
+        ref
+                .watch(activeWorkspaceProvider)
+                ?.permissions
+                .contains('conversations.read') !=
+            true) {
+      return EmptyState(title: t('mobile.forbidden'));
+    }
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: FractionallySizedBox(
+        heightFactor: .93,
+        child: SafeArea(
+          top: false,
+          child: ValueListenableBuilder(
+            valueListenable: widget.revision,
+            builder: (context, _, _) {
+              final gone = !submitted && !widget.listed();
+              final editable = !submitted && !gone && online;
+              final problem = gone ? 'mobile.answered' : error;
+              final canContinue = widget.item.actions.contains('continue');
+              final canAbandon = widget.item.actions.contains('abandon');
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        spacing: 8,
+                        children: [
+                          Semantics(
+                            header: true,
+                            child: Text(
+                              widget.item.conversationTitle,
+                              style: AppType.title,
+                            ),
+                          ),
+                          if (!online) Text(t('mobile.offlineAction')),
+                          for (final key in ['title', 'question', 'reason'])
+                            if (input[key]?.toString().isNotEmpty == true)
+                              Text(input[key].toString()),
+                          if (questions case final native?)
+                            NativeQuestionFields(
+                              questions: native,
+                              draft: canContinue ? draft : null,
+                              onChanged: editable
+                                  ? () => setState(() {})
+                                  : null,
+                            )
+                          else ...[
+                            for (final entry in asJsonList(input['options']))
+                              if (entry['id'] case final String id)
+                                Semantics(
+                                  selected: option == id,
+                                  child: OutlinedButton(
+                                    style: OutlinedButton.styleFrom(
+                                      minimumSize: const Size(48, 48),
+                                    ),
+                                    onPressed: editable && canContinue
+                                        ? () => setState(
+                                            () => option = option == id
+                                                ? null
+                                                : id,
+                                          )
+                                        : null,
+                                    child: Column(
+                                      children: [
+                                        if (option == id)
+                                          const Icon(Icons.check),
+                                        Text((entry['label'] ?? id).toString()),
+                                        if (entry['description']
+                                            case final String description
+                                            when description.isNotEmpty)
+                                          Text(description),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                            if (canContinue)
+                              TextFormField(
+                                enabled: editable,
+                                minLines: 1,
+                                maxLines: 4,
+                                maxLength: questionTextLimit,
+                                onChanged: (value) =>
+                                    setState(() => text = value),
+                                decoration: InputDecoration(
+                                  labelText: t('mobile.answer'),
+                                  hintText: t('mobile.answerHint'),
+                                  errorText: validQuestionText(text)
+                                      ? null
+                                      : t('mobile.questionAnswerInvalid'),
+                                  errorMaxLines: 3,
+                                ),
+                              ),
+                          ],
+                          if (canAbandon && !submitted)
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(minHeight: 48),
+                              child: AppButton(
+                                label: t('mobile.abandon'),
+                                secondary: true,
+                                onPressed: editable
+                                    ? () => send('abandon')
+                                    : null,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (problem != null)
+                    Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Text(t(problem)),
+                      ),
+                    ),
+                  if (gone || (submitted && !sending))
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 48),
+                        child: AppButton(
+                          label: t('common.close'),
+                          secondary: true,
+                          onPressed: () => Navigator.pop(context),
+                        ),
+                      ),
+                    )
+                  else if (canContinue)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 48),
+                        child: AppButton(
+                          label: t('mobile.submit'),
+                          loading: sending,
+                          onPressed: editable && valid
+                              ? () => send('continue')
+                              : null,
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
     );
   }
 }

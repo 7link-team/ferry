@@ -210,6 +210,17 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       icon: Icons.verified_user_outlined,
       label: row.event['tool']?.toString() ?? '',
     ),
+    ExecutionToolRow() => ToolRunStep(
+      name: row.name,
+      title: row.title,
+      state: row.state,
+      rawState: row.rawState,
+      input: row.input,
+      output: row.output,
+      duration: row.durationMs,
+      sequence: row.outputSequence,
+      loadFull: (sequence) => repository.fullEvent(widget.id, sequence),
+    ),
     ToolGroupRow() => ToolRunGroup(
       events: row.events,
       loadFull: (sequence) => repository.fullEvent(widget.id, sequence),
@@ -321,6 +332,7 @@ class _Tracked implements ConversationRepository {
     required String action,
     String answer = '',
     String? optionId,
+    List<Json>? nativeAnswers,
   }) => _inner.answer(
     id,
     turnId,
@@ -328,6 +340,7 @@ class _Tracked implements ConversationRepository {
     action: action,
     answer: answer,
     optionId: optionId,
+    nativeAnswers: nativeAnswers,
   );
 }
 

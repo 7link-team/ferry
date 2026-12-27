@@ -41,6 +41,9 @@ class _RequestsState extends State<_Requests> {
   final busy = <String>{};
   final submitted = <String, String>{};
   final answers = <String, String>{}, options = <String, String>{};
+  final nativeDrafts = <String, NativeQuestionDraft>{};
+  final conflicts = <String, _Request>{};
+  final sendingQuestions = <String, _Request>{};
   _RoomState get room => widget.room;
   List<_Request> requests(ConversationView? view) => [
     for (final turn in view?.detail.turns ?? const <Turn>[])
@@ -63,6 +66,13 @@ class _RequestsState extends State<_Requests> {
         _result(r.decision) != null) {
       return false;
     }
+    if (r.decision.isQuestion && r.decision.input['questions'] is List) {
+      if (turn.state != 'running' || r.decision.raw['response'] != null) {
+        return false;
+      }
+      final expiry = turn.time('expires_at');
+      return expiry == null || expiry.isAfter(DateTime.now());
+    }
     if (_finished(turn)) return true;
     if (turn.state != 'running' ||
         r.decision.isQuestion ||
@@ -75,9 +85,18 @@ class _RequestsState extends State<_Requests> {
 
   Future<void> send(_Request request, String action) async {
     final key = _key(request);
-    if (!canAct(request) || submitted[key] == action || !busy.add(key)) return;
+    if (!canAct(request) ||
+        conflicts.containsKey(key) ||
+        submitted[key] == action ||
+        !busy.add(key)) {
+      return;
+    }
+    if (request.decision.isQuestion) sendingQuestions[key] = request;
     final text = answers[key]?.trim() ?? '';
     final option = options[key];
+    final nativeAnswers = action == 'continue'
+        ? nativeDrafts[key]?.toJson()
+        : null;
     final id = room.id;
     final turn = request.turn.id;
     final rid = request.decision.requestId;
@@ -123,13 +142,19 @@ class _RequestsState extends State<_Requests> {
             action: action,
             answer: action == 'continue' ? text : '',
             optionId: action == 'continue' ? option : null,
+            nativeAnswers: nativeAnswers,
           );
       }
       submitted[key] = action;
       answers.remove(key);
       options.remove(key);
+      nativeDrafts.remove(key);
     } catch (e) {
       if (!mounted) return;
+      if (e is ApiException && e.code == 'question_answered') {
+        conflicts[key] = request;
+        return;
+      }
       if (attempted) {
         try {
           await room.repo.refresh(id);
@@ -147,13 +172,25 @@ class _RequestsState extends State<_Requests> {
         );
       }
     } finally {
-      if (mounted) setState(() => busy.remove(key));
+      if (mounted) {
+        setState(() {
+          busy.remove(key);
+          sendingQuestions.remove(key);
+        });
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final list = requests(widget.view);
+    if (room.writable) {
+      for (final request in [...sendingQuestions.values, ...conflicts.values]) {
+        if (!list.any((active) => _key(active) == _key(request))) {
+          list.add(request);
+        }
+      }
+    }
     if (list.isEmpty) return const SizedBox.shrink();
     final t = AppStrings.of(context).t;
     final r =
@@ -164,6 +201,11 @@ class _RequestsState extends State<_Requests> {
     final d = r.decision;
 
     final input = d.input;
+    final questions = d.isQuestion ? NativeQuestion.fromInput(input) : null;
+    final nativeDraft = questions == null
+        ? null
+        : nativeDrafts.putIfAbsent(key, () => NativeQuestionDraft(questions));
+    final conflict = conflicts.containsKey(key);
     final ended = _finished(r.turn);
     final expanded = !collapsed && !widget.typing;
     final label = t(
@@ -178,13 +220,20 @@ class _RequestsState extends State<_Requests> {
     final sent = submitted[key];
     final locked =
         waiting || sent != null && !(sent == 'pause' && d.resolved == 'paused');
-    final can = canAct(r) && !locked;
+    final can = canAct(r) && !locked && !conflict;
+    final validText = validQuestionText(answers[key] ?? '');
     final hasText = (answers[key] ?? '').trim().isNotEmpty;
+    final canSubmit =
+        nativeDraft?.canSend ??
+        (validText && (hasText || options.containsKey(key)));
     Widget button(String name, String action, {bool enabled = true}) =>
-        AppButton(
-          label: t(name),
-          secondary: const {'pause', 'abandon', 'dismissed'}.contains(action),
-          onPressed: can && enabled ? () => send(r, action) : null,
+        ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
+          child: AppButton(
+            label: t(name),
+            secondary: const {'pause', 'abandon', 'dismissed'}.contains(action),
+            onPressed: can && enabled ? () => send(r, action) : null,
+          ),
         );
     final host =
         input['host_name'] ?? input['host_id'] ?? chatHost(widget.view.detail);
@@ -201,7 +250,7 @@ class _RequestsState extends State<_Requests> {
             children: [
               Expanded(
                 child: TextButton(
-                  style: TextButton.styleFrom(minimumSize: const Size(44, 44)),
+                  style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
                   onPressed: () {
                     if (widget.typing) {
                       FocusManager.instance.primaryFocus?.unfocus();
@@ -225,6 +274,10 @@ class _RequestsState extends State<_Requests> {
               if (list.length > 1) ...[
                 Text('${list.indexOf(r) + 1}/${list.length}'),
                 IconButton(
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
                   tooltip: t('mobile.showMore'),
                   onPressed: () => setState(
                     () => selected = _key(
@@ -253,6 +306,12 @@ class _RequestsState extends State<_Requests> {
                       for (final field in ['title', 'question', 'reason'])
                         if ((input[field] ?? '') != '')
                           Text(input[field].toString()),
+                      if (questions != null)
+                        NativeQuestionFields(
+                          questions: questions,
+                          draft: nativeDraft,
+                          onChanged: can ? () => setState(() {}) : null,
+                        ),
                     ] else ...[
                       Text(toolLabel(context, d.tool), style: AppType.subtitle),
                       if (reason != null && reason != '')
@@ -268,7 +327,7 @@ class _RequestsState extends State<_Requests> {
                           style: const TextStyle(fontFamily: 'monospace'),
                         ),
                     ],
-                    if (!room.live)
+                    if (!conflict && !room.live)
                       Text(t('mobile.offlineAction'))
                     else if (waiting)
                       Text(t('mobile.submitting'))
@@ -282,28 +341,33 @@ class _RequestsState extends State<_Requests> {
                       )
                     else if (locked)
                       Text(t('mobile.processed'))
-                    else if (!can)
-                      Text(t('mobile.approvalExpired'))
-                    else if (d.isQuestion || ended) ...[
+                    else if (!can && !conflict)
+                      Text(t('mobile.approvalExpired')),
+                    if ((d.isQuestion && (can || waiting || conflict)) ||
+                        (!d.isQuestion && ended && can)) ...[
                       if (d.resolved == 'paused')
                         Text(t('conversations.questionPaused')),
 
-                      if (d.isQuestion && input['options'] is List)
+                      if (d.isQuestion &&
+                          questions == null &&
+                          input['options'] is List)
                         for (final option
                             in (input['options'] as List).whereType<Map>())
                           Semantics(
                             selected: options[key] == option['id'],
                             child: OutlinedButton(
                               style: OutlinedButton.styleFrom(
-                                minimumSize: const Size(44, 44),
+                                minimumSize: const Size(48, 48),
                               ),
-                              onPressed: () => setState(() {
-                                if (options[key] == option['id']) {
-                                  options.remove(key);
-                                } else {
-                                  options[key] = option['id'].toString();
-                                }
-                              }),
+                              onPressed: !can
+                                  ? null
+                                  : () => setState(() {
+                                      if (options[key] == option['id']) {
+                                        options.remove(key);
+                                      } else {
+                                        options[key] = option['id'].toString();
+                                      }
+                                    }),
                               child: Column(
                                 children: [
                                   if (options[key] == option['id'])
@@ -315,13 +379,22 @@ class _RequestsState extends State<_Requests> {
                               ),
                             ),
                           ),
-                      if (d.isQuestion ||
-                          room.widget.options.continueDecision != null)
+                      if (questions == null &&
+                          (d.isQuestion ||
+                              room.widget.options.continueDecision != null))
                         TextFormField(
                           initialValue: answers[key],
+                          enabled: can,
                           minLines: 1,
                           maxLines: 4,
+                          maxLength: d.isQuestion ? questionTextLimit : null,
                           decoration: InputDecoration(
+                            labelText: d.isQuestion
+                                ? t('conversations.questionResponse')
+                                : null,
+                            errorText: d.isQuestion && !validText
+                                ? t('mobile.questionAnswerInvalid')
+                                : null,
                             hintText: t(
                               d.isQuestion
                                   ? 'mobile.answerHint'
@@ -336,14 +409,13 @@ class _RequestsState extends State<_Requests> {
                         runSpacing: 4,
                         children: [
                           if (d.isQuestion) ...[
-                            button(
-                              'mobile.submit',
-                              'continue',
-                              enabled: hasText || options.containsKey(key),
-                            ),
-                            if (d.resolved != 'paused')
+                            if (!conflict && d.resolved != 'paused')
                               button('conversations.questionPause', 'pause'),
-                            button('conversations.questionAbandon', 'abandon'),
+                            if (!conflict)
+                              button(
+                                'conversations.questionAbandon',
+                                'abandon',
+                              ),
                           ] else ...[
                             if (room.widget.options.continueDecision != null)
                               button(
@@ -360,6 +432,19 @@ class _RequestsState extends State<_Requests> {
                 ),
               ),
             ),
+          if (expanded && d.isQuestion && (can || waiting))
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+              child: button('mobile.submit', 'continue', enabled: canSubmit),
+            ),
+          if (expanded && conflict)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+              child: Semantics(
+                liveRegion: true,
+                child: Text(t('mobile.answered')),
+              ),
+            ),
           if (expanded && !ended && !d.isQuestion && can)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -368,7 +453,7 @@ class _RequestsState extends State<_Requests> {
                   Expanded(
                     child: FilledButton(
                       style: FilledButton.styleFrom(
-                        minimumSize: const Size(44, 44),
+                        minimumSize: const Size(48, 48),
                         padding: const EdgeInsets.symmetric(
                           horizontal: 4,
                           vertical: 8,
@@ -385,7 +470,7 @@ class _RequestsState extends State<_Requests> {
                   Expanded(
                     child: OutlinedButton(
                       style: OutlinedButton.styleFrom(
-                        minimumSize: const Size(44, 44),
+                        minimumSize: const Size(48, 48),
                         padding: const EdgeInsets.symmetric(
                           horizontal: 4,
                           vertical: 8,
