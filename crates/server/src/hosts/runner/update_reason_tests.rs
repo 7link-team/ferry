@@ -52,6 +52,7 @@ async fn a_reported_rollback_reason_is_kept_with_the_failed_version() {
             .await
             .unwrap();
     let hello = wire::Hello {
+        terminal_v1: false,
         version: wire::VERSION,
         auth: wire::Auth::Key {
             host_id: "9201".into(),

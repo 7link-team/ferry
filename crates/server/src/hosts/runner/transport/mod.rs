@@ -3,6 +3,14 @@ use super::*;
 mod channel;
 mod control;
 mod pty;
+
+pub(crate) mod terminal_conversation {
+    /// Package 9 adds the authenticated relay and its capability barrier.
+    #[allow(dead_code)]
+    pub(crate) fn authorize() -> super::Result<()> {
+        Err(super::runner_extra("runnerExtra.sessionUnavailable"))
+    }
+}
 pub use channel::open;
 pub(crate) use channel::{
     cluster_open, native_channel, recycle_installation, worktree_channel, worktree_installation,
@@ -542,6 +550,7 @@ mod tests {
         for locale in Locale::ALL {
             // Serializing the actual protocol type keeps this fixture aligned with its auth tag.
             let hello: Value = serde_json::to_value(wire::Hello {
+                terminal_v1: false,
                 version: wire::VERSION + 1,
                 auth: wire::Auth::Enroll {
                     token: "unused".into(),
@@ -644,6 +653,7 @@ mod tests {
         scratch.db.clone().close().await.unwrap();
         // Use the protocol serializer so this stays aligned with the auth tag.
         let hello = serde_json::to_value(wire::Hello {
+            terminal_v1: false,
             version: wire::VERSION,
             auth: wire::Auth::Key {
                 host_id: "7".into(),

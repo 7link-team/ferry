@@ -52,6 +52,7 @@ async fn connect_runner(
             .await
             .unwrap();
     let hello = wire::Hello {
+        terminal_v1: false,
         version: wire::VERSION,
         auth: wire::Auth::Key {
             host_id: host.to_string(),

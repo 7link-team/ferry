@@ -806,6 +806,7 @@ async fn fake_runner(s: &AppState, address: SocketAddr, host: i64, key: &str, fo
     ws_send(
         &mut control,
         &wire::Hello {
+            terminal_v1: false,
             version: wire::VERSION,
             auth: wire::Auth::Key {
                 host_id: host.to_string(),

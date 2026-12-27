@@ -1,0 +1,551 @@
+//! Version-one terminal conversation messages, separate from the ordinary PTY wire.
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+pub const CAPABILITY: &str = "terminal_v1";
+pub const MAX_CHUNK_BYTES: usize = 64 * 1024;
+pub const MAX_SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_RECORD_BLOCK_BYTES: usize = 32 * 1024;
+pub const MAX_RECORD_BLOCKS: usize = 128;
+// A full line can contain 128 blocks; JSON may escape each body byte as six bytes.
+pub const MAX_FRAME_BYTES: usize = 6 * MAX_RECORD_BLOCK_BYTES * MAX_RECORD_BLOCKS + 64 * 1024;
+pub const MAX_INPUT_BYTES: usize = 4 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Identity {
+    pub installation_id: String,
+    pub conversation_id: i64,
+    pub generation: u64,
+    pub fence: u64,
+    pub request_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Frame<M> {
+    pub identity: Identity,
+    pub message: M,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExitProof {
+    NeverStarted,
+    JobEmpty,
+    BootChanged,
+    Confirmed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Presence {
+    Attached,
+    ProvenAbsent,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cursor {
+    pub file_key: Option<String>,
+    pub offset: u64,
+    pub prefix_hash: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    User,
+    Assistant,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordBlock {
+    pub source_uuid: String,
+    pub role: Role,
+    pub body: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputStatus {
+    Applied,
+    Rejected,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ToRunner {
+    Start,
+    Admission {
+        challenge: String,
+        permit: Option<StartPermit>,
+    },
+    Attach {
+        connection_id: String,
+        after: Option<u64>,
+    },
+    Stop,
+    Inventory,
+    ExitAck,
+    RecordAck {
+        cursor: Cursor,
+    },
+    Ack {
+        connection_id: String,
+        seq: u64,
+    },
+    Acquire {
+        connection_id: String,
+    },
+    Renew {
+        connection_id: String,
+        epoch: u64,
+    },
+    Release {
+        connection_id: String,
+        epoch: u64,
+    },
+    Revoke {
+        connection_id: String,
+        epoch: u64,
+    },
+    Input {
+        connection_id: String,
+        epoch: u64,
+        seq: u64,
+        text: String,
+    },
+    Resize {
+        connection_id: String,
+        epoch: u64,
+        seq: u64,
+        cols: u16,
+        rows: u16,
+    },
+    InputPermit {
+        connection_id: String,
+        epoch: u64,
+        seq: u64,
+        challenge: String,
+        allowed: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StartPermit {
+    pub native_id: String,
+    pub cwd: String,
+    pub request_hash: String,
+    pub workspace_id: i64,
+    pub owner_id: i64,
+    pub login_id: i64,
+    pub agent_id: i64,
+    pub revision_id: i64,
+    pub model: String,
+    pub sql_now_ms: i64,
+    pub deadline_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FromRunner {
+    AdmissionCheck {
+        challenge: String,
+    },
+    Presence {
+        state: Presence,
+        proof: Option<ExitProof>,
+    },
+    Exit {
+        proof: ExitProof,
+        exit_code: Option<u32>,
+    },
+    Inventory {
+        state: Presence,
+        proof: Option<ExitProof>,
+    },
+    Bound {
+        file_key: String,
+    },
+    RecordLine {
+        before: Cursor,
+        after: Cursor,
+        chain_head: Option<String>,
+        blocks: Vec<RecordBlock>,
+    },
+    RecordFault {
+        cursor: Cursor,
+        reason: String,
+    },
+    RecordSeal {
+        cursor: Cursor,
+        blocked_reason: Option<String>,
+    },
+    Snapshot {
+        connection_id: String,
+        seq: u64,
+        part: u16,
+        parts: u16,
+        bytes: Vec<u8>,
+    },
+    Gap {
+        connection_id: String,
+        seq: u64,
+    },
+    Output {
+        connection_id: String,
+        seq: u64,
+        bytes: Vec<u8>,
+    },
+    Resize {
+        connection_id: String,
+        seq: u64,
+        cols: u16,
+        rows: u16,
+    },
+    WriterState {
+        connection_id: String,
+        epoch: Option<u64>,
+    },
+    InputCheck {
+        connection_id: String,
+        epoch: u64,
+        seq: u64,
+        challenge: String,
+    },
+    InputResult {
+        connection_id: String,
+        epoch: u64,
+        seq: u64,
+        status: InputStatus,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ClientMessage {
+    Subscribe {
+        generation: u64,
+        after: Option<u64>,
+    },
+    Ack {
+        generation: u64,
+        seq: u64,
+    },
+    Acquire {
+        generation: u64,
+    },
+    Renew {
+        generation: u64,
+        epoch: u64,
+    },
+    Release {
+        generation: u64,
+        epoch: u64,
+    },
+    Input {
+        generation: u64,
+        epoch: u64,
+        seq: u64,
+        text: String,
+    },
+    Resize {
+        generation: u64,
+        epoch: u64,
+        seq: u64,
+        cols: u16,
+        rows: u16,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Starting,
+    Running,
+    Stopping,
+    Unknown,
+    Ended,
+    Deleted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ServerMessage {
+    Snapshot {
+        generation: u64,
+        seq: u64,
+        part: u16,
+        parts: u16,
+        bytes: Vec<u8>,
+    },
+    Gap {
+        generation: u64,
+        seq: u64,
+    },
+    Output {
+        generation: u64,
+        seq: u64,
+        bytes: Vec<u8>,
+    },
+    Resize {
+        generation: u64,
+        seq: u64,
+        cols: u16,
+        rows: u16,
+    },
+    WriterState {
+        generation: u64,
+        epoch: Option<u64>,
+    },
+    InputResult {
+        generation: u64,
+        epoch: u64,
+        seq: u64,
+        status: InputStatus,
+    },
+    State {
+        generation: u64,
+        phase: Phase,
+    },
+    HistoryChanged {
+        generation: u64,
+    },
+    Revoked {
+        generation: u64,
+    },
+}
+
+pub trait Message: Serialize + DeserializeOwned {
+    fn validate(&self) -> Result<()>;
+}
+
+fn input(text: &str) -> Result<()> {
+    ensure!(
+        (1..=MAX_INPUT_BYTES).contains(&text.len()),
+        "invalid terminal input size"
+    );
+    Ok(())
+}
+
+fn dimensions(cols: u16, rows: u16) -> Result<()> {
+    ensure!(
+        (20..=300).contains(&cols) && (5..=120).contains(&rows),
+        "invalid terminal dimensions"
+    );
+    Ok(())
+}
+
+fn chunk(bytes: &[u8]) -> Result<()> {
+    ensure!(
+        bytes.len() <= MAX_CHUNK_BYTES,
+        "terminal chunk exceeds size limit"
+    );
+    Ok(())
+}
+
+fn snapshot(part: u16, parts: u16, bytes: &[u8]) -> Result<()> {
+    ensure!(
+        part < parts && !bytes.is_empty(),
+        "invalid terminal snapshot fragment"
+    );
+    chunk(bytes)
+}
+
+impl Message for ToRunner {
+    fn validate(&self) -> Result<()> {
+        match self {
+            Self::Input { text, .. } => input(text),
+            Self::Resize { cols, rows, .. } => dimensions(*cols, *rows),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl Message for FromRunner {
+    fn validate(&self) -> Result<()> {
+        match self {
+            Self::RecordLine { blocks, .. } => {
+                ensure!(
+                    blocks.len() <= MAX_RECORD_BLOCKS
+                        && blocks
+                            .iter()
+                            .all(|block| (1..=MAX_RECORD_BLOCK_BYTES).contains(&block.body.len())),
+                    "invalid terminal record block sizes"
+                );
+                Ok(())
+            }
+            Self::Snapshot {
+                part, parts, bytes, ..
+            } => snapshot(*part, *parts, bytes),
+            Self::Output { bytes, .. } => chunk(bytes),
+            Self::Resize { cols, rows, .. } => dimensions(*cols, *rows),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl Message for ClientMessage {
+    fn validate(&self) -> Result<()> {
+        match self {
+            Self::Input { text, .. } => input(text),
+            Self::Resize { cols, rows, .. } => dimensions(*cols, *rows),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl Message for ServerMessage {
+    fn validate(&self) -> Result<()> {
+        match self {
+            Self::Snapshot {
+                part, parts, bytes, ..
+            } => snapshot(*part, *parts, bytes),
+            Self::Output { bytes, .. } => chunk(bytes),
+            Self::Resize { cols, rows, .. } => dimensions(*cols, *rows),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn encode(value: &impl Serialize) -> Result<String> {
+    let text = serde_json::to_string(value)?;
+    ensure!(
+        text.len() <= MAX_FRAME_BYTES,
+        "terminal frame exceeds size limit"
+    );
+    Ok(text)
+}
+
+fn decode<T: DeserializeOwned>(text: &str) -> Result<T> {
+    ensure!(
+        text.len() <= MAX_FRAME_BYTES,
+        "terminal frame exceeds size limit"
+    );
+    Ok(serde_json::from_str(text)?)
+}
+
+impl<M: Message> Frame<M> {
+    pub fn encode(&self) -> Result<String> {
+        self.message.validate()?;
+        encode(self)
+    }
+
+    pub fn decode(text: &str) -> Result<Self> {
+        let frame: Self = decode(text)?;
+        frame.message.validate()?;
+        Ok(frame)
+    }
+}
+
+pub fn encode_page(message: &impl Message) -> Result<String> {
+    message.validate()?;
+    encode(message)
+}
+
+pub fn decode_page<M: Message>(text: &str) -> Result<M> {
+    let message: M = decode(text)?;
+    message.validate()?;
+    Ok(message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn identity() -> Identity {
+        Identity {
+            installation_id: "install".into(),
+            conversation_id: 42,
+            generation: 1,
+            fence: 9,
+            request_id: "00000000-0000-7000-8000-000000000001".into(),
+        }
+    }
+
+    #[test]
+    fn terminal_frames_round_trip() {
+        let start = Frame {
+            identity: identity(),
+            message: ToRunner::Start,
+        };
+        assert_eq!(
+            Frame::<ToRunner>::decode(&start.encode().unwrap()).unwrap(),
+            start
+        );
+        let line = Frame {
+            identity: identity(),
+            message: FromRunner::RecordLine {
+                before: Cursor {
+                    file_key: None,
+                    offset: 0,
+                    prefix_hash: None,
+                },
+                after: Cursor {
+                    file_key: Some("key".into()),
+                    offset: 38,
+                    prefix_hash: Some("hash".into()),
+                },
+                chain_head: Some("source".into()),
+                blocks: vec![RecordBlock {
+                    source_uuid: "source".into(),
+                    role: Role::User,
+                    body: "é".into(),
+                }],
+            },
+        };
+        assert_eq!(
+            Frame::<FromRunner>::decode(&line.encode().unwrap()).unwrap(),
+            line
+        );
+        let subscribe = ClientMessage::Subscribe {
+            generation: 1,
+            after: Some(20),
+        };
+        assert_eq!(
+            decode_page::<ClientMessage>(&encode_page(&subscribe).unwrap()).unwrap(),
+            subscribe
+        );
+    }
+
+    #[test]
+    fn terminal_frames_reject_unknown_and_oversized() {
+        let frame = Frame {
+            identity: identity(),
+            message: ToRunner::Start,
+        };
+        let encoded = frame.encode().unwrap();
+        assert!(Frame::<ToRunner>::decode(&encoded.replace("\"start\"", "\"future\"")).is_err());
+        assert!(Frame::<FromRunner>::decode(&encoded).is_err());
+        assert!(Frame::<ToRunner>::decode(&" ".repeat(MAX_FRAME_BYTES + 1)).is_err());
+        let resize = Frame {
+            identity: identity(),
+            message: ToRunner::Resize {
+                connection_id: "view".into(),
+                epoch: 1,
+                seq: 1,
+                cols: 301,
+                rows: 30,
+            },
+        };
+        assert!(resize.encode().is_err());
+        let snapshot = Frame {
+            identity: identity(),
+            message: FromRunner::Snapshot {
+                connection_id: "view".into(),
+                seq: 1,
+                part: 0,
+                parts: 1,
+                bytes: vec![0; MAX_CHUNK_BYTES + 1],
+            },
+        };
+        assert!(snapshot.encode().is_err());
+        let raw = serde_json::to_string(&snapshot).unwrap();
+        assert!(Frame::<FromRunner>::decode(&raw).is_err());
+    }
+}

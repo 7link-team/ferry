@@ -133,7 +133,7 @@ claude.exe [--model <智能体配置的模型>] --permission-mode default --sess
 
 【假设】空串是实际 argv；JSON 仅 `hooks.SessionStart=[{hooks:[{type:"command",command:<固定 Runner hook 及本次标识>,timeout:18}]}]`。Agent 仅许可显式 haiku、OnRequest→default；类型、主机、目录、版本只作绑定/准入。其他模式、别名、API Agent、覆盖参数拒绝。本人处理信任，生效权限须复验。探针另有 hook（【代码】E/probe.py:104–113,138–159、winjob.py:82–84）；不走结构化改环境路径（R/agent/provision.rs:24–46、R/agent/mod.rs:311–337）。
 
-【假设】安装根单 Runner 持锁，按 deployment/install/id/g 在连接外持有 PTY。版本化本地记录原子落盘并复读：预约（N、绑定、boot、指纹）→创建→绑定→停意→证据；PID 仅诊断。规范 cwd 与工作树操作共锁。复用排空【代码】R/session.rs:1131–1226，R/process_job.rs:18–38 的迟加入不可用。
+【假设】安装根单 Runner 持锁，按 deployment/install/id/g 在连接外持有 PTY。版本化本地记录原子落盘并复读：预约（N、绑定、boot、指纹）→创建→绑定→停意→证据；PID 仅诊断。boot 用 Windows 自己的开机计数（注册表 BootId）；NtQuerySystemInformation 90 号返回的是启动项编号，实测 2025-07 起未变，不可用；开机时刻会随校时变动，也不可用。规范 cwd 与工作树操作共锁。复用排空【代码】R/session.rs:1131–1226，R/process_job.rs:18–38 的迟加入不可用。
 
 【假设】创建同时传 JOB_LIST/PSEUDOCONSOLE 与三个空标准句柄，禁脱离、kill-on-close、句柄不继承。结束/撤权/正常停机先禁写再 TerminateJobObject，持句柄查根已退和 ActiveProcesses=0，排空、存证后报告；CLI 自退也清理后代。同 boot 崩溃且无存证为 unknown，占用至同安装同主机 boot 已换，或本人具停止权及 hosts.update 人工核对后确认（活体证据拒绝，标人工、审计）。EOF、PID、超时、关末句柄不作证明。
 

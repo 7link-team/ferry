@@ -531,6 +531,98 @@ pub mod ai_chat_files {
 
 pub mod ai_chat_queue;
 
+pub mod terminal_conversations {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "terminal_conversations")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: i64,
+        pub workspace_id: i64,
+        pub owner_id: i64,
+        pub login_id: i64,
+        pub host_id: i64,
+        pub agent_id: i64,
+        pub revision_id: i64,
+        pub installation_id: String,
+        pub title: String,
+        pub cwd: String,
+        pub request_id: String,
+        pub native_id: Option<String>,
+        pub request_hash: String,
+        pub generation: i64,
+        pub phase: String,
+        pub start_deadline: i64,
+        pub exit_proof: Option<String>,
+        pub record_state: String,
+        pub record_error: Option<String>,
+        pub file_key: Option<String>,
+        pub next_offset: i64,
+        pub prefix_hash: Option<String>,
+        pub chain_head: Option<String>,
+        pub created_at: i64,
+        pub updated_at: i64,
+        pub ended_at: Option<i64>,
+        pub created_by: i64,
+        pub updated_by: i64,
+        pub ended_by: i64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {
+        #[sea_orm(has_many = "super::terminal_messages::Entity")]
+        Messages,
+    }
+
+    impl Related<super::terminal_messages::Entity> for Entity {
+        fn to() -> RelationDef {
+            Relation::Messages.def()
+        }
+    }
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod terminal_messages {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "terminal_messages")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub conversation_id: i64,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub line_offset: i64,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub block_no: i32,
+        pub source_uuid: String,
+        pub role: String,
+        pub body: String,
+        pub created_at: i64,
+        pub created_by: i64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {
+        #[sea_orm(
+            belongs_to = "super::terminal_conversations::Entity",
+            from = "Column::ConversationId",
+            to = "super::terminal_conversations::Column::Id",
+            on_delete = "Cascade"
+        )]
+        Conversation,
+    }
+
+    impl Related<super::terminal_conversations::Entity> for Entity {
+        fn to() -> RelationDef {
+            Relation::Conversation.def()
+        }
+    }
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 pub mod ai_conversations {
     use sea_orm::entity::prelude::*;
     #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]

@@ -216,6 +216,7 @@ async fn hold_sampled(
         (None, None) => anyhow::bail!("没有可用的注册信息。"),
     };
     let hello = wire::Hello {
+        terminal_v1: false,
         supports_agent_worktree_search: protected,
         supports_agent_worktree: protected,
         supports_agent_worktree_recycle: protected,

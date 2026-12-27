@@ -42,6 +42,7 @@ mod scheduler;
 mod snowflake;
 mod state;
 mod templates;
+mod terminal_conversations;
 mod tokens;
 mod upstream;
 mod variables;

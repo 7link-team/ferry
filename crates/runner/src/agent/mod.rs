@@ -923,6 +923,18 @@ async fn run_bound_command(
         t.not_spawned()?;
         return Err(error);
     }
+    if request.runtime == Runtime::Claude
+        && let Some(id) = request.native_session_id.as_deref()
+    {
+        let claim = crate::session::terminal::check_native_id(id).await;
+        if claim.is_err() || *cancel.borrow() || events.is_closed() {
+            if let Some(t) = turn {
+                t.not_spawned()?;
+            }
+            claim?;
+            return Ok(Outcome::Cancelled);
+        }
+    }
     #[cfg(target_os = "linux")]
     let (mut child, group, mut stdin, stdout, mut stderr) = if let Some(t) = turn {
         // Keep the process handle through every fallible post-exec step.
