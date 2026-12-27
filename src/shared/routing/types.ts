@@ -6,6 +6,7 @@ export interface Route {
   group: string;
   item: string;
   id?: string;
+  terminal?: boolean;
   mode: "list" | "new" | "view" | "edit" | "workspace";
 }
 

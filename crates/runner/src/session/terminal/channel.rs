@@ -292,6 +292,18 @@ pub(crate) async fn run(
     let mut socket =
         crate::session::dial_session(url, &policy, crate::session::SESSION_DIAL_DELAYS).await?;
     crate::transport::send(&mut socket, &hello).await?;
+    run_session(socket, host, deployment, installation, owners).await
+}
+
+async fn run_session(
+    mut socket: tokio_tungstenite::WebSocketStream<
+        impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    >,
+    host: i64,
+    deployment: &str,
+    installation: &str,
+    owners: Arc<Owners>,
+) -> Result<()> {
     let open = timeout(REQUEST_TIME, socket.next())
         .await?
         .context("terminal channel closed")??;
@@ -329,6 +341,7 @@ pub(crate) async fn run(
     let (priority, mut priorities) = mpsc::channel::<Out>(16);
     let (record, mut records) = mpsc::channel::<String>(1);
     let (viewer, mut viewer_frames) = mpsc::channel::<Out>(4);
+    let (input, mut input_frames) = mpsc::channel::<Out>(4);
     let writer = async move {
         let mut pending: Option<(String, usize)> = None;
         loop {
@@ -339,6 +352,7 @@ pub(crate) async fn run(
                 text = async {
                     tokio::select! {
                         Some(frame) = viewer_frames.recv() => encode_page(&frame).map(Some),
+                        Some(frame) = input_frames.recv() => encode_page(&frame).map(Some),
                         _ = std::future::ready(()), if pending.is_some() => {
                     let (record, offset) = pending.as_mut().expect("record in progress");
                     let mut end = (*offset + MAX_CHUNK_BYTES).min(record.len());
@@ -372,6 +386,7 @@ pub(crate) async fn run(
     let mut claims = HashMap::<String, ClaimReply>::new();
     let mut jobs = tokio::task::JoinSet::<Result<()>>::new();
     let mut viewers = tokio::task::JoinSet::new();
+    let mut inputs = tokio::task::JoinSet::new();
     let mut record_jobs = tokio::task::JoinSet::new();
     let mut stops = tokio::task::JoinSet::<(i64, Retry, bool)>::new();
     let mut stop_after = 0;
@@ -385,6 +400,7 @@ pub(crate) async fn run(
             result = &mut writer => return result,
             Some(_) = jobs.join_next(), if !jobs.is_empty() => {}
             Some(_) = viewers.join_next(), if !viewers.is_empty() => {}
+            Some(_) = inputs.join_next(), if !inputs.is_empty() => {}
             Some(done) = stops.join_next(), if !stops.is_empty() => {
                 if let Ok((id, mut retry, initiated)) = done
                     && let Some(lane) = lanes.get_mut(&id)
@@ -446,7 +462,17 @@ pub(crate) async fn run(
                             ensure!(r.is_none() && record_cursor.is_none()
                                 && Uuid::parse_str(&request_id).is_ok()
                                 && Uuid::parse_str(&connection_id).is_ok(), "invalid terminal viewer request");
-                            if viewers.len() < 8 && let Ok(reply) = viewer.clone().try_reserve_owned() {
+                            if matches!(action, ferry_protocol::terminal_conversation::ViewerAction::Permit { .. }) {
+                                if inputs.len() < 8 {
+                                    let owners = Arc::clone(&owners);
+                                    let input = input.clone();
+                                    inputs.spawn_blocking(move || {
+                                        let event = owners.view(&id, connection_id, action)
+                                            .unwrap_or(ferry_protocol::terminal_conversation::ViewerEvent::Closed);
+                                        let _ = input.try_send(conversation(id, FromRunner::Viewed { request_id, event }));
+                                    });
+                                }
+                            } else if viewers.len() < 8 && let Ok(reply) = viewer.clone().try_reserve_owned() {
                                 let owners = Arc::clone(&owners);
                                 viewers.spawn_blocking(move || {
                                     let event = owners.view(&id, connection_id, action)
@@ -785,6 +811,138 @@ mod tests {
             assert!(owner.try_stop_reserved(&identity, &binding).unwrap());
             assert_eq!(owner.try_exit(&identity), Some(Proof::NeverStarted));
         }
+    }
+
+    #[tokio::test]
+    async fn terminal_channel_refreshes_rights_on_its_tick_without_subscribers() {
+        use super::super::windows::{JobProcess, test_cmd};
+        use ferry_protocol::terminal_conversation::{RightsVerdict, StartPermit};
+        use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+
+        let dir = tempfile::tempdir().unwrap();
+        let owners = Arc::new(Owners::new(dir.path()));
+        let Lane {
+            id, mut binding, ..
+        } = lane_fixture(9);
+        let deployment = "rights-tick-fixture";
+        binding.key.deployment_id = format!("{:x}", Sha256::digest(deployment.as_bytes()));
+        let challenge = owners.reserve(&id, binding.clone()).unwrap().unwrap();
+        let permit = StartPermit {
+            native_id: binding.native_id.clone(),
+            cwd: binding.cwd.clone(),
+            request_hash: binding.request_hash.clone(),
+            workspace_id: binding.workspace_id,
+            owner_id: binding.owner_id,
+            login_id: binding.login_id,
+            agent_id: binding.agent_id,
+            revision_id: binding.revision_id,
+            model: None,
+            sql_now_ms: 1000,
+            deadline_ms: 2000,
+        };
+        let (exe, cwd) = test_cmd();
+        assert_eq!(
+            owners
+                .start(
+                    &id,
+                    &challenge.nonce,
+                    &permit,
+                    || Ok(()),
+                    |binding| {
+                        JobProcess::spawn(
+                            binding.key.clone(),
+                            &exe,
+                            &["/D".into(), "/K".into()],
+                            &cwd,
+                            |_| {},
+                        )
+                    }
+                )
+                .unwrap(),
+            Status::Attached
+        );
+        let reservation = Reservation {
+            native_id: binding.native_id,
+            cwd: binding.cwd,
+            request_hash: binding.request_hash,
+            workspace_id: binding.workspace_id,
+            owner_id: binding.owner_id,
+            login_id: binding.login_id,
+            agent_id: binding.agent_id,
+            revision_id: binding.revision_id,
+        };
+        let (server, runner) = tokio::io::duplex(64 * 1024);
+        let mut server = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
+        let runner = WebSocketStream::from_raw_socket(runner, Role::Client, None).await;
+        let peer = tokio::spawn(run_session(
+            runner,
+            1,
+            deployment,
+            "install",
+            owners.clone(),
+        ));
+        let open = In::Open {
+            fence: 1,
+            installation: "install".into(),
+        };
+        server
+            .send(Message::Text(encode_page(&open).unwrap().into()))
+            .await
+            .unwrap();
+        let inventory = In::Conversation {
+            frame: Frame {
+                identity: id.clone(),
+                message: ToRunner::Inventory,
+            },
+            reservation: Some(reservation),
+            record_cursor: None,
+        };
+        server
+            .send(Message::Text(encode_page(&inventory).unwrap().into()))
+            .await
+            .unwrap();
+        timeout(Duration::from_secs(4), async {
+            let mut allowed = false;
+            loop {
+                let text = server.next().await.unwrap().unwrap().into_text().unwrap();
+                let Out::Conversation { frame } = decode_page(&text).unwrap() else {
+                    continue;
+                };
+                assert_eq!(frame.identity, id);
+                match frame.message {
+                    FromRunner::RightsCheck { challenge } => {
+                        let verdict = if allowed {
+                            RightsVerdict::Revoked
+                        } else {
+                            RightsVerdict::Allowed
+                        };
+                        allowed = true;
+                        let reply = In::Conversation {
+                            frame: Frame {
+                                identity: id.clone(),
+                                message: ToRunner::Rights { challenge, verdict },
+                            },
+                            reservation: None,
+                            record_cursor: None,
+                        };
+                        server
+                            .send(Message::Text(encode_page(&reply).unwrap().into()))
+                            .await
+                            .unwrap();
+                    }
+                    FromRunner::Exit { .. } => {
+                        assert!(allowed);
+                        assert!(matches!(owners.try_exit(&id), Some(Proof::JobEmpty { .. })));
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("periodic rights renewal must stop an unviewed Job on denial");
+        peer.abort();
+        let _ = peer.await;
     }
 
     #[test]

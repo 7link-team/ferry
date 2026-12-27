@@ -12,7 +12,7 @@ use {
     crate::agent::terminal_hook as hook,
     crate::session::terminal::{
         journal::{Binding, BootId, Journal, Proof, Recovery, Stage},
-        windows::JobProcess,
+        windows::{InputStop, JobProcess},
     },
     ferry_protocol::terminal_conversation::{
         ClientMessage, Frame, FromRunner, Identity, InputStatus, RightsVerdict, ServerMessage,
@@ -238,6 +238,7 @@ struct Registry {
 struct Lane {
     state: Mutex<State>,
     sweeping: Arc<tokio::sync::Semaphore>,
+    input_stop: Mutex<Option<(Binding, InputStop)>>,
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -256,6 +257,7 @@ struct State {
     viewers: HashMap<String, Viewer>,
     output: Arc<Mutex<output::Output<output::Vt>>>,
     record: Option<hook::RecordSource>,
+    missing_since: Option<Instant>,
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -283,6 +285,7 @@ pub(crate) enum Status {
 #[cfg(all(windows, target_arch = "x86_64"))]
 enum RecordFile {
     NoSource,
+    Missing,
     Pending,
     Replaced,
     Open(File, String, hook::RecordSource),
@@ -483,6 +486,7 @@ impl Owners {
         };
         let lane = Arc::new(Lane {
             sweeping: Arc::new(tokio::sync::Semaphore::new(1)),
+            input_stop: Mutex::new(None),
             state: Mutex::new(State {
                 journal,
                 fence: 0,
@@ -498,6 +502,7 @@ impl Owners {
                 viewers: HashMap::new(),
                 output: Arc::new(Mutex::new(output::Output::new(output::Vt::new()))),
                 record: None,
+                missing_since: None,
             }),
         });
         registry
@@ -878,9 +883,8 @@ impl Owners {
             "terminal hook cannot bind this generation"
         );
         let source = request.verify(launch, state.job.as_ref().expect("attached Job"))?;
-        if let Some((_, key)) = source.open()? {
-            state.journal.bound(key)?;
-        }
+        let key = source.open()?.map(|(_, key)| key);
+        state.journal.verify_record_path(source.path(), key)?;
         state.record = Some(source);
         Ok(())
     }
@@ -955,7 +959,8 @@ impl Owners {
                     && state.job.is_none()
                     && matches!(state.journal.stage(), Stage::Stopping { .. }));
             if !exited && (state.status() != Status::Attached || !state.rights_current()) {
-                let needs_binding = state.record.is_some()
+                let needs_binding = (state.record.is_some()
+                    || state.journal.record_path().is_some())
                     && matches!(
                         state.journal.stage(),
                         Stage::Stopping {
@@ -990,13 +995,30 @@ impl Owners {
             RecordFile::Open(file, key, source) => (file, key, source),
             RecordFile::NoSource if confirmed && exited => {
                 return Ok(self
-                    .seal_without_file(id, authoritative.clone())?
+                    .seal_without_file(id, authoritative.clone(), false)?
                     .or_else(unverified));
             }
             RecordFile::NoSource if exited => {
-                return self.seal_without_file(id, authoritative.clone());
+                return self.seal_without_file(id, authoritative.clone(), false);
             }
-            RecordFile::Pending | RecordFile::NoSource => return Ok(None),
+            RecordFile::Missing if exited => {
+                {
+                    let mut state = lock(&lane.state)?;
+                    if !state.accept(id) {
+                        return Ok(None);
+                    }
+                    let now = Instant::now();
+                    let since = *state.missing_since.get_or_insert(now);
+                    // Give a late file one record rescan after seeing the Job empty.
+                    if now.duration_since(since) < Duration::from_millis(250) {
+                        return Ok(None);
+                    }
+                }
+                return Ok(self
+                    .seal_without_file(id, authoritative.clone(), true)?
+                    .or_else(|| if confirmed { unverified() } else { None }));
+            }
+            RecordFile::Pending | RecordFile::NoSource | RecordFile::Missing => return Ok(None),
             RecordFile::Replaced => return Ok(fault(Fault::ReplacedFile)),
         };
         if authoritative.file_key.is_none() {
@@ -1031,36 +1053,38 @@ impl Owners {
         let Some(lane) = self.find(id)? else {
             return Ok(RecordFile::Pending);
         };
-        let (source, recovery) = {
+        let (source, binding, verified_path, recorded_key) = {
             let mut state = lock(&lane.state)?;
             if !state.accept(id) {
                 return Ok(RecordFile::Pending);
             }
-            if let Some(source) = state.record.clone() {
-                (Some(source), None)
-            } else {
-                let key = match state.journal.stage() {
-                    Stage::Bound { file_key, .. }
-                    | Stage::Stopping {
-                        file_key: Some(file_key),
-                        ..
-                    }
-                    | Stage::Proven {
-                        file_key: Some(file_key),
-                        ..
-                    } => file_key,
-                    _ => return Ok(RecordFile::NoSource),
-                };
-                (None, Some((state.journal.binding().clone(), key.clone())))
-            }
+            let key = match state.journal.stage() {
+                Stage::Bound { file_key, .. }
+                | Stage::Stopping {
+                    file_key: Some(file_key),
+                    ..
+                }
+                | Stage::Proven {
+                    file_key: Some(file_key),
+                    ..
+                } => Some(file_key.clone()),
+                _ => None,
+            };
+            (
+                state.record.clone(),
+                state.journal.binding().clone(),
+                state.journal.record_path().map(Path::to_owned),
+                key,
+            )
         };
-        let source = match (source, recovery) {
-            (Some(source), _) => source,
-            (_, Some((binding, key))) => match hook::RecordSource::recover(&binding, &key) {
-                Ok(source) => source,
-                Err(_) => return Ok(RecordFile::Replaced),
-            },
-            _ => unreachable!(),
+        let source = match (source, verified_path, recorded_key) {
+            (Some(source), _, _) => Ok(source),
+            (_, Some(path), _) => hook::RecordSource::recover_verified(&binding, path),
+            (_, _, Some(key)) => hook::RecordSource::recover(&binding, &key),
+            _ => return Ok(RecordFile::NoSource),
+        };
+        let Ok(source) = source else {
+            return Ok(RecordFile::Replaced);
         };
         let opened = match source.open() {
             Ok(opened) => opened,
@@ -1086,7 +1110,7 @@ impl Owners {
                 ) {
                     RecordFile::Replaced
                 } else {
-                    RecordFile::Pending
+                    RecordFile::Missing
                 },
             );
         };
@@ -1114,10 +1138,11 @@ impl Owners {
 
     /// Seal an absent or unverifiable archive only after durable exit evidence.
     /// A caller that can open the verified file must read its tail instead.
-    pub(crate) fn seal_without_file(
+    fn seal_without_file(
         &self,
         id: &Identity,
         cursor: ferry_protocol::terminal_conversation::Cursor,
+        missing: bool,
     ) -> Result<Option<ferry_protocol::terminal_conversation::FromRunner>> {
         use ferry_protocol::terminal_conversation::FromRunner;
 
@@ -1125,7 +1150,7 @@ impl Owners {
         let Some(lane) = self.find(id)? else {
             return Ok(None);
         };
-        let (proof, file_key, source, binding) = {
+        let (proof, file_key) = {
             let mut state = lock(&lane.state)?;
             if !state.accept(id) {
                 return Ok(None);
@@ -1136,27 +1161,7 @@ impl Owners {
             else {
                 return Ok(None);
             };
-            (
-                *proof,
-                file_key.clone(),
-                state.record.clone(),
-                state.journal.binding().clone(),
-            )
-        };
-        let recovered = if source.is_none() {
-            file_key
-                .as_deref()
-                .and_then(|key| hook::RecordSource::recover(&binding, key).ok())
-        } else {
-            None
-        };
-        let source = source.as_ref().or(recovered.as_ref());
-        let missing = match source.map(hook::RecordSource::open) {
-            Some(Ok(Some((_, observed)))) if file_key.as_ref() == Some(&observed) => {
-                return Ok(None);
-            }
-            Some(Ok(None)) => true,
-            _ => false,
+            (*proof, file_key.clone())
         };
         let empty = file_key.is_none()
             && cursor.file_key.is_none()
@@ -1180,6 +1185,9 @@ impl Owners {
             return Ok(ViewerEvent::Closed);
         };
         let Ok(mut state) = lane.state.try_lock() else {
+            if matches!(action, ViewerAction::Poll) {
+                return Ok(ViewerEvent::Idle);
+            }
             return Ok(ViewerEvent::Closed);
         };
         if !self.current_channel(id.fence) || !state.accept(id) {
@@ -1394,8 +1402,8 @@ impl Owners {
         Ok(Some(f(&mut state.writer)))
     }
 
-    /// Complete one authorized resize or write. The worker calls this off the
-    /// async runtime, and text writes do not hold the owner lane.
+    /// The epoch and its block are serialized in the same lane. A Stop can
+    /// terminate the Job through the temporary handle while a pipe write waits.
     pub(crate) fn authorize_input(
         &self,
         id: &Identity,
@@ -1417,12 +1425,8 @@ impl Owners {
         }
         let job = state.job.as_ref().expect("attached terminal Job");
         let stdin = job.input().cloned();
-        let stopping = job.stopping();
-        let Some(authorization) =
-            state
-                .writer
-                .authorize(check, allowed && stdin.is_some(), Instant::now())
-        else {
+        let allowed = allowed && stdin.is_some() && !job.input_stopping();
+        let Some(authorization) = state.writer.authorize(check, allowed, Instant::now()) else {
             return Ok(None);
         };
         match authorization {
@@ -1447,44 +1451,27 @@ impl Owners {
                 Ok(state.writer.complete(check, result, Instant::now()))
             }
             input::Authorization::Apply(input::Operation::Write(bytes)) => {
-                use std::io::Write;
-                drop(state);
                 let stdin = stdin.expect("authorized terminal input");
-                let result = stdin
-                    .try_lock()
-                    .map_err(|_| std::io::Error::other("terminal input is busy"))
-                    .and_then(|mut input| {
-                        if stopping.load(Ordering::Acquire)
-                            || !self.current_channel(id.fence)
-                            || !check.current(Instant::now())
-                        {
-                            return Err(std::io::Error::other(
-                                "terminal input authorization expired",
-                            ));
-                        }
-                        input.write(&bytes)
-                    });
-                self.settle_input(id, check, result)
+                let result = (|| -> Result<usize> {
+                    let mut input = stdin
+                        .try_lock()
+                        .map_err(|_| anyhow::anyhow!("terminal input is busy"))?;
+                    let job = state.job.as_ref().expect("attached terminal Job");
+                    let stop = job.input_stop()?;
+                    *lock(&lane.input_stop)? = Some((state.journal.binding().clone(), stop));
+                    let result =
+                        super::windows::write_input(&mut input, &bytes, check.deadline(), || {
+                            self.current_channel(id.fence)
+                                && state.rights_current()
+                                && !job.input_stopping()
+                        });
+                    *lock(&lane.input_stop)? = None;
+                    Ok(result?)
+                })()
+                .map_err(std::io::Error::other);
+                Ok(state.writer.complete(check, result, Instant::now()))
             }
         }
-    }
-
-    pub(crate) fn settle_input(
-        &self,
-        id: &Identity,
-        check: &input::Check,
-        result: std::io::Result<usize>,
-    ) -> Result<Option<ferry_protocol::terminal_conversation::InputStatus>> {
-        let Some(lane) = self.find(id)? else {
-            return Ok(None);
-        };
-        let mut state = lock(&lane.state)?;
-        // An old fence can settle its already issued operation after a new
-        // connection takes over, but cannot enter the authorization path.
-        if !matches_identity(state.journal.binding(), id) {
-            return Ok(None);
-        }
-        Ok(state.writer.complete(check, result, Instant::now()))
     }
 
     pub(crate) fn try_exit(&self, id: &Identity) -> Option<Proof> {
@@ -1545,6 +1532,13 @@ impl Owners {
             .load_locked(registry, binding, true)?
             .expect("reservation requested");
         let Ok(mut state) = lane.state.try_lock() else {
+            if let Ok(active) = lane.input_stop.try_lock()
+                && let Some((current, stop)) = active.as_ref()
+                && current == binding
+                && self.current_channel(id.fence)
+            {
+                stop.terminate()?;
+            }
             return Ok(false);
         };
         if !self.current_channel(id.fence)
@@ -2282,6 +2276,25 @@ mod tests {
             action(slow, ViewerAction::Poll),
             page(ServerMessage::Gap { generation, seq })
         );
+        assert_eq!(action(slow, ViewerAction::Detach), ViewerEvent::Idle);
+        let slow = "slow-reconnected";
+        assert_eq!(
+            client(
+                slow,
+                ClientMessage::Subscribe {
+                    generation,
+                    after: Some(2)
+                }
+            ),
+            page(ServerMessage::WriterState {
+                generation,
+                epoch: None
+            })
+        );
+        assert_eq!(
+            action(slow, ViewerAction::Poll),
+            page(ServerMessage::Gap { generation, seq })
+        );
         let mut received = 0;
         for expected in 0.. {
             let ViewerEvent::Page { message } = action(slow, ViewerAction::Poll) else {
@@ -2313,12 +2326,52 @@ mod tests {
         client(slow, ClientMessage::Ack { generation, seq });
         assert_eq!(action(slow, ViewerAction::Poll), ViewerEvent::Idle);
 
+        // An admitted input check stays in flight while the channel changes.
+        let ViewerEvent::Page {
+            message:
+                ServerMessage::WriterState {
+                    epoch: Some(epoch), ..
+                },
+        } = client(slow, ClientMessage::Acquire { generation })
+        else {
+            panic!("fresh snapshot ACK should allow acquiring the writer");
+        };
+        assert_eq!(
+            client(
+                slow,
+                ClientMessage::Input {
+                    generation,
+                    epoch,
+                    seq: 1,
+                    text: "x".into()
+                }
+            ),
+            ViewerEvent::Idle
+        );
+        let ViewerEvent::Check { seq, challenge, .. } = action(slow, ViewerAction::Poll) else {
+            panic!("input was not staged for a rights check");
+        };
+        let mut next = id.clone();
+        next.fence += 1;
+        assert!(owner.open_channel(next.fence));
+        assert_eq!(
+            action(
+                slow,
+                ViewerAction::Permit {
+                    epoch,
+                    seq,
+                    challenge
+                }
+            ),
+            ViewerEvent::Closed
+        );
         let mut old = id.clone();
+        old.fence = next.fence;
         old.generation -= 1;
         assert_eq!(owner.stop(&old).unwrap(), Status::Unknown);
-        assert_eq!(owner.attach(&id).unwrap(), Status::Attached);
+        assert_eq!(owner.attach(&next).unwrap(), Status::Attached);
         assert!(matches!(
-            owner.stop(&id).unwrap(),
+            owner.stop(&next).unwrap(),
             Status::Absent(Proof::JobEmpty { .. })
         ));
     }

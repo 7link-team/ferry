@@ -2,6 +2,7 @@
 #![allow(dead_code)] // The HTTP entry points are intentionally disabled.
 
 pub(crate) mod api;
+pub(crate) mod list;
 pub(crate) mod store;
 pub(crate) mod stream;
 

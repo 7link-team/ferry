@@ -65,7 +65,7 @@ pub(crate) use worktrees::tests::waiting_fixture;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/{workspace}/inbox", get(inbox::list))
-        .route("/{workspace}/conversations", get(list).post(create))
+        .route("/{workspace}/conversations", get(list_route).post(create))
         .route("/{workspace}/native-sessions", get(imports::list))
         .route(
             "/{workspace}/conversations/{id}",
@@ -891,11 +891,62 @@ async fn pending_counts(
     Ok(counts)
 }
 
-async fn list(
+/// The list as every caller gets it; with `terminal_v=1` an entitled browser
+/// session also sees its own terminal conversations.
+async fn list_route(
     State(s): State<AppState>,
     scope: Scope,
-    Query(raw): Query<HashMap<String, String>>,
+    Query(mut raw): Query<HashMap<String, String>>,
+    request: axum::extract::Request,
+) -> Result<axum::response::Response> {
+    use crate::terminal_conversations::{self, api::Caller};
+    use axum::extract::FromRequestParts;
+    use axum::response::IntoResponse;
+    let terminal = raw.get("terminal_v").is_some_and(|value| value == "1");
+    if terminal {
+        raw.remove("terminal_v");
+    }
+    let mut caller = None;
+    let started = tokio::time::Instant::now();
+    let enabled = terminal_conversations::TERMINAL_V1;
+    #[cfg(test)]
+    let enabled = enabled
+        || request
+            .extensions()
+            .get::<terminal_conversations::list::EnableTest>()
+            .is_some();
+    if terminal && enabled {
+        let (mut parts, _) = request.into_parts();
+        caller = Caller::from_request_parts(&mut parts, &s)
+            .await
+            .ok()
+            .filter(|caller| caller.read().is_ok());
+    }
+    let response = list_rows(&s, &scope, &raw, caller.as_ref())
+        .await?
+        .into_response();
+    if let Some(caller) = caller {
+        let deadline = started + terminal_conversations::stream::CHECK_LIFE;
+        tokio::time::timeout_at(
+            deadline,
+            caller.recheck_list(&s, scope.workspace_id, scope.user.id),
+        )
+        .await
+        .map_err(|_| crate::cluster::unavailable())??;
+        if tokio::time::Instant::now() >= deadline {
+            return Err(crate::cluster::unavailable());
+        }
+    }
+    Ok(response)
+}
+
+async fn list_rows(
+    s: &AppState,
+    scope: &Scope,
+    raw: &HashMap<String, String>,
+    caller: Option<&crate::terminal_conversations::api::Caller>,
 ) -> Result<Json<Value>> {
+    use crate::terminal_conversations;
     scope.require("conversations.read")?;
     let spec = crate::resources::resource::Spec {
         search: &["title"],
@@ -904,15 +955,38 @@ async fn list(
         default_sort: "-updated_at",
     };
     let query = crate::resources::resource::ListQuery::parse(&spec, &raw)?;
-    let (rows, total) =
+    let ordinary = conversations::Entity::find().filter(groups::visible(&scope));
+    let mut combined = None;
+    let (rows, total) = if let Some(caller) = caller {
+        let ordinary = ordinary
+            .clone()
+            .filter(conversations::Column::WorkspaceId.eq(scope.workspace_id));
+        let (entries, total) =
+            terminal_conversations::list::page(&s.db, caller, ordinary.clone(), &spec, &query)
+                .await?;
+        let rows = ordinary
+            .filter(
+                conversations::Column::Id.is_in(
+                    entries
+                        .iter()
+                        .filter(|entry| entry.kind == "chat")
+                        .map(|entry| entry.id),
+                ),
+            )
+            .all(&s.db)
+            .await?;
+        combined = Some(entries);
+        (rows, total)
+    } else {
         crate::resources::resource::list::<conversations::Entity, conversations::Model>(
             &s.db,
             &spec,
-            conversations::Entity::find().filter(groups::visible(&scope)),
+            ordinary,
             &scope.workspace_id,
             &query,
         )
-        .await?;
+        .await?
+    };
     let grouped = crate::entities::ai_chat_members::Entity::find()
         .select_only()
         .column(crate::entities::ai_chat_members::Column::ConversationId)
@@ -937,7 +1011,7 @@ async fn list(
         .into_tuple::<i64>()
         .all(&s.db)
         .await?;
-    let items = rows
+    let mut items = rows
         .iter()
         .map(|r| {
             let mut value = view(r);
@@ -957,9 +1031,31 @@ async fn list(
             value
         })
         .collect::<Vec<_>>();
+    if let Some(entries) = combined {
+        let mut ordinary: HashMap<_, _> = rows.iter().map(|row| row.id).zip(items).collect();
+        items = entries
+            .into_iter()
+            .filter_map(|entry| {
+                if entry.kind == "terminal" {
+                    Some(entry.terminal_summary())
+                } else {
+                    ordinary.remove(&entry.id)
+                }
+            })
+            .collect();
+    }
     Ok(Json(
         json!({"items":items,"total":total,"page":query.page,"page_size":query.page_size}),
     ))
+}
+
+#[cfg(test)]
+async fn list(
+    State(s): State<AppState>,
+    scope: Scope,
+    Query(raw): Query<HashMap<String, String>>,
+) -> Result<Json<Value>> {
+    list_rows(&s, &scope, &raw, None).await
 }
 /// Each conversation's latest message for list previews, like messaging apps:
 /// one line of text, who sent it and when. Platform notices are skipped.

@@ -816,7 +816,7 @@ async fn execute(
             };
             let text = encode_page(&frame).map_err(|_| cluster::unavailable())?;
             let slot = send.try_reserve().map_err(|_| cluster::unavailable())?;
-            timeout_at(deadline, async {
+            let check_owner = || async {
                 if current_fence(s, &row).await? != binding.fence
                     || binding
                         .peer
@@ -844,6 +844,9 @@ async fn execute(
                     }
                     _ => {}
                 }
+                Ok(())
+            };
+            timeout_at(deadline, async {
                 let current = authorize(s, workspace, actor, login, id, writes).await?;
                 if identity(binding, &current) != expected
                     || current.host_id != row.host_id
@@ -851,7 +854,7 @@ async fn execute(
                 {
                     return Err(cluster::unavailable());
                 }
-                Ok(())
+                check_owner().await
             })
             .await
             .map_err(|_| cluster::unavailable())??;
@@ -876,6 +879,17 @@ async fn execute(
             };
             if identity != expected || Instant::now() >= deadline {
                 return Err(cluster::unavailable());
+            }
+            if matches!(
+                event,
+                ferry_protocol::terminal_conversation::ViewerEvent::Check { .. }
+            ) {
+                timeout_at(deadline, check_owner())
+                    .await
+                    .map_err(|_| cluster::unavailable())??;
+                if Instant::now() >= deadline {
+                    return Err(cluster::unavailable());
+                }
             }
             Ok(json!({ "fence": binding.fence, "event": event }))
         }
@@ -2492,8 +2506,27 @@ mod tests {
                 let Outgoing::Conversation { frame, .. } = decode_page(&text).unwrap() else {
                     panic!("missing viewer input");
                 };
-                let ToRunner::View { request_id, .. } = frame.message else {
+                let ToRunner::View {
+                    request_id, action, ..
+                } = frame.message
+                else {
                     panic!("missing view");
+                };
+                let event = if matches!(action, ViewerAction::Poll) {
+                    // The earlier fence check passed and the Poll is already at the Runner.
+                    hosts::Entity::update_many()
+                        .col_expr(hosts::Column::TerminalFence, Expr::value(12_i64))
+                        .filter(hosts::Column::Id.eq(row.host_id))
+                        .exec(&db)
+                        .await
+                        .unwrap();
+                    ViewerEvent::Check {
+                        epoch: 1,
+                        seq: 1,
+                        challenge: "in-flight".into(),
+                    }
+                } else {
+                    ViewerEvent::Idle
                 };
                 Channel::answer_on(
                     &channel.viewers.as_ref().unwrap().1,
@@ -2503,7 +2536,7 @@ mod tests {
                             identity: frame.identity,
                             message: FromRunner::Viewed {
                                 request_id: request_id.clone(),
-                                event: ViewerEvent::Idle,
+                                event,
                             },
                         },
                     },
@@ -2520,6 +2553,19 @@ mod tests {
                 Some(11)
             );
             let stale = cluster::terminal_operation(&browser, workspace, host, waiting_input)
+                .await
+                .unwrap_err();
+            assert_eq!(stale.0, axum::http::StatusCode::SERVICE_UNAVAILABLE);
+            let check = Operation::View {
+                actor: row.owner_id.into(),
+                login: row.login_id.into(),
+                id: row.id.into(),
+                generation: row.generation as u64,
+                fence: Some(11),
+                connection_id: connection_id.clone(),
+                action: ViewerAction::Poll,
+            };
+            let stale = cluster::terminal_operation(&browser, workspace, host, check)
                 .await
                 .unwrap_err();
             assert_eq!(stale.0, axum::http::StatusCode::SERVICE_UNAVAILABLE);

@@ -389,11 +389,7 @@ pub(crate) async fn create_in(
         return Ok(previous);
     }
     let agent = crate::conversations::available(tx, &scope, input.agent).await?;
-    let model = crate::agents::resolve_model(tx, &agent).await?;
-    let config = crate::conversations::Configuration::from_agent(&model)?;
-    let fixed = crate::models::fixed_host(tx, input.workspace, &agent)
-        .await?
-        .ok_or_else(conflict)?;
+    let (fixed, _) = claude_target(tx, input.workspace, &agent).await?;
     let host = hosts::Entity::find_by_id(input.host)
         .filter(hosts::Column::WorkspaceId.eq(input.workspace))
         .one(tx)
@@ -401,13 +397,7 @@ pub(crate) async fn create_in(
         .ok_or_else(ApiError::missing)?;
     if input.revision <= 0
         || agent.revision_id != input.revision
-        || fixed.custom_api
-        || fixed.host != host.id
-        || !matches!(
-            config.runtime,
-            crate::conversations::Runtime::Cli(ferry_protocol::agent::Runtime::Claude)
-        )
-        || config.permission != ferry_protocol::agent::Permission::OnRequest
+        || fixed != host.id
         || host.runner_key_hash.is_empty()
         || host.runner_key_hash != input.host_registration
         || !crate::models::runner_connections().contains(&host.connection.as_str())
@@ -520,30 +510,42 @@ pub(crate) async fn action(
     ))
 }
 
+pub(super) async fn claude_target(
+    db: &impl ConnectionTrait,
+    workspace: Id,
+    agent: &crate::entities::ai_agents::Model,
+) -> Result<(i64, crate::conversations::Configuration)> {
+    let model = crate::agents::resolve_model(db, agent).await?;
+    let config = crate::conversations::Configuration::from_agent(&model)?;
+    let fixed = crate::models::fixed_host(db, workspace, agent)
+        .await?
+        .ok_or_else(conflict)?;
+    if fixed.custom_api
+        || !matches!(
+            config.runtime,
+            crate::conversations::Runtime::Cli(ferry_protocol::agent::Runtime::Claude)
+        )
+        || config.permission != ferry_protocol::agent::Permission::OnRequest
+    {
+        return Err(conflict());
+    }
+    Ok((fixed.host, config))
+}
+
 /// Relay passes a row just read by fenced_row and replies to the same challenge.
 pub(crate) async fn admission(tx: &DatabaseTransaction, row: &tc::Model) -> Result<StartPermit> {
     if row.phase != "starting" {
         return Err(conflict());
     }
     let agent = rights(tx, row).await?;
-    let resolved = crate::agents::resolve_model(tx, &agent).await?;
-    let config = crate::conversations::Configuration::from_agent(&resolved)?;
+    let (fixed, config) = claude_target(tx, row.workspace_id.into(), &agent).await?;
     let host = hosts::Entity::find_by_id(row.host_id)
         .filter(hosts::Column::WorkspaceId.eq(row.workspace_id))
         .one(tx)
         .await?
         .ok_or_else(ApiError::missing)?;
-    let fixed = crate::models::fixed_host(tx, row.workspace_id.into(), &agent)
-        .await?
-        .ok_or_else(conflict)?;
-    if fixed.custom_api
-        || fixed.host != row.host_id
+    if fixed != row.host_id
         || update_reserved(host.agent_update.as_deref())
-        || !matches!(
-            config.runtime,
-            crate::conversations::Runtime::Cli(ferry_protocol::agent::Runtime::Claude)
-        )
-        || config.permission != ferry_protocol::agent::Permission::OnRequest
         || crate::conversations::admission::terminal_worktree_overlap(tx, &host, &row.cwd).await?
     {
         return Err(conflict());

@@ -23,13 +23,177 @@ use ferry_protocol::terminal_conversation::{
 };
 use futures::{Sink, SinkExt, StreamExt};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
-use serde::Deserialize;
-use std::{collections::BTreeSet, future::poll_fn, pin::Pin, time::Duration};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeSet, future::poll_fn, pin::Pin, sync::Mutex, time::Duration};
 use tokio::time::{Instant, timeout_at};
 
 pub(crate) const CHECK_LIFE: Duration = Duration::from_millis(900);
 const VIEWER_BYTES: usize = 256 * 1024;
 const CLIENT_BYTES: usize = 6 * MAX_INPUT_BYTES + 1024;
+const SUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(10);
+const VIEW_LEASE: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+struct ViewerSlot {
+    #[serde(skip)]
+    local_instance: usize,
+    host: i64,
+    conversation: i64,
+    user: i64,
+    socket: uuid::Uuid,
+}
+
+static VIEWERS: Mutex<BTreeSet<ViewerSlot>> = Mutex::new(BTreeSet::new());
+
+struct HeldViewer(ViewerSlot);
+
+fn check_capacity(slot: ViewerSlot, viewers: impl Iterator<Item = ViewerSlot>) -> Result<()> {
+    let mut host = 0;
+    let mut conversation = 0;
+    let mut user = 0;
+    for existing in viewers.filter(|existing| {
+        existing.host == slot.host && existing.local_instance == slot.local_instance
+    }) {
+        host += 1;
+        if existing.conversation == slot.conversation {
+            conversation += 1;
+            user += usize::from(existing.user == slot.user);
+        }
+    }
+    if user >= 8 || conversation >= 32 || host >= 64 {
+        return Err(ApiError(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Terminal viewer limit reached".into(),
+            None,
+        ));
+    }
+    Ok(())
+}
+
+impl HeldViewer {
+    fn reserve(slot: ViewerSlot) -> Result<Self> {
+        let mut viewers = VIEWERS.lock().map_err(|_| unavailable())?;
+        check_capacity(slot, viewers.iter().copied())?;
+        viewers.insert(slot);
+        Ok(Self(slot))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn terminal_viewer_limits_count_the_conversation_and_host_independently() {
+    let slot = |user, conversation, host| ViewerSlot {
+        local_instance: 0,
+        user,
+        conversation,
+        host,
+        socket: uuid::Uuid::new_v4(),
+    };
+    // This exercises the aggregate limit independently of the owner-only
+    // authorizer, which allows only one user to reach the upgrade today.
+    let same_conversation: Vec<_> = (0..32).map(|user| slot(user, 1, 1)).collect();
+    assert_eq!(
+        check_capacity(slot(32, 1, 1), same_conversation.iter().copied())
+            .unwrap_err()
+            .0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert!(check_capacity(slot(32, 2, 1), same_conversation.iter().copied()).is_ok());
+    let same_host: Vec<_> = (0..64).map(|id| slot(id, id, 1)).collect();
+    assert_eq!(
+        check_capacity(slot(64, 64, 1), same_host.iter().copied())
+            .unwrap_err()
+            .0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert!(check_capacity(slot(64, 64, 2), same_host.iter().copied()).is_ok());
+}
+
+#[derive(Clone, Copy)]
+enum LeaseChange {
+    Reserve,
+    Renew,
+    Release,
+}
+
+async fn cluster_slot(s: &AppState, slot: ViewerSlot, change: LeaseChange) -> Result<()> {
+    use async_nats::jetstream::kv::Operation;
+    use sea_orm::{
+        ConnectionTrait,
+        sea_query::{Alias, Query},
+    };
+    let kv = &s.cluster.as_ref().ok_or_else(unavailable)?.coordination;
+    let key = format!("terminal-viewers.{}", slot.host);
+    let now = Query::select()
+        .expr_as(
+            crate::db::now_expr(s.db.get_database_backend()),
+            Alias::new("ms"),
+        )
+        .to_owned();
+    for _ in 0..16 {
+        let now: i64 =
+            s.db.query_one(&now)
+                .await?
+                .ok_or_else(unavailable)?
+                .try_get("", "ms")?;
+        let entry = kv
+            .entry(&key)
+            .await
+            .map_err(|_| unavailable())?
+            .filter(|entry| entry.operation == Operation::Put);
+        let mut viewers: Vec<(ViewerSlot, i64)> = entry
+            .as_ref()
+            .map_or_else(
+                || Ok(Vec::new()),
+                |entry| serde_json::from_slice(&entry.value),
+            )
+            .map_err(|_| unavailable())?;
+        viewers.retain(|(_, expiry)| *expiry > now);
+        let expires = now + VIEW_LEASE.as_millis() as i64;
+        match change {
+            LeaseChange::Reserve => {
+                check_capacity(slot, viewers.iter().map(|(viewer, _)| *viewer))?;
+                viewers.push((slot, expires));
+            }
+            LeaseChange::Renew => {
+                let (_, expiry) = viewers
+                    .iter_mut()
+                    .find(|(viewer, _)| *viewer == slot)
+                    .ok_or_else(unavailable)?;
+                *expiry = expires;
+            }
+            LeaseChange::Release => viewers.retain(|(viewer, _)| *viewer != slot),
+        }
+        let bytes = serde_json::to_vec(&viewers)
+            .map_err(|_| unavailable())?
+            .into();
+        let stored = match entry {
+            Some(entry) => kv.update(&key, bytes, entry.revision).await.is_ok(),
+            None => kv.create(&key, bytes).await.is_ok(),
+        };
+        if stored {
+            return Ok(());
+        }
+    }
+    Err(unavailable())
+}
+
+async fn renew_cluster_slot(s: &AppState, slot: ViewerSlot) -> Result<()> {
+    loop {
+        tokio::time::sleep(VIEW_LEASE / 4).await;
+        tokio::time::timeout(CHECK_LIFE, cluster_slot(s, slot, LeaseChange::Renew))
+            .await
+            .map_err(|_| unavailable())??;
+    }
+}
+
+impl Drop for HeldViewer {
+    fn drop(&mut self) {
+        if let Ok(mut viewers) = VIEWERS.lock() {
+            viewers.remove(&self.0);
+        }
+    }
+}
 
 pub(crate) async fn authorize(
     s: &AppState,
@@ -100,6 +264,27 @@ pub(super) async fn upgrade(
         Ok(ws) => ws,
         Err(error) => return Ok(error.into_response()),
     };
+    let connection_id = uuid::Uuid::new_v4();
+    let slot = ViewerSlot {
+        local_instance: if s.cluster.is_none() {
+            std::sync::Arc::as_ptr(&s) as usize
+        } else {
+            0
+        },
+        host: row.host_id,
+        conversation: row.id,
+        user: row.owner_id,
+        socket: connection_id,
+    };
+    let clustered = s.cluster.is_some();
+    let held = if clustered {
+        tokio::time::timeout(CHECK_LIFE, cluster_slot(&s, slot, LeaseChange::Reserve))
+            .await
+            .map_err(|_| unavailable())??;
+        None
+    } else {
+        Some(HeldViewer::reserve(slot)?)
+    };
     Ok(ws
         .max_message_size(CLIENT_BYTES)
         .max_frame_size(CLIENT_BYTES)
@@ -111,13 +296,35 @@ pub(super) async fn upgrade(
                 s: &s,
                 caller: &caller,
                 id,
-                connection_id: uuid::Uuid::new_v4().to_string(),
+                connection_id: connection_id.to_string(),
                 generation: row.generation as u64,
                 fence: None,
                 pending: BTreeSet::new(),
             };
-            let result = view.bridge(&mut sink, &mut source).await;
-            view.finish(&mut sink, result.err()).await;
+            let result = tokio::select! {
+                result = view.bridge(&mut sink, &mut source) => result,
+                result = renew_cluster_slot(&s, slot), if clustered => result,
+            };
+            if let Err(error) = result
+                && matches!(
+                    error.0,
+                    StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+                )
+            {
+                view.notify_revoked(&mut sink).await;
+            }
+            drop(sink);
+            drop(source);
+            drop(held);
+            tokio::join!(view.detach(), async {
+                if clustered {
+                    let _ = tokio::time::timeout(
+                        CHECK_LIFE,
+                        cluster_slot(&s, slot, LeaseChange::Release),
+                    )
+                    .await;
+                }
+            });
         }))
 }
 
@@ -193,8 +400,11 @@ impl View<'_> {
             .map_err(|_| unavailable())??;
         self.state(sink, &row, started).await?;
         let mut poll = Instant::now();
+        let subscribe_by = started + SUBSCRIBE_TIMEOUT;
+        let mut subscribed = false;
         loop {
             let action = tokio::select! {
+                _ = tokio::time::sleep_until(subscribe_by), if !subscribed => return Ok(()),
                 frame = source.next() => {
                     let Some(Ok(frame)) = frame else { return Ok(()); };
                     match frame {
@@ -206,6 +416,10 @@ impl View<'_> {
                             if message.generation() != row.generation as u64 {
                                 return Err(unavailable());
                             }
+                            if !subscribed && Instant::now() >= subscribe_by {
+                                return Ok(());
+                            }
+                            subscribed |= matches!(message, ClientMessage::Subscribe { .. });
                             if !matches!(message, ClientMessage::Subscribe { .. }) && self.fence.is_none() {
                                 return Err(unavailable());
                             }
@@ -365,15 +579,11 @@ impl View<'_> {
             .map_err(|_| unavailable())?
             .map_err(|_| unavailable())?;
         timeout_at(deadline, async {
+            let row = self.row().await?;
             if let Some(fence) = fence {
-                let row = self.caller.owned(&self.s.db, self.id).await?;
-                if current_fence(self.s, &row).await? != fence {
+                if row.phase != "running" || current_fence(self.s, &row).await? != fence {
                     return Err(unavailable());
                 }
-            }
-            let row = self.row().await?;
-            if fence.is_some() && row.phase != "running" {
-                return Err(unavailable());
             }
             Ok(())
         })
@@ -385,10 +595,19 @@ impl View<'_> {
         Pin::new(&mut *sink)
             .start_send(Message::Text(text.into()))
             .map_err(|_| unavailable())?;
-        timeout_at(deadline, sink.flush())
-            .await
-            .map_err(|_| unavailable())?
-            .map_err(|_| unavailable())
+        timeout_at(
+            deadline,
+            poll_fn(|cx| {
+                if Instant::now() >= deadline {
+                    return std::task::Poll::Ready(Err(unavailable()));
+                }
+                Pin::new(&mut *sink)
+                    .poll_flush(cx)
+                    .map_err(|_| unavailable())
+            }),
+        )
+        .await
+        .map_err(|_| unavailable())?
     }
 
     async fn finish_writer(
@@ -419,33 +638,27 @@ impl View<'_> {
         Ok(())
     }
 
-    async fn finish(&mut self, sink: &mut (impl Sink<Message> + Unpin), error: Option<ApiError>) {
+    async fn notify_revoked(&self, sink: &mut (impl Sink<Message> + Unpin)) {
         // Revoked carries no data and tells the page to clear what it already has.
-        if error.is_some_and(|error| {
-            matches!(
-                error.0,
-                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
-            )
-        }) {
-            let message = ServerMessage::Revoked {
-                generation: self.generation,
-            };
-            if let Ok(text) = encode_page(&message) {
-                let _ =
-                    tokio::time::timeout(CHECK_LIFE, sink.send(Message::Text(text.into()))).await;
-            }
+        let message = ServerMessage::Revoked {
+            generation: self.generation,
+        };
+        if let Ok(text) = encode_page(&message) {
+            let _ = tokio::time::timeout(CHECK_LIFE, sink.send(Message::Text(text.into()))).await;
+        }
+    }
+
+    async fn detach(&self) {
+        if self.fence.is_none() {
             return;
         }
         let started = Instant::now();
         if let Ok(Ok(row)) = timeout_at(started + CHECK_LIFE, self.row()).await {
-            if self.fence.is_some() {
-                let _ = timeout_at(
-                    started + CHECK_LIFE,
-                    self.exchange(&row, ViewerAction::Detach),
-                )
-                .await;
-            }
-            let _ = self.finish_writer(sink, row.generation as u64, None).await;
+            let _ = timeout_at(
+                started + CHECK_LIFE,
+                self.exchange(&row, ViewerAction::Detach),
+            )
+            .await;
         }
     }
 }

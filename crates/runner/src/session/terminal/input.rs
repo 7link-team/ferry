@@ -30,8 +30,12 @@ pub(crate) struct Check {
 }
 
 impl Check {
+    pub(crate) fn deadline(&self) -> Instant {
+        self.sent + AUTH_WINDOW
+    }
+
     pub(crate) fn current(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.sent) < AUTH_WINDOW
+        now < self.deadline()
     }
 }
 
@@ -304,8 +308,8 @@ impl Writer {
         Some(check)
     }
 
-    /// Commit one authorized block. Once returned, the owner performs exactly
-    /// one I/O operation outside the lane and settles it with `complete`.
+    /// Commit one authorized block. The owner serializes its I/O and settlement
+    /// with epoch revocation.
     pub(crate) fn authorize(
         &mut self,
         check: &Check,
@@ -442,7 +446,9 @@ mod tests {
             Submit::Result(InputStatus::Unknown)
         );
         assert!(writer.prepare(now).is_none());
-        let epoch = writer.acquire(source.clone(), true, now).unwrap();
+        let replacement = writer.acquire(source.clone(), true, now).unwrap();
+        assert_ne!(replacement, epoch);
+        let epoch = replacement;
         assert_eq!(
             writer.enqueue(&source, epoch, 1, "hello", now),
             Submit::Queued

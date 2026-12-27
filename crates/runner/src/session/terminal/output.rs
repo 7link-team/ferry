@@ -83,7 +83,7 @@ impl TerminalState for Vt {
         for (index, byte) in bytes.iter().copied().enumerate() {
             let exact = match (self.pending.as_slice(), byte) {
                 (b"\x1b[6", b'n') => Some('n'),
-                (b"\x1b[", b'c') => Some('c'),
+                (b"\x1b[" | b"\x1b[0", b'c') => Some('c'),
                 _ => None,
             };
             if let Some(exact) = exact {
@@ -99,7 +99,7 @@ impl TerminalState for Vt {
                 }
             }
             match (self.pending.as_slice(), byte) {
-                (b"\x1b", b'[') | (b"\x1b[", b'6') => self.pending.push(byte),
+                (b"\x1b", b'[') | (b"\x1b[", b'0' | b'6') => self.pending.push(byte),
                 _ => {
                     visible.extend_from_slice(&self.pending);
                     self.pending.clear();
@@ -371,10 +371,14 @@ mod tests {
         let mut visible = Vec::new();
         assert!(vt.advance(b"main\x1b[3;4H\x1b[", &mut visible).is_empty());
         assert_eq!(
-            vt.advance(b"6n\x1b[0c\x1b[c", &mut visible),
-            [b"\x1b[3;4R".to_vec(), b"\x1b[?1;2c".to_vec()]
+            vt.advance(b"6n\x1b[0", &mut visible),
+            [b"\x1b[3;4R".to_vec()]
         );
-        assert_eq!(visible, b"main\x1b[3;4H\x1b[0c");
+        assert_eq!(
+            vt.advance(b"c\x1b[c", &mut visible),
+            [b"\x1b[?1;2c".to_vec(), b"\x1b[?1;2c".to_vec()]
+        );
+        assert_eq!(visible, b"main\x1b[3;4H");
         assert!(
             vt.advance(b"\x1b[?1049h\x1b[1;1Halternate", &mut visible)
                 .is_empty()

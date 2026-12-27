@@ -38,6 +38,7 @@ const account = 'uses the signed-in Claude Code on this computer';
 const edits = 'temporarily edits source files; run alone';
 const given = 'needs arguments or prepared files, see its header';
 export const BY_NAME = {
+  'terminal-conversation/test-terminal-conversation-ui.mjs': 'browser acceptance with stubbed terminal traffic at 1440, 900, 390 and 320 pixels',
   'agents/test-conversation-backpressure.mjs': 'requires an isolated machine for RSS and latency measurement',
   'agents/test-conversation-compat.mjs': given,
   'agents/test-conversation-load.mjs': 'requires an isolated machine for SQLite load measurement',

@@ -324,6 +324,30 @@ mod windows {
     }
 
     impl RecordSource {
+        pub(crate) fn path(&self) -> &Path {
+            &self.path
+        }
+
+        pub(crate) fn recover_verified(binding: &Binding, path: PathBuf) -> Result<Self> {
+            let cwd = std::fs::canonicalize(&binding.cwd)?;
+            let filename = format!("{}.jsonl", binding.native_id);
+            let parent = path.parent().context("terminal record project missing")?;
+            let root = parent.parent().context("terminal record root missing")?;
+            ensure!(
+                root.is_absolute()
+                    && std::fs::canonicalize(root)? == root
+                    && path.file_name() == Some(std::ffi::OsStr::new(&filename))
+                    && parent.file_name().is_some(),
+                "stored terminal source is outside the record binding"
+            );
+            Ok(Self {
+                root: root.to_owned(),
+                path,
+                native: binding.native_id.clone(),
+                cwd,
+            })
+        }
+
         /// A recovered source is only accepted if the OS file identity still
         /// matches the identity persisted after the original hook.
         pub(crate) fn recover(binding: &Binding, expected_key: &str) -> Result<Self> {
@@ -603,6 +627,15 @@ mod windows {
 
         #[tokio::test]
         async fn terminal_review_verified_hook_record_appears_after_job_exit() {
+            verified_hook_after_exit(true).await;
+        }
+
+        #[tokio::test]
+        async fn terminal_review_verified_hook_without_file_settles_after_job_exit() {
+            verified_hook_after_exit(false).await;
+        }
+
+        async fn verified_hook_after_exit(file_appears: bool) {
             use crate::session::terminal::{
                 journal::{Journal, Proof, Stage, tests::binding},
                 owner::{Owners, Status},
@@ -644,7 +677,7 @@ mod windows {
             };
             let mut binding = binding();
             binding.cwd = cwd.to_str().unwrap().into();
-            let id = Identity {
+            let mut id = Identity {
                 installation_id: binding.key.installation_id.clone(),
                 conversation_id: binding.key.conversation_id,
                 generation: binding.key.generation,
@@ -717,6 +750,28 @@ mod windows {
             };
             let mut reader = None;
             assert_eq!(owner.record_tick(&id, &cursor, &mut reader).unwrap(), None);
+            drop(owner);
+            id.fence += 1;
+            let owner = Owners::new(dir.path());
+            assert!(owner.open_channel(id.fence));
+            assert_eq!(
+                owner.inventory(&id, &binding).unwrap(),
+                Status::Absent(proof)
+            );
+            assert_eq!(owner.record_tick(&id, &cursor, &mut reader).unwrap(), None);
+            if !file_appears {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                assert_eq!(
+                    owner.record_tick(&id, &cursor, &mut reader).unwrap(),
+                    Some(FromRunner::RecordSeal {
+                        cursor,
+                        blocked_reason: None
+                    })
+                );
+                assert!(!path.exists());
+                assert_eq!(owner.try_exit(&id), Some(proof));
+                return;
+            }
             let line = format!(
                 "{}\n",
                 serde_json::json!({

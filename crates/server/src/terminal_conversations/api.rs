@@ -56,7 +56,7 @@ async fn require_feature(
     Ok(next.run(request).await)
 }
 
-pub(super) struct Caller {
+pub(crate) struct Caller {
     pub(super) scope: Scope,
     pub(super) login: Id,
 }
@@ -97,9 +97,19 @@ impl FromRequestParts<AppState> for Caller {
 }
 
 impl Caller {
-    pub(super) fn read(&self) -> Result<()> {
+    pub(crate) fn read(&self) -> Result<()> {
         self.scope.require("conversations.read")?;
         self.scope.require("hosts.terminal")
+    }
+
+    pub(crate) async fn recheck_list(&self, s: &AppState, workspace: Id, actor: Id) -> Result<()> {
+        use crate::accounts::workspace::StreamCredential;
+        let scope = StreamCredential::Session(self.login)
+            .recheck(s, workspace, actor)
+            .await?;
+        super::require_membership(&s.db, workspace, actor).await?;
+        scope.require("conversations.read")?;
+        scope.require("hosts.terminal")
     }
 
     pub(super) fn run(&self) -> Result<()> {
@@ -124,6 +134,7 @@ impl Caller {
 #[derive(Deserialize)]
 struct Target {
     host_id: Option<Id>,
+    agent_id: Option<Id>,
 }
 
 async fn capability(
@@ -132,12 +143,38 @@ async fn capability(
     Query(target): Query<Target>,
 ) -> Result<Json<Value>> {
     caller.read()?;
+    if let Some(agent) = target.agent_id {
+        use crate::entities::hosts;
+        caller.run()?;
+        caller.scope.require("conversations.create")?;
+        let workspace = caller.scope.workspace_id;
+        if super::TERMINAL_V1
+            && let Ok(agent) = crate::conversations::available(&s.db, &caller.scope, agent).await
+            && let Ok((host, _)) = store::claude_target(&s.db, workspace, &agent).await
+            && target.host_id.is_none_or(|id| i64::from(id) == host)
+            && crate::cluster::target_advertises_terminal(&s, workspace, host.into())
+                .await
+                .unwrap_or(false)
+            && let Some(host) = hosts::Entity::find_by_id(host)
+                .filter(hosts::Column::WorkspaceId.eq(workspace))
+                .one(&s.db)
+                .await?
+        {
+            return Ok(Json(
+                json!({"terminal_v1": true, "host": {"id": Id::from(host.id), "name": host.name}}),
+            ));
+        }
+        return Ok(Json(json!({"terminal_v1": false})));
+    }
     let allowed = match target.host_id {
         Some(host) if super::TERMINAL_V1 => {
             crate::cluster::target_advertises_terminal(&s, caller.scope.workspace_id, host)
                 .await
                 .unwrap_or(false)
         }
+        None if super::TERMINAL_V1 => crate::cluster::servers_advertise_terminal(&s)
+            .await
+            .unwrap_or(false),
         _ => false,
     };
     Ok(Json(json!({"terminal_v1": allowed})))
@@ -309,7 +346,7 @@ async fn confirm_exit(
 struct Create {
     host_id: Id,
     agent_id: Id,
-    revision_id: i64,
+    revision_id: Id,
     request_id: String,
     title: String,
     cwd: String,
@@ -330,7 +367,7 @@ async fn create(
             actor: caller.scope.user.id,
             login: caller.login,
             agent: body.agent_id,
-            revision: body.revision_id,
+            revision: body.revision_id.into(),
             request: body.request_id,
             title: body.title,
             cwd: body.cwd,
@@ -534,6 +571,174 @@ pub(crate) mod tests {
         })
         .await
         .unwrap();
+        server.abort();
+    }
+
+    fn viewer_request(
+        address: std::net::SocketAddr,
+    ) -> tokio_tungstenite::tungstenite::http::Request<()> {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let mut request = format!("ws://{address}{PATH}/stream")
+            .into_client_request()
+            .unwrap();
+        request.headers_mut().insert(
+            "cookie",
+            format!("{}=terminal-test-1", auth::COOKIE).parse().unwrap(),
+        );
+        request
+            .headers_mut()
+            .insert("origin", format!("http://{address}").parse().unwrap());
+        request
+    }
+
+    #[tokio::test]
+    async fn terminal_stream_caps_upgrade_and_closes_unsubscribed_viewers() {
+        use futures::StreamExt;
+        use std::time::Duration;
+        use tokio_tungstenite::{connect_async, tungstenite::Error};
+        let (_dir, s, _) = fixture().await;
+        let app = resource_routes().with_state(s);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut sockets = Vec::new();
+        for _ in 0..8 {
+            let (mut socket, _) = connect_async(viewer_request(address)).await.unwrap();
+            assert!(socket.next().await.unwrap().unwrap().is_text());
+            sockets.push(socket);
+        }
+        let Err(Error::Http(error)) = connect_async(viewer_request(address)).await else {
+            panic!("ninth unregistered viewer upgraded");
+        };
+        assert_eq!(error.status(), StatusCode::TOO_MANY_REQUESTS);
+        let result = tokio::time::timeout(Duration::from_secs(12), sockets[0].next())
+            .await
+            .unwrap();
+        assert!(!matches!(result, Some(Ok(frame)) if frame.is_text()));
+        assert!(
+            connect_async(viewer_request(address)).await.is_ok(),
+            "expired upgrade still occupies a slot"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn terminal_stream_real_slow_socket_drops_the_buffer_and_fast_viewer_keeps_reading() {
+        use ferry_protocol::terminal_conversation::{ServerMessage, decode_page};
+        use futures::StreamExt;
+        use std::{
+            io,
+            net::SocketAddr,
+            pin::Pin,
+            sync::{
+                Arc, Mutex,
+                atomic::{AtomicBool, Ordering},
+            },
+            task::{Context, Poll, Waker},
+            time::Duration,
+        };
+        use tokio::{
+            io::{AsyncRead, AsyncWrite, ReadBuf},
+            net::{TcpListener, TcpStream},
+            sync::Notify,
+        };
+        use tokio_tungstenite::connect_async;
+
+        // Hold transport writes after the handshake. Both clients still use
+        // real Axum upgrades and tungstenite framing on TCP.
+        struct Gate {
+            pause: AtomicBool,
+            blocked: Notify,
+            waker: Mutex<Option<Waker>>,
+        }
+        struct Socket(TcpStream, Option<Arc<Gate>>);
+        impl AsyncRead for Socket {
+            fn poll_read(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &mut ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                Pin::new(&mut self.0).poll_read(cx, buf)
+            }
+        }
+        impl AsyncWrite for Socket {
+            fn poll_write(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                bytes: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                if let Some(gate) = &self.1
+                    && gate.pause.load(Ordering::Acquire)
+                {
+                    *gate.waker.lock().unwrap() = Some(cx.waker().clone());
+                    gate.blocked.notify_one();
+                    return Poll::Pending;
+                }
+                Pin::new(&mut self.0).poll_write(cx, bytes)
+            }
+            fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Pin::new(&mut self.0).poll_flush(cx)
+            }
+            fn poll_shutdown(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<io::Result<()>> {
+                Pin::new(&mut self.0).poll_shutdown(cx)
+            }
+        }
+        struct Listener(TcpListener, Option<Arc<Gate>>);
+        impl axum::serve::Listener for Listener {
+            type Io = Socket;
+            type Addr = SocketAddr;
+            async fn accept(&mut self) -> (Socket, SocketAddr) {
+                let (socket, address) = axum::serve::Listener::accept(&mut self.0).await;
+                (Socket(socket, self.1.take()), address)
+            }
+            fn local_addr(&self) -> io::Result<SocketAddr> {
+                self.0.local_addr()
+            }
+        }
+        let (_dir, s, row) = fixture().await;
+        let app = resource_routes().with_state(s.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let gate = Arc::new(Gate {
+            pause: AtomicBool::new(false),
+            blocked: Notify::new(),
+            waker: Mutex::new(None),
+        });
+        let io = Listener(listener, Some(gate.clone()));
+        let server = tokio::spawn(async move { axum::serve(io, app).await.unwrap() });
+        let (mut slow, _) = connect_async(viewer_request(address)).await.unwrap();
+        assert!(slow.next().await.unwrap().unwrap().is_text());
+        let (mut fast, _) = connect_async(viewer_request(address)).await.unwrap();
+        assert!(fast.next().await.unwrap().unwrap().is_text());
+        gate.pause.store(true, Ordering::Release);
+        s.wake_conversation_local(row.id, WakeKind::Event);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            gate.blocked.notified().await;
+            let message = fast.next().await.unwrap().unwrap().into_text().unwrap();
+            assert!(matches!(
+                decode_page::<ServerMessage>(&message).unwrap(),
+                ServerMessage::HistoryChanged { .. }
+            ));
+            let message = tokio::select! {
+                message = slow.next() => message,
+                _ = tokio::time::sleep(Duration::from_millis(1100)) => {
+                    gate.pause.store(false, Ordering::Release);
+                    if let Some(waker) = gate.waker.lock().unwrap().take() {
+                        waker.wake();
+                    }
+                    slow.next().await
+                }
+            };
+            assert!(
+                !matches!(message, Some(Ok(frame)) if frame.is_text()),
+                "late frame reached slow reader"
+            );
+        })
+        .await
+        .expect("slow upgrade must close at its flush deadline");
         server.abort();
     }
 

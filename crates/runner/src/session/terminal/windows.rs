@@ -10,7 +10,7 @@ use std::{
     mem::{size_of, size_of_val},
     os::windows::{
         ffi::OsStrExt,
-        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle},
     },
     path::Path,
     ptr::{null, null_mut},
@@ -41,6 +41,38 @@ unsafe extern "system" {
         attributes: *const SECURITY_ATTRIBUTES,
         size: u32,
     ) -> i32;
+    fn CancelSynchronousIo(thread: HANDLE) -> i32;
+}
+
+/// Bound a synchronous input write. Repeated cancellation also covers the
+/// interval between registering the current thread and entering WriteFile.
+pub(super) fn write_input(
+    input: &mut File,
+    bytes: &[u8],
+    deadline: Instant,
+    authorized: impl FnOnce() -> bool,
+) -> io::Result<usize> {
+    let writer = unsafe { BorrowedHandle::borrow_raw(GetCurrentThread()) }.try_clone_to_owned()?;
+    thread::scope(|scope| {
+        let (done, wait) = mpsc::sync_channel::<()>(1);
+        thread::Builder::new().spawn_scoped(scope, move || {
+            let mut remaining = deadline.saturating_duration_since(Instant::now());
+            while let Err(mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(remaining) {
+                unsafe { CancelSynchronousIo(writer.as_raw_handle()) };
+                remaining = Duration::from_millis(2);
+            }
+        })?;
+        let result = if Instant::now() < deadline && authorized() {
+            input.write(bytes)
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "terminal input check expired",
+            ))
+        };
+        drop(done);
+        result
+    })
 }
 
 #[link(name = "advapi32")]
@@ -173,9 +205,9 @@ impl Pty {
     fn open(
         mut on_output: impl FnMut(&[u8]) -> Vec<Vec<u8>> + Send + 'static,
     ) -> Result<(Self, [OwnedHandle; 2])> {
-        let (read_input, write_input) = pipe()?;
+        let (read_input, input_end) = pipe()?;
         let (read_output, write_output) = pipe()?;
-        let input = Arc::new(Mutex::new(File::from(write_input)));
+        let input = Arc::new(Mutex::new(File::from(input_end)));
         let stopping = Arc::new(AtomicBool::new(false));
         let reply_failed = Arc::new(AtomicBool::new(false));
         let (send, receive) = mpsc::sync_channel::<Vec<u8>>(16);
@@ -190,7 +222,14 @@ impl Pty {
                         break;
                     }
                     if !writer.lock().is_ok_and(|mut input| {
-                        writer_stop.load(Ordering::Acquire) || input.write_all(&reply).is_ok()
+                        writer_stop.load(Ordering::Acquire)
+                            || write_input(
+                                &mut input,
+                                &reply,
+                                Instant::now() + Duration::from_millis(900),
+                                || !writer_stop.load(Ordering::Acquire),
+                            )
+                            .is_ok_and(|written| written == reply.len())
                     }) {
                         writer_failed.store(true, Ordering::Release);
                         break;
@@ -325,6 +364,19 @@ pub(crate) struct JobProcess {
     pid: u32,
 }
 
+pub(super) struct InputStop {
+    job: OwnedHandle,
+    stopping: Arc<AtomicBool>,
+}
+
+impl InputStop {
+    pub(super) fn terminate(&self) -> Result<()> {
+        self.stopping.store(true, Ordering::Release);
+        checked(unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) })
+            .context("cannot terminate terminal Job with input in flight")
+    }
+}
+
 impl JobProcess {
     /// Called by the owner after reserving this generation. The output callback
     /// runs on a blocking reader thread and must return promptly.
@@ -448,8 +500,15 @@ impl JobProcess {
         self.pty.input.as_ref()
     }
 
-    pub(super) fn stopping(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.pty.stopping)
+    pub(super) fn input_stop(&self) -> Result<InputStop> {
+        Ok(InputStop {
+            job: self.job.try_clone()?,
+            stopping: Arc::clone(&self.pty.stopping),
+        })
+    }
+
+    pub(super) fn input_stopping(&self) -> bool {
+        self.pty.stopping.load(Ordering::Acquire)
     }
 
     pub(crate) fn reply_failed(&self) -> bool {
@@ -631,6 +690,31 @@ pub(super) fn wait_test_process(process: &OwnedHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_blocked_pipe_write_obeys_authorization_deadline() {
+        let (reader, writer) = pipe().unwrap();
+        let (send, receive) = mpsc::sync_channel(1);
+        let writing = thread::spawn(move || {
+            let mut writer = File::from(writer);
+            let result = write_input(
+                &mut writer,
+                &vec![b'x'; 1024 * 1024],
+                Instant::now() + Duration::from_millis(250),
+                || true,
+            );
+            send.send(result).unwrap();
+        });
+        // The idle reader fills the actual Windows pipe. Dropping it lets the
+        // test exit even if the deadline guard is broken.
+        let result = receive.recv_timeout(Duration::from_secs(3));
+        drop(reader);
+        writing.join().unwrap();
+        let error = result
+            .expect("synchronous WriteFile remained blocked")
+            .unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(995)); // ERROR_OPERATION_ABORTED
+    }
 
     #[test]
     fn boot_identity_is_the_count_windows_keeps() {

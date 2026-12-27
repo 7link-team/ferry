@@ -92,6 +92,8 @@ struct Receipt {
     stage: Stage,
     #[serde(default)]
     confirmed_archive: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    record_path: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,6 +165,12 @@ impl Receipt {
             "invalid terminal journal stage"
         );
         ensure!(
+            self.record_path
+                .as_ref()
+                .is_none_or(|path| pid.is_some() && path.is_absolute()),
+            "invalid verified record path"
+        );
+        ensure!(
             !self.confirmed_archive
                 || matches!(self.stage, Stage::Stopping { .. } | Stage::Proven { .. }),
             "terminal archive requires a sealed generation"
@@ -192,6 +200,7 @@ impl Journal {
             boot,
             stage: Stage::Reserved,
             confirmed_archive: false,
+            record_path: None,
         };
         let receipt = persist(path, &receipt, false)?;
         Ok(Self {
@@ -224,6 +233,36 @@ impl Journal {
 
     pub(crate) fn stage(&self) -> &Stage {
         &self.receipt.stage
+    }
+
+    pub(super) fn record_path(&self) -> Option<&Path> {
+        self.receipt.record_path.as_deref()
+    }
+
+    pub(super) fn verify_record_path(
+        &mut self,
+        path: &Path,
+        file_key: Option<String>,
+    ) -> Result<()> {
+        let Stage::Created { pid } = self.stage() else {
+            anyhow::bail!("terminal hook requires a created Job");
+        };
+        ensure!(
+            self.record_path().is_none(),
+            "terminal hook already verified"
+        );
+        let stage = file_key.map_or_else(
+            || self.stage().clone(),
+            |file_key| Stage::Bound {
+                pid: *pid,
+                file_key,
+            },
+        );
+        self.replace(Receipt {
+            stage,
+            record_path: Some(path.to_owned()),
+            ..self.receipt.clone()
+        })
     }
 
     pub(crate) fn recovery(&self, current_boot: BootId) -> Recovery {
