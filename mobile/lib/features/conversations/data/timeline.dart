@@ -22,6 +22,37 @@ final class ApprovalRow extends TimelineRow {
   final Json event;
 }
 
+final class ExecutionToolRow extends TimelineRow {
+  const ExecutionToolRow(
+    super.sequence, {
+    required this.name,
+    required this.title,
+    required this.state,
+    required this.rawState,
+    required this.durationMs,
+    required this.outputSequence,
+    required this.input,
+    required this.output,
+  });
+
+  final String name, title, state;
+  final String? rawState;
+  final int? durationMs, outputSequence;
+  final Object? input;
+  final Json output;
+
+  Object get content => [
+    name,
+    title,
+    state,
+    rawState,
+    durationMs,
+    outputSequence,
+    input,
+    output,
+  ];
+}
+
 final class ToolStep {
   const ToolStep(
     this.itemId,

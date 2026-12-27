@@ -487,7 +487,7 @@ async fn a_removed_host_stops_asking_also_after_a_restart() {
         health.clone(),
         TICK,
         #[cfg(target_os = "linux")]
-        watch::channel(super::super::replica::Snapshot::default()).1,
+        watch::channel(super::Snapshot::default()).1,
         watch::channel(super::super::failover::Status::default()).1,
     )
     .await;
@@ -500,7 +500,7 @@ async fn a_removed_host_stops_asking_also_after_a_restart() {
         health,
         TICK,
         #[cfg(target_os = "linux")]
-        watch::channel(super::super::replica::Snapshot::default()).1,
+        watch::channel(super::Snapshot::default()).1,
         watch::channel(super::super::failover::Status::default()).1,
     )
     .await;
@@ -564,7 +564,7 @@ async fn an_old_server_is_named_as_the_reason() {
         health,
         TICK,
         #[cfg(target_os = "linux")]
-        watch::channel(super::super::replica::Snapshot::default()).1,
+        watch::channel(super::Snapshot::default()).1,
         watch::channel(super::super::failover::Status::default()).1,
     ));
     let refused =

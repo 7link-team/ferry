@@ -4,14 +4,12 @@ class _History extends StatefulWidget {
   const _History({
     required this.room,
     required this.view,
-    required this.forest,
     required this.execution,
     required this.canEdit,
     required this.loading,
   });
   final _RoomState room;
   final ConversationView view;
-  final List<TimelineNode> forest;
   final bool execution, canEdit, loading;
   @override
   State<_History> createState() => _HistoryState();
@@ -31,6 +29,7 @@ class _HistoryState extends State<_History> {
   late Map<String, Decision> decisions;
   late Map<String, ChatMessage> originals;
   late Map<String, Turn> turns;
+  final openRows = <String>{};
 
   @override
   void initState() {
@@ -59,7 +58,7 @@ class _HistoryState extends State<_History> {
         for (final d in turn.decisions) '${turn.id}/${d.requestId}': d,
     };
     final messages = widget.execution ? const <ChatMessage>[] : detail.messages;
-    final roots = <String, List<TimelineNode>>{};
+    final roots = <String, List<String>>{};
     final byTurn = {
       for (final m in messages)
         if (m.turnId != null && m.role == 'user') m.turnId!: m.id,
@@ -72,68 +71,176 @@ class _HistoryState extends State<_History> {
         if (m.role == 'assistant' && m.turnId != null) m.turnId!: m,
     };
     final placed = <String>{};
-    for (final n in widget.forest) {
-      final turn = n.node.turnId;
-      final root = n.node.rootMessageId;
+    for (final turn in widget.room.runs.keys) {
+      final root = widget.room.runs[turn]!.rootMessageId;
       final target = originals.containsKey(root)
           ? root
           : byTurn[turn] ?? replies[turn]?.id ?? turn;
-      (roots[target] ??= []).add(n);
+      (roots[target] ??= []).add(turn);
     }
     final items = <_Entry>[];
-    void appendNode(TimelineNode n, int depth) {
-      if (widget.execution) {
-        items.add((id: 'node:${n.node.id}', data: (n.node, depth)));
-      }
-      final turn = n.node.turnId;
-      final reply = depth == 0 ? replies[turn] : null;
-      final texts = n.rows.whereType<TextRow>().toList();
-      final parts = reply == null
-          ? const <int, String>{}
-          : replyParts(texts, reply);
-      for (final row in n.rows) {
-        if (widget.execution && depth == 0) continue;
-        if (row is ApprovalRow && !approvalKeys.add('$turn/${row.requestId}')) {
-          continue;
-        }
-        if (reply != null && row is TextRow) {
-          if (reply.retracted) continue;
-          final text = parts[row.sequence];
-          if (text == null) continue;
-          if (placed.add(reply.id)) {
+    void appendRun(String turn) {
+      final run = widget.room.runs[turn]!;
+      final reply = replies[turn];
+
+      void appendNode(String nodeId, int depth) {
+        final view = run.node(nodeId);
+        final rows = asJsonList(view['rows']);
+        final steps = asJson(view['steps']);
+        final root = nodeId == run.index.root;
+        final message = root ? reply : null;
+        TextRow textRow(Json row) => TextRow(
+          row['sequence'] as int,
+          row['id'] as String,
+          row['text'] as String,
+        );
+        final parts = message == null
+            ? const <int, String>{}
+            : replyParts(
+                rows
+                    .where((row) => row['type'] == 'text')
+                    .map(textRow)
+                    .toList(),
+                message,
+              );
+
+        void appendStep(String id) {
+          final step = asJson(steps[id]);
+          final rowId = '$nodeId/$id';
+          final request = id.startsWith('r:') ? id.substring(2) : null;
+          if (request != null &&
+              (step['kind'] == 'question' ||
+                  step['kind'] == 'approval' ||
+                  decisions.containsKey('$turn/$request'))) {
+            final key = '$turn/$request';
+            if (!approvalKeys.add(key)) return;
+            final decision = decisions[key];
+            final owner =
+                turns[turn]?.ownerId == widget.room.widget.access.scope.userId;
+            if (owner &&
+                widget.room.writable &&
+                decision != null &&
+                _result(decision) == null &&
+                !widget.room.sentDecisions.containsKey(key) &&
+                (step['state'] == 'waiting' || step['state'] == 'undecided')) {
+              // The room renders requests separately so a closed group cannot hide them.
+              return;
+            }
+            final event = run.approvals[request];
             items.add((
-              id: 'message:${reply.id}',
-              data: ChatMessage({...reply.raw, 'prompt': text}),
+              id: rowId,
+              data: (
+                ApprovalRow(
+                  event?.sequence ?? 0,
+                  request,
+                  event?.event ?? decision?.raw ?? {},
+                ),
+                turn,
+              ),
             ));
-          } else {
-            items.add((
-              id: 'event:${row.sequence}',
-              data: (TextRow(row.sequence, row.itemId, text), turn),
-            ));
+            return;
           }
-          continue;
+          final tool = run.tool(id, step);
+          final child = step['node_id'] as String?;
+          if (child == null) {
+            items.add((id: rowId, data: (tool, turn)));
+            return;
+          }
+          items.add((
+            id: rowId,
+            data: (
+              step: tool,
+              depth: depth,
+              failedInside: step['failed_inside'] as int? ?? 0,
+            ),
+          ));
+          if (openRows.contains(rowId)) {
+            if (tool.input != null || tool.output.isNotEmpty) {
+              items.add((id: '$rowId/details', data: (tool, turn)));
+            }
+            appendNode(child, depth + 1);
+          }
         }
-        items.add((id: 'event:${row.sequence}', data: (row, turn)));
+
+        if (widget.execution && root) {
+          for (final branch in run.subagents) {
+            if (branch['parent'] == nodeId)
+              appendStep(branch['step'] as String);
+          }
+          return;
+        }
+        for (final row in rows) {
+          final id = row['id'] as String;
+          final rowId = '$nodeId/$id';
+          switch (row['type']) {
+            case 'step':
+              appendStep(id);
+            case 'group':
+              items.add((id: rowId, data: (row: row, depth: depth)));
+              final pinned = (row['pinned'] as List).toSet();
+              final open = openRows.contains(rowId);
+              for (final id in (row['steps'] as List).cast<String>()) {
+                final step = asJson(steps[id]);
+                if (open ||
+                    pinned.contains(id) ||
+                    step['state'] == 'failed' ||
+                    (step['failed_inside'] as int? ?? 0) > 0) {
+                  appendStep(id);
+                }
+              }
+            case 'text':
+              final text = textRow(row);
+              if (message == null) {
+                items.add((id: rowId, data: (text, turn)));
+              } else if (parts[text.sequence] case final String part) {
+                if (placed.add(message.id)) {
+                  items.add((
+                    id: 'message:${message.id}',
+                    data: ChatMessage({...message.raw, 'prompt': part}),
+                  ));
+                } else {
+                  items.add((
+                    id: rowId,
+                    data: (TextRow(text.sequence, text.itemId, part), turn),
+                  ));
+                }
+              }
+            case 'steer':
+              items.add((
+                id: rowId,
+                data: (
+                  SteerRow(
+                    row['sequence'] as int,
+                    row['text'] as String? ?? '',
+                    row['state'] as String? ?? '',
+                    (row['steer_id'] ?? id).toString(),
+                  ),
+                  turn,
+                ),
+              ));
+          }
+        }
       }
-      if (widget.execution) {
-        for (final child in n.children) {
-          appendNode(child, depth + 1);
-        }
+
+      appendNode(run.index.root, 0);
+      final failed = turns[turn];
+      if (!widget.execution && failed?.state == 'failed') {
+        items.add((id: 'failure:$turn', data: failed!));
       }
     }
 
     for (final m in messages) {
       if (m.role != 'assistant') items.add((id: 'message:${m.id}', data: m));
-      for (final n in roots.remove(m.id) ?? const <TimelineNode>[]) {
-        appendNode(n, 0);
+      for (final id in roots.remove(m.id) ?? const <String>[]) {
+        appendRun(id);
       }
       if (m.role == 'assistant' && !placed.contains(m.id)) {
         items.add((id: 'message:${m.id}', data: m));
       }
     }
     for (final group in roots.values) {
-      for (final node in group) {
-        appendNode(node, node.node.kind == 'subagent' ? 1 : 0);
+      for (final id in group) {
+        appendRun(id);
       }
     }
     if (!widget.execution && !widget.room.shared) {
@@ -239,6 +346,15 @@ class _HistoryState extends State<_History> {
     );
   }
 
+  void toggle(String id) {
+    remember();
+    setState(() {
+      if (!openRows.remove(id)) openRows.add(id);
+      prepare();
+    });
+    restore();
+  }
+
   Widget buildCell(BuildContext context, _Entry entry) {
     final t = AppStrings.of(context).t;
     final room = widget.room;
@@ -298,29 +414,56 @@ class _HistoryState extends State<_History> {
       );
       return bubble(context, data, message);
     }
-    if (data case (RunNode node, int depth)) {
-      return Padding(
-        padding: EdgeInsetsDirectional.only(start: 12.0 * depth.clamp(0, 6)),
-        child: StatusLabel(
-          icon: Icons.subdirectory_arrow_right,
-          label: [
-            node.agentName.isEmpty
-                ? t('conversations.subagent')
-                : node.agentName,
-            switch (node.state) {
-              'running' ||
-              'completed' ||
-              'stopping' ||
-              'queued' ||
-              'failed' ||
-              'cancelled' ||
-              'interrupted' ||
-              'waiting' => t('conversations.${node.state}'),
-              'timed_out' => t('mobile.timeout'),
-              _ => t('mobile.unavailable'),
-            },
-          ].join(' · '),
-        ),
+    if (data is Turn) return _TurnFailure(data);
+    if (data is _ExecutionBranch) {
+      final step = data.step;
+      return _ExecutionToggle(
+        title: [
+          step.name.isEmpty
+              ? t('conversations.subagent')
+              : toolLabel(context, step.name),
+          if (step.title.isNotEmpty) step.title,
+        ].join(' · '),
+        subtitle: [
+          executionStatusLabel(context, step.state, step.rawState),
+          if (data.failedInside > 0)
+            _executionCount(context, 'execFailedInside', data.failedInside),
+        ].join(' · '),
+        depth: data.depth,
+        open: openRows.contains(entry.id),
+        failed: step.state == 'failed' || data.failedInside > 0,
+        onTap: () => toggle(entry.id),
+      );
+    }
+    if (data is _ExecutionGroup) {
+      final row = data.row;
+      final counts = asJson(row['counts']);
+      final open = openRows.contains(entry.id);
+      return _ExecutionToggle(
+        title: [
+          for (final kind in counts.keys)
+            _executionCount(
+              context,
+              _executionCounts[kind]!,
+              counts[kind] as int,
+            ),
+          for (final field in const {
+            'failed': 'execFailed',
+            'failed_inside': 'execFailedInside',
+            'unknown': 'execNoResult',
+          }.entries)
+            if (row[field.key] case final int count when count > 0)
+              _executionCount(context, field.value, count),
+        ].join(' · '),
+        subtitle: [
+          executionStatusLabel(context, row['state'] as String),
+          if (row['more_running'] case final int count when !open && count > 0)
+            _executionCount(context, 'execMoreRunning', count),
+        ].join(' · '),
+        depth: data.depth,
+        open: open,
+        failed: row['state'] == 'failed',
+        onTap: () => toggle(entry.id),
       );
     }
     final (row, turn) = data as (TimelineRow, String);
@@ -349,6 +492,19 @@ class _HistoryState extends State<_History> {
               'name': owner.optStr('owner_name') ?? owner.ownerId,
             })
           : name;
+      final native = NativeQuestion.fromInput(
+        decision?.input ?? asJson(row.event['input']),
+      );
+      if (native != null && native.isNotEmpty) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 6,
+          children: [
+            Text(label, style: AppType.subtitle),
+            NativeQuestionFields(questions: native),
+          ],
+        );
+      }
       return Semantics(
         label: name,
         child: Text(
@@ -374,13 +530,34 @@ class _HistoryState extends State<_History> {
         widget.room.writable,
       );
     }
-    if (data case (RunNode node, int depth)) {
-      return (jsonEncode(node.raw), depth);
+    if (data is Turn) return (data.error, data.errorResetAt);
+    if (data is _ExecutionBranch) {
+      return (
+        jsonEncode(data.step.content),
+        data.depth,
+        data.failedInside,
+        openRows.contains(entry.id),
+      );
+    }
+    if (data is _ExecutionGroup) {
+      return (
+        jsonEncode([
+          data.row['state'],
+          data.row['counts'],
+          data.row['failed'],
+          data.row['failed_inside'],
+          data.row['unknown'],
+          data.row['more_running'],
+        ]),
+        data.depth,
+        openRows.contains(entry.id),
+      );
     }
     final (row, turn) = data as (TimelineRow, String);
     return switch (row) {
       TextRow() => (row.itemId, row.text),
       SteerRow() => (row.steerId, row.state, row.text),
+      ExecutionToolRow() => jsonEncode(row.content),
       ApprovalRow() => (
         jsonEncode(row.event),
         widget.room.sentDecisions['$turn/${row.requestId}'],

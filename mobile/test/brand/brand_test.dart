@@ -61,6 +61,18 @@ void main() {
       expect(bytes.buffer.asByteData().getUint32(16), [1024, 192, 288][i]);
     }
     expect(icon.readAsBytesSync()[25], 2);
+    const res = 'android/app/src/main/res';
+    // The adaptive icon continues the corner colour of the test artwork.
+    expect(
+      file('$res/values/ic_launcher_background.xml').readAsStringSync(),
+      contains('#183459'),
+    );
+    expect(
+      file(
+        '$res/mipmap-xxxhdpi/ic_launcher_foreground.png',
+      ).readAsBytesSync().buffer.asByteData().getUint32(16),
+      288,
+    );
     Map<String, List<int>> snapshot() => {
       for (final f in root.listSync(recursive: true).whereType<File>())
         f.path: f.readAsBytesSync(),

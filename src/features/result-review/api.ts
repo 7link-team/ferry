@@ -1,4 +1,5 @@
 import { api } from "../../shared/api/api";
+import { listResource } from "../../shared/api/resource";
 import { commonText, type TextValues } from "../../shared/i18n/i18n";
 
 export const rt = (key: string, values?: TextValues) => commonText(`resultReview:${key}`, values);
@@ -7,6 +8,19 @@ export const rt = (key: string, values?: TextValues) => commonText(`resultReview
 export interface AnchorRange { path: string; side: "old" | "new"; start: number; end: number }
 export interface Anchor extends AnchorRange { v: number; quote: string }
 export interface LostPosition { reason?: string | undefined }
+export interface DiffFile {
+  path: string;
+  status: "added" | "modified" | "deleted";
+  binary: boolean;
+  patch?: string;
+  omitted?: "file_limit" | "response_limit" | "binary" | "non_utf8";
+}
+export interface DiffSnapshot {
+  base_oid: string;
+  result_oid: string;
+  files: DiffFile[];
+  truncated: boolean;
+}
 
 export interface Revision {
   id: string; number: number; source_id: string; content_hash: string;
@@ -96,17 +110,21 @@ export const reviewApi = {
       if (live || !(page * result.page_size < result.total)) return live;
     }
   },
-  create: (workspace: string, body: { subject_kind: "knowledge_doc" | "chat_file"; subject_id: string; start_new?: boolean }, signal: AbortSignal | null = null) =>
+  create: (workspace: string, body: { subject_kind: "knowledge_doc" | "chat_file" | "worktree"; subject_id: string; start_new?: boolean }, signal: AbortSignal | null = null) =>
     api<Pick<Review, "id">>(reviews(workspace), { ...json("POST", body), signal }),
   /** What the person may do with a delivered file; undefined on a server without file reviews. */
   file: async (workspace: string, id: string, signal: AbortSignal) =>
     (await api<{ file?: { write: boolean; review_id: string | null } | null }>(
       `${reviews(workspace)}?${new URLSearchParams({ subject_kind: "chat_file", subject_id: id })}`, { signal },
     )).file ?? undefined,
+  forWorktree: async (workspace: string, id: string, signal: AbortSignal) =>
+    (await api<{ items: Pick<Review, "id" | "state">[] }>(
+      `${reviews(workspace)}?${new URLSearchParams({ subject_kind: "worktree", subject_id: id })}`, { signal })).items,
   forWorkItem: async (workspace: string, id: string, signal: AbortSignal) =>
     (await api<{ items: Pick<Review, "id" | "title" | "state">[] }>(
       `${reviews(workspace)}?${new URLSearchParams({ work_item_id: id })}`, { signal })).items,
   text: (workspace: string, id: string, number: number) => api<{ text: string }>(`${one(workspace, id)}/revisions/${number}`),
+  diff: (workspace: string, id: string, number: number) => api<DiffSnapshot>(`${one(workspace, id)}/revisions/${number}`),
   loadRevision: (workspace: string, id: string, body: { version: number; source_id?: string }) =>
     api<RevisionResult>(`${one(workspace, id)}/revisions`, json("POST", body)),
   addComment: (workspace: string, id: string, body: { client_key: string; revision_id: string; anchor: AnchorRange; body: string }) =>
@@ -132,4 +150,15 @@ export const reviewApi = {
   },
   conversation: (workspace: string, id: string) =>
     api<TargetConversation & { agents?: TargetAgent[] }>(`${base(workspace)}/conversations/${encodeURIComponent(id)}`),
+  worktreeAgent: async (workspace: string, conversation: string, subject: string, signal: AbortSignal) => {
+    const endpoint = `${base(workspace)}/conversations/${encodeURIComponent(conversation)}/worktrees`;
+    for (let page = 1; ; page++) {
+      const result = await listResource<{ id: string; chat_agent_id: string }>(
+        workspace, "conversations", { page, page_size: 100 }, signal, endpoint,
+      );
+      const tree = result.items.find(item => item.id === subject);
+      if (tree) return tree.chat_agent_id;
+      if (!result.items.length || page * result.page_size >= result.total) throw new Error(rt("worktreeTargetUnavailable"));
+    }
+  },
 };

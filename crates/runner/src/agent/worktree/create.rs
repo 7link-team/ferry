@@ -73,7 +73,14 @@ pub(super) fn checkout(j: &Job, r: &mut Record) -> Result<()> {
     );
     j.phase("checkout", r)?;
     git::write(r, &r.target, &["read-tree", &r.repo.oid], None, &writer)?;
-    git::write(r, &r.target, &["checkout-index", "--all"], None, &writer)?;
+    // Populate index stat data so the first result diff can skip unchanged files.
+    git::write(
+        r,
+        &r.target,
+        &["checkout-index", "--all", "--index"],
+        None,
+        &writer,
+    )?;
     r.directory = Some(identity::id(&r.cwd())?);
     verify_files(r, files, &writer)?;
     j.phase("checkout", r)

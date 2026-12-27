@@ -41,8 +41,25 @@ function save(path, bytes) {
 }
 for (const [density, scale] of Object.entries({mdpi:1, hdpi:1.5, xhdpi:2, xxhdpi:3, xxxhdpi:4})) {
   save(join(res, 'mipmap-' + density, 'ic_launcher.png'), encodePng(resizeArea(logo, 48 * scale)));
+  // The part of an adaptive icon that is always visible is 72 of 108 dp.
+  save(join(res, 'mipmap-' + density, 'ic_launcher_foreground.png'), encodePng(resizeArea(logo, 72 * scale)));
   save(join(res, 'drawable-' + density, 'launch_image.png'), encodePng(resizeArea(launch, 96 * scale)));
 }
+// Outside the artwork the launcher shows the colour of its corner.
+const corner = [...logo.pixels.subarray(0, 3)].map(value => value.toString(16).padStart(2, '0')).join('');
+save(join(res, 'mipmap-anydpi-v26/ic_launcher.xml'), `<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background" />
+    <foreground>
+        <inset android:drawable="@mipmap/ic_launcher_foreground" android:inset="16.67%" />
+    </foreground>
+</adaptive-icon>
+`);
+save(join(res, 'values/ic_launcher_background.xml'), `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#${corner}</color>
+</resources>
+`);
 for (const set of ['AppIcon.appiconset', 'LaunchImage.imageset']) {
   const dir = join(catalog, set);
   const {images} = JSON.parse(readFileSync(join(dir, 'Contents.json'), 'utf8'));

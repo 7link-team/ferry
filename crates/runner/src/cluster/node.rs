@@ -960,7 +960,7 @@ pub(super) struct Running {
     membership: watch::Receiver<Health>,
     activation: watch::Receiver<ActivationStatus>,
     #[cfg(target_os = "linux")]
-    replicas: watch::Receiver<super::replica::Snapshot>,
+    replicas: watch::Receiver<super::members::Snapshot>,
     failover: watch::Receiver<failover::Status>,
     redeploy: Arc<tokio::sync::Notify>,
 }
@@ -1147,7 +1147,7 @@ pub(super) fn start(
     #[cfg(target_os = "linux")]
     let (replication, replication_open) = watch::channel(None);
     #[cfg(target_os = "linux")]
-    let (replicas, replicas_seen) = watch::channel(super::replica::Snapshot::default());
+    let (replicas, replicas_seen) = watch::channel(super::members::Snapshot::default());
     let (database_health, database_seen) = waiting("数据库正在启动");
     let looking = docker.clone();
     let lookup = move || -> futures_util::future::BoxFuture<'static, _> {

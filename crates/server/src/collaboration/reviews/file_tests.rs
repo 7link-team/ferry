@@ -34,15 +34,15 @@ fn id(value: &Value) -> Id {
     serde_json::from_value(value.clone()).unwrap()
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     _dir: tempfile::TempDir,
-    s: AppState,
-    room: Id,
+    pub(super) s: AppState,
+    pub(super) room: Id,
     agent: ai_agents::Model,
 }
 
 impl Fixture {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let (dir, s) = setup().await;
         workspace_roles::Entity::insert(workspace_roles::ActiveModel {
             id: Set(1),

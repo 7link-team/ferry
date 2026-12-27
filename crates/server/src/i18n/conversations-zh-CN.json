@@ -32,6 +32,8 @@
   "conversationExecution.kept": "分支已保留",
   "conversationExecution.unsafe": "安全检查未通过，操作已阻止",
   "conversationExecution.unsupported": "当前环境不支持工作树",
+  "conversationExecution.resultDiffUpgrade": "请更新 Runner 以查看成果差异。",
+  "conversationExecution.staleResultDiff": "读取成果差异时工作树发生了变化。请重试。",
   "conversationExecution.ready": "工作树已就绪",
   "conversationExecution.failed": "工作树操作失败",
   "conversationExecution.removed": "工作树已移除",

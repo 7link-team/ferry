@@ -79,11 +79,13 @@ export function resizeArea(source, width, height = width) {
   return { width, height, pixels };
 }
 
-function opaqueWhite(image) {
+// The tile colour of the logo: Apple icons have no transparent corners.
+const CANVAS = [0xff, 0xd4, 0x40];
+function opaque(image) {
   const pixels = Buffer.from(image.pixels);
   for (let offset = 0; offset < pixels.length; offset += 4) {
     const alpha = pixels[offset + 3];
-    for (let c = 0; c < 3; c++) pixels[offset + c] = Math.floor((pixels[offset + c] * alpha + 255 * (255 - alpha) + 127) / 255);
+    for (let c = 0; c < 3; c++) pixels[offset + c] = Math.floor((pixels[offset + c] * alpha + CANVAS[c] * (255 - alpha) + 127) / 255);
     pixels[offset + 3] = 255;
   }
   return { ...image, pixels };
@@ -124,7 +126,7 @@ export function normalizeNativeIconImages(directory, master) {
     if (!path.endsWith('.png')) continue;
     const old = readFileSync(path), size = old.readUInt32BE(16), name = relative(directory, path).replaceAll('\\', '/');
     let result = image(size);
-    if (name.startsWith('ios/')) result = opaqueWhite(result);
+    if (name.startsWith('ios/')) result = opaque(result);
     else if (name.startsWith('android/') && /\/ic_launcher(?:_round)?\.png$/.test(name)) result = androidMask(result, name.endsWith('_round.png'));
     writeFileSync(path, encodePng(result));
   }

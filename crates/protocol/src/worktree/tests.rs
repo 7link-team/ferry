@@ -227,3 +227,31 @@ fn strict_flat_frames() {
         assert!(serde_json::from_value::<Session>(v).is_err());
     }
 }
+
+#[test]
+fn result_diff_frames_round_trip_without_changing_the_legacy_shape() {
+    let mut request = json!({"type":"agent_worktree","operation":"diff","request_id":"r",
+        "installation_id":"i","workspace_id":"1","host_id":"2","conversation_id":"3",
+        "agent_id":"4","chat_agent_id":"0","tree":{"worktree_id":"5","repo_identity":"r",
+        "relative_dir":"","branch":"worktree/c3-w5"},"runtime":"codex","start_oid":"o",
+        "binding":{"execution_user":"u","execution_identity":"i","canonical_directory":"/a","executable":"e"}});
+    let round = |v: &serde_json::Value| {
+        let frame = serde_json::from_value::<Session>(v.clone()).unwrap();
+        assert_eq!(json!(frame), *v);
+    };
+    round(&request);
+    request["result_view"] = json!(true);
+    round(&request);
+    let mut answer = json!({"type":"agent_worktree_result","operation":"diff","request_id":"r",
+        "installation_id":"i","status":"ok","head_oid":"o","files":[],"truncated":false,"index_token":"t"});
+    round(&answer);
+    answer["result_diff"] = json!({"base_oid":"o","result_oid":"t","files":[
+        {"path":"a","status":"added","binary":false,"patch":"+new"}],"truncated":false});
+    assert!(serde_json::from_value::<Session>(answer.clone()).is_err());
+    for field in ["files", "truncated", "index_token"] {
+        answer.as_object_mut().unwrap().remove(field);
+    }
+    round(&answer);
+    answer["result_diff"]["files"][0]["binary"] = json!(true);
+    assert!(serde_json::from_value::<Session>(answer).is_err());
+}

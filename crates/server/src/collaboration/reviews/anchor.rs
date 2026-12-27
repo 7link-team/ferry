@@ -8,7 +8,7 @@ const MAX_BYTES: usize = 8 * 1024;
 /// Stored neighbours and headings are for display only, so a huge line is shortened there.
 const MAX_SHOWN: usize = 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Side {
     Old,
@@ -33,7 +33,7 @@ pub(crate) struct Anchor {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
-    /// Not in the text, not in one hunk, or only blank lines.
+    /// Not in the text, not in one hunk, or only blank lines in Markdown.
     Range,
     Size,
 }
@@ -60,6 +60,7 @@ pub(crate) enum Lost {
     Size,
     /// The lines are not in the text or the patch.
     Outside,
+    NoPatch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +72,40 @@ pub(crate) enum Position {
 /// Line endings as snapshots store them, so that line numbers match the Markdown parser.
 pub(crate) fn normalize(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+pub(super) fn relative_path(path: &str) -> bool {
+    !path.contains(['\\', ':'])
+        && !path.chars().any(char::is_control)
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+pub(super) fn file_patch<'a>(
+    diff: &'a ferry_protocol::worktree::ResultDiff,
+    path: &str,
+    side: Side,
+) -> Result<&'a str, Lost> {
+    use ferry_protocol::worktree::FileStatus;
+
+    let mut matches = diff.files.iter().filter(|file| file.path == path);
+    let file = matches.next().ok_or(if diff.truncated {
+        Lost::Outside
+    } else {
+        Lost::Removed
+    })?;
+    if matches.next().is_some() {
+        return Err(Lost::Repeated);
+    }
+    if matches!(
+        (file.status, side),
+        (FileStatus::Deleted, Side::New) | (FileStatus::Added, Side::Old)
+    ) {
+        return Err(Lost::Removed);
+    }
+    if file.binary || file.omitted.is_some() {
+        return Err(Lost::NoPatch);
+    }
+    file.patch.as_deref().ok_or(Lost::NoPatch)
 }
 
 struct Heading<'a> {
@@ -106,41 +141,50 @@ impl<'a> Text<'a> {
     /// One side of the unified patch of one file. Stops at anything malformed.
     pub(crate) fn patch(patch: &'a str, side: Side) -> Self {
         let mut this = Self::empty(side, false);
-        let mut lines = patch.split('\n');
+        let mut lines = patch.split_terminator('\n');
         while let Some(line) = lines.next() {
             let Some([(old, mut removed), (new, mut added)]) = hunk(line) else {
                 continue;
             };
-            let (mut number, count) = match side {
+            let (start, count) = match side {
                 Side::Old => (old, removed),
                 Side::New => (new, added),
             };
-            if count > 0 && this.numbers.last().is_some_and(|&last| number <= last) {
+            if count > 0 && this.numbers.last().is_some_and(|&last| start <= last) {
                 break;
             }
+            let first = this.lines.len();
             while removed > 0 || added > 0 {
                 let Some(line) = lines.next() else { break };
                 let shown = match line.as_bytes().first() {
-                    Some(b' ') => {
-                        removed = removed.saturating_sub(1);
-                        added = added.saturating_sub(1);
+                    // Git can omit the prefix on an empty context line.
+                    Some(b' ') | None if removed > 0 && added > 0 => {
+                        removed -= 1;
+                        added -= 1;
                         true
                     }
-                    Some(b'-') => {
-                        removed = removed.saturating_sub(1);
+                    Some(b'-') if removed > 0 => {
+                        removed -= 1;
                         side == Side::Old
                     }
-                    Some(b'+') => {
-                        added = added.saturating_sub(1);
+                    Some(b'+') if added > 0 => {
+                        added -= 1;
                         side == Side::New
                     }
-                    Some(b'\\') => false,
+                    Some(b'\\') if line.starts_with("\\ ") => false,
                     _ => break,
                 };
                 if shown {
-                    this.push(&line[1..], number);
-                    number = number.saturating_add(1);
+                    this.push(
+                        line.get(1..).unwrap_or_default(),
+                        start + (this.lines.len() - first) as u32,
+                    );
                 }
+            }
+            if removed != 0 || added != 0 {
+                this.lines.truncate(first);
+                this.numbers.truncate(first);
+                break;
             }
             this.edge();
         }
@@ -172,10 +216,12 @@ impl<'a> Text<'a> {
     fn range(&self, start: u32, end: u32) -> Option<std::ops::Range<usize>> {
         let length = end.checked_sub(start)? as usize;
         let first = self.numbers.partition_point(|&number| number < start);
+        let last = first.checked_add(length)?;
         let found = start > 0
             && self.numbers.get(first) == Some(&start)
-            && self.numbers.get(first.checked_add(length)?) == Some(&end);
-        found.then_some(first..first + length + 1)
+            && self.numbers.get(last) == Some(&end)
+            && self.lines[first..=last].iter().all(Option::is_some);
+        found.then_some(first..last.saturating_add(1))
     }
 
     /// The closest heading above a line, as an index into `headings`.
@@ -196,7 +242,7 @@ impl<'a> Text<'a> {
             .flatten()
             .copied()
             .collect();
-        if quoted.iter().all(|line| line.is_empty()) {
+        if self.markdown && quoted.iter().all(|line| line.is_empty()) {
             return Err(Refusal::Range);
         }
         if size(&quoted) > MAX_BYTES {
@@ -253,7 +299,12 @@ fn hunk(line: &str) -> Option<[(u32, u32); 2]> {
     let (new, _) = rest.split_once(" @@")?;
     let side = |text: &str| {
         let (start, count) = text.split_once(',').unwrap_or((text, "1"));
-        Some((start.parse().ok()?, count.parse().ok()?))
+        let start: u32 = start.parse().ok()?;
+        let count: u32 = count.parse().ok()?;
+        if count > 0 {
+            start.checked_sub(1)?.checked_add(count)?;
+        }
+        Some((start, count))
     };
     Some([side(old)?, side(new)?])
 }
@@ -446,29 +497,31 @@ impl<'a> Comparison<'a> {
         let Position::At(state, start, end) = from else {
             return from;
         };
-        match self.find(start, end) {
-            Ok((_, start, end)) if state == State::Changed => {
-                Position::At(State::Changed, start, end)
-            }
+        let found = if self.frozen && self.same_coordinates(start, end) {
+            Ok((State::Exact, start, end))
+        } else {
+            self.find_using_context(start, end)
+        };
+        match found {
+            Ok((_, start, end)) if state == State::Changed => Position::At(state, start, end),
             Ok((found, start, end)) => Position::At(found, start, end),
             Err(reason) => Position::Lost(reason),
         }
     }
 
-    fn find(&self, start: u32, end: u32) -> Result<(State, u32, u32), Lost> {
+    fn same_coordinates(&self, start: u32, end: u32) -> bool {
+        self.old
+            .text
+            .range(start, end)
+            .zip(self.new.text.range(start, end))
+            .is_some_and(|(old, new)| self.old.ids[old] == self.new.ids[new])
+    }
+
+    fn find_using_context(&self, start: u32, end: u32) -> Result<(State, u32, u32), Lost> {
         let (old, new) = (&self.old, &self.new);
         let range = old.text.range(start, end).ok_or(Lost::Outside)?;
         let (first, length) = (range.start, range.len());
         let quote = &old.ids[range];
-        if self.frozen {
-            // Equal text on another line of the same commit is other text.
-            let kept = new.text.range(start, end).ok_or(Lost::Outside)?;
-            return if new.ids[kept] == *quote {
-                Ok((State::Exact, start, end))
-            } else {
-                Err(Lost::Outside)
-            };
-        }
         let context = old.around(first, length);
         if context.0 == NOTHING || context.1 == NOTHING {
             return Err(Lost::Neighbors);

@@ -31,16 +31,18 @@ pub(super) async fn document(
     Ok(doc)
 }
 
-pub(super) struct Markdown {
+pub(super) struct Content {
     pub(super) text: String,
     pub(super) hash: String,
+    pub(super) source_key: String,
+    pub(super) truncated: i16,
 }
 
 pub(super) fn content_hash(normalized: &str) -> String {
     hex::encode(Sha256::digest(normalized.as_bytes()))
 }
 
-pub(super) fn markdown(text: &str) -> Result<Markdown> {
+pub(super) fn markdown(text: &str) -> Result<Content> {
     let text = anchor::normalize(text);
     if text.len() > MARKDOWN_LIMIT {
         return Err(ApiError::localized(
@@ -49,9 +51,28 @@ pub(super) fn markdown(text: &str) -> Result<Markdown> {
         ));
     }
     let hash = content_hash(&text);
-    Ok(Markdown { text, hash })
+    Ok(Content {
+        text,
+        hash,
+        source_key: String::new(),
+        truncated: 0,
+    })
 }
 
+pub(super) fn diff(diff: &ferry_protocol::worktree::ResultDiff) -> Result<Content> {
+    let text = serde_json::to_string(diff).map_err(crate::error::internal_fault)?;
+    file_size(text.len() as i64)?;
+    Ok(Content {
+        hash: content_hash(&text),
+        text,
+        source_key: format!("{}:{}", diff.base_oid, diff.result_oid),
+        truncated: i16::from(diff.truncated),
+    })
+}
+
+pub(super) fn parse_diff(text: &str) -> Result<ferry_protocol::worktree::ResultDiff> {
+    serde_json::from_str(text).map_err(crate::error::internal_fault)
+}
 pub(super) fn file_size(size: i64) -> Result<()> {
     if !(0..=MARKDOWN_LIMIT as i64).contains(&size) {
         return Err(ApiError::localized(
@@ -66,7 +87,7 @@ pub(super) async fn file(
     s: &AppState,
     backend: &ArtifactStore,
     file: &crate::entities::ai_chat_files::Model,
-) -> Result<Markdown> {
+) -> Result<Content> {
     file_size(file.size)?;
     let content = knowledge::store(s, backend)
         .read_file(&s.db, file.workspace_id, file.asset_id)
@@ -139,13 +160,18 @@ pub(super) async fn stage(
     s: &AppState,
     backend: &ArtifactStore,
     scope: &Scope,
-    source: &Markdown,
+    source: &Content,
 ) -> Result<Id> {
+    let mime = if source.source_key.is_empty() {
+        "text/markdown"
+    } else {
+        "application/json"
+    };
     let asset = knowledge::store(s, backend)
         .stage_bytes(
             scope.workspace_id.into(),
             source.text.as_bytes(),
-            "text/markdown",
+            mime,
             0,
             "result_review",
             scope.user.id.into(),

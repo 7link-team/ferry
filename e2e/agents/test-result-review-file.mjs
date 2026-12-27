@@ -1,11 +1,11 @@
 /** Review a Runner-delivered Markdown file in Chromium through two rounds. */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { tmpdir } from 'node:os';
 import { acceptance, wait } from '../lib/conversation-stream.mjs';
-import { evidence, repo } from '../lib/env.mjs';
+import { evidence } from '../lib/env.mjs';
 import { blockText, browserErrors, button, capture, finishTurn, hidden, keyboardComment, text, visible }
   from '../lib/result-review-browser.mjs';
+import { pathCheck, reviewRequest } from '../lib/result-review.mjs';
 import { extendResultReviewCodex } from '../lib/fixtures/result-review-file-codex.mjs';
 
 const widths = [1440, 900, 320];
@@ -29,19 +29,6 @@ const original = [
 const second = original.replace('# Warehouse report\n\n', '# Warehouse report\n\n' + summary + '\n\n')
   .replace(dispatch, movedDispatch);
 const third = second.replace(pickup, cutoff);
-
-const normalize = value => value.replace(/\\+/g, '/').toLowerCase();
-function pathCheck(work) {
-  const roots = [work, tmpdir(), repo].map(normalize);
-  return (value, label) => {
-    const normalized = normalize(typeof value === 'string' ? value : JSON.stringify(value));
-    assert(!roots.some(root => normalized.includes(root)), label + ' exposed a local directory');
-    // Also catch absolute paths outside the harness roots. Public API paths and ./output/ are allowed.
-    assert(!/(?:\b[a-z]:\/[^/\s]|(?:^|[\s"'=])\/(?:tmp|private\/tmp|var\/folders|home|users)\/)/.test(normalized),
-      label + ' exposed an absolute filesystem path');
-    return value;
-  };
-}
 
 async function reviewFile(harness, width, member, outsider, failures, withdraw = false) {
   const { root, origin, agent, room, pageFor, auth, work } = harness;
@@ -73,17 +60,8 @@ async function reviewFile(harness, width, member, outsider, failures, withdraw =
     noPaths(await where.locator('main').innerText(), step + ' page text');
     await capture(where, width, (withdraw ? 'withdraw-' : '') + step, failures, output, fileCard);
   };
-  async function request(path, expected, headers = auth, options = {}) {
-    const response = await fetch(origin + '/api' + path, {
-      ...options, headers: { ...headers, 'X-Ferry-Request': '1', ...options.headers },
-      signal: AbortSignal.timeout(10000),
-    });
-    const body = await response.text();
-    const data = response.headers.get('content-type')?.startsWith('application/json') ? JSON.parse(body) : body;
-    noPaths(data, path);
-    assert.equal(response.status, expected, (options.method ?? 'GET') + ' ' + path);
-    return data;
-  }
+  const request = (path, expected, headers = auth, options = {}) =>
+    reviewRequest(origin, noPaths, path, expected, headers, options);
 
   try {
     const conversation = await room([member.id], [agent.id]);

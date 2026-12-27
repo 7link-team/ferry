@@ -6,6 +6,8 @@ source_updated_on: "2026-11-10"
 
 # 主机上传、权限与品牌图标
 
+> 2026-12-27 用户再次更换：现用“船 + 智脑为帆”的黄底图标，母版 `public/brand/logo.svg`，导出步骤见 `public/brand/README.md`。下面两段为历史记录。
+>
 > 2026-11-10 用户替换决定：下文原创矢量方案已被否定。当前统一使用用户提供的 `Downloads/logo2.png`，原样复制为 `public/brand/logo.png`（1254×1254 RGBA）；登录/导航使用256px派生图，favicon采用完整原图16/32px及六尺寸ICO，触屏180px、未来App512px。不裁切、不重绘、不额外加背景，不虚称2048px原生图。`scripts/export-brand-icon.py` 可复现派生图。原图和logo.png第一版不修改。现有站点名称、语言和主题逻辑保留；实际本地验收见 `data/maintenance/user-logo/local-browser.json`。
 
 ## 项目依据与范围

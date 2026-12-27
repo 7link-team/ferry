@@ -6,15 +6,21 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../contracts/api.dart';
 import '../../../contracts/conversations.dart';
+import '../../../contracts/json.dart';
 import '../../../core/design/design.dart';
-import '../../../rendering/rendering.dart' show commandText, toolLabel;
+import '../../../rendering/rendering.dart'
+    show commandText, executionStatusLabel, toolLabel;
+import '../data/execution_view.dart';
+import '../data/native_questions.dart';
 import '../data/timeline.dart';
 import 'chat_common.dart';
+import 'question_fields.dart';
 import '../worktrees/panel.dart';
 import '../worktrees/worktrees.dart';
 
 part 'requests.dart';
 part 'history.dart';
+part 'execution_history.dart';
 
 class ConversationScreen extends ConsumerWidget {
   const ConversationScreen({
@@ -70,7 +76,7 @@ class _RoomState extends State<_Room> {
   Object? failure;
   bool typing = false, loadingEarlier = false;
   Map<String, bool> sentDecisions = const {};
-  List<TimelineNode> forest = const [];
+  Map<String, _TurnExecution> runs = const {};
   String get id => widget.options.conversationId;
   ConversationRepository get repo => widget.access.repository;
   bool get shared =>
@@ -104,9 +110,7 @@ class _RoomState extends State<_Room> {
                         e.event['allowed'] as bool,
               };
               failure = null;
-              forest = shared
-                  ? const []
-                  : buildTimeline(next.nodes, next.events);
+              runs = shared ? const {} : _projectTurns(next);
             });
           },
           onError: (Object e) {
@@ -119,7 +123,7 @@ class _RoomState extends State<_Room> {
                 'mobile.unavailable',
               }.contains(chatError(e))) {
                 view = null;
-                forest = const [];
+                runs = const {};
               }
             });
           },
@@ -270,9 +274,7 @@ class _RoomState extends State<_Room> {
       host,
       if (status != ConnectionStatus.offline) t('mobile.${status.name}'),
     ].where((s) => s.isNotEmpty).join(' · ');
-    final nodes = forest
-        .where((n) => n.children.isNotEmpty || n.node.kind == 'subagent')
-        .toList();
+    final hasSubagents = runs.values.any((run) => run.subagents.isNotEmpty);
     final supported =
         !shared && current != null && supportsTrees(current.detail.map('host'));
     final chat = AppScaffold(
@@ -287,7 +289,7 @@ class _RoomState extends State<_Room> {
               icon: const Icon(Icons.fork_right),
               onPressed: showTrees,
             ),
-          if (!shared && nodes.isNotEmpty)
+          if (!shared && hasSubagents)
             IconButton(
               tooltip: t('mobile.execution'),
               icon: const Icon(Icons.account_tree_outlined),
@@ -324,7 +326,7 @@ class _RoomState extends State<_Room> {
                   Expanded(
                     child: Column(
                       children: [
-                        if (execution && nodes.isNotEmpty)
+                        if (execution && hasSubagents)
                           Expanded(
                             key: const ValueKey('execution'),
                             flex: 2,
@@ -333,7 +335,6 @@ class _RoomState extends State<_Room> {
                               child: _History(
                                 room: this,
                                 view: current,
-                                forest: nodes,
                                 execution: true,
                                 canEdit: false,
                                 loading: false,
@@ -346,7 +347,6 @@ class _RoomState extends State<_Room> {
                           child: _History(
                             room: this,
                             view: current,
-                            forest: forest,
                             execution: false,
                             canEdit: actions,
                             loading: loadingEarlier,

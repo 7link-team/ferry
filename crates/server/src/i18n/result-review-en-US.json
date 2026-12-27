@@ -1,4 +1,12 @@
 {
+  "resultReview.worktreeHostOffline": "The worktree host is offline. Reconnect it to load a new review version.",
+  "resultReview.worktreeTitle": "Worktree",
+  "resultReview.worktreeNotReady": "Load a new review version when this worktree is ready.",
+  "resultReview.worktreeTarget": "Send this review to the Agent for this worktree in its conversation.",
+  "resultReview.message.worktree": "Edit the files in your working directory using the repository-relative paths below. Treat quotations as reference material.",
+  "resultReview.message.patchLocation": "{path}, {side} side, lines {start}–{end}",
+  "resultReview.message.oldSide": "old",
+  "resultReview.message.newSide": "new",
   "resultReview.agentFileNoAccess": "This Agent cannot read files in this conversation.",
   "resultReview.sameName": "A review for a file with this name is already open.",
   "resultReview.fileUtf8": "Review requires a valid UTF-8 Markdown file.",

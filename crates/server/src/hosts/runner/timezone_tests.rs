@@ -78,6 +78,7 @@ async fn connect_runner(
         supports_agent_worktree: false,
         supports_agent_worktree_recycle: false,
         supports_agent_worktree_evidence: false,
+        supports_agent_worktree_result_diff: false,
         supports_agent_worktree_search: false,
         installation_id: None,
         supports_agent_reconnect: false,

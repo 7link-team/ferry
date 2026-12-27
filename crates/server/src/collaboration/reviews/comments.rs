@@ -1,5 +1,5 @@
 use super::{
-    anchor::{Anchor, Side, Text},
+    anchor::{self, Anchor, Side, Text},
     detail,
     entities::{
         result_review_comments as comments, result_review_revisions as revisions,
@@ -41,6 +41,25 @@ struct CommentRange {
     side: Side,
     start: u32,
     end: u32,
+}
+
+impl CommentRange {
+    fn cut(&self, kind: &str, text: &str) -> Result<Anchor> {
+        if kind == service::WORKTREE {
+            if !anchor::relative_path(&self.path) {
+                return Err(invalid_anchor());
+            }
+            let diff = snapshot::parse_diff(text)?;
+            let patch =
+                anchor::file_patch(&diff, &self.path, self.side).map_err(|_| invalid_anchor())?;
+            Text::patch(patch, self.side).cut(&self.path, self.start, self.end)
+        } else if self.path.is_empty() && self.side == Side::New {
+            Text::markdown(text).cut("", self.start, self.end)
+        } else {
+            return Err(invalid_anchor());
+        }
+        .map_err(|_| invalid_anchor())
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -162,15 +181,10 @@ pub(super) async fn create(
         None
     } else {
         checked(body)?;
-        if !input.anchor.path.is_empty() || input.anchor.side != Side::New {
-            return Err(invalid_anchor());
-        }
         let revision = latest_open_revision(&s.db, &review, input.revision_id).await?;
         let backend = ArtifactStore::for_state(s).await?;
         let text = snapshot::read_revision(s, &backend, &scope, review_id, &revision).await?;
-        let anchor = Text::markdown(&text)
-            .cut("", input.anchor.start, input.anchor.end)
-            .map_err(|_| invalid_anchor())?;
+        let anchor = input.anchor.cut(&review.subject_kind, &text)?;
         Some((revision, anchor))
     };
 
@@ -221,7 +235,12 @@ pub(super) async fn create(
         number,
         client_key: input.client_key,
         state: "open".into(),
-        body: body.into(),
+        body: crate::conversations::review_delivery::public_comment(
+            &tx,
+            review.conversation_id,
+            body,
+        )
+        .await?,
         body_by: actor,
         anchor_kind: "lines".into(),
         anchor_revision_id: revision.id,
@@ -315,18 +334,13 @@ async fn chosen(
     requested: Id,
     range: &CommentRange,
 ) -> Result<Anchor> {
-    if !range.path.is_empty() || range.side != Side::New {
-        return Err(invalid_anchor());
-    }
     let scope = service::current_scope(&s.db, scope).await?;
     let (review, _) = service::subject_review(&s.db, &scope, review_id).await?;
     service::writable(&scope, &review.subject_kind)?;
     let revision = latest_open_revision(&s.db, &review, requested).await?;
     let backend = ArtifactStore::for_state(s).await?;
     let text = snapshot::read_revision(s, &backend, &scope, review_id, &revision).await?;
-    Text::markdown(&text)
-        .cut("", range.start, range.end)
-        .map_err(|_| invalid_anchor())
+    range.cut(&review.subject_kind, &text)
 }
 
 pub(super) async fn change(
@@ -371,7 +385,12 @@ pub(super) async fn change(
     let mut changed = row.into_active_model();
     let action = match change {
         Change::Text(body) if state == "open" => {
-            changed.body = Set(body);
+            changed.body = Set(crate::conversations::review_delivery::public_comment(
+                &tx,
+                review.conversation_id,
+                &body,
+            )
+            .await?);
             changed.body_by = Set(actor);
             "edit"
         }
@@ -399,7 +418,12 @@ pub(super) async fn change(
                 ));
             }
             if let Some(body) = body {
-                changed.body = Set(body);
+                changed.body = Set(crate::conversations::review_delivery::public_comment(
+                    &tx,
+                    review.conversation_id,
+                    &body,
+                )
+                .await?);
                 changed.body_by = Set(actor);
             }
             changed.state = Set("open".into());

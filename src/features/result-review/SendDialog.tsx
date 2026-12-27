@@ -24,6 +24,7 @@ export function SendDialog({ workspace, review, change, onClose, onSent }: {
 }) {
   const last = newestRound(review);
   const choosable = review.subject_kind === "knowledge_doc";
+  const worktree = review.subject_kind === "worktree";
   const candidates = useMemo(() => [...sendable(review)].sort((a, b) => a.number - b.number), [review]);
   const [picked, setPicked] = useState<Record<string, boolean>>({});
   // Everything unsent, up to what one round can carry.
@@ -34,6 +35,7 @@ export function SendDialog({ workspace, review, change, onClose, onSent }: {
   const [conversation, setConversation] = useState(choosable ? (last && !last.conversation_deleted ? last.conversation_id : "") : review.conversation_id);
   const [agents, setAgents] = useState<{ conversation: string; group: boolean; list: TargetAgent[] }>();
   const [agent, setAgent] = useState("");
+  const [worktreeAgent, setWorktreeAgent] = useState<string>();
   const [reload, setReload] = useState(0);
   const [preview, setPreview] = useState<{ key: string; value?: RoundPreview; error?: string }>();
   const [again, setAgain] = useState(0);
@@ -55,6 +57,14 @@ export function SendDialog({ workspace, review, change, onClose, onSent }: {
   }, [workspace, choosable, reload]);
   useEffect(() => {
     if (!conversation) return;
+    if (worktree) {
+      const controller = new AbortController();
+      setRoomsError("");
+      reviewApi.worktreeAgent(workspace, conversation, review.subject_id, controller.signal)
+        .then(value => { if (!controller.signal.aborted) setWorktreeAgent(value); })
+        .catch((cause: unknown) => { if (!controller.signal.aborted) setRoomsError(problem(cause)); });
+      return () => controller.abort();
+    }
     let live = true; setRoomsError("");
     reviewApi.conversation(workspace, conversation).then(detail => {
       if (!live) return;
@@ -65,11 +75,11 @@ export function SendDialog({ workspace, review, change, onClose, onSent }: {
     }).catch((cause: unknown) => { if (live) setRoomsError(problem(cause)); });
     return () => { live = false; };
     // The last round only supplies the starting choice.
-  }, [workspace, conversation, reload]);
+  }, [workspace, conversation, reload, worktree, review.subject_id]);
 
-  const ready = agents?.conversation === conversation && (!agents.group || !!agent);
-  const target: RoundTarget | null = ready && chosen.length > 0 && chosen.length <= LIMITS.perRound
-    ? { version: review.version, comment_ids: chosen.map(comment => comment.id), conversation_id: conversation, chat_agent_id: agents.group ? agent : "0" } : null;
+  const targetAgent = worktree ? worktreeAgent : agents?.conversation === conversation ? agents.group ? agent : "0" : undefined;
+  const target: RoundTarget | null = targetAgent && chosen.length > 0 && chosen.length <= LIMITS.perRound
+    ? { version: review.version, comment_ids: chosen.map(comment => comment.id), conversation_id: conversation, chat_agent_id: targetAgent } : null;
   const key = target ? JSON.stringify(target) : "";
   useEffect(() => {
     if (!key) return;
@@ -116,7 +126,7 @@ export function SendDialog({ workspace, review, change, onClose, onSent }: {
           </li>)}</ul>
           {chosen.length > LIMITS.perRound && <p role="alert" className="mt-1 text-sm text-destructive">{rt("tooManyComments", { max: LIMITS.perRound })}</p>}
         </fieldset>
-        <div className="grid gap-3 sm:grid-cols-2">
+        {!worktree && <div className="grid gap-3 sm:grid-cols-2">
           {choosable && <label className="flex min-w-0 flex-col gap-1 text-sm font-medium">{rt("conversation")}
             <select className={cn(field, "font-normal")} value={conversation} disabled={busy || !rooms} onChange={event => { setUnknown(null); setAgent(""); setConversation(event.target.value); }}>
               <option value="">{rooms ? rooms.length ? commonText("common.select") : rt("noConversations") : commonText("common.loading")}</option>
@@ -129,7 +139,8 @@ export function SendDialog({ workspace, review, change, onClose, onSent }: {
               {agents.list.map(item => <option key={item.room_agent_id} value={item.room_agent_id}>{roomAgentLabel(item)}</option>)}
             </select>
           </label>}
-        </div>
+        </div>}
+        {worktree && !worktreeAgent && !roomsError && <LoadingSkeleton variant="editor" />}
         {roomsError && <InlineAlert action={<RetryButton onClick={() => setReload(reload + 1)} />}>{roomsError}</InlineAlert>}
         {target && <section aria-label={rt("preview")} className="flex min-w-0 flex-col gap-1">
           <h3 className="text-sm font-medium">{rt("preview")}</h3>

@@ -44,14 +44,15 @@ pub(super) async fn detail(
         .collect();
     let source_changed = match subject {
         Subject::Document(doc) => {
-            newest.content_hash != snapshot::content_hash(&anchor::normalize(&doc.body))
+            Some(newest.content_hash != snapshot::content_hash(&anchor::normalize(&doc.body)))
         }
-        Subject::File(file) if review.state == "open" => {
+        Subject::File(file) if review.state == "open" => Some(
             !versions::candidates(conn, scope, review, newest, &file.name, None)
                 .await?
-                .is_empty()
-        }
-        Subject::File(_) => false,
+                .is_empty(),
+        ),
+        Subject::File(_) => Some(false),
+        Subject::Worktree(_) => None,
     };
     if known_version == Some(review.version) {
         return Ok(json!({
@@ -200,9 +201,9 @@ fn item_view(row: &items::Model) -> Value {
 
 pub(super) fn comment(row: &comments::Model) -> Result<Value> {
     let (anchor, position) = if row.anchor_kind == "lines" {
-        let anchor = markdown_anchor(&row.anchor_json)?;
+        let anchor = line_anchor(&row.anchor_json)?;
         let position = match row.position_state.as_str() {
-            "exact" | "moved" | "changed" | "manual" => markdown_anchor(&row.position_json)?,
+            "exact" | "moved" | "changed" | "manual" => line_anchor(&row.position_json)?,
             "lost" => {
                 #[derive(Deserialize)]
                 struct LostPosition {
@@ -242,16 +243,25 @@ pub(super) fn comment(row: &comments::Model) -> Result<Value> {
     }))
 }
 
+#[cfg(test)]
 fn markdown_anchor(stored: &str) -> Result<Value> {
+    public_anchor(stored, false)
+}
+
+fn line_anchor(stored: &str) -> Result<Value> {
+    public_anchor(stored, true)
+}
+
+fn public_anchor(stored: &str, allow_patch: bool) -> Result<Value> {
     let anchor = serde_json::from_str::<Anchor>(stored)
         .map_err(|_| internal_fault("invalid result review line anchor"))?;
     if anchor.v != 1
-        || !anchor.path.is_empty()
-        || anchor.side != Side::New
+        || (anchor.path.is_empty() && anchor.side != Side::New)
+        || (!anchor.path.is_empty() && (!allow_patch || !anchor::relative_path(&anchor.path)))
         || anchor.start == 0
         || anchor.end < anchor.start
     {
-        return Err(internal_fault("invalid result review Markdown range"));
+        return Err(internal_fault("invalid result review line range"));
     }
     Ok(json!({
         "v": anchor.v,

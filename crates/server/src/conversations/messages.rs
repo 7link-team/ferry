@@ -3,7 +3,7 @@ use super::*;
 use crate::entities::{
     ai_chat_agents as snapshots, ai_chat_messages as chat, ai_chat_turns as links,
 };
-use sea_orm::{DbErr, QueryTrait};
+use sea_orm::{DbErr, Iterable as _, QueryTrait, sea_query::Expr};
 
 #[derive(Serialize, Deserialize)]
 struct TextPart {
@@ -273,7 +273,14 @@ pub(super) async fn append_text(
 pub(crate) async fn backfill(conn: &impl ConnectionTrait) -> std::result::Result<(), DbErr> {
     let mut after = 0i64;
     loop {
+        // This runs in the middle of the migrations: a column added later is not there yet.
         let batch = turns::Entity::find()
+            .select_only()
+            .columns(
+                turns::Column::iter()
+                    .filter(|column| !matches!(column, turns::Column::ApiTokenOrigin)),
+            )
+            .expr_as(Expr::value(0_i64), "api_token_origin")
             .filter(turns::Column::Id.gt(after))
             .order_by_asc(turns::Column::Id)
             .limit(100)

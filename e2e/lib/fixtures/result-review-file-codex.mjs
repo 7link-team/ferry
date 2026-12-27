@@ -16,11 +16,9 @@ async function deliverReport(prompt, body) {
 
 async function reviseReport(prompt, review, call) {
   const file = /GET (\/conversations\/\d+\/files\/\d+)/.exec(review)?.[1];
-  const repliesPath = /POST (\/conversations\/\d+\/review-replies)/.exec(review)?.[1];
-  const roundId = /"round_id":"(\d+)"/.exec(review)?.[1];
-  assert(file && repliesPath && roundId, 'Review prompt omitted the file, reply route or round ID');
+  const { path: repliesPath, roundId, numbers } = reviewReplyTarget(review);
+  assert(file, 'Review prompt omitted the file');
   assert.match(review, /same name, Report\.md, in \.\/output\//);
-  const numbers = [...review.matchAll(/^### Comment (\d+) · /gm)].map(match => Number(match[1]));
   const earlier = await call('GET', file);
   assertPublicResult(earlier);
   const { text } = earlier;
