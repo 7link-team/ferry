@@ -24,8 +24,12 @@ int compareVersions(String a, String b) {
   return 0;
 }
 
-Uri _release(String version) =>
-    Uri.parse('https://github.com/7link-team/ferry/releases/tag/v$version');
+/// The official releases, from brand/brand.json through tool/build.dart. A build without it
+/// matches no release, so it offers none.
+@visibleForTesting
+String releasesUrl = const String.fromEnvironment('UPDATE_URL');
+
+Uri _release(String version) => Uri.parse('$releasesUrl/tag/v$version');
 
 class UpdateResult {
   const UpdateResult(
@@ -101,6 +105,7 @@ class UpdateResult {
         v == null ||
         channelOf(v) != channel ||
         body['action'] != 'release_page' ||
+        releasesUrl.isEmpty ||
         body['url'] != _release(v).toString() ||
         (notes != null && (notes is! String || notes.runes.length > 2000)) ||
         (build != null &&

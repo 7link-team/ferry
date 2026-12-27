@@ -64,6 +64,7 @@ class _UpdateApi extends DioApiClient {
 }
 
 void main() {
+  setUp(() => releasesUrl = 'https://example.invalid/releases');
   const target = {
     'kind': 'android',
     'os': 'android',
@@ -263,7 +264,7 @@ void main() {
     'U05 only a higher version with the exact release page offers an action',
     () {
       const v = '1.0.0-alpha';
-      const release = 'https://github.com/7link-team/ferry/releases/tag/v$v';
+      const release = 'https://example.invalid/releases/tag/v$v';
       final data = {
         ...response,
         'state': 'ok',

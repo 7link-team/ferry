@@ -16,8 +16,9 @@ List<String> buildArgs(
   List<String> args,
   String package,
   String cargo,
-  Map<String, String> env,
-) {
+  Map<String, String> env, {
+  String releases = '',
+}) {
   final version = _version(package);
   final ref = env['GITHUB_REF'];
   if (_version(cargo) != version ||
@@ -52,6 +53,7 @@ List<String> buildArgs(
     'build',
     ...args,
     '--dart-define=CLIENT_VERSION=$version',
+    if (releases.isNotEmpty) '--dart-define=UPDATE_URL=$releases',
     '--build-name=${version.split('-').first}',
     '--build-number=$number',
   ];
@@ -71,7 +73,16 @@ Future<void> main(List<String> args) async {
     r'^version\s*=\s*"([^"]+)"\s*(?:#.*)?$',
     multiLine: true,
   ).allMatches(section).single[1]!;
-  final command = buildArgs(args, package, cargo, Platform.environment);
+  final releases =
+      jsonDecode(File('brand/brand.json').readAsStringSync())['updateUrl']
+          as String;
+  final command = buildArgs(
+    args,
+    package,
+    cargo,
+    Platform.environment,
+    releases: releases,
+  );
   final child = await Process.start(
     Platform.isWindows ? 'flutter.bat' : 'flutter',
     command,
