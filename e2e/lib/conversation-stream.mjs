@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { renameSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, renameSync, writeFileSync } from 'node:fs';
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -252,8 +252,11 @@ export async function acceptance(run, plans = {}, {
   async function start(name, args, set, binary = builtBinary(name), cwd) {
     const taken = new Set(Object.keys(set).map(k => k.toUpperCase()));
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^FERRY_/i.test(key) && !taken.has(key.toUpperCase())));
+    // FERRY_E2E_LOGS names a folder that keeps what each program printed.
+    const log = !captureLogs && process.env.FERRY_E2E_LOGS ? openSync(join(process.env.FERRY_E2E_LOGS, `${name}-${process.pid}.log`), 'a') : undefined;
     const child = spawn(binary, args, { cwd, env: { ...env, ...set }, windowsHide: true,
-      stdio: captureLogs ? ['ignore', 'pipe', 'pipe'] : 'ignore' });
+      stdio: captureLogs ? ['ignore', 'pipe', 'pipe'] : log ? ['ignore', log, log] : 'ignore' });
+    if (log) closeSync(log);
     if (captureLogs) for (const pipe of [child.stdout, child.stderr]) {
       let tail = '';
       pipe.setEncoding('utf8').on('data', chunk => {

@@ -17,14 +17,14 @@ export function pathCheck(...directories) {
 }
 
 export async function reviewRequest(origin, noPaths, path, expected, headers, options = {}) {
+  const label = (options.method ?? 'GET') + ' ' + path;
   const response = await fetch(origin + '/api' + path, {
     ...options, headers: { ...headers, 'X-Ferry-Request': '1', ...options.headers },
     signal: AbortSignal.timeout(10000),
-  });
+  }).catch(error => { throw new Error(label + ' got no answer', { cause: error }); });
   const body = await response.text();
   const data = response.headers.get('content-type')?.startsWith('application/json') ? JSON.parse(body) : body;
   noPaths(data, path);
-  const label = (options.method ?? 'GET') + ' ' + path;
   if (expected === undefined) assert(response.ok, label + ' HTTP ' + response.status);
   else assert.equal(response.status, expected, label);
   return data;
