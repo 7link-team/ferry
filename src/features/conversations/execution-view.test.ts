@@ -93,6 +93,27 @@ const tool = (sequence: number, item_id: string, name: string, state: string, pa
 const words = (sequence: number, text: string, parent_item_id?: string, replace = false) =>
   event(sequence, { type: "text", item_id: "assistant", text, replace, ...(parent_item_id ? { parent_item_id } : {}) });
 
+test("shows the answered phase only while reported background tasks are running", () => {
+  const events = [
+    tool(1, "c", "Bash", "running"),
+    event(2, { type: "tool", item_id: "c", name: "Bash", state: "finished", background: { state: "running" } }),
+    event(3, { type: "background_waiting", waiting: true, count: 1 }),
+    event(4, { type: "tool", item_id: "c", name: "Bash", state: "finished", background: { state: "stopped" } }),
+    event(5, { type: "background_waiting", waiting: true, count: 0 }),
+  ];
+  const cache = createExecutionViewCache();
+  expect(buildIndex({ turn, events: [events[2]!] })).toMatchObject({
+    backgroundWaiting: true, runningBackground: 1, active: [],
+  });
+  expect(cache.index({ turn, events: events.slice(0, 3) })).toMatchObject({
+    backgroundWaiting: true, runningBackground: 1,
+  });
+  expect(cache.index({ turn, events })).toMatchObject({ backgroundWaiting: false, runningBackground: 0 });
+  const settled = cache.index({ turn: { ...turn, state: "completed" }, events });
+  expect(settled).toMatchObject({ backgroundWaiting: false, runningBackground: 0 });
+  expect(nodeView(settled, root).steps.get("t:c")).toMatchObject({ state: "stopped", finished_at: 4000 });
+});
+
 describe.concurrent("V1 cache and V4 paging", () => {
   test("matches a full rebuild at each append, duplicate, gap, rename, turn update and reset", () => {
     const cache = createExecutionViewCache();
@@ -233,14 +254,14 @@ describe.concurrent("V1 cache and V4 paging", () => {
     });
   });
 
-  test("uses a reported background state and keeps a stopped status available verbatim", () => {
+  test("uses the reported stopped state and its terminal timestamp", () => {
     const events = [event(1, { type: "tool", item_id: "c", name: "Bash", state: "finished",
       background: { state: "running" }, workdir: "." })];
     const after = event(2, { type: "tool", item_id: "c", name: "Bash", state: "finished", background: { state: "stopped" } });
     expect(nodeView(buildIndex({ turn, events }), root).steps.get("t:c"))
       .toMatchObject({ kind: "background_command", state: "running", workdir: "." });
     expect(nodeView(buildIndex({ turn, events: [...events, after] }), root).steps.get("t:c"))
-      .toMatchObject({ kind: "background_command", state: "unknown", raw_state: "stopped", workdir: "." });
+      .toMatchObject({ kind: "background_command", state: "stopped", raw_state: null, finished_at: after.created_at, workdir: "." });
   });
 });
 

@@ -2,12 +2,13 @@
 //! Codex: https://developers.openai.com/codex/app-server/
 use anyhow::{Result, bail, ensure};
 use ferry_protocol::agent::{
-    Event, FailureCause, Input, NativeQuestions, Outcome, Permission, QuestionAnswer, Request,
-    Runtime, ToolOutput, Usage,
+    ClaudeBackground, Event, FailureCause, Input, NativeQuestions, Outcome, Permission,
+    QuestionAnswer, Request, Runtime, ToolOutput, Usage,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
 mod acp;
+mod claude_background;
 mod claude_text;
 mod pi;
 mod usage_reset;
@@ -60,6 +61,7 @@ fn compaction(id: &str, before: Option<u64>, after: Option<u64>) -> Event {
         name: "compaction".into(),
         input: before.map(|before| json!({"before": before, "after": after})),
         state: "finished".into(),
+        background: None,
         duration_ms: None,
         output: None,
         parent_item_id: None,
@@ -83,6 +85,7 @@ impl CodexChild {
             input: Some(json!({"subagent_type": self.name.as_ref()?})),
             parent_item_id: self.parent.clone(),
             state: state.into(),
+            background: None,
             duration_ms: None,
             output: None,
         })
@@ -141,6 +144,11 @@ pub(super) struct Protocol {
     pending: HashMap<String, Pending>,
     streamed: HashMap<String, String>,
     claude_text: claude_text::TextBlocks,
+    claude_tasks: claude_background::Tasks,
+    claude_waiting: Option<usize>,
+    claude_result: Option<Outcome>,
+    claude_result_index: Option<u64>,
+    pub(super) claude_background_deadline: Option<tokio::time::Instant>,
     /// Tools in flight: when each started and its name, for completion events.
     started: HashMap<String, (std::time::Instant, String)>,
     /// Codex sub-agent threads, each mapped to the call that spawned it.
@@ -189,6 +197,11 @@ impl Protocol {
             pending: HashMap::new(),
             streamed: HashMap::new(),
             claude_text: claude_text::TextBlocks::default(),
+            claude_tasks: claude_background::Tasks::default(),
+            claude_waiting: None,
+            claude_result: None,
+            claude_result_index: None,
+            claude_background_deadline: None,
             started: HashMap::new(),
             codex_children: HashMap::new(),
             thoughts: 0,
@@ -236,6 +249,31 @@ impl Protocol {
 
     pub fn usage(&self) -> Option<Usage> {
         self.usage.clone()
+    }
+
+    pub(super) fn claude_eof(&self) -> Option<Outcome> {
+        self.claude_result.filter(|_| !self.claude_tasks.running())
+    }
+
+    pub(super) fn answered_and_waiting(&self) -> bool {
+        self.request.claude_background == Some(ClaudeBackground::Human)
+            && self.claude_waiting.is_some()
+            && self.claude_result == Some(Outcome::Completed)
+    }
+
+    pub(super) fn stop_background(&mut self) -> Vec<Event> {
+        self.claude_tasks.stop()
+    }
+
+    fn set_claude_waiting(&mut self, waiting: bool, step: &mut Step) {
+        let count = waiting.then(|| self.claude_tasks.running_count());
+        if self.claude_waiting != count {
+            self.claude_waiting = count;
+            step.events.push(Event::BackgroundWaiting {
+                waiting,
+                count: count.unwrap_or(0),
+            });
+        }
     }
 
     pub(super) fn usage_reset(&self) -> Option<u64> {
@@ -550,7 +588,10 @@ impl Protocol {
             .then(|| self.steer_write(&text))
             .flatten()
         {
-            Some(write) => step.writes.push(write),
+            Some(write) => {
+                step.writes.push(write);
+                self.set_claude_waiting(false, &mut step);
+            }
             None => self.held.push(text),
         }
         Ok(step)
@@ -621,6 +662,7 @@ impl Protocol {
             name: "thinking".into(),
             input: None,
             state: "finished".into(),
+            background: None,
             duration_ms: None,
             output: Some(ToolOutput {
                 text,
@@ -826,6 +868,7 @@ impl Protocol {
                 "finished"
             }
             .into(),
+            background: None,
             duration_ms: item["durationMs"].as_u64(),
             output,
             parent_item_id: None,
@@ -1203,6 +1246,16 @@ impl Protocol {
             }
         }
         match value["type"].as_str() {
+            Some("system") if self.request.claude_background.is_some() => {
+                if value["subtype"] == "init" && parent_tool(&value).is_none() {
+                    self.set_claude_waiting(false, &mut step);
+                } else {
+                    self.claude_tasks.observe(&value, &mut step.events);
+                    if self.claude_waiting.is_some() {
+                        self.set_claude_waiting(true, &mut step);
+                    }
+                }
+            }
             Some("stream_event") => step.events.extend(self.claude_text.partial(&value)),
             Some("control_response") => {
                 ensure!(
@@ -1341,6 +1394,7 @@ impl Protocol {
                             name,
                             input: item.get("input").filter(|value| !value.is_null()).cloned(),
                             state: "running".into(),
+                            background: None,
                             duration_ms: None,
                             output: None,
                             parent_item_id: parent.clone(),
@@ -1389,6 +1443,7 @@ impl Protocol {
                             exit_code: None,
                             diff: None,
                         }),
+                        background: None,
                         duration_ms,
                     });
                 }
@@ -1402,8 +1457,17 @@ impl Protocol {
                     self.ready && self.session.is_some() && self.pending.is_empty(),
                     "Claude completed without valid session or with unresolved approval"
                 );
-                // Claude reports cached prompt tokens apart from input_tokens.
-                self.usage = value["usage"]["input_tokens"]
+                if self.request.claude_background.is_some()
+                    && let Some(index) = value["result_index"].as_u64()
+                {
+                    if self.claude_result_index.is_some_and(|last| index <= last) {
+                        return Ok(step);
+                    }
+                    self.claude_result_index = Some(index);
+                }
+                // Claude's usage covers this result's requests. Cached prompt tokens
+                // are separate, while total_cost_usd and modelUsage are cumulative.
+                let usage = value["usage"]["input_tokens"]
                     .as_u64()
                     .zip(value["usage"]["output_tokens"].as_u64())
                     .map(|(input_tokens, output_tokens)| Usage {
@@ -1416,69 +1480,107 @@ impl Protocol {
                             .get(&self.claude_model)
                             .and_then(|model| model["contextWindow"].as_u64()),
                     });
-                step.done = Some(
-                    if value["subtype"] == "success" && value["is_error"] == false {
-                        Outcome::Completed
-                    } else {
-                        let text = if value["subtype"] == "error_during_execution"
-                            || matches!(
-                                value["terminal_reason"].as_str(),
-                                Some("aborted_streaming" | "aborted_tools")
-                            ) {
-                            ""
-                        } else {
-                            value["result"].as_str().unwrap_or_default()
-                        };
-                        let raw_line = (!matches!(
+                if let Some(mut usage) = usage {
+                    if let Some(previous) = self.usage.as_ref() {
+                        usage.input_tokens =
+                            previous.input_tokens.saturating_add(usage.input_tokens);
+                        usage.output_tokens =
+                            previous.output_tokens.saturating_add(usage.output_tokens);
+                        usage.cache_read_tokens =
+                            sum_reported(previous.cache_read_tokens, usage.cache_read_tokens);
+                        usage.cache_write_tokens =
+                            sum_reported(previous.cache_write_tokens, usage.cache_write_tokens);
+                        usage.context_window = usage.context_window.or(previous.context_window);
+                    }
+                    self.usage = Some(usage);
+                }
+                self.cause = None;
+                self.resets_at = None;
+                let outcome = if value["subtype"] == "success" && value["is_error"] == false {
+                    Outcome::Completed
+                } else {
+                    let text = if value["subtype"] == "error_during_execution"
+                        || matches!(
                             value["terminal_reason"].as_str(),
                             Some("aborted_streaming" | "aborted_tools")
-                        ))
-                        .then(|| value["result"].as_str())
-                        .flatten()
-                        .unwrap_or_default();
-                        let line = usage_reset::claude_error_line(&value, raw_line, unix_seconds());
-                        let result_cause = claude_cause(&value, text, self.claude_gateway);
-                        let result_cause = if line.is_some()
-                            && matches!(
-                                result_cause,
-                                FailureCause::Unknown | FailureCause::RateLimited
-                            ) {
-                            FailureCause::UsageLimit
-                        } else {
+                        ) {
+                        ""
+                    } else {
+                        value["result"].as_str().unwrap_or_default()
+                    };
+                    let raw_line = (!matches!(
+                        value["terminal_reason"].as_str(),
+                        Some("aborted_streaming" | "aborted_tools")
+                    ))
+                    .then(|| value["result"].as_str())
+                    .flatten()
+                    .unwrap_or_default();
+                    let line = usage_reset::claude_error_line(&value, raw_line, unix_seconds());
+                    let result_cause = claude_cause(&value, text, self.claude_gateway);
+                    let result_cause = if line.is_some()
+                        && matches!(
+                            result_cause,
+                            FailureCause::Unknown | FailureCause::RateLimited
+                        ) {
+                        FailureCause::UsageLimit
+                    } else {
+                        result_cause
+                    };
+                    self.cause = Some(
+                        if claude_api_error(&value) && result_cause != FailureCause::Unknown {
                             result_cause
-                        };
-                        self.cause = Some(
-                            if claude_api_error(&value) && result_cause != FailureCause::Unknown {
-                                result_cause
-                            } else if let Some(cause) = self
-                                .claude_failure
-                                .filter(|cause| *cause != FailureCause::Unknown)
-                            {
-                                cause
-                            } else if result_cause != FailureCause::Unknown {
-                                result_cause
-                            } else if self.claude_subagent_failed {
-                                FailureCause::SubagentError
-                            } else {
-                                FailureCause::Unknown
-                            },
-                        );
-                        if self.cause == Some(FailureCause::RateLimited)
-                            && self.claude_rejections.keys().any(|meter| !meter.is_empty())
+                        } else if let Some(cause) = self
+                            .claude_failure
+                            .filter(|cause| *cause != FailureCause::Unknown)
                         {
-                            self.cause = Some(FailureCause::UsageLimit);
-                        }
-                        if self.cause == Some(FailureCause::UsageLimit) {
-                            self.resets_at = self
-                                .claude_reset(line.as_ref().or(self.claude_failure_line.as_ref()));
-                        }
-                        Outcome::Failed
-                    },
-                );
+                            cause
+                        } else if result_cause != FailureCause::Unknown {
+                            result_cause
+                        } else if self.claude_subagent_failed {
+                            FailureCause::SubagentError
+                        } else {
+                            FailureCause::Unknown
+                        },
+                    );
+                    if self.cause == Some(FailureCause::RateLimited)
+                        && self.claude_rejections.keys().any(|meter| !meter.is_empty())
+                    {
+                        self.cause = Some(FailureCause::UsageLimit);
+                    }
+                    if self.cause == Some(FailureCause::UsageLimit) {
+                        self.resets_at =
+                            self.claude_reset(line.as_ref().or(self.claude_failure_line.as_ref()));
+                    }
+                    Outcome::Failed
+                };
+                self.claude_subagent_failed = false;
+                self.claude_failure = None;
+                self.claude_failure_line = None;
+                self.claude_rejections.clear();
+                if self.request.claude_background.is_some() {
+                    self.claude_result = Some(outcome);
+                }
+                if self.claude_tasks.running() {
+                    if self.request.claude_background == Some(ClaudeBackground::Unattended) {
+                        self.claude_background_deadline.get_or_insert_with(|| {
+                            tokio::time::Instant::now() + std::time::Duration::from_secs(600)
+                        });
+                    }
+                    self.set_claude_waiting(outcome == Outcome::Completed, &mut step);
+                } else {
+                    step.done = Some(outcome);
+                }
             }
             _ => {}
         }
         Ok(step)
+    }
+}
+
+fn sum_reported(previous: Option<u64>, next: Option<u64>) -> Option<u64> {
+    match (previous, next) {
+        (Some(previous), Some(next)) => Some(previous.saturating_add(next)),
+        _ => previous.or(next),
     }
 }
 

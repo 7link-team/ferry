@@ -1,6 +1,6 @@
 /** The signed-in Claude Code with a real server and Runner: its answer arrives while it is written and
- * ends as the complete text, and a question it asks with its own tool is answered in the conversation.
- * Makes two short model turns and removes the CLI sessions it created. */
+ * ends as the complete text, a question it asks with its own tool is answered in the conversation, and
+ * its background commands outlive the answer. Makes four short model turns and removes the CLI sessions it created. */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -73,7 +73,7 @@ try {
     let after = 0;
     const read = async () => { for (let more = true; more;) { const page = await api(`${room}/events?after=${after}`); events.push(...page.items.filter(item => item.turn_id === id)); ({ next: after, has_more: more } = page); } };
     const row = await wait('the turn', async () => {
-      const current = (await api(room)).turns.find(item => item.id === id);
+      const current = await allow(id);
       for (const [key, item] of Object.entries(current?.decisions ?? {})) if (item.tool === 'ferry_ask_user' && !item.resolved && !item.response && !answered.has(key)) {
         answered.add(key);
         await answer(id, key, item.input.questions);
@@ -84,6 +84,13 @@ try {
     await writeFile(join(output, `turn-${report.checks.length}.json`), JSON.stringify(events, null, 2));
     assert.equal(row.state, 'completed', JSON.stringify(row));
     return { row, events, answered };
+  }
+  /** Allows the native approvals a turn waits for. */
+  async function allow(id) {
+    const row = (await api(room)).turns.find(item => item.id === id);
+    for (const [key, item] of Object.entries(row?.decisions ?? {})) if (item.tool !== 'ferry_ask_user' && item.decision === null && !item.resolved)
+      await api(`${room}/turns/${id}/decisions`, { request_id: key, allow: true }).catch(() => {});
+    return row;
   }
   const reply = async id => (await api(room)).messages.find(item => item.turn_id === id && item.role === 'assistant');
 
@@ -107,6 +114,24 @@ try {
   assert.doesNotMatch(said, /Red|Pear/, said);
   assert.equal(Object.values(second.row.decisions)[0].resolved, 'answered');
   pass("Claude's own question is answered in the conversation and it continues with the answers");
+
+  // A background command outlives the answer; both ends are reported.
+  const third = await turn('Run this exact command with run_in_background true: sleep 12; echo late-news; exit 3 . Do not wait for it: answer at once with exactly: started.');
+  const states = third.events.filter(item => item.event.background).map(item => item.event.background.state);
+  assert.deepEqual([states[0], states.at(-1)], ['running', 'failed'], JSON.stringify(states));
+  const ended = third.events.findLast(item => item.event.background).created_at;
+  const answered = third.events.find(item => item.event.type === 'text' && /started/i.test(item.event.text));
+  assert(ended - answered.created_at > 5000, 'the command did not outlive the answer');
+  pass(`a background command runs ${Math.round((ended - answered.created_at) / 1000)} s beyond the answer and is shown as failed`);
+
+  // Ending what never ends keeps the answer.
+  const { id: open } = await api(`${room}/turns`, { prompt: 'Run this exact command with run_in_background true: sleep 900 . Do not wait for it: answer at once with exactly: serving.', attachments: [], client_id: crypto.randomUUID() });
+  await wait('the answer beside a running command', async () => (await allow(open))?.state === 'running' && /serving/i.test((await reply(open))?.prompt ?? '') &&
+    (await api(`${room}/events?after=0`)).items.some(item => item.turn_id === open && item.event.type === 'background_waiting' && item.event.waiting), 180);
+  await api(`${room}/turns/${open}/cancellations`, {});
+  const last = await wait('the turn to end', async () => { const row = (await api(room)).turns.find(item => item.id === open); return ENDED.includes(row.state) && row; }, 60);
+  assert.equal(last.state, 'completed', JSON.stringify(last));
+  pass('ending background work keeps the answer and completes the turn');
   report.result = 'PASS';
 } catch (error) {
   report.error = String(error?.stack ?? error);
