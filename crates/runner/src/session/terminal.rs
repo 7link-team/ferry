@@ -3,6 +3,7 @@
 pub(crate) use crate::agent::terminal_native_gate::check_native_id;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) mod channel;
+mod chat;
 pub(crate) mod input;
 pub(crate) mod journal;
 pub(crate) mod output;

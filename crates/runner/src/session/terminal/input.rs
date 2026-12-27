@@ -113,6 +113,10 @@ pub(crate) struct Writer {
 }
 
 impl Writer {
+    pub(crate) fn chat_available(&mut self, identity: &WriterIdentity, now: Instant) -> bool {
+        !self.occupied(identity, now) && self.pending.is_empty() && self.in_flight.is_none()
+    }
+
     pub(crate) fn epoch(&mut self, identity: &WriterIdentity, now: Instant) -> Option<u64> {
         self.expire(now);
         self.lease
@@ -251,6 +255,20 @@ impl Writer {
         now: Instant,
     ) -> Submit {
         self.queue(identity, epoch, seq, Action::Resize { cols, rows }, now)
+    }
+
+    pub(crate) fn reject(
+        &mut self,
+        identity: &WriterIdentity,
+        epoch: u64,
+        seq: u64,
+        now: Instant,
+    ) -> InputStatus {
+        // Empty input follows the existing ordered rejection path.
+        match self.enqueue(identity, epoch, seq, "", now) {
+            Submit::Result(status) => status,
+            Submit::Queued => unreachable!("empty terminal input"),
+        }
     }
 
     fn queue(

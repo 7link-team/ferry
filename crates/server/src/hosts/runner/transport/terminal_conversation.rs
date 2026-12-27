@@ -787,8 +787,18 @@ async fn execute(
             use crate::terminal_conversations::stream::{CHECK_LIFE, authorize, current_fence};
 
             let deadline = Instant::now() + CHECK_LIFE;
-            let writes = matches!(action, ViewerAction::Permit { .. })
-                || matches!(&action, ViewerAction::Client { message } if message.writes());
+            if matches!(action, ViewerAction::ChatTrial { .. })
+                && !cfg!(feature = "terminal-conversation-test")
+            {
+                return Err(cluster::unavailable());
+            }
+            let writes = matches!(
+                action,
+                ViewerAction::Permit { .. }
+                    | ViewerAction::ChatStart { .. }
+                    | ViewerAction::ChatTrial { .. }
+                    | ViewerAction::ChatPermit { .. }
+            ) || matches!(&action, ViewerAction::Client { message } if message.writes());
             let row = timeout_at(deadline, authorize(s, workspace, actor, login, id, writes))
                 .await
                 .map_err(|_| cluster::unavailable())??;
@@ -883,6 +893,7 @@ async fn execute(
             if matches!(
                 event,
                 ferry_protocol::terminal_conversation::ViewerEvent::Check { .. }
+                    | ferry_protocol::terminal_conversation::ViewerEvent::ChatCheck { .. }
             ) {
                 timeout_at(deadline, check_owner())
                     .await

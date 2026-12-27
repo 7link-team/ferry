@@ -1,8 +1,112 @@
 //! Claude launch arguments and the one-shot, local SessionStart handshake.
 #![allow(dead_code)] // The terminal entry point and relay are disabled.
 
-use anyhow::{Result, ensure};
-use std::ffi::OsString;
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{ffi::OsString, path::PathBuf};
+
+#[derive(Serialize, Deserialize)]
+struct Payload {
+    hook_event_name: String,
+    session_id: String,
+    cwd: PathBuf,
+    transcript_path: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) enum EventName {
+    SessionStart,
+    UserPromptSubmit,
+    Stop,
+    PermissionRequest,
+    Notification,
+    PreToolUse,
+    PostToolUse,
+    SessionEnd,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum EventKind {
+    PermissionPrompt,
+    Other,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EventMetadata {
+    pub(crate) hook_event_name: EventName,
+    session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) prompt_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) kind: Option<EventKind>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum HookPayload {
+    Bind(Payload),
+    Event(EventMetadata),
+}
+
+fn hook_payload(input: &str) -> Result<HookPayload> {
+    // Claude includes prompt, tool arguments and other private data in stdin.
+    // Deserialize a closed projection before serializing anything to the pipe.
+    #[derive(Deserialize)]
+    struct Name<'a> {
+        #[serde(borrow)]
+        hook_event_name: std::borrow::Cow<'a, str>,
+        source: Option<std::borrow::Cow<'a, str>>,
+    }
+    let name: Name<'_> = serde_json::from_str(input).context("invalid Claude hook event")?;
+    if name.hook_event_name == "SessionStart"
+        && !matches!(name.source.as_deref(), Some("compact" | "clear"))
+    {
+        let payload = serde_json::from_str(input).context("invalid SessionStart payload")?;
+        return Ok(HookPayload::Bind(payload));
+    }
+    #[derive(Deserialize)]
+    struct EventInput<'a> {
+        hook_event_name: EventName,
+        session_id: String,
+        #[serde(borrow)]
+        prompt: Option<std::borrow::Cow<'a, str>>,
+        #[serde(borrow)]
+        notification_type: Option<std::borrow::Cow<'a, str>>,
+    }
+    let event: EventInput<'_> =
+        serde_json::from_str(input).context("invalid Claude hook metadata")?;
+    let session =
+        uuid::Uuid::parse_str(&event.session_id).context("invalid Claude hook session")?;
+    ensure!(
+        session.to_string() == event.session_id,
+        "noncanonical Claude hook session"
+    );
+    let prompt_hash = match event.hook_event_name {
+        EventName::UserPromptSubmit => {
+            let prompt = event.prompt.context("Claude hook has no prompt")?;
+            Some(format!("{:x}", Sha256::digest(prompt.as_bytes())))
+        }
+        _ => None,
+    };
+    let kind = match event.hook_event_name {
+        EventName::Notification
+            if event.notification_type.as_deref() == Some("permission_prompt") =>
+        {
+            Some(EventKind::PermissionPrompt)
+        }
+        EventName::Notification => Some(EventKind::Other),
+        _ => None,
+    };
+    Ok(HookPayload::Event(EventMetadata {
+        hook_event_name: event.hook_event_name,
+        session_id: event.session_id,
+        prompt_hash,
+        kind,
+    }))
+}
 
 fn claude_args(model: Option<&str>, native_id: &str, fixed_command: &str) -> Result<Vec<OsString>> {
     let id = uuid::Uuid::parse_str(native_id)?;
@@ -43,9 +147,6 @@ pub(crate) use windows::*;
 mod windows {
     use super::*;
     use crate::session::terminal::{journal::Binding, windows::JobProcess};
-    use anyhow::Context;
-    use serde::{Deserialize, Serialize};
-    use sha2::{Digest, Sha256};
     use std::{
         ffi::OsString,
         fs::{File, OpenOptions},
@@ -88,17 +189,9 @@ mod windows {
     const PIPE_WAIT: Duration = Duration::from_secs(18);
 
     #[derive(Serialize, Deserialize)]
-    struct Payload {
-        hook_event_name: String,
-        session_id: String,
-        cwd: PathBuf,
-        transcript_path: PathBuf,
-    }
-
-    #[derive(Serialize, Deserialize)]
     struct Message {
         nonce: String,
-        payload: Payload,
+        payload: HookPayload,
     }
 
     pub(crate) struct Launch {
@@ -109,6 +202,7 @@ mod windows {
         native: String,
         binding: Option<Binding>,
         model: Option<String>,
+        pub(crate) chat: bool,
     }
 
     pub(crate) struct Listener {
@@ -185,6 +279,7 @@ mod windows {
                     native: binding.native_id.clone(),
                     binding: Some(binding.clone()),
                     model: model.map(str::to_owned),
+                    chat: false,
                 },
                 Listener { pipe, nonce },
             ))
@@ -192,6 +287,32 @@ mod windows {
 
         pub(crate) fn model(&self) -> Option<&str> {
             self.model.as_deref()
+        }
+
+        pub(crate) fn enable_chat(&mut self, version: &str) -> Result<()> {
+            if version.split_whitespace().next() != Some("2.1.358") {
+                return Ok(());
+            }
+            let arg = self.args.last_mut().context("missing Claude settings")?;
+            let mut settings: serde_json::Value =
+                serde_json::from_str(arg.to_str().context("invalid Claude settings")?)?;
+            let mut hook = settings["hooks"]["SessionStart"].clone();
+            hook[0]["hooks"][0]["async"] = serde_json::Value::Bool(true);
+            for name in [
+                "SessionStart",
+                "UserPromptSubmit",
+                "Stop",
+                "PermissionRequest",
+                "Notification",
+                "PreToolUse",
+                "PostToolUse",
+                "SessionEnd",
+            ] {
+                settings["hooks"][name] = hook.clone();
+            }
+            *arg = settings.to_string().into();
+            self.chat = true;
+            Ok(())
         }
 
         pub(crate) fn check_unclaimed(&self) -> Result<()> {
@@ -224,9 +345,16 @@ mod windows {
     }
 
     impl Listener {
-        pub(crate) async fn receive(mut self) -> Result<Request> {
+        pub(crate) async fn receive(self) -> Result<Request> {
+            timeout(PIPE_WAIT, self.next(|| {}))
+                .await
+                .context("terminal hook did not connect")?
+        }
+
+        pub(crate) async fn next(mut self, connected: impl FnOnce()) -> Result<Request> {
+            self.pipe.connect().await?;
+            connected();
             timeout(PIPE_WAIT, async {
-                self.pipe.connect().await?;
                 let pid = client_pid(&self.pipe)?;
                 let process = process_handle(pid)?;
                 let message: Message = serde_json::from_slice(&read_packet(&mut self.pipe).await?)
@@ -250,12 +378,28 @@ mod windows {
     }
 
     impl Request {
-        pub(crate) fn verify(&self, launch: &Launch, job: &JobProcess) -> Result<RecordSource> {
+        pub(crate) fn next_listener(&self) -> Result<Listener> {
+            Ok(Listener {
+                pipe: ServerOptions::new()
+                    .reject_remote_clients(true)
+                    .create(pipe_name(&self.message.nonce))?,
+                nonce: self.message.nonce.clone(),
+            })
+        }
+
+        fn verify_peer(&self, job: &JobProcess) -> Result<()> {
             ensure!(
                 job.contains_process(&self.process)? && same_user(&self.process)?,
                 "terminal hook peer is outside the Runner user or Job"
             );
-            let payload = &self.message.payload;
+            Ok(())
+        }
+
+        pub(crate) fn verify(&self, launch: &Launch, job: &JobProcess) -> Result<RecordSource> {
+            self.verify_peer(job)?;
+            let HookPayload::Bind(payload) = &self.message.payload else {
+                anyhow::bail!("terminal hook cannot bind the record");
+            };
             ensure!(
                 payload.hook_event_name == "SessionStart" && payload.session_id == launch.native,
                 "terminal hook event or native identity mismatch"
@@ -303,6 +447,40 @@ mod windows {
             // satisfy the same test when it first appears.
             source.open()?;
             Ok(source)
+        }
+
+        pub(crate) fn verify_event(
+            &self,
+            launch: &Launch,
+            job: &JobProcess,
+        ) -> Result<&EventMetadata> {
+            self.verify_peer(job)?;
+            let HookPayload::Event(event) = &self.message.payload else {
+                anyhow::bail!("expected terminal follow-up hook");
+            };
+            ensure!(
+                event.session_id == launch.native,
+                "terminal hook native identity mismatch"
+            );
+            ensure!(
+                match (
+                    event.hook_event_name,
+                    event.prompt_hash.as_deref(),
+                    &event.kind
+                ) {
+                    (EventName::UserPromptSubmit, Some(hash), None) =>
+                        hash.len() == 64
+                            && hash
+                                .bytes()
+                                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
+                    (EventName::Notification, None, Some(_)) => true,
+                    (EventName::UserPromptSubmit | EventName::Notification, _, _) => false,
+                    (_, None, None) => true,
+                    _ => false,
+                },
+                "invalid terminal hook metadata"
+            );
+            Ok(event)
         }
 
         pub(crate) async fn acknowledge(mut self) -> Result<()> {
@@ -464,12 +642,22 @@ mod windows {
             bytes.len() <= MAX_REQUEST,
             "terminal hook payload too large"
         );
-        let payload: Payload = serde_json::from_slice(&bytes)
-            .map_err(|_| anyhow::anyhow!("invalid Claude hook payload"))?;
-        exchange(nonce, payload).await
+        let payload = std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(|input| hook_payload(input).ok());
+        match payload {
+            Some(payload @ HookPayload::Bind(_)) => exchange(nonce, payload).await,
+            Some(payload @ HookPayload::Event(_)) => {
+                // Follow-up events are observations. A missing listener or
+                // stalled pipe must not produce an error in Claude.
+                let _ = timeout(Duration::from_millis(50), exchange(nonce, payload)).await;
+                Ok(())
+            }
+            None => anyhow::bail!("invalid Claude hook payload"),
+        }
     }
 
-    async fn exchange(nonce: &str, payload: Payload) -> Result<()> {
+    async fn exchange(nonce: &str, payload: HookPayload) -> Result<()> {
         let message = serde_json::to_vec(&Message {
             nonce: nonce.into(),
             payload,
@@ -615,7 +803,7 @@ mod windows {
                 .enable_all()
                 .build()
                 .unwrap()
-                .block_on(exchange(&fixture.nonce, fixture.payload))
+                .block_on(exchange(&fixture.nonce, HookPayload::Bind(fixture.payload)))
                 .unwrap();
             std::fs::write("hook-ack", b"").unwrap();
         }
@@ -669,6 +857,7 @@ mod windows {
                 native: native.into(),
                 binding: None,
                 model: None,
+                chat: false,
             };
             let mut binding = binding();
             binding.cwd = cwd.to_str().unwrap().into();
@@ -890,6 +1079,7 @@ mod windows {
                 native: native.into(),
                 binding: None,
                 model: None,
+                chat: false,
             };
             let key = crate::session::terminal::journal::Key {
                 deployment_id: "fixture".into(),
@@ -919,18 +1109,44 @@ mod windows {
                 pipe,
                 message: Message {
                     nonce,
-                    payload: Payload {
+                    payload: HookPayload::Bind(Payload {
                         hook_event_name: "SessionStart".into(),
                         session_id: native.into(),
                         cwd,
                         transcript_path: project.join(format!("{native}.jsonl")),
-                    },
+                    }),
                 },
             };
             assert!(request.verify(&launch, &job).is_err());
+            let outside = process_handle(client_pid(&request.pipe).unwrap()).unwrap();
             // Exercise the positive Job/account path with a real process handle.
             request.process = process_handle(job.pid()).unwrap();
             assert!(request.verify(&launch, &job).is_ok());
+            request.message.payload = HookPayload::Event(EventMetadata {
+                hook_event_name: EventName::PermissionRequest,
+                session_id: native.into(),
+                prompt_hash: None,
+                kind: None,
+            });
+            assert!(request.verify_event(&launch, &job).is_ok());
+            assert!(request.verify(&launch, &job).is_err());
+            let HookPayload::Event(event) = &mut request.message.payload else {
+                unreachable!();
+            };
+            event.session_id = "00000000-0000-4000-8000-000000000002".into();
+            assert!(request.verify_event(&launch, &job).is_err());
+            let HookPayload::Event(event) = &mut request.message.payload else {
+                unreachable!();
+            };
+            event.session_id = native.into();
+            event.prompt_hash = Some("unexpected metadata".into());
+            assert!(request.verify_event(&launch, &job).is_err());
+            let HookPayload::Event(event) = &mut request.message.payload else {
+                unreachable!();
+            };
+            event.prompt_hash = None;
+            request.process = outside;
+            assert!(request.verify_event(&launch, &job).is_err());
             job.stop_and_drain(Duration::from_secs(5)).unwrap();
         }
     }
@@ -939,6 +1155,60 @@ mod windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_follow_up_hook_serializes_only_allowlisted_metadata() {
+        const SESSION: &str = "00000000-0000-4000-8000-000000000001";
+        let input = serde_json::json!({
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": SESSION,
+            "prompt": "abc",
+            "notification_type": "permission_prompt",
+            "cwd": "private-path",
+            "transcript_path": "private-record",
+            "tool_input": {"command": "private-command"},
+            "message": "private-message"
+        });
+        let HookPayload::Event(event) = hook_payload(&input.to_string()).unwrap() else {
+            panic!("expected prompt metadata");
+        };
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            serde_json::json!({
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": SESSION,
+                "prompt_hash": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            })
+        );
+        for (hook, notification, kind) in [
+            ("Stop", "unknown text", None),
+            ("PermissionRequest", "unknown text", None),
+            (
+                "Notification",
+                "permission_prompt",
+                Some("permission_prompt"),
+            ),
+            ("Notification", "unknown text", Some("other")),
+            ("PreToolUse", "unknown text", None),
+            ("PostToolUse", "unknown text", None),
+            ("SessionEnd", "unknown text", None),
+        ] {
+            let input = serde_json::json!({
+                "hook_event_name": hook, "session_id": SESSION, "prompt": "abc",
+                "notification_type": notification
+            });
+            let HookPayload::Event(event) = hook_payload(&input.to_string()).unwrap() else {
+                panic!("expected follow-up metadata");
+            };
+            let mut expected = serde_json::json!({"hook_event_name": hook, "session_id": SESSION});
+            if let Some(kind) = kind {
+                expected["kind"] = serde_json::json!(kind);
+            }
+            assert_eq!(serde_json::to_value(event).unwrap(), expected);
+        }
+        assert!(hook_payload(&input.to_string().replace(SESSION, "unverified")).is_err());
+        assert!(hook_payload(&input.to_string().replace("UserPromptSubmit", "Unknown")).is_err());
+    }
 
     #[test]
     fn terminal_claude_argv_only_contains_the_measured_product_options() {
@@ -978,5 +1248,28 @@ mod tests {
         let default =
             claude_args(None, "00000000-0000-4000-8000-000000000001", "fixed-hook").unwrap();
         assert_eq!(default, argv[2..]);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn terminal_session_start_source_preserves_initial_bind_only() {
+    for source in ["startup", "compact", "clear"] {
+        let packet = serde_json::json!({
+            "hook_event_name": "SessionStart", "source": source,
+            "session_id": "00000000-0000-4000-8000-000000000001",
+            "cwd": "/work", "transcript_path": "/record.jsonl",
+        });
+        let payload = hook_payload(&packet.to_string()).unwrap();
+        if source == "startup" {
+            assert!(matches!(payload, HookPayload::Bind(_)));
+        } else {
+            let HookPayload::Event(event) = payload else {
+                panic!("follow-up SessionStart must not bind");
+            };
+            assert_eq!(event.hook_event_name, EventName::SessionStart);
+            let value = serde_json::to_value(event).unwrap();
+            assert!(value.get("transcript_path").is_none());
+        }
     }
 }

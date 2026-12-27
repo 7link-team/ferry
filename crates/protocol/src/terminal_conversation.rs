@@ -407,11 +407,92 @@ pub enum ViewerAction {
     },
     Poll,
     Detach,
+    ChatStart {
+        send_id: String,
+        text: ChatText,
+    },
+    ChatTrial {
+        send_id: String,
+        fault: Option<ChatFault>,
+    },
+    ChatLookup {
+        send_id: String,
+    },
+    ChatPoll {
+        send_id: String,
+    },
+    ChatPermit {
+        send_id: String,
+        challenge: String,
+    },
     Permit {
         epoch: u64,
         seq: u64,
         challenge: String,
     },
+}
+
+// The terminal-conversation-test builds are the only peers that use these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatFault {
+    Approval,
+    MissingEcho,
+    AfterTyping,
+    AfterReturn,
+    BeforeConfirmation,
+}
+
+pub const MAX_CHAT_BYTES: usize = 16 * 1024;
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ChatText(pub String);
+
+impl std::fmt::Debug for ChatText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<terminal chat text>")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatBlock {
+    Unsupported,
+    Unknown,
+    Waiting,
+    Busy,
+    Draft,
+    Occupied,
+    Alternate,
+    Pending,
+    Stopped,
+    Slash,
+    InvalidText,
+    Echo,
+    Limit,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ChatResult {
+    Sending,
+    Sent { line_offset: Option<u64> },
+    NotSent { reason: ChatBlock },
+    Unconfirmed,
+    NeverAdmitted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatReceipt {
+    pub send_id: String,
+    pub result: ChatResult,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatState {
+    pub reason: Option<ChatBlock>,
+    pub receipt: Option<ChatReceipt>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -420,6 +501,16 @@ pub enum ViewerEvent {
     Idle,
     Busy,
     Closed,
+    Chat {
+        receipt: ChatReceipt,
+    },
+    ChatTrial {
+        reached: bool,
+        returned: bool,
+    },
+    ChatCheck {
+        challenge: String,
+    },
     Page {
         message: ServerMessage,
     },
@@ -444,6 +535,11 @@ pub enum Phase {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ServerMessage {
+    ChatState {
+        generation: u64,
+        connection_id: String,
+        chat: ChatState,
+    },
     Snapshot {
         generation: u64,
         seq: u64,
@@ -544,6 +640,23 @@ impl Message for ToRunner {
                 if let ViewerAction::Permit { challenge, .. } = action {
                     channel_request(challenge)?;
                 }
+                match action {
+                    ViewerAction::ChatStart { send_id, text } => {
+                        channel_request(send_id)?;
+                        ensure!(
+                            text.0.len() <= MAX_CHAT_BYTES,
+                            "terminal chat text too large"
+                        );
+                    }
+                    ViewerAction::ChatPoll { send_id }
+                    | ViewerAction::ChatLookup { send_id }
+                    | ViewerAction::ChatTrial { send_id, .. } => channel_request(send_id)?,
+                    ViewerAction::ChatPermit { send_id, challenge } => {
+                        channel_request(send_id)?;
+                        channel_request(challenge)?;
+                    }
+                    _ => {}
+                }
                 Ok(())
             }
             _ => Ok(()),
@@ -562,7 +675,10 @@ impl Message for FromRunner {
                 channel_request(request_id)?;
                 match event {
                     ViewerEvent::Page { message } => message.validate(),
-                    ViewerEvent::Check { challenge, .. } => channel_request(challenge),
+                    ViewerEvent::Check { challenge, .. } | ViewerEvent::ChatCheck { challenge } => {
+                        channel_request(challenge)
+                    }
+                    ViewerEvent::Chat { receipt } => channel_request(&receipt.send_id),
                     _ => Ok(()),
                 }
             }

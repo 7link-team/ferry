@@ -5,9 +5,11 @@ import { useTheme } from "../../shared/theme/theme";
 import { openTerminalSurface, terminalTheme } from "../hosts/HostTerminal";
 import { useTerminalPalette } from "../hosts/terminal-palette";
 import { conversationText as t } from "./resource-config";
+import type { ChatUpdate } from "./terminal-chat";
 
 export type TerminalPhase = "starting" | "running" | "stopping" | "unknown" | "ended";
 type Frame = { generation: number } & (
+  | ({ type: "chat_state" } & ChatUpdate)
   | { type: "snapshot"; seq: number; part: number; parts: number; bytes: number[] }
   | { type: "output"; seq: number; bytes: number[] }
   | { type: "resize"; seq: number; cols: number; rows: number }
@@ -20,11 +22,12 @@ type Frame = { generation: number } & (
 
 export type TerminalActions = { focus: () => void; take: () => void; release: () => void };
 
-export function TerminalView({ endpoint, generation, phase, active, writable, menu, actionsRef, onWriter, onOffline, onState, onHistory, onRevoked }: {
+export function TerminalView({ endpoint, generation, phase, active, writable, menu, actionsRef, onWriter, onOffline, onState, onHistory, onRevoked, onChat }: {
   endpoint: string; generation: number; phase: TerminalPhase; active: boolean; writable: boolean;
   onState: (phase: TerminalPhase) => void; onHistory: () => void; onRevoked: () => void;
   menu: RefObject<HTMLButtonElement | null>; actionsRef: RefObject<TerminalActions | null>;
   onWriter: (owned: boolean, available: boolean) => void; onOffline: (offline: boolean) => void;
+  onChat?: (frame: ChatUpdate) => void;
 }) {
   const mount = useRef<HTMLDivElement>(null);
   const surface = useRef<ReturnType<typeof openTerminalSurface>>(null);
@@ -47,6 +50,7 @@ export function TerminalView({ endpoint, generation, phase, active, writable, me
     if (frame.type === "state") onState(frame.phase);
     else if (frame.type === "history_changed") onHistory();
     else if (frame.type === "revoked") onRevoked();
+    else if (frame.type === "chat_state") onChat?.(frame);
   });
   useEffect(() => {
     onWriter(writer !== null, writable && online && ready && phase === "running");
@@ -251,6 +255,7 @@ export function TerminalView({ endpoint, generation, phase, active, writable, me
               break;
             }
             case "history_changed": callbacks(frame); break;
+            case "chat_state": callbacks(frame); break;
             case "revoked":
               revoked = true;
               ++application;

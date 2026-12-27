@@ -31,19 +31,29 @@ pub(crate) fn routes() -> Router<AppState> {
 }
 
 fn resource_routes() -> Router<AppState> {
-    Router::new()
+    let routes = Router::new()
         .route(ROOT, post(create))
         .route(&format!("{ROOT}/{{id}}"), get(detail).delete(remove))
-        .route(&format!("{ROOT}/{{id}}/messages"), get(messages))
+        .route(
+            &format!("{ROOT}/{{id}}/messages"),
+            get(messages).post(send_message),
+        )
         .route(
             &format!("{ROOT}/{{id}}/stream"),
             get(super::stream::upgrade),
+        )
+        .route(
+            &format!("{ROOT}/{{id}}/message-receipts/{{request_id}}"),
+            get(message_receipt),
         )
         .route(&format!("{ROOT}/{{id}}/stops"), post(stop))
         .route(
             &format!("{ROOT}/{{id}}/exit-confirmations"),
             post(confirm_exit),
-        )
+        );
+    #[cfg(feature = "terminal-conversation-test")]
+    let routes = routes.route(&format!("{ROOT}/{{id}}/chat-trials"), post(chat_trial));
+    routes
 }
 
 async fn require_feature(
@@ -223,6 +233,84 @@ struct History {
     line_offset: Option<i64>,
     block_no: Option<i32>,
     limit: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SendMessage {
+    generation: u64,
+    request_id: uuid::Uuid,
+    text: String,
+}
+
+async fn send_message(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path((_, id)): Path<(Id, Id)>,
+    headers: axum::http::HeaderMap,
+    Json(input): Json<SendMessage>,
+) -> Result<Response> {
+    let connection = headers
+        .get("x-terminal-connection")
+        .map(|value| {
+            value
+                .to_str()
+                .ok()
+                .and_then(|value| uuid::Uuid::parse_str(value).ok())
+                .ok_or_else(|| ApiError::bad("Invalid terminal connection"))
+        })
+        .transpose()?
+        .unwrap_or_else(uuid::Uuid::new_v4);
+    super::stream::send_chat(
+        &s,
+        &caller,
+        id,
+        input.generation,
+        connection.to_string(),
+        input.request_id.to_string(),
+        input.text,
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+struct ReceiptQuery {
+    generation: u64,
+}
+
+async fn message_receipt(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path((_, id, request_id)): Path<(Id, Id, uuid::Uuid)>,
+    Query(query): Query<ReceiptQuery>,
+) -> Result<Response> {
+    super::stream::chat_receipt(&s, &caller, id, query.generation, request_id.to_string()).await
+}
+
+#[cfg(feature = "terminal-conversation-test")]
+#[derive(Deserialize)]
+struct ChatTrial {
+    generation: u64,
+    request_id: uuid::Uuid,
+    fault: Option<ferry_protocol::terminal_conversation::ChatFault>,
+}
+
+#[cfg(feature = "terminal-conversation-test")]
+async fn chat_trial(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path((_, id)): Path<(Id, Id)>,
+    Json(input): Json<ChatTrial>,
+) -> Result<Response> {
+    super::stream::chat_trial(
+        &s,
+        &caller,
+        id,
+        input.generation,
+        input.request_id.to_string(),
+        input.fault,
+    )
+    .await
 }
 
 async fn messages(
@@ -512,6 +600,24 @@ pub(crate) mod tests {
                 .unwrap()
                 .to_vec(),
         )
+    }
+
+    #[tokio::test]
+    async fn terminal_chat_post_hides_foreign_and_unknown_conversations() {
+        let (_dir, s, _) = fixture().await;
+        let mut app = resource_routes().with_state(s);
+        let body = r#"{"generation":1,"request_id":"00000000-0000-4000-8000-000000000001","text":"fixture"}"#;
+        let (foreign, _) = request(&mut app, "POST", &format!("{PATH}/messages"), 2, body).await;
+        let (unknown, _) = request(
+            &mut app,
+            "POST",
+            "/1/terminal-conversations/999999/messages",
+            1,
+            body,
+        )
+        .await;
+        assert_eq!(foreign, StatusCode::NOT_FOUND);
+        assert_eq!(unknown, foreign);
     }
 
     #[tokio::test]

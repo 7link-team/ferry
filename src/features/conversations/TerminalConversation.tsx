@@ -10,6 +10,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { conversationText as t } from "./resource-config";
 import { TerminalHistory } from "./TerminalHistory";
 import { TerminalView, type TerminalActions, type TerminalPhase } from "./TerminalView";
+import { terminalRequestId, type ChatUpdate } from "./terminal-chat";
+export { terminalRequestId } from "./terminal-chat";
 
 const VIEW_KEY = "terminal-conversation-view";
 type View = "chat" | "terminal";
@@ -55,6 +57,7 @@ export function TerminalConversation({ workspace, id, writable, navigationAction
   const [ending, setEnding] = useState(false);
   const [error, setError] = useState("");
   const [runnerOffline, setRunnerOffline] = useState(false);
+  const [chat, setChat] = useState<ChatUpdate>();
   const [{ owned, available }, setWriter] = useState({ owned: false, available: false });
   const actions = useRef<TerminalActions>(null);
   const menu = useRef<HTMLButtonElement>(null);
@@ -158,12 +161,21 @@ export function TerminalConversation({ workspace, id, writable, navigationAction
         <p role="status" className="text-sm">{t("terminalOffline")}</p>}
     </header>
     {!revoked && detail && <>
-      <TerminalHistory key={endpoint} endpoint={endpoint} active={view === "chat"} revision={history}
+      <TerminalHistory key={`${endpoint}/${detail.generation}`} endpoint={endpoint} active={view === "chat"} revision={history}
         agentId={detail.agent_id} agentName={detail.agent_name}
-        waiting={detail.record_state === "waiting"} onRevoked={() => setRevoked(true)} />
+        waiting={detail.record_state === "waiting"} onRevoked={() => setRevoked(true)}
+        chat={chat} generation={detail.generation} writable={writable && detail.phase === "running" && !runnerOffline}
+        goToTerminal={() => {
+          choose("terminal");
+          requestAnimationFrame(() => { actions.current?.take(); actions.current?.focus(); });
+        }} />
       <TerminalView key={detail.generation} endpoint={endpoint} generation={detail.generation}
         phase={detail.phase} active={view === "terminal"} writable={writable}
-        menu={menu} actionsRef={actions} onWriter={writerChanged} onOffline={setRunnerOffline}
+        menu={menu} actionsRef={actions} onWriter={writerChanged} onOffline={offline => {
+          setRunnerOffline(offline);
+          if (offline) setChat(undefined);
+        }}
+        onChat={setChat}
         onState={phase => {
           stateVersion.current++;
           setDetail(previous => previous ? { ...previous, phase } : previous);
@@ -186,15 +198,6 @@ export function TerminalConversation({ workspace, id, writable, navigationAction
       </AlertDialog.Portal>
     </AlertDialog.Root>
   </div>;
-}
-
-export function terminalRequestId(now = Date.now()) {
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  const prefix = now.toString(16).padStart(12, "0");
-  bytes[6] = (bytes[6]! & 15) | 112;
-  bytes[8] = (bytes[8]! & 63) | 128;
-  const suffix = Array.from(bytes.slice(6), byte => byte.toString(16).padStart(2, "0")).join("");
-  return `${prefix.slice(0, 8)}-${prefix.slice(8)}-${suffix.slice(0, 4)}-${suffix.slice(4, 8)}-${suffix.slice(8)}`;
 }
 
 interface Agent { id: string; name: string; revision_id: string; runtime: string; effective_model?: string; model?: string; host_name?: string; host_id?: string }

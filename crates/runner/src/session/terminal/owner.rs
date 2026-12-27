@@ -243,6 +243,7 @@ struct Lane {
     state: Mutex<State>,
     sweeping: Arc<tokio::sync::Semaphore>,
     input_stop: Mutex<Option<(Binding, InputStop)>>,
+    hook_pending: AtomicBool,
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -258,6 +259,7 @@ struct State {
     sweep_retry: Option<(Instant, Duration)>,
     job: Option<JobProcess>,
     writer: input::Writer,
+    chat: super::chat::Chat,
     viewers: HashMap<String, Viewer>,
     output: Arc<Mutex<output::Output<output::Vt>>>,
     record: Option<hook::RecordSource>,
@@ -270,6 +272,8 @@ struct Viewer {
     last_seen: Instant,
     epoch: Option<u64>,
     occupied: bool,
+    chat: Option<Option<ferry_protocol::terminal_conversation::ChatBlock>>,
+    chat_receipt: u64,
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -350,6 +354,8 @@ impl State {
         self.rights_check = None;
         self.rights_delay = Duration::from_millis(500);
         self.writer.revoke();
+        self.chat
+            .abort(ferry_protocol::terminal_conversation::ChatBlock::Unknown);
     }
 
     fn accept(&mut self, id: &Identity) -> bool {
@@ -377,6 +383,8 @@ impl State {
 
     fn mark_stopping(&mut self) -> Result<()> {
         self.stop_requested = true;
+        self.chat
+            .abort(ferry_protocol::terminal_conversation::ChatBlock::Stopped);
         self.pending = None;
         self.suspend_rights();
         self.journal.stopping()
@@ -510,6 +518,7 @@ impl Owners {
         let lane = Arc::new(Lane {
             sweeping: Arc::new(tokio::sync::Semaphore::new(1)),
             input_stop: Mutex::new(None),
+            hook_pending: AtomicBool::new(false),
             state: Mutex::new(State {
                 journal,
                 fence: 0,
@@ -522,6 +531,7 @@ impl Owners {
                 sweep_retry: None,
                 job: None,
                 writer: input::Writer::default(),
+                chat: if existed { super::chat::Chat::default() } else { super::chat::Chat::fresh() },
                 viewers: HashMap::new(),
                 output: Arc::new(Mutex::new(output::Output::new(output::Vt::new()))),
                 record: None,
@@ -909,6 +919,8 @@ impl Owners {
         let key = source.open()?.map(|(_, key)| key);
         state.journal.verify_record_path(source.path(), key)?;
         state.record = Some(source);
+        state.chat.supported = launch.chat;
+        state.chat.ready();
         Ok(())
     }
 
@@ -919,13 +931,68 @@ impl Owners {
         listener: hook::Listener,
     ) -> Result<()> {
         let request = listener.receive().await?;
+        let next = launch.chat.then(|| request.next_listener()).transpose()?;
         let owner = Arc::clone(self);
+        let generation = id.clone();
+        let bind_launch = Arc::clone(&launch);
         let request = tokio::task::spawn_blocking(move || {
-            owner.bind_hook(&id, &launch, &request)?;
+            owner.bind_hook(&generation, &bind_launch, &request)?;
             Ok::<_, anyhow::Error>(request)
         })
         .await??;
-        request.acknowledge().await
+        let acknowledged = request.acknowledge().await;
+        let Some(mut listener) = next else {
+            return acknowledged;
+        };
+        let Some(lane) = self.find(&id)? else {
+            return Ok(());
+        };
+        let result = async {
+            acknowledged?;
+            loop {
+                let request = {
+                    let mut incoming = std::pin::pin!(listener.next(|| {
+                        lane.hook_pending.store(true, Ordering::Release);
+                    }));
+                    loop {
+                        tokio::select! {
+                            request = &mut incoming => break request?,
+                            _ = tokio::time::sleep(Duration::from_secs(1)) => {
+                                if lane.state.try_lock().is_ok_and(|state| state.status() != Status::Attached) {
+                                    return Ok(());
+                                }
+                            }
+                        }
+                    }
+                };
+                listener = request.next_listener()?;
+                let event_lane = Arc::clone(&lane);
+                let launch = Arc::clone(&launch);
+                let id = id.clone();
+                let request = tokio::task::spawn_blocking(move || {
+                    let mut state = lock(&event_lane.state)?;
+                    if !matches_identity(state.journal.binding(), &id) || state.status() != Status::Attached {
+                        return Ok::<_, anyhow::Error>(None);
+                    }
+                    let event = request.verify_event(&launch, state.job.as_ref().expect("attached Job"))?;
+                    state.chat.hook(event, Instant::now());
+                    Ok(Some(request))
+                }).await;
+                lane.hook_pending.store(false, Ordering::Release);
+                if let Some(request) = request?? {
+                    let _ = tokio::time::timeout(Duration::from_millis(50), request.acknowledge()).await;
+                } else {
+                    return Ok(());
+                }
+            }
+        }.await;
+        lane.hook_pending.store(false, Ordering::Release);
+        if result.is_err() {
+            if let Ok(mut state) = lane.state.lock() {
+                state.chat.lost_hooks();
+            }
+        }
+        result
     }
 
     /// One pass on a notification or 250 ms relay tick. A new connection
@@ -940,8 +1007,10 @@ impl Owners {
         let Some(lane) = self.find(id)? else {
             return Ok(result);
         };
-        let state = lock(&lane.state)?;
-        if state.fence != id.fence
+        let mut state = lock(&lane.state)?;
+        if !self.current_channel(id.fence)
+            || state.fence != id.fence
+            || !matches_identity(state.journal.binding(), id)
             || !(matches!(state.status(), Status::Absent(_))
                 || (state.journal.confirmed_archive()
                     && state.job.is_none()
@@ -950,6 +1019,9 @@ impl Owners {
         {
             *reader = None;
             return Ok(None);
+        }
+        if let Some((offset, prompt)) = reader.as_ref().and_then(|record| record.pending_prompt()) {
+            state.chat.record(offset, prompt);
         }
         Ok(result)
     }
@@ -1241,6 +1313,7 @@ impl Owners {
         if matches!(action, ViewerAction::Detach) {
             state.viewers.remove(&connection);
             state.writer.disconnect(&writer_id);
+            state.chat.disconnect(&connection);
             return Ok(ViewerEvent::Idle);
         }
         if state.status() != Status::Attached || !state.rights_current() {
@@ -1261,6 +1334,7 @@ impl Owners {
             viewers,
             writer,
             output,
+            chat,
             ..
         } = &mut *state;
         viewers.retain(|_, viewer| now.duration_since(viewer.last_seen) < Duration::from_secs(5));
@@ -1286,6 +1360,8 @@ impl Owners {
                     last_seen: now,
                     epoch: None,
                     occupied,
+                    chat: None,
+                    chat_receipt: 0,
                 },
             );
             return Ok(page(ServerMessage::WriterState {
@@ -1309,12 +1385,16 @@ impl Owners {
                         let Ok(out) = output.try_lock() else {
                             return Ok(ViewerEvent::Busy);
                         };
-                        viewer.epoch = writer.acquire(
-                            writer_id.clone(),
-                            viewer.subscriber.caught_up(out.sequence()),
-                            now,
-                        );
-                        viewer.occupied = writer.occupied(&writer_id, now);
+                        viewer.epoch = if chat.writing() {
+                            writer.epoch(&writer_id, now)
+                        } else {
+                            writer.acquire(
+                                writer_id.clone(),
+                                viewer.subscriber.caught_up(out.sequence()),
+                                now,
+                            )
+                        };
+                        viewer.occupied = chat.writing() || writer.occupied(&writer_id, now);
                         page(ServerMessage::WriterState {
                             generation,
                             epoch: viewer.epoch,
@@ -1339,6 +1419,12 @@ impl Owners {
                             epoch: viewer.epoch,
                             occupied: viewer.occupied,
                         })
+                    }
+                    ClientMessage::Input { epoch, seq, .. }
+                    | ClientMessage::Resize { epoch, seq, .. }
+                        if chat.writing() =>
+                    {
+                        input_result(epoch, seq, writer.reject(&writer_id, epoch, seq, now))
                     }
                     ClientMessage::Input {
                         epoch, seq, text, ..
@@ -1374,8 +1460,9 @@ impl Owners {
                     .map_or(ViewerEvent::Idle, |status| input_result(epoch, seq, status)))
             }
             ViewerAction::Poll => {
+                chat.tick(now);
                 let epoch = writer.epoch(&writer_id, now);
-                let occupied = writer.occupied(&writer_id, now);
+                let occupied = chat.writing() || writer.occupied(&writer_id, now);
                 if epoch != viewer.epoch || occupied != viewer.occupied {
                     viewer.epoch = epoch;
                     viewer.occupied = occupied;
@@ -1395,6 +1482,30 @@ impl Owners {
                 let Ok(mut output) = output.try_lock() else {
                     return Ok(ViewerEvent::Idle);
                 };
+                let reason = chat.reason().or_else(|| {
+                    if !writer.chat_available(&writer_id, now) {
+                        Some(ferry_protocol::terminal_conversation::ChatBlock::Occupied)
+                    } else if output.screen().alternate_screen() {
+                        Some(ferry_protocol::terminal_conversation::ChatBlock::Alternate)
+                    } else {
+                        None
+                    }
+                });
+                let receipt = chat.next_receipt(viewer.chat_receipt);
+                if (chat.supported || viewer.chat.is_some() || receipt.is_some())
+                    && (viewer.chat != Some(reason) || receipt.is_some())
+                {
+                    viewer.chat = Some(reason);
+                    let receipt = receipt.map(|(version, receipt)| {
+                        viewer.chat_receipt = version;
+                        receipt
+                    });
+                    return Ok(page(ServerMessage::ChatState {
+                        generation,
+                        connection_id: connection,
+                        chat: ferry_protocol::terminal_conversation::ChatState { reason, receipt },
+                    }));
+                }
                 let delivery = output.next(&mut viewer.subscriber, now);
                 let event = match delivery {
                     Ok(None) => ViewerEvent::Idle,
@@ -1440,6 +1551,176 @@ impl Owners {
             }
             _ => Ok(ViewerEvent::Closed),
         }
+    }
+
+    pub(super) fn chat_view(
+        &self,
+        id: &Identity,
+        connection: String,
+        action: ViewerAction,
+        stop: &AtomicBool,
+    ) -> Result<ViewerEvent> {
+        use ferry_protocol::terminal_conversation::{ChatBlock as Block, ChatReceipt, ChatResult};
+        let _gate = self.gate.try_read()?;
+        let Some(lane) = self.find(id)? else {
+            return Ok(ViewerEvent::Closed);
+        };
+        let Ok(mut state) = lane.state.try_lock() else {
+            return Ok(ViewerEvent::Busy);
+        };
+        if !self.current_channel(id.fence) || !state.accept(id) {
+            return Ok(ViewerEvent::Closed);
+        }
+        let now = Instant::now();
+        let writer = input::WriterIdentity {
+            connection: connection.clone(),
+            fence: id.fence,
+        };
+        if stop.load(Ordering::Acquire) || state.status() != Status::Attached {
+            state.chat.abort(Block::Stopped);
+        } else if !state.rights_current() {
+            state.chat.abort(Block::Unknown);
+        }
+        state.chat.tick(now);
+        let unavailable = || ChatResult::NotSent {
+            reason: Block::Unknown,
+        };
+        let send_id = match action {
+            ViewerAction::ChatStart { send_id, text } => {
+                if let Some(receipt) = state.chat.receipt(&send_id) {
+                    return Ok(ViewerEvent::Chat { receipt });
+                }
+                let external = if stop.load(Ordering::Acquire) || state.status() != Status::Attached
+                {
+                    Some(Block::Stopped)
+                } else if !state.rights_current() || lane.hook_pending.load(Ordering::Acquire) {
+                    Some(Block::Unknown)
+                } else if !state.writer.chat_available(&writer, now) {
+                    Some(Block::Occupied)
+                } else {
+                    let Ok(output) = state.output.try_lock() else {
+                        return Ok(ViewerEvent::Busy);
+                    };
+                    output
+                        .screen()
+                        .alternate_screen()
+                        .then_some(Block::Alternate)
+                };
+                let receipt = state
+                    .chat
+                    .start(send_id, connection, &text.0, external, now);
+                return Ok(ViewerEvent::Chat { receipt });
+            }
+            #[cfg(feature = "terminal-conversation-test")]
+            ViewerAction::ChatTrial { send_id, fault } => {
+                let (reached, returned) = state.chat.trial(send_id, fault);
+                return Ok(ViewerEvent::ChatTrial { reached, returned });
+            }
+            ViewerAction::ChatLookup { send_id } => {
+                let result = state.chat.lookup(&send_id);
+                return Ok(ViewerEvent::Chat { receipt: ChatReceipt { send_id, result } });
+            }
+            ViewerAction::ChatPoll { send_id } => {
+                if let Some(challenge) = state.chat.poll(&send_id, &connection, now) {
+                    return Ok(ViewerEvent::ChatCheck { challenge });
+                }
+                send_id
+            }
+            ViewerAction::ChatPermit { send_id, challenge } => {
+                let record_floor = if state.chat.needs_echo() {
+                    let source = state.record.clone();
+                    drop(state);
+                    let floor = source.and_then(|source| {
+                        source.open().ok().and_then(|file| match file {
+                            Some((file, _)) => file.metadata().ok().map(|meta| meta.len()),
+                            None => Some(0),
+                        })
+                    });
+                    let Ok(reacquired) = lane.state.try_lock() else {
+                        return Ok(ViewerEvent::Busy);
+                    };
+                    state = reacquired;
+                    if !self.current_channel(id.fence) || state.fence != id.fence {
+                        return Ok(ViewerEvent::Closed);
+                    }
+                    floor
+                } else {
+                    None
+                };
+                let output = Arc::clone(&state.output);
+                let Ok(out) = output.try_lock() else {
+                    state.chat.defer(&send_id, &challenge);
+                    return Ok(ViewerEvent::Idle);
+                };
+                if out.screen().alternate_screen() {
+                    state.chat.abort(Block::Alternate);
+                }
+                if let Some((bytes, deadline)) = state.chat.piece(
+                    &send_id,
+                    &connection,
+                    &challenge,
+                    Instant::now(),
+                    out.screen(),
+                    out.sequence(),
+                    record_floor,
+                ) {
+                    let enter = bytes == b"\r";
+                    // Retain the screen guard through CR. Other pieces can
+                    // allow the PTY reader to advance the screen immediately.
+                    let _screen = enter.then_some(out);
+                    let attempted = std::cell::Cell::new(false);
+                    let result = (|| -> Result<usize> {
+                        let job = state
+                            .job
+                            .as_ref()
+                            .ok_or_else(|| anyhow::anyhow!("terminal Job unavailable"))?;
+                        let mut input = job
+                            .input()
+                            .ok_or_else(|| anyhow::anyhow!("terminal input unavailable"))?
+                            .try_lock()
+                            .map_err(|_| anyhow::anyhow!("terminal input busy"))?;
+                        *lock(&lane.input_stop)? =
+                            Some((state.journal.binding().clone(), job.input_stop()?));
+                        let result = self.write_at_fence(id.fence, || {
+                            super::windows::write_input(&mut input, &bytes, deadline, || {
+                                let allowed = self.current_channel(id.fence)
+                                    && state.rights_current()
+                                    && !job.input_stopping()
+                                    && !lane.hook_pending.load(Ordering::Acquire)
+                                    && !stop.load(Ordering::Acquire);
+                                attempted.set(allowed);
+                                allowed
+                            })
+                        });
+                        *lock(&lane.input_stop)? = None;
+                        Ok(result?)
+                    })();
+                    let complete = matches!(result, Ok(written) if written == bytes.len());
+                    #[cfg(feature = "terminal-conversation-test")]
+                    if complete { state.chat.trial_write(&send_id, enter); }
+                    if !complete {
+                        let may_have_submitted =
+                            enter && attempted.get() && !matches!(result, Ok(0));
+                        state.chat.write_failed(
+                            &send_id,
+                            may_have_submitted,
+                            if stop.load(Ordering::Acquire) {
+                                Block::Stopped
+                            } else {
+                                Block::Unknown
+                            },
+                        );
+                    }
+                }
+                send_id
+            }
+            _ => return Ok(ViewerEvent::Closed),
+        };
+        let receipt = state.chat.receipt(&send_id).unwrap_or_else(|| ChatReceipt {
+            send_id,
+            result: unavailable(),
+        });
+        Ok(ViewerEvent::Chat { receipt })
     }
 
     pub(crate) fn with_writer<T>(
@@ -1514,6 +1795,9 @@ impl Owners {
                 Ok(state.writer.complete(check, result, Instant::now()))
             }
             input::Authorization::Apply(input::Operation::Write(bytes)) => {
+                // Count any attempted terminal input conservatively. A partial
+                // write can still have left text in Claude's input.
+                state.chat.terminal_keys(&bytes);
                 let stdin = stdin.expect("authorized terminal input");
                 let result = (|| -> Result<usize> {
                     let mut input = stdin
@@ -2212,6 +2496,145 @@ mod tests {
             owners.inventory(&id, &binding).unwrap(),
             Status::Absent(Proof::NeverStarted)
         );
+    }
+
+    #[test]
+    fn terminal_chat_excludes_keys_and_discards_a_permit_on_owner_change() {
+        use ferry_protocol::terminal_conversation::{ChatBlock, ChatReceipt, ChatResult, ChatText};
+        let dir = tempfile::tempdir().unwrap();
+        let owner = Owners::new(dir.path());
+        let binding = binding();
+        let id = identity(&binding);
+        assert!(owner.open_channel(id.fence));
+        let reservation = owner.reserve(&id, binding.clone()).unwrap().unwrap();
+        let (cmd, cwd) = super::super::windows::test_cmd();
+        assert_eq!(
+            owner
+                .start(
+                    &id,
+                    &reservation.nonce,
+                    &permit(&binding),
+                    || Ok(()),
+                    |binding| {
+                        JobProcess::spawn(
+                            binding.key.clone(),
+                            &cmd,
+                            &["/D".into(), "/K".into()],
+                            &cwd,
+                            |_| {},
+                        )
+                    }
+                )
+                .unwrap(),
+            Status::Attached
+        );
+        let lane = owner.find(&id).unwrap().unwrap();
+        let client = |message| {
+            owner
+                .view(&id, "page".into(), ViewerAction::Client { message })
+                .unwrap()
+        };
+        let generation = id.generation;
+        {
+            let mut state = lane.state.lock().unwrap();
+            state.rights_until = Some(Instant::now() + Duration::from_secs(30));
+            state.chat.supported = true;
+            state.chat.ready();
+        }
+        let after = lane.state.lock().unwrap().output.lock().unwrap().sequence();
+        client(ClientMessage::Subscribe {
+            generation,
+            after: Some(after),
+        });
+        let ViewerEvent::Page {
+            message:
+                ServerMessage::WriterState {
+                    epoch: Some(epoch), ..
+                },
+        } = client(ClientMessage::Acquire { generation })
+        else {
+            panic!("test viewer must hold a writer epoch");
+        };
+        let stop = AtomicBool::new(false);
+        let send_id = "chat-request".to_string();
+        let start = ViewerAction::ChatStart {
+            send_id: send_id.clone(),
+            text: ChatText("echo fixture".into()),
+        };
+        assert_eq!(
+            owner
+                .chat_view(&id, "page".into(), start.clone(), &stop)
+                .unwrap(),
+            ViewerEvent::Chat {
+                receipt: ChatReceipt {
+                    send_id: send_id.clone(),
+                    result: ChatResult::Sending
+                }
+            }
+        );
+        assert_eq!(
+            client(ClientMessage::Input {
+                generation,
+                epoch,
+                seq: 1,
+                text: "x".into()
+            }),
+            ViewerEvent::Page {
+                message: ServerMessage::InputResult {
+                    generation,
+                    epoch,
+                    seq: 1,
+                    status: InputStatus::Rejected
+                }
+            }
+        );
+        let ViewerEvent::ChatCheck { challenge } = owner
+            .chat_view(
+                &id,
+                "page".into(),
+                ViewerAction::ChatPoll {
+                    send_id: send_id.clone(),
+                },
+                &stop,
+            )
+            .unwrap()
+        else {
+            panic!("expected a chat permit in flight");
+        };
+        let mut next = id.clone();
+        next.fence += 1;
+        assert!(owner.open_channel(next.fence));
+        assert_eq!(
+            owner
+                .chat_view(
+                    &id,
+                    "page".into(),
+                    ViewerAction::ChatPermit {
+                        send_id: send_id.clone(),
+                        challenge
+                    },
+                    &stop,
+                )
+                .unwrap(),
+            ViewerEvent::Closed
+        );
+        assert_eq!(owner.attach(&next).unwrap(), Status::Attached);
+        lane.state.lock().unwrap().rights_until = Some(Instant::now() + Duration::from_secs(30));
+        assert_eq!(
+            owner.chat_view(&next, "page".into(), start, &stop).unwrap(),
+            ViewerEvent::Chat {
+                receipt: ChatReceipt {
+                    send_id,
+                    result: ChatResult::NotSent {
+                        reason: ChatBlock::Unknown
+                    }
+                }
+            }
+        );
+        assert!(matches!(
+            owner.stop(&next).unwrap(),
+            Status::Absent(Proof::JobEmpty { .. })
+        ));
     }
 
     #[test]

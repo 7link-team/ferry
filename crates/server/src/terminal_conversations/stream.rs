@@ -18,8 +18,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use ferry_protocol::terminal_conversation::{
-    ClientMessage, InputStatus, MAX_INPUT_BYTES, Phase, ServerMessage, ViewerAction, ViewerEvent,
-    encode_page,
+    ChatReceipt, ChatResult, ChatText, ClientMessage, InputStatus, MAX_CHAT_BYTES, MAX_INPUT_BYTES,
+    Phase, ServerMessage, ViewerAction, ViewerEvent, encode_page,
 };
 use futures::{Sink, SinkExt, StreamExt};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
@@ -344,6 +344,159 @@ struct View<'a> {
     pending: BTreeSet<(u64, u64)>,
 }
 
+#[cfg(feature = "terminal-conversation-test")]
+pub(super) async fn chat_trial(
+    s: &AppState,
+    caller: &Caller,
+    id: Id,
+    generation: u64,
+    send_id: String,
+    fault: Option<ferry_protocol::terminal_conversation::ChatFault>,
+) -> Result<Response> {
+    let view = View {
+        s,
+        caller,
+        id,
+        generation,
+        connection_id: uuid::Uuid::new_v4().to_string(),
+        fence: None,
+        pending: BTreeSet::new(),
+    };
+    let started = Instant::now();
+    let reply = timeout_at(started + CHECK_LIFE, async {
+        let row = view.check(true).await?;
+        view.exchange(&row, ViewerAction::ChatTrial { send_id, fault })
+            .await
+    })
+    .await
+    .map_err(|_| unavailable())??;
+    let ViewerEvent::ChatTrial { reached, returned } = reply.event else {
+        return Err(unavailable());
+    };
+    finish_read(
+        s,
+        caller,
+        id,
+        started,
+        axum::Json(serde_json::json!({ "reached": reached, "returned": returned })).into_response(),
+    )
+    .await
+}
+
+pub(super) async fn chat_receipt(
+    s: &AppState,
+    caller: &Caller,
+    id: Id,
+    generation: u64,
+    send_id: String,
+) -> Result<Response> {
+    let view = View {
+        s,
+        caller,
+        id,
+        generation,
+        connection_id: uuid::Uuid::new_v4().to_string(),
+        fence: None,
+        pending: BTreeSet::new(),
+    };
+    let started = Instant::now();
+    let reply = timeout_at(started + CHECK_LIFE, async {
+        let row = view.check(false).await?;
+        view.exchange(
+            &row,
+            ViewerAction::ChatLookup {
+                send_id: send_id.clone(),
+            },
+        )
+        .await
+    })
+    .await
+    .map_err(|_| unavailable())??;
+    let ViewerEvent::Chat { receipt } = reply.event else {
+        return Err(unavailable());
+    };
+    if receipt.send_id != send_id {
+        return Err(unavailable());
+    }
+    finish_read(s, caller, id, started, axum::Json(receipt).into_response()).await
+}
+
+pub(super) async fn send_chat(
+    s: &AppState,
+    caller: &Caller,
+    id: Id,
+    generation: u64,
+    connection_id: String,
+    send_id: String,
+    text: String,
+) -> Result<Response> {
+    let mut view = View {
+        s,
+        caller,
+        id,
+        connection_id,
+        generation,
+        fence: None,
+        pending: BTreeSet::new(),
+    };
+    let started = Instant::now();
+    let row = timeout_at(started + CHECK_LIFE, view.check(true))
+        .await
+        .map_err(|_| unavailable())??;
+    let initial = ViewerAction::ChatStart {
+        send_id: send_id.clone(),
+        // Admit an oversized request as invalid input without relaying its
+        // body. The same ID still looks up any existing generation receipt.
+        text: ChatText(if text.len() > MAX_CHAT_BYTES {
+            String::new()
+        } else {
+            text
+        }),
+    };
+    let mut result = ChatResult::Unconfirmed;
+    let bounded = started + Duration::from_secs(60);
+    let mut action = initial;
+    while Instant::now() < bounded {
+        let expired = (Instant::now() + CHECK_LIFE).min(bounded);
+        let reply = match timeout_at(expired, view.exchange(&row, action.clone())).await {
+            Ok(Ok(reply)) => reply,
+            _ => break,
+        };
+        view.fence = Some(reply.fence);
+        action = match reply.event {
+            ViewerEvent::Chat { receipt } if receipt.send_id == send_id => {
+                if receipt.result != ChatResult::Sending {
+                    result = receipt.result;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(12)).await;
+                ViewerAction::ChatPoll {
+                    send_id: send_id.clone(),
+                }
+            }
+            ViewerEvent::ChatCheck { challenge } => ViewerAction::ChatPermit {
+                send_id: send_id.clone(),
+                challenge,
+            },
+            // Busy explicitly means this step could not enter the lane.
+            ViewerEvent::Busy => {
+                tokio::time::sleep(Duration::from_millis(12)).await;
+                action
+            }
+            ViewerEvent::Idle => {
+                tokio::time::sleep(Duration::from_millis(12)).await;
+                ViewerAction::ChatPoll {
+                    send_id: send_id.clone(),
+                }
+            }
+            _ => break,
+        };
+    }
+    let finishing = Instant::now();
+    let response = axum::Json(ChatReceipt { send_id, result }).into_response();
+    finish_read(s, caller, id, finishing, response).await
+}
+
 impl View<'_> {
     async fn row(&self) -> Result<tc::Model> {
         self.check(false).await
@@ -541,7 +694,12 @@ impl View<'_> {
                     }
                     Instant::now()
                 }
-                ViewerEvent::Closed | ViewerEvent::Busy | ViewerEvent::Check { .. } => {
+                ViewerEvent::Closed
+                | ViewerEvent::Busy
+                | ViewerEvent::Check { .. }
+                | ViewerEvent::ChatCheck { .. }
+                | ViewerEvent::Chat { .. }
+                | ViewerEvent::ChatTrial { .. } => {
                     if let Some((epoch, seq)) = input {
                         self.pending.insert((epoch, seq));
                     }

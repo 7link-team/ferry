@@ -60,6 +60,42 @@ pub(crate) struct Line {
     pub(crate) after: Cursor,
     pub(crate) chain_head: Option<String>,
     pub(crate) blocks: Vec<RecordBlock>,
+    pub(crate) prompt: Option<PromptEvidence>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PromptEvidence {
+    Interrupted,
+    User(String),
+}
+
+fn prompt_evidence(
+    kind: &str,
+    row: &serde_json::Map<String, Value>,
+    blocks: &[RecordBlock],
+) -> Option<PromptEvidence> {
+    if row.get("isSidechain") == Some(&Value::Bool(true)) {
+        return None;
+    }
+    if kind != "user" {
+        return None;
+    }
+    let message = row.get("message")?;
+    let content = message.get("content")?;
+    let text = content.as_str().or_else(|| {
+        let items = content.as_array()?;
+        (items.len() == 1 && items[0].get("type")?.as_str()? == "text")
+            .then(|| items[0].get("text")?.as_str())
+            .flatten()
+    })?;
+    if matches!(
+        text,
+        "[Request interrupted by user]" | "[Request interrupted by user for tool use]"
+    ) {
+        return Some(PromptEvidence::Interrupted);
+    }
+    (!blocks.is_empty())
+        .then(|| PromptEvidence::User(format!("{:x}", Sha256::digest(text.as_bytes()))))
 }
 
 struct Pending {
@@ -239,6 +275,7 @@ impl Record {
             before: self.cursor(),
             after,
             chain_head,
+            prompt: prompt_evidence(kind, row, &blocks),
             blocks,
         };
         Ok(&self
@@ -379,6 +416,11 @@ impl Record {
                 reason: reason.code().into(),
             }),
         }
+    }
+
+    pub(crate) fn pending_prompt(&self) -> Option<(u64, &PromptEvidence)> {
+        let line = &self.pending.as_ref()?.line;
+        Some((line.before.offset, line.prompt.as_ref()?))
     }
 }
 

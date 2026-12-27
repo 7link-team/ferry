@@ -35,7 +35,7 @@ it("recognizes a caret mention in the middle of a message, excluding emails and 
   expect(mentionAt("first\n@张", 8)?.query).toBe("张");
 });
 
-async function mountGroup(prompt = "", extra = 0) {
+async function mountGroup(prompt = "", extra = 0, textOnly = false, sendDisabled = false) {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -63,6 +63,8 @@ async function mountGroup(prompt = "", extra = 0) {
         busy={false}
         onStop={() => {}}
         group
+        textOnly={textOnly}
+        sendDisabled={sendDisabled}
         agents={[
           { id: "off", name: "Offline", state: "disabled" },
           { id: "ai", name: "Assistant", state: "active" },
@@ -81,6 +83,40 @@ async function mountGroup(prompt = "", extra = 0) {
   await act(async () => root.render(<Test />));
   return { input: host.querySelector("textarea")!, send, drafts };
 }
+
+it("keeps the text-only composer free from uploads, recording and mention targets", async () => {
+  const request = vi.fn();
+  vi.stubGlobal("fetch", request);
+  const { input, send, drafts } = await mountGroup("", 0, true);
+  expect(host.querySelector('input[type="file"]')).toBeNull();
+  expect(host.querySelector("[data-composer-tools]")).toBeNull();
+  const files = [new File(["fixture"], "fixture.txt")];
+  const paste = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, "clipboardData", { value: { files } });
+  const drop = new Event("drop", { bubbles: true, cancelable: true });
+  Object.defineProperty(drop, "dataTransfer", { value: { files } });
+  await act(async () => {
+    input.dispatchEvent(paste);
+    input.dispatchEvent(drop);
+  });
+  await write(input, "@Alice");
+  expect(drafts.at(-1)).toEqual({ prompt: "@Alice", attachments: [] });
+  expect(host.querySelector('[role="listbox"]')).toBeNull();
+  await act(async () => input.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("keeps the text editable while the terminal forbids submission", async () => {
+  const { input, send, drafts } = await mountGroup("draft", 0, true, true);
+  expect(input.disabled).toBe(false);
+  await write(input, "keep my text");
+  expect(drafts.at(-1)?.prompt).toBe("keep my text");
+  expect(host.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+  await key(input, "Enter");
+  await act(async () => input.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+  expect(send).not.toHaveBeenCalled();
+});
 async function write(
   input: HTMLTextAreaElement,
   value: string,

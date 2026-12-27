@@ -219,6 +219,12 @@ pub(crate) struct Output<V> {
     snapshot_cache: Option<(u64, Arc<[u8]>)>,
 }
 
+impl Output<Vt> {
+    pub(super) fn screen(&self) -> &vt100::Screen {
+        self.screen.parser.screen()
+    }
+}
+
 impl<V: TerminalState> Output<V> {
     pub(crate) fn new(screen: V) -> Self {
         Self {

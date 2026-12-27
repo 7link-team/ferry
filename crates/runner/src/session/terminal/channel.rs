@@ -17,11 +17,12 @@ use futures_util::{SinkExt, StreamExt};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
     sync::{
         Arc, LazyLock, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use tokio::{
     io::AsyncReadExt,
@@ -113,11 +114,50 @@ fn proof(status: Status) -> (Presence, Option<(ExitProof, Option<u32>)>) {
     (Presence::ProvenAbsent, Some(proof))
 }
 
-async fn prepare(cwd: String) -> Result<(String, String)> {
-    let (cwd, executable) =
-        tokio::task::spawn_blocking(move || Launch::preflight(cwd.as_ref())).await??;
+#[derive(PartialEq, Eq)]
+struct ExecutableStamp {
+    path: PathBuf,
+    size: u64,
+    modified: SystemTime,
+}
+
+impl ExecutableStamp {
+    fn read(path: &Path) -> std::io::Result<Self> {
+        let metadata = path.metadata()?;
+        Ok(Self {
+            path: path.to_owned(),
+            size: metadata.len(),
+            modified: metadata.modified()?,
+        })
+    }
+}
+
+type PreparedClaude = Mutex<Option<(ExecutableStamp, String)>>;
+
+async fn prepare(cwd: String, prepared: &PreparedClaude) -> Result<(String, String)> {
+    let (cwd, executable, stamp) = tokio::task::spawn_blocking(move || {
+        let (cwd, executable) = Launch::preflight(cwd.as_ref())?;
+        let stamp = ExecutableStamp::read(&executable).ok();
+        Ok::<_, anyhow::Error>((cwd, executable, stamp))
+    })
+    .await??;
+    let version = claude_version(&cwd, &executable).await?;
+    if let Some(stamp) = stamp
+        && let Ok(mut prepared) = prepared.lock()
+    {
+        *prepared = Some((stamp, version.clone()));
+    }
+    Ok((
+        cwd.into_os_string()
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("terminal cwd is not Unicode"))?,
+        version,
+    ))
+}
+
+async fn claude_version(cwd: &Path, executable: &Path) -> Result<String> {
     let mut child = tokio::process::Command::new(executable)
-        .current_dir(&cwd)
+        .current_dir(cwd)
         .arg("--version")
         .creation_flags(0x08000000) // CREATE_NO_WINDOW
         .kill_on_drop(true)
@@ -143,12 +183,7 @@ async fn prepare(cwd: String) -> Result<(String, String)> {
     .await??;
     let version = String::from_utf8(version)?.trim().to_owned();
     ensure!(!version.is_empty(), "Claude version unavailable");
-    Ok((
-        cwd.into_os_string()
-            .into_string()
-            .map_err(|_| anyhow::anyhow!("terminal cwd is not Unicode"))?,
-        version,
-    ))
+    Ok(version)
 }
 
 struct Lane {
@@ -385,6 +420,7 @@ async fn run_session(
     let mut lanes = HashMap::<i64, Lane>::new();
     let mut claims = HashMap::<String, ClaimReply>::new();
     let mut jobs = tokio::task::JoinSet::<Result<()>>::new();
+    let prepared = Arc::new(PreparedClaude::default());
     let mut viewers = tokio::task::JoinSet::new();
     let mut inputs = tokio::task::JoinSet::new();
     let mut record_jobs = tokio::task::JoinSet::new();
@@ -442,8 +478,9 @@ async fn run_session(
                     In::Prepare { request_id, cwd } => {
                         if jobs.len() >= 32 { continue; }
                         let sender = control.clone();
+                        let prepared = Arc::clone(&prepared);
                         jobs.spawn(async move {
-                            let result = match prepare(cwd).await {
+                            let result = match prepare(cwd, &prepared).await {
                                 Ok((cwd, cli_version)) => Out::Prepared { request_id, cwd, cli_version },
                                 Err(_) => Out::Refused { request_id, reason: "preflight failed".into() },
                             };
@@ -462,12 +499,20 @@ async fn run_session(
                             ensure!(r.is_none() && record_cursor.is_none()
                                 && Uuid::parse_str(&request_id).is_ok()
                                 && Uuid::parse_str(&connection_id).is_ok(), "invalid terminal viewer request");
-                            if matches!(action, ferry_protocol::terminal_conversation::ViewerAction::Permit { .. }) {
+                            use ferry_protocol::terminal_conversation::ViewerAction;
+                            let chat = (cfg!(feature = "terminal-conversation-test") && matches!(action, ViewerAction::ChatTrial { .. })) || matches!(action, ViewerAction::ChatStart { .. } | ViewerAction::ChatPoll { .. } | ViewerAction::ChatLookup { .. } | ViewerAction::ChatPermit { .. });
+                            let stop = lanes.get(&id.conversation_id)
+                                .filter(|lane| lane.id == id)
+                                .map(|lane| Arc::clone(&lane.stop_mark));
+                            if matches!(action, ViewerAction::Permit { .. } | ViewerAction::ChatPermit { .. }) {
                                 if inputs.len() < 8 {
                                     let owners = Arc::clone(&owners);
                                     let input = input.clone();
                                     inputs.spawn_blocking(move || {
-                                        let event = owners.view(&id, connection_id, action)
+                                        let event = if chat {
+                                            stop.map_or_else(|| Ok(ferry_protocol::terminal_conversation::ViewerEvent::Closed),
+                                                |stop| owners.chat_view(&id, connection_id, action, &stop))
+                                        } else { owners.view(&id, connection_id, action) }
                                             .unwrap_or(ferry_protocol::terminal_conversation::ViewerEvent::Closed);
                                         let _ = input.try_send(conversation(id, FromRunner::Viewed { request_id, event }));
                                     });
@@ -475,7 +520,10 @@ async fn run_session(
                             } else if viewers.len() < 8 && let Ok(reply) = viewer.clone().try_reserve_owned() {
                                 let owners = Arc::clone(&owners);
                                 viewers.spawn_blocking(move || {
-                                    let event = owners.view(&id, connection_id, action)
+                                    let event = if chat {
+                                        stop.map_or_else(|| Ok(ferry_protocol::terminal_conversation::ViewerEvent::Closed),
+                                            |stop| owners.chat_view(&id, connection_id, action, &stop))
+                                    } else { owners.view(&id, connection_id, action) }
                                         .unwrap_or(ferry_protocol::terminal_conversation::ViewerEvent::Closed);
                                     reply.send(conversation(id, FromRunner::Viewed { request_id, event }));
                                 });
@@ -527,9 +575,10 @@ async fn run_session(
                         let priority = priority.clone();
                         let binding = binding.unwrap_or_else(|| lane.binding.clone());
                         let stop_mark = Arc::clone(&lane.stop_mark);
+                        let prepared = Arc::clone(&prepared);
                         workers.spawn_blocking(move || {
                             if owners.current_channel(id.fence) {
-                                for reply in dispatch(&owners, id, binding, message, &stop_mark)? {
+                                for reply in dispatch(&owners, id, binding, message, &stop_mark, &prepared)? {
                                     if matches!(&reply, Out::Conversation { frame, .. }
                                         if matches!(frame.message, FromRunner::Exit { .. }))
                                     {
@@ -617,6 +666,7 @@ fn dispatch(
     binding: Binding,
     message: ToRunner,
     stop_mark: &AtomicBool,
+    prepared: &PreparedClaude,
 ) -> Result<Vec<Out>> {
     if let ToRunner::Seal { request_id } = message {
         let alive = owners.seal_start(&id, &binding)?;
@@ -650,7 +700,16 @@ fn dispatch(
             challenge,
             permit: Some(permit),
         } => {
-            let (launch, listener) = Launch::prepare(&binding, permit.model.as_deref())?;
+            let (mut launch, listener) = Launch::prepare(&binding, permit.model.as_deref())?;
+            // Prepare already measures the executable. Spawning a version
+            // probe here could consume the entire admission window.
+            if let Ok(stamp) = ExecutableStamp::read(&launch.executable)
+                && let Ok(prepared) = prepared.try_lock()
+                && let Some((measured, version)) = prepared.as_ref()
+                && *measured == stamp
+            {
+                launch.enable_chat(version)?;
+            }
             owners.start_claude(
                 &id,
                 &challenge,
