@@ -360,11 +360,9 @@ COPY --chmod=0755 docker-shim /usr/local/bin/docker
     const active = await readVersions();
     return active.failed_version === badVersion && !active.pending && !active.attempting;
   }, 'the launcher rejected the unavailable staged artifact', 60);
-  await until(() => !workerIsAbsent(), 'the pinned worker starts while PostgreSQL is stopped', 60);
-  assert.equal(container('database').State.Running, false);
   assert.equal(control('version'), version);
   assert.equal(await hash(initial), pinned);
-  await until(pinnedWorkerIsRunning, 'the pinned worker runs before PostgreSQL returns', 30);
+  await until(pinnedWorkerIsRunning, 'the pinned worker runs before PostgreSQL returns', 60);
   assert.equal(container('database').State.Running, false);
   await rm(holdDatabase);
   await until(returning, 'the same workspace returns once the database can start', 180);

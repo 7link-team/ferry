@@ -629,7 +629,7 @@ try {
     links.set(members[1],members[2],'cut');
     await until(()=>connected(1,2,false),'a cut Direct link is disconnected',25);
     assert(await connected(1,0,true),'the other link keeps working');
-    await chat.measure([peers[0]]);
+    await chat.measure(peers);
     links.set(members[1],members[2],null);
     await waitLinks('cut link recovers');
     await openTerminal();
