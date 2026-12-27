@@ -330,7 +330,7 @@ async function run(source, base) {
       assert.deepEqual(await revision(4), limited, 'Old versions stay readable without the worktree');
       const kept = gitAt(source)('worktree', 'list', '--porcelain', '-z').split('\0\0')
         .find(field => field.split('\0').includes(`branch refs/heads/${tree.branch}`)).split('\0')[0].slice('worktree '.length);
-      gitAt(source)('worktree', 'remove', '--force', kept);
+      gitAt(source)('worktree', 'remove', '--force', '--force', kept);
       await change('', 'DELETE', undefined, { recheck_only: true });
       await settled('worktree to be removed', 'removed');
       await request(conversation, 'DELETE');
