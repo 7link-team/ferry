@@ -255,7 +255,13 @@ async fn joins_once_survives_leader_loss_and_resumes_the_committed_joint_change(
     let leader = group.leader().await;
     let disk = group.disk(&leader);
     reconcile(&leader, &disk.applied()?, &smaller, &BTreeSet::new()).await?;
-    assert_eq!(*group.leader().await.node_id(), 1);
+    // A leader that is no voter any more goes, and the only one left follows.
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while *group.leader().await.node_id() != 1 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await?;
     for id in [1, 2] {
         group.stop(id).await;
     }
