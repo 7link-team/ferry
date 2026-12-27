@@ -10,8 +10,11 @@ use crate::{
 use anyhow::Context;
 use ferry_protocol as wire;
 use futures_util::StreamExt;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tokio_tungstenite::tungstenite::Message;
+
+#[path = "session/terminal/owner.rs"]
+pub(crate) mod terminal_owner;
 
 /// A refusal the server will give again on the next attempt. Retrying a wrong
 /// version or a dead key forever only hides the problem from the operator.
@@ -23,6 +26,17 @@ impl std::fmt::Display for Rejected {
     }
 }
 impl std::error::Error for Rejected {}
+
+#[derive(Debug)]
+struct TerminalActivation(update::Prepared, tokio::sync::OwnedRwLockWriteGuard<()>);
+
+impl std::fmt::Display for TerminalActivation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl std::error::Error for TerminalActivation {}
 
 fn facts() -> (String, String, String) {
     (
@@ -126,13 +140,43 @@ pub(super) async fn run_with_shutdown(
     // they are kept apart and cut on stop instead of being waited for.
     let mut forwards = tokio::task::JoinSet::new();
     let mut activation = None;
+    let terminals = Arc::new(terminal_owner::Owners::new(&cfg.state_dir));
+    let mut terminal_sweep = tokio::task::JoinSet::new();
+    let terminal_monitor = Arc::clone(&terminals);
+    terminal_sweep.spawn(async move {
+        terminal_monitor.wait_for_lanes().await;
+        loop {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if !terminal_monitor.supervises_jobs() {
+                continue;
+            }
+            let owners = Arc::clone(&terminal_monitor);
+            if !matches!(
+                tokio::task::spawn_blocking(move || owners.sweep()).await,
+                Ok(Ok(()))
+            ) {
+                tracing::warn!("terminal exit evidence remains unresolved");
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        }
+    });
+    let mut rejected = None;
     loop {
         let connected_at = tokio::time::Instant::now();
         let result = tokio::select! {
             biased;
             _ = stopped.wait_for(|value| *value) => break,
-            result = hold(&cfg, &control_url, &mut sessions, &mut forwards) => result,
+            result = hold(&cfg, &control_url, &mut sessions, &mut forwards, &terminals) => result,
         };
+        if terminals.supervises_jobs() {
+            let owners = Arc::clone(&terminals);
+            if !matches!(
+                tokio::task::spawn_blocking(move || owners.disconnect()).await,
+                Ok(Ok(()))
+            ) {
+                tracing::warn!("terminal control disconnect could not revoke all pending writes");
+            }
+        }
         // A connection that worked for a while and then broke (e.g. TLS cut by
         // the network) is a fresh incident: start the schedule again.
         if connected_at.elapsed() >= HEALTHY_CONNECTION {
@@ -143,13 +187,14 @@ pub(super) async fn run_with_shutdown(
                 tracing::warn!("控制连接已关闭，准备重连");
                 attempt = 0;
             }
-            Err(error) if error.is::<update::Prepared>() => {
-                activation = Some(error.downcast::<update::Prepared>()?.0);
+            Err(error) if error.is::<TerminalActivation>() => {
+                activation = Some(error.downcast::<TerminalActivation>()?);
                 break;
             }
             Err(error) if error.is::<Rejected>() => {
                 tracing::error!(%error, "接入被拒绝，不再重试");
-                return Err(error);
+                rejected = Some(error);
+                break;
             }
             Err(_) => {}
         }
@@ -168,9 +213,20 @@ pub(super) async fn run_with_shutdown(
         "停止接收会话，等待在途会话结束"
     );
     forwards.abort_all();
+    terminal_sweep.shutdown().await;
+    let terminal_shutdown = if activation.is_none() {
+        let owners = Arc::clone(&terminals);
+        tokio::task::spawn_blocking(move || owners.shutdown()).await?
+    } else {
+        Ok(())
+    };
+    if let Some(error) = rejected {
+        return Err(error);
+    }
     while forwards.join_next().await.is_some() {}
     while sessions.join_next().await.is_some() {}
-    if let Some(candidate) = activation {
+    terminal_shutdown?;
+    if let Some(TerminalActivation(update::Prepared(candidate), _update_guard)) = activation {
         service::supervisor::emit(&service::supervisor::Event::Activate {
             version: candidate.version,
             digest: candidate.digest,
@@ -185,9 +241,19 @@ async fn hold(
     control_url: &str,
     sessions: &mut tokio::task::JoinSet<()>,
     forwards: &mut tokio::task::JoinSet<()>,
+    terminals: &terminal_owner::Owners,
 ) -> anyhow::Result<()> {
     static SAMPLER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-    hold_sampled(cfg, control_url, sessions, forwards, metrics, &SAMPLER).await
+    hold_sampled(
+        cfg,
+        control_url,
+        sessions,
+        forwards,
+        metrics,
+        &SAMPLER,
+        terminals,
+    )
+    .await
 }
 
 async fn hold_sampled(
@@ -197,6 +263,7 @@ async fn hold_sampled(
     forwards: &mut tokio::task::JoinSet<()>,
     sample: fn() -> wire::Report,
     sampler_slot: &'static tokio::sync::Semaphore,
+    terminals: &terminal_owner::Owners,
 ) -> anyhow::Result<()> {
     let mut socket = dial(control_url).await?;
     let installation = crate::agent::worktree::connection_installation(&cfg.state_dir);
@@ -334,14 +401,20 @@ async fn hold_sampled(
                                 send(&mut socket, &wire::Report::UpdateFailed { request, error: "已有升级正在进行".into(), message: Some(wire::SystemMessage::new("runner.updateInProgress")) }).await?;
                             } else if cfg.failed_version.as_deref() == Some(&version) {
                                 send(&mut socket, &wire::Report::UpdateFailed { request, error: "该版本启动失败，已回退，不能自动重复尝试".into(), message: Some(wire::SystemMessage::new("runner.failedTarget")) }).await?;
-                            } else {
+                            } else if let Ok(terminal_update) = terminals.before_update() {
                                 let root = cfg.state_dir.clone();
                                 let policy = policy.clone();
-                                preparing.spawn(async move { (request, update::download(&root, &manifest, &signature, &version, &policy).await) });
+                                preparing.spawn(async move {
+                                    let result = update::download(&root, &manifest, &signature, &version, &policy).await;
+                                    (request, result, terminal_update)
+                                });
+                            } else {
+                                send(&mut socket, &wire::Report::UpdateFailed { request, error: "terminal ownership unresolved".into(), message: None }).await?;
                             }
                         }
                         wire::Control::OpenSession { session: id, kind, resource_policy } => {
-                            if kind == wire::SessionKind::AgentWorktree && (!protected || resource_policy.is_none()) {
+                            if kind == wire::SessionKind::TerminalConversation
+                                || (kind == wire::SessionKind::AgentWorktree && (!protected || resource_policy.is_none())) {
                                 send(&mut socket,&wire::Report::SessionFailed{session:id,error:"unsupported".into(),message:None}).await?;
                                 continue;
                             }
@@ -374,9 +447,9 @@ async fn hold_sampled(
                 }
             }
             completed = preparing.join_next(), if !preparing.is_empty() => {
-                let (request, result) = completed.context("更新任务丢失")??;
+                let (request, result, terminal_update) = completed.context("更新任务丢失")??;
                 match result {
-                    Ok(candidate) => return Err(update::Prepared(candidate).into()),
+                    Ok(candidate) => return Err(TerminalActivation(update::Prepared(candidate), terminal_update).into()),
                     Err(error) => {
                         tracing::warn!(error=?error, "更新验证或下载失败");
                         send(&mut socket, &wire::Report::UpdateFailed { request, error: "更新下载或校验失败，保留原版本".into(), message: Some(wire::SystemMessage::new("runner.updateFailed")) }).await?;
@@ -485,6 +558,7 @@ mod tests {
                 &mut tokio::task::JoinSet::new(),
                 slow,
                 &TEST_SAMPLER,
+                &terminal_owner::Owners::new(&cfg.state_dir),
             )
             .await
         });

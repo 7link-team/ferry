@@ -1,0 +1,808 @@
+//! Claude launch arguments and the one-shot, local SessionStart handshake.
+#![allow(dead_code)] // The terminal entry point and relay are disabled.
+
+#[path = "terminal_record.rs"]
+pub(crate) mod record;
+
+use anyhow::{Result, ensure};
+use std::ffi::OsString;
+
+fn claude_args(model: &str, native_id: &str, fixed_command: &str) -> Result<Vec<OsString>> {
+    ensure!(model == "haiku", "unsupported terminal model");
+    let id = uuid::Uuid::parse_str(native_id)?;
+    ensure!(
+        id.hyphenated().to_string() == native_id,
+        "invalid terminal native identity"
+    );
+    let settings = serde_json::json!({
+        "hooks": {"SessionStart": [{"hooks": [
+            {"type":"command", "command": fixed_command, "timeout":18}
+        ]}]}
+    })
+    .to_string();
+    Ok([
+        "--model",
+        model,
+        "--permission-mode",
+        "default",
+        "--session-id",
+        native_id,
+        "--settings",
+        &settings,
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect())
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) use windows::*;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod windows {
+    use super::*;
+    use crate::session::terminal::{journal::Binding, windows::JobProcess};
+    use anyhow::Context;
+    use serde::{Deserialize, Serialize};
+    use sha2::{Digest, Sha256};
+    use std::{
+        ffi::OsString,
+        fs::{File, OpenOptions},
+        io::{self, Read},
+        mem::{size_of, size_of_val},
+        os::windows::{
+            ffi::OsStringExt,
+            fs::OpenOptionsExt,
+            io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        },
+        path::{Path, PathBuf},
+        ptr::null_mut,
+        time::Duration,
+    };
+    use tokio::{
+        io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+        net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions},
+        time::timeout,
+    };
+    use windows_sys::Win32::{
+        Foundation::{ERROR_PIPE_NOT_CONNECTED, HANDLE, WAIT_TIMEOUT},
+        Security::{EqualSid, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser},
+        Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandle,
+            GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+        },
+        System::Threading::{
+            GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_SYNCHRONIZE, WaitForSingleObject,
+        },
+    };
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetNamedPipeClientProcessId(pipe: HANDLE, pid: *mut u32) -> i32;
+    }
+
+    const MAX_REQUEST: usize = 64 * 1024;
+    const PIPE_WAIT: Duration = Duration::from_secs(18);
+
+    #[derive(Serialize, Deserialize)]
+    struct Payload {
+        hook_event_name: String,
+        session_id: String,
+        cwd: PathBuf,
+        transcript_path: PathBuf,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct Message {
+        nonce: String,
+        payload: Payload,
+    }
+
+    pub(crate) struct Launch {
+        pub(crate) executable: PathBuf,
+        pub(crate) cwd: PathBuf,
+        pub(crate) args: Vec<OsString>,
+        root: PathBuf,
+        native: String,
+        binding: Option<Binding>,
+    }
+
+    pub(crate) struct Listener {
+        pipe: NamedPipeServer,
+        nonce: String,
+    }
+
+    pub(crate) struct Request {
+        pipe: NamedPipeServer,
+        process: OwnedHandle,
+        message: Message,
+    }
+
+    #[derive(Clone)]
+    pub(crate) struct RecordSource {
+        root: PathBuf,
+        path: PathBuf,
+        native: String,
+        cwd: PathBuf,
+    }
+
+    impl Launch {
+        pub(crate) fn prepare(binding: &Binding, model: &str) -> Result<(Self, Listener)> {
+            let userprofile = std::env::var_os("USERPROFILE")
+                .map(PathBuf::from)
+                .context("terminal Windows user profile unavailable")?;
+            let cwd = std::fs::canonicalize(&binding.cwd)?;
+            let root = record_root(&userprofile, &cwd)?;
+            let executable = userprofile.join(".local/bin/claude.exe");
+            ensure!(
+                executable.is_absolute() && executable.is_file(),
+                "terminal Claude executable unavailable"
+            );
+            ensure!(
+                record_candidates(&root, &binding.native_id)?.is_empty(),
+                "terminal native record already exists"
+            );
+            let runner = std::env::current_exe()?;
+            let runner = runner
+                .to_str()
+                .context("terminal hook executable path is not Unicode")?;
+            ensure!(
+                !runner.contains(['"', '%', '!', '\r', '\n']),
+                "terminal hook executable path cannot be quoted"
+            );
+            let nonce = uuid::Uuid::new_v4().simple().to_string();
+            let command = format!("\"{runner}\" terminal-session-start {nonce}");
+            let args = claude_args(model, &binding.native_id, &command)?;
+            let pipe = ServerOptions::new()
+                .first_pipe_instance(true)
+                .reject_remote_clients(true)
+                .create(pipe_name(&nonce))?;
+            Ok((
+                Self {
+                    executable,
+                    cwd,
+                    args,
+                    root,
+                    native: binding.native_id.clone(),
+                    binding: Some(binding.clone()),
+                },
+                Listener { pipe, nonce },
+            ))
+        }
+
+        pub(crate) fn check_unclaimed(&self) -> Result<()> {
+            ensure!(
+                record_candidates(&self.root, &self.native)?.is_empty(),
+                "terminal native record already exists"
+            );
+            Ok(())
+        }
+
+        pub(crate) fn spawn(
+            &self,
+            binding: &Binding,
+            output: impl FnMut(&[u8]) + Send + 'static,
+        ) -> Result<JobProcess> {
+            ensure!(
+                self.binding.as_ref() == Some(binding),
+                "terminal launch binding changed"
+            );
+            JobProcess::spawn(
+                binding.key.clone(),
+                &self.executable,
+                &self.args,
+                &self.cwd,
+                output,
+            )
+        }
+    }
+
+    impl Listener {
+        pub(crate) async fn receive(mut self) -> Result<Request> {
+            timeout(PIPE_WAIT, async {
+                self.pipe.connect().await?;
+                let pid = client_pid(&self.pipe)?;
+                let process = process_handle(pid)?;
+                let message: Message = serde_json::from_slice(&read_packet(&mut self.pipe).await?)
+                    .map_err(|_| anyhow::anyhow!("invalid terminal hook payload"))?;
+                ensure!(
+                    message.nonce == self.nonce
+                        && client_pid(&self.pipe)? == pid
+                        && unsafe { WaitForSingleObject(process.as_raw_handle(), 0) }
+                            == WAIT_TIMEOUT,
+                    "terminal hook peer changed"
+                );
+                Ok(Request {
+                    pipe: self.pipe,
+                    process,
+                    message,
+                })
+            })
+            .await
+            .context("terminal hook did not connect")?
+        }
+    }
+
+    impl Request {
+        pub(crate) fn verify(&self, launch: &Launch, job: &JobProcess) -> Result<RecordSource> {
+            ensure!(
+                job.contains_process(&self.process)? && same_user(&self.process)?,
+                "terminal hook peer is outside the Runner user or Job"
+            );
+            let payload = &self.message.payload;
+            ensure!(
+                payload.hook_event_name == "SessionStart" && payload.session_id == launch.native,
+                "terminal hook event or native identity mismatch"
+            );
+            ensure!(
+                std::fs::canonicalize(&payload.cwd)? == launch.cwd,
+                "terminal hook cwd mismatch"
+            );
+            let filename = format!("{}.jsonl", launch.native);
+            ensure!(
+                payload
+                    .transcript_path
+                    .file_name()
+                    .is_some_and(|name| name == filename.as_str()),
+                "terminal hook transcript name mismatch"
+            );
+            let parent = payload
+                .transcript_path
+                .parent()
+                .context("terminal hook transcript needs a parent")?;
+            let parent = match std::fs::canonicalize(parent) {
+                Ok(parent) => parent,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    let grandparent = parent
+                        .parent()
+                        .context("terminal hook transcript needs a root")?;
+                    let project = parent
+                        .file_name()
+                        .context("terminal hook transcript needs a project")?;
+                    std::fs::canonicalize(grandparent)?.join(project)
+                }
+                Err(error) => return Err(error.into()),
+            };
+            ensure!(
+                parent.parent() == Some(launch.root.as_path()),
+                "terminal hook transcript is outside the record root"
+            );
+            let source = RecordSource {
+                root: launch.root.clone(),
+                path: parent.join(filename),
+                native: launch.native.clone(),
+                cwd: launch.cwd.clone(),
+            };
+            // Validates an existing file before acknowledging. A future file must
+            // satisfy the same test when it first appears.
+            source.open()?;
+            Ok(source)
+        }
+
+        pub(crate) async fn acknowledge(mut self) -> Result<()> {
+            timeout(PIPE_WAIT, async {
+                self.pipe.write_u8(1).await?;
+                // Keep the server end open until the hook consumes the ACK.
+                ensure!(
+                    self.pipe.read_u8().await? == 1,
+                    "terminal hook did not confirm acknowledgment"
+                );
+                // Dropping it closes the handle only when the runtime next polls;
+                // the hook, and Claude behind it, would wait for that.
+                self.pipe.disconnect()?;
+                Ok(())
+            })
+            .await
+            .context("terminal hook acknowledgment timed out")?
+        }
+    }
+
+    impl RecordSource {
+        /// A recovered source is only accepted if the OS file identity still
+        /// matches the identity persisted after the original hook.
+        pub(crate) fn recover(binding: &Binding, expected_key: &str) -> Result<Self> {
+            let profile = std::env::var_os("USERPROFILE")
+                .map(PathBuf::from)
+                .context("terminal Windows user profile unavailable")?;
+            let cwd = std::fs::canonicalize(&binding.cwd)?;
+            let root = record_root(&profile, &cwd)?;
+            let mut paths = record_candidates(&root, &binding.native_id)?;
+            ensure!(
+                paths.len() == 1,
+                "terminal record cannot be recovered uniquely"
+            );
+            let source = Self {
+                root,
+                path: paths.pop().expect("unique record path"),
+                native: binding.native_id.clone(),
+                cwd,
+            };
+            ensure!(
+                source.open()?.is_some_and(|(_, key)| key == expected_key),
+                "terminal record file identity changed"
+            );
+            Ok(source)
+        }
+
+        pub(crate) fn open(&self) -> Result<Option<(File, String)>> {
+            let candidates = record_candidates(&self.root, &self.native)?;
+            if candidates.is_empty() {
+                return Ok(None);
+            }
+            ensure!(
+                candidates.len() == 1 && candidates[0] == self.path,
+                "nonunique or changed terminal record path"
+            );
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&self.path)?;
+            let mut info = BY_HANDLE_FILE_INFORMATION::default();
+            checked(unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) })?;
+            ensure!(
+                info.nNumberOfLinks == 1
+                    && info.dwFileAttributes
+                        & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
+                        == 0,
+                "unsafe terminal record file"
+            );
+            let mut name = vec![0; 32768];
+            let length = unsafe {
+                GetFinalPathNameByHandleW(
+                    file.as_raw_handle(),
+                    name.as_mut_ptr(),
+                    name.len() as u32,
+                    0,
+                )
+            } as usize;
+            ensure!(
+                length > 0 && length < name.len(),
+                "cannot resolve terminal record handle"
+            );
+            let resolved = PathBuf::from(OsString::from_wide(&name[..length]));
+            ensure!(
+                resolved == self.path,
+                "terminal record moved outside its binding"
+            );
+
+            let mut id = FILE_ID_INFO::default();
+            checked(unsafe {
+                GetFileInformationByHandleEx(
+                    file.as_raw_handle(),
+                    FileIdInfo,
+                    (&mut id as *mut FILE_ID_INFO).cast(),
+                    size_of::<FILE_ID_INFO>() as u32,
+                )
+            })?;
+            ensure!(
+                id.FileId.Identifier != [0; 16],
+                "terminal record has no file identity"
+            );
+            let mut digest = Sha256::new();
+            digest.update(id.VolumeSerialNumber.to_le_bytes());
+            digest.update(id.FileId.Identifier);
+            Ok(Some((file, format!("{:x}", digest.finalize()))))
+        }
+
+        pub(crate) fn matches_cwd(&self, value: &str) -> bool {
+            std::fs::canonicalize(value).is_ok_and(|path| path == self.cwd)
+        }
+    }
+
+    fn record_root(profile: &Path, cwd: &Path) -> Result<PathBuf> {
+        let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| profile.join(".claude"));
+        let config = if config.is_absolute() {
+            config
+        } else {
+            cwd.join(config)
+        };
+        Ok(std::fs::canonicalize(config.join("projects"))?)
+    }
+
+    /// Dispatch from the fixed runner subcommand using its stdin as supplied by Claude.
+    pub(crate) async fn hook_main(nonce: &str) -> Result<()> {
+        ensure!(
+            nonce.len() == 32
+                && nonce
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+            "invalid terminal hook identity"
+        );
+        let mut bytes = Vec::new();
+        std::io::stdin()
+            .take((MAX_REQUEST + 1) as u64)
+            .read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() <= MAX_REQUEST,
+            "terminal hook payload too large"
+        );
+        let payload: Payload = serde_json::from_slice(&bytes)
+            .map_err(|_| anyhow::anyhow!("invalid Claude hook payload"))?;
+        exchange(nonce, payload).await
+    }
+
+    async fn exchange(nonce: &str, payload: Payload) -> Result<()> {
+        let message = serde_json::to_vec(&Message {
+            nonce: nonce.into(),
+            payload,
+        })?;
+        let mut pipe = ClientOptions::new().open(pipe_name(nonce))?;
+        timeout(PIPE_WAIT, async {
+            write_packet(&mut pipe, &message).await?;
+            ensure!(pipe.read_u8().await? == 1, "terminal hook refused");
+            pipe.write_u8(1).await?;
+            match pipe.read(&mut [0]).await {
+                Ok(0) => {}
+                Err(error)
+                    if error.kind() == io::ErrorKind::BrokenPipe
+                        || error.raw_os_error() == Some(ERROR_PIPE_NOT_CONNECTED as i32) => {}
+                _ => anyhow::bail!("terminal hook acknowledgment did not finish"),
+            }
+            Ok(())
+        })
+        .await
+        .context("terminal hook acknowledgment timed out")?
+    }
+
+    fn pipe_name(nonce: &str) -> String {
+        format!(r"\\.\pipe\terminal-session-start-{nonce}")
+    }
+
+    async fn read_packet(pipe: &mut (impl AsyncRead + Unpin)) -> Result<Vec<u8>> {
+        let length = pipe.read_u32_le().await? as usize;
+        ensure!(
+            (1..=MAX_REQUEST).contains(&length),
+            "invalid terminal hook packet length"
+        );
+        let mut bytes = vec![0; length];
+        pipe.read_exact(&mut bytes).await?;
+        Ok(bytes)
+    }
+
+    async fn write_packet(pipe: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> Result<()> {
+        ensure!(
+            (1..=MAX_REQUEST).contains(&bytes.len()),
+            "invalid terminal hook packet length"
+        );
+        pipe.write_u32_le(bytes.len() as u32).await?;
+        pipe.write_all(bytes).await?;
+        Ok(())
+    }
+
+    fn checked(value: i32) -> io::Result<()> {
+        if value == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn client_pid(pipe: &NamedPipeServer) -> Result<u32> {
+        let mut pid = 0;
+        checked(unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) })?;
+        ensure!(pid != 0, "terminal hook process identity unavailable");
+        Ok(pid)
+    }
+
+    fn process_handle(pid: u32) -> io::Result<OwnedHandle> {
+        let handle = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                0,
+                pid,
+            )
+        };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+    }
+
+    fn user_token(process: HANDLE) -> io::Result<OwnedHandle> {
+        let mut token = null_mut();
+        checked(unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) })?;
+        Ok(unsafe { OwnedHandle::from_raw_handle(token) })
+    }
+
+    fn token_user(token: &OwnedHandle) -> io::Result<Vec<usize>> {
+        let mut size = 0;
+        unsafe { GetTokenInformation(token.as_raw_handle(), TokenUser, null_mut(), 0, &mut size) };
+        if size < size_of::<TOKEN_USER>() as u32 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut buffer = vec![0; (size as usize).div_ceil(size_of::<usize>())];
+        checked(unsafe {
+            GetTokenInformation(
+                token.as_raw_handle(),
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                size_of_val(buffer.as_slice()) as u32,
+                &mut size,
+            )
+        })?;
+        Ok(buffer)
+    }
+
+    fn same_user(process: &OwnedHandle) -> io::Result<bool> {
+        let client = token_user(&user_token(process.as_raw_handle())?)?;
+        let runner = token_user(&user_token(unsafe { GetCurrentProcess() })?)?;
+        let client_sid = unsafe { (*client.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+        let runner_sid = unsafe { (*runner.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+        Ok(unsafe { EqualSid(client_sid, runner_sid) } != 0)
+    }
+
+    fn record_candidates(root: &Path, native: &str) -> Result<Vec<PathBuf>> {
+        let name = format!("{native}.jsonl");
+        let mut paths = Vec::new();
+        for entry in std::fs::read_dir(root)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                let candidate = entry.path().join(&name);
+                match std::fs::symlink_metadata(&candidate) {
+                    Ok(_) => paths.push(candidate),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+        Ok(paths)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[derive(Serialize, Deserialize)]
+        struct Fixture {
+            nonce: String,
+            payload: Payload,
+        }
+
+        #[test]
+        #[ignore = "spawned inside the terminal Job"]
+        fn session_start_fixture() {
+            let fixture: Fixture =
+                serde_json::from_slice(&std::fs::read("hook.json").unwrap()).unwrap();
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(exchange(&fixture.nonce, fixture.payload))
+                .unwrap();
+            std::fs::write("hook-ack", b"").unwrap();
+        }
+
+        #[tokio::test]
+        async fn terminal_hook_job_peer_sends_payload_and_receives_ack() {
+            let dir = tempfile::tempdir().unwrap();
+            let cwd = std::fs::canonicalize(dir.path()).unwrap();
+            let root = cwd.join("projects");
+            let project = root.join("fixture");
+            std::fs::create_dir_all(&project).unwrap();
+            let native = "00000000-0000-4000-8000-000000000001";
+            let nonce = uuid::Uuid::new_v4().simple().to_string();
+            let pipe = ServerOptions::new()
+                .first_pipe_instance(true)
+                .reject_remote_clients(true)
+                .create(pipe_name(&nonce))
+                .unwrap();
+            let fixture = Fixture {
+                nonce: nonce.clone(),
+                payload: Payload {
+                    hook_event_name: "SessionStart".into(),
+                    session_id: native.into(),
+                    cwd: cwd.clone(),
+                    transcript_path: project.join(format!("{native}.jsonl")),
+                },
+            };
+            std::fs::write(cwd.join("hook.json"), serde_json::to_vec(&fixture).unwrap()).unwrap();
+            let launch = Launch {
+                executable: std::env::current_exe().unwrap(),
+                cwd: cwd.clone(),
+                args: vec![],
+                root,
+                native: native.into(),
+                binding: None,
+            };
+            let key = crate::session::terminal::journal::Key {
+                deployment_id: "fixture".into(),
+                installation_id: "fixture".into(),
+                host_id: 1,
+                conversation_id: 1,
+                generation: 1,
+            };
+            let mut job = JobProcess::spawn(
+                key,
+                &launch.executable,
+                &[
+                    "--ignored".into(),
+                    "--exact".into(),
+                    format!(
+                        "{}::session_start_fixture",
+                        module_path!().split_once("::").unwrap().1
+                    )
+                    .into(),
+                ],
+                &cwd,
+                |_| {},
+            )
+            .unwrap();
+            let request = Listener { pipe, nonce }.receive().await.unwrap();
+            assert!(
+                request
+                    .verify(&launch, &job)
+                    .unwrap()
+                    .open()
+                    .unwrap()
+                    .is_none()
+            );
+            request.acknowledge().await.unwrap();
+            assert!(job.root_exited(Duration::from_secs(5)).unwrap());
+            assert!(cwd.join("hook-ack").is_file());
+            assert_eq!(
+                job.stop_and_drain(Duration::from_secs(5))
+                    .unwrap()
+                    .exit_code(),
+                0
+            );
+        }
+
+        #[test]
+        fn terminal_record_windows_handle_identity_changes_on_replacement() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(dir.path()).unwrap();
+            let folder = root.join("project");
+            std::fs::create_dir(&folder).unwrap();
+            let native = "00000000-0000-4000-8000-000000000001";
+            let path = folder.join(format!("{native}.jsonl"));
+            let source = RecordSource {
+                root,
+                path: path.clone(),
+                native: native.into(),
+                cwd: folder.clone(),
+            };
+            assert!(source.open().unwrap().is_none());
+            std::fs::write(&path, b"fixture").unwrap();
+            let (original, first) = source.open().unwrap().unwrap();
+            std::fs::rename(&path, folder.join("original.jsonl")).unwrap();
+            std::fs::write(&path, b"fixture").unwrap();
+            let (_, second) = source.open().unwrap().unwrap();
+            assert_ne!(first, second);
+            drop(original);
+            let alias = folder.join("alias.jsonl");
+            std::fs::hard_link(&path, &alias).unwrap();
+            assert!(source.open().is_err());
+            std::fs::remove_file(alias).unwrap();
+            let second_project = source.root.join("another-project");
+            std::fs::create_dir(&second_project).unwrap();
+            std::fs::write(second_project.join(format!("{native}.jsonl")), b"fixture").unwrap();
+            assert!(source.open().is_err());
+        }
+
+        #[tokio::test]
+        async fn terminal_hook_pipe_pid_is_kernel_peer() {
+            let nonce = uuid::Uuid::new_v4().simple().to_string();
+            let pipe = ServerOptions::new()
+                .first_pipe_instance(true)
+                .reject_remote_clients(true)
+                .create(pipe_name(&nonce))
+                .unwrap();
+            let mut client = ClientOptions::new().open(pipe_name(&nonce)).unwrap();
+            pipe.connect().await.unwrap();
+            let pid = client_pid(&pipe).unwrap();
+            assert_eq!(pid, std::process::id());
+            assert!(same_user(&process_handle(pid).unwrap()).unwrap());
+            client.write_u32_le((MAX_REQUEST + 1) as u32).await.unwrap();
+            let mut pipe = pipe;
+            assert!(read_packet(&mut pipe).await.is_err());
+        }
+
+        #[tokio::test]
+        async fn terminal_hook_requires_peer_inside_exact_job() {
+            let dir = tempfile::tempdir().unwrap();
+            let cwd = std::fs::canonicalize(dir.path()).unwrap();
+            let root = cwd.join("projects");
+            let project = root.join("fixture");
+            std::fs::create_dir_all(&project).unwrap();
+            let native = "00000000-0000-4000-8000-000000000001";
+            let executable =
+                PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe");
+            let launch = Launch {
+                executable,
+                cwd: cwd.clone(),
+                args: vec![],
+                root,
+                native: native.into(),
+                binding: None,
+            };
+            let key = crate::session::terminal::journal::Key {
+                deployment_id: "fixture".into(),
+                installation_id: "fixture".into(),
+                host_id: 1,
+                conversation_id: 1,
+                generation: 1,
+            };
+            let mut job = JobProcess::spawn(
+                key,
+                &launch.executable,
+                &["/D".into(), "/K".into()],
+                &cwd,
+                |_| {},
+            )
+            .unwrap();
+            let nonce = uuid::Uuid::new_v4().simple().to_string();
+            let pipe = ServerOptions::new()
+                .first_pipe_instance(true)
+                .reject_remote_clients(true)
+                .create(pipe_name(&nonce))
+                .unwrap();
+            let _client = ClientOptions::new().open(pipe_name(&nonce)).unwrap();
+            pipe.connect().await.unwrap();
+            let mut request = Request {
+                process: process_handle(client_pid(&pipe).unwrap()).unwrap(),
+                pipe,
+                message: Message {
+                    nonce,
+                    payload: Payload {
+                        hook_event_name: "SessionStart".into(),
+                        session_id: native.into(),
+                        cwd,
+                        transcript_path: project.join(format!("{native}.jsonl")),
+                    },
+                },
+            };
+            assert!(request.verify(&launch, &job).is_err());
+            // Exercise the positive Job/account path with a real process handle.
+            request.process = process_handle(job.pid()).unwrap();
+            assert!(request.verify(&launch, &job).is_ok());
+            job.stop_and_drain(Duration::from_secs(5)).unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_claude_argv_only_contains_the_measured_product_options() {
+        let argv = claude_args(
+            "haiku",
+            "00000000-0000-4000-8000-000000000001",
+            "fixed-hook",
+        )
+        .unwrap();
+        assert_eq!(
+            &argv[..7],
+            [
+                "--model",
+                "haiku",
+                "--permission-mode",
+                "default",
+                "--session-id",
+                "00000000-0000-4000-8000-000000000001",
+                "--settings"
+            ]
+        );
+        let settings: serde_json::Value = serde_json::from_str(argv[7].to_str().unwrap()).unwrap();
+        assert_eq!(
+            settings,
+            serde_json::json!({"hooks":{"SessionStart":[{"hooks":[
+                {"type":"command","command":"fixed-hook","timeout":18}
+            ]}]}})
+        );
+        assert!(
+            claude_args(
+                "other",
+                "00000000-0000-4000-8000-000000000001",
+                "fixed-hook"
+            )
+            .is_err()
+        );
+    }
+}
