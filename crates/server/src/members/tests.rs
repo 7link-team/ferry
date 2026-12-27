@@ -237,7 +237,12 @@ async fn a_removed_member_is_told_so_and_everybody_else_hears_of_it() {
     };
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!waiting.is_finished());
-    let gone = |id: &str| Json(Remove { id: id.into() });
+    let gone = |id: &str| {
+        Json(RemoveRequest {
+            id: id.into(),
+            confirm_lost: None,
+        })
+    };
     let kept = remove(State(s.clone()), NodeProgram, gone(&own.id)).await;
     assert_eq!(kept.unwrap_err().0, StatusCode::CONFLICT, "it has the data");
     for _ in 0..2 {

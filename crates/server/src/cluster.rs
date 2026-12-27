@@ -608,27 +608,31 @@ impl Cluster {
         let store = direct
             .files
             .get_or_try_init(|| async {
-                let active = crate::members::active(&self.db)
-                    .await
-                    .map_err(|error| anyhow::anyhow!("{}", error.1))?;
-                anyhow::ensure!(
-                    active.len() == 1,
-                    "cluster file storage currently requires one member"
-                );
-                let store = Arc::new(
-                    crate::artifact_store::cluster::ClusterStore::open(
-                        self.db.clone(),
-                        direct.node.clone(),
-                        &direct.id,
-                        data,
-                    )
-                    .await?,
-                );
+                let mut store = crate::artifact_store::cluster::ClusterStore::open(
+                    self.db.clone(),
+                    direct.node.clone(),
+                    &direct.id,
+                    data,
+                )
+                .await?;
+                store.attach_peers(direct.link.file_peers());
+                let store = Arc::new(store);
+                direct.link.serve_files(&store);
                 store.start_collection();
+                store.start_repair();
                 Ok::<_, anyhow::Error>(store)
             })
             .await?;
         Ok(store.clone())
+    }
+
+    pub(crate) fn stored_files(
+        &self,
+    ) -> Option<&Arc<crate::artifact_store::cluster::ClusterStore>> {
+        match &self.transport {
+            Transport::Direct(direct) => direct.files.get(),
+            Transport::Nats(_) => None,
+        }
     }
 
     pub(crate) fn publishes_local_wakes(&self) -> bool {

@@ -160,8 +160,8 @@ const forms: Record<string, FormConfig<Row>> = {
     {key:"mail_test",label:"发送验证",labelKey:"resource-domain:platform.mailTest",type:"custom",span:2,render:({draft,readOnly,onPatch})=><PlatformMailTest draft={draft} readOnly={readOnly} onVerified={onPatch}/>},
   ]},
 { title: "文件存储", titleKey: "resource-domain:platform.fileStorage", group: "文件存储", groupKey: "resource-domain:platform.fileStorage", fields: [
-    {key:"storage_kind",label:"文件存储",labelKey:"resource-domain:platform.fileStorage",type:"select",options:[{value:"local",label:"本地文件（仅单机）",labelKey:"resource-domain:platform.storageLocal"},{value:"s3",label:"S3（单机或集群）",labelKey:"resource-domain:platform.storageS3"}],helpKey:"resource-domain:platform.storageHelp",disabled:d=>d.storage_source==="environment"},
-    {key:"storage_status",label:"当前状态",labelKey:"resource-domain:platform.storageStatus",type:"custom",span:2,render:({draft})=><StorageStatus status={draft.storage_status as StorageState|undefined}/>},
+    {key:"storage_kind",label:"文件存储",labelKey:"resource-domain:platform.fileStorage",type:"select",options:[{value:"local",label:"本地文件（仅单机）",labelKey:"resource-domain:platform.storageLocal"},{value:"s3",label:"S3（单机或集群）",labelKey:"resource-domain:platform.storageS3"},{value:"cluster",label:"集群文件",labelKey:"resource-domain:platform.storageCluster",disabled:true}],helpKey:"resource-domain:platform.storageHelp",disabled:d=>d.storage_source==="environment"||d.storage_kind==="cluster"},
+    {key:"storage_status",label:"当前状态",labelKey:"resource-domain:platform.storageStatus",type:"custom",span:2,render:({draft})=><StorageStatus status={draft.storage_status as StorageState|undefined} clustered={draft.storage_kind==="cluster"}/>},
     {key:"storage_source",label:"配置来源",labelKey:"resource-domain:platform.configSource",type:"text",immutable:true,span:2},
     {key:"storage_local_path",label:"本机存储路径",labelKey:"resource-domain:platform.storageLocalPath",type:"custom",span:2,when:d=>d.storage_kind==="local",render:({draft})=><code className="block select-all whitespace-normal break-all rounded border bg-muted/30 p-3 text-sm">{String(draft.storage_local_path??"")}</code>,helpKey:"resource-domain:platform.storageLocalPathHelp"},
     ...([ ["endpoint","S3 Endpoint"], ["bucket","Bucket"] ] as const).map(([key,label])=>({key:`storage_${key}`,label,type:"text" as const,required:true,when:(d:Partial<Row>)=>d.storage_kind==="s3",disabled:(d:Partial<Row>)=>d.storage_source==="environment"})),
@@ -273,13 +273,57 @@ export function Platform({ identity, reload, headerActions }: { identity: Identi
   </div>;
 }
 
-type StorageState = { ok: boolean; reason?: string };
-/** Live storage health from the server's last probe (at most 30 s old). */
-export function StorageStatus({ status }: { status: StorageState | undefined }) {
+const clusterHostReasonKeys = {
+  platform_not_initialized: "resource-domain:platform.clusterHostNeedsSetup",
+  catalogue_import_pending: "resource-domain:platform.clusterHostNeedsImport",
+  file_copies_missing: "resource-domain:platform.clusterHostNeedsCopies",
+  waiting_for_previous_member: "resource-domain:platform.clusterHostWaitingForPeer",
+  file_probe_failed: "resource-domain:platform.clusterHostProbeFailed",
+  server_readiness_failed: "resource-domain:platform.clusterHostReadinessFailed",
+  file_service_unavailable: "resource-domain:platform.clusterStorageUnavailable",
+  waiting_for_activation: "resource-domain:platform.clusterHostWaiting",
+};
+type ClusterStorage = {
+  hosts: { id: string; name: string; state: string; reason?: keyof typeof clusterHostReasonKeys | null }[];
+  missing: number;
+  importing: boolean;
+  repairing: boolean;
+  confirmation: "database_host" | "two_hosts";
+  highly_available: boolean;
+};
+type StorageState = { ok: boolean; reason?: string; cluster?: ClusterStorage };
+export function StorageStatus({ status, clustered = false }: { status: StorageState | undefined; clustered?: boolean }) {
   const label = commonText("resource-domain:platform.storageStatus");
-  return <AutoField label={label}>
+  return <AutoField label={label}><div className="min-w-0 space-y-2 break-words">
     {!status ? <p role="status" className="text-sm text-muted-foreground">—</p>
       : status.ok ? <p role="status" className="text-sm text-muted-foreground">{commonText("resource-domain:platform.storageStatusOk")}</p>
       : <InlineAlert>{commonText("resource-domain:platform.storageStatusFailed", { reason: status.reason ?? "" })}</InlineAlert>}
-  </AutoField>;
+    {clustered && status && <ClusterStorageStatus cluster={status.cluster} />}
+  </div></AutoField>;
+}
+
+function ClusterStorageStatus({ cluster }: { cluster: ClusterStorage | undefined }) {
+  if (!cluster) return <InlineAlert>{commonText("resource-domain:platform.clusterStorageUnavailable")}</InlineAlert>;
+  return <div className="min-w-0 space-y-2 text-sm">
+    <p>{commonText(cluster.missing ? "resource-domain:platform.clusterFilesMissing"
+      : cluster.importing ? "resource-domain:platform.clusterFilesImporting" : "resource-domain:platform.clusterFilesComplete", { count: cluster.missing })}</p>
+    {cluster.missing > 0 && cluster.importing && <p role="status">{commonText("resource-domain:platform.clusterFilesImporting")}</p>}
+    {cluster.repairing && <p role="status">{commonText("resource-domain:platform.clusterFilesRepairing")}</p>}
+    <p>{commonText(cluster.confirmation === "two_hosts" ? "resource-domain:platform.clusterTwoHosts" : "resource-domain:platform.clusterDatabaseHost")}</p>
+    {!cluster.highly_available && <InlineAlert>{commonText("resource-domain:platform.clusterNotHighlyAvailable")}</InlineAlert>}
+    <div>
+      <p className="font-medium">{commonText("resource-domain:platform.clusterStorageHosts")}</p>
+      {cluster.hosts.length ? <ul className="space-y-1">
+        {cluster.hosts.map(host => <li key={host.id} className="min-w-0 break-words">
+          <span>{host.name}</span>{" · "}<span>{commonText(
+            host.state === "working" ? "resource-domain:platform.clusterHostWorking"
+              : host.state === "standby" ? "resource-domain:platform.clusterHostStandby"
+              : host.state === "offline" ? "resource-domain:platform.clusterHostOffline"
+              : "resource-domain:platform.clusterHostUnknown",
+          )}</span>
+          {host.reason && <p>{commonText(clusterHostReasonKeys[host.reason] ?? "resource-domain:platform.clusterHostWaiting")}</p>}
+        </li>)}
+      </ul> : <p>{commonText("resource-domain:platform.clusterStorageNoHosts")}</p>}
+    </div>
+  </div>;
 }

@@ -1,6 +1,6 @@
 // Three-server Runner acceptance over NATS, or over Direct with FERRY_TEST_CLUSTER_TRANSPORT=direct (Linux and isolated shared SQL).
 import { directDatabase, directLinks } from '../lib/direct-cluster.mjs';
-import { launchBrowser } from '../lib/env.mjs';
+import { evidence, launchBrowser } from '../lib/env.mjs';
 import { compare, openStream, percentile } from '../lib/conversation-stream.mjs';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
@@ -194,10 +194,10 @@ try {
   };
   const servers=[];
   const members=['101','102','103',...(process.env.FERRY_TEST_CLUSTER_EXECUTIONS==='1'?['104']:[])];
-  const serverEnv=n=>direct?{...env,FERRY_CLUSTER_LINK:links.directory(members[n]),FERRY_CLUSTER_MEMBER:members[n]}:env;
-  const startServer=(n,active=true)=>launch(serverBinary,
+  const serverEnv=n=>direct?{...env,FERRY_CLUSTER_LINK:links.directory(members[n]),FERRY_CLUSTER_MEMBER:members[n],FERRY_ARTIFACT_STORE:'cluster'}:env;
+  const startServer=(n,{withLink=true,standby=false}={})=>launch(serverBinary,
     ['--data-dir',join(work,`server-${n}`),'--bind',`127.0.0.1:${ports[n]}`],
-    active?serverEnv(n):env,`server-${n}`);
+    {...(withLink?serverEnv(n):env),...(standby?{FERRY_STANDBY:'true'}:{})},`server-${n}`);
   const readyServer=async n=>until(async()=>{
     assert.equal(servers[n].exitCode,null,`server ${n} exited`);
     return (await readiness(origins[n])).status===200;
@@ -208,28 +208,154 @@ try {
     delete env.FERRY_NATS_URL;
     delete env.FERRY_CLUSTER_LINK;
     delete env.FERRY_CLUSTER_MEMBER;
+    delete env.FERRY_STANDBY;
+    env.FERRY_ARTIFACT_STORE='local';
     database=await directDatabase(env.FERRY_DATABASE_URL);
     env.FERRY_DATABASE_URL=database.url;
     links=await directLinks(work,members);
-    const bootstrap=await startServer(0,false);
+    const bootstrap=await startServer(0,{withLink:false});
     await until(async()=>(await api(origins[0],'/status')).ok,'schema startup');
     await stop(bootstrap);
     assert.equal(bootstrap.exitCode,0,'schema bootstrap must stop before starting Direct');
     await database.query(`
       INSERT INTO cluster_info (id,cluster_id,ca_certificate,spec) VALUES (1,'${namespace}','','{}');
       INSERT INTO cluster_nodes (id,name,role,state,place,public_key,certificate,host_token,host_id,paths) VALUES
-      ${members.map(id=>`(${id},'Member ${id}','server','active','{}','${id}','','',-1,'[]')`).join(',')};
+      ${members.map((id,index)=>`(${id},'Member ${id}','${index===0?'database':'server'}','active','{}','${id}','','',-1,'[]')`).join(',')};
     `);
   }
-  for(let n=0;n<3;n++){
+  for(let n=0;n<(direct?1:3);n++){
     servers[n]=await startServer(n);
     if(direct)await readyServer(n);
     else await until(async()=>{assert.equal(servers[n].exitCode,null,`server ${n} exited`);return(await api(origins[n],'/status')).ok;},`server ${n} startup`);
   }
-  console.log(`PASS three independent server processes share SQL over ${direct?'Direct':'NATS'}`);
   const A=origins[0],B=origins[1];
   await api(A,'/setup',{name:'Cluster admin',email:'cluster@example.invalid',password:'temporary-cluster-password',token:(await readFile(join(work,'server-0','setup-token'),'utf8')).trim()});
+  const activation=async(n,ready=null)=>{
+    // The same domain-separated bearer as the node program's membership calls.
+    const secret=createHash('sha256').update('ferry node program\0').update(env.FERRY_MASTER_KEY.trim()).digest('hex');
+    const response=await fetch(A+'/api/internal/cluster/activation',{
+      method:'POST',headers:{Authorization:`Bearer ${secret}`,'Content-Type':'application/json','X-Ferry-Request':'1'},
+      body:JSON.stringify({id:members[n],ready,reason:null}),signal:AbortSignal.timeout(40000),
+    });
+    const answer=await response.json();
+    assert.equal(response.status,200,`activation for ${members[n]}: ${JSON.stringify(answer)}`);
+    return answer;
+  };
+  const startStandby=async n=>{
+    servers[n]=await startServer(n,{standby:true});
+    await until(async()=>{
+      const state=await readiness(origins[n]);
+      return state.status===503&&!state.ready&&state.checks.database;
+    },`server ${n} started in standby`,90);
+  };
+  const waitGrant=n=>until(async()=>(await activation(n)).allowed,`persistent activation grant for server ${n}`,90);
+  const leaveStandby=async n=>{
+    await stop(servers[n]);
+    assert.equal(servers[n].exitCode,0,`standby server ${n} stopped before promotion`);
+    servers[n]=await startServer(n);
+    await readyServer(n);
+    await activation(n,true);
+  };
+  if(direct){
+    await startStandby(1);
+    await startStandby(2);
+    await waitGrant(1);
+    assert.equal((await activation(2)).allowed,false,'C waits for B to acknowledge readiness');
+    await leaveStandby(1);
+    await waitGrant(2);
+    await leaveStandby(2);
+  }
+  console.log(`PASS three independent server processes share SQL over ${direct?'Direct':'NATS'}`);
   const ws=(await api(B,'/workspaces',{name:'Cluster',slug:'cluster'})).id;
+  const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
+  const assetStorage=async name=>{
+    const graph={engine:'ferry-graph',schema:1,nodes:[{id:'start',name:'start',type:'core.trigger.manual',type_version:1,params:{input_schema:{type:'object',properties:{}}},position:[0,0]}],connections:[]};
+    const workflow=(await api(A,`/workspaces/${ws}/workflows`,{name,definition:JSON.stringify(graph)},'POST',201)).id;
+    const root=`/workspaces/${ws}/workflows/${workflow}/assets`;
+    return {
+      root, workflow,
+      async upload(origin,bytes,expected=201,mime='application/octet-stream',filename='cluster.bin'){
+        const data=new FormData();data.append('file',new Blob([bytes],{type:mime}),filename);
+        const response=await fetch(origin+'/api'+root,{method:'POST',headers:{Cookie:cookie,'X-Ferry-Request':'1'},body:data,signal:AbortSignal.timeout(90000)});
+        const body=await response.text();assert.equal(response.status,expected,body);return JSON.parse(body);
+      },
+      async read(origin,hash,expected=200,range){
+        const response=await fetch(origin+'/api'+root+'/'+hash,{headers:{Cookie:cookie,...(range?{Range:range}:{})},signal:AbortSignal.timeout(90000)});
+        assert.equal(response.status,expected);
+        return {bytes:Buffer.from(await response.arrayBuffer()),contentRange:response.headers.get('content-range')};
+      },
+    };
+  };
+  if(direct){
+    const assets=await assetStorage('Cluster files');
+    const fileStatus=async()=> (await api(A,'/platform/monitor/nats')).files;
+    const original=randomBytes(128*1024+17),originalHash=digest(original);
+    assert.equal((await assets.upload(A,original)).asset,`sha256:${originalHash}`);
+    for(const origin of [B,origins[2]])assert.equal(digest((await assets.read(origin,originalHash)).bytes),originalHash);
+
+    const storedOn=async hash=>{
+      assert.match(String(ws),/^\d+$/);
+      assert.match(hash,/^[a-f0-9]{64}$/);
+      const asset=await database.query(`SELECT id FROM content_assets WHERE workspace_id = ${ws} AND sha256 = '${hash}';`);
+      assert.match(asset,/^\d+$/);
+      const key=digest(`assets/${ws}/${hash}/${asset}`);
+      const rows=await database.query(`SELECT c.node_id FROM file_copies c JOIN file_objects o ON c.object_id = o.id WHERE o.head_key = '${key}' AND c.state = 'durable' ORDER BY c.node_id;`);
+      return rows.split(/\r?\n/).filter(Boolean);
+    };
+    assert((await storedOn(originalHash)).includes(members[0]),'the database host keeps the durable copy');
+    console.log('PASS Direct cluster file upload on A and exact SHA-256 downloads on B and C');
+
+    // Leave only the database host reachable for the initial confirmation. The
+    // returning host must do real repair before the isolated server can read.
+    links.set(members[0],members[1],'cut');
+    await stop(servers[2]);
+    assert(servers[2].exitCode!==null||servers[2].signalCode!==null,'third server stopped');
+    const degraded=randomBytes(256*1024+44);
+    degraded.write('RIFF');degraded.writeUInt32LE(degraded.length-8,4);
+    degraded.write('WAVEfmt ',8);degraded.writeUInt32LE(16,16);
+    degraded.writeUInt16LE(1,20);degraded.writeUInt16LE(1,22);
+    degraded.writeUInt32LE(8000,24);degraded.writeUInt32LE(16000,28);
+    degraded.writeUInt16LE(2,32);degraded.writeUInt16LE(16,34);
+    degraded.write('data',36);degraded.writeUInt32LE(degraded.length-44,40);
+    const degradedHash=digest(degraded);
+    try{
+      assert.equal((await assets.upload(A,degraded,201,'audio/wav','cluster.wav')).asset,`sha256:${degradedHash}`);
+      assert.deepEqual(await storedOn(degradedHash),[members[0]]);
+      assert((await fileStatus()).missing>0,'degraded upload reports missing replicas');
+      await assets.read(B,degradedHash,503);
+      await assets.read(B,'0'.repeat(64),404);
+
+      servers[2]=await startServer(2);
+      await readyServer(2);
+      await until(async()=>(await storedOn(degradedHash)).includes(members[2]),'returning C repairs the missing durable copy',90);
+      assert(!(await storedOn(degradedHash)).includes(members[1]),'B must serve this file through its peer');
+      await until(async()=>digest((await assets.read(B,degradedHash)).bytes)===degradedHash,'B reads all repaired objects through C',90);
+      const range=await assets.read(B,degradedHash,206,'bytes=65521-131131');
+      assert.equal(range.contentRange,`bytes 65521-131131/${degraded.length}`);
+      assert.deepEqual(range.bytes,degraded.subarray(65521,131132));
+    }finally{links.set(members[0],members[1],null);}
+    console.log('PASS degraded confirmation, unavailable versus missing, repair on return and exact media range through a peer');
+
+    const confirmed=randomBytes(128*1024+3),confirmedHash=digest(confirmed);
+    assert.equal((await assets.upload(B,confirmed)).asset,`sha256:${confirmedHash}`);
+    const killed=Promise.withResolvers();
+    servers[1].once('exit',killed.resolve);
+    assert(servers[1].kill('SIGKILL'),'kill the accepting server immediately after confirmation');
+    await killed.promise;
+    assert.equal(digest((await assets.read(origins[2],confirmedHash)).bytes),confirmedHash);
+    assert((await storedOn(confirmedHash)).includes(members[0]));
+    servers[1]=await startServer(1);
+    await readyServer(1);
+    const settings=await api(A,'/platform/settings/1');
+    assert.equal(settings.storage_kind,'cluster');
+    assert.equal(settings.storage_source,'environment');
+    const status=settings.storage_status.cluster;
+    assert.equal(status.confirmation,'database_host');
+    assert.equal(status.highly_available,false);
+    assert.deepEqual(status.hosts.map(host=>String(host.id)).sort(),members.slice().sort());
+    assert(Number.isSafeInteger(status.missing)&&status.missing>=0);
+    console.log('PASS confirmed file survives accepting server kill and platform reports cluster storage policy');
+  }
   const host=(await api(B,`/workspaces/${ws}/nodes`,{name:'Cluster Runner',connection:'runner'},'POST',201)).id;
   const root=`/workspaces/${ws}/nodes/${host}`;
   const {token}=await api(B,`/workspaces/${ws}/runner-tokens`,{host_id:host},'POST',201);
@@ -317,9 +443,15 @@ try {
     const fourthPort=await port(),fourthDir=join(work,'server-3');await mkdir(fourthDir);
     ports[3]=fourthPort;
     origins[3]=`http://127.0.0.1:${fourthPort}`;
-    const fourth=await startServer(3);
-    servers.push(fourth);
-    await until(async()=>{assert.equal(fourth.exitCode,null);return(await api(`http://127.0.0.1:${fourthPort}`,'/status')).ok;},'fourth scheduler startup');
+    if(direct){
+      await startStandby(3);
+      await waitGrant(3);
+      await leaveStandby(3);
+    }else{
+      const fourth=await startServer(3);
+      servers.push(fourth);
+      await until(async()=>{assert.equal(fourth.exitCode,null);return(await api(origins[3],'/status')).ok;},'fourth scheduler startup');
+    }
     for(let n=0;n<32;n++){
       const [one,two]=await Promise.all([state(first),state(second)]);
       assert.equal(one.state,'running','a live leased run survives other scheduler startups and renews beyond 30s TTL');
@@ -351,6 +483,26 @@ try {
   console.log('PASS cross-instance streaming upload/download beyond 2 MiB, exact SHA256 and directory listing');
   browser=await launchBrowser();
   const context=await browser.newContext();await context.addCookies(cookie.split('; ').map(value=>{const at=value.indexOf('=');return{name:value.slice(0,at),value:value.slice(at+1),url:B};}));
+  if(direct){
+    const settings=await context.newPage(),screens=await evidence('cluster-files');
+    for(const [locale,width,kind,policy,caveat] of [
+      ['en-US',1280,'Cluster files','One durable copy on the database host','Not highly available'],
+      ['zh-CN',900,'集群文件','数据库主机须保存一份','非高可用'],
+      ['ms-MY',320,'Fail kluster','Satu salinan tahan lama pada hos pangkalan data','Tiada ketersediaan tinggi'],
+    ]){
+      await settings.setViewportSize({width,height:900});
+      await settings.goto(B+`/${locale}/platform/settings/1/edit?section=${encodeURIComponent('文件存储')}`);
+      const selector=settings.getByRole('combobox').filter({hasText:kind});
+      await selector.waitFor({state:'visible'});
+      assert(await selector.isDisabled(),`${locale} cluster file storage is read-only`);
+      await settings.getByText(policy,{exact:true}).waitFor({state:'visible'});
+      await settings.getByText(caveat,{exact:true}).waitFor({state:'visible'});
+      assert(await settings.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth),`${locale} page fits ${width}px`);
+      await settings.screenshot({path:join(screens,`${locale}-${width}.png`)});
+    }
+    await settings.close();
+    console.log('PASS localized read-only cluster file settings at Desktop, Pad and Phone widths');
+  }
   const page=await context.newPage();await page.goto(B+'/api/status');
   await page.evaluate(path=>{window.framesReceived='';window.terminalClosed=false;window.terminal=new WebSocket(path);window.terminal.binaryType='arraybuffer';window.terminal.onmessage=event=>{const text=typeof event.data==='string'?event.data:new TextDecoder().decode(event.data);window.framesReceived+=text;if(text.includes('\x1b[6n'))window.terminal.send(new TextEncoder().encode('\x1b[1;1R'));};window.terminal.onclose=()=>{window.terminalClosed=true;};},B.replace('http:','ws:')+'/api'+root+'/terminal-sessions');
   await until(()=>page.evaluate(()=>window.terminal.readyState===WebSocket.OPEN),'browser terminal on B');
@@ -361,41 +513,31 @@ try {
   const other=(await api(B,'/workspaces',{name:'Other',slug:'other'})).id;
   await api(B,`/workspaces/${other}/nodes/${host}/metrics?window_seconds=300&step_seconds=5`,undefined,'GET',404);
   console.log('PASS workspace isolation before cluster forwarding');
-  if(process.env.FERRY_TEST_CLUSTER_DEPENDENCIES==='1'){
+  if(!direct&&process.env.FERRY_TEST_CLUSTER_DEPENDENCIES==='1'){
     assert.equal(env.FERRY_ARTIFACT_STORE,'s3','dependency acceptance requires actual S3');
     assert.match(env.FERRY_DATABASE_URL,/^(postgres|mysql):\/\//,'dependency acceptance requires shared SQL');
-    const graph={engine:'ferry-graph',schema:1,nodes:[{id:'start',name:'start',type:'core.trigger.manual',type_version:1,params:{input_schema:{type:'object',properties:{}}},position:[0,0]}],connections:[]};
-    const workflow=(await api(A,`/workspaces/${ws}/workflows`,{name:'Cluster shared S3',definition:JSON.stringify(graph)},'POST',201)).id;
-    const assetRoot=`/workspaces/${ws}/workflows/${workflow}/assets`;
-    const uploadAsset=async(origin,bytes,expected=201)=>{
-      const data=new FormData();data.append('file',new Blob([bytes],{type:'application/octet-stream'}),'cluster.bin');
-      const response=await fetch(origin+'/api'+assetRoot,{method:'POST',headers:{Cookie:cookie,'X-Ferry-Request':'1'},body:data,signal:AbortSignal.timeout(90000)});
-      const body=await response.text();assert.equal(response.status,expected,body);return JSON.parse(body);
-    };
-    const assetBytes=randomBytes(128*1024+17),asset=await uploadAsset(A,assetBytes);
-    const assetPath=assetRoot+'/'+asset.asset.slice(7);
+    const assets=await assetStorage('Cluster shared S3');
+    const assetBytes=randomBytes(128*1024+17),asset=await assets.upload(A,assetBytes),assetHash=asset.asset.slice(7);
     const readAsset=async(origin,expected=200)=>{
-      const response=await fetch(origin+'/api'+assetPath,{headers:{Cookie:cookie},signal:AbortSignal.timeout(90000)});
-      assert.equal(response.status,expected);const data=Buffer.from(await response.arrayBuffer());
-      if(expected===200)assert.deepEqual(data,assetBytes);return data;
+      const {bytes}=await assets.read(origin,assetHash,expected);
+      if(expected===200)assert.deepEqual(bytes,assetBytes);
     };
     await readAsset(origins[2]);
-    const range=await fetch(B+'/api'+assetPath,{headers:{Cookie:cookie,Range:'bytes=0-63'},signal:AbortSignal.timeout(40000)});
-    assert.equal(range.status,206);assert.deepEqual(Buffer.from(await range.arrayBuffer()),assetBytes.subarray(0,64));
-    await api(B,`/workspaces/${other}/workflows/${workflow}/assets/${asset.asset.slice(7)}`,undefined,'GET',404);
+    const range=await assets.read(B,assetHash,206,'bytes=0-63');
+    assert.deepEqual(range.bytes,assetBytes.subarray(0,64));
+    await api(B,`/workspaces/${other}/workflows/${assets.workflow}/assets/${assetHash}`,undefined,'GET',404);
     console.log('PASS real S3 upload on A, byte-exact download on C, range on B and cross-workspace rejection');
     const retryBytes=randomBytes(777);
     try{
       await dependency('s3','stop');
       await readAsset(B,409);
-      await uploadAsset(B,retryBytes,409);
+      await assets.upload(B,retryBytes,409);
     }finally{await dependency('s3','start');}
     await readAsset(origins[2]);
-    const retried=await uploadAsset(B,retryBytes);
+    const retried=await assets.upload(B,retryBytes);
     assert.equal(retried.asset,'sha256:'+createHash('sha256').update(retryBytes).digest('hex'));
     console.log('PASS S3 outage reports failure; same-store recovery preserves bytes and failed upload can be retried');
     const rejectedSlug='sql-outage-'+randomBytes(5).toString('hex');
-    if(!direct){
     try{
       await dependency('database','stop');
       for(const origin of [A,B]){
@@ -416,7 +558,6 @@ try {
     await readAsset(origins[2]);
     for(const server of servers)assert.equal(server.exitCode,null,'database outage does not terminate a Ferry process');
     console.log('PASS shared SQL outage is explicit; original identities, Runner command and S3 file recover without Ferry restart');
-    }
   }
   // Start a fresh live terminal if an earlier dependency fault closed it, so
   // the full-broker-outage assertion cannot pass on a stale closed flag.

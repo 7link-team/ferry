@@ -16,7 +16,10 @@ use anyhow::{Context, bail, ensure};
 use clap::Args;
 use ferry_protocol::cluster::{
     File, Mount, Phase, Plan, Ready, Role, Secret,
-    members::{Applicant, CreatedToken, Member, MemberRole, Members, NewToken, Place},
+    members::{
+        ActivationReply, ActivationRequest, Applicant, CreatedToken, Member, MemberRole, Members,
+        NewToken, Place, RemoveRequest,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -454,7 +457,13 @@ async fn refuse_leftovers(host: &impl Host, dir: &Path) -> anyhow::Result<()> {
 
 impl Node {
     /// What this host runs apart from the database.
-    pub(super) fn plan(&self, gateway: IpAddr, image: &Image, generation: u64) -> Plan {
+    pub(super) fn plan(
+        &self,
+        gateway: IpAddr,
+        image: &Image,
+        generation: u64,
+        active: bool,
+    ) -> Plan {
         let file = |name: &str, content: &str| File {
             path: format!("/etc/ferry/{name}"),
             content: Secret(content.into()),
@@ -476,17 +485,17 @@ impl Node {
                 format!("{gateway}/{}", prefix(gateway)),
             ),
         ];
-        // Until file storage spans members, the server beside the database
-        // works and the others keep their place as standby servers.
-        let works = self.role == MemberRole::Database;
-        let (files, probe, expected) = if works {
-            // The initial server must serve /register before this node has an ID.
-            if !self.id.is_empty() {
-                env.extend([
-                    ("FERRY_CLUSTER_LINK", SOCKETS.into()),
-                    ("FERRY_CLUSTER_MEMBER", self.id.clone()),
-                ]);
-            }
+        // The initial server must serve /register before this node has an ID.
+        // Once registered, standby servers also take part in file storage.
+        if !self.id.is_empty() {
+            env.extend([
+                ("FERRY_CLUSTER_LINK", SOCKETS.into()),
+                ("FERRY_CLUSTER_MEMBER", self.id.clone()),
+                ("FERRY_ARTIFACT_STORE", "cluster".into()),
+            ]);
+        }
+        let first = self.role == MemberRole::Database;
+        let files = if first {
             env.extend([
                 ("FERRY_SETUP_TOKEN_FILE", "/etc/ferry/setup-token".into()),
                 ("FERRY_HOST_TOKEN_FILE", "/etc/ferry/host-token".into()),
@@ -495,20 +504,28 @@ impl Node {
                     self.host_name.replace(char::is_control, ""),
                 ),
             ]);
-            let files = vec![
+            vec![
                 file("setup-token", &self.setup_token),
                 file("host-token", &self.host_token),
-            ];
-            (files, "/api/ready", "/ready")
+            ]
+        } else {
+            vec![]
+        };
+        let (probe, expected) = if first || active {
+            ("/api/ready", "/ready")
         } else {
             env.push(("FERRY_STANDBY", "true".into()));
-            (vec![], "/api/status", "/ok")
+            ("/api/status", "/ok")
         };
+        let mut expect = BTreeMap::from([(expected.into(), true.into())]);
+        if !self.id.is_empty() && (first || active) {
+            expect.insert("/cluster_id".into(), self.cluster_id.clone().into());
+        }
         Plan {
             cluster_id: self.cluster_id.clone(),
             generation,
             // The first start creates the whole schema.
-            ready_timeout_seconds: 900,
+            ready_timeout_seconds: if !first && active { 60 } else { 900 },
             roles: vec![Role {
                 name: SERVER.into(),
                 image: image.pinned.clone(),
@@ -530,7 +547,7 @@ impl Node {
                     address: (Ipv4Addr::UNSPECIFIED, SERVER_PORT).into(),
                     path: probe.into(),
                     tls: None,
-                    expect: BTreeMap::from([(expected.into(), true.into())]),
+                    expect,
                 },
             }],
         }
@@ -591,6 +608,14 @@ pub(super) struct NodeStatus {
     /// Whether the administrator still has to be created; unknown while the
     /// server does not answer.
     pub(super) setup_required: Option<bool>,
+    pub(super) activation: Health,
+    pub(super) files: Option<serde_json::Value>,
+}
+
+#[derive(Clone)]
+struct ActivationStatus {
+    health: Health,
+    files: Option<serde_json::Value>,
 }
 
 /// The running parts of this node, as far as others ask about them.
@@ -604,6 +629,7 @@ pub(super) struct Running {
     channel: watch::Receiver<Health>,
     server: watch::Sender<Health>,
     membership: watch::Receiver<Health>,
+    activation: watch::Receiver<ActivationStatus>,
     redeploy: Arc<tokio::sync::Notify>,
 }
 
@@ -611,6 +637,7 @@ impl Running {
     pub(super) async fn status(&self) -> anyhow::Result<NodeStatus> {
         let node = self.store.get();
         let setup_required = self.setup_required().await.ok();
+        let activation = self.activation.borrow().clone();
         let mut members = node.members.active;
         // Of its own ways this host knows more than the server has heard.
         if let Some(own) = members.iter_mut().find(|member| member.id == node.id) {
@@ -628,6 +655,8 @@ impl Running {
             valid_until: node.certificates.valid_until,
             members,
             setup_required,
+            activation: activation.health,
+            files: activation.files,
         })
     }
 
@@ -641,8 +670,11 @@ impl Running {
         self.upstream.call("/tokens", &asked).await
     }
 
-    pub(super) async fn remove(&self, id: &str) -> anyhow::Result<()> {
-        let body = serde_json::json!({"id": id});
+    pub(super) async fn remove(&self, id: &str, confirm_lost: Option<u64>) -> anyhow::Result<()> {
+        let body = RemoveRequest {
+            id: id.into(),
+            confirm_lost,
+        };
         let _: serde_json::Value = self.upstream.call("/remove", &body).await?;
         Ok(())
     }
@@ -679,21 +711,20 @@ pub(super) fn start(
     let (gate, open) = watch::channel(None);
     let (database_health, database_seen) = waiting("数据库正在启动");
     let looking = docker.clone();
+    let lookup = move || -> futures_util::future::BoxFuture<'static, _> {
+        let docker = looking.clone();
+        Box::pin(async move {
+            let ip = docker.address(&container::name(SERVER)).await?;
+            Ok(SocketAddr::new(ip, SERVER_PORT))
+        })
+    };
+    let local_server = Arc::new(Upstream::local(Box::new(lookup), &store));
     let (upstream, source) = if own {
-        let lookup = move || -> futures_util::future::BoxFuture<'static, _> {
-            let docker = looking.clone();
-            Box::pin(async move {
-                let ip = docker.address(&container::name(SERVER)).await?;
-                Ok(SocketAddr::new(ip, SERVER_PORT))
-            })
-        };
-        let upstream = Upstream::local(Box::new(lookup), &store);
-        (upstream, Source::Own(open.clone()))
+        (local_server.clone(), Source::Own(open.clone()))
     } else {
-        let upstream = Upstream::remote(peers.clone(), &store);
+        let upstream = Arc::new(Upstream::remote(peers.clone(), &store));
         (upstream, Source::Elsewhere(peers.clone()))
     };
-    let upstream = Arc::new(upstream);
     let links = Arc::new(link::Links::default());
     #[cfg(unix)]
     {
@@ -714,7 +745,8 @@ pub(super) fn start(
     tokio::spawn(members::look_around(store.clone(), peers.clone(), looking));
 
     let (entry_health, entry_seen) = waiting("网页入口正在启动");
-    let (serving, tls) = (upstream.clone(), store.watch_tls());
+    let serving = Arc::new(Upstream::web(local_server.clone(), peers.clone(), &store));
+    let tls = store.watch_tls();
     let port = node.arguments.port;
     tokio::spawn(listen(
         node.binds.clone(),
@@ -726,6 +758,7 @@ pub(super) fn start(
     let offer = Arc::new(Offer {
         store: store.clone(),
         server: upstream.clone(),
+        local_server,
         database: open,
         links,
     });
@@ -744,18 +777,11 @@ pub(super) fn start(
         second,
     ));
     let (server_health, _) = waiting("Ferry 服务端尚未部署");
-    let redeploy = Arc::new(tokio::sync::Notify::new());
-    let ready = database_seen.clone();
-    let deploying = deploy(
-        store.clone(),
-        docker,
-        ready,
-        cluster,
-        server_health.clone(),
-        redeploy.clone(),
-    );
-    tokio::spawn(deploying);
-    Ok(Running {
+    let (activation, activation_seen) = watch::channel(ActivationStatus {
+        health: Health::Waiting("尚未核对文件目录".into()),
+        files: None,
+    });
+    let running = Running {
         store,
         upstream,
         peers,
@@ -764,8 +790,11 @@ pub(super) fn start(
         channel: channel_seen,
         server: server_health,
         membership: membership_seen,
-        redeploy,
-    })
+        activation: activation_seen,
+        redeploy: Arc::new(tokio::sync::Notify::new()),
+    };
+    tokio::spawn(deploy(running.clone(), docker, cluster, activation));
+    Ok(running)
 }
 
 /// Opens one port on every address. They may appear only after the program
@@ -806,29 +835,35 @@ where
 /// the first one, or a newer one if the image or the program has changed. A
 /// first deployment that failed gets another try with every start.
 async fn deploy(
-    store: Arc<Store>,
+    running: Running,
     docker: Docker,
-    mut database: watch::Receiver<Health>,
     cluster: Cluster,
-    health: watch::Sender<Health>,
-    redeploy: Arc<tokio::sync::Notify>,
+    activation: watch::Sender<ActivationStatus>,
 ) {
+    let mut database = running.database.clone();
     let ready = database.wait_for(|health| *health == Health::Ready);
     if ready.await.is_err() {
         return;
     }
+    let store = &running.store;
     let mut retried = false;
+    let mut redeploy = false;
+    let mut reported_failure = None;
     let mut member_id = store.member_id.subscribe();
     loop {
         cluster.settled().await;
         let (status, _) = cluster.status().await;
-        let wanted = async {
+        let plans = async {
             let gateway = docker.gateway().await?;
             let generation = status.generation + 1;
-            anyhow::Ok(store.get().plan(gateway, &store.image()?, generation))
+            let node = store.get();
+            let image = store.image()?;
+            let active = node.plan(gateway, &image, generation, true);
+            let standby = node.plan(gateway, &image, generation, false);
+            anyhow::Ok((node, active, standby))
         };
-        let mut wanted = match wanted.await {
-            Ok(wanted) => wanted,
+        let (node, active, standby) = match plans.await {
+            Ok(plans) => plans,
             Err(error) => {
                 tracing::warn!(error = %format!("{error:#}"), "无法准备 Docker 网络");
                 tokio::time::sleep(Duration::from_secs(5)).await;
@@ -836,33 +871,112 @@ async fn deploy(
             }
         };
         let current = cluster.current();
-        let same = current.is_some_and(|current| {
-            wanted.generation = current.generation;
-            *current == wanted
-        });
-        if !same {
-            wanted.generation = status.generation + 1;
-            let status = cluster.plan(wanted).await;
-            if let Some(refusal) = status.refused {
-                tracing::error!(reason = %refusal.reason, "Ferry 不能在此主机上部署");
-                health.send_replace(Health::Refused(refusal.reason));
+        let same = |plan: &Plan| {
+            current.as_ref().is_some_and(|current| {
+                let mut plan = plan.clone();
+                plan.generation = current.generation;
+                **current == plan
+            })
+        };
+        let first = node.role == MemberRole::Database;
+        let current_active = current
+            .as_ref()
+            .is_some_and(|plan| !plan.roles[0].env.contains_key("FERRY_STANDBY"));
+        let ready = status.phase == Some(Phase::Committed)
+            && status
+                .roles
+                .iter()
+                .any(|role| role.name == SERVER && role.ready);
+        let failure = (!first && current_active && status.phase == Some(Phase::Failed))
+            .then(|| status.error.as_deref().unwrap_or("服务端部署失败"));
+
+        let mut allowed = first || current_active && failure.is_none();
+        let mut hold = false;
+        if let Some(reason) = failure {
+            if reported_failure != Some(status.generation)
+                && let Ok(reply) = ask_activation(
+                    &running,
+                    &node,
+                    Some(false),
+                    Some("server_readiness_failed"),
+                )
+                .await
+            {
+                reported_failure = Some(status.generation);
+                activation.send_modify(|state| state.files = reply.files);
+            }
+            activation.send_modify(|state| state.health = Health::Refused(reason.into()));
+            hold = reported_failure != Some(status.generation) || same(&active) && !redeploy;
+        }
+        if !hold && !node.id.is_empty() && status.committed_generation.is_some() {
+            let applied = (current_active && ready && !first).then_some(true);
+            match ask_activation(&running, &node, applied, None).await {
+                Ok(reply) => {
+                    allowed = first || reply.allowed;
+                    activation.send_replace(ActivationStatus {
+                        health: if allowed && current_active && ready {
+                            Health::Ready
+                        } else {
+                            Health::Waiting(
+                                reply
+                                    .reason
+                                    .unwrap_or_else(|| "正在核对服务端就绪状态".into()),
+                            )
+                        },
+                        files: reply.files,
+                    });
+                }
+                Err(error) => {
+                    activation.send_modify(|state| {
+                        state.health = Health::Waiting(format!("{error:#}"));
+                    });
+                }
+            }
+        }
+        if !hold {
+            let wanted = if allowed { active } else { standby };
+            if !same(&wanted) {
+                let status = cluster.plan(wanted).await;
+                if let Some(refusal) = status.refused {
+                    tracing::error!(reason = %refusal.reason, "Ferry 不能在此主机上部署");
+                    running.server.send_replace(Health::Refused(refusal.reason));
+                } else {
+                    running.server.send_replace(Health::Ready);
+                }
             } else {
-                health.send_replace(Health::Ready);
+                let failed = status.phase == Some(Phase::Failed);
+                if failed && (redeploy || !retried && status.committed_generation.is_none()) {
+                    let _ = cluster.resume().await;
+                }
+                running.server.send_replace(Health::Ready);
             }
         } else {
-            let first =
-                status.phase == Some(Phase::Failed) && status.committed_generation.is_none();
-            if first && !retried {
-                let _ = cluster.resume().await;
-            }
-            health.send_replace(Health::Ready);
+            running.server.send_replace(Health::Ready);
         }
         retried = true;
-        tokio::select! {
-            _ = redeploy.notified() => {}
-            result = member_id.changed() => if result.is_err() { return; },
-        }
+        // Counting the copies costs the database more the more files there are.
+        let settled = activation.borrow().health == Health::Ready;
+        let pause = Duration::from_secs(if settled { 15 } else { 3 });
+        redeploy = tokio::select! {
+            _ = running.redeploy.notified() => true,
+            result = member_id.changed() => if result.is_err() { return; } else { false },
+            _ = tokio::time::sleep(pause) => false,
+        };
     }
+}
+
+async fn ask_activation(
+    running: &Running,
+    node: &Node,
+    ready: Option<bool>,
+    reason: Option<&str>,
+) -> anyhow::Result<ActivationReply> {
+    let request = ActivationRequest {
+        id: node.id.clone(),
+        ready,
+        reason: reason.map(str::to_owned),
+    };
+    running.upstream.call("/activation", &request).await
 }
 
 const MEMORY: u64 = 1536 * 1024 * 1024;

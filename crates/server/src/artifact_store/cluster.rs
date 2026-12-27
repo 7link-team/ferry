@@ -1,4 +1,4 @@
-//! Immutable objects on the local Direct member's volume. The database owns names.
+//! Immutable objects on Direct member volumes. The database owns names.
 use bytes::Bytes;
 use futures::{
     StreamExt,
@@ -32,6 +32,10 @@ use crate::{
     entities::{cluster_leases as leases, file_copies as copies, file_objects as objects},
 };
 
+mod import;
+mod replication;
+pub(crate) use replication::file_body;
+
 const WRITING: &str = "writing";
 const READY: &str = "ready";
 const RETIRED: &str = "retired";
@@ -39,16 +43,20 @@ const DURABLE: &str = "durable";
 const RETIRING: &str = "retiring";
 const PUBLISH_TRIES: u64 = 5;
 
-pub(super) type Body = BoxStream<'static, Result<Bytes>>;
+pub(crate) type Body = BoxStream<'static, Result<Bytes>>;
 
 /// The receiving side must verify the whole digest and record durability before returning.
 #[async_trait::async_trait]
-#[allow(dead_code)] // The File transport will supply the first production implementation.
-pub(super) trait PeerFiles: fmt::Debug + Send + Sync {
-    async fn send(&self, target: &copies::Model, size: u64, sha256: &str, body: Body)
-    -> Result<()>;
+pub(crate) trait PeerFiles: fmt::Debug + Send + Sync {
+    async fn replicate(&self, object: &str, member: i64, repair: bool) -> Result<()>;
 
     async fn read(&self, copy: &copies::Model, range: Range<u64>) -> Result<Body>;
+
+    async fn read_repair(&self, copy: &copies::Model, range: Range<u64>) -> Result<Body> {
+        self.read(copy, range).await
+    }
+
+    fn connected(&self, member: i64) -> bool;
 }
 
 #[derive(Clone)]
@@ -61,8 +69,12 @@ pub(crate) struct ClusterStore {
     volume_identity: String,
     in_progress: Arc<Mutex<HashSet<String>>>,
     peers: Option<Arc<dyn PeerFiles>>,
+    legacy: import::Legacy,
+    repair: Arc<replication::Repair>,
     #[cfg(test)]
     fail_writes: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(test)]
+    protected_database: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl fmt::Display for ClusterStore {
@@ -79,7 +91,7 @@ impl fmt::Debug for ClusterStore {
     }
 }
 
-fn fault(source: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Error {
+pub(crate) fn fault(source: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Error {
     Error::Generic {
         store: "cluster",
         source: source.into(),
@@ -199,16 +211,6 @@ impl ClusterStore {
                 volume.to_owned()
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                for prefix in ["assets", "artifacts", "value-files"] {
-                    match fs::read_dir(data.join(prefix)).await {
-                        Ok(mut entries) => anyhow::ensure!(
-                            entries.next_entry().await?.is_none(),
-                            "existing local files require online catalogue import ({prefix})"
-                        ),
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                        Err(error) => return Err(error.into()),
-                    }
-                }
                 anyhow::ensure!(
                     copies::Entity::find()
                         .filter(copies::Column::NodeId.eq(member))
@@ -240,6 +242,7 @@ impl ClusterStore {
                 .is_none(),
             "cluster file volume does not match the catalogue"
         );
+        let legacy = import::Legacy::open(data, &db, member).await?;
         Ok(Self {
             db,
             node,
@@ -249,9 +252,17 @@ impl ClusterStore {
             volume,
             in_progress: Default::default(),
             peers: None,
+            legacy,
+            repair: Arc::default(),
             #[cfg(test)]
             fail_writes: Default::default(),
+            #[cfg(test)]
+            protected_database: Default::default(),
         })
+    }
+
+    pub(crate) fn attach_peers(&mut self, peers: Arc<dyn PeerFiles>) {
+        self.peers = Some(peers);
     }
 
     pub(crate) fn start_collection(self: &Arc<Self>) {
@@ -273,6 +284,17 @@ impl ClusterStore {
     async fn transaction(&self) -> Result<DatabaseTransaction> {
         self.verify_volume().await?;
         let txn = self.db.begin().await.map_err(fault)?;
+        self.node.fence_transaction(&txn).await.map_err(fault)?;
+        Ok(txn)
+    }
+
+    async fn catalogue_transaction(&self) -> Result<DatabaseTransaction> {
+        if self.peers.is_none() {
+            return self.transaction().await;
+        }
+        self.verify_volume().await?;
+        let txn = self.db.begin().await.map_err(fault)?;
+        crate::members::lock(&txn).await.map_err(fault)?;
         self.node.fence_transaction(&txn).await.map_err(fault)?;
         Ok(txn)
     }
@@ -459,17 +481,38 @@ impl ClusterStore {
         location: &Path,
         attempt: &Attempt,
         mode: PutMode,
+        legacy_import: bool,
     ) -> Result<PutResult> {
         let mut tries = 1;
         loop {
-            match self.try_publish(location, attempt, &mode).await {
+            match self
+                .try_publish(location, attempt, &mode, legacy_import)
+                .await
+            {
                 Err(error) if tries < PUBLISH_TRIES && lost_race(&error) => {
                     tokio::time::sleep(Duration::from_millis(20 * tries)).await;
                     tries += 1;
                 }
+                Err(error) if mode == PutMode::Create && lost_race(&error) => {
+                    self.check_new_name(location).await?;
+                    return Err(error);
+                }
                 result => return result,
             }
         }
+    }
+
+    async fn check_new_name(&self, location: &Path) -> Result<()> {
+        if Self::head_row(&self.db, location)
+            .await?
+            .is_some_and(|row| row.state == READY)
+        {
+            return Err(Error::AlreadyExists {
+                path: location.to_string(),
+                source: "cluster storage head exists".into(),
+            });
+        }
+        Ok(())
     }
 
     async fn try_publish(
@@ -477,8 +520,9 @@ impl ClusterStore {
         location: &Path,
         attempt: &Attempt,
         mode: &PutMode,
+        legacy_import: bool,
     ) -> Result<PutResult> {
-        let txn = self.transaction().await?;
+        let txn = self.catalogue_transaction().await?;
         let copy = copies::Entity::find_by_id((attempt.object.clone(), self.member))
             .filter(copies::Column::AttemptId.eq(&attempt.copy))
             .filter(copies::Column::VolumeId.eq(&self.volume))
@@ -490,15 +534,12 @@ impl ClusterStore {
         if copy.is_none() {
             return Err(fault("cluster storage attempt is no longer durable"));
         }
-        if let Some(old) = Self::head_row(&txn, location).await? {
-            if *mode == PutMode::Create {
-                return Err(Error::AlreadyExists {
-                    path: location.to_string(),
-                    source: "cluster storage head exists".into(),
-                });
-            }
-            Self::retire_head(&txn, old).await?;
-        }
+        self.confirmation(&txn)
+            .await?
+            .check(&txn, &attempt.object, Some(self.node.id()))
+            .await?;
+        self.replace_head(&txn, location, mode, legacy_import)
+            .await?;
         let changed = objects::Entity::update_many()
             .col_expr(
                 objects::Column::HeadKey,
@@ -528,9 +569,33 @@ impl ClusterStore {
         location: &Path,
         attempt: &Attempt,
         mode: PutMode,
-        mut body: Body,
+        body: Body,
+        legacy_import: bool,
     ) -> Result<PutResult> {
-        let work = self.work_path(&attempt.object, &attempt.copy)?;
+        let (size, digest) = self
+            .install_payload(&attempt.object, &attempt.copy, body, None)
+            .await?;
+        self.durable(attempt, size, digest).await?;
+        if mode == PutMode::Create {
+            self.check_new_name(location).await?;
+        }
+        if let Err(error) = self.confirm_upload(&attempt.object).await {
+            if mode == PutMode::Create {
+                self.check_new_name(location).await?;
+            }
+            return Err(error);
+        }
+        self.publish(location, attempt, mode, legacy_import).await
+    }
+
+    async fn install_payload(
+        &self,
+        object: &str,
+        attempt: &str,
+        mut body: Body,
+        expected: Option<(u64, &str)>,
+    ) -> Result<(i64, String)> {
+        let work = self.work_path(object, attempt)?;
         let temporary = work.join("payload");
         let mut file = fs::File::create_new(&temporary).await.map_err(fault)?;
         let mut digest = Sha256::new();
@@ -540,6 +605,9 @@ impl ClusterStore {
             size = size
                 .checked_add(bytes.len() as i64)
                 .ok_or_else(|| fault("object size overflow"))?;
+            if expected.is_some_and(|(length, _)| size as u64 > length) {
+                return Err(fault("file stream exceeds catalogue length"));
+            }
             #[cfg(test)]
             if self.fail_writes.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(fault(io::Error::new(
@@ -550,18 +618,20 @@ impl ClusterStore {
             file.write_all(&bytes).await.map_err(fault)?;
             digest.update(&bytes);
         }
+        let digest = hex::encode(digest.finalize());
+        if expected.is_some_and(|(length, hash)| size as u64 != length || digest != hash) {
+            return Err(fault("file length or digest differs from catalogue"));
+        }
         file.sync_all().await.map_err(fault)?;
         drop(file);
         if !self.node.held() {
             return Err(fault("cluster node lease expired before file installation"));
         }
-        install_file(&temporary, &self.copy_path(&attempt.object, &attempt.copy)?)
+        install_file(&temporary, &self.copy_path(object, attempt)?)
             .await
             .map_err(fault)?;
         remove_work(&work).await.map_err(fault)?;
-        self.durable(attempt, size, hex::encode(digest.finalize()))
-            .await?;
-        self.publish(location, attempt, mode).await
+        Ok((size, digest))
     }
 
     pub(super) async fn read_on(
@@ -605,8 +675,19 @@ impl ClusterStore {
         options: GetOptions,
         prefix: Option<u64>,
     ) -> Result<GetResult> {
-        let row = Self::head_row(db, location)
-            .await?
+        let legacy = self.legacy.pending();
+        let mut row = Self::head_row(db, location).await?;
+        if legacy && row.is_none() {
+            let old = self.legacy_read(location, options.clone(), prefix).await;
+            if self.legacy.pending() {
+                if let Some(result) = old? {
+                    return Ok(result);
+                }
+            } else {
+                row = Self::head_row(db, location).await?;
+            }
+        }
+        let row = row
             .filter(|row| {
                 row.state == READY && options.version.as_ref().is_none_or(|v| v == &row.id)
             })
@@ -660,11 +741,12 @@ impl ClusterStore {
             }
         }
         if let Some(peers) = &self.peers {
-            for copy in copies.iter().filter(|copy| copy.node_id != self.member) {
-                let requested = if options.head { 0..0 } else { range.clone() };
-                if let Ok(body) = peers.read(copy, requested).await {
-                    return Ok(result(GetResultPayload::Stream(body)));
-                }
+            let remote = copies
+                .into_iter()
+                .filter(|copy| copy.node_id != self.member);
+            let requested = if options.head { 0..0 } else { range.clone() };
+            if let Some(body) = replication::read_remote(peers.clone(), remote, requested).await {
+                return Ok(result(GetResultPayload::Stream(body)));
             }
         }
         Err(fault("published cluster file has no available copy"))
@@ -912,7 +994,7 @@ impl MultipartUpload for Upload {
         }))
         .boxed();
         self.store
-            .write(&self.location, &attempt, PutMode::Overwrite, body)
+            .write(&self.location, &attempt, PutMode::Overwrite, body, false)
             .await
     }
 
@@ -939,6 +1021,7 @@ impl ObjectStore for ClusterStore {
             &attempt,
             opts.mode,
             stream::iter(data.into_iter().map(Ok)).boxed(),
+            false,
         )
         .await
     }
@@ -964,11 +1047,7 @@ impl ObjectStore for ClusterStore {
     }
 
     async fn delete(&self, location: &Path) -> Result<()> {
-        let txn = self.transaction().await?;
-        if let Some(row) = Self::head_row(&txn, location).await? {
-            Self::retire_head(&txn, row).await?;
-        }
-        txn.commit().await.map_err(fault)
+        self.delete_head(location).await
     }
 
     fn list(&self, _: Option<&Path>) -> BoxStream<'static, Result<ObjectMeta>> {

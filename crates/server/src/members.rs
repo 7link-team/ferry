@@ -21,9 +21,9 @@ use ferry_protocol::cluster::{
     Secret,
     certificates::{self, Authority, NODE_DAYS},
     members::{
-        Applicant, CreatedToken, INTERNAL, Identity, Issued, Join, JoinAnswer, Member, MemberRole,
-        Members, NewToken, Path, Place, Refused, Register, Renew, SignedJoin, Sync, Synced,
-        internal_secret,
+        ActivationReply, ActivationRequest, Applicant, CreatedToken, INTERNAL, Identity, Issued,
+        Join, JoinAnswer, Member, MemberRole, Members, NewToken, Path, Place, Refused, Register,
+        RemoveRequest, Renew, SignedJoin, Sync, Synced, internal_secret,
     },
 };
 use sea_orm::{
@@ -62,6 +62,7 @@ pub fn routes() -> Router<AppState> {
         .route("/join", post(join))
         .route("/renew", post(renew))
         .route("/sync", post(sync))
+        .route("/activation", post(activation))
         .route("/remove", post(remove));
     Router::new().nest(INTERNAL, routes)
 }
@@ -94,7 +95,9 @@ fn broken(what: &str) -> ApiError {
 }
 
 /// Serializes every change of the membership, and says which cluster it is.
-async fn lock(conn: &impl ConnectionTrait) -> Result<Option<info::Model>> {
+pub(crate) async fn lock(
+    conn: &impl ConnectionTrait,
+) -> std::result::Result<Option<info::Model>, sea_orm::DbErr> {
     info::Entity::update_many()
         .col_expr(
             info::Column::UpdatedBy,
@@ -103,7 +106,7 @@ async fn lock(conn: &impl ConnectionTrait) -> Result<Option<info::Model>> {
         .filter(info::Column::Id.eq(1))
         .exec(conn)
         .await?;
-    Ok(info::Entity::find_by_id(1).one(conn).await?)
+    info::Entity::find_by_id(1).one(conn).await
 }
 
 async fn changed(conn: &impl ConnectionTrait) -> Result<()> {
@@ -579,17 +582,259 @@ async fn list(s: &AppState, version: i64) -> Result<Members> {
     })
 }
 
-#[derive(serde::Deserialize)]
-struct Remove {
-    id: String,
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FileActivation {
+    #[default]
+    Waiting,
+    Granted,
+    Working,
+    Refused(String),
+}
+
+impl FileActivation {
+    pub(crate) fn working(&self) -> bool {
+        matches!(self, Self::Working)
+    }
+
+    fn allowed(&self) -> bool {
+        matches!(self, Self::Granted | Self::Working)
+    }
+
+    pub(crate) fn reason(&self) -> Option<&str> {
+        match self {
+            Self::Waiting => Some("waiting_for_activation"),
+            Self::Refused(reason) => Some(reason),
+            _ => None,
+        }
+    }
+}
+
+fn activation_key(id: i64) -> String {
+    format!("files.activation.{id}")
+}
+
+async fn activation_record(
+    conn: &impl ConnectionTrait,
+    id: i64,
+) -> Result<Option<crate::entities::cluster_leases::Model>> {
+    use crate::entities::cluster_leases as records;
+    Ok(records::Entity::find_by_id(activation_key(id))
+        .filter(records::Column::Member.eq(""))
+        .one(conn)
+        .await?)
+}
+
+pub(crate) async fn file_activation(
+    conn: &impl ConnectionTrait,
+    id: i64,
+) -> Result<FileActivation> {
+    match activation_record(conn, id).await? {
+        Some(row) => serde_json::from_str(&row.value)
+            .map_err(|_| broken("invalid cluster activation record")),
+        None => Ok(FileActivation::Waiting),
+    }
+}
+
+async fn save_activation(
+    tx: &sea_orm::DatabaseTransaction,
+    id: i64,
+    state: &FileActivation,
+) -> Result<()> {
+    use crate::entities::cluster_leases as records;
+    let name = activation_key(id);
+    let value =
+        serde_json::to_string(state).map_err(|_| broken("invalid cluster activation state"))?;
+    let now = db::now();
+    if let Some(row) = activation_record(tx, id).await? {
+        let changed = records::Entity::update_many()
+            .col_expr(records::Column::Value, Expr::value(value))
+            .col_expr(
+                records::Column::Revision,
+                Expr::col(records::Column::Revision).add(1),
+            )
+            .col_expr(records::Column::UpdatedAt, Expr::value(now))
+            .filter(records::Column::Name.eq(name))
+            .filter(records::Column::Revision.eq(row.revision))
+            .exec(tx)
+            .await?;
+        if changed.rows_affected != 1 {
+            return Err(broken("cluster activation record changed"));
+        }
+    } else {
+        records::Entity::insert(records::ActiveModel {
+            name: Set(name),
+            value: Set(value),
+            revision: Set(1),
+            fence: Set(String::new()),
+            member: Set(String::new()),
+            expires_at: Set(i64::MAX),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        })
+        .exec(tx)
+        .await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn require_file_activation(
+    conn: &impl ConnectionTrait,
+    member: &str,
+) -> Result<()> {
+    let id = member.parse::<i64>().map_err(|_| ApiError::missing())?;
+    let row = nodes::Entity::find_by_id(id)
+        .filter(nodes::Column::State.eq("active"))
+        .one(conn)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    if row.role == "database" || file_activation(conn, id).await?.allowed() {
+        Ok(())
+    } else {
+        Err(ApiError(
+            StatusCode::CONFLICT,
+            "cluster file activation has not been granted".into(),
+            None,
+        ))
+    }
+}
+
+async fn activation_wait(
+    db: &impl ConnectionTrait,
+    files: &crate::artifact_store::cluster::ClusterStore,
+    id: i64,
+) -> Result<Option<&'static str>> {
+    let platform = crate::entities::platform_state::Entity::find_by_id(1)
+        .one(db)
+        .await?;
+    if platform.is_none_or(|row| row.initialized == 0) {
+        return Ok(Some("platform_not_initialized"));
+    }
+    if !files.import_complete() {
+        return Ok(Some("catalogue_import_pending"));
+    }
+    for host in active(db)
+        .await?
+        .into_iter()
+        .filter(|host| host.id != id && host.role != "database")
+    {
+        let state = file_activation(db, host.id).await?;
+        if matches!(state, FileActivation::Granted) || host.id < id && !state.working() {
+            return Ok(Some("waiting_for_previous_member"));
+        }
+    }
+    if files
+        .missing(db)
+        .await
+        .map_err(|error| broken(&error.to_string()))?
+        != 0
+    {
+        return Ok(Some("file_copies_missing"));
+    }
+    Ok(None)
+}
+
+async fn activation(
+    State(s): State<AppState>,
+    _: NodeProgram,
+    Json(body): Json<ActivationRequest>,
+) -> Result<Json<ActivationReply>> {
+    let id = body.id.parse::<i64>().map_err(|_| ApiError::missing())?;
+    let files = s
+        .cluster
+        .as_ref()
+        .and_then(|cluster| cluster.stored_files());
+    let Some(files) = files else {
+        return Ok(Json(ActivationReply {
+            allowed: false,
+            reason: Some("file_service_unavailable".into()),
+            files: None,
+        }));
+    };
+    let member = nodes::Entity::find_by_id(id)
+        .filter(nodes::Column::State.eq("active"))
+        .one(&s.db)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    let current = file_activation(&s.db, id).await?;
+    // Asked every few seconds by every host; only a change needs the lock.
+    if member.role == "database"
+        || current.working() && body.ready != Some(false)
+        || current.allowed() && body.ready.is_none()
+    {
+        return Ok(Json(ActivationReply {
+            allowed: true,
+            reason: None,
+            files: files.status().await.ok(),
+        }));
+    }
+    let mut wait = None;
+    let mut probed = false;
+    if body.ready.is_none() && !current.allowed() {
+        wait = activation_wait(&s.db, files, id).await?;
+        if wait.is_none() {
+            let probe = tokio::time::timeout(Duration::from_secs(8), files.probe(id)).await;
+            probed = matches!(probe, Ok(Ok(())));
+            if !probed {
+                tracing::warn!(member = id, ?probe, "cluster file activation probe failed");
+                wait = Some("file_probe_failed");
+            }
+        }
+    }
+    let tx = s.db.begin().await?;
+    known(lock(&tx).await?)?;
+    // It may have been removed meanwhile.
+    nodes::Entity::find_by_id(id)
+        .filter(nodes::Column::State.eq("active"))
+        .one(&tx)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    let current = file_activation(&tx, id).await?;
+    let state = match body.ready {
+        Some(true) if current.allowed() => FileActivation::Working,
+        Some(false) if current.allowed() => {
+            FileActivation::Refused("server_readiness_failed".into())
+        }
+        None if current.allowed() => current.clone(),
+        None if probed => match activation_wait(&tx, files, id).await? {
+            Some(reason) => FileActivation::Refused(reason.into()),
+            None => FileActivation::Granted,
+        },
+        Some(_) | None => wait.map_or(current.clone(), |reason| {
+            FileActivation::Refused(reason.into())
+        }),
+    };
+    if state != current {
+        save_activation(&tx, id, &state).await?;
+    }
+    tx.commit().await?;
+    Ok(Json(ActivationReply {
+        allowed: state.allowed(),
+        reason: state.reason().map(str::to_owned),
+        files: files.status().await.ok(),
+    }))
 }
 
 async fn remove(
     State(s): State<AppState>,
     _: NodeProgram,
-    Json(body): Json<Remove>,
+    Json(body): Json<RemoveRequest>,
 ) -> Result<Json<serde_json::Value>> {
     let id = i64::from(body.id.parse::<Id>().map_err(|_| ApiError::missing())?);
+    if body.confirm_lost.is_none()
+        && let Some(files) = s
+            .cluster
+            .as_ref()
+            .and_then(|cluster| cluster.stored_files())
+        && crate::artifact_store::cluster::ClusterStore::removal_impact(&s.db, id)
+            .await
+            .map_err(|error| broken(&error.to_string()))?
+            .0
+            != 0
+    {
+        let _ = tokio::time::timeout(Duration::from_secs(8), files.drain(id)).await;
+    }
     let tx = s.db.begin().await?;
     known(lock(&tx).await?)?;
     let node = nodes::Entity::find_by_id(id)
@@ -601,6 +846,34 @@ async fn remove(
         return Err(ApiError(StatusCode::CONFLICT, text.into(), None));
     }
     if node.state == "active" {
+        if body.confirm_lost.is_some()
+            && s.cluster
+                .as_ref()
+                .and_then(|cluster| cluster.stored_files())
+                .is_some_and(|files| files.member_connected(id))
+        {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "The member is connected. Remove it after its files are copied elsewhere.".into(),
+                None,
+            ));
+        }
+        let (short, lost) = crate::artifact_store::cluster::ClusterStore::removal_impact(&tx, id)
+            .await
+            .map_err(|error| broken(&error.to_string()))?;
+        match body.confirm_lost {
+            Some(count) if count == lost => {}
+            Some(_) | None if short != 0 || lost != 0 || body.confirm_lost.is_some() => {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "{short} files need more copies elsewhere and {lost} would be lost. Retry after repair, or explicitly confirm losing {lost} files if the member cannot return."
+                    ),
+                    None,
+                ));
+            }
+            _ => {}
+        }
         let now = db::now();
         nodes::Entity::update_many()
             .col_expr(nodes::Column::State, Expr::value("removed"))
@@ -610,6 +883,11 @@ async fn remove(
             .exec(&tx)
             .await?;
         changed(&tx).await?;
+        use crate::entities::file_copies;
+        file_copies::Entity::delete_many()
+            .filter(file_copies::Column::NodeId.eq(id))
+            .exec(&tx)
+            .await?;
     }
     tx.commit().await?;
     Ok(Json(serde_json::json!({"id": body.id})))

@@ -657,14 +657,30 @@ impl ArtifactStore {
     }
     /// Live storage health for administrators, probed at most every 30 s.
     pub(crate) async fn status(s: &crate::state::State) -> crate::error::Result<serde_json::Value> {
-        if let Some((at, value)) = STATUS.lock().unwrap_or_else(|p| p.into_inner()).clone() {
-            if at.elapsed() < std::time::Duration::from_secs(30) {
-                return Ok(value);
+        let cached = STATUS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < std::time::Duration::from_secs(30))
+            .map(|(_, value)| value.clone());
+        let mut value = if let Some(cached) = cached {
+            cached
+        } else {
+            let value = Self::check(s).await?;
+            *STATUS.lock().unwrap_or_else(|p| p.into_inner()) =
+                Some((std::time::Instant::now(), value.clone()));
+            value
+        };
+        if let Some(files) = s
+            .cluster
+            .as_ref()
+            .and_then(|cluster| cluster.stored_files())
+        {
+            match files.status().await {
+                Ok(status) => value["cluster"] = status,
+                Err(error) => tracing::warn!(%error, "cluster file status unavailable"),
             }
         }
-        let value = Self::check(s).await?;
-        *STATUS.lock().unwrap_or_else(|p| p.into_inner()) =
-            Some((std::time::Instant::now(), value.clone()));
         Ok(value)
     }
     /// One uncached storage check: `{ok}` or `{ok:false, reason_key, reason}`.

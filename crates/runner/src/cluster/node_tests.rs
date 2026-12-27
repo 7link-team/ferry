@@ -172,7 +172,7 @@ async fn whole(host: &Fake, dir: &Path) -> Result<(Arc<Store>, Status), String> 
         cluster.settled().await;
         let gateway = "172.18.0.1".parse().unwrap();
         let answer = cluster
-            .plan(store.get().plan(gateway, &store.image().unwrap(), 1))
+            .plan(store.get().plan(gateway, &store.image().unwrap(), 1, false))
             .await;
         assert_eq!(answer.refused, None);
         cluster.settled().await;
@@ -367,7 +367,12 @@ async fn the_server_gets_its_secrets_in_files_and_trusts_only_the_gateway() {
     let given = arguments("--private-ip 10.0.0.1").unwrap();
     let store = prepare(&host, dir.path(), &given, None, &[]).await.unwrap();
     let node = store.get();
-    let plan = node.plan("172.18.0.1".parse().unwrap(), &store.image().unwrap(), 1);
+    let plan = node.plan(
+        "172.18.0.1".parse().unwrap(),
+        &store.image().unwrap(),
+        1,
+        false,
+    );
     plan.validate().unwrap();
     let role = &plan.roles[0];
     assert_eq!(role.env["FERRY_TRUSTED_PROXIES"].0, "172.18.0.1/32");
@@ -426,18 +431,20 @@ async fn the_gate_ends_database_connections() {
 }
 
 #[tokio::test]
-async fn a_joined_host_runs_a_server_that_does_no_work() {
+async fn a_joined_host_takes_files_before_it_takes_work() {
     let dir = tempfile::tempdir().unwrap();
     let authority = create_authority("c-1").unwrap();
     let at = "10.0.0.2:7443".parse().unwrap();
     let node = node(&authority, "2", MemberRole::Server, at);
     let store = Store::create(dir.path(), node).unwrap();
     let image = store.image().unwrap();
-    let plan = store.get().plan("172.18.0.1".parse().unwrap(), &image, 1);
+    let gateway = "172.18.0.1".parse().unwrap();
+    let plan = store.get().plan(gateway, &image, 1, false);
     let role = &plan.roles[0];
     assert_eq!(role.env["FERRY_STANDBY"].0, "true");
-    assert!(!role.env.contains_key("FERRY_CLUSTER_LINK"));
-    assert!(!role.env.contains_key("FERRY_CLUSTER_MEMBER"));
+    assert_eq!(role.env["FERRY_CLUSTER_LINK"].0, "/run/ferry-database");
+    assert_eq!(role.env["FERRY_CLUSTER_MEMBER"].0, "2");
+    assert_eq!(role.env["FERRY_ARTIFACT_STORE"].0, "cluster");
     assert!(role.files.is_empty() && !role.env.contains_key("FERRY_SETUP_TOKEN_FILE"));
     assert!(
         role.env["FERRY_DATABASE_URL"]
@@ -445,6 +452,14 @@ async fn a_joined_host_runs_a_server_that_does_no_work() {
             .contains("host=/run/ferry-database")
     );
     assert!(matches!(&role.ready, Ready::Http { path, .. } if path == "/api/status"));
+    let promoted = store.get().plan(gateway, &image, 2, true);
+    let role = &promoted.roles[0];
+    assert!(!role.env.contains_key("FERRY_STANDBY"));
+    assert_eq!(role.env["FERRY_CLUSTER_LINK"].0, "/run/ferry-database");
+    assert_eq!(role.env["FERRY_CLUSTER_MEMBER"].0, "2");
+    assert_eq!(role.env["FERRY_ARTIFACT_STORE"].0, "cluster");
+    assert!(role.files.is_empty() && !role.env.contains_key("FERRY_HOST_TOKEN_FILE"));
+    assert!(matches!(&role.ready, Ready::Http { path, .. } if path == "/api/ready"));
 }
 
 #[tokio::test]
@@ -454,13 +469,13 @@ async fn first_registration_changes_the_working_server_plan() {
     store.update(|node| node.id.clear()).unwrap();
     let image = store.image().unwrap();
     let gateway = "172.18.0.1".parse().unwrap();
-    let first = store.get().plan(gateway, &image, 1);
+    let first = store.get().plan(gateway, &image, 1, false);
     assert!(!first.roles[0].env.contains_key("FERRY_CLUSTER_LINK"));
     assert!(!first.roles[0].env.contains_key("FERRY_CLUSTER_MEMBER"));
     let member_id = store.member_id.subscribe();
     store.update(|node| node.id = "42".into()).unwrap();
     assert!(member_id.has_changed().unwrap());
-    let next = store.get().plan(gateway, &image, 2);
+    let next = store.get().plan(gateway, &image, 2, false);
     assert_eq!(
         next.roles[0].env["FERRY_CLUSTER_LINK"].0,
         "/run/ferry-database"

@@ -13,7 +13,7 @@
 import { builtBinary } from '../lib/env.mjs';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { request as httpsRequest } from 'node:https';
 import { tmpdir } from 'node:os';
@@ -78,25 +78,40 @@ class Machine {
   }
   stop() { this.must('sh', '-c', 'rm -f /args; pkill -x ferry || true; while pgrep -x ferry >/dev/null; do sleep 0.1; done'); }
   status() { return JSON.parse(this.must('ferry', 'cluster', 'status')); }
+  serverEnv() {
+    return JSON.parse(this.must('docker', 'container', 'inspect', '--format', '{{json .Config.Env}}', 'ferry-cluster-ferry'));
+  }
   async ready(seconds = 240) {
     return until(() => {
       const { node, phase } = this.status();
       return phase === 'committed' && [node.database, node.entry, node.channel, node.server, node.membership].every(part => part.state === 'ready') && node.setup_required !== null && node;
     }, `${this.name} is ready`, seconds);
   }
+  async working(seconds = 240) {
+    return until(async () => {
+      const { node, phase, roles } = this.status();
+      if (phase !== 'committed' || !roles.some(role => role.name === 'ferry' && role.ready)
+          || node.activation.state !== 'ready') return false;
+      const instance = this.must('docker', 'exec', 'ferry-cluster-ferry', 'cat', '/data/instance-id');
+      const { json } = await this.ok('GET', '/api/status');
+      return json.instance_id === instance && instance;
+    }, `${this.name} serves its own entry`, seconds);
+  }
   /** One request to this machine's own web entry. */
-  send(method, path, body, cookies = '') {
-    const data = body === undefined ? undefined : JSON.stringify(body);
+  send(method, path, body, cookies = '', type = 'application/json') {
+    const data = body === undefined || Buffer.isBuffer(body) ? body : JSON.stringify(body);
     return new Promise((done, fail) => {
       const request = httpsRequest({
         host: at('public', this.n), port: this.port, ca, method, path, agent: false, timeout: 40000,
-        headers: { 'x-ferry-request': '1', cookie: cookies, ...(data ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } : {}) },
+        headers: { 'x-ferry-request': '1', cookie: cookies, ...(data ? { 'content-type': type, 'content-length': Buffer.byteLength(data) } : {}) },
       }, response => {
-        let text = '';
-        response.setEncoding('utf8').on('data', part => { text += part; }).on('end', () => {
+        const chunks = [];
+        response.on('data', part => chunks.push(part)).on('end', () => {
+          const bytes = Buffer.concat(chunks);
+          const text = bytes.toString('utf8');
           let json;
           try { json = JSON.parse(text); } catch { /* a page */ }
-          done({ status: response.statusCode, text, json, cookies: (response.headers['set-cookie'] || []).map(line => line.split(';')[0]).join('; ') });
+          done({ status: response.statusCode, text, bytes, json, cookies: (response.headers['set-cookie'] || []).map(line => line.split(';')[0]).join('; ') });
         });
       });
       request.on('error', fail).on('timeout', () => request.destroy(new Error('no answer')));
@@ -197,8 +212,8 @@ ENTRYPOINT ["/start.sh"]
   three.start([...three.args, '--join', `${at('private', 11)},[${six(12)}]:8444`, '--token', third]);
   const joined = await three.ready();
   assert.equal(joined.members.length, 3);
-  assert.equal(JSON.parse(three.must('docker', 'container', 'inspect', '--format', '{{json .Config.Env}}', 'ferry-cluster-ferry')).filter(pair => pair === 'FERRY_STANDBY=true').length, 1);
   for (const machine of [two, three]) {
+    assert(machine.serverEnv().includes('FERRY_STANDBY=true'));
     assert.notEqual(machine.exec('docker', 'container', 'inspect', 'ferry-cluster-database').status, 0, 'one database only');
     assert.equal(machine.exec('sh', '-c', 'grep -r PRIVATE /var/lib/ferry-cluster/cluster/node.json | grep -c ca_key').stdout.trim(), '0', 'the CA key stays where it is');
   }
@@ -250,7 +265,37 @@ ENTRYPOINT ["/start.sh"]
   // --------------------------------------------- one Ferry behind them
   const link = one.must('cat', '/var/lib/ferry-cluster/setup-link');
   let { cookies } = await two.ok('POST', '/api/setup', { ...person, token: link.split('#setup=')[1] });
+  const instances = await Promise.all([one, two, three].map(machine => machine.working()));
+  assert.equal(new Set(instances).size, 3);
+  for (const machine of [one, two, three]) {
+    assert.match((await machine.ok('GET', '/')).text, /<!doctype html>/i);
+    const env = machine.serverEnv();
+    assert(env.includes('FERRY_ARTIFACT_STORE=cluster'));
+    assert(env.some(pair => pair.startsWith('FERRY_CLUSTER_LINK=')));
+    assert(env.some(pair => pair.startsWith('FERRY_CLUSTER_MEMBER=')));
+    assert(!env.some(pair => pair.startsWith('FERRY_STANDBY=')));
+    for (const key of ['FERRY_SETUP_TOKEN_FILE=', 'FERRY_HOST_TOKEN_FILE=']) {
+      assert.equal(env.some(pair => pair.startsWith(key)), machine === one);
+    }
+  }
   const workspace = (await three.ok('POST', '/api/workspaces', { name: 'First', slug: `first-${id}` }, cookies)).json.id;
+  const graph = { engine: 'ferry-graph', schema: 1, nodes: [{ id: 'start', name: 'Start', type: 'core.trigger.manual', type_version: 1, params: { input_schema: { type: 'object', properties: {} } }, position: [0, 0] }], connections: [] };
+  const workflow = (await two.ok('POST', `/api/workspaces/${workspace}/workflows`, { name: 'Shared file', definition: JSON.stringify(graph) }, cookies)).json.id;
+  const assets = `/api/workspaces/${workspace}/workflows/${workflow}/assets`;
+  const payload = randomBytes(128 * 1024 + 17);
+  const boundary = randomBytes(12).toString('hex');
+  const upload = Buffer.concat([
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="cluster.bin"\r\nContent-Type: application/octet-stream\r\n\r\n`),
+    payload,
+    Buffer.from(`\r\n--${boundary}--\r\n`),
+  ]);
+  const asset = (await two.ok('POST', assets, upload, cookies, `multipart/form-data; boundary=${boundary}`)).json.asset;
+  const readAsset = async machine => {
+    const { bytes } = await machine.ok('GET', `${assets}/${asset.slice(7)}`, undefined, cookies);
+    const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+    assert.equal(sha(bytes), sha(payload));
+  };
+  await Promise.all([one, three].map(readAsset));
   const nodes = await until(async () => {
     const { items } = (await one.ok('GET', `/api/workspaces/${workspace}/nodes`, undefined, cookies)).json;
     return items.length === 3 && items.every(node => node.state === 'online') && items;
@@ -262,8 +307,18 @@ ENTRYPOINT ["/start.sh"]
   };
   await command(two, three, cookies);
   await command(three, one, cookies);
+  await command(one, two, cookies);
   assert.equal((await two.send('POST', '/api/internal/cluster/tokens', { minutes: 5 })).status, 404, 'not for browsers');
-  passed('each serves the pages, and all are hosts that run commands');
+  passed('all three servers activate, serve their own entries and share files and commands');
+
+  three.must('docker', 'stop', 'ferry-cluster-ferry');
+  const fallback = (await three.ok('GET', '/api/status')).json.instance_id;
+  assert(instances.slice(0, 2).includes(fallback));
+  await readAsset(three);
+  await command(three, two, cookies);
+  three.must('docker', 'start', 'ferry-cluster-ferry');
+  assert.equal(await three.working(), instances[2]);
+  passed('the entry, files and commands work with a server away');
 
   // --------------------------------------------------------- certificates
   const before = await three.shown();
@@ -279,7 +334,7 @@ ENTRYPOINT ["/start.sh"]
   two.start(two.args);
   three.start(three.args);
   docker('restart', '--time', '20', one.name, two.name, three.name);
-  await Promise.all([one, two, three].map(machine => machine.ready()));
+  await Promise.all([one, two, three].map(machine => machine.working()));
   cookies = await until(() => login(three), 'the pages are back', 60);
   await until(() => command(one, three, cookies).then(() => true), 'commands work again', 90);
   passed('all machines restart and find each other');

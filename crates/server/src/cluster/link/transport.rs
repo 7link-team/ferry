@@ -24,6 +24,11 @@ pub(crate) trait Connector: Send + Sync {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(super) enum Purpose {
     Control,
+    File {
+        write: bool,
+        repair: bool,
+        volume: String,
+    },
     Session {
         id: String,
         host: String,

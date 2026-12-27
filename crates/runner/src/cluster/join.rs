@@ -434,8 +434,10 @@ mod tests {
         let server_address = server.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(server, app).await });
         let (gate, database) = watch::channel(None);
+        let server = Arc::new(Upstream::fixed(server_address, &store));
         let offer = Offer {
-            server: Arc::new(Upstream::fixed(server_address, &store)),
+            server: server.clone(),
+            local_server: server,
             store,
             database,
             links: Arc::default(),

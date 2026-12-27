@@ -337,8 +337,15 @@ impl Direct {
                 )
             })
             .collect();
-        json!({"configured":true,"connected":self.node.held(),"instance_id":instance_id,
-            "sampled_at":crate::db::now(),"transport":"direct","peers":peers})
+        let mut overview = json!({"configured":true,"connected":self.node.held(),"instance_id":instance_id,
+            "sampled_at":crate::db::now(),"transport":"direct","peers":peers});
+        if let Some(files) = self.files.get() {
+            match files.status().await {
+                Ok(status) => overview["files"] = status,
+                Err(error) => tracing::warn!(%error, "cluster file status unavailable"),
+            }
+        }
+        overview
     }
 }
 

@@ -57,6 +57,328 @@ fn location(name: &str) -> Path {
     Path::parse(format!("{}/{name}", id())).unwrap()
 }
 
+async fn file_member(db: &DatabaseConnection, member: i64, role: &str) {
+    use crate::entities::cluster_nodes as members;
+    members::Entity::insert(members::ActiveModel {
+        id: Set(member),
+        name: Set(member.to_string()),
+        role: Set(role.into()),
+        state: Set("active".into()),
+        public_key: Set(id()),
+        place: Set("{}".into()),
+        certificate: Set(String::new()),
+        host_token: Set(String::new()),
+        paths: Set("[]".into()),
+        ..Default::default()
+    })
+    .exec(db)
+    .await
+    .unwrap();
+}
+
+struct FileHost {
+    store: Arc<ClusterStore>,
+    _link: crate::cluster::link::Link,
+    _members: tokio::sync::watch::Sender<std::collections::BTreeSet<String>>,
+    _limit: tokio::sync::watch::Sender<Option<u64>>,
+}
+
+impl FileHost {
+    fn attach(
+        mut store: ClusterStore,
+        hosts: &[i64],
+        network: &Arc<crate::cluster::link::tests::Network>,
+    ) -> Self {
+        let (members, watch) =
+            tokio::sync::watch::channel(hosts.iter().map(i64::to_string).collect());
+        let (limit, size) = tokio::sync::watch::channel(None);
+        let link = crate::cluster::link::Link::start(
+            &store.node,
+            network.connector(&store.member.to_string(), store.node.id()),
+            watch,
+            size,
+        )
+        .unwrap();
+        store.attach_peers(link.file_peers());
+        let store = Arc::new(store);
+        link.serve_files(&store);
+        Self {
+            store,
+            _link: link,
+            _members: members,
+            _limit: limit,
+        }
+    }
+}
+
+#[tokio::test]
+async fn direct_files_confirm_on_the_database_host_and_repair_to_surviving_members() {
+    use crate::entities::cluster_nodes as members;
+    let lab = Lab::new().await;
+    let db = &lab.store.db;
+    let hosts = [lab.store.member, lab.store.member + 1, lab.store.member + 2];
+    let second = lab.dir.path().join("file-second");
+    let third = lab.dir.path().join("file-third");
+    let b = Node::start(db.clone(), &hosts[1].to_string())
+        .await
+        .unwrap();
+    let c = Node::start(db.clone(), &hosts[2].to_string())
+        .await
+        .unwrap();
+    let b = ClusterStore::open(db.clone(), b, "test", &second)
+        .await
+        .unwrap();
+    let c = ClusterStore::open(db.clone(), c, "test", &third)
+        .await
+        .unwrap();
+    for (host, role) in hosts.into_iter().zip(["database", "server", "server"]) {
+        file_member(db, host, role).await;
+    }
+    let network = Arc::new(crate::cluster::link::tests::Network::default());
+    let a = FileHost::attach(lab.store.clone(), &hosts, &network);
+    let b = FileHost::attach(b, &hosts, &network);
+    let c = FileHost::attach(c, &hosts, &network);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !a.store.peers.as_ref().unwrap().connected(hosts[2]) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let key = location("direct");
+    let data: Bytes = (0..160_000_u32)
+        .map(|x| (x % 251) as u8)
+        .collect::<Vec<_>>()
+        .into();
+    let receipt = b.store.put(&key, data.clone().into()).await.unwrap();
+    let object = receipt.version.unwrap();
+    let strict = replication::confirmation_rule(None, true).unwrap();
+    strict.check(db, &object, None).await.unwrap();
+    assert_eq!(
+        c.store.get_range(&key, 31_000..76_000).await.unwrap(),
+        data.slice(31_000..76_000)
+    );
+    assert_eq!(
+        ClusterStore::removal_impact(db, hosts[1]).await.unwrap(),
+        (1, 0)
+    );
+    a.store.drain(hosts[1]).await.unwrap();
+    assert_eq!(
+        ClusterStore::removal_impact(db, hosts[1]).await.unwrap(),
+        (0, 0)
+    );
+
+    let copy = copies::Entity::find_by_id((object.clone(), hosts[2]))
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap();
+    fs::write(
+        c.store.copy_path(&object, &copy.attempt_id).unwrap(),
+        vec![0; data.len()],
+    )
+    .await
+    .unwrap();
+    assert!(c.store.scrub_next(&mut String::new()).await.unwrap());
+    let copy = copies::Entity::find_by_id((object.clone(), hosts[2]))
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(copy.state, "bad");
+    a.store.drain(hosts[1]).await.unwrap();
+    assert_eq!(
+        c.store.get(&key).await.unwrap().bytes().await.unwrap(),
+        data
+    );
+
+    // Role is read from the catalogue for each confirmation.
+    members::Entity::update_many()
+        .col_expr(members::Column::Role, Expr::value("server"))
+        .filter(members::Column::Id.eq(hosts[0]))
+        .exec(db)
+        .await
+        .unwrap();
+    members::Entity::update_many()
+        .col_expr(members::Column::Role, Expr::value("database"))
+        .filter(members::Column::Id.eq(hosts[2]))
+        .exec(db)
+        .await
+        .unwrap();
+    let changed = location("database-moved");
+    let object2 = b
+        .store
+        .put(&changed, Bytes::from_static(b"new primary host").into())
+        .await
+        .unwrap()
+        .version
+        .unwrap();
+    assert_eq!(
+        copies::Entity::find_by_id((object2, hosts[2]))
+            .one(db)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        DURABLE
+    );
+
+    let race = location("shared-name");
+    let create = || PutOptions::from(PutMode::Create);
+    let (one, two) = tokio::join!(
+        a.store
+            .put_opts(&race, Bytes::from_static(b"one").into(), create()),
+        b.store
+            .put_opts(&race, Bytes::from_static(b"two").into(), create()),
+    );
+    assert!(matches!(
+        (one, two),
+        (Ok(_), Err(Error::AlreadyExists { .. })) | (Err(Error::AlreadyExists { .. }), Ok(_))
+    ));
+
+    for key in [&key, &changed, &race] {
+        a.store.delete(key).await.unwrap();
+    }
+    for host in [&a, &b, &c] {
+        host.store.collect().await.unwrap();
+    }
+    for host in [&a, &b, &c] {
+        host.store.node.finish().await.unwrap();
+    }
+    members::Entity::delete_many()
+        .filter(members::Column::Id.is_in(hosts))
+        .exec(db)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn interrupted_and_invalid_replicas_cannot_confirm_and_each_retry_has_a_new_attempt() {
+    use crate::entities::cluster_nodes as members;
+    let lab = Lab::new().await;
+    let db = &lab.store.db;
+    let a = &lab.store;
+    let member = a.member + 1;
+    let node = Node::start(db.clone(), &member.to_string()).await.unwrap();
+    let b = ClusterStore::open(
+        db.clone(),
+        node,
+        "test",
+        &lab.dir.path().join("file-receiver"),
+    )
+    .await
+    .unwrap();
+    file_member(db, a.member, "database").await;
+    file_member(db, b.member, "server").await;
+    let key = location("receiver-faults");
+    let write = a.begin(&key).await.unwrap();
+    let bytes = Bytes::from_static(b"complete");
+    let body = stream::iter([Ok(bytes.clone())]).boxed();
+    let (size, hash) = a
+        .install_payload(&write.object, &write.copy, body, None)
+        .await
+        .unwrap();
+    a.durable(&write, size, hash.clone()).await.unwrap();
+    let strict = replication::confirmation_rule(None, true).unwrap();
+    assert!(strict.check(db, &write.object, None).await.is_err());
+    let rule = replication::confirmation_rule(Some(a.member), false).unwrap();
+    rule.check(db, &write.object, None).await.unwrap();
+    assert!(
+        replication::confirmation_rule(Some(b.member), false)
+            .unwrap()
+            .check(db, &write.object, None)
+            .await
+            .is_err()
+    );
+
+    let mut attempts = HashSet::new();
+    for payload in [
+        Err(fault("dropped stream")),
+        Ok(Bytes::from_static(b"short")),
+        Ok(Bytes::from_static(b"too many bytes")),
+        Ok(Bytes::from_static(b"mismatch")),
+        Ok(bytes.clone()),
+    ] {
+        let (copy, _) = a
+            .prepare_replica(&write.object, b.member, b.node.id(), &b.volume, false)
+            .await
+            .unwrap();
+        assert!(attempts.insert(copy.attempt_id.clone()));
+        assert!(
+            b.receive_attempt(&write.object, &copy.attempt_id, b.node.id(), &a.volume)
+                .await
+                .is_err()
+        );
+        assert!(
+            b.receive_attempt(&write.object, &copy.attempt_id, a.node.id(), &id())
+                .await
+                .is_err()
+        );
+        assert!(
+            b.receive_attempt(&write.object, &id(), a.node.id(), &a.volume)
+                .await
+                .is_err()
+        );
+        let (_, len, hash) = b
+            .receive_attempt(&write.object, &copy.attempt_id, a.node.id(), &a.volume)
+            .await
+            .unwrap();
+        let full = payload.as_ref().is_ok_and(|value| value == &bytes);
+        b.fail_writes
+            .store(full, std::sync::atomic::Ordering::Relaxed);
+        assert!(
+            b.install_replica(&copy, len, &hash, stream::iter([payload]).boxed())
+                .await
+                .is_err()
+        );
+        assert!(strict.check(db, &write.object, None).await.is_err());
+    }
+    b.fail_writes
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    let (copy, _) = a
+        .prepare_replica(&write.object, b.member, b.node.id(), &b.volume, false)
+        .await
+        .unwrap();
+    let (paused, waiting) = tokio::sync::oneshot::channel();
+    let (resume, resumed) = tokio::sync::oneshot::channel();
+    let task = {
+        let b = b.clone();
+        let hash = hash.clone();
+        let body = stream::once(async move {
+            paused.send(()).unwrap();
+            resumed.await.unwrap();
+            Ok(bytes)
+        })
+        .boxed();
+        tokio::spawn(async move { b.install_replica(&copy, size as u64, &hash, body).await })
+    };
+    waiting.await.unwrap();
+    leases::Entity::delete_by_id(format!("node.{}", b.node.id()))
+        .exec(db)
+        .await
+        .unwrap();
+    resume.send(()).unwrap();
+    assert!(task.await.unwrap().is_err());
+    assert!(strict.check(db, &write.object, None).await.is_err());
+
+    drop(write);
+    a.collect().await.unwrap();
+    // A removed member's old attempt remains precise even when it cannot clean its volume.
+    copies::Entity::delete_many()
+        .filter(copies::Column::NodeId.eq(member))
+        .exec(db)
+        .await
+        .unwrap();
+    a.collect().await.unwrap();
+    a.node.finish().await.unwrap();
+    members::Entity::delete_many()
+        .filter(members::Column::Id.is_in([a.member, member]))
+        .exec(db)
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn name_cas_ranges_multipart_and_exact_utf8_keys() {
     let lab = Lab::new().await;
@@ -153,6 +475,33 @@ async fn name_cas_ranges_multipart_and_exact_utf8_keys() {
 }
 
 #[tokio::test]
+async fn strict_confirmation_refuses_one_copy_without_replacing_the_old_name() {
+    let lab = Lab::new().await;
+    let store = &lab.store;
+    let key = location("confirmation-modes");
+    store
+        .put(&key, Bytes::from_static(b"kept").into())
+        .await
+        .unwrap();
+    store
+        .protected_database
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(
+        store
+            .put(&key, Bytes::from_static(b"discard").into())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        store.get(&key).await.unwrap().bytes().await.unwrap(),
+        "kept"
+    );
+    store.delete(&key).await.unwrap();
+    store.collect().await.unwrap();
+    store.node.finish().await.unwrap();
+}
+
+#[tokio::test]
 async fn restart_keeps_only_published_objects_at_each_crash_point() {
     let lab = Lab::new().await;
     let mut store = lab.store.clone();
@@ -189,7 +538,7 @@ async fn restart_keeps_only_published_objects_at_each_crash_point() {
         }
         if stage > 4 {
             store
-                .publish(&path, &attempt, PutMode::Overwrite)
+                .publish(&path, &attempt, PutMode::Overwrite, false)
                 .await
                 .unwrap();
         }
@@ -244,7 +593,7 @@ async fn paused_writer_and_failed_disk_leave_the_old_head_and_collect_exact_atte
     recovered.collect().await.unwrap();
     assert!(
         store
-            .publish(&path, &suspended, PutMode::Overwrite)
+            .publish(&path, &suspended, PutMode::Overwrite, false)
             .await
             .is_err()
     );
@@ -263,7 +612,7 @@ async fn paused_writer_and_failed_disk_leave_the_old_head_and_collect_exact_atte
         .store(true, std::sync::atomic::Ordering::Relaxed);
     assert!(
         recovered
-            .write(&path, &failed, PutMode::Overwrite, body)
+            .write(&path, &failed, PutMode::Overwrite, body, false)
             .await
             .is_err()
     );
@@ -287,14 +636,8 @@ struct Peer(std::sync::Mutex<Bytes>);
 
 #[async_trait::async_trait]
 impl PeerFiles for Peer {
-    async fn send(&self, _: &copies::Model, size: u64, sha256: &str, body: Body) -> Result<()> {
-        use futures::TryStreamExt;
-        let chunks: Vec<Bytes> = body.try_collect().await?;
-        let bytes = Bytes::from(chunks.concat());
-        assert_eq!(bytes.len() as u64, size);
-        assert_eq!(hex::encode(Sha256::digest(&bytes)), sha256);
-        *self.0.lock().unwrap() = bytes;
-        Ok(())
+    async fn replicate(&self, _: &str, _: i64, _: bool) -> Result<()> {
+        unreachable!()
     }
 
     async fn read(&self, _: &copies::Model, range: Range<u64>) -> Result<Body> {
@@ -305,6 +648,81 @@ impl PeerFiles for Peer {
             .slice(range.start as usize..range.end as usize);
         Ok(stream::iter([Ok(bytes)]).boxed())
     }
+
+    fn connected(&self, _: i64) -> bool {
+        true
+    }
+}
+
+#[derive(Debug, Default)]
+struct DroppedRange {
+    ranges: Mutex<Vec<(String, i64, Range<u64>)>>,
+}
+
+#[async_trait::async_trait]
+impl PeerFiles for DroppedRange {
+    async fn replicate(&self, _: &str, _: i64, _: bool) -> Result<()> {
+        unreachable!()
+    }
+
+    async fn read(&self, copy: &copies::Model, range: Range<u64>) -> Result<Body> {
+        let mut calls = self.ranges.lock().unwrap();
+        calls.push((copy.object_id.clone(), copy.node_id, range));
+        let chunks = if calls.len() == 1 {
+            vec![
+                Ok(Bytes::from_static(b"first")),
+                Err(fault("peer went away")),
+            ]
+        } else {
+            vec![Ok(Bytes::from_static(b"rest"))]
+        };
+        Ok(stream::iter(chunks).boxed())
+    }
+
+    fn connected(&self, _: i64) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn interrupted_remote_range_resumes_at_the_next_byte_of_the_same_object() {
+    use futures::TryStreamExt;
+    let object = id();
+    let copy = |node_id| copies::Model {
+        object_id: object.clone(),
+        node_id,
+        attempt_id: id(),
+        volume_id: id(),
+        writer_boot: String::new(),
+        state: DURABLE.into(),
+        created_at: 0,
+        created_by: 0,
+        updated_at: 0,
+        updated_by: 0,
+    };
+    let peers = Arc::new(DroppedRange::default());
+    let body = replication::read_remote(peers.clone(), [copy(2), copy(3)].into_iter(), 19..28)
+        .await
+        .unwrap();
+    assert_eq!(
+        body.try_collect::<Vec<_>>()
+            .await
+            .unwrap()
+            .concat()
+            .as_slice(),
+        b"firstrest"
+    );
+    assert_eq!(
+        *peers.ranges.lock().unwrap(),
+        [(object.clone(), 2, 19..28), (object.clone(), 3, 24..28),]
+    );
+
+    let peers = Arc::new(DroppedRange::default());
+    let mut body = replication::read_remote(peers, [copy(2)].into_iter(), 19..28)
+        .await
+        .unwrap();
+    assert_eq!(body.next().await.unwrap().unwrap(), "first");
+    assert!(body.next().await.unwrap().is_err());
 }
 
 #[tokio::test]
@@ -332,15 +750,7 @@ async fn can_read_exact_ranges_from_the_peer_interface() {
     ));
     copy.node_id = -store.member;
     copy.attempt_id = id();
-    let peer = Arc::new(Peer::default());
-    peer.send(
-        &copy,
-        5,
-        &hex::encode(Sha256::digest(&value)),
-        stream::iter([Ok(value)]).boxed(),
-    )
-    .await
-    .unwrap();
+    let peer = Arc::new(Peer(Mutex::new(value)));
     copies::Entity::insert(sea_orm::IntoActiveModel::into_active_model(copy.clone()))
         .exec(&store.db)
         .await
@@ -402,4 +812,241 @@ async fn two_servers_racing_for_a_name_leave_one_object_and_a_clear_answer() {
         assert_eq!(ready.len(), 1);
     }
     second.node.finish().await.unwrap();
+}
+
+#[tokio::test]
+async fn legacy_import_recovers_attempts_and_tombstones_without_resurrecting_names() {
+    let lab = Lab::new().await;
+    let local = object_store::local::LocalFileSystem::new_with_prefix(lab.dir.path()).unwrap();
+    let key = id();
+    let unchanged = Path::from(format!("assets/{key}/unchanged"));
+    let deleted = Path::from(format!("assets/{key}/deleted"));
+    let recreated = Path::from(format!("assets/{key}/recreated"));
+    for location in [&unchanged, &deleted, &recreated] {
+        local
+            .put(location, Bytes::from_static(b"legacy").into())
+            .await
+            .unwrap();
+    }
+
+    let store = lab.restart().await;
+    assert!(!store.import_complete());
+    assert_eq!(store.get_range(&unchanged, 1..4).await.unwrap(), "ega");
+    assert!(matches!(
+        store
+            .put_opts(
+                &unchanged,
+                Bytes::from_static(b"duplicate").into(),
+                PutMode::Create.into()
+            )
+            .await,
+        Err(Error::AlreadyExists { .. })
+    ));
+    let abandoned = store.begin(&unchanged).await.unwrap();
+    let partial = stream::iter([Ok(Bytes::from_static(b"leg")), Err(fault("interrupted"))]).boxed();
+    assert!(
+        store
+            .write(&unchanged, &abandoned, PutMode::Create, partial, true)
+            .await
+            .is_err()
+    );
+    drop(abandoned);
+    for stage in 0..3 {
+        let interrupted = store.begin(&unchanged).await.unwrap();
+        let work = store
+            .work_path(&interrupted.object, &interrupted.copy)
+            .unwrap();
+        let payload = work.join("payload");
+        let mut file = fs::File::create_new(&payload).await.unwrap();
+        file.write_all(b"legacy").await.unwrap();
+        file.sync_all().await.unwrap();
+        drop(file);
+        if stage >= 1 {
+            install_file(
+                &payload,
+                &store
+                    .copy_path(&interrupted.object, &interrupted.copy)
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+            remove_work(&work).await.unwrap();
+        }
+        if stage == 2 {
+            store
+                .durable(&interrupted, 6, hex::encode(Sha256::digest(b"legacy")))
+                .await
+                .unwrap();
+        }
+    }
+    store.delete(&deleted).await.unwrap();
+    store.delete(&recreated).await.unwrap();
+    store
+        .put_opts(
+            &recreated,
+            Bytes::from_static(b"new").into(),
+            PutMode::Create.into(),
+        )
+        .await
+        .unwrap();
+    store.node.finish().await.unwrap();
+
+    let store = lab.restart().await;
+    assert!(!store.import_complete());
+    assert!(matches!(
+        store.get(&deleted).await,
+        Err(Error::NotFound { .. })
+    ));
+    assert_eq!(
+        store.get(&recreated).await.unwrap().bytes().await.unwrap(),
+        "new"
+    );
+    let (first, second) = tokio::join!(
+        store.import_object(&unchanged),
+        store.import_object(&unchanged)
+    );
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(
+        store.get(&unchanged).await.unwrap().bytes().await.unwrap(),
+        "legacy"
+    );
+    store.node.finish().await.unwrap();
+
+    let store = lab.restart().await;
+    assert!(!store.import_complete());
+    store.import_pass(true).await.unwrap();
+    store.complete_import().await.unwrap();
+    assert!(store.import_complete());
+    store.node.finish().await.unwrap();
+
+    let store = lab.restart().await;
+    assert!(store.import_complete());
+    store.clear_tombstones().await.unwrap();
+    assert!(matches!(
+        store.get(&deleted).await,
+        Err(Error::NotFound { .. })
+    ));
+    assert_eq!(
+        store.get(&recreated).await.unwrap().bytes().await.unwrap(),
+        "new"
+    );
+    assert_eq!(
+        store.get(&unchanged).await.unwrap().bytes().await.unwrap(),
+        "legacy"
+    );
+    assert_eq!(
+        local.get(&deleted).await.unwrap().bytes().await.unwrap(),
+        "legacy"
+    );
+    for location in [&unchanged, &recreated] {
+        store.delete(location).await.unwrap();
+    }
+    store.collect().await.unwrap();
+    store.node.finish().await.unwrap();
+}
+
+#[tokio::test]
+async fn stale_importer_cannot_publish_after_tombstones_are_removed() {
+    let lab = Lab::new().await;
+    let local = object_store::local::LocalFileSystem::new_with_prefix(lab.dir.path()).unwrap();
+    let deleted = Path::from(format!("assets/{}/deleted", id()));
+    local
+        .put(&deleted, Bytes::from_static(b"legacy").into())
+        .await
+        .unwrap();
+    let store = lab.restart().await;
+    let stale = ClusterStore::open(store.db.clone(), store.node.clone(), "test", lab.dir.path())
+        .await
+        .unwrap();
+    let late = stale.begin(&deleted).await.unwrap();
+    store.delete(&deleted).await.unwrap();
+    store.import_pass(true).await.unwrap();
+    store.complete_import().await.unwrap();
+    store.clear_tombstones().await.unwrap();
+    let body = stream::iter([Ok(Bytes::from_static(b"legacy"))]).boxed();
+    assert!(matches!(
+        stale
+            .write(&deleted, &late, PutMode::Create, body, true)
+            .await,
+        Err(Error::AlreadyExists { .. })
+    ));
+    drop(late);
+    assert!(matches!(
+        store.get(&deleted).await,
+        Err(Error::NotFound { .. })
+    ));
+    store.collect().await.unwrap();
+    store.node.finish().await.unwrap();
+}
+
+#[tokio::test]
+async fn pending_import_checks_value_file_pairs_before_completion() {
+    let lab = Lab::new().await;
+    let local = object_store::local::LocalFileSystem::new_with_prefix(lab.dir.path()).unwrap();
+    let workspace = lab.store.member;
+    let id = crate::db::now();
+    let metadata = Path::from(format!("value-files/{workspace}/{id}/metadata.json"));
+    let content = Path::from(format!("value-files/{workspace}/{id}/content"));
+    let record = serde_json::json!({
+        "id": id.to_string(),
+        "url": format!("/api/workspaces/{workspace}/value-files/{id}"),
+        "name": "example",
+        "size": 3,
+        "content_type": "text/plain",
+        "resource": "settings",
+    });
+    local
+        .put(&metadata, serde_json::to_vec(&record).unwrap().into())
+        .await
+        .unwrap();
+    let store = lab.restart().await;
+    assert!(store.import_pass(true).await.is_err());
+    assert!(!store.import_complete());
+    let workspace_text = workspace.to_string();
+    let id_text = id.to_string();
+    assert!(
+        store
+            .validate_attachment_head(
+                &metadata,
+                &workspace_text,
+                &id_text,
+                Some(("settings", &record))
+            )
+            .await
+            .is_err()
+    );
+    // A caller can finish a value-file upload while the frozen tree is scanned.
+    store
+        .put(&content, Bytes::from_static(b"new").into())
+        .await
+        .unwrap();
+    store.import_pass(true).await.unwrap();
+    store
+        .validate_attachment_head(
+            &metadata,
+            &workspace_text,
+            &id_text,
+            Some(("settings", &record)),
+        )
+        .await
+        .unwrap();
+    assert!(
+        store
+            .validate_attachment_head(
+                &metadata,
+                &workspace_text,
+                &id_text,
+                Some(("dictionaries", &record))
+            )
+            .await
+            .is_err()
+    );
+    store.complete_import().await.unwrap();
+    assert!(store.import_complete());
+    for location in [&metadata, &content] {
+        store.delete(location).await.unwrap();
+    }
+    store.collect().await.unwrap();
+    store.node.finish().await.unwrap();
 }

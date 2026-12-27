@@ -108,7 +108,7 @@ impl AsyncWrite for MemoryStream {
 type Calls = mpsc::Sender<(String, Stream)>;
 
 #[derive(Default)]
-pub(in crate::cluster) struct Network {
+pub(crate) struct Network {
     endpoints: Mutex<HashMap<String, (String, Calls)>>,
     wires: Mutex<Vec<(String, String, Arc<Wire>)>>,
     paused: AtomicBool,
@@ -183,11 +183,7 @@ fn identity(id: &str) -> (Identity, watch::Sender<bool>) {
 }
 
 impl Network {
-    pub(in crate::cluster) fn connector(
-        self: &Arc<Self>,
-        member: &str,
-        id: &str,
-    ) -> Arc<dyn Connector> {
+    pub(crate) fn connector(self: &Arc<Self>, member: &str, id: &str) -> Arc<dyn Connector> {
         let (incoming, receive) = mpsc::channel(512);
         lock(&self.endpoints).insert(member.into(), (id.into(), incoming));
         Arc::new(InMemory {

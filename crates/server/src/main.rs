@@ -251,7 +251,7 @@ async fn main() -> anyhow::Result<()> {
         std::env::var("FERRY_MASTER_KEY").is_ok_and(|key| !key.is_empty()),
     )?;
     anyhow::ensure!(
-        !artifact_store::cluster_selected() || (cfg.cluster_link.is_some() && !cfg.standby),
+        !artifact_store::cluster_selected() || cfg.cluster_link.is_some(),
         "cluster file storage requires Direct"
     );
     node::configure(
@@ -308,7 +308,7 @@ async fn main() -> anyhow::Result<()> {
         cfg.nats_url.as_deref().filter(|url| !url.is_empty()),
         &cfg.cluster_link,
     ) {
-        (_, Some(directory)) if !cfg.standby => {
+        (_, Some(directory)) => {
             let member = cfg
                 .cluster_member
                 .as_deref()
@@ -347,7 +347,20 @@ async fn main() -> anyhow::Result<()> {
     };
     if artifact_store::cluster_selected() {
         let opened = match &cluster {
-            Some(cluster) => cluster.file_store(&cfg.data_dir).await.map(|_| ()),
+            Some(cluster) => {
+                async {
+                    if !cfg.standby {
+                        members::require_file_activation(
+                            &db,
+                            cfg.cluster_member.as_deref().unwrap(),
+                        )
+                        .await
+                        .map_err(|error| anyhow::anyhow!("{}", error.1))?;
+                    }
+                    cluster.file_store(&cfg.data_dir).await.map(|_| ())
+                }
+                .await
+            }
             None => Err(anyhow::anyhow!("cluster file storage requires Direct")),
         };
         if let Err(error) = opened {
@@ -382,6 +395,14 @@ async fn main() -> anyhow::Result<()> {
         ids: worker.generator.clone(),
     });
 
+    if let Some(files) = s
+        .cluster
+        .as_ref()
+        .and_then(|cluster| cluster.stored_files())
+    {
+        files.start_import(&s);
+    }
+
     if cfg.standby {
         // Counts as a live node that gets no work.
         s.scheduler.stop_claiming();
@@ -410,6 +431,9 @@ async fn main() -> anyhow::Result<()> {
         monitor_writer.await?;
         let _ = heartbeat_stop.send(true);
         let heartbeat_result = heartbeat_task.await;
+        if let Some(cluster) = &s.cluster {
+            cluster.finish().await?;
+        }
         worker.release(&s.db).await?;
         s.db.clone().close().await?;
         heartbeat_result?;

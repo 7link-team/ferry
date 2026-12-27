@@ -32,6 +32,33 @@ struct Metadata {
     resource: String,
 }
 
+impl Metadata {
+    fn matches_reference(&self, kind: &str, item: &Value) -> bool {
+        self.resource == kind
+            && item.get("url").and_then(Value::as_str) == Some(self.url.as_str())
+            && item.get("size").and_then(Value::as_u64) == Some(self.size as u64)
+            && item.get("content_type").and_then(Value::as_str) == Some(self.content_type.as_str())
+            && item.get("name").and_then(Value::as_str) == Some(self.name.as_str())
+    }
+}
+
+pub(crate) fn imported_attachment_length(
+    bytes: &[u8],
+    workspace: &str,
+    id: &str,
+    reference: Option<(&str, &Value)>,
+) -> anyhow::Result<i64> {
+    let metadata: Metadata = serde_json::from_slice(bytes)?;
+    anyhow::ensure!(
+        metadata.id.to_string() == id
+            && metadata.url == format!("/api/workspaces/{workspace}/value-files/{id}")
+            && resource(&metadata.resource).is_ok()
+            && reference.is_none_or(|(kind, item)| metadata.matches_reference(kind, item)),
+        "legacy attachment metadata does not match its storage key"
+    );
+    Ok(i64::try_from(metadata.size)?)
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route(
@@ -272,12 +299,7 @@ pub async fn validate_references(
                 )
             })?;
         let meta = metadata(s, conn, workspace, id).await?;
-        if meta.resource != kind
-            || item.get("url").and_then(Value::as_str) != Some(meta.url.as_str())
-            || item.get("size").and_then(Value::as_u64) != Some(meta.size as u64)
-            || item.get("content_type").and_then(Value::as_str) != Some(meta.content_type.as_str())
-            || item.get("name").and_then(Value::as_str) != Some(meta.name.as_str())
-        {
+        if !meta.matches_reference(kind, item) {
             return Err(ApiError::localized(
                 StatusCode::BAD_REQUEST,
                 crate::i18n::Message::new("files.metadataMismatch"),

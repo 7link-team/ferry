@@ -96,9 +96,11 @@ impl Lab {
 impl Host {
     fn serve(&mut self, database: SocketAddr) {
         let (gate, open) = watch::channel(Some(database));
+        let server = Arc::new(Upstream::fixed(database, &self.store));
         let offer = Offer {
             store: self.store.clone(),
-            server: Arc::new(Upstream::fixed(database, &self.store)),
+            server: server.clone(),
+            local_server: server,
             database: open,
             links: self.links.clone(),
         };

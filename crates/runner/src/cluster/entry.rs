@@ -1,5 +1,5 @@
-//! The host's web entry: ends TLS and hands every request to the server on
-//! this host. HTTP/1.1 on both sides, so that upgrades and streamed bodies
+//! The host's web entry: ends TLS and hands requests to a ready server.
+//! HTTP/1.1 on both sides, so that upgrades and streamed bodies
 //! pass through as they are.
 
 use super::{
@@ -60,6 +60,10 @@ enum Way {
         known: Mutex<Option<SocketAddr>>,
     },
     Remote(Arc<Peers>),
+    Web {
+        local: Arc<Upstream>,
+        peers: Arc<Peers>,
+    },
 }
 
 /// An answer of the server that is not the one hoped for.
@@ -86,6 +90,10 @@ impl Upstream {
         Self::by(Way::Remote(peers), store)
     }
 
+    pub(super) fn web(local: Arc<Self>, peers: Arc<Peers>, store: &Store) -> Self {
+        Self::by(Way::Web { local, peers }, store)
+    }
+
     #[cfg(test)]
     pub(super) fn fixed(address: SocketAddr, store: &Store) -> Self {
         let lookup = move || -> BoxFuture<'static, _> { Box::pin(async move { Ok(address) }) };
@@ -98,9 +106,25 @@ impl Upstream {
     }
 
     pub(super) async fn connect(&self) -> anyhow::Result<Box<dyn Io>> {
-        let (lookup, known) = match &self.way {
-            Way::Remote(peers) => return Ok(Box::new(peers.dial(Purpose::Server).await?)),
-            Way::Local { lookup, known } => (lookup, known),
+        match &self.way {
+            Way::Remote(peers) => Ok(Box::new(peers.dial(Purpose::Server).await?)),
+            Way::Local { .. } => self.connect_local().await,
+            Way::Web { local, peers } => {
+                anyhow::ensure!(
+                    !peers.removed() && !peers.store().get().removed,
+                    "此主机已被移出集群"
+                );
+                match local.connect_ready().await {
+                    Ok(stream) => Ok(stream),
+                    Err(_) => Ok(Box::new(peers.dial_web().await?)),
+                }
+            }
+        }
+    }
+
+    async fn connect_local(&self) -> anyhow::Result<Box<dyn Io>> {
+        let Way::Local { lookup, known } = &self.way else {
+            anyhow::bail!("本机服务端未配置");
         };
         let address = *known.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(address) = address
@@ -112,6 +136,20 @@ impl Upstream {
         let stream = open(address).await?;
         *known.lock().unwrap_or_else(|e| e.into_inner()) = Some(address);
         Ok(Box::new(stream))
+    }
+
+    pub(super) async fn connect_ready(&self) -> anyhow::Result<Box<dyn Io>> {
+        tokio::time::timeout(CONNECT, async {
+            let mut sender = speak(self.connect_local().await?).await?;
+            let request = Request::get("/api/ready")
+                .header(header::HOST, "localhost")
+                .body(Full::<Bytes>::default())?;
+            let response = sender.send_request(request).await?;
+            anyhow::ensure!(response.status().is_success(), "本机服务端尚未就绪");
+            self.connect_local().await
+        })
+        .await
+        .context("本机服务端没有回应")?
     }
 
     /// What anybody may ask the server.

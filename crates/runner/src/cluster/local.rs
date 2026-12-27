@@ -69,6 +69,9 @@ enum Command {
     Remove {
         /// The member's ID, as `status` shows it.
         node: String,
+        /// Confirm the exact number of files permanently lost with this host.
+        #[arg(long)]
+        confirm_lost: Option<u64>,
     },
     /// Renew this host's certificate now. It is renewed by itself in time; a
     /// cluster that was shut down for longer needs the recovery file.
@@ -98,6 +101,7 @@ enum Action {
     },
     Remove {
         id: String,
+        confirm_lost: Option<u64>,
     },
     Renew {
         recovery: Option<Recovery>,
@@ -144,7 +148,10 @@ pub(crate) fn dispatch() -> anyhow::Result<()> {
             return start(&cli.name, state_dir, &arguments, how);
         }
         Command::Token { minutes } => return token(&directory(&state_dir), minutes),
-        Command::Remove { node } => Action::Remove { id: node },
+        Command::Remove { node, confirm_lost } => Action::Remove {
+            id: node,
+            confirm_lost,
+        },
         Command::RenewCertificates { recovery } => {
             return renew(&directory(&state_dir), recovery.as_deref());
         }
@@ -420,7 +427,7 @@ fn show_paths(node: &NodeStatus) {
     for member in &node.members {
         let role = match member.role {
             MemberRole::Database => "数据库与服务端",
-            MemberRole::Server => "备用服务端",
+            MemberRole::Server => "服务端",
         };
         let online = if member.online { "在线" } else { "离线" };
         println!("  {}（{}，{role}，{online}）", member.name, member.id);
@@ -525,7 +532,7 @@ async fn manage(cluster: &super::Cluster, action: Action) -> anyhow::Result<Opti
     let running = cluster.running.get().context("此主机不是集群节点")?;
     match action {
         Action::Token { minutes } => return running.token(minutes).await.map(Some),
-        Action::Remove { id } => running.remove(&id).await?,
+        Action::Remove { id, confirm_lost } => running.remove(&id, confirm_lost).await?,
         Action::Renew { recovery } => running.renew(recovery.as_ref()).await?,
         Action::Redeploy => running.redeploy(),
         Action::Status | Action::Resume | Action::Rollback => {}
@@ -593,6 +600,8 @@ mod tests {
                 valid_until: 0,
                 members: vec![],
                 setup_required,
+                activation: Health::Ready,
+                files: None,
             }),
             problem: None,
             token: None,

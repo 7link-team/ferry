@@ -1,5 +1,6 @@
 //! Server-to-server transport over streams authenticated by the local node program.
 mod control;
+mod files;
 mod session;
 mod transport;
 
@@ -310,6 +311,7 @@ struct State {
     handler: Arc<Mutex<Option<Arc<Handler>>>>,
     jobs: mpsc::Sender<Job>,
     sessions: Arc<Sessions>,
+    files: files::Files,
     revocations: Subscribers<String, Revocation>,
     dispatches: Subscribers<i64, Bytes>,
     wakes: Subscribers<(), (i64, WakeKind)>,
@@ -449,6 +451,7 @@ impl Link {
             handler: Arc::default(),
             jobs: send,
             sessions: Arc::default(),
+            files: files::Files::default(),
             revocations: Subscribers::default(),
             dispatches: Subscribers::default(),
             wakes: Subscribers::default(),
@@ -787,6 +790,11 @@ async fn accept_peer(state: &Arc<State>, peer: &Arc<Peer>, mut stream: Stream) -
     state.check()?;
     match hello.purpose {
         Purpose::Control => control::run(state, peer, stream, hello.node, skew).await,
+        Purpose::File {
+            write,
+            repair,
+            volume,
+        } => files::accept(state, peer, stream, &hello.node, write, repair, &volume).await,
         Purpose::Session { id, host, fence } => {
             session::accept(state, peer, stream, &id, &host, &fence).await
         }
@@ -901,4 +909,4 @@ async fn send_reply(state: &State, remote: Serving, result: Result<Bytes>) {
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(crate) mod tests;

@@ -40,7 +40,7 @@ impl Place {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemberRole {
-    /// Has the database, and the server that does the work.
+    /// Has the database.
     Database,
     Server,
 }
@@ -216,6 +216,27 @@ pub enum Synced {
     Members(Members),
     /// This host is not a member any more.
     Removed,
+}
+
+/// Grant a standby server permission to take work or report how its plan applied.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActivationRequest {
+    pub id: String,
+    pub ready: Option<bool>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActivationReply {
+    pub allowed: bool,
+    pub reason: Option<String>,
+    pub files: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoveRequest {
+    pub id: String,
+    pub confirm_lost: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

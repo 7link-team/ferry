@@ -62,6 +62,8 @@ pub(super) enum Purpose {
     Enroll,
     /// To the server that does the work.
     Server,
+    /// Fallback web traffic to a ready server on this host.
+    Web,
     Database,
     /// Between two servers, also of hosts without a database.
     Link,
@@ -70,12 +72,19 @@ pub(super) enum Purpose {
 }
 
 impl Purpose {
-    pub(super) const MEMBERS: [Self; 4] = [Self::Server, Self::Database, Self::Check, Self::Link];
+    pub(super) const MEMBERS: [Self; 5] = [
+        Self::Server,
+        Self::Database,
+        Self::Check,
+        Self::Link,
+        Self::Web,
+    ];
 
     pub(super) fn name(self) -> &'static [u8] {
         match self {
             Self::Enroll => b"ferry-enroll",
             Self::Server => b"ferry-server",
+            Self::Web => b"ferry-web",
             Self::Database => b"ferry-database",
             Self::Link => b"ferry-link",
             Self::Check => b"ferry-check",
@@ -86,8 +95,10 @@ impl Purpose {
 /// What this host lets the other members use.
 pub(super) struct Offer {
     pub(super) store: Arc<Store>,
-    /// The server that does the work, wherever it is.
+    /// The server that answers membership requests.
     pub(super) server: Arc<Upstream>,
+    /// The server on this host.
+    pub(super) local_server: Arc<Upstream>,
     /// This host's own database; never opens if there is none.
     pub(super) database: Gate,
     pub(super) links: Arc<link::Links>,
@@ -177,7 +188,12 @@ async fn answer(
                 stream.shutdown().await?;
                 Ok(())
             }
-            // Passing on what belongs to a third host would hide a dead path.
+            Purpose::Web => {
+                let mut server = offer.local_server.connect_ready().await?;
+                stream.write_all(&WELCOME).await?;
+                tokio::io::copy_bidirectional(&mut stream, &mut server).await?;
+                Ok(())
+            }
             _ if !own => bail!("本机没有数据库，也不处理请求"),
             Purpose::Server => {
                 let mut server = offer.server.connect().await?;
@@ -288,6 +304,24 @@ impl Peers {
             .await
     }
 
+    pub(super) async fn dial_web(&self) -> anyhow::Result<Stream> {
+        let members = self.store.members().borrow().clone();
+        let own = self.store.get().id;
+        // The database server is available during the initial standby phase.
+        let mut candidates: Vec<_> = members
+            .active
+            .iter()
+            .filter(|member| member.id != own)
+            .collect();
+        candidates.sort_by_key(|member| member.role != MemberRole::Database);
+        for member in candidates {
+            if let Ok(stream) = self.dial_member(member, Purpose::Web).await {
+                return Ok(stream);
+            }
+        }
+        bail!("没有就绪的集群服务端")
+    }
+
     pub(super) async fn dial_member(
         &self,
         member: &Member,
@@ -326,11 +360,15 @@ impl Peers {
             let stream = TcpStream::connect(address).await?;
             stream.set_nodelay(true)?;
             // Not just any member: the address must still be that of this one.
-            anyhow::Ok(
-                TlsConnector::from(Arc::new(config))
-                    .connect(name, stream)
-                    .await?,
-            )
+            let mut stream = TlsConnector::from(Arc::new(config))
+                .connect(name, stream)
+                .await?;
+            if purpose == Purpose::Web {
+                let mut answer = [0; WELCOME.len()];
+                stream.read_exact(&mut answer).await?;
+                ensure!(answer == WELCOME, "服务端尚未就绪");
+            }
+            anyhow::Ok(stream)
         };
         tokio::time::timeout(REACH, connecting)
             .await
