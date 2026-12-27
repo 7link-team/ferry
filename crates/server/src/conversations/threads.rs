@@ -96,6 +96,7 @@ pub(super) async fn record(
 
 async fn record_in(s: &AppState, turn: &turns::Model, recorded: Recorded) -> Result<()> {
     let tx = crate::variables::transaction(s, turn.workspace_id.into()).await?;
+    Box::pin(admission::dispatch(&tx, turn)).await?;
     let Some(link) = links::Entity::find_by_id(turn.id).one(&tx).await? else {
         return Ok(());
     };
@@ -141,6 +142,8 @@ async fn record_in(s: &AppState, turn: &turns::Model, recorded: Recorded) -> Res
     )
     .await?;
     tx.commit().await?;
+    s.wake_conversation(turn.conversation_id, WakeKind::State)
+        .await;
     Ok(())
 }
 
@@ -239,6 +242,16 @@ pub async fn sweep(s: &AppState) -> Result<usize> {
         if claimed.rows_affected != 1 {
             continue;
         }
+        if Box::pin(admission::managed(&tx, link.conversation_id)).await? {
+            let original = turns::Entity::find_by_id(link.turn_id)
+                .filter(turns::Column::ConversationId.eq(link.conversation_id))
+                .one(&tx)
+                .await?
+                .ok_or_else(conflict)?;
+            if Box::pin(admission::dispatch(&tx, &original)).await.is_err() {
+                continue;
+            }
+        }
         let owner = conversations::Entity::find_by_id(link.conversation_id)
             .one(&tx)
             .await?
@@ -309,6 +322,8 @@ pub async fn sweep(s: &AppState) -> Result<usize> {
             .await?;
         }
         tx.commit().await?;
+        s.wake_conversation(link.conversation_id, WakeKind::State)
+            .await;
         reported += 1;
     }
     Ok(reported)

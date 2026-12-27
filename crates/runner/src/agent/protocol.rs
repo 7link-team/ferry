@@ -2,12 +2,21 @@
 //! Codex: https://developers.openai.com/codex/app-server/
 use anyhow::{Result, bail, ensure};
 use ferry_protocol::agent::{
-    Event, FailureCause, Input, Outcome, Permission, Request, Runtime, ToolOutput, Usage,
+    Event, FailureCause, Input, NativeQuestions, Outcome, Permission, QuestionAnswer, Request,
+    Runtime, ToolOutput, Usage,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
 mod acp;
+mod claude_text;
 mod pi;
+mod usage_reset;
+
+pub(super) use usage_reset::{fixed_offset, unix_seconds};
+#[cfg(test)]
+pub(super) fn claude_line_reset(text: &str, now: u64) -> Option<u64> {
+    usage_reset::claude_line(text, now)?.1
+}
 
 /// CLIs driven through the Agent Client Protocol.
 /// JSON-RPC ids at and above this are steering requests, never lifecycle ones.
@@ -40,11 +49,87 @@ pub(super) struct Step {
     pub writes: Vec<Value>,
     pub events: Vec<Event>,
     pub done: Option<Outcome>,
+    pub retry_startup: bool,
+}
+
+/// The CLI replaced earlier content by a summary. A step like any other, so
+/// older servers and pages show it too.
+fn compaction(id: &str, before: Option<u64>, after: Option<u64>) -> Event {
+    Event::Tool {
+        item_id: id.into(),
+        name: "compaction".into(),
+        input: before.map(|before| json!({"before": before, "after": after})),
+        state: "finished".into(),
+        duration_ms: None,
+        output: None,
+        parent_item_id: None,
+    }
+}
+
+struct CodexChild {
+    spawn: String,
+    turn: Option<String>,
+    ended: bool,
+    // Legacy collab calls have their own completion events.
+    name: Option<String>,
+    parent: Option<String>,
+}
+
+impl CodexChild {
+    fn activity(&self, state: &str) -> Option<Event> {
+        Some(Event::Tool {
+            item_id: self.spawn.clone(),
+            name: "Agent".into(),
+            input: Some(json!({"subagent_type": self.name.as_ref()?})),
+            parent_item_id: self.parent.clone(),
+            state: state.into(),
+            duration_ms: None,
+            output: None,
+        })
+    }
 }
 
 struct Pending {
     native_id: Value,
     input: Value,
+    question: Option<(String, NativeQuestions)>,
+}
+
+fn claude_question_response(
+    pending: &Pending,
+    tool_use_id: &str,
+    questions: &NativeQuestions,
+    replies: &[QuestionAnswer],
+) -> Value {
+    let mut answers = serde_json::Map::new();
+    for (question, reply) in questions.questions.iter().zip(replies) {
+        let text = reply.text.trim();
+        let selected = reply
+            .options
+            .iter()
+            .map(|&index| question.options[index].label.as_str());
+        if reply.options.is_empty() && text.is_empty() {
+            continue;
+        }
+        let answer = if question.multi_select {
+            json!(
+                selected
+                    .chain((!text.is_empty()).then_some(text))
+                    .collect::<Vec<_>>()
+            )
+        } else {
+            json!(if text.is_empty() {
+                selected.into_iter().next().unwrap()
+            } else {
+                text
+            })
+        };
+        answers.insert(question.question.clone(), answer);
+    }
+    let mut input = pending.input.clone();
+    input["answers"] = Value::Object(answers);
+    json!({"type":"control_response","response":{"subtype":"success",
+        "request_id":pending.native_id,"response":{"behavior":"allow","updatedInput":input,"toolUseID":tool_use_id}}})
 }
 
 pub(super) struct Protocol {
@@ -55,10 +140,11 @@ pub(super) struct Protocol {
     ready: bool,
     pending: HashMap<String, Pending>,
     streamed: HashMap<String, String>,
+    claude_text: claude_text::TextBlocks,
     /// Tools in flight: when each started and its name, for completion events.
     started: HashMap<String, (std::time::Instant, String)>,
-    /// Codex sub-agent threads, each mapped to the collab call that spawned it.
-    codex_children: HashMap<String, String>,
+    /// Codex sub-agent threads, each mapped to the call that spawned it.
+    codex_children: HashMap<String, CodexChild>,
     /// Thinking blocks seen so far: each becomes its own step.
     thoughts: u64,
     next_steer: u64,
@@ -67,8 +153,21 @@ pub(super) struct Protocol {
     usage: Option<Usage>,
     /// Why the turn failed, once the runtime reported it.
     pub(super) cause: Option<FailureCause>,
+    resets_at: Option<u64>,
+    codex_reset: Option<u64>,
+    codex_credits_depleted: bool,
+    pub(super) codex_clock_offset: Option<i64>,
+    claude_rejections: HashMap<&'static str, Option<u64>>,
+    claude_pending_limit: Option<(String, Value)>,
+    claude_failure_line: Option<(Option<String>, Option<u64>)>,
+    startup_retries: u8,
+    claude_failure: Option<FailureCause>,
+    claude_subagent_failed: bool,
+    claude_gateway: bool,
     /// Prompt size of Claude's latest main-thread request.
     claude_context: Option<u64>,
+    /// The model of that request: sub-agents may use others with other limits.
+    claude_model: String,
     /// A new invocation gets a distinct token namespace, even if native ids repeat.
     scope: String,
     next_request: u64,
@@ -80,6 +179,7 @@ pub(super) struct Protocol {
 
 impl Protocol {
     pub fn new(request: Request, scope: String) -> Self {
+        let claude_gateway = request.provider.is_some();
         Self {
             mcp_server: None,
             request,
@@ -88,6 +188,7 @@ impl Protocol {
             ready: false,
             pending: HashMap::new(),
             streamed: HashMap::new(),
+            claude_text: claude_text::TextBlocks::default(),
             started: HashMap::new(),
             codex_children: HashMap::new(),
             thoughts: 0,
@@ -95,7 +196,19 @@ impl Protocol {
             held: Vec::new(),
             usage: None,
             cause: None,
+            resets_at: None,
+            codex_reset: None,
+            codex_credits_depleted: false,
+            codex_clock_offset: None,
+            claude_rejections: HashMap::new(),
+            claude_pending_limit: None,
+            claude_failure_line: None,
+            startup_retries: 0,
+            claude_failure: None,
+            claude_subagent_failed: false,
+            claude_gateway,
             claude_context: None,
+            claude_model: String::new(),
             scope,
             next_request: 0,
             acp_tools: HashMap::new(),
@@ -125,6 +238,121 @@ impl Protocol {
         self.usage.clone()
     }
 
+    pub(super) fn usage_reset(&self) -> Option<u64> {
+        if self.cause != Some(FailureCause::UsageLimit) {
+            return None;
+        }
+        usage_reset::future(self.resets_at?, unix_seconds())
+    }
+
+    fn record_claude_rejection(&mut self, info: &Value) {
+        let meter = match info["rateLimitType"].as_str() {
+            Some("five_hour") => "five_hour",
+            Some("seven_day") => "seven_day",
+            Some("seven_day_overage_included") => "seven_day_overage_included",
+            Some("seven_day_opus") => "seven_day_opus",
+            Some("seven_day_sonnet") => "seven_day_sonnet",
+            Some("overage") => "overage",
+            _ => "",
+        };
+        let overage = matches!(
+            info["overageStatus"].as_str(),
+            Some("allowed" | "allowed_warning")
+        ) || info["isUsingOverage"] == true
+            || info["overageInUse"] == true;
+        match info["status"].as_str() {
+            Some("rejected") if !overage => {
+                let reset = (!meter.is_empty())
+                    .then(|| usage_reset::future(info["resetsAt"].as_u64()?, unix_seconds()))
+                    .flatten();
+                self.claude_rejections.insert(meter, reset);
+            }
+            Some("allowed" | "allowed_warning" | "rejected") if !meter.is_empty() => {
+                self.claude_rejections.remove(meter);
+            }
+            _ => {}
+        }
+    }
+
+    fn claude_reset(&self, line: Option<&(Option<String>, Option<u64>)>) -> Option<u64> {
+        if let Some(meter) = line.and_then(|(meter, _)| meter.as_deref()) {
+            return self
+                .claude_rejections
+                .get(meter)
+                .copied()
+                .flatten()
+                .or_else(|| line.and_then(|(_, reset)| *reset));
+        }
+        match self.claude_rejections.len() {
+            0 => line.and_then(|(_, reset)| *reset),
+            1 => self.claude_rejections.values().next().copied().flatten(),
+            _ => None,
+        }
+    }
+
+    fn finish_codex_failure(&mut self, error: &Value, current_turn: bool) {
+        self.cause = Some(codex_cause(error));
+        if self.cause != Some(FailureCause::UsageLimit) {
+            return;
+        }
+        let info = &error["codexErrorInfo"];
+        // The account snapshot explains this typed quota error, not a general 429.
+        if info != "usageLimitExceeded"
+            && !info.as_object().is_some_and(|fields| {
+                fields.len() == 1 && fields.contains_key("usageLimitExceeded")
+            })
+        {
+            return;
+        }
+        if !current_turn || self.codex_credits_depleted {
+            return;
+        }
+        let now = unix_seconds();
+        self.resets_at = self
+            .codex_clock_offset
+            .and_then(|offset| usage_reset::codex_error_reset(error, now, offset))
+            .or(self.codex_reset);
+    }
+
+    pub(super) fn answers_handshake(&self, value: &Value) -> bool {
+        match self.request.runtime {
+            Runtime::Claude => {
+                value["type"] == "control_response"
+                    && value["response"]["request_id"] == "initialize"
+            }
+            Runtime::Pi => value["type"] == "response" && value["id"] == "initialize",
+            _ => value.get("method").is_none() && value["id"] == 0,
+        }
+    }
+
+    pub(super) fn trace_kind(&self, value: &Value) -> String {
+        if self.request.runtime == Runtime::Claude {
+            return match value["type"].as_str() {
+                Some(
+                    kind @ ("system" | "assistant" | "user" | "result" | "control_response"
+                    | "control_request"),
+                ) => kind,
+                _ => "message",
+            }
+            .into();
+        }
+        value["method"]
+            .as_str()
+            .or(value["type"].as_str())
+            .unwrap_or(if value.get("id").is_some() {
+                "response"
+            } else {
+                "message"
+            })
+            .chars()
+            .take(60)
+            .collect()
+    }
+
+    pub(super) fn codex_prompt_pending(&self) -> bool {
+        self.request.runtime == Runtime::Codex && self.session.is_some() && self.turn.is_none()
+    }
+
     pub fn receive(&mut self, value: Value) -> Result<Step> {
         let mut step = self.dispatch(value)?;
         // Hand over steers held until the CLI was ready for them.
@@ -148,18 +376,37 @@ impl Protocol {
         }
     }
 
+    pub(super) fn stale_codex_decision(&self, request_id: &str) -> bool {
+        self.request.runtime == Runtime::Codex && !self.pending.contains_key(request_id)
+    }
+
     pub fn input(&mut self, input: Input) -> Result<Step> {
         let (request_id, allow) = match input {
             Input::Decision { request_id, allow } => (request_id, allow),
+            Input::QuestionAnswer {
+                request_id,
+                answers,
+            } => {
+                return self.answer_claude_question(request_id, answers);
+            }
             Input::Steer { text } => return self.steer(text),
             _ => bail!("cancel is handled by the process owner"),
         };
+        ensure!(
+            !self
+                .pending
+                .get(&request_id)
+                .is_some_and(|p| p.question.is_some()),
+            "native questions require a human answer"
+        );
         let pending = self
             .pending
             .remove(&request_id)
             .ok_or_else(|| anyhow::anyhow!("unknown or expired approval request"))?;
         let response = match self.request.runtime {
             Runtime::Codex => {
+                // "cancel" would also interrupt the turn. Codex accepts "decline"
+                // even when availableDecisions does not list it.
                 json!({"id":pending.native_id,"result":{"decision":if allow {"accept"} else {"decline"}}})
             }
             Runtime::Claude => json!({"type":"control_response","response":{"subtype":"success",
@@ -213,13 +460,77 @@ impl Protocol {
             Pending {
                 native_id,
                 input: input.clone(),
+                question: None,
             },
         );
+        let parent_item_id = self.codex_parent(&input);
+        let mut input = input;
+        if parent_item_id.is_some()
+            && let Some(fields) = input.as_object_mut()
+        {
+            // The server can only redact the main session's id, not a child's.
+            fields.remove("threadId");
+            fields.remove("turnId");
+        }
         Ok(Step {
             events: vec![Event::Approval {
+                parent_item_id,
                 request_id,
                 tool: tool.into(),
                 input,
+            }],
+            ..Step::default()
+        })
+    }
+
+    fn ask_claude_question(&mut self, id: &str, request: &Value) -> Result<Step> {
+        ensure!(
+            self.request.native_questions,
+            "structured user input is not supported yet for this turn; Claude AskUserQuestion requires a live conversation with a human owner and a compatible server"
+        );
+        let tool_use_id = request["tool_use_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("Claude question has no tool-use ID"))?;
+        let input = request["input"].clone();
+        let questions: NativeQuestions = serde_json::from_value(input.clone())
+            .map_err(|_| anyhow::anyhow!("invalid Claude questions"))?;
+        ensure!(questions.valid(), "invalid Claude questions");
+        let mut step = self.approval(json!(id), "ferry_ask_user", input)?;
+        let Event::Approval {
+            request_id, input, ..
+        } = &mut step.events[0]
+        else {
+            unreachable!("approval creates an approval event");
+        };
+        *input = serde_json::to_value(&questions)?;
+        self.pending.get_mut(request_id).unwrap().question = Some((tool_use_id.into(), questions));
+        Ok(step)
+    }
+
+    fn answer_claude_question(
+        &mut self,
+        request_id: String,
+        answers: Vec<QuestionAnswer>,
+    ) -> Result<Step> {
+        let Some(pending) = self.pending.get(&request_id) else {
+            // An answer can cross a native withdrawal in flight.
+            return Ok(Step::default());
+        };
+        let Some((tool_use_id, questions)) = &pending.question else {
+            bail!("answer does not belong to a native question");
+        };
+        ensure!(
+            questions.valid_answers(&answers),
+            "invalid Claude question answer"
+        );
+        let write = claude_question_response(pending, tool_use_id, questions, &answers);
+        self.pending.remove(&request_id);
+        Ok(Step {
+            writes: vec![write],
+            events: vec![Event::DecisionSent {
+                request_id,
+                allowed: true,
             }],
             ..Step::default()
         })
@@ -321,6 +632,34 @@ impl Protocol {
         })
     }
 
+    fn codex_parent(&self, params: &Value) -> Option<String> {
+        Some(
+            self.codex_children
+                .get(params["threadId"].as_str()?)?
+                .spawn
+                .clone(),
+        )
+    }
+
+    fn expire_codex(&mut self, thread: &str, request: Option<&Value>) -> Step {
+        let mut step = Step::default();
+        let parent = self
+            .codex_children
+            .get(thread)
+            .map(|child| child.spawn.clone());
+        self.pending.retain(|id, pending| {
+            if pending.input["threadId"] == thread
+                && request.is_none_or(|r| r == &pending.native_id)
+            {
+                step.events
+                    .push(Event::approval_expired(id.clone(), parent.clone()));
+                return false;
+            }
+            true
+        });
+        step
+    }
+
     /// One Codex item notification, on the main thread or a sub-agent's.
     fn codex_item(&mut self, method: &str, params: &Value) -> Result<Step> {
         let mut step = Step::default();
@@ -337,7 +676,13 @@ impl Protocol {
         let kind = item["type"].as_str().unwrap_or("");
         if kind == "agentMessage" && method == "item/completed" {
             let text = item["text"].as_str().unwrap_or("");
-            if self.streamed.remove(id).as_deref() != Some(text) {
+            let flush_tail = self.request.execution.is_some()
+                && self
+                    .request
+                    .resource_policy
+                    .as_ref()
+                    .is_none_or(|p| p.agent_turn_output_bytes.is_none());
+            if self.streamed.remove(id).as_deref() != Some(text) || flush_tail {
                 step.events.push(self.text(id, text, true));
             }
             return Ok(step);
@@ -367,10 +712,49 @@ impl Protocol {
             }
             return Ok(step);
         }
-        if kind == "collabAgentToolCall" {
-            for thread in item["receiverThreadIds"].as_array().into_iter().flatten() {
-                if let Some(thread) = thread.as_str() {
-                    self.codex_children.insert(thread.into(), id.into());
+        if kind == "contextCompaction" {
+            if method == "item/completed" {
+                step.events.push(compaction(id, None, None));
+            }
+            return Ok(step);
+        }
+        // A resumed session can message a sub-agent an earlier turn spawned, so
+        // the first call that names a thread owns it, whichever call that is.
+        if matches!(kind, "subAgentActivity" | "collabAgentToolCall") {
+            let activity = kind == "subAgentActivity";
+            if activity && !matches!(item["kind"].as_str(), Some("started" | "interacted")) {
+                return Ok(step);
+            }
+            let parent = self.codex_parent(params);
+            let threads = if activity {
+                std::slice::from_ref(&item["agentThreadId"])
+            } else {
+                item["receiverThreadIds"]
+                    .as_array()
+                    .map_or(&[][..], Vec::as_slice)
+            };
+            for thread in threads.iter().filter_map(Value::as_str) {
+                ensure!(
+                    !thread.is_empty() && !id.is_empty() && self.session.as_deref() != Some(thread),
+                    "invalid child thread"
+                );
+                if let std::collections::hash_map::Entry::Vacant(slot) =
+                    self.codex_children.entry(thread.into())
+                {
+                    let child = slot.insert(CodexChild {
+                        spawn: id.into(),
+                        turn: None,
+                        ended: false,
+                        name: activity.then(|| {
+                            item["agentPath"]
+                                .as_str()
+                                .and_then(|path| path.rsplit('/').find(|part| !part.is_empty()))
+                                .unwrap_or("agent")
+                                .into()
+                        }),
+                        parent: parent.clone(),
+                    });
+                    step.events.extend(child.activity("running"));
                 }
             }
         }
@@ -459,13 +843,41 @@ impl Protocol {
                 }
                 return Ok(Step::default());
             }
-            ensure!(
-                value.get("error").is_none(),
-                "Codex rejected a protocol request"
-            );
+            if let Some(error) = value.get("error") {
+                let method = match value["id"].as_u64() {
+                    Some(0) if !self.ready => "initialize",
+                    Some(1) if self.ready && self.session.is_none() => {
+                        if self.request.native_session_id.is_some() {
+                            "thread/resume"
+                        } else {
+                            "thread/start"
+                        }
+                    }
+                    Some(2) if self.session.is_some() => "turn/start",
+                    _ => bail!("unexpected Codex response"),
+                };
+                let cause = codex_startup_cause(method, error);
+                if method != "turn/start"
+                    && cause == FailureCause::CliBusy
+                    && self.startup_retries < 2
+                {
+                    self.startup_retries += 1;
+                    self.cause = Some(cause);
+                    return Ok(Step {
+                        retry_startup: true,
+                        ..Step::default()
+                    });
+                }
+                self.cause = Some(cause);
+                return Ok(Step {
+                    done: Some(Outcome::Failed),
+                    ..Step::default()
+                });
+            }
             let result = &value["result"];
             return match value["id"].as_u64() {
                 Some(0) if !self.ready => {
+                    self.cause = None;
                     self.ready = true;
                     // A working-directory write turn never asks: anything outside
                     // the workspace-write sandbox simply fails.
@@ -496,6 +908,7 @@ impl Protocol {
                     })
                 }
                 Some(1) if self.ready && self.session.is_none() => {
+                    self.cause = None;
                     let event = self.bind(result["thread"]["id"].as_str().unwrap_or(""))?;
                     let sandbox = if self.request.permission == Permission::ReadOnly
                         && !self.request.write_workdir
@@ -529,61 +942,62 @@ impl Protocol {
         }
         let method = value["method"].as_str().unwrap_or("");
         let params = &value["params"];
-        // Only turn events are projected. Global/account/other-thread events are ignored.
-        let relevant = method.starts_with("turn/")
-            || method.starts_with("item/")
-            || method == "thread/tokenUsage/updated";
-        // A sub-agent runs on its own thread: its items belong to the collab
-        // call that spawned it, and its turn lifecycle is not this turn's.
-        let child = params["threadId"]
-            .as_str()
-            .and_then(|thread| self.codex_children.get(thread))
-            .cloned();
-        if let Some(parent) = child {
-            return match method {
-                "item/started" | "item/completed" | "item/agentMessage/delta" => {
-                    let mut step = self.codex_item(method, params)?;
-                    for event in &mut step.events {
-                        if let Event::Tool { parent_item_id, .. }
-                        | Event::Text { parent_item_id, .. } = event
-                        {
-                            *parent_item_id = Some(parent.clone());
-                        }
-                    }
-                    Ok(step)
-                }
-                _ => Ok(Step::default()),
-            };
+        let thread = params["threadId"].as_str().unwrap_or("");
+        if method == "account/rateLimits/updated" && value.get("id").is_none() {
+            // Unscoped account notifications belong to this invocation only once
+            // its native turn starts. Scoped notifications must agree as well.
+            if self.turn.is_some()
+                && (params["threadId"].is_null() || self.session.as_deref() == Some(thread))
+                && (params["turnId"].is_null() || self.turn.as_deref() == params["turnId"].as_str())
+            {
+                let snapshot = &params["rateLimits"];
+                self.codex_reset = usage_reset::codex_snapshot_reset(snapshot, unix_seconds());
+                self.codex_credits_depleted = usage_reset::codex_credits_depleted(snapshot);
+            }
+            return Ok(Step::default());
         }
-        if relevant {
+        if method == "account/updated" && value.get("id").is_none() {
+            self.codex_reset = None;
+            self.codex_credits_depleted = false;
+        }
+        let child = self.codex_children.get(thread);
+        if child.is_none()
+            && (method.starts_with("turn/")
+                || method.starts_with("item/")
+                || matches!(
+                    method,
+                    "thread/tokenUsage/updated" | "serverRequest/resolved"
+                )
+                || value.get("id").is_some())
+        {
             ensure!(
-                self.session
-                    .as_deref()
-                    .is_some_and(|id| params["threadId"].as_str() == Some(id)),
+                self.session.as_deref() == Some(thread),
                 "event belongs to a different native session"
             );
-            if let Some(id) = params["turnId"].as_str() {
-                // Resuming emits the previous turn's usage before the new turn
-                // starts. It is historical telemetry, not this request's usage.
-                if method == "thread/tokenUsage/updated" && self.turn.as_deref() != Some(id) {
-                    return Ok(Step::default());
-                }
-                ensure!(
-                    self.turn.as_deref() == Some(id),
-                    "event {method} belongs to native turn {id}, expected {:?}",
-                    self.turn
-                );
-            }
         }
+        let turn = match child {
+            Some(child) => child.turn.as_deref(),
+            None => self.turn.as_deref(),
+        };
         if let Some(id) = value.get("id") {
             ensure!(id.is_string() || id.is_i64(), "invalid native request id");
-            ensure!(self.turn.is_some(), "approval arrived before turn start");
+            if !matches!(
+                method,
+                "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
+            ) {
+                if child.is_some() {
+                    return Ok(Step {
+                        writes: vec![
+                            json!({"id":id,"error":{"code":-32601,"message":"Unsupported native request"}}),
+                        ],
+                        ..Step::default()
+                    });
+                }
+                bail!("unsupported native input or permission request");
+            }
             ensure!(
-                matches!(
-                    method,
-                    "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
-                ),
-                "unsupported native input or permission request"
+                turn.is_some() && params["turnId"].as_str() == turn,
+                "approval belongs to a different or inactive turn"
             );
             if let Some(decisions) = params["availableDecisions"].as_array() {
                 ensure!(
@@ -592,6 +1006,86 @@ impl Protocol {
                 );
             }
             return self.approval(id.clone(), method, params.clone());
+        }
+        if method == "serverRequest/resolved" {
+            return Ok(self.expire_codex(thread, Some(&params["requestId"])));
+        }
+        if let Some(child) = child {
+            match method {
+                "turn/started" => {
+                    let id = params["turn"]["id"].as_str().unwrap_or("");
+                    ensure!(
+                        !id.is_empty() && child.turn.as_deref().is_none_or(|old| old == id),
+                        "invalid child turn"
+                    );
+                    // A follow-up task puts a finished sub-agent back to work.
+                    let resumed = (child.ended && child.turn.is_none())
+                        .then(|| child.activity("running"))
+                        .flatten();
+                    self.codex_children.get_mut(thread).unwrap().turn = Some(id.into());
+                    return Ok(Step {
+                        events: resumed.into_iter().collect(),
+                        ..Step::default()
+                    });
+                }
+                "turn/completed" | "error" if method != "error" || params["willRetry"] != true => {
+                    if child.turn.is_none() {
+                        return Ok(Step::default());
+                    }
+                    let id = if method == "error" {
+                        &params["turnId"]
+                    } else {
+                        &params["turn"]["id"]
+                    };
+                    ensure!(
+                        child.turn.as_deref() == id.as_str(),
+                        "completion belongs to a different child turn"
+                    );
+                    let terminal = child.activity(match params["turn"]["status"].as_str() {
+                        Some("completed") => "finished",
+                        Some("interrupted") => "cancelled",
+                        _ => "failed",
+                    });
+                    let ended = self.codex_children.get_mut(thread).unwrap();
+                    ended.turn = None;
+                    ended.ended = true;
+                    let mut step = self.expire_codex(thread, None);
+                    step.events.extend(terminal);
+                    return Ok(step);
+                }
+                "item/started" | "item/completed" | "item/agentMessage/delta" => {
+                    if let (Some(active), Some(id)) = (turn, params["turnId"].as_str()) {
+                        ensure!(active == id, "item belongs to a different child turn");
+                    }
+                    let spawn = child.spawn.clone();
+                    let mut step = self.codex_item(method, params)?;
+                    for event in &mut step.events {
+                        if let Event::Tool { parent_item_id, .. }
+                        | Event::Text { parent_item_id, .. } = event
+                        {
+                            *parent_item_id = Some(spawn.clone());
+                        }
+                    }
+                    return Ok(step);
+                }
+                _ => {}
+            }
+            // Child usage must never replace the main turn's last sample.
+            return Ok(Step::default());
+        }
+        if (method.starts_with("turn/")
+            || method.starts_with("item/")
+            || method == "thread/tokenUsage/updated")
+            && let Some(id) = params["turnId"].as_str()
+        {
+            // Resuming can report the previous turn's usage.
+            if method == "thread/tokenUsage/updated" && turn != Some(id) {
+                return Ok(Step::default());
+            }
+            ensure!(
+                turn == Some(id),
+                "event {method} belongs to native turn {id}, expected {turn:?}"
+            );
         }
         let mut step = Step::default();
         match method {
@@ -618,6 +1112,7 @@ impl Protocol {
                         cache_read_tokens: usage["cachedInputTokens"].as_u64(),
                         cache_write_tokens: None,
                         context_tokens: Some(input_tokens),
+                        context_window: params["tokenUsage"]["modelContextWindow"].as_u64(),
                     });
             }
             "turn/completed" => {
@@ -625,13 +1120,25 @@ impl Protocol {
                     self.turn.as_deref() == params["turn"]["id"].as_str(),
                     "completion belongs to a different turn"
                 );
+                // The process ends with this turn, and its sub-agents with it.
+                let running: Vec<String> = self
+                    .codex_children
+                    .iter()
+                    .filter(|(_, child)| child.turn.is_some())
+                    .map(|(thread, _)| thread.clone())
+                    .collect();
+                for thread in running {
+                    step.events.extend(self.expire_codex(&thread, None).events);
+                    step.events
+                        .extend(self.codex_children[&thread].activity("cancelled"));
+                }
                 ensure!(
                     self.pending.is_empty(),
                     "runtime completed with unresolved approvals"
                 );
                 if params["turn"]["status"] == "failed" {
                     check_authentication_error(&params["turn"]["error"])?;
-                    self.cause = Some(codex_cause(&params["turn"]["error"]));
+                    self.finish_codex_failure(&params["turn"]["error"], self.turn.is_some());
                 }
                 step.done = Some(match params["turn"]["status"].as_str() {
                     Some("completed") => Outcome::Completed,
@@ -640,8 +1147,15 @@ impl Protocol {
                 });
             }
             "error" if params["willRetry"] != true => {
+                if (!params["threadId"].is_null() && self.session.as_deref() != Some(thread))
+                    || (self.turn.is_some()
+                        && !params["turnId"].is_null()
+                        && self.turn.as_deref() != params["turnId"].as_str())
+                {
+                    return Ok(step);
+                }
                 check_authentication_error(&params["error"])?;
-                self.cause = Some(codex_cause(&params["error"]));
+                self.finish_codex_failure(&params["error"], self.turn.is_some());
                 step.done = Some(Outcome::Failed);
             }
             _ => {}
@@ -651,21 +1165,72 @@ impl Protocol {
 
     fn claude(&mut self, value: Value) -> Result<Step> {
         let mut step = Step::default();
+        if value["type"] == "stream_event" && (!self.ready || parent_tool(&value).is_some()) {
+            return Ok(step);
+        }
+        if value["type"] == "rate_limit_event" {
+            let session = self
+                .session
+                .as_deref()
+                .or(self.request.native_session_id.as_deref());
+            if self.ready
+                && parent_tool(&value).is_none()
+                && let Some(id) = value["session_id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty() && id.len() <= 256)
+            {
+                if session == Some(id) {
+                    self.record_claude_rejection(&value["rate_limit_info"]);
+                } else if session.is_none() {
+                    // The first rate event can precede the session's binding.
+                    self.claude_pending_limit = Some((id.into(), value["rate_limit_info"].clone()));
+                }
+            }
+            return Ok(step);
+        }
         if let Some(id) = value["session_id"].as_str().filter(|id| !id.is_empty()) {
             let first = self.session.is_none();
             let event = self.bind(id)?;
             if first {
+                if let Some((_, info)) = self
+                    .claude_pending_limit
+                    .take()
+                    .filter(|(session, _)| session == id)
+                {
+                    self.record_claude_rejection(&info);
+                }
                 step.events.push(event);
             }
         }
         match value["type"].as_str() {
+            Some("stream_event") => step.events.extend(self.claude_text.partial(&value)),
             Some("control_response") => {
                 ensure!(
-                    !self.ready
-                        && value["response"]["request_id"] == "initialize"
-                        && value["response"]["subtype"] == "success",
+                    !self.ready && value["response"]["request_id"] == "initialize",
                     "Claude initialization failed"
                 );
+                let response = &value["response"];
+                if response["subtype"] != "success" {
+                    self.cause = Some(claude_cause(
+                        response,
+                        response["error"].as_str().unwrap_or_default(),
+                        self.claude_gateway,
+                    ));
+                    step.done = Some(Outcome::Failed);
+                    return Ok(step);
+                }
+                let account = &response["response"]["account"];
+                self.claude_gateway |= account["apiProvider"]
+                    .as_str()
+                    .is_some_and(|provider| provider != "firstParty")
+                    || matches!(
+                        account["apiKeySource"].as_str(),
+                        Some("ANTHROPIC_API_KEY" | "apiKeyHelper")
+                    )
+                    || matches!(
+                        account["tokenSource"].as_str(),
+                        Some("ANTHROPIC_AUTH_TOKEN" | "CLAUDE_CODE_OAUTH_TOKEN")
+                    );
                 self.ready = true;
                 step.writes.push(json!({"type":"user","message":{"role":"user","content":self.request.prompt},"parent_tool_use_id":null,"session_id":self.request.native_session_id.clone().unwrap_or_default()}));
             }
@@ -681,18 +1246,61 @@ impl Protocol {
                     !id.is_empty() && !tool.is_empty() && request["input"].is_object(),
                     "invalid Claude tool request"
                 );
-                // AskUserQuestion needs a structured answer, not a boolean permission.
-                ensure!(
-                    tool != "AskUserQuestion",
-                    "structured user input is not supported yet"
-                );
+                if tool == "AskUserQuestion" {
+                    return self.ask_claude_question(id, request);
+                }
                 return self.approval(json!(id), tool, request["input"].clone());
+            }
+            Some("control_cancel_request") => {
+                if let Some((id, _)) = self.pending.iter().find(|(_, pending)| {
+                    pending.question.is_some() && pending.native_id == value["request_id"]
+                }) {
+                    let id = id.clone();
+                    self.pending.remove(&id);
+                    step.events.push(Event::approval_expired(id, None));
+                }
+            }
+            Some("system")
+                if value["subtype"] == "compact_boundary" && parent_tool(&value).is_none() =>
+            {
+                // What the last request measured is gone.
+                self.claude_context = None;
+                let sizes = &value["compact_metadata"];
+                step.events.push(compaction(
+                    value["uuid"].as_str().unwrap_or("compaction"),
+                    sizes["pre_tokens"].as_u64(),
+                    sizes["post_tokens"].as_u64(),
+                ));
             }
             Some("assistant") => {
                 ensure!(
                     self.ready && self.session.is_some(),
                     "assistant output before initialization"
                 );
+                if claude_api_error(&value) {
+                    if parent_tool(&value).is_some() {
+                        self.claude_subagent_failed = true;
+                    } else {
+                        let text = value["message"]["content"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|block| block["type"] == "text")
+                            .filter_map(|block| block["text"].as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        self.claude_failure =
+                            Some(claude_cause(&value, &text, self.claude_gateway));
+                        self.claude_failure_line =
+                            usage_reset::claude_error_line(&value, &text, unix_seconds());
+                    }
+                    return Ok(step);
+                }
+                if parent_tool(&value).is_none() {
+                    self.claude_failure = None;
+                    self.claude_failure_line = None;
+                    self.claude_rejections.clear();
+                }
                 // Each assistant message is one model request; the last one
                 // shows how full the session is.
                 let usage = &value["message"]["usage"];
@@ -704,6 +1312,7 @@ impl Protocol {
                             + usage["cache_read_input_tokens"].as_u64().unwrap_or(0)
                             + usage["cache_creation_input_tokens"].as_u64().unwrap_or(0),
                     );
+                    self.claude_model = value["message"]["model"].as_str().unwrap_or("").into();
                 }
                 let parent = parent_tool(&value);
                 if let Some(content) = value["message"]["content"].as_array() {
@@ -714,17 +1323,13 @@ impl Protocol {
                         step.events
                             .extend(self.thinking(id, thought, parent.clone()));
                     }
-                    let text = content
+                    for text in content
                         .iter()
                         .filter(|v| v["type"] == "text")
                         .filter_map(|v| v["text"].as_str())
-                        .collect::<String>();
-                    if !text.is_empty() {
-                        let mut event = self.text(id, &text, true);
-                        if let Event::Text { parent_item_id, .. } = &mut event {
-                            *parent_item_id = parent.clone();
-                        }
-                        step.events.push(event);
+                    {
+                        step.events
+                            .extend(self.claude_text.complete(id, parent.clone(), text));
                     }
                     for item in content.iter().filter(|v| v["type"] == "tool_use") {
                         let item_id = item["id"].as_str().unwrap_or("").to_owned();
@@ -789,6 +1394,10 @@ impl Protocol {
                 }
             }
             Some("result") => {
+                if parent_tool(&value).is_some() {
+                    self.claude_subagent_failed |= value["is_error"] == true;
+                    return Ok(step);
+                }
                 ensure!(
                     self.ready && self.session.is_some() && self.pending.is_empty(),
                     "Claude completed without valid session or with unresolved approval"
@@ -803,12 +1412,66 @@ impl Protocol {
                         cache_read_tokens: value["usage"]["cache_read_input_tokens"].as_u64(),
                         cache_write_tokens: value["usage"]["cache_creation_input_tokens"].as_u64(),
                         context_tokens: self.claude_context,
+                        context_window: value["modelUsage"]
+                            .get(&self.claude_model)
+                            .and_then(|model| model["contextWindow"].as_u64()),
                     });
                 step.done = Some(
                     if value["subtype"] == "success" && value["is_error"] == false {
                         Outcome::Completed
                     } else {
-                        self.cause = Some(text_cause(value["result"].as_str().unwrap_or_default()));
+                        let text = if value["subtype"] == "error_during_execution"
+                            || matches!(
+                                value["terminal_reason"].as_str(),
+                                Some("aborted_streaming" | "aborted_tools")
+                            ) {
+                            ""
+                        } else {
+                            value["result"].as_str().unwrap_or_default()
+                        };
+                        let raw_line = (!matches!(
+                            value["terminal_reason"].as_str(),
+                            Some("aborted_streaming" | "aborted_tools")
+                        ))
+                        .then(|| value["result"].as_str())
+                        .flatten()
+                        .unwrap_or_default();
+                        let line = usage_reset::claude_error_line(&value, raw_line, unix_seconds());
+                        let result_cause = claude_cause(&value, text, self.claude_gateway);
+                        let result_cause = if line.is_some()
+                            && matches!(
+                                result_cause,
+                                FailureCause::Unknown | FailureCause::RateLimited
+                            ) {
+                            FailureCause::UsageLimit
+                        } else {
+                            result_cause
+                        };
+                        self.cause = Some(
+                            if claude_api_error(&value) && result_cause != FailureCause::Unknown {
+                                result_cause
+                            } else if let Some(cause) = self
+                                .claude_failure
+                                .filter(|cause| *cause != FailureCause::Unknown)
+                            {
+                                cause
+                            } else if result_cause != FailureCause::Unknown {
+                                result_cause
+                            } else if self.claude_subagent_failed {
+                                FailureCause::SubagentError
+                            } else {
+                                FailureCause::Unknown
+                            },
+                        );
+                        if self.cause == Some(FailureCause::RateLimited)
+                            && self.claude_rejections.keys().any(|meter| !meter.is_empty())
+                        {
+                            self.cause = Some(FailureCause::UsageLimit);
+                        }
+                        if self.cause == Some(FailureCause::UsageLimit) {
+                            self.resets_at = self
+                                .claude_reset(line.as_ref().or(self.claude_failure_line.as_ref()));
+                        }
                         Outcome::Failed
                     },
                 );
@@ -816,6 +1479,188 @@ impl Protocol {
             _ => {}
         }
         Ok(step)
+    }
+}
+
+// Matching rules adapted from Orca, MIT License.
+// Copyright (c) 2026 Lovecast Inc.
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+fn codex_startup_cause(method: &str, error: &Value) -> FailureCause {
+    let code = error["code"].as_i64();
+    let data = &error["data"];
+    let message = error["message"].as_str().unwrap_or_default();
+    let thread = matches!(method, "thread/start" | "thread/resume");
+    if thread && code == Some(-32600) && data["action"] == "relogin" {
+        return FailureCause::SignInRequired;
+    }
+    let temporary = match code {
+        Some(-32001) => message == "Server overloaded; retry later.",
+        Some(-32600) if thread => {
+            data["reason"] == "serverShuttingDown"
+                || (data["reason"] == "cloudConfigBundle"
+                    && (data["errorCode"] == "Timeout"
+                        || (data["errorCode"] == "RequestFailed"
+                            && data["detail"]
+                                == "Failed to load cloud config bundle (workspace-managed policies).")))
+                || message == "Workspace change in progress; retry when it completes"
+                || (method == "thread/resume"
+                    && message.starts_with("thread ")
+                    && message
+                        .ends_with(" is closing; retry thread/resume after the thread is closed"))
+        }
+        Some(-32603) if method == "thread/start" => {
+            message.starts_with("error creating thread: ")
+                && message.contains("thread-store retryable error: ")
+        }
+        _ => false,
+    };
+    if temporary {
+        FailureCause::CliBusy
+    } else if matches!(code, Some(-32700 | -32600 | -32601 | -32602)) {
+        FailureCause::BadRequest
+    } else {
+        FailureCause::CliRequestFailed
+    }
+}
+
+// Claude field aliases and upstream-error markers were adapted from Orca
+// (MIT License, Copyright (c) 2026 Lovecast Inc.). Full notice above.
+fn claude_api_error(value: &Value) -> bool {
+    value["is_api_error_message"] == true
+        || [
+            "error",
+            "api_error",
+            "apiError",
+            "api_error_status",
+            "apiErrorStatus",
+            "api_error_code",
+            "apiErrorCode",
+            "api_error_type",
+            "apiErrorType",
+        ]
+        .iter()
+        .any(|key| value.get(*key).is_some_and(|field| !field.is_null()))
+}
+
+fn claude_cause(value: &Value, text: &str, gateway: bool) -> FailureCause {
+    // Claude reports both with a general status (400, 429); a retry cannot
+    // help here, so the more exact reason wins.
+    let exact = text_cause(text);
+    if matches!(
+        exact,
+        FailureCause::ContextTooLong | FailureCause::UsageLimit
+    ) {
+        return exact;
+    }
+    let field = |snake: &str, camel: &str| value[snake].as_str().or_else(|| value[camel].as_str());
+    let kind = field("api_error", "apiError").or_else(|| value["error"].as_str());
+    let code = field("api_error_code", "apiErrorCode");
+    let error_type = field("api_error_type", "apiErrorType");
+    let status = ["api_error_status", "apiErrorStatus"]
+        .iter()
+        .filter_map(|key| value[*key].as_u64())
+        .find(|status| (100..=599).contains(status));
+    for kind in [code, error_type, kind].into_iter().flatten() {
+        match kind {
+            "no_credential" => return FailureCause::SignInRequired,
+            "provider_credentials" => return FailureCause::GatewayDenied,
+            "permission_error" | "api_key_auth_disabled" | "organization_disabled" => {
+                return if gateway {
+                    FailureCause::GatewayDenied
+                } else {
+                    FailureCause::OrganisationDenied
+                };
+            }
+            "token_revoked" if !gateway => return FailureCause::SignInRequired,
+            "usage_limit_reached" => return FailureCause::UsageLimit,
+            "rate_limit_error" | "rate_limit" => return FailureCause::RateLimited,
+            "overloaded_error" => return FailureCause::Overloaded,
+            "api_error"
+            | "server_error"
+            | "service_unavailable"
+            | "internal_error"
+            | "bad_gateway"
+            | "gateway_timeout"
+            | "timeout_error" => return FailureCause::ServerError,
+            "upstream_error" => return FailureCause::UpstreamError,
+            _ => {}
+        }
+    }
+    let text_lower = text.to_ascii_lowercase();
+    let status = status.or_else(|| {
+        let prefixed = ["api error: ", "(http ", "status "]
+            .iter()
+            .filter_map(|prefix| text_lower.split_once(prefix).map(|(_, suffix)| suffix));
+        prefixed
+            .chain(std::iter::once(text_lower.trim_start()))
+            .filter_map(|suffix| suffix.get(..3)?.parse::<u64>().ok())
+            .find(|status| (400..=599).contains(status))
+    });
+    let embedded_error = text.find('{').and_then(|start| {
+        let bytes = &text.as_bytes()[start..];
+        serde_json::Deserializer::from_slice(&bytes[..bytes.len().min(16_384)])
+            .into_iter::<Value>()
+            .next()?
+            .ok()
+    });
+    let embedded_kind = embedded_error.as_ref().and_then(|value| {
+        value["error"]["code"]
+            .as_str()
+            .or(value["error"]["type"].as_str())
+            .or(value["code"].as_str())
+            .or(value["type"].as_str())
+    });
+    let upstream_page = matches!(
+        embedded_kind,
+        Some(
+            "api_error"
+                | "upstream_error"
+                | "server_error"
+                | "bad_gateway"
+                | "gateway_timeout"
+                | "service_unavailable"
+        )
+    ) || [
+        "<!doctype html",
+        "<html",
+        "not an api reply",
+        "bad gateway",
+        "gateway timeout",
+        "service unavailable",
+        "upstream error",
+    ]
+    .iter()
+    .any(|marker| text_lower.contains(marker));
+    match status {
+        Some(401 | 403) if upstream_page => FailureCause::UpstreamError,
+        Some(401 | 403) if gateway => FailureCause::GatewayDenied,
+        Some(401) => FailureCause::SignInRequired,
+        Some(403) => FailureCause::OrganisationDenied,
+        Some(429) => FailureCause::RateLimited,
+        Some(503 | 529) => FailureCause::Overloaded,
+        Some(500..) => FailureCause::ServerError,
+        Some(400..) => FailureCause::BadRequest,
+        _ if upstream_page => FailureCause::UpstreamError,
+        _ if text_lower.contains("not logged in") => FailureCause::SignInRequired,
+        _ if gateway && kind == Some("authentication_failed") => FailureCause::GatewayDenied,
+        _ => exact,
     }
 }
 
@@ -859,7 +1704,11 @@ fn text_cause(text: &str) -> FailureCause {
     let has = |words: &[&str]| words.iter().any(|word| text.contains(word));
     if has(&["context window", "context length", "prompt is too long"]) {
         FailureCause::ContextTooLong
-    } else if has(&["usage limit", "quota", "credit balance"]) {
+    } else if has(&["usage limit", "quota", "credit balance"])
+        || text
+            .split_once("hit your ")
+            .is_some_and(|(_, rest)| rest.lines().next().unwrap_or_default().contains("limit"))
+    {
         FailureCause::UsageLimit
     } else if has(&["rate limit", "too many requests", "status 429"]) {
         FailureCause::RateLimited

@@ -130,11 +130,59 @@ pub async fn run(
     tracing::info!(?kind, "会话连接已建立");
 
     let request = match request {
+        wire::Session::AgentWorktree(q)
+            if kind == wire::SessionKind::AgentWorktree
+                && crate::agent::worktree::supported(state_dir) =>
+        {
+            return crate::agent::worktree::serve(
+                &mut socket,
+                state_dir,
+                &hello.host_id,
+                q,
+                &policy,
+            )
+            .await;
+        }
+        _ if kind == wire::SessionKind::AgentWorktree
+            || matches!(&request, wire::Session::AgentWorktree(_)) =>
+        {
+            return crate::transport::send(
+                &mut socket,
+                &wire::Session::Failed {
+                    error: "unsupported".into(),
+                },
+            )
+            .await;
+        }
+        wire::Session::AgentStart { ref request }
+        | wire::Session::AgentStartRecoverable { ref request, .. }
+            if request.execution.as_ref().is_some_and(|e| {
+                kind != wire::SessionKind::Agent
+                    || e.host_id != hello.host_id
+                    || !crate::agent::worktree::supported(state_dir)
+            }) =>
+        {
+            return crate::transport::send(
+                &mut socket,
+                &wire::Session::Failed {
+                    error: "unsupported".into(),
+                },
+            )
+            .await;
+        }
         wire::Session::AgentStartRecoverable { execution, request } => {
             return agent_reconnect::start(socket, execution, request, state_dir).await;
         }
         wire::Session::AgentAttach { execution, after } => {
-            return agent_reconnect::attach(socket, execution, after).await;
+            return agent_reconnect::attach(
+                socket,
+                execution,
+                after,
+                state_dir,
+                &hello.host_id,
+                kind,
+            )
+            .await;
         }
         request => request,
     };
@@ -169,6 +217,19 @@ async fn dispatch_with_policy(
     state_dir: &std::path::Path,
     policy: &ResourcePolicy,
 ) -> anyhow::Result<()> {
+    match &request {
+        wire::Session::ReadFile { path }
+        | wire::Session::CreateFile { path }
+        | wire::Session::CreateDir { path }
+        | wire::Session::DeleteFile { path }
+        | wire::Session::ListDir { path } => {
+            crate::agent::worktree::ordinary(state_dir, std::path::Path::new(path), None)?
+        }
+        wire::Session::AgentProbe { cwd, .. } if !cwd.is_empty() => {
+            crate::agent::worktree::ordinary(state_dir, std::path::Path::new(cwd), None)?
+        }
+        _ => {}
+    }
     match request {
         wire::Session::TerminalStart {
             cols,
@@ -201,7 +262,7 @@ async fn dispatch_with_policy(
         }
         wire::Session::ReadFile { path } => read_file(socket, &path).await,
         wire::Session::WriteFile { path, mode } => {
-            write_file(socket, &path, mode, policy, PATIENCE).await
+            write_file(socket, state_dir, &path, mode, policy, PATIENCE).await
         }
         wire::Session::ListDir { path } => list_dir(socket, &path, policy).await,
         wire::Session::CreateFile { path } => create_file(socket, &path).await,
@@ -813,26 +874,41 @@ async fn read_file(socket: &mut Socket, path: &str) -> anyhow::Result<()> {
     crate::transport::send(socket, &wire::Session::Eof).await
 }
 
-async fn write_file(
-    socket: &mut Socket,
+pub(crate) async fn open_upload(
+    state: &std::path::Path,
     path: &str,
     mode: u32,
-    policy: &ResourcePolicy,
-    patience: Patience,
-) -> anyhow::Result<()> {
-    use tokio::io::AsyncWriteExt;
+) -> anyhow::Result<tokio::fs::File> {
+    let mode = if mode == 0 { 0o644 } else { mode };
+    if let Some(file) =
+        crate::agent::worktree::protected_upload(state, std::path::Path::new(path), mode)?
+    {
+        return Ok(tokio::fs::File::from_std(file));
+    }
     let mut options = tokio::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     {
         // A mode of 0 would create a file nobody can read, including the
         // service that is about to use it.
-        options.mode(if mode == 0 { 0o644 } else { mode });
+        options.mode(mode);
     }
-    let mut file = options
+    options
         .open(path)
         .await
-        .with_context(|| format!("无法写入 {path}，请检查目录是否存在及权限。"))?;
+        .with_context(|| format!("无法写入 {path}，请检查目录是否存在及权限。"))
+}
+
+async fn write_file(
+    socket: &mut Socket,
+    state: &std::path::Path,
+    path: &str,
+    mode: u32,
+    policy: &ResourcePolicy,
+    patience: Patience,
+) -> anyhow::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let mut file = open_upload(state, path, mode).await?;
 
     let mut total = 0usize;
     let mut liveness = Liveness::new(patience);
@@ -1030,6 +1106,52 @@ fn terminal_command(timezone: Option<&str>) -> anyhow::Result<portable_pty::Comm
     Ok(command)
 }
 
+/// Input waiting for a program that does not read it. Typing never comes near
+/// the limit; a huge paste into a stuck program would otherwise fill the memory.
+const TERMINAL_INPUT_LIMIT: usize = 16 * 1024 * 1024;
+
+struct Keystrokes {
+    sender: std::sync::mpsc::Sender<Vec<u8>>,
+    waiting: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+struct KeystrokeReader {
+    receiver: std::sync::mpsc::Receiver<Vec<u8>>,
+    waiting: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Keystrokes {
+    fn new() -> (Self, KeystrokeReader) {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let waiting = std::sync::Arc::default();
+        let reader = KeystrokeReader {
+            receiver,
+            waiting: std::sync::Arc::clone(&waiting),
+        };
+        (Self { sender, waiting }, reader)
+    }
+
+    /// False when the shell is gone or the limit is reached. Part of an input is
+    /// never dropped silently: what follows could then mean something else.
+    fn push(&self, data: &[u8]) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.waiting.load(Relaxed) + data.len() > TERMINAL_INPUT_LIMIT {
+            return false;
+        }
+        self.waiting.fetch_add(data.len(), Relaxed);
+        self.sender.send(data.to_vec()).is_ok()
+    }
+}
+
+impl KeystrokeReader {
+    fn next(&self) -> Option<Vec<u8>> {
+        let data = self.receiver.recv().ok()?;
+        self.waiting
+            .fetch_sub(data.len(), std::sync::atomic::Ordering::Relaxed);
+        Some(data)
+    }
+}
+
 async fn terminal(
     socket: &mut Socket,
     cols: u16,
@@ -1066,9 +1188,9 @@ async fn terminal(
             }
         }
     });
-    let (to_shell, keystrokes) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (to_shell, keystrokes) = Keystrokes::new();
     std::thread::spawn(move || {
-        while let Ok(data) = keystrokes.recv() {
+        while let Some(data) = keystrokes.next() {
             if writer.write_all(&data).is_err() || writer.flush().is_err() {
                 break;
             }
@@ -1120,7 +1242,10 @@ async fn terminal(
                 },
                 message = incoming.next() => match { liveness.heard(); message } {
                     Some(Ok(Message::Binary(bytes))) => {
-                        if to_shell.send(bytes.to_vec()).is_err() { break false; }
+                        if !to_shell.push(&bytes) {
+                            tracing::warn!("终端程序不读取输入，积压超过上限，结束会话");
+                            break false;
+                        }
                     }
                     Some(Ok(Message::Text(text))) => {
                         if let Ok(wire::Session::TerminalResize { cols, rows }) =
@@ -1139,9 +1264,15 @@ async fn terminal(
     };
 
     // Closing the browser tab must not leave a shell running on the host.
-    tokio::task::spawn_blocking(move || {
+    // Before Windows 11 24H2 closing the pseudo console blocks until its output
+    // has been read, so keep reading, and never close it on a runtime thread:
+    // the session would not end.
+    #[cfg(windows)]
+    std::thread::spawn(move || while from_shell.blocking_recv().is_some() {});
+    std::thread::spawn(move || {
         let _ = child.kill();
         let _ = child.wait();
+        drop(master);
     });
     drop(to_shell);
     // Only worth telling the server the shell is gone if the server is still
@@ -1157,6 +1288,71 @@ async fn terminal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_input_waiting_for_a_stuck_program_is_bounded() {
+        let (keys, reader) = Keystrokes::new();
+        let paste = vec![b'x'; TERMINAL_INPUT_LIMIT / 2];
+        assert!(keys.push(&paste));
+        assert!(keys.push(&paste));
+        assert!(!keys.push(b"y"), "the limit is exact");
+        // Once the program reads again, typing works again and in order.
+        assert_eq!(reader.next().unwrap().len(), paste.len());
+        assert!(keys.push(b"\x03"));
+        assert_eq!(reader.next().unwrap().len(), paste.len());
+        assert_eq!(reader.next().unwrap(), b"\x03");
+        drop(keys);
+        assert!(reader.next().is_none());
+        let (keys, reader) = Keystrokes::new();
+        drop(reader);
+        assert!(!keys.push(b"a"), "the shell has ended");
+    }
+
+    #[tokio::test]
+    async fn ordinary_history_file_can_be_created_and_deleted_via_dispatch() {
+        let state = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket =
+                tokio_tungstenite::accept_async(tokio_tungstenite::MaybeTlsStream::Plain(stream))
+                    .await
+                    .unwrap();
+            for leaf in ["worktree-history", "worktree-locks"] {
+                let path = state.path().join(leaf);
+                let name = path.to_string_lossy().into_owned();
+                dispatch(
+                    &mut socket,
+                    wire::Session::CreateFile { path: name.clone() },
+                    state.path(),
+                )
+                .await
+                .unwrap();
+                assert!(path.is_file());
+                dispatch(
+                    &mut socket,
+                    wire::Session::DeleteFile { path: name },
+                    state.path(),
+                )
+                .await
+                .unwrap();
+            }
+        };
+        let client = async {
+            let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+                .await
+                .unwrap();
+            for _ in 0..4 {
+                assert!(matches!(
+                    crate::transport::next_frame(&mut socket).await.unwrap(),
+                    wire::Session::Done
+                ));
+            }
+        };
+        tokio::join!(server, client);
+        assert_eq!(std::fs::read_dir(state.path()).unwrap().count(), 0);
+    }
 
     #[tokio::test]
     async fn captured_exec_preserves_large_output_stderr_and_exit_code_with_no_timeout() {
@@ -1329,7 +1525,9 @@ setTimeout(()=>process.exit(0),2500);
                     Kind::Terminal => terminal(&mut socket, 80, 24, None, PATIENCE).await,
                     Kind::Exec => exec(&mut socket, wait, &policy, None, PATIENCE).await,
                     Kind::Stream => exec_stream(&mut socket, wait, &policy, None, PATIENCE).await,
-                    Kind::Upload => write_file(&mut socket, &path, 0, &policy, PATIENCE).await,
+                    Kind::Upload => {
+                        write_file(&mut socket, dir.path(), &path, 0, &policy, PATIENCE).await
+                    }
                 };
             });
             let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
@@ -1588,9 +1786,10 @@ setTimeout(()=>process.exit(0),2500);
             .await
             .unwrap();
         crate::transport::send(&mut client, &wire::Session::AgentStart { request: Request {
+            execution: None,
             binding: None,
             runtime, cwd: dir.path().to_string_lossy().into_owned(), model: None,
-            native_session_id: None, permission: Permission::OnRequest, timeout_seconds: 120, resource_policy: None, platform_tools: false, provider: None, timezone: None, write_workdir: false,
+            native_session_id: None, permission: Permission::OnRequest, timeout_seconds: 120, resource_policy: None, platform_tools: false, provider: None, timezone: None, write_workdir: false, native_questions: false,
             prompt: if runtime == Runtime::Claude {
                 "Use only the Write tool to create wire-marker.txt containing CANCELLED.".into()
             } else {

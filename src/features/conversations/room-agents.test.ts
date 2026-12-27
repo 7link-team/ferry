@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { normalizeRoom, roomAgentLabel, type RoomAgentFields } from "./room-agents";
+import { normalizeRoom, roomAgentLabel, worktreeBlocksRun, type RoomAgentFields } from "./room-agents";
 
 const room = {
   kind: "group" as const,
@@ -36,4 +36,19 @@ it("leaves private conversations and older servers unchanged", () => {
   const priv = { ...room, kind: "private" as const };
   expect(normalizeRoom(priv)).toBe(priv);
   expect(roomAgentLabel({ name: "Codex" })).toBe("Codex");
+});
+
+it("blocks only the affected current instance, never its replacement or human messages", () => {
+  const base = {id:"9",chat_agent_id:"101",host_id:"5",branch:"w",current:true,version:3,state:"recycled"};
+  for (const state of ["recycled","recycling","restoring","orphaned","removed","failed","unknown"]) {
+    const rows = [{...base,state}];
+    expect(worktreeBlocksRun(rows,["101"])).toBe(true);
+    expect(worktreeBlocksRun(rows,["102"])).toBe(false);
+    expect(worktreeBlocksRun(rows,[])).toBe(false);
+  }
+  expect(worktreeBlocksRun([{...base,current:false},{...base,id:"10",state:"ready"}],["101"])).toBe(false);
+  expect(worktreeBlocksRun([{...base,state:"pending"}],["101"])).toBe(false);
+  expect(worktreeBlocksRun([],["0"])).toBe(false);
+  expect(worktreeBlocksRun([{...base,state:"ready",removing:true}],["101"])).toBe(true);
+  expect(worktreeBlocksRun([{...base,state:"ready",removing:true}],["102"])).toBe(false);
 });

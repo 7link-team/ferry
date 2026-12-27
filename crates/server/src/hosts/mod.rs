@@ -786,6 +786,7 @@ pub async fn update_host(
         .one(&tx)
         .await?
         .ok_or_else(ApiError::missing)?;
+    Box::pin(crate::conversations::admission::host_update(&tx, &existing)).await?;
     let jump = validate_jump(
         &tx,
         scope.workspace_id,
@@ -912,6 +913,12 @@ async fn host_is_free(
     workspace_id: &Id,
     id: &Id,
 ) -> Result<()> {
+    Box::pin(crate::conversations::admission::host_free(
+        conn,
+        *workspace_id,
+        *id,
+    ))
+    .await?;
     if hosts::Entity::find()
         .filter(hosts::Column::WorkspaceId.eq(*workspace_id))
         .filter(hosts::Column::JumpHostId.eq(*id))
@@ -1440,6 +1447,35 @@ pub(crate) async fn activity_in(
     resource_id: &Id,
     details: Value,
 ) -> Result<()> {
+    let mut details = details;
+    if resource == "conversations"
+        && Box::pin(crate::conversations::admission::managed(
+            conn,
+            (*resource_id).into(),
+        ))
+        .await?
+    {
+        if let Some(object) = details.as_object_mut() {
+            object.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "turn_id"
+                        | "worktree_id"
+                        | "operation_id"
+                        | "agent_id"
+                        | "room_agent_id"
+                        | "action"
+                        | "error_code"
+                        | "count"
+                        | "recheck_only"
+                        | "allow"
+                        | "resolution"
+                )
+            });
+        } else {
+            details = json!({});
+        }
+    }
     activity_record(
         s,
         conn,

@@ -705,7 +705,7 @@ impl Identity {
         ];
         let log = config.parent().unwrap().join("service.log");
         let plist = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>Label</key><string>{}</string><key>ProgramArguments</key><array>{}</array><key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>5</integer><key>ExitTimeOut</key><integer>0</integer><key>StandardOutPath</key><string>{}</string><key>StandardErrorPath</key><string>{}</string></dict></plist>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>Label</key><string>{}</string><key>ProgramArguments</key><array>{}</array><key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>5</integer><key>StandardOutPath</key><string>{}</string><key>StandardErrorPath</key><string>{}</string></dict></plist>",
             xml(&self.name),
             args.iter()
                 .map(|arg| format!("<string>{}</string>", xml(arg)))
@@ -753,17 +753,7 @@ impl Identity {
                 }
                 command(Command::new("launchctl").args(["kickstart", &target]))
             }
-            "stop" => {
-                if Command::new("launchctl")
-                    .args(["print", &target])
-                    .output()?
-                    .status
-                    .success()
-                {
-                    command(Command::new("launchctl").arg("bootout").arg(&target))?;
-                }
-                Ok(())
-            }
+            "stop" => self.stop_and_unload(),
             _ => command(Command::new("launchctl").args(["print", &target])),
         }
     }

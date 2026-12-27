@@ -19,7 +19,7 @@ use tauri::Manager;
 
 #[cfg(desktop)]
 fn show_primary(app: &tauri::AppHandle) {
-    if let Some(workspace) = app.get_webview_window("workspace") {
+    if let Some(workspace) = app.state::<server::Runtime>().workspace(app) {
         let _ = workspace.show();
         let _ = workspace.unminimize();
         let _ = workspace.set_focus();
@@ -90,6 +90,7 @@ pub fn run() {
 
 #[cfg(desktop)]
 fn run_desktop() {
+    let context = tauri::generate_context!();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             show_primary(app);
@@ -104,9 +105,18 @@ fn run_desktop() {
             setup_tray(app)?;
             Ok(())
         })
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("client-target")
+                .js_init_script(release::launcher_script(context.config()))
+                .build(),
+        )
+        .manage(release::Checks::default())
         .manage(updater::UpdateState::default())
         .manage(server::Runtime::default())
         .invoke_handler(tauri::generate_handler![
+            release::client_updates,
+            release::clear_update,
+            updater::show_update,
             server::connection_settings,
             server::open_workspace,
             updater::check_update,
@@ -125,7 +135,8 @@ fn run_desktop() {
                 } else if window.label() == "launcher"
                     && window
                         .app_handle()
-                        .get_webview_window("workspace")
+                        .state::<server::Runtime>()
+                        .workspace(window.app_handle())
                         .is_some()
                 {
                     api.prevent_close();
@@ -133,7 +144,7 @@ fn run_desktop() {
                 }
             }
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("build Ferry desktop shell")
         .run(|app, event| {
             if let tauri::RunEvent::ExitRequested { api, .. } = &event {

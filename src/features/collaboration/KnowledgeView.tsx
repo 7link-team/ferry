@@ -1,8 +1,8 @@
 import { BookOpen, CheckCircle2, Copy, History, Inbox, Lock, Pencil, RotateCcw, Settings2, SlidersHorizontal, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "cn";
 import { toast } from "sonner";
-import { errorText } from "../../shared/api/api";
+import { ApiError, errorText } from "../../shared/api/api";
 import { commonText } from "../../shared/i18n/i18n";
 import { formatDate, useWorkspaceTimezone } from "../../shared/timezone";
 import { Button } from "../../shared/ui/button";
@@ -23,6 +23,7 @@ import {
   type FileBrowserViewState,
 } from "../files/file-browser-model";
 import { UploadPanel, useUploadQueue } from "../files/upload-panel";
+import { reviewApi, rt } from "../result-review/api";
 import { docLink, knowledgeApi, type KnowledgeDoc, type KnowledgeNode, type KnowledgeVersion, type SearchHit, type SearchSettings } from "./knowledge-api";
 import { MarkdownField } from "./MarkdownField";
 import { RichText } from "./RichText";
@@ -37,6 +38,7 @@ interface Props {
   select: (id: string) => void;
   docHref: (id: string) => string;
   itemHref: (id: string) => string;
+  openReview?: ((id: string) => void) | undefined;
   /** Workspace members, for restricting a folder or document to some of them. */
   people?: Assignee[] | undefined;
 }
@@ -59,7 +61,7 @@ const asNode = (n: KnowledgeNode): FileBrowserNode => n.kind === "folder"
  * and who links it. Work items link documents with `doc:` links; Agents
  * search and read them through their platform tools.
  */
-export function KnowledgeView({ workspace, permissions, selected, select, docHref, itemHref, people = [] }: Props) {
+export function KnowledgeView({ workspace, permissions, selected, select, docHref, itemHref, openReview, people = [] }: Props) {
   const [nodes, setNodes] = useState<KnowledgeNode[] | null>(null);
   const [drafts, setDrafts] = useState<KnowledgeNode[]>([]);
   const [error, setError] = useState("");
@@ -229,7 +231,7 @@ export function KnowledgeView({ workspace, permissions, selected, select, docHre
     />
     </div>
     {docOpen && <DocumentDialog key={selected} workspace={workspace} id={selected} permissions={permissions} people={people} folders={(nodes ?? []).filter(n => n.kind === "folder")} docHref={docHref} itemHref={itemHref}
-      onChanged={loadTree} onClose={() => select(folder === "0" ? "" : folder)} />}
+      openReview={openReview} onChanged={loadTree} onClose={() => select(folder === "0" ? "" : folder)} />}
     {settingFolder && <DocumentDialog key={`folder:${settingFolder}`} workspace={workspace} id={settingFolder} permissions={permissions} people={people} folders={(nodes ?? []).filter(n => n.kind === "folder")} docHref={docHref} itemHref={itemHref}
       startEditing onChanged={loadTree} onClose={() => setSettingFolder("")} />}
     {showSettings && <Dialog open onOpenChange={value => { if (!value) setShowSettings(false); }}>
@@ -255,9 +257,10 @@ function placeable(folders: KnowledgeNode[], node: string, target: KnowledgeNode
  * title, folder, readers and text, look through and restore earlier
  * versions, publish a draft, and see the work items that link it.
  */
-function DocumentDialog({ workspace, id, permissions, people, folders, docHref, itemHref, startEditing = false, onChanged, onClose }: {
+function DocumentDialog({ workspace, id, permissions, people, folders, docHref, itemHref, openReview, startEditing = false, onChanged, onClose }: {
   workspace: string; id: string; permissions: Set<string>; people: Assignee[]; folders: KnowledgeNode[];
   docHref: (id: string) => string; itemHref: (id: string) => string; startEditing?: boolean;
+  openReview?: ((id: string) => void) | undefined;
   onChanged: () => Promise<void>; onClose: () => void;
 }) {
   const timezone = useWorkspaceTimezone();
@@ -270,6 +273,9 @@ function DocumentDialog({ workspace, id, permissions, people, folders, docHref, 
   const [viewing, setViewing] = useState<(KnowledgeVersion & { body: string }) | null>(null);
   const canEdit = permissions.has("collaboration.update");
   const canDelete = permissions.has("collaboration.delete");
+  const canCheckReview = !!openReview && doc?.kind === "doc" && permissions.has("collaboration.read");
+  const [review, setReview] = useState<{ openId: string | undefined }>();
+  const reviewRequest = useRef<AbortController>(null);
   const edit = (d: KnowledgeDoc) => setEditing({ title: d.title, body: d.body, parent_id: d.parent_id, access: d.access === "members" ? "members" : "workspace", members: d.members ?? [] });
 
   const load = useCallback(async () => {
@@ -283,9 +289,39 @@ function DocumentDialog({ workspace, id, permissions, people, folders, docHref, 
     });
   }, [load]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    setReview(undefined);
+    if (!canCheckReview) return;
+    const request = new AbortController();
+    reviewRequest.current = request;
+    void reviewApi.live(workspace, "knowledge_doc", id, request.signal).then(live => {
+      if (!request.signal.aborted) setReview({ openId: live?.id });
+    }, failure => {
+      if (!request.signal.aborted && !(failure instanceof ApiError && failure.status === 404)) setError(errorText(failure));
+    });
+    return () => request.abort();
+  }, [canCheckReview, workspace, id]);
+
   const run = async (work: () => Promise<void>) => {
     setBusy(true);
     try { await work(); } catch (failure) { setError(errorText(failure)); } finally { setBusy(false); }
+  };
+  const startReview = () => {
+    const signal = reviewRequest.current?.signal;
+    if (!openReview || !review || !signal || signal.aborted) return;
+    if (review.openId) { openReview(review.openId); return; }
+    if (!canEdit) return;
+    setError("");
+    void run(async () => {
+      try {
+        const created = await reviewApi.create(workspace, { subject_kind: "knowledge_doc", subject_id: id }, signal);
+        if (!signal.aborted) openReview(created.id);
+      } catch (failure) {
+        if (signal.aborted) return;
+        if (failure instanceof ApiError && failure.status === 404) setReview(undefined);
+        else throw failure;
+      }
+    });
   };
   const save = () => doc && editing && run(async () => {
     await knowledgeApi.update(workspace, doc.id, {
@@ -337,6 +373,8 @@ function DocumentDialog({ workspace, id, permissions, people, folders, docHref, 
           </div> : ""}
         </DialogDescription>
         {doc && !editing && <div className="flex flex-wrap gap-2 pt-2">
+          {canCheckReview && review && (review.openId || canEdit) &&
+            <Button variant="outline" size="sm" className="min-h-11 min-w-11 min-[1200px]:min-h-8" disabled={busy} onClick={startReview}>{rt("title")}</Button>}
           {doc.kind === "doc" && <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" onClick={() => void copyReference()}><Copy className="size-4" />{ct("knowledge.copyLink")}</Button>}
           {doc.kind === "doc" && <Button variant="outline" size="sm" aria-pressed={!!history} className="min-h-11 sm:min-h-8" disabled={busy} onClick={() => void openHistory()}><History className="size-4" />{ct("knowledge.history")}</Button>}
           {canEdit && <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" onClick={() => edit(doc)}><Pencil className="size-4" />{ct("knowledge.edit")}</Button>}

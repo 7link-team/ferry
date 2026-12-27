@@ -1,12 +1,14 @@
 //! Private conversations; HTTP owns authorization, the scheduler owns execution.
 mod actions;
+pub(crate) mod admission;
 mod api;
 mod appearance;
 mod approval;
 pub(crate) mod external;
-mod files;
+pub(crate) mod files;
 mod groups;
 mod imports;
+mod inbox;
 mod interactions;
 mod introductions;
 pub(crate) mod messages;
@@ -14,9 +16,11 @@ mod placement;
 mod questions;
 mod relay;
 mod reminders;
+pub(crate) mod review_delivery;
 mod room_agents;
 pub(crate) mod run;
 mod runs;
+mod search;
 mod shared;
 mod steers;
 #[cfg(test)]
@@ -24,6 +28,7 @@ mod steers_tests;
 #[cfg(test)]
 mod tests;
 mod threads;
+mod worktrees;
 use crate::{
     accounts::workspace::Scope,
     db,
@@ -33,7 +38,7 @@ use crate::{
     error::{ApiError, Json, Path, Query, Result},
     i18n::Message,
     snowflake::Id,
-    state::AppState,
+    state::{AppState, WakeKind},
 };
 use axum::{
     Router,
@@ -52,9 +57,13 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+pub(crate) use worktrees::requires_recycle;
+#[cfg(test)]
+pub(crate) use worktrees::tests::waiting_fixture;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/{workspace}/inbox", get(inbox::list))
         .route("/{workspace}/conversations", get(list).post(create))
         .route("/{workspace}/native-sessions", get(imports::list))
         .route(
@@ -62,6 +71,11 @@ pub fn routes() -> Router<AppState> {
             get(detail).patch(update).delete(remove),
         )
         .route("/{workspace}/conversations/{id}/earlier", get(earlier))
+        .route(
+            "/{workspace}/conversations/{id}/message-search",
+            get(message_search),
+        )
+        .merge(worktrees::routes())
         .merge(files::routes())
         .merge(groups::routes())
         .merge(room_agents::routes())
@@ -180,7 +194,11 @@ fn conflict() -> ApiError {
 pub(super) fn active(state: &str) -> bool {
     matches!(state, "queued" | "running" | "stopping")
 }
-async fn find(conn: &impl ConnectionTrait, scope: &Scope, id: Id) -> Result<conversations::Model> {
+pub(crate) async fn find(
+    conn: &impl ConnectionTrait,
+    scope: &Scope,
+    id: Id,
+) -> Result<conversations::Model> {
     scope.require("conversations.read")?;
     let c = conversations::Entity::find_by_id(id)
         .filter(conversations::Column::WorkspaceId.eq(scope.workspace_id))
@@ -420,12 +438,11 @@ fn view(c: &conversations::Model) -> Value {
 /// Turns that belong with a page: started within its time span, triggered by
 /// or replying to one of its messages, and (for the newest page) any turn not
 /// yet finished, however old.
-async fn page_turns(
-    conn: &impl ConnectionTrait,
+fn page_turns(
     c: &conversations::Model,
     page: &groups::Page,
     unfinished: bool,
-) -> Result<Vec<turns::Model>> {
+) -> sea_orm::Select<turns::Entity> {
     use crate::entities::{ai_chat_messages as chat, ai_chat_turns as links};
     use sea_orm::{Condition, QueryTrait};
     let upper = page.before.unwrap_or(i64::MAX);
@@ -461,12 +478,279 @@ async fn page_turns(
             "timed_out",
         ]));
     }
-    Ok(turns::Entity::find()
+    turns::Entity::find()
         .filter(turns::Column::ConversationId.eq(c.id))
         .filter(around)
         .order_by_asc(turns::Column::Id)
+}
+
+// A quarter of the existing raw event-page allowance. Count the compact JSON
+// response, including its envelope and the turns and decorations it carries.
+const HISTORY_BYTES: usize = 1024 * 1024;
+
+fn json_bytes(value: &Value) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut bytes = Count(0);
+    serde_json::to_writer(&mut bytes, value).expect("a JSON value serializes");
+    bytes.0
+}
+
+async fn history_snapshot(
+    conn: &sea_orm::DatabaseConnection,
+) -> Result<sea_orm::DatabaseTransaction> {
+    use sea_orm::{AccessMode, DatabaseBackend, IsolationLevel, TransactionTrait};
+
+    Ok(if conn.get_database_backend() == DatabaseBackend::Sqlite {
+        conn.begin().await?
+    } else {
+        conn.begin_with_config(
+            Some(IsolationLevel::RepeatableRead),
+            Some(AccessMode::ReadOnly),
+        )
+        .await?
+    })
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum HistoryView {
+    Newest,
+    Earlier,
+    Shared,
+}
+
+async fn message_page(
+    conn: &sea_orm::DatabaseTransaction,
+    scope: &Scope,
+    c: &conversations::Model,
+    value: &mut Value,
+    before: Option<i64>,
+    view: HistoryView,
+    budget: usize,
+) -> Result<()> {
+    let candidates = groups::message_sizes(conn, c.id, before).await?;
+    let until_at = groups::cursor_time(conn, c.id, before).await?;
+    value["messages"] = json!([]);
+    value["has_earlier"] = json!(false);
+    if view != HistoryView::Shared {
+        value["turns"] = json!([]);
+    }
+    interactions::decorate(conn, scope, c, value).await?;
+    let base_bytes = json_bytes(value);
+    let mut selected: Vec<Value> = Vec::new();
+    let mut message_bytes = 0;
+    let mut turn_views = HashMap::new();
+    let mut selected_turns = Vec::new();
+    let limit = candidates.len().min(groups::PAGE_SIZE as usize);
+
+    loop {
+        let start = selected.len();
+        if start != 0 && base_bytes + message_bytes > budget {
+            break;
+        }
+        let mut end = start;
+        let mut raw_bytes = 0_usize;
+        // A few small rows per query. An oversized raw row is read on its
+        // own, so the lookahead never materializes a batch of giant messages.
+        for candidate in candidates.iter().take(limit).skip(start).take(16) {
+            raw_bytes = raw_bytes.saturating_add(candidate.bytes as usize);
+            if end > start && raw_bytes > budget {
+                break;
+            }
+            end += 1;
+        }
+
+        let mut batch = json!({});
+        if end > start {
+            let ids: Vec<_> = candidates[start..end].iter().map(|row| row.id).collect();
+            groups::view_messages(conn, c, &mut batch, &ids).await?;
+            interactions::decorate(conn, scope, c, &mut batch).await?;
+            if view == HistoryView::Earlier
+                && let Some(rows) = batch["messages"].as_array_mut()
+            {
+                search::attach_threads(conn, c.id, rows).await?;
+            }
+            if view == HistoryView::Newest {
+                if value["threads"]
+                    .as_array()
+                    .is_some_and(|threads| !threads.is_empty())
+                {
+                    threads::detail(conn, c, &mut batch).await?;
+                } else if let Some(rows) = batch["messages"].as_array_mut() {
+                    for row in rows {
+                        row["thread_id"] = Value::Null;
+                    }
+                }
+            }
+        }
+        let mut messages = match batch["messages"].take() {
+            Value::Array(messages) => messages,
+            _ => Vec::new(),
+        };
+        let sizes: Vec<_> = messages.iter().map(json_bytes).collect();
+        // Try the whole batch first. If it crosses the budget, the first
+        // prefix that fits is the page's end. Only the returned ids advance
+        // the cursor, including when a single message must travel on its own.
+        let mut take = messages.len();
+        loop {
+            let count = start + take;
+            if count == start && start != 0 {
+                break;
+            }
+            let has_earlier = count < candidates.len();
+            let bytes = message_bytes
+                + sizes[..take].iter().sum::<usize>()
+                + (if start == 0 {
+                    take.saturating_sub(1)
+                } else {
+                    take
+                });
+            let total = base_bytes - usize::from(has_earlier) + bytes;
+            let must_progress = count <= 1;
+            if total <= budget || must_progress {
+                let oldest = count.checked_sub(1).map(|last| &candidates[last]);
+                let page = groups::Page {
+                    floor: oldest.map_or(0, |row| row.id),
+                    before,
+                    from_at: if has_earlier {
+                        oldest.map_or(0, |row| row.created_at)
+                    } else {
+                        0
+                    },
+                    until_at,
+                };
+                if view == HistoryView::Shared {
+                    message_bytes = bytes;
+                    selected.extend(messages.drain(..take));
+                    break;
+                }
+                if let Some(ids) = page_turn_views(
+                    conn,
+                    c,
+                    &page,
+                    view == HistoryView::Newest,
+                    budget.saturating_sub(total),
+                    must_progress,
+                    &mut turn_views,
+                )
+                .await?
+                {
+                    message_bytes = bytes;
+                    selected.extend(messages.drain(..take));
+                    selected_turns = ids;
+                    break;
+                }
+            }
+            take -= 1;
+        }
+        if selected.len() < end || selected.len() >= limit || start == selected.len() {
+            break;
+        }
+    }
+
+    value["has_earlier"] = json!(selected.len() < candidates.len());
+    selected.reverse();
+    value["messages"] = Value::Array(selected);
+    if view != HistoryView::Shared {
+        value["turns"] = Value::Array(
+            selected_turns
+                .into_iter()
+                .filter_map(|id| turn_views.remove(&id).map(|(turn, _)| turn))
+                .collect(),
+        );
+    }
+    Ok(())
+}
+
+async fn page_turn_views(
+    conn: &sea_orm::DatabaseTransaction,
+    c: &conversations::Model,
+    page: &groups::Page,
+    newest: bool,
+    budget: usize,
+    must_progress: bool,
+    views: &mut HashMap<i64, (Value, usize)>,
+) -> Result<Option<Vec<i64>>> {
+    let ids: Vec<i64> = page_turns(c, page, newest)
+        .select_only()
+        .column(turns::Column::Id)
+        .into_tuple()
         .all(conn)
-        .await?)
+        .await?;
+    let mut bytes = ids.len().saturating_sub(1)
+        + ids
+            .iter()
+            .filter_map(|id| views.get(id))
+            .map(|(_, size)| size)
+            .sum::<usize>();
+    if !must_progress && bytes > budget {
+        return Ok(None);
+    }
+    for chunk in ids.chunks(8) {
+        let missing: Vec<_> = chunk
+            .iter()
+            .copied()
+            .filter(|id| !views.contains_key(id))
+            .collect();
+        if !missing.is_empty() {
+            let mut stream = turns::Entity::find()
+                .filter(turns::Column::Id.is_in(missing))
+                .stream(conn)
+                .await?;
+            let mut pending = Vec::new();
+            let mut pending_bytes = bytes;
+            while let Some(row) = stream.try_next().await? {
+                let turn = view_turn(&row);
+                pending_bytes += json_bytes(&turn);
+                pending.push((row.id, turn));
+                if !must_progress && pending_bytes > budget {
+                    break;
+                }
+            }
+            drop(stream);
+            let (ids, turns): (Vec<_>, Vec<_>) = pending.into_iter().unzip();
+            let mut value = json!({"turns":turns});
+            groups::link_turns(conn, c, &mut value).await?;
+            if let Value::Array(turns) = value["turns"].take() {
+                for (id, turn) in ids.into_iter().zip(turns) {
+                    let size = json_bytes(&turn);
+                    bytes += size;
+                    views.insert(id, (turn, size));
+                }
+            }
+        }
+        if !must_progress && bytes > budget {
+            return Ok(None);
+        }
+    }
+    Ok(Some(ids))
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    q: String,
+    before: Option<String>,
+}
+
+/// Find visible messages, newest first. Pass next as before to continue.
+async fn message_search(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id)): Path<(String, Id)>,
+    Query(query): Query<SearchQuery>,
+) -> Result<Json<Value>> {
+    let c = find(&s.db, &scope, id).await?;
+    search::page(&s.db, c.id, query).await.map(Json)
 }
 
 #[derive(Deserialize)]
@@ -482,22 +766,23 @@ async fn earlier(
     Query(query): Query<EarlierQuery>,
 ) -> Result<Json<Value>> {
     let c = find(&s.db, &scope, id).await?;
-    let page = groups::Page::before(&s.db, c.id, query.before.into()).await?;
-    let mut value = json!({
-        "turns": page_turns(&s.db, &c, &page, false)
-            .await?
-            .iter()
-            .map(view_turn)
-            .collect::<Vec<_>>(),
-        "has_earlier": page.has_earlier,
-    });
-    groups::view_messages(&s.db, &c, &mut value, &page).await?;
-    groups::link_turns(&s.db, &c, &mut value).await?;
-    interactions::decorate(&s.db, &scope, &c, &mut value).await?;
+    let conn = history_snapshot(&s.db).await?;
+    let mut value = json!({});
+    message_page(
+        &conn,
+        &scope,
+        &c,
+        &mut value,
+        Some(query.before.into()),
+        HistoryView::Earlier,
+        HISTORY_BYTES,
+    )
+    .await?;
+    conn.commit().await?;
     Ok(Json(value))
 }
 
-pub(super) fn view_turn(t: &turns::Model) -> Value {
+fn public_decisions(t: &turns::Model) -> Value {
     let mut decisions = serde_json::from_str::<Value>(&t.decisions).unwrap_or(json!({}));
     if let Some(items) = decisions.as_object_mut() {
         for item in items.values_mut() {
@@ -506,11 +791,30 @@ pub(super) fn view_turn(t: &turns::Model) -> Value {
             }
         }
     }
+    decisions
+}
+
+pub(super) fn view_turn(t: &turns::Model) -> Value {
+    let decisions = public_decisions(t);
     // The message identity lets the page offer the matching action (e.g. another host).
-    let error_key = crate::i18n::decode_stored(&t.error).map(|message| message.key);
-    json!({"id":Id::from(t.id),"state":t.state,"prompt":t.prompt,"purpose":t.purpose,"introduction_id":Id::from(t.introduction_id),"introduction_locale":t.introduction_locale,"attachments":serde_json::from_str::<Value>(&t.attachments).unwrap_or(json!([])),
-        "error":crate::i18n::render_stored(crate::i18n::current_locale(),&t.error),"error_key":error_key,"usage":serde_json::from_str::<Value>(&t.usage).unwrap_or(Value::Null),"decisions":decisions,
-        "owner_id":Id::from(t.owner_id),"created_at":t.created_at,"updated_at":t.updated_at})
+    let mut error_message = crate::i18n::decode_stored(&t.error);
+    let resets_at = error_message.as_ref().and_then(run::cli_failure_reset);
+    if let Some(message) = error_message.as_mut().filter(|_| resets_at.is_some()) {
+        message.key = "execution.cliFailed".into();
+        message.params.remove("resets_at");
+    }
+    let locale = crate::i18n::current_locale();
+    let (error_key, error) = match error_message.as_ref() {
+        Some(message) => (Some(&message.key), crate::i18n::render(locale, message)),
+        None => (None, crate::i18n::render_stored(locale, &t.error)),
+    };
+    let mut view = json!({"id":Id::from(t.id),"state":t.state,"prompt":t.prompt,"purpose":t.purpose,"introduction_id":Id::from(t.introduction_id),"introduction_locale":t.introduction_locale,"attachments":serde_json::from_str::<Value>(&t.attachments).unwrap_or(json!([])),
+        "error":error,"error_key":error_key,"usage":serde_json::from_str::<Value>(&t.usage).ok().filter(|v|v.get("_sealed_text").is_none()).unwrap_or(Value::Null),"decisions":decisions,
+        "owner_id":Id::from(t.owner_id),"created_at":t.created_at,"updated_at":t.updated_at});
+    if let Some(at) = resets_at {
+        view["error_reset_at"] = json!(at);
+    }
+    view
 }
 /// How many items need the decision of this turn's owner: approvals still
 /// waiting in an active turn, plus ones whose turn ended before a decision and
@@ -621,10 +925,23 @@ async fn list(
     let counts = interactions::counts(&s.db, &scope, &rows).await?;
     let pending = pending_counts(&s.db, &scope, &rows).await?;
     let last = last_messages(&s.db, &rows).await?;
+    use crate::entities::ai_chat_worktrees as trees;
+    let protected = trees::Entity::find()
+        .select_only()
+        .column(trees::Column::ConversationId)
+        .filter(trees::Column::WorkspaceId.eq(scope.workspace_id))
+        .filter(trees::Column::ConversationId.is_in(rows.iter().map(|r| r.id)))
+        .distinct()
+        .into_tuple::<i64>()
+        .all(&s.db)
+        .await?;
     let items = rows
         .iter()
         .map(|r| {
             let mut value = view(r);
+            if protected.contains(&r.id) {
+                worktrees::redact(&mut value);
+            }
             let (unread, mentions) = counts.get(&r.id).copied().unwrap_or_default();
             value["unread"] = json!(unread);
             value["mentions"] = json!(mentions);
@@ -683,8 +1000,15 @@ async fn last_messages(
         })
         .collect())
 }
+// Older clients may send unrelated extension fields. Only the reserved
+// worktree field must go through the separate, strict creation endpoint.
+fn reject_worktree<'de, D: serde::Deserializer<'de>>(_: D) -> std::result::Result<(), D::Error> {
+    Err(serde::de::Error::custom("worktree"))
+}
 #[derive(Deserialize)]
 pub struct Create {
+    #[serde(default, rename = "worktree", deserialize_with = "reject_worktree")]
+    _worktree: (),
     #[serde(default)]
     host_id: Option<Id>,
     #[serde(default)]
@@ -719,7 +1043,7 @@ async fn create(
     Json(body): Json<Create>,
 ) -> Result<(StatusCode, Json<Value>)> {
     scope.require("conversations.create")?;
-    create_conversation(s, scope, body, None).await
+    create_conversation(s, scope, body, None, None).await
 }
 
 /// A group room for a collaboration work item (design §5): the caller owns
@@ -740,7 +1064,8 @@ pub(crate) async fn create_group_for(
         "member_ids": member_ids,
     }))
     .map_err(|_| invalid())?;
-    let (_, Json(created)) = create_conversation(s.clone(), scope.clone(), body, None).await?;
+    let (_, Json(created)) =
+        create_conversation(s.clone(), scope.clone(), body, None, None).await?;
     serde_json::from_value(created["id"].clone()).map_err(|_| invalid())
 }
 
@@ -751,7 +1076,8 @@ pub(crate) async fn create_private_for(s: &AppState, scope: &Scope, agent: Id) -
         json!({"kind": "private", "agent_id": agent.to_string(), "title": "Direct"}),
     )
     .map_err(|_| invalid())?;
-    let (_, Json(created)) = create_conversation(s.clone(), scope.clone(), body, None).await?;
+    let (_, Json(created)) =
+        create_conversation(s.clone(), scope.clone(), body, None, None).await?;
     serde_json::from_value(created["id"].clone()).map_err(|_| invalid())
 }
 
@@ -760,6 +1086,7 @@ async fn create_conversation(
     scope: Scope,
     body: Create,
     action: Option<actions::Submission>,
+    batch: Option<worktrees::Batch>,
 ) -> Result<(StatusCode, Json<Value>)> {
     if !["private", "group"].contains(&body.kind.as_str()) {
         return Err(bad("conversations.kindInvalid"));
@@ -830,6 +1157,7 @@ async fn create_conversation(
             approval::validate_mode(mode)?;
             mode.into()
         }
+        None if batch.is_some() => approval::default_mode(),
         None => {
             crate::accounts::conversation_policy::Configuration::load(&s.db)
                 .await?
@@ -838,6 +1166,11 @@ async fn create_conversation(
     };
     let extra = groups::prepare(&s, &scope, &body, &agent, &config).await?;
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    if let Some(batch) = &batch
+        && let Some(old) = batch.check(&tx, &scope, &body).await?
+    {
+        return Ok((StatusCode::OK, Json(json!({"id":old}))));
+    }
     let action = match action {
         Some(submission) => {
             let card = actions::find(&tx, &scope, submission.room, submission.card).await?;
@@ -850,6 +1183,7 @@ async fn create_conversation(
             if card.state != "pending" {
                 return Err(conflict());
             }
+            Box::pin(admission::card(&tx, &card)).await?;
             if !actions::targets_match(&tx, &scope, &card).await? {
                 actions::finish(&s, &tx, &scope, card, "expired", 0).await?;
                 tx.commit().await?;
@@ -892,7 +1226,15 @@ async fn create_conversation(
     )
     .exec(&tx)
     .await?;
+    let targets = if extra.is_empty() {
+        vec![(0, agent.id)]
+    } else {
+        extra.iter().map(|m| (m.id, m.agent_id)).collect()
+    };
     groups::insert(&s, &tx, &scope, id, &body, extra).await?;
+    if let Some(batch) = &batch {
+        batch.insert(&s, &tx, &scope, id, targets).await?;
+    }
     match &imported {
         // The session already has its history; no introduction is generated.
         Some(imported) => {
@@ -911,7 +1253,11 @@ async fn create_conversation(
         "create",
         "conversations",
         &id,
-        json!({"name":title,"agent_id":agent_id}),
+        if batch.is_some() {
+            json!({"agent_id":agent_id})
+        } else {
+            json!({"name":title,"agent_id":agent_id})
+        },
     )
     .await?;
     if let Some(card) = action {
@@ -970,29 +1316,56 @@ async fn detail(
 ) -> Result<Json<Value>> {
     let c = find(&s.db, &scope, id).await?;
     let mut value = view(&c);
+    if Box::pin(admission::managed(&s.db, c.id)).await? {
+        worktrees::redact(&mut value);
+    }
     value["owner_id"] = json!(Id::from(c.owner_id));
     value["can_manage"] = json!(
         c.owner_id == i64::from(scope.user.id) && scope.require("conversations.update").is_ok()
     );
     value["viewer_id"] = json!(scope.user.id);
     value["host"] = placement::host_view(&s.db, &c.config, &c.binding).await?;
-    // The newest page of messages and the turns around it; unfinished turns
-    // always come along. Older pages load from `/earlier`.
-    let page = groups::Page::newest(&s.db, c.id).await?;
-    value["turns"] = json!(
-        page_turns(&s.db, &c, &page, true)
-            .await?
-            .iter()
-            .map(view_turn)
-            .collect::<Vec<_>>()
-    );
-    value["has_earlier"] = json!(page.has_earlier);
-    groups::detail(&s.db, &c, &mut value, &page).await?;
-    interactions::decorate(&s.db, &scope, &c, &mut value).await?;
-    introductions::decorate(&s, &scope, &c, &mut value).await?;
     value["action_cards"] = json!(actions::list(&s.db, &scope, id).await?);
     value["reminders"] = json!(reminders::list(&s.db, &scope, id).await?);
-    Ok(Json(value))
+    let mut budget = HISTORY_BYTES;
+    loop {
+        let conn = history_snapshot(&s.db).await?;
+        groups::detail(&conn, &c, &mut value).await?;
+        message_page(
+            &conn,
+            &scope,
+            &c,
+            &mut value,
+            None,
+            HistoryView::Newest,
+            budget,
+        )
+        .await?;
+        conn.commit().await?;
+        if !value["turns"]
+            .as_array()
+            .is_some_and(|turns| turns.iter().any(|turn| turn["purpose"] == "introduction"))
+        {
+            return Ok(Json(value));
+        }
+
+        // Introduction retry fields depend on separate chain state. Release
+        // the history snapshot before invoking the existing decorator, and
+        // budget for the extra fields if they pushed a multi-message page over.
+        let undecorated = json_bytes(&value);
+        introductions::decorate(&s, &scope, &c, &mut value).await?;
+        let encoded = json_bytes(&value);
+        if encoded <= HISTORY_BYTES
+            || value["messages"]
+                .as_array()
+                .is_none_or(|messages| messages.len() <= 1)
+        {
+            return Ok(Json(value));
+        }
+        budget = budget
+            .saturating_sub(encoded - HISTORY_BYTES)
+            .min(undecorated - 1);
+    }
 }
 #[derive(Deserialize)]
 pub struct Update {
@@ -1027,15 +1400,7 @@ async fn update(
     if c.state != "interrupted" && body.state == "interrupted" {
         return Err(conflict());
     }
-    if has_active(&tx, id).await? {
-        return Err(error(StatusCode::CONFLICT, "conversations.busy"));
-    }
-    if c.state == "interrupted" && body.state == "active" {
-        // Explicit recovery starts a fresh native session. Old attempts and
-        // their uncertain effects remain recorded and are never replayed here.
-        scope.require("conversations.run")?;
-        c.native_session_id.clear();
-    }
+    prepare_change(&tx, &scope, &mut c, &body.state).await?;
     let changes = crate::hosts::activity_changes(
         json!({"title":c.title,"state":c.state}),
         json!({"title":body.title.trim(),"state":body.state}),
@@ -1058,6 +1423,59 @@ async fn update(
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
+async fn prepare_change(
+    tx: &sea_orm::DatabaseTransaction,
+    scope: &Scope,
+    c: &mut conversations::Model,
+    state: &str,
+) -> Result<()> {
+    let id = Id::from(c.id);
+    let managed = Box::pin(admission::managed(tx, c.id)).await?;
+    if managed {
+        let fresh = Scope::for_actor_in(tx, scope.workspace_id, scope.user.id).await?;
+        fresh.require("conversations.update")?;
+        if state != "archived" {
+            Box::pin(admission::change(tx, c.id)).await?;
+        }
+        if c.state == "interrupted" && state == "active" {
+            fresh.require("conversations.run")?;
+        }
+    }
+    if !(managed && state == "archived") && has_active(tx, id).await? {
+        return Err(error(StatusCode::CONFLICT, "conversations.busy"));
+    }
+    if c.state == "interrupted" && state == "active" {
+        // Explicit recovery starts a fresh native session. Old attempts and
+        // their uncertain effects remain recorded and are never replayed here.
+        scope.require("conversations.run")?;
+        c.native_session_id.clear();
+    }
+    Ok(())
+}
+
+pub(super) async fn recover_in(
+    tx: &sea_orm::DatabaseTransaction,
+    scope: &Scope,
+    id: Id,
+) -> Result<()> {
+    let mut c = find(tx, scope, id).await?;
+    match c.state.as_str() {
+        "active" => return Ok(()),
+        "interrupted" => {}
+        _ => return Err(error(StatusCode::CONFLICT, "conversations.archived")),
+    }
+    if c.owner_id != i64::from(scope.user.id) {
+        return Err(ApiError::missing());
+    }
+    scope.require("conversations.update")?;
+    prepare_change(tx, scope, &mut c, "active").await?;
+    c.state = "active".into();
+    c.updated_at = db::now();
+    c.version += 1;
+    c.into_active_model().reset_all().update(tx).await?;
+    Ok(())
+}
+
 async fn has_active(conn: &impl ConnectionTrait, id: Id) -> Result<bool> {
     Ok(turns::Entity::find()
         .filter(turns::Column::ConversationId.eq(id))
@@ -1066,7 +1484,7 @@ async fn has_active(conn: &impl ConnectionTrait, id: Id) -> Result<bool> {
         .await?
         > 0)
 }
-async fn remove(
+pub(crate) async fn remove(
     State(s): State<AppState>,
     scope: Scope,
     Path((_, id)): Path<(String, Id)>,
@@ -1080,6 +1498,14 @@ async fn remove(
     if has_active(&tx, id).await? {
         return Err(error(StatusCode::CONFLICT, "conversations.busy"));
     }
+    let managed = Box::pin(admission::managed(&tx, c.id)).await?;
+    if managed {
+        let fresh = Scope::for_actor_in(&tx, scope.workspace_id, scope.user.id).await?;
+        fresh.require("conversations.update")?;
+        find(&tx, &fresh, id).await?;
+    }
+    Box::pin(admission::delete(&tx, c.id)).await?;
+    crate::collaboration::reviews::forget_conversation(&tx, scope.workspace_id, id).await?;
     files::detach_all(&tx, id).await?;
     crate::entities::ai_chat_api_sessions::Entity::delete_many()
         .filter(crate::entities::ai_chat_api_sessions::Column::WorkspaceId.eq(scope.workspace_id))
@@ -1115,7 +1541,11 @@ async fn remove(
         "delete",
         "conversations",
         &id,
-        json!({"name":c.title}),
+        if managed {
+            json!({})
+        } else {
+            json!({"name":c.title})
+        },
     )
     .await?;
     tx.commit().await?;
@@ -1128,7 +1558,7 @@ pub struct Attachment {
     #[serde(default)]
     text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    file_id: Option<Id>,
+    pub(crate) file_id: Option<Id>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     mime: String,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -1163,10 +1593,36 @@ async fn send(
     let resources = crate::accounts::resource_policy::load(&s.db).await?;
     check_message_resources(&body.prompt, &body.attachments, &resources)?;
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
-    let mut c = find(&tx, &scope, id).await?;
-    available(&tx, &scope, c.agent_id.into()).await?;
-    interactions::parent(&tx, id, body.reply_to).await?;
-    files::validate_refs(&tx, &scope, id, &body.attachments).await?;
+    let sent = send_in(&s, &tx, &scope, id, body, &resources).await?;
+    let status = if sent.created {
+        tx.commit().await?;
+        s.wake_conversation(id.into(), WakeKind::State).await;
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(json!({"id":sent.message}))))
+}
+
+pub(crate) struct Sent {
+    pub(crate) created: bool,
+    pub(crate) message: Id,
+    pub(crate) turns: Vec<Id>,
+}
+
+/// Caller owns the workspace transaction and wakes the conversation after commit.
+pub(super) async fn send_in(
+    s: &AppState,
+    tx: &sea_orm::DatabaseTransaction,
+    scope: &Scope,
+    id: Id,
+    body: Send,
+    resources: &ferry_protocol::resources::ResourcePolicy,
+) -> Result<Sent> {
+    let mut c = find(tx, scope, id).await?;
+    available(tx, scope, c.agent_id.into()).await?;
+    interactions::parent(tx, id, body.reply_to).await?;
+    files::validate_refs(tx, scope, id, &body.attachments).await?;
     let config: Configuration = serde_json::from_str(&c.config).map_err(|_| invalid())?;
     let prompt_bytes = body.attachments.iter().fold(
         config.system_prompt.len().saturating_add(body.prompt.len()),
@@ -1183,11 +1639,11 @@ async fn send(
     if let Some(existing) = turns::Entity::find()
         .filter(turns::Column::ConversationId.eq(id))
         .filter(turns::Column::ClientId.eq(&body.client_id))
-        .one(&tx)
+        .one(tx)
         .await?
     {
         let original = crate::entities::ai_chat_messages::Entity::find_by_id(existing.id)
-            .one(&tx)
+            .one(tx)
             .await?;
         if existing.prompt != body.prompt
             || existing.attachments != serde_json::to_string(&body.attachments).unwrap()
@@ -1195,12 +1651,28 @@ async fn send(
         {
             return Err(conflict());
         }
-        return Ok((StatusCode::OK, Json(json!({"id":Id::from(existing.id)}))));
+        return Ok(Sent {
+            created: false,
+            message: Id::from(existing.id),
+            turns: vec![],
+        });
     }
     if c.state != "active" {
         return Err(error(StatusCode::CONFLICT, "conversations.archived"));
     }
-    if has_active(&tx, id).await? {
+    let pending = Box::pin(admission::enqueue(tx, c.id, 0)).await?;
+    if Box::pin(admission::managed(tx, c.id)).await? {
+        Box::pin(admission::sender(
+            tx,
+            c.workspace_id,
+            c.id,
+            scope.user.id.into(),
+        ))
+        .await?;
+    }
+    if pending {
+        Box::pin(admission::idle(tx, c.id, 0, true)).await?;
+    } else if has_active(tx, id).await? {
         return Err(error(StatusCode::CONFLICT, "conversations.busy"));
     }
     let turn = s.next_id()?;
@@ -1228,7 +1700,7 @@ async fn send(
         created_at: now,
         updated_at: now,
     };
-    messages::insert_private(&tx, &row).await?;
+    messages::insert_private(tx, &row).await?;
     if let Some(parent) = body.reply_to {
         use crate::entities::ai_chat_messages as chat;
         chat::Entity::update_many()
@@ -1237,27 +1709,30 @@ async fn send(
                 sea_orm::sea_query::Expr::value(i64::from(parent)),
             )
             .filter(chat::Column::Id.eq(turn))
-            .exec(&tx)
+            .exec(tx)
             .await?;
     }
     turns::Entity::insert(row.into_active_model())
-        .exec(&tx)
+        .exec(tx)
         .await?;
     c.updated_at = now;
     c.version += 1;
-    c.into_active_model().reset_all().update(&tx).await?;
+    c.into_active_model().reset_all().update(tx).await?;
     crate::hosts::activity_in(
-        &s,
-        &tx,
-        &scope,
+        s,
+        tx,
+        scope,
         "run",
         "conversations",
         &id,
         json!({"turn_id":turn}),
     )
     .await?;
-    tx.commit().await?;
-    Ok((StatusCode::ACCEPTED, Json(json!({"id":turn}))))
+    Ok(Sent {
+        created: true,
+        message: turn,
+        turns: vec![turn],
+    })
 }
 #[derive(Deserialize)]
 pub struct Cursor {
@@ -1282,28 +1757,40 @@ async fn history_page(conn: &sea_orm::DatabaseConnection, id: Id, after: i64) ->
         .filter(events::Column::ConversationId.eq(id))
         .filter(events::Column::Sequence.gt(after))
         .order_by_asc(events::Column::Sequence)
-        .limit(200)
+        .limit(201)
         .stream(conn)
         .await?;
-    let mut rows = Vec::new();
-    let mut bytes = 0;
+    let mut items = Vec::new();
+    let mut raw_bytes = 0;
+    let mut item_bytes = 0;
+    let mut next = after;
     let mut has_more = false;
+    let empty_bytes = json_bytes(&json!({"items":[],"next":0,"has_more":true})) - 1;
     while let Some(row) = stream.try_next().await? {
-        // Keep each event intact. A single large event is delivered alone;
-        // subsequent events are fetched using the existing sequence cursor.
-        if !rows.is_empty() && bytes + row.payload.len() > 4 * 1024 * 1024 {
+        if items.len() == 200
+            || (!items.is_empty() && raw_bytes + row.payload.len() > 4 * 1024 * 1024)
+        {
             has_more = true;
             break;
         }
-        bytes += row.payload.len();
-        rows.push(row);
-        has_more = rows.len() == 200;
+        let item = json!({"sequence":row.sequence,"turn_id":Id::from(row.turn_id),
+            "event":preview(serde_json::from_str::<Value>(&row.payload).unwrap_or(Value::Null)),"created_at":row.created_at});
+        let bytes = json_bytes(&item) + usize::from(!items.is_empty());
+        // Reserve the extra byte for the final "false" flag as well.
+        if !items.is_empty()
+            && empty_bytes + row.sequence.to_string().len() + 1 + item_bytes + bytes > HISTORY_BYTES
+        {
+            has_more = true;
+            break;
+        }
+        raw_bytes += row.payload.len();
+        item_bytes += bytes;
+        next = row.sequence;
+        items.push(item);
     }
-    Ok(
-        json!({"items":rows.iter().map(|r|json!({"sequence":r.sequence,"turn_id":Id::from(r.turn_id),"event":preview(serde_json::from_str::<Value>(&r.payload).unwrap_or(Value::Null)),"created_at":r.created_at})).collect::<Vec<_>>(),
-        "next":rows.last().map_or(after,|r|r.sequence),"has_more":has_more}),
-    )
+    Ok(json!({"items":items,"next":next,"has_more":has_more}))
 }
+
 /// Lines and bytes of tool output an event list carries; the rest is fetched
 /// one event at a time.
 const PREVIEW_LINES: usize = 10;
@@ -1382,6 +1869,12 @@ async fn cancel_all(
     if conversation.owner_id != i64::from(scope.user.id) {
         return Err(ApiError::missing());
     }
+    if Box::pin(admission::managed(&tx, conversation.id)).await? {
+        let fresh = Scope::for_actor_in(&tx, scope.workspace_id, scope.user.id).await?;
+        fresh.require("conversations.update")?;
+        fresh.require("conversations.run")?;
+        find(&tx, &fresh, id).await?;
+    }
     relay::clear_summaries(&tx, id).await?;
     let rows = turns::Entity::find()
         .filter(turns::Column::ConversationId.eq(id))
@@ -1389,9 +1882,16 @@ async fn cancel_all(
         .all(&tx)
         .await?;
     let count = rows.len();
+    let mut ended = Vec::new();
     for row in rows {
         relay::revoke(&tx, row.id, scope.user.id).await?;
-        apply_cancellation(&tx, row).await?;
+        if let Some(id) = apply_cancellation(&s, &tx, row).await? {
+            ended.push(id)
+        }
+    }
+    if !ended.is_empty() {
+        use crate::notifications::events::{Event, publish_in};
+        publish_in(&s, &tx, Event::Ended(scope.workspace_id.into(), ended)).await?;
     }
     if count > 0 {
         crate::hosts::activity_in(
@@ -1406,10 +1906,17 @@ async fn cancel_all(
         .await?;
     }
     tx.commit().await?;
+    if count > 0 {
+        s.wake_conversation(conversation.id, WakeKind::State).await;
+    }
     Ok(Json(json!({"ok":true,"count":count})))
 }
 
-async fn apply_cancellation(conn: &impl ConnectionTrait, mut row: turns::Model) -> Result<()> {
+async fn apply_cancellation(
+    s: &AppState,
+    conn: &sea_orm::DatabaseTransaction,
+    mut row: turns::Model,
+) -> Result<Option<i64>> {
     if row.state == "waiting" {
         row.error.clear();
     }
@@ -1419,10 +1926,19 @@ async fn apply_cancellation(conn: &impl ConnectionTrait, mut row: turns::Model) 
         "cancelled"
     }
     .into();
+    if Box::pin(admission::managed(conn, row.conversation_id)).await? {
+        Box::pin(run::flush_revoked(s, conn, &mut row)).await?;
+        row.expires_at = 0;
+        if row.state == "cancelled" {
+            row.lease_owner.clear();
+        }
+        Box::pin(worktrees::bump(conn, row.conversation_id)).await?;
+    }
     row.version += 1;
     row.updated_at = db::now();
+    let ended = (row.state == "cancelled").then_some(row.id);
     row.into_active_model().reset_all().update(conn).await?;
-    Ok(())
+    Ok(ended)
 }
 
 async fn cancel(
@@ -1434,6 +1950,15 @@ async fn cancel(
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
     let c = find(&tx, &scope, id).await?;
     let row = find_turn(&tx, &c, turn).await?;
+    if Box::pin(admission::managed(&tx, c.id)).await? {
+        Box::pin(admission::sender(
+            &tx,
+            c.workspace_id,
+            c.id,
+            scope.user.id.into(),
+        ))
+        .await?;
+    }
     let owns_turn = row.owner_id == i64::from(scope.user.id);
     let delegated = if owns_turn {
         false
@@ -1452,9 +1977,13 @@ async fn cancel(
     if !owns_turn && !delegated {
         return Err(ApiError::missing());
     }
-    if active(&row.state) || matches!(row.state.as_str(), "waiting" | "held") {
+    let changed = active(&row.state) || matches!(row.state.as_str(), "waiting" | "held");
+    if changed {
         let handed_back = relay::revoke(&tx, row.id, scope.user.id).await?;
-        apply_cancellation(&tx, row).await?;
+        if let Some(id) = apply_cancellation(&s, &tx, row).await? {
+            use crate::notifications::events::{Event, publish_in};
+            publish_in(&s, &tx, Event::Ended(scope.workspace_id.into(), vec![id])).await?;
+        }
         crate::hosts::activity_in(
             &s,
             &tx,
@@ -1467,6 +1996,9 @@ async fn cancel(
         .await?;
     }
     tx.commit().await?;
+    if changed {
+        s.wake_conversation(c.id, WakeKind::State).await;
+    }
     Ok(Json(json!({"ok":true})))
 }
 #[derive(Deserialize)]
@@ -1512,6 +2044,9 @@ async fn resolve_decision(
     if item["resolved"].is_string() {
         return Ok(Json(json!({"ok":true})));
     }
+    if body.action == "resumed" {
+        Box::pin(admission::dispatch(&tx, &row)).await?;
+    }
     item["resolved"] = json!(body.action);
     row.decisions = decisions.to_string();
     row.version += 1;
@@ -1527,8 +2062,139 @@ async fn resolve_decision(
     )
     .await?;
     tx.commit().await?;
+    s.wake_conversation(id.into(), WakeKind::State).await;
     Ok(Json(json!({"ok":true})))
 }
+async fn owned_execution(
+    conn: &impl ConnectionTrait,
+    scope: &Scope,
+    id: Id,
+    turn: Id,
+) -> Result<(conversations::Model, turns::Model, conversations::Model)> {
+    let c = find(conn, scope, id).await?;
+    let row = find_turn(conn, &c, turn).await?;
+    if row.owner_id != i64::from(scope.user.id) || row.workspace_id != i64::from(scope.workspace_id)
+    {
+        return Err(ApiError::missing());
+    }
+    let execution = groups::execution(conn, &row, c.clone()).await?;
+    Ok((c, row, execution))
+}
+
+async fn notify_ended(
+    s: &AppState,
+    tx: &sea_orm::DatabaseTransaction,
+    row: &turns::Model,
+) -> Result<()> {
+    use crate::notifications::events::{Event, publish_in};
+    if row.purpose != "message" {
+        return Ok(());
+    }
+    publish_in(s, tx, Event::Ended(row.workspace_id, vec![row.id])).await
+}
+
+pub(crate) fn pending_questions(row: &turns::Model) -> Result<Vec<String>> {
+    let items: serde_json::Map<String, Value> =
+        serde_json::from_str(&row.decisions).map_err(|_| invalid())?;
+    Ok(items
+        .into_iter()
+        .filter_map(|(id, item)| questions::answerable(&item).then_some(id))
+        .collect())
+}
+
+pub(crate) async fn notification_target(
+    conn: &impl ConnectionTrait,
+    scope: &Scope,
+    row: &turns::Model,
+    kind: &str,
+    request: Option<&str>,
+    view: bool,
+) -> Result<Value> {
+    use crate::entities::{ai_chat_messages as chat, ai_chat_turns as links};
+    if row.purpose != "message"
+        || row.conversation_id <= 0
+        || row.workspace_id != i64::from(scope.workspace_id)
+    {
+        return Err(ApiError::missing());
+    }
+    let id = Id::from(row.conversation_id);
+    let turn = Id::from(row.id);
+    let mut target = json!({"conversation_id":id,"turn_id":turn});
+    if view {
+        find(conn, scope, id).await?;
+        if let Some(key) = request {
+            target["request_id"] = json!(key)
+        }
+        return Ok(target);
+    }
+    if kind == "conversation" {
+        find(conn, scope, id).await?;
+        if !matches!(row.state.as_str(), "completed" | "failed" | "timed_out")
+            || !pending_questions(row)?.is_empty()
+        {
+            return Err(ApiError::missing());
+        }
+        let messages = chat::Entity::find()
+            .filter(chat::Column::WorkspaceId.eq(row.workspace_id))
+            .filter(chat::Column::ConversationId.eq(row.conversation_id))
+            .filter(chat::Column::Role.eq("user"))
+            .filter(chat::Column::AgentId.eq(0));
+        let messages = if let Some(link) = links::Entity::find_by_id(row.id)
+            .filter(links::Column::WorkspaceId.eq(row.workspace_id))
+            .filter(links::Column::ConversationId.eq(row.conversation_id))
+            .one(conn)
+            .await?
+        {
+            if link.caller_chat_agent_id != 0 || link.caller_turn_id != 0 || link.hop != 0 {
+                return Err(ApiError::missing());
+            }
+            messages
+                .filter(chat::Column::Id.eq(link.message_id))
+                .filter(chat::Column::TurnId.is_null())
+        } else {
+            if groups::is_group(conn, id).await? {
+                return Err(ApiError::missing());
+            }
+            messages.filter(chat::Column::TurnId.eq(row.id))
+        };
+        let rows = messages.all(conn).await?;
+        if rows.len() != 1
+            || rows[0].role != "user"
+            || rows[0].owner_id <= 0
+            || rows[0].owner_id != i64::from(scope.user.id)
+        {
+            return Err(ApiError::missing());
+        }
+    } else {
+        scope.require("conversations.run")?;
+        let (_, current, execution) = owned_execution(conn, scope, id, turn).await?;
+        usable(conn, scope, execution.agent_id.into()).await?;
+        let key = request.ok_or_else(ApiError::missing)?;
+        let decisions: Value = serde_json::from_str(&current.decisions).map_err(|_| invalid())?;
+        let item = decisions.get(key).ok_or_else(ApiError::missing)?;
+        let valid = match kind {
+            "approval" => {
+                current.state == "running"
+                    && current.expires_at > db::now()
+                    && !current.lease_owner.is_empty()
+                    && run::manual_item(item)
+            }
+            "question" => {
+                matches!(
+                    current.state.as_str(),
+                    "completed" | "failed" | "timed_out" | "cancelled" | "interrupted"
+                ) && questions::answerable(item)
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err(ApiError::missing());
+        }
+        target["request_id"] = json!(key);
+    }
+    Ok(target)
+}
+
 async fn decide(
     State(s): State<AppState>,
     scope: Scope,
@@ -1536,21 +2202,37 @@ async fn decide(
     Json(body): Json<Decision>,
 ) -> Result<Json<Value>> {
     scope.require("conversations.run")?;
+    scope.require("conversations.read")?;
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
     let c = find(&tx, &scope, id).await?;
     let mut row = find_turn(&tx, &c, turn).await?;
     if row.owner_id != i64::from(scope.user.id) {
         return Err(ApiError::missing());
     }
-    let execution = groups::execution(&tx, &row, c).await?;
-    usable(&tx, &scope, execution.agent_id.into()).await?;
-    if row.state != "running" || row.expires_at <= db::now() {
-        return Err(error(StatusCode::CONFLICT, "conversations.staleDecision"));
-    }
+    let protected = if !body.allow && Box::pin(admission::turn(&tx, &row)).await?.is_some() {
+        // Refusal records no new authority and must remain possible while
+        // detach waits for the original execution to end.
+        admission::sender(&tx, c.workspace_id, c.id, row.owner_id).await?;
+        if !matches!(row.state.as_str(), "running" | "stopping") {
+            return Err(error(StatusCode::CONFLICT, "conversations.staleDecision"));
+        }
+        true
+    } else {
+        let protected = Box::pin(admission::dispatch(&tx, &row)).await?.is_some();
+        let execution = groups::execution(&tx, &row, c).await?;
+        usable(&tx, &scope, execution.agent_id.into()).await?;
+        if row.state != "running" || row.expires_at <= db::now() {
+            return Err(error(StatusCode::CONFLICT, "conversations.staleDecision"));
+        }
+        protected
+    };
     let mut decisions: Value = serde_json::from_str(&row.decisions).map_err(|_| invalid())?;
     let item = decisions
         .get_mut(&body.request_id)
         .ok_or_else(|| error(StatusCode::CONFLICT, "conversations.staleDecision"))?;
+    if item["resolved"].is_string() {
+        return Err(error(StatusCode::CONFLICT, "conversations.staleDecision"));
+    }
     if !item["decision"].is_null() {
         if item["decision"] == json!(body.allow) {
             return Ok(Json(json!({"ok":true})));
@@ -1560,7 +2242,11 @@ async fn decide(
     item["decision"] = json!(body.allow);
     item["decided_by"] = json!(scope.user.id);
     row.decisions = decisions.to_string();
-    row.version += 1;
+    if !protected {
+        row.version += 1;
+    } else {
+        Box::pin(worktrees::bump(&tx, row.conversation_id)).await?;
+    }
     row.into_active_model().reset_all().update(&tx).await?;
     crate::hosts::activity_in(
         &s,
@@ -1573,5 +2259,6 @@ async fn decide(
     )
     .await?;
     tx.commit().await?;
+    s.wake_conversation(id.into(), WakeKind::State).await;
     Ok(Json(json!({"ok":true})))
 }

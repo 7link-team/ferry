@@ -1,3 +1,4 @@
+import { useUpdateGuard } from "../../shared/api/updateSafety";
 import { usePhone } from "../../shared/ui/use-phone";
 import {
   useEffect,
@@ -169,6 +170,7 @@ export function Composer({
   }, []);
   // Typing, attaching and mentioning stay available while an agent replies.
   // Only sending waits for the uploads to finish.
+  useUpdateGuard(() => !!(busy || current || recording || uploading || draft.prompt || draft.attachments.length || draft.reply_to || draft.targets?.length || draft.mentions?.length));
   const locked = disabled || busy;
   const sendLocked = locked || uploading;
   const queues = !group && !!current && !steers;

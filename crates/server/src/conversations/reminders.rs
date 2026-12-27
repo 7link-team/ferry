@@ -225,6 +225,9 @@ async fn deliver(s: &AppState, selected: &reminders::Model, now: i64) -> Result<
             .filter(|room| room.state == "active"),
         Err(_) => None,
     };
+    if let Some(c) = &room {
+        Box::pin(admission::message(&tx, c)).await?;
+    }
     let reachable = room.is_some();
     row.state = if reachable { "due" } else { "cancelled" }.into();
     row.triggered_at = if reachable { now } else { 0 };

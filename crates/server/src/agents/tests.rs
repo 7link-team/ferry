@@ -38,6 +38,7 @@ pub(crate) async fn setup() -> (tempfile::TempDir, AppState) {
         secure_cookie: false,
         bind: "127.0.0.1:0".parse().unwrap(),
         vault: crate::vault::Vault::open(dir.path(), false).unwrap(),
+        conversation_changed: Default::default(),
         host_monitor: Default::default(),
         geoip: Default::default(),
         scheduler: Default::default(),
@@ -784,6 +785,51 @@ async fn stored_role(s: &AppState, permissions: &Scope) {
     .exec(&s.db)
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn worktrees_r7_agent_delete_checks_historical_instances_without_room_rows() {
+    use crate::entities::ai_chat_worktrees as trees;
+    let (_dir, s) = setup().await;
+    stored_role(&s, &admin(1)).await;
+    let (_, Json(created)) = create(State(s.clone()), admin(1), Json(parse(body())))
+        .await
+        .unwrap();
+    let id: Id = serde_json::from_value(created["id"].clone()).unwrap();
+    let delete = || remove(State(s.clone()), admin(1), Path(("1".into(), id)));
+    let mut tree = trees::Model {
+        id: 42,
+        workspace_id: 1,
+        conversation_id: 501,
+        chat_agent_id: 32,
+        agent_id: id.into(),
+        sponsor_id: 1,
+        current_slot: None,
+        host_id: 1,
+        installation_id: uuid::Uuid::new_v4().to_string(),
+        repo_identity: "a".repeat(64),
+        branch: "worktree/c501-a32-w42".into(),
+        source_json: json!({"removing":false,"stopped":true,"turn_ids":[]}).to_string(),
+        binding_json: None,
+        state: "orphaned".into(),
+        version: 1,
+        created_by: 1,
+        updated_by: 1,
+        created_at: 0,
+        updated_at: 0,
+    };
+    trees::Entity::insert(tree.clone().into_active_model())
+        .exec(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(delete().await.unwrap_err().0, StatusCode::CONFLICT);
+    tree.state = "removed".into();
+    tree.into_active_model()
+        .reset_all()
+        .update(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(delete().await.unwrap(), StatusCode::NO_CONTENT);
 }
 
 #[tokio::test]

@@ -271,6 +271,7 @@ async fn editable(
     if row.version != version || row.retracted_at.is_some() || c.state != "active" {
         return Err(conflict());
     }
+    Box::pin(admission::change(conn, c.id)).await?;
     if has_active(conn, id).await? {
         return Err(error(StatusCode::CONFLICT, "conversations.busy"));
     }
@@ -441,8 +442,15 @@ pub(super) async fn members(
         let config = prepare_execution(&s, &scope, &a, &create).await?;
         additions.push((a, config));
     }
+    let batch = worktrees::membership::additions(
+        &s,
+        &scope,
+        id,
+        additions.iter().map(|(a, _)| a.id.to_string()).collect(),
+    )
+    .await?;
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
-    let mut c = find(&tx, &scope, id).await?;
+    let c = find(&tx, &scope, id).await?;
     let membership_version = people::Entity::find()
         .filter(people::Column::ConversationId.eq(id))
         .order_by_desc(people::Column::Id)
@@ -452,7 +460,8 @@ pub(super) async fn members(
     if membership_version != i64::from(body.version) {
         return Err(conflict());
     }
-    if has_active(&tx, id).await? {
+    let managed = Box::pin(admission::managed(&tx, c.id)).await?;
+    if !managed && has_active(&tx, id).await? {
         return Err(error(StatusCode::CONFLICT, "conversations.busy"));
     }
     for user in &body.member_ids {
@@ -528,6 +537,75 @@ pub(super) async fn members(
         .map(|p| p.user_id)
         .filter(|user| !body.member_ids.contains(&Id::from(*user)))
         .collect();
+    let rows = agents::Entity::find()
+        .filter(agents::Column::ConversationId.eq(id))
+        .filter(agents::Column::State.ne("removed"))
+        .order_by_asc(agents::Column::Id)
+        .all(&tx)
+        .await?;
+    let targets = rows
+        .iter()
+        .filter(|a| {
+            leaving.contains(&a.added_by)
+                || (a.added_by == i64::from(scope.user.id)
+                    && !body.agent_ids.contains(&Id::from(a.agent_id)))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    if managed {
+        if rows.len() - targets.len() + additions.len() > 8 {
+            return Err(invalid());
+        }
+        if rows.iter().any(|a| {
+            a.added_by == i64::from(scope.user.id)
+                && !existing
+                    .iter()
+                    .any(|old| old.id == a.id && old.state != "removed")
+        }) {
+            return Err(conflict());
+        }
+        for (a, _) in &additions {
+            if available(&tx, &scope, a.id.into()).await?.revision_id != a.revision_id {
+                return Err(conflict());
+            }
+        }
+    }
+    let tx =
+        worktrees::membership::detach(&s, &scope, tx, id, &targets, Some(body.version)).await?;
+    let mut c = find(&tx, &scope, id).await?;
+    let existing = agents::Entity::find()
+        .filter(agents::Column::ConversationId.eq(id))
+        .filter(agents::Column::AddedBy.eq(scope.user.id))
+        .all(&tx)
+        .await?;
+    if managed {
+        let current = agents::Entity::find()
+            .filter(agents::Column::ConversationId.eq(id))
+            .filter(agents::Column::State.ne("removed"))
+            .order_by_asc(agents::Column::Id)
+            .all(&tx)
+            .await?;
+        if current.len() != rows.len()
+            || current
+                .iter()
+                .zip(&rows)
+                .any(|(a, b)| (a.id, a.agent_id, a.added_by) != (b.id, b.agent_id, b.added_by))
+        {
+            return Err(conflict());
+        }
+        for user in &body.member_ids {
+            if !groups::eligible_member(&tx, &scope, *user).await? {
+                return Err(ApiError::missing());
+            }
+        }
+        if existing.iter().any(|a| {
+            a.state != "removed"
+                && !body.agent_ids.contains(&Id::from(a.agent_id))
+                && !targets.iter().any(|t| t.id == a.id)
+        }) {
+            return Err(conflict());
+        }
+    }
     for mut a in agents::Entity::find()
         .filter(agents::Column::ConversationId.eq(id))
         .filter(agents::Column::AddedBy.is_in(leaving))
@@ -563,6 +641,7 @@ pub(super) async fn members(
             a.into_active_model().reset_all().update(&tx).await?;
         }
     }
+    let mut added = vec![];
     for (a, config) in additions {
         if available(&tx, &scope, a.id.into()).await?.revision_id != a.revision_id {
             return Err(conflict());
@@ -574,6 +653,9 @@ pub(super) async fn members(
             .one(&tx)
             .await?
         {
+            if managed && old.state != "removed" {
+                return Err(conflict());
+            }
             old.state = "active".into();
             old.config = serde_json::to_string(&config).unwrap();
             old.binding = super::placement::UNBOUND.into();
@@ -614,6 +696,18 @@ pub(super) async fn members(
                 .await?;
             row
         };
+        added.push(row);
+    }
+    worktrees::membership::install(
+        &s,
+        &tx,
+        &scope,
+        id,
+        batch.as_ref(),
+        added.iter().map(|a| (a.id, a.agent_id)).collect(),
+    )
+    .await?;
+    for row in added {
         super::introductions::added(&s, &tx, &scope, id, row).await?;
     }
     c.version += 1;

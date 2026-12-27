@@ -62,6 +62,12 @@ async fn enqueue(
     if !is_zero_id(&config.introduction_turn_id) {
         return Ok(());
     }
+    Box::pin(admission::enqueue(
+        tx,
+        id.into(),
+        snapshot.as_ref().map_or(0, |m| m.id),
+    ))
+    .await?;
     let turn = s.next_id()?;
     config.introduction_turn_id = turn;
     let locale = crate::i18n::current_locale().tag();
@@ -302,6 +308,9 @@ async fn retry(
     if chain.iter().any(|t| active(&t.state)) || has_active(&tx, id).await? {
         return Err(error(StatusCode::CONFLICT, "conversations.busy"));
     }
+    if let Some(t) = Box::pin(admission::turn(&tx, &original)).await? {
+        Box::pin(admission::admit(&tx, &t, true)).await?;
+    }
     let next = s.next_id()?;
     let row = model(
         &s,
@@ -341,6 +350,7 @@ async fn retry(
     )
     .await?;
     tx.commit().await?;
+    s.wake_conversation(id.into(), WakeKind::State).await;
     Ok((StatusCode::ACCEPTED, Json(json!({"id":next}))))
 }
 async fn chain(conn: &impl ConnectionTrait, id: Id, root: i64) -> Result<Vec<turns::Model>> {
@@ -449,7 +459,7 @@ pub(super) async fn decorate(
 mod tests {
     use super::*;
     use crate::agents::tests::admin;
-    use crate::conversations::tests::seeded;
+    use crate::conversations::tests::{assert_wakes, seeded};
     use sea_orm::sea_query::Expr;
 
     async fn policy(s: &AppState, enabled: bool) {
@@ -504,7 +514,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn introduction_missing_run_records_failure_without_breaking_creation_and_explicit_retry_is_idempotent()
+    async fn p1_commit_introduction_missing_run_records_failure_without_breaking_creation_and_explicit_retry_is_idempotent()
      {
         let (_dir, s, old) = seeded().await;
         policy(&s, true).await;
@@ -536,6 +546,7 @@ mod tests {
                 client_id: "explicit-token".into(),
             })
         };
+        let mut wakes = s.subscribe_conversation(id.into());
         let (a, b) = tokio::join!(
             retry(
                 State(s.clone()),
@@ -552,6 +563,7 @@ mod tests {
         );
         let (status_a, Json(first)) = a.unwrap();
         let (status_b, Json(concurrent)) = b.unwrap();
+        assert_wakes(&mut wakes, 1);
         assert_eq!(first, concurrent);
         assert!([StatusCode::ACCEPTED, StatusCode::OK].contains(&status_a));
         assert!([StatusCode::ACCEPTED, StatusCode::OK].contains(&status_b));
@@ -566,6 +578,7 @@ mod tests {
         .unwrap();
         assert_eq!(status, StatusCode::OK);
         assert_eq!(first, same);
+        assert_wakes(&mut wakes, 0);
         assert_eq!(rows(&s, id).await.len(), 2);
         let retry_id: Id = serde_json::from_value(first["id"].clone()).unwrap();
         end(&s, retry_id.into(), "completed").await;
@@ -580,6 +593,7 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(again.0, StatusCode::CONFLICT);
+        assert_wakes(&mut wakes, 0);
         let Json(v) = detail(State(s.clone()), admin(1), Path(("1".into(), id)))
             .await
             .unwrap();

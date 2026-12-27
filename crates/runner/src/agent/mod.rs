@@ -11,8 +11,9 @@ mod provider;
 pub(super) mod provision;
 #[cfg(test)]
 mod tests;
+pub(crate) mod worktree;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use ferry_protocol::agent::{Event, FailureCause, Input, Outcome, Permission, Request, Runtime};
 use serde_json::Value;
 use std::{process::Stdio, time::Duration};
@@ -199,7 +200,12 @@ fn command_with(request: &Request, environment: &provision::Environment) -> Comm
             // so nothing can write elsewhere, and anything else is refused
             // without asking (dontAsk).
             let (tools, allowed) = claude_tools(request);
-            c.args(["--tools", tools, "--allowedTools", allowed]);
+            let tools = if request.native_questions && request.permission == Permission::OnRequest {
+                std::borrow::Cow::Owned(format!("{tools},AskUserQuestion"))
+            } else {
+                std::borrow::Cow::Borrowed(tools)
+            };
+            c.args(["--tools", tools.as_ref(), "--allowedTools", allowed]);
             if let Some(model) = &request.model {
                 c.arg("--model").arg(model);
             }
@@ -390,21 +396,29 @@ pub(super) async fn run_managed(
 ) -> Result<Outcome> {
     validate(&request)?;
     let policy = request.resource_policy.clone().unwrap_or_default();
-    let environment = provision::environment_with_policy(
+    let turn = worktree::Turn::reserve(state_dir, &request)?;
+    let environment = provision::configured(
         state_dir,
         request.runtime,
         &request.cwd,
         false,
         request.binding.as_ref(),
         &policy,
+        turn.as_ref().map(worktree::Turn::agent),
     )
     .await?;
     // A kernel lock stays held until native process cleanup completes. Canonical
     // paths also exclude symlink/drive aliases and separate Runner processes.
     let directory = tokio::fs::canonicalize(&request.cwd).await?;
-    let _lock = directory_lock(&directory)?;
+    let _lock = match &turn {
+        Some(turn) => turn.lock(&environment)?,
+        None => directory_lock(&directory)?,
+    };
     if let Some(binding) = &request.binding {
         let inspected = probe::probe_with(request.runtime, &request.cwd, &environment).await?;
+        if turn.is_some() {
+            ensure!(inspected.authentication == "logged_in", "login_required");
+        }
         ensure!(
             inspected.canonical_directory.as_deref() == Some(&binding.canonical_directory)
                 && inspected.execution_user == binding.execution_user
@@ -434,19 +448,10 @@ pub(super) async fn run_managed(
         request.model = launch.model.take();
     }
     let mut command = command_with(&request, &environment);
-    // Show what Claude thought. Only with its own login: a custom upstream may
-    // not accept the summary request.
-    if request.runtime == Runtime::Claude
-        && request.provider.is_none()
-        && claude_shows_thinking(
-            environment
-                .executable
-                .as_deref()
-                .unwrap_or(std::path::Path::new("claude")),
-        )
-        .await
-    {
-        command.args(["--thinking-display", "summarized"]);
+    if request.runtime == Runtime::Claude {
+        let own_login = request.provider.is_none();
+        let options = probe::claude_options(&environment, own_login).await;
+        apply_claude_options(&mut command, options, own_login, &policy);
     }
     command.args(&launch.args);
     for (key, value) in &launch.env {
@@ -468,45 +473,27 @@ pub(super) async fn run_managed(
             });
         }
     }
-    run_command(request, command, events, inputs, cancel).await
+    run_bound_command(request, command, events, inputs, cancel, turn.as_ref()).await
 }
 
-/// Whether this Claude CLI accepts `--thinking-display` (newer versions only;
-/// older ones refuse unknown options). Checked once per executable without
-/// contacting the model: given no prompt, a supporting CLI stops at the
-/// missing input, an older one at the option.
-async fn claude_shows_thinking(executable: &std::path::Path) -> bool {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    static KNOWN: OnceLock<Mutex<HashMap<std::path::PathBuf, bool>>> = OnceLock::new();
-    let known = KNOWN.get_or_init(Default::default);
-    if let Some(found) = known.lock().unwrap().get(executable) {
-        return *found;
+fn apply_claude_options(
+    command: &mut Command,
+    options: probe::ClaudeOptions,
+    own_login: bool,
+    policy: &ResourcePolicy,
+) {
+    // Capped turns retain the whole-frame output counted by older peers.
+    if options.partial_messages && policy.agent_turn_output_bytes.is_none() {
+        command.arg("--include-partial-messages");
     }
-    let mut check = native_command(executable);
-    check
-        .args(["--print", "--thinking-display", "summarized"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(windows)]
-    check.creation_flags(0x0800_0000);
-    let supported = match tokio::time::timeout(Duration::from_secs(20), check.output()).await {
-        Ok(Ok(output)) => {
-            let said = [output.stdout, output.stderr].concat();
-            !String::from_utf8_lossy(&said).contains("unknown option")
-        }
-        _ => false,
-    };
-    known
-        .lock()
-        .unwrap()
-        .insert(executable.to_path_buf(), supported);
-    supported
+    // A custom upstream may not accept the summary request.
+    if own_login && options.thinking_display {
+        command.args(["--thinking-display", "summarized"]);
+    }
 }
 
-struct DirectoryLock(std::fs::File);
+#[derive(Debug)]
+pub(crate) struct DirectoryLock(std::fs::File);
 
 impl Drop for DirectoryLock {
     fn drop(&mut self) {
@@ -567,6 +554,10 @@ async fn read(
 
 const ENDED: &str = "native runtime ended without a completion event";
 const STDERR_TAIL: usize = 16 * 1024;
+/// Generous: a cold start on a busy host, with start hooks of the user's own,
+/// can take most of a minute. Only a CLI that hangs should reach it.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 15 } else { 120 });
+const STARTUP_RETRY_PAUSE: Duration = Duration::from_millis(200);
 
 /// The runtime's last message, to explain an exit that never completed.
 struct Trace {
@@ -630,18 +621,37 @@ async fn drive(
     mut inputs: mpsc::Receiver<Input>,
     bridge: Option<&platform::Bridge>,
     policy: &ResourcePolicy,
+    turn: Option<&worktree::Turn>,
 ) -> Result<Outcome> {
-    write(stdin, driver.initial()).await?;
+    let initial = driver.initial();
+    write(stdin, initial.clone()).await?;
+    let mut startup_request = Some(initial);
+    let mut handshake_wait = Some(HANDSHAKE_TIMEOUT);
     let mut reader = BufReader::new(stdout);
     let mut buffer = Vec::new();
     let mut total = 0usize;
     loop {
+        let waiting_since = tokio::time::Instant::now();
         let step = tokio::select! {
+            _=tokio::time::sleep(handshake_wait.unwrap_or_default()), if handshake_wait.is_some()=>{
+                driver.cause = Some(FailureCause::HandshakeTimeout);
+                return Ok(Outcome::Failed);
+            }
             value=read(&mut reader,&mut buffer,policy.agent_native_line_bytes)=>{
-                let value=value?.context(ENDED)?;
-                trace.last = value["method"].as_str().or(value["type"].as_str())
-                    .unwrap_or(if value.get("id").is_some() { "response" } else { "message" })
-                    .chars().take(60).collect();
+                let Some(value) = value? else {
+                    if driver.codex_prompt_pending() {
+                        driver.cause = Some(FailureCause::PromptUnconfirmed);
+                        return Ok(Outcome::Failed);
+                    }
+                    if driver.cause == Some(FailureCause::CliBusy) {
+                        return Ok(Outcome::Failed);
+                    }
+                    bail!(ENDED);
+                };
+                if driver.answers_handshake(&value) {
+                    handshake_wait = None;
+                }
+                trace.last = driver.trace_kind(&value);
                 trace.at = std::time::Instant::now();
                 total = total.saturating_add(buffer.len());buffer.clear();
                 ensure!(allows(policy.agent_turn_output_bytes,total),"native output exceeds size limit");
@@ -658,13 +668,51 @@ async fn drive(
                     Ok(step)=>step,
                     Err(error)=>{ tracing::warn!(%error, "插话未送达"); protocol::Step::default() }
                 },
+                // Native resolution can race a decision already in transit.
+                Some(Input::Decision { ref request_id, .. }) if driver.stale_codex_decision(request_id) => {
+                    tracing::warn!("Codex approval no longer pending");
+                    protocol::Step::default()
+                },
                 Some(input)=>driver.input(input)?,
             },
         };
+        if let Some(wait) = &mut handshake_wait {
+            *wait = wait.saturating_sub(waiting_since.elapsed());
+        }
+        if step.retry_startup {
+            let request = startup_request
+                .as_ref()
+                .context("missing Codex startup request")?;
+            tokio::time::sleep(STARTUP_RETRY_PAUSE).await;
+            if write(stdin, request.clone()).await.is_err() {
+                driver.cause = Some(FailureCause::CliBusy);
+                return Ok(Outcome::Failed);
+            }
+            if request["method"] == "initialize" {
+                handshake_wait = Some(HANDSHAKE_TIMEOUT);
+            }
+        }
+        let mut outcome = step.done;
         for value in step.writes {
+            match value["method"].as_str() {
+                Some("thread/start" | "thread/resume") => startup_request = Some(value.clone()),
+                Some("turn/start") => {
+                    startup_request = None;
+                    if write(stdin, value).await.is_err() {
+                        driver.cause = Some(FailureCause::PromptUnconfirmed);
+                        outcome = Some(Outcome::Failed);
+                        break;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
             write(stdin, value).await?;
         }
         for event in step.events {
+            if let (Some(turn), Event::Session { native_session_id }) = (turn, &event) {
+                turn.native(native_session_id)?;
+            }
             if policy.agent_event_bytes.is_some() {
                 ensure!(
                     allows(policy.agent_event_bytes, serde_json::to_vec(&event)?.len()),
@@ -676,18 +724,60 @@ async fn drive(
                 .await
                 .context("Agent event receiver closed")?;
         }
-        if let Some(outcome) = step.done {
+        if let Some(outcome) = outcome {
             return Ok(outcome);
         }
     }
 }
 
+#[cfg(test)]
 async fn run_command(
+    request: Request,
+    command: Command,
+    events: mpsc::Sender<Event>,
+    inputs: mpsc::Receiver<Input>,
+    cancel: watch::Receiver<bool>,
+) -> Result<Outcome> {
+    run_bound_command(request, command, events, inputs, cancel, None).await
+}
+
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    static PIPE_FAILURE:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
+    static FAILED_PIPE_PID:std::cell::Cell<u32>=const{std::cell::Cell::new(0)};
+}
+
+#[cfg(target_os = "linux")]
+enum RuntimeChild {
+    Ordinary(tokio::process::Child),
+    Managed(tokio::task::JoinHandle<std::io::Result<std::process::ExitStatus>>),
+    Reaped(std::process::ExitStatus),
+    WaitFailed,
+}
+#[cfg(target_os = "linux")]
+impl RuntimeChild {
+    async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        match self {
+            Self::Ordinary(child) => child.wait().await,
+            Self::Reaped(status) => Ok(*status),
+            Self::WaitFailed => Err(std::io::Error::other("native runtime wait failed")),
+            Self::Managed(task) => {
+                let result = task.await;
+                *self = Self::WaitFailed;
+                let status = result.map_err(std::io::Error::other)??;
+                *self = Self::Reaped(status);
+                Ok(status)
+            }
+        }
+    }
+}
+async fn run_bound_command(
     request: Request,
     mut command: Command,
     events: mpsc::Sender<Event>,
     inputs: mpsc::Receiver<Input>,
     mut cancel: watch::Receiver<bool>,
+    turn: Option<&worktree::Turn>,
 ) -> Result<Outcome> {
     validate(&request)?;
     ensure!(
@@ -695,6 +785,9 @@ async fn run_command(
         "Agent workdir must be a directory"
     );
     if *cancel.borrow() || events.is_closed() {
+        if let Some(t) = turn {
+            t.not_spawned()?;
+        }
         return Ok(Outcome::Cancelled);
     }
     let policy = request.resource_policy.clone().unwrap_or_default();
@@ -703,6 +796,19 @@ async fn run_command(
     } else {
         None
     };
+    let codex_clock_offset = (request.runtime == Runtime::Codex)
+        .then(|| {
+            let tz = command.as_std().get_envs().find(|(key, _)| *key == "TZ");
+            let host = || protocol::fixed_offset(&crate::timezone::detected());
+            match tz {
+                Some((_, Some(zone))) => {
+                    let offset = protocol::fixed_offset(zone.to_str()?)?;
+                    (!cfg!(windows) || host() == Some(offset)).then_some(offset)
+                }
+                Some((_, None)) | None => host(),
+            }
+        })
+        .flatten();
     let mut mcp = None;
     let mut _extension = None;
     let mut _runtime_policy = None;
@@ -799,16 +905,83 @@ async fn run_command(
     command.creation_flags(0x0800_0000);
     #[cfg(unix)]
     command.process_group(0);
+    if let Some(t) = turn
+        && let Err(error) = t.start()
+    {
+        // A shared receipt may already be durable, but spawn has not run.
+        t.not_spawned()?;
+        return Err(error);
+    }
+    #[cfg(target_os = "linux")]
+    let (mut child, group, mut stdin, stdout, mut stderr) = if let Some(t) = turn {
+        // Keep the process handle through every fallible post-exec step.
+        let mut process = match command.as_std_mut().spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                t.not_spawned()?;
+                return Err(error).context("cannot start native Agent runtime");
+            }
+        };
+        let group = crate::exec_stream::ProcessGroup(process.id());
+        let pipes = (|| -> Result<_> {
+            let stdin =
+                tokio::process::ChildStdin::from_std(process.stdin.take().context("stdin")?)?;
+            #[cfg(test)]
+            if PIPE_FAILURE.replace(false) {
+                FAILED_PIPE_PID.set(process.id());
+                anyhow::bail!("pipe registration failed");
+            }
+            let stdout =
+                tokio::process::ChildStdout::from_std(process.stdout.take().context("stdout")?)?;
+            let stderr =
+                tokio::process::ChildStderr::from_std(process.stderr.take().context("stderr")?)?;
+            Ok((stdin, stdout, stderr))
+        })();
+        let mut child = RuntimeChild::Managed(tokio::task::spawn_blocking(move || process.wait()));
+        match pipes {
+            Ok((stdin, stdout, stderr)) => (child, group, stdin, stdout, stderr),
+            Err(error) => {
+                group.signal(true);
+                tokio::time::timeout(Duration::from_secs(5), child.wait())
+                    .await
+                    .context("native runtime did not stop")??;
+                t.finish()?;
+                return Err(error).context("cannot start native Agent runtime");
+            }
+        }
+    } else {
+        let mut child = command
+            .spawn()
+            .context("cannot start native Agent runtime")?;
+        let group =
+            crate::exec_stream::ProcessGroup(child.id().context("missing native process id")?);
+        let pipes = (
+            child.stdin.take().unwrap(),
+            child.stdout.take().unwrap(),
+            child.stderr.take().unwrap(),
+        );
+        (
+            RuntimeChild::Ordinary(child),
+            group,
+            pipes.0,
+            pipes.1,
+            pipes.2,
+        )
+    };
+    #[cfg(not(target_os = "linux"))]
     let mut child = command
         .spawn()
         .context("cannot start native Agent runtime")?;
     #[cfg(windows)]
     let job = crate::process_job::ProcessJob::attach(&child)?;
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "linux")))]
     let group = crate::exec_stream::ProcessGroup(child.id().context("missing native process id")?);
-    let mut stdin = child.stdin.take().unwrap();
-    let stdout = child.stdout.take().unwrap();
-    let mut stderr = child.stderr.take().unwrap();
+    #[cfg(not(target_os = "linux"))]
+    let (mut stdin, stdout, mut stderr) = (
+        child.stdin.take().unwrap(),
+        child.stdout.take().unwrap(),
+        child.stderr.take().unwrap(),
+    );
     // Drain diagnostics, but never publish inherited-runtime diagnostics as chat
     // messages or logs: they can contain local paths and authentication material.
     // Keep only a bounded tail in memory, read for a cause category.
@@ -835,6 +1008,7 @@ async fn run_command(
     let scope = uuid::Uuid::new_v4().to_string();
     let mut driver = protocol::Protocol::new(request.clone(), scope);
     driver.mcp_server = mcp;
+    driver.codex_clock_offset = codex_clock_offset;
     let result = {
         let execution = drive(
             &mut driver,
@@ -845,6 +1019,7 @@ async fn run_command(
             inputs,
             bridge.as_ref(),
             &policy,
+            turn,
         );
         tokio::pin!(execution);
         tokio::select! {
@@ -881,6 +1056,9 @@ async fn run_command(
     diagnostics.abort();
     cleanup?;
     let status = reaped.context("native runtime did not stop")??;
+    if let Some(t) = turn {
+        t.finish()?;
+    }
     let result = result.map_err(|error| {
         if error.to_string() == ENDED {
             let tail = tail.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -901,6 +1079,9 @@ async fn run_command(
                 usage: driver.usage(),
                 cause: (outcome == Outcome::Failed)
                     .then(|| driver.cause.unwrap_or(FailureCause::Unknown)),
+                resets_at: (outcome == Outcome::Failed)
+                    .then(|| driver.usage_reset())
+                    .flatten(),
             }),
         )
         .await;

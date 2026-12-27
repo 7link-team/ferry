@@ -5,7 +5,8 @@ import { PlatformWorkspaceLimits } from "./PlatformWorkspaceLimits";
 import { ChevronDown, LogIn } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../shared/ui/dropdown-menu";
 import { AppHeader } from "./AppHeader";
-import { useEffect,type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { pushSections, settingsDraft } from "../features/notifications/PushSettings";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { type Identity } from "../shared/api/api";
@@ -37,6 +38,8 @@ type Row = Record<string, unknown> & { id: string; name: string; email: string; 
 /** Whether the user created the workspace, joined it, or only reaches it as a platform administrator. */
 export const myRole = (relation: string | undefined, role: string | undefined) =>
   relation === "owner" ? commonText("resource-domain:platform.ownerSelf") : relation === "member" ? commonText("resource-domain:platform.joined", { role }) : commonText("resource-domain:platform.notMember");
+/** One list for the side menu and the phone menu, so that neither misses an entry. */
+const monitorMenu = ["server-nodes", "scheduler", ...monitorSections, "geoip", "logins", "activity"];
 const labels: Record<string, string> = { workspaces: "resource-domain:platform.workspaces", users: "resource-domain:platform.users", "marketplace-sources": "resource-domain:platform.marketplaceSources", monitor: "resource-domain:monitor.title", settings: "resource-domain:platform.settings" };
 const permissions = new Set(["users.update", "workspaces.create", "workspaces.update", "settings.update", "marketplace-sources.create", "marketplace-sources.update", "marketplace-sources.delete", "marketplace-sources.sync"]);
 const edit = { kind: "edit", label: "编辑", labelKey: "common-domain:common.edit", to: (r: Row) => ({ id: r.id, mode: "edit" as const }) } as const;
@@ -95,7 +98,7 @@ const forms: Record<string, FormConfig<Row>> = {
     { key: "name", label: "名称", labelKey: "common-domain:common.name", type: "text", required: true },
     { key: "slug", label: "标识", labelKey: "common-domain:auth.slug", type: "text", required: true, immutable: true, help: "2–40 位小写字母、数字、中划线；创建后不可修改。", helpKey: "resource-domain:platform.slugHelp" },
   ] }, {title:"文件容量",titleKey:"resource-domain:platform.fileLimits.title",fields:[{key:"file_limits",label:"文件容量",labelKey:"resource-domain:platform.fileLimits.title",type:"custom",span:2,when:d=>!!d.id,render:({draft,readOnly,onPatch})=><PlatformWorkspaceLimits draft={draft as Record<string,unknown>} readOnly={readOnly} onPatch={onPatch} />}]}, {title:"空间信息",titleKey:"resource-domain:platform.workspaceInfo",fields:[{key:"workspace_overview",label:"空间信息",labelKey:"resource-domain:platform.workspaceInfo",type:"custom",span:2,when:d=>!!d.id,render:({draft})=><WorkspaceOverview draft={draft}/>}]}] },
-  settings: { resource: "settings", endpoint: "/platform/settings", heading: () => commonText("resource-domain:platform.settings"), blank: {}, sections: [
+  settings: { resource: "settings", endpoint: "/platform/settings", heading: () => commonText("resource-domain:platform.settings"), blank: {}, editValues: settingsDraft, readOnly: row => row.version == null, sections: [
 { title: "账号注册", titleKey: "resource-domain:platform.registration", group: "账号注册", groupKey: "resource-domain:platform.registration", tab:"registration", tabKey:"resource-domain:platform.registration", fields: [
     { key: "registration_enabled", label: "允许注册新账号", labelKey: "resource-domain:platform.allowRegistration", type: "switch", help: "关闭后已有账号仍可登录，公开注册入口将关闭。", helpKey: "resource-domain:platform.registrationHelp" },
   ] },
@@ -141,6 +144,7 @@ const forms: Record<string, FormConfig<Row>> = {
     {key:"monitor_retention_days",label:"明细保留天数",labelKey:"resource-domain:platform.monitorRetentionDays",type:"number",min:1,max:365,helpKey:"resource-domain:platform.monitorRetentionHelp"},
     {key:"monitor_max_rows",label:"每节点明细条数上限",labelKey:"resource-domain:platform.monitorMaxRows",type:"number",min:1000,max:1000000,helpKey:"resource-domain:platform.monitorRowsHelp"},
   ]},
+...pushSections<Row>(),
 { title: "HostAgent", titleKey: "resource-domain:runner.settings", group: "HostAgent", groupKey: "resource-domain:runner.settings", fields: [
     { key: "runner_auto_update", label: "Runner 默认自动升级", labelKey: "resource-domain:runner.defaultAutoUpdate", type: "switch", help: "空闲时升级到当前服务版本；主机可单独覆盖此默认值。", helpKey: "resource-domain:runner.defaultAutoHelp" },
   ] },
@@ -220,6 +224,7 @@ const forms: Record<string, FormConfig<Row>> = {
 
 export function Platform({ identity, reload, headerActions }: { identity: Identity; reload: () => void; onSignedOut: () => void; headerActions?: ReactNode }) {
   useTranslation("resource-domain");
+  const [settingsRevision, setSettingsRevision] = useState(0);
   const route = useRoute();
   const legacySiteSection = route.item === "settings" ? new URLSearchParams(location.search).get("section") : null;
   const legacyServerNodes = route.item === "settings" && new URLSearchParams(location.search).get("section") === "server-nodes";
@@ -259,15 +264,15 @@ export function Platform({ identity, reload, headerActions }: { identity: Identi
       </ol></nav>
       {item === "workspaces" && route.id && <Button asChild variant="outline"><a href={href(workspaceEntry(route.id), {})} onClick={event => { if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; event.preventDefault(); navigate(workspaceEntry(route.id!), {}); }}><LogIn className="size-4" />{commonText("resource-domain:platform.enter")}</a></Button>}
     </div>
-    {item === "monitor" && <div className="shrink-0 px-4 pt-3 md:hidden"><DropdownMenu key={route.id}><DropdownMenuTrigger asChild><Button variant="outline" className="min-h-11 w-full justify-between"><span className="min-w-0 truncate">{serverNodes ? commonText("resource-domain:platform.serverNodes") : commonText(`resource-domain:monitor.${route.id ?? "server-nodes"}`)}</span><ChevronDown className="size-4 shrink-0" /></Button></DropdownMenuTrigger><DropdownMenuContent align="start" collisionPadding={8} className="max-h-[60dvh] w-[min(24rem,calc(100vw-2rem))] overflow-y-auto">{["server-nodes","scheduler",...monitorSections,"activity"].map(section=><DropdownMenuItem key={section} asChild><a className="min-h-11 whitespace-normal break-words" aria-current={(route.id??"server-nodes")===section?"page":undefined} href={href({workspace:"_platform",item:"monitor",id:section,mode:"view"},{})} onClick={event=>{if(event.button||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();navigate({workspace:"_platform",item:"monitor",id:section,mode:"view"},{});}}>{commonText(section==="server-nodes"?"resource-domain:platform.serverNodes":`resource-domain:monitor.${section}`)}</a></DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu></div>}
+    {item === "monitor" && <div className="shrink-0 px-4 pt-3 md:hidden"><DropdownMenu key={route.id}><DropdownMenuTrigger asChild><Button variant="outline" className="min-h-11 w-full justify-between"><span className="min-w-0 truncate">{serverNodes ? commonText("resource-domain:platform.serverNodes") : commonText(`resource-domain:monitor.${route.id ?? "server-nodes"}`)}</span><ChevronDown className="size-4 shrink-0" /></Button></DropdownMenuTrigger><DropdownMenuContent align="start" collisionPadding={8} className="max-h-[60dvh] w-[min(24rem,calc(100vw-2rem))] overflow-y-auto">{monitorMenu.map(section=><DropdownMenuItem key={section} asChild><a className="min-h-11 whitespace-normal break-words" aria-current={(route.id??"server-nodes")===section?"page":undefined} href={href({workspace:"_platform",item:"monitor",id:section,mode:"view"},{})} onClick={event=>{if(event.button||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();navigate({workspace:"_platform",item:"monitor",id:section,mode:"view"},{});}}>{commonText(section==="server-nodes"?"resource-domain:platform.serverNodes":`resource-domain:monitor.${section}`)}</a></DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu></div>}
     <div className={`flex ${item === "settings" ? "min-h-96" : "min-h-0"} flex-1 flex-col md:flex-row`}>
       {item === "monitor" && <nav data-menu aria-label={commonText("resource-domain:monitor.title")} className="hidden w-48 shrink-0 flex-col gap-1 overflow-auto border-r p-3 md:flex">
-        {["server-nodes", "scheduler", ...monitorSections, "geoip", "logins", "activity"].map(section => <a key={section} className={`rounded px-3 py-2 text-sm ${(route.id ?? "server-nodes") === section ? "bg-accent font-medium" : "text-muted-foreground hover:bg-accent/50"}`} aria-current={(route.id ?? "server-nodes") === section ? "page" : undefined} href={href({workspace:"_platform",item:"monitor",id:section,mode:"view"},{})} onClick={event=>{if(event.button||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();navigate({workspace:"_platform",item:"monitor",id:section,mode:"view"},{});}}>{commonText(section === "server-nodes" ? "resource-domain:platform.serverNodes" : `resource-domain:monitor.${section}`)}</a>)}
+        {monitorMenu.map(section => <a key={section} className={`rounded px-3 py-2 text-sm ${(route.id ?? "server-nodes") === section ? "bg-accent font-medium" : "text-muted-foreground hover:bg-accent/50"}`} aria-current={(route.id ?? "server-nodes") === section ? "page" : undefined} href={href({workspace:"_platform",item:"monitor",id:section,mode:"view"},{})} onClick={event=>{if(event.button||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();navigate({workspace:"_platform",item:"monitor",id:section,mode:"view"},{});}}>{commonText(section === "server-nodes" ? "resource-domain:platform.serverNodes" : `resource-domain:monitor.${section}`)}</a>)}
       </nav>}
     <main className="flex min-h-0 min-w-0 flex-1 flex-col p-5">
       {item === "monitor" ? serverNodes ? <PlatformServerNodes /> : route.id === "activity" ? <PlatformActivity /> : route.id === "logins" ? <PlatformLogins /> : route.id === "geoip" ? <PlatformGeoip /> : route.id === "scheduler" ? <PlatformScheduler /> : <PlatformMonitor key={route.id ?? "database"} section={route.id ?? "database"} /> : route.mode === "list" && item !== "settings" ? <ResourceTable key={item} config={lists[item]!} workspace="_platform" permissions={permissions} />
-        : <div className="min-h-0 space-y-8 overflow-auto"><ResourceForm key={`${item}/${route.id}/${route.mode}`} config={form} workspace="_platform" permissions={permissions} editInPlace={item === "settings"}
-          onSaved={() => { if (item === "settings") {toast.success(commonText("resource-domain:platform.saved")); window.dispatchEvent(new Event(FOOTER_UPDATED));} reload(); }} /></div>}
+        : <div className="min-h-0 min-w-0 space-y-8 overflow-auto"><ResourceForm key={`${item}/${route.id}/${route.mode}/${settingsRevision}`} config={form} workspace="_platform" permissions={permissions} editInPlace={item === "settings"}
+          onSaved={() => { if (item === "settings") {setSettingsRevision(value => value + 1); toast.success(commonText("resource-domain:platform.saved")); window.dispatchEvent(new Event(FOOTER_UPDATED));} reload(); }} /></div>}
     </main>
     </div>
     <MobileNavigation items={mobileItems} active={item} primary={["workspaces", "users", "monitor", "settings"]} />

@@ -9,6 +9,7 @@ async fn legacy_profile_without_email_verification_evidence_is_unverified() {
     let account = Account {
         user: crate::agents::tests::admin(1).user,
         session_id: Id::from(1),
+        token_id: None,
         token_workspace: None,
     };
     let Json(value) = profile(State(s), account).await.unwrap();
@@ -21,6 +22,7 @@ async fn email_verification_requires_matching_evidence_and_email_change_clears_i
     let account = || Account {
         user: crate::agents::tests::admin(1).user,
         session_id: Id::from(1),
+        token_id: None,
         token_workspace: None,
     };
     users::Entity::update_many()
@@ -484,6 +486,12 @@ async fn expired_access_does_not_delete_a_session_with_a_live_refresh_grant() {
     let token = crate::hosts::runner::secret();
     let id = s.next_id().unwrap();
     sessions::Entity::insert(sessions::ActiveModel {
+        client_kind: Set(None),
+        client_version: Set(None),
+        client_build: Set(None),
+        client_info: Set(None),
+        client_changed_at: Set(0),
+        client_changed_by: Set(0),
         id: Set(id.into()),
         token_hash: Set(crate::hosts::runner::fingerprint(&token)),
         user_id: Set(1),
@@ -550,6 +558,7 @@ async fn platform_exposes_configurable_access_refresh_and_active_renewal_default
         crate::accounts::platform::Admin(Account {
             user: crate::agents::tests::admin(1).user,
             session_id: 0.into(),
+            token_id: None,
             token_workspace: None,
         }),
     )
@@ -567,6 +576,12 @@ async fn authenticated_requests_do_not_slide_the_existing_session_deadline() {
     let id = s.next_id().unwrap();
     let deadline = db::now() + 1234567;
     sessions::Entity::insert(sessions::ActiveModel {
+        client_kind: Set(None),
+        client_version: Set(None),
+        client_build: Set(None),
+        client_info: Set(None),
+        client_changed_at: Set(0),
+        client_changed_by: Set(0),
         id: Set(id.into()),
         token_hash: Set(crate::hosts::runner::fingerprint(&token)),
         user_id: Set(1),
@@ -605,6 +620,12 @@ async fn last_seen_is_written_at_most_once_a_minute() {
     let id = s.next_id().unwrap();
     let recent = db::now() - 1_000;
     sessions::Entity::insert(sessions::ActiveModel {
+        client_kind: Set(None),
+        client_version: Set(None),
+        client_build: Set(None),
+        client_info: Set(None),
+        client_changed_at: Set(0),
+        client_changed_by: Set(0),
         id: Set(id.into()),
         token_hash: Set(crate::hosts::runner::fingerprint(&token)),
         user_id: Set(1),
@@ -658,9 +679,16 @@ async fn sessions_list_and_revoke() {
     use axum::extract::Path;
     let (_dir, s) = crate::agents::tests::setup().await;
     let agent = "Mozilla/5.0 ".repeat(40);
-    let a = start_session_with(&s, &Id::from(1), &s.db, "203.0.113.5", &agent)
-        .await
-        .unwrap();
+    let a = start_session_with(
+        &s,
+        &Id::from(1),
+        &s.db,
+        "203.0.113.5",
+        &agent,
+        &HeaderMap::new(),
+    )
+    .await
+    .unwrap();
     let b = start_session(&s, &Id::from(1), &s.db).await.unwrap();
     let other = start_session(&s, &Id::from(2), &s.db).await.unwrap();
     let a_row = access_row(&s, &a.token).await;
@@ -756,6 +784,10 @@ async fn call(
             delete(crate::accounts::api_tokens::revoke),
         )
         .route("/api/me", get(me))
+        .route(
+            "/api/platform/monitor/sessions",
+            get(crate::accounts::sessions::monitor),
+        )
         .nest("/api/workspaces", crate::workspace_routes())
         .with_state(s.clone());
     let mut request = axum::http::Request::builder().method(method).uri(uri);
@@ -783,17 +815,14 @@ async fn call(
     )
 }
 
-#[tokio::test]
-async fn api_token_lifecycle() {
-    use axum::http::StatusCode;
-    let (_dir, s) = crate::agents::tests::setup().await;
+async fn reader_role(s: &AppState, permissions: &str) {
     // The shared fixture has members but no roles; give workspace 1 a reader.
     crate::entities::workspace_roles::Entity::insert(
         crate::entities::workspace_roles::ActiveModel {
             id: Set(1),
             workspace_id: Set(1),
             name: Set("Reader".into()),
-            permissions: Set(r#"["tags.read"]"#.into()),
+            permissions: Set(permissions.into()),
             builtin: Set(0),
             created_at: Set(0),
             updated_at: Set(0),
@@ -803,6 +832,251 @@ async fn api_token_lifecycle() {
     .exec(&s.db)
     .await
     .unwrap();
+}
+
+mod stream {
+    use super::*;
+    use crate::{
+        accounts::workspace::{Scope, StreamCredential},
+        entities::api_tokens,
+        platform_tools::DelegatedScope,
+    };
+    use axum::{Extension, http::StatusCode, routing::get};
+    use tower_service::Service;
+
+    async fn extract(
+        s: &AppState,
+        workspace: i64,
+        cookie: Option<&str>,
+        bearer: Option<&str>,
+        delegated: Option<Scope>,
+    ) -> std::result::Result<Option<StreamCredential>, StatusCode> {
+        let mut router = axum::Router::new()
+            .route(
+                "/{workspace}",
+                get(
+                    |_: Scope, credential: Option<Extension<StreamCredential>>| async move {
+                        Extension(credential.map(|value| value.0))
+                    },
+                ),
+            )
+            .with_state(s.clone());
+        let mut request = axum::http::Request::builder().uri(format!("/{workspace}"));
+        if let Some(token) = cookie {
+            request = request.header(header::COOKIE, format!("{COOKIE}={token}"));
+        }
+        if let Some(token) = bearer {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        if let Some(scope) = delegated {
+            request = request.extension(DelegatedScope(scope));
+        }
+        let mut response = router
+            .call(request.body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        if !response.status().is_success() {
+            return Err(response.status());
+        }
+        Ok(response
+            .extensions_mut()
+            .remove::<Option<StreamCredential>>()
+            .unwrap())
+    }
+
+    #[tokio::test]
+    async fn p1_auth_cookie_rotation_expiry_and_logout() {
+        let (_dir, s) = crate::agents::tests::setup().await;
+        reader_role(&s, r#"["conversations.read"]"#).await;
+        let id = Id::from(1);
+        let issued = start_session(&s, &id, &s.db).await.unwrap();
+        let credential = extract(&s, 1, Some(&issued.token), Some("invalid"), None)
+            .await
+            .unwrap()
+            .unwrap();
+        credential.recheck(&s, id, id).await.unwrap();
+        sessions::Entity::update_many()
+            .col_expr(sessions::Column::ExpiresAt, Expr::value(db::now()))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        assert!(credential.recheck(&s, id, id).await.is_err());
+        let (headers, _) = refresh(State(s.clone()), refresh_headers(&issued.refresh_token))
+            .await
+            .unwrap();
+        credential.recheck(&s, id, id).await.unwrap();
+        let _ = logout(
+            State(s.clone()),
+            refresh_headers(&issued_cookie(&headers, REFRESH_COOKIE)),
+        )
+        .await
+        .unwrap();
+        assert!(credential.recheck(&s, id, id).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn p1_auth_device_revocation_and_delegation() {
+        let (_dir, s) = crate::agents::tests::setup().await;
+        reader_role(&s, r#"["conversations.read"]"#).await;
+        let id = Id::from(1);
+        let issued = start_session(&s, &id, &s.db).await.unwrap();
+        let credential = extract(&s, 1, Some(&issued.token), None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        let scope = credential.recheck(&s, id, id).await.unwrap();
+        assert!(
+            extract(&s, 1, Some(&issued.token), None, Some(scope))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let other = start_session(&s, &id, &s.db).await.unwrap();
+        crate::accounts::sessions::revoke(
+            State(s.clone()),
+            cookie_account(&s, &other.token).await.unwrap(),
+            axum::extract::Path(access_row(&s, &issued.token).await.id.into()),
+        )
+        .await
+        .unwrap();
+        assert!(credential.recheck(&s, id, id).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn p1_auth_current_role_and_disabled_account() {
+        let (_dir, s) = crate::agents::tests::setup().await;
+        reader_role(&s, r#"["conversations.read"]"#).await;
+        let id = Id::from(1);
+        let issued = start_session(&s, &id, &s.db).await.unwrap();
+        let credential = extract(&s, 1, Some(&issued.token), None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        credential
+            .recheck(&s, id, id)
+            .await
+            .unwrap()
+            .require("conversations.read")
+            .unwrap();
+        workspace_roles::Entity::update_many()
+            .col_expr(workspace_roles::Column::Permissions, Expr::value("[]"))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        assert!(
+            credential
+                .recheck(&s, id, id)
+                .await
+                .unwrap()
+                .require("conversations.read")
+                .is_err()
+        );
+        users::Entity::update_many()
+            .col_expr(users::Column::Active, Expr::value(0))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        assert!(credential.recheck(&s, id, id).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn p1_auth_token_workspace_actor_membership_expiry_and_revocation() {
+        let (_dir, s) = crate::agents::tests::setup().await;
+        // Neither a wrong actor nor a wrong workspace can fail on membership alone.
+        for (member, workspace, user) in [(3, 2, 1), (4, 1, 2)] {
+            workspace_members::Entity::insert(workspace_members::ActiveModel {
+                id: Set(member),
+                workspace_id: Set(workspace),
+                user_id: Set(user),
+                role_id: Set(workspace),
+                state: Set("active".into()),
+                created_at: Set(0),
+                updated_at: Set(0),
+                version: Set(1),
+            })
+            .exec(&s.db)
+            .await
+            .unwrap();
+        }
+        users::Entity::update_many()
+            .col_expr(users::Column::IsSuperadmin, Expr::value(1))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        let id = Id::from(1);
+        let issued = start_session(&s, &id, &s.db).await.unwrap();
+        let (status, created) = call(
+            &s,
+            "POST",
+            "/api/profile/tokens",
+            Credential::Cookie(&issued.token),
+            Some(json!({"name":"stream","workspace_id":"1"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let bearer = Some(created["token"].as_str().unwrap());
+        assert_eq!(
+            extract(&s, 2, None, bearer, None).await.err(),
+            Some(StatusCode::FORBIDDEN)
+        );
+        let credential = extract(&s, 1, None, bearer, None).await.unwrap().unwrap();
+        let session = extract(&s, 1, Some(&issued.token), bearer, None)
+            .await
+            .unwrap()
+            .unwrap();
+        api_tokens::Entity::update_many()
+            .col_expr(api_tokens::Column::LastUsedAt, Expr::value(0))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        credential.recheck(&s, id, id).await.unwrap();
+        assert_eq!(
+            api_tokens::Entity::find()
+                .one(&s.db)
+                .await
+                .unwrap()
+                .unwrap()
+                .last_used_at,
+            0
+        );
+        assert!(session.recheck(&s, id, Id::from(2)).await.is_err());
+        assert!(credential.recheck(&s, Id::from(2), id).await.is_err());
+        assert!(credential.recheck(&s, id, Id::from(2)).await.is_err());
+        workspace_members::Entity::update_many()
+            .col_expr(workspace_members::Column::State, Expr::value("disabled"))
+            .filter(workspace_members::Column::Id.eq(1))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        assert!(credential.recheck(&s, id, id).await.is_err());
+        session.recheck(&s, id, id).await.unwrap();
+        workspace_members::Entity::update_many()
+            .col_expr(workspace_members::Column::State, Expr::value("active"))
+            .filter(workspace_members::Column::Id.eq(1))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        for (expires, revoked, valid) in [
+            (db::now(), 0, false),
+            (db::now() + 60_000, 0, true),
+            (0, db::now(), false),
+        ] {
+            api_tokens::Entity::update_many()
+                .col_expr(api_tokens::Column::ExpiresAt, Expr::value(expires))
+                .col_expr(api_tokens::Column::RevokedAt, Expr::value(revoked))
+                .exec(&s.db)
+                .await
+                .unwrap();
+            assert_eq!(credential.recheck(&s, id, id).await.is_ok(), valid);
+        }
+    }
+}
+
+#[tokio::test]
+async fn api_token_lifecycle() {
+    use axum::http::StatusCode;
+    let (_dir, s) = crate::agents::tests::setup().await;
+    reader_role(&s, r#"["tags.read"]"#).await;
     let session = start_session(&s, &Id::from(1), &s.db).await.unwrap();
     let cookie = || Credential::Cookie(&session.token);
     let create = |body: Value| call(&s, "POST", "/api/profile/tokens", cookie(), Some(body));
@@ -838,7 +1112,11 @@ async fn api_token_lifecycle() {
             .0,
         StatusCode::FORBIDDEN
     );
-    for (method, uri) in [("GET", "/api/profile/tokens"), ("GET", "/api/me")] {
+    for (method, uri) in [
+        ("GET", "/api/profile/tokens"),
+        ("GET", "/api/me"),
+        ("GET", "/api/platform/monitor/sessions"),
+    ] {
         assert_eq!(
             call(&s, method, uri, bearer(), None).await.0,
             StatusCode::FORBIDDEN,
@@ -1263,6 +1541,7 @@ async fn password_history_on_change() {
     let account = || Account {
         user: crate::agents::tests::admin(1).user,
         session_id: Id::from(1),
+        token_id: None,
         token_workspace: None,
     };
     let change = |version: i64, current: &str, new: &str| ProfileUpdate {
@@ -1308,5 +1587,303 @@ async fn password_history_on_change() {
             .unwrap()
             .len()
             <= 4
+    );
+}
+
+#[tokio::test]
+async fn client_reports_follow_rotation_and_do_not_replace_native_with_web() {
+    let (_dir, s) = crate::agents::tests::setup().await;
+    let report = |kind: &str, version: &str| {
+        data_encoding::BASE64URL_NOPAD
+            .encode(
+                json!({"kind":kind,"version":version})
+                    .to_string()
+                    .as_bytes(),
+            )
+            .parse::<HeaderValue>()
+            .unwrap()
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert("x-client-info", report("ios", "1.2.3"));
+    let issued = start_session_with(&s, &Id::from(1), &s.db, "", "", &headers)
+        .await
+        .unwrap();
+    let first = access_row(&s, &issued.token).await;
+    assert_eq!(first.client_changed_by, 1);
+    assert_eq!(first.client_changed_at, first.created_at);
+    let mut refresh_cookie = refresh_headers(&issued.refresh_token);
+    refresh_cookie.insert("x-client-info", report("web", "2.0.0"));
+    let (rotated, _) = refresh(State(s.clone()), refresh_cookie).await.unwrap();
+    let access = issued_cookie(&rotated, COOKIE);
+    let row = access_row(&s, &access).await;
+    assert_eq!(row.client_kind.as_deref(), Some("ios"));
+    assert_eq!(row.client_changed_at, first.client_changed_at);
+    let account = || Account {
+        token_id: None,
+        user: crate::agents::tests::admin(1).user,
+        session_id: row.id.into(),
+        token_workspace: None,
+    };
+    headers.insert("x-client-info", report("ios", "1.2.4"));
+    headers.insert(
+        header::COOKIE,
+        format!("{COOKIE}={access}").parse().unwrap(),
+    );
+    me(State(s.clone()), account(), headers.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        access_row(&s, &access).await.client_version,
+        first.client_version
+    );
+    sessions::Entity::update_many()
+        .col_expr(sessions::Column::ClientChangedAt, Expr::value(1_i64))
+        .filter(sessions::Column::Id.eq(row.id))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let mut stale = headers.clone();
+    stale.insert(
+        header::COOKIE,
+        format!("{COOKIE}={}", issued.token).parse().unwrap(),
+    );
+    me(State(s.clone()), account(), stale).await.unwrap();
+    assert_eq!(access_row(&s, &access).await.client_changed_at, 1);
+    me(State(s.clone()), account(), headers).await.unwrap();
+    let changed = access_row(&s, &access).await;
+    assert_eq!(changed.client_version.as_deref(), Some("1.2.4"));
+    assert!(changed.client_changed_at > 1);
+    let mut renewal = refresh_headers(&issued_cookie(&rotated, REFRESH_COOKIE));
+    renewal.insert("x-client-info", report("ios", "1.0.0"));
+    let (rotated, _) = refresh(State(s.clone()), renewal).await.unwrap();
+    let downgraded = access_row(&s, &issued_cookie(&rotated, COOKIE)).await;
+    assert_eq!(downgraded.client_version.as_deref(), Some("1.0.0"));
+    assert!(downgraded.client_changed_at > changed.client_changed_at);
+    let rows = crate::accounts::sessions::active(&s, 1.into(), row.id.into())
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.iter().find(|r| r["current"] == true).unwrap()["client"]["changed_by"],
+        "1"
+    );
+}
+
+#[tokio::test]
+async fn monitor_requires_platform_admin_and_filters_live_sessions() {
+    use axum::http::StatusCode;
+    let (_dir, s) = crate::agents::tests::setup().await;
+    let issued = start_session(&s, &Id::from(1), &s.db).await.unwrap();
+    let row = access_row(&s, &issued.token).await;
+    let path = "/api/platform/monitor/sessions";
+    let cookie = || Credential::Cookie(&issued.token);
+    assert_eq!(
+        call(&s, "GET", path, cookie(), None).await.0,
+        StatusCode::FORBIDDEN
+    );
+    users::Entity::update_many()
+        .col_expr(users::Column::IsSuperadmin, Expr::value(1))
+        .filter(users::Column::Id.eq(1))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-client-info",
+        data_encoding::BASE64URL_NOPAD
+            .encode(br#"{"kind":"android","version":"1.2.3-beta"}"#)
+            .parse()
+            .unwrap(),
+    );
+    let other = start_session_with(&s, &Id::from(2), &s.db, "", "", &headers)
+        .await
+        .unwrap();
+    let other = access_row(&s, &other.token).await;
+    sessions::Entity::update_many()
+        .col_expr(sessions::Column::ExpiresAt, Expr::value(1_i64))
+        .filter(sessions::Column::Id.eq(other.id))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let filtered = format!("{path}?kind=android&version=1.2.3-beta");
+    let (status, result) = call(&s, "GET", &filtered, cookie(), None).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["total"], 1);
+    assert_eq!(result["items"][0]["user_id"], "2");
+    assert_eq!(result["items"][0]["client"]["source"], "reported");
+    let (_, unknown) = call(
+        &s,
+        "GET",
+        &format!("{path}?kind=unknown&version=unknown"),
+        cookie(),
+        None,
+    )
+    .await;
+    assert_eq!(unknown["items"][0]["id"], row.id.to_string());
+    assert_eq!(unknown["page_size"], 20);
+    for invalid in [
+        "kind=ios&kind=web",
+        "version=1.2",
+        "kind=bad",
+        "page=0",
+        "page_size=101",
+    ] {
+        assert_eq!(
+            call(&s, "GET", &format!("{path}?{invalid}"), cookie(), None)
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    session_refresh_tokens::Entity::delete_by_id(other.id)
+        .exec(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        call(&s, "GET", &filtered, cookie(), None).await.1["total"],
+        0
+    );
+}
+
+#[tokio::test]
+async fn setup_registration_and_password_sign_in_store_only_successful_reports() {
+    use axum::{Extension, extract::ConnectInfo, response::IntoResponse};
+    let (_dir, s) = crate::agents::tests::setup().await;
+    let peer = || ConnectInfo("127.0.0.1:1234".parse::<std::net::SocketAddr>().unwrap());
+    let proxies = || Extension(TrustedProxies::default());
+    let headers = |build: &str| {
+        let mut headers = HeaderMap::new();
+        let report = json!({"kind":"desktop","version":"v1.2.3-alpha","build":build,"arch":"arm64","language":"ja-JP"});
+        headers.insert(
+            "x-client-info",
+            data_encoding::BASE64URL_NOPAD
+                .encode(report.to_string().as_bytes())
+                .parse()
+                .unwrap(),
+        );
+        headers
+    };
+    let credentials = json!({"name":"Owner","email":"owner@example.invalid","password":"Account-password-123","token":"setup-secret"});
+    std::fs::write(s.data_dir.join("setup-token"), "setup-secret").unwrap();
+    let setup = crate::accounts::platform::initialize(
+        State(s.clone()),
+        peer(),
+        proxies(),
+        headers("setup"),
+        Json(serde_json::from_value(credentials).unwrap()),
+    )
+    .await
+    .unwrap()
+    .into_response();
+    let member =
+        json!({"name":"Member","email":"member@example.invalid","password":"Account-password-123"});
+    let registered = register(
+        State(s.clone()),
+        peer(),
+        proxies(),
+        headers("register"),
+        Json(serde_json::from_value(member.clone()).unwrap()),
+    )
+    .await
+    .unwrap()
+    .into_response();
+    let signed = login(
+        State(s.clone()),
+        peer(),
+        proxies(),
+        headers("password"),
+        Json(serde_json::from_value(member.clone()).unwrap()),
+    )
+    .await
+    .unwrap();
+    for (response, build) in [
+        (setup, "setup"),
+        (registered, "register"),
+        (signed, "password"),
+    ] {
+        let row = access_row(&s, &issued_cookie(response.headers(), COOKIE)).await;
+        assert_eq!(row.client_build.as_deref(), Some(build));
+        assert_eq!(row.client_version.as_deref(), Some("1.2.3-alpha"));
+        assert_eq!(row.client_changed_by, row.user_id);
+        assert_eq!(row.client_changed_at, row.created_at);
+    }
+    let mut wrong = member;
+    wrong["password"] = json!("bad-password");
+    assert!(
+        login(
+            State(s.clone()),
+            peer(),
+            proxies(),
+            headers("failure"),
+            Json(serde_json::from_value(wrong).unwrap())
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(sessions::Entity::find().all(&s.db).await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn identical_reports_are_noops_and_competing_changes_share_one_window() {
+    let (_dir, s) = crate::agents::tests::setup().await;
+    let issued = start_session(&s, &Id::from(1), &s.db).await.unwrap();
+    let row = access_row(&s, &issued.token).await;
+    assert_eq!((row.client_changed_at, row.client_changed_by), (0, 0));
+    let send = |build: &str| {
+        let mut h = HeaderMap::new();
+        let data = json!({"kind":"web","version":"1.0.0","build":build,"arch":"any"});
+        h.insert(
+            "x-client-info",
+            data_encoding::BASE64URL_NOPAD
+                .encode(data.to_string().as_bytes())
+                .parse()
+                .unwrap(),
+        );
+        Snapshot::reported(&h).unwrap().restore(
+            &s,
+            1,
+            row.id,
+            row.token_hash.clone(),
+            SEEN_EVERY_MS,
+        )
+    };
+    send("ABC").await.unwrap();
+    sessions::Entity::update_many()
+        .col_expr(sessions::Column::ClientChangedAt, Expr::value(1_i64))
+        .filter(sessions::Column::Id.eq(row.id))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    for _ in 0..100 {
+        send("ABC").await.unwrap();
+    }
+    assert_eq!(access_row(&s, &issued.token).await.client_changed_at, 1);
+    let (a, b) = tokio::join!(send("abc"), send("Abc"));
+    a.unwrap();
+    b.unwrap();
+    let changed = access_row(&s, &issued.token).await;
+    assert!(matches!(
+        changed.client_build.as_deref(),
+        Some("abc" | "Abc")
+    ));
+    assert!(changed.client_changed_at > 1);
+    send("new").await.unwrap();
+    let last = access_row(&s, &issued.token).await;
+    assert_eq!(last.client_build, changed.client_build);
+    assert_eq!(last.client_changed_at, changed.client_changed_at);
+    session_refresh_tokens::Entity::delete_by_id(row.id)
+        .exec(&s.db)
+        .await
+        .unwrap();
+    sessions::Entity::delete_by_id(row.id)
+        .exec(&s.db)
+        .await
+        .unwrap();
+    send("revoked").await.unwrap();
+    assert!(
+        sessions::Entity::find_by_id(row.id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .is_none()
     );
 }

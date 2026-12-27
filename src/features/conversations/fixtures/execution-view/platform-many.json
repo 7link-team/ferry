@@ -1,0 +1,176 @@
+{
+  "name": "platform-many",
+  "input": {
+    "turn": {
+      "id": "1",
+      "state": "completed"
+    },
+    "events": [
+      {
+        "sequence": 1,
+        "turn_id": "1",
+        "created_at": 1000,
+        "event": {
+          "type": "tool",
+          "item_id": "p1",
+          "state": "running",
+          "name": "mcp__ferry__ferry_request"
+        }
+      },
+      {
+        "sequence": 2,
+        "turn_id": "1",
+        "created_at": 2000,
+        "event": {
+          "type": "tool",
+          "item_id": "p2",
+          "state": "running",
+          "name": "mcp__ferry__ferry_request"
+        }
+      },
+      {
+        "sequence": 3,
+        "turn_id": "1",
+        "created_at": 3000,
+        "event": {
+          "type": "platform_result",
+          "request_id": "q1",
+          "result": {
+            "status": 200
+          }
+        }
+      },
+      {
+        "sequence": 4,
+        "turn_id": "1",
+        "created_at": 4000,
+        "event": {
+          "type": "tool",
+          "item_id": "p1",
+          "state": "finished"
+        }
+      },
+      {
+        "sequence": 5,
+        "turn_id": "1",
+        "created_at": 5000,
+        "event": {
+          "type": "platform_result",
+          "request_id": "q2",
+          "result": {
+            "status": 200
+          }
+        }
+      },
+      {
+        "sequence": 6,
+        "turn_id": "1",
+        "created_at": 6000,
+        "event": {
+          "type": "tool",
+          "item_id": "p2",
+          "state": "finished"
+        }
+      },
+      {
+        "sequence": 7,
+        "turn_id": "1",
+        "created_at": 7000,
+        "event": {
+          "type": "platform_result",
+          "request_id": "q3",
+          "result": {
+            "status": 404
+          }
+        }
+      }
+    ],
+    "node_id": "turn:1"
+  },
+  "expected": {
+    "rows": [
+      {
+        "type": "group",
+        "id": "g:turn:1|t:p1|activity",
+        "group": "activity",
+        "sequence": 1,
+        "state": "failed",
+        "steps": [
+          "t:p1",
+          "t:p2",
+          "r:q1",
+          "r:q2",
+          "r:q3"
+        ],
+        "counts": {
+          "platform": 2,
+          "platform_request": 3
+        },
+        "pinned": [
+          "r:q3"
+        ],
+        "failed": 1
+      }
+    ],
+    "steps": {
+      "t:p1": {
+        "sequence": 1,
+        "kind": "platform",
+        "name": "mcp__ferry__ferry_request",
+        "state": "finished",
+        "started_at": 1000,
+        "finished_at": 4000,
+        "duration_ms": 3000,
+        "duration_source": "measured"
+      },
+      "t:p2": {
+        "sequence": 2,
+        "kind": "platform",
+        "name": "mcp__ferry__ferry_request",
+        "state": "finished",
+        "started_at": 2000,
+        "finished_at": 6000,
+        "duration_ms": 4000,
+        "duration_source": "measured"
+      },
+      "r:q1": {
+        "sequence": 3,
+        "kind": "platform",
+        "name": "",
+        "state": "finished",
+        "started_at": 3000,
+        "finished_at": 3000,
+        "output_sequence": 3
+      },
+      "r:q2": {
+        "sequence": 5,
+        "kind": "platform",
+        "name": "",
+        "state": "finished",
+        "started_at": 5000,
+        "finished_at": 5000,
+        "output_sequence": 5
+      },
+      "r:q3": {
+        "sequence": 7,
+        "kind": "platform",
+        "name": "",
+        "state": "failed",
+        "started_at": 7000,
+        "finished_at": 7000,
+        "output_sequence": 7
+      }
+    },
+    "counts": {
+      "platform": 2,
+      "platform_request": 3
+    },
+    "failed": 1,
+    "failed_rows": [
+      {
+        "node_id": "turn:1",
+        "step_id": "r:q3"
+      }
+    ]
+  }
+}

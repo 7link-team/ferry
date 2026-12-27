@@ -1,7 +1,8 @@
 //! Bounded stop of the service being replaced by an installation.
 //!
-//! Installed units allow unlimited time to stop (`TimeoutStopSec=infinity`,
-//! `ExitTimeOut=0`), because a stopping Runner waits for its sessions. A
+//! Installed systemd units allow unlimited time to stop, and on macOS the
+//! service is asked to exit before launchd is told to remove it, because a
+//! stopping Runner waits for its sessions. A
 //! session whose connection vanished without closing never ends, so the
 //! installer keeps its own, visible deadline instead of the unit's.
 
@@ -313,8 +314,8 @@ impl Identity {
         program: &Path,
     ) -> anyhow::Result<()> {
         let limits = self.stop_limits(timeout);
-        // Look before asking: launchd forgets a service at once, although its
-        // processes may still be running.
+        // Look before asking: a service manager may forget the service while
+        // its processes are still running.
         let mut tree = Tree::new();
         if let Ok(state) = self.service_state() {
             tree.observe(
@@ -341,6 +342,8 @@ impl Identity {
                     self.force_command().as_deref(),
                     &self.inspect_command(),
                 )?;
+                #[cfg(target_os = "macos")]
+                self.unload()?;
                 progress.finish(if forced {
                     "已强制停止"
                 } else {
@@ -507,43 +510,83 @@ impl Identity {
             String::from_utf8_lossy(&output.stdout).as_ref(),
         )))
     }
-    fn request_stop(&self) -> anyhow::Result<bool> {
+    fn signal(&self, name: &str) -> anyhow::Result<bool> {
         use anyhow::Context;
+        Ok(std::process::Command::new("launchctl")
+            .args(["kill", name, &self.target()])
+            .output()
+            .context("无法调用系统服务管理器")?
+            .status
+            .success())
+    }
+    /// Asks the Runner to finish its sessions and exit. Not with `bootout`:
+    /// launchd then kills everything at once, whatever `ExitTimeOut=0` in the
+    /// plist of installed services is documented to mean. A clean exit is not
+    /// restarted (`KeepAlive.SuccessfulExit=false`).
+    fn request_stop(&self) -> anyhow::Result<bool> {
         if self.service_state()?.stopped {
+            self.unload()?;
             return Ok(false);
         }
-        // bootout can wait for the process as long as ExitTimeOut allows, so it
-        // runs beside the polling; only an immediate refusal is an error here.
+        anyhow::ensure!(
+            self.signal("SIGTERM")? || self.service_state()?.stopped,
+            "无法通知旧 Runner 服务停止"
+        );
+        Ok(true)
+    }
+    /// Removes the service from launchd, which also ends what is left of it.
+    fn unload(&self) -> anyhow::Result<()> {
+        let loaded = || {
+            std::process::Command::new("launchctl")
+                .args(["print", &self.target()])
+                .output()
+                .map(|output| output.status.success())
+        };
+        if !loaded()? {
+            return Ok(());
+        }
+        let result = std::process::Command::new("launchctl")
+            .args(["bootout", &self.target()])
+            .output()?;
+        // 36 (EINPROGRESS) means accepted, so the outcome is what counts.
+        let end = Instant::now() + Duration::from_secs(30);
+        while loaded()? {
+            anyhow::ensure!(
+                Instant::now() < end,
+                "系统服务命令执行失败：{}，{}",
+                result.status,
+                String::from_utf8_lossy(&result.stderr).trim()
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        Ok(())
+    }
+    /// Stops the service for good, however long its sessions still take.
+    pub(super) fn stop_and_unload(&self) -> anyhow::Result<()> {
+        let running = self.service_state()?.pid;
+        if self.request_stop()? {
+            while running.is_some() && self.service_state()?.pid == running {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+        self.unload()
+    }
+    fn force_stop(&self, processes: &[Owned]) -> anyhow::Result<()> {
+        // Unload first, or launchd would restart the killed service.
         let mut bootout = std::process::Command::new("launchctl")
             .args(["bootout", &self.target()])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .spawn()
-            .context("无法调用系统服务管理器")?;
-        for _ in 0..20 {
-            if let Some(status) = bootout.try_wait()? {
-                // 36 (EINPROGRESS): accepted, the process is still exiting.
-                anyhow::ensure!(
-                    status.success() || status.code() == Some(36) || self.service_state()?.stopped,
-                    "系统服务命令执行失败：{status}"
-                );
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        Ok(true)
-    }
-    fn force_stop(&self, processes: &[Owned]) -> anyhow::Result<()> {
+            .spawn()?;
+        std::thread::sleep(Duration::from_millis(500));
         // launchd signals only the main process; its descendants are ours to end.
-        let _ = std::process::Command::new("launchctl")
-            .args(["kill", "SIGKILL", &self.target()])
-            .output();
         kill(processes);
+        let _ = bootout.wait();
         Ok(())
     }
     fn force_command(&self) -> Option<String> {
-        Some(format!("launchctl kill SIGKILL {}", self.target()))
+        Some(format!("launchctl bootout {}", self.target()))
     }
     fn inspect_command(&self) -> String {
         format!("launchctl print {}", self.target())
@@ -563,11 +606,13 @@ fn launchd_state(text: Option<&str>) -> ServiceState {
     } else {
         "未加载"
     });
+    let pid = field("pid").and_then(|pid| pid.parse().ok());
     ServiceState {
-        stopped: text.is_none(),
+        // Without a process it is stopped, although launchd may still list it.
+        stopped: pid.is_none() && state != "running",
         running: state == "running",
         text: state.to_owned(),
-        pid: field("pid").and_then(|pid| pid.parse().ok()),
+        pid,
     }
 }
 
@@ -595,7 +640,9 @@ mod tests {
         assert!(systemd_state("ActiveState=active\nSubState=running\nMainPID=9\n").running);
         let state = launchd_state(Some("system/x = {\n\tstate = running\n\n\tpid = 42\n}"));
         assert!(state.running && !state.stopped && state.pid == Some(42));
+        assert!(!state.stopped);
         assert!(launchd_state(None).stopped);
+        assert!(launchd_state(Some("system/x = {\n\tstate = not running\n}")).stopped);
     }
 
     /// A process that ignores the stop request, optionally with a child job.

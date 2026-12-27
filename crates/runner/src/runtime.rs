@@ -199,6 +199,8 @@ async fn hold_sampled(
     sampler_slot: &'static tokio::sync::Semaphore,
 ) -> anyhow::Result<()> {
     let mut socket = dial(control_url).await?;
+    let installation = crate::agent::worktree::connection_installation(&cfg.state_dir);
+    let protected = installation.is_some();
     let (hostname, os, arch) = facts();
     let stored = Enrolment::load(&cfg.state_dir);
     // A stored key wins over a token: re-running the install command on an
@@ -216,6 +218,11 @@ async fn hold_sampled(
     send(
         &mut socket,
         &wire::Hello {
+            supports_agent_worktree_search: protected,
+            supports_agent_worktree: protected,
+            supports_agent_worktree_recycle: protected,
+            supports_agent_worktree_evidence: protected,
+            installation_id: installation.as_ref().map(|(_, id)| id.clone()),
             version: wire::VERSION,
             auth,
             hostname,
@@ -242,6 +249,7 @@ async fn hold_sampled(
             supports_resource_policy: true,
             timezone: crate::timezone::detected(),
             supports_agent_steer: true,
+            supports_native_questions: true,
             supports_agent_reconnect: true,
             supports_native_sessions: true,
             supports_agent_tree: true,
@@ -334,6 +342,10 @@ async fn hold_sampled(
                             }
                         }
                         wire::Control::OpenSession { session: id, kind, resource_policy } => {
+                            if kind == wire::SessionKind::AgentWorktree && (!protected || resource_policy.is_none()) {
+                                send(&mut socket,&wire::Report::SessionFailed{session:id,error:"unsupported".into(),message:None}).await?;
+                                continue;
+                            }
                             if !preparing.is_empty() {
                                 send(&mut socket, &wire::Report::SessionFailed { session: id, error: "代理正在准备升级".into(), message: Some(wire::SystemMessage::new("runnerExtra.preparingUpgrade")) }).await?;
                                 continue;

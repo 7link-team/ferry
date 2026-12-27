@@ -158,9 +158,10 @@ try {
     const loaded=p.waitForResponse(r=>new URL(r.url()).pathname===`/api${root}/${endpoint}` && r.request().method()==='GET');
     await p.goto(`${origin}/zh-CN/workspaces/${workspace_tenant}/${resource}${item.params ? '?'+new URLSearchParams(item.params) : ''}`);
     const response=await loaded;
-    assert(response.ok(),`${item.resource}: ${await response.text()}`);
+    // The browser drops a body once its page navigates, so read it only to explain a failure.
+    if (!response.ok()) assert.fail(`${item.resource}: ${response.status()} ${await response.text().catch(()=>'')}`);
     if (resource === 'workspace-settings') {
-      const settings = await response.json();
+      const settings = await get(`${root}/${endpoint}`);
       assert.equal(settings.id, '1');
       assert.equal(settings.timezone, null, 'legacy workspace remains unconfirmed');
     }

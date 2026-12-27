@@ -1,0 +1,15 @@
+{"method":"item/started","params":{"threadId":"thread-a","turnId":"turn-a","item":{"type":"subAgentActivity","kind":"started","id":"spawn","agentThreadId":"child","agentPath":"/root/worker"}}}
+{"method":"item/completed","params":{"threadId":"thread-a","turnId":"turn-a","item":{"type":"subAgentActivity","kind":"started","id":"spawn","agentThreadId":"child","agentPath":"/root/worker"}}}
+{"method":"turn/started","params":{"threadId":"child","turn":{"id":"turn-b","status":"inProgress"}}}
+{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-a","turnId":"turn-a","tokenUsage":{"last":{"inputTokens":10,"outputTokens":2}}}}
+{"method":"item/started","params":{"threadId":"thread-a","turnId":"turn-a","item":{"type":"collabAgentToolCall","id":"wait","tool":"wait","receiverThreadIds":[]}}}
+{"method":"item/started","params":{"threadId":"child","turnId":"turn-b","item":{"type":"commandExecution","id":"cmd","command":"echo test"}}}
+{"id":7,"method":"item/commandExecution/requestApproval","params":{"threadId":"child","turnId":"turn-b","itemId":"cmd","command":"echo test","availableDecisions":["accept",{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["echo"]}},"cancel"]}}
+{"method":"serverRequest/resolved","params":{"threadId":"child","requestId":7}}
+{"method":"item/completed","params":{"threadId":"child","turnId":"turn-b","item":{"type":"commandExecution","id":"cmd","status":"declined"}}}
+{"method":"thread/tokenUsage/updated","params":{"threadId":"child","turnId":"turn-b","tokenUsage":{"last":{"inputTokens":90,"outputTokens":20}}}}
+{"method":"item/started","params":{"threadId":"thread-a","turnId":"turn-a","item":{"type":"subAgentActivity","kind":"completed","id":"subagent-completed-turn-b","agentThreadId":"child","agentPath":"/root/worker"}}}
+{"method":"turn/completed","params":{"threadId":"child","turn":{"id":"turn-b","status":"completed"}}}
+{"method":"item/completed","params":{"threadId":"thread-a","turnId":"turn-a","item":{"type":"subAgentActivity","kind":"completed","id":"subagent-completed-turn-b","agentThreadId":"child","agentPath":"/root/worker"}}}
+{"method":"item/completed","params":{"threadId":"thread-a","turnId":"turn-a","item":{"type":"collabAgentToolCall","id":"wait","tool":"wait","receiverThreadIds":[]}}}
+{"method":"turn/completed","params":{"threadId":"thread-a","turn":{"id":"turn-a","status":"completed"}}}

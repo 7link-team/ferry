@@ -1,5 +1,6 @@
 //! Durable user questions. Answering is a human action, never an Agent grant.
 use super::*;
+use ferry_protocol::agent::{NativeQuestions, QuestionAnswer};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -56,15 +57,51 @@ impl Question {
     }
 }
 
+#[test]
+fn question_filter_ignores_ended_but_not_pause() {
+    let mut item = json!({"tool":"ferry_ask_user","ended_undecided":true,"input":{"title":"a","question":"b"}});
+    assert!(answerable(&item));
+    for state in ["paused", "answered", "abandoned"] {
+        item["resolved"] = json!(state);
+        assert!(!answerable(&item));
+    }
+}
+pub(super) fn answerable(item: &Value) -> bool {
+    item["tool"] == "ferry_ask_user"
+        && item["resolved"].is_null()
+        && item["response"].is_null()
+        && (native(item)
+            || serde_json::from_value::<Question>(item["input"].clone())
+                .is_ok_and(|q| q.validate().is_ok()))
+}
+
+pub(super) fn native(item: &Value) -> bool {
+    item["tool"] == "ferry_ask_user" && item["input"]["questions"].is_array()
+}
+
+pub(super) fn lease_matches(item: &Value, lease: &str) -> bool {
+    !lease.is_empty() && item["question_lease"] == crate::hosts::runner::fingerprint(lease)
+}
+
 pub(super) fn pending(turn: &turns::Model) -> bool {
+    has_pending(turn, false)
+}
+
+pub(super) fn blocks_platform_calls(turn: &turns::Model) -> bool {
+    has_pending(turn, true)
+}
+
+fn has_pending(turn: &turns::Model, allow_claimed: bool) -> bool {
     serde_json::from_str::<Value>(&turn.decisions)
         .ok()
         .as_ref()
         .and_then(Value::as_object)
         .is_some_and(|items| {
-            items
-                .values()
-                .any(|item| item["tool"] == "ferry_ask_user" && !item["resolved"].is_string())
+            items.values().any(|item| {
+                item["tool"] == "ferry_ask_user"
+                    && !item["resolved"].is_string()
+                    && !(allow_claimed && native(item) && item["dispatching"] == true)
+            })
         })
 }
 
@@ -92,6 +129,7 @@ pub(super) async fn record(
         row,
         owner,
         ferry_protocol::agent::Event::Approval {
+            parent_item_id: None,
             request_id: request.into(),
             tool: "ferry_ask_user".into(),
             input: serde_json::to_value(question).map_err(|_| invalid())?,
@@ -104,7 +142,7 @@ pub(super) async fn record(
     )
 }
 
-#[derive(Clone, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Answer {
     request_id: String,
@@ -113,6 +151,17 @@ pub(super) struct Answer {
     answer: String,
     #[serde(default)]
     option_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answers: Option<Vec<QuestionAnswer>>,
+}
+
+/// The client ID of the message an answer sends. It depends on nothing else, so the message can be
+/// found again when the server stopped before it recorded the receipt.
+pub(super) fn follow_up_id(person: Id, turn: Id, request: &str, response: &Value) -> String {
+    format!(
+        "question-{}",
+        crate::hosts::runner::fingerprint(&format!("{person}:{turn}:{request}:{response}"))
+    )
 }
 
 /// Human-only response to a saved Agent question: continue with arbitrary text
@@ -139,12 +188,94 @@ pub(super) async fn answer(
     if row.owner_id != i64::from(scope.user.id) {
         return Err(ApiError::missing());
     }
-    let execution = groups::execution(&tx, &row, c.clone()).await?;
+    let managed = Box::pin(admission::managed(&tx, c.id)).await?;
+    if managed {
+        Box::pin(admission::sender(&tx, c.workspace_id, c.id, row.owner_id)).await?;
+    }
     let mut decisions: Value = serde_json::from_str(&row.decisions).map_err(|_| invalid())?;
     let item = decisions
         .get_mut(&body.request_id)
         .filter(|item| item["tool"] == "ferry_ask_user")
         .ok_or_else(ApiError::missing)?;
+    if native(item) {
+        if row.state != "running"
+            || !lease_matches(item, &row.lease_owner)
+            || row.expires_at <= db::now()
+            || item["resolved"] == "abandoned"
+        {
+            return Err(error(StatusCode::CONFLICT, "conversations.leaseLost"));
+        }
+        let response = serde_json::to_value(&body).map_err(|_| invalid())?;
+        if item["response"] == response {
+            let state = item["resolved"].as_str().unwrap_or("dispatching");
+            return Ok(Json(json!({"ok":true,"state":state})));
+        }
+        if !item["response"].is_null() || !item["resolved"].is_null() {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "conversations.questionAnswered",
+            ));
+        }
+        let question: NativeQuestions =
+            serde_json::from_value(item["input"].clone()).map_err(|_| invalid())?;
+        let continuing = body.action == "continue";
+        if !body.answer.is_empty()
+            || body.option_id.is_some()
+            || (continuing
+                && !body
+                    .answers
+                    .as_ref()
+                    .is_some_and(|answers| question.valid_answers(answers)))
+            || (!continuing && body.answers.is_some())
+        {
+            return Err(bad("conversations.questionInvalid"));
+        }
+        if continuing {
+            Box::pin(admission::dispatch(&tx, &row)).await?;
+            let execution = groups::execution(&tx, &row, c.clone()).await?;
+            usable(&tx, &scope, execution.agent_id.into()).await?;
+        } else {
+            item["resolved"] = json!(if body.action == "pause" {
+                "paused"
+            } else {
+                "abandoned"
+            });
+            row.state = "stopping".into();
+        }
+        item["response"] = response;
+        item["decided_by"] = json!(scope.user.id);
+        let state = item["resolved"]
+            .as_str()
+            .unwrap_or("dispatching")
+            .to_owned();
+        row.decisions = decisions.to_string();
+        let generation = row.version;
+        let lease = row.lease_owner.clone();
+        if !managed {
+            row.version += 1;
+        }
+        row.updated_at = db::now();
+        run::save_turn(&tx, row, managed, &lease, generation).await?;
+        crate::hosts::activity_in(&s, &tx, &scope, "decision", "conversations", &id,
+            json!({"kind":"question","turn_id":turn,"request_id":body.request_id,"action":body.action})).await?;
+        tx.commit().await?;
+        s.wake_conversation(id.into(), WakeKind::State).await;
+        return Ok(Json(json!({"ok":true,"state":state})));
+    }
+    if body.answers.is_some() {
+        return Err(bad("conversations.questionInvalid"));
+    }
+    // A question can be abandoned even when its interrupted member can no longer execute.
+    let execution = if managed && body.action != "continue" {
+        c.clone()
+    } else {
+        groups::execution(&tx, &row, c.clone()).await?
+    };
+    // The room Agent that asked: several members may each have added the same Agent.
+    let asker = crate::entities::ai_chat_turns::Entity::find_by_id(row.id)
+        .one(&tx)
+        .await?
+        .map(|link| Id::from(link.chat_agent_id));
     let question: Question =
         serde_json::from_value(item["input"].clone()).map_err(|_| invalid())?;
     let option = body
@@ -180,9 +311,13 @@ pub(super) async fn answer(
     if body.action == "continue" && active(&row.state) {
         return Err(error(StatusCode::CONFLICT, "conversations.questionPending"));
     }
-    if body.action == "continue" {
+    let origin = if body.action == "continue" {
+        let tree = Box::pin(admission::dispatch(&tx, &row)).await?;
         usable(&tx, &scope, execution.agent_id.into()).await?;
-    }
+        tree.map(|t| (row.id, t.id))
+    } else {
+        None
+    };
     let selected = option
         .map(|option| option.label.clone())
         .unwrap_or_default();
@@ -192,13 +327,7 @@ pub(super) async fn answer(
         _ => body.answer.trim().to_owned(),
     };
     let prompt = format!("{}\n\n{text}", question.question);
-    let client_id = format!(
-        "question-{}",
-        crate::hosts::runner::fingerprint(&format!(
-            "{}:{}:{}:{}",
-            scope.user.id, turn, body.request_id, response
-        ))
-    );
+    let client_id = follow_up_id(scope.user.id, turn, &body.request_id, &response);
     item["response"] = response;
     item["decided_by"] = json!(scope.user.id);
     let mut delegated_receipt = None;
@@ -231,13 +360,21 @@ pub(super) async fn answer(
         // otherwise another answer could replace it and enqueue a second task.
         item["resolved"] = Value::Null;
     }
+    if managed {
+        if row.state == "stopping" {
+            Box::pin(run::flush_revoked(&s, &tx, &mut row)).await?;
+            row.expires_at = 0;
+        }
+        Box::pin(worktrees::bump(&tx, c.id)).await?;
+    }
     row.decisions = decisions.to_string();
     row.version += 1;
     row.updated_at = db::now();
     row.into_active_model().reset_all().update(&tx).await?;
     crate::hosts::activity_in(&s,&tx,&scope,"decision","conversations",&id,
-        json!({"kind":"question","turn_id":turn,"request_id":body.request_id,"action":body.action,"answer":body.answer,"option_id":body.option_id})).await?;
+        if managed {json!({"turn_id":turn,"action":body.action})} else {json!({"kind":"question","turn_id":turn,"request_id":body.request_id,"action":body.action,"answer":body.answer,"option_id":body.option_id})}).await?;
     tx.commit().await?;
+    s.wake_conversation(id.into(), WakeKind::State).await;
     if let Some(receipt) = delegated_receipt {
         return Ok(Json(receipt));
     }
@@ -250,17 +387,14 @@ pub(super) async fn answer(
     // Existing send endpoints own admission, group targeting and idempotency.
     // Persisting the response first makes a retry after a network failure safe.
     let (_, Json(receipt)) = if groups::is_group(&s.db, id).await? {
-        let message = serde_json::from_value(
-            json!({"prompt":prompt,"client_id":client_id,"targets":[Id::from(execution.agent_id)]}),
-        )
-        .map_err(|_| invalid())?;
-        groups::send_message(
-            State(s.clone()),
-            scope.clone(),
-            Path((String::new(), id)),
-            Json(message),
-        )
-        .await?
+        let mut message = json!({"prompt":prompt,"client_id":client_id});
+        match asker {
+            Some(asker) => message["agents"] = json!([asker]),
+            // A turn from before the room became a group belongs to no room Agent.
+            None => message["targets"] = json!([Id::from(execution.agent_id)]),
+        }
+        let message = serde_json::from_value(message).map_err(|_| invalid())?;
+        groups::send_from(s.clone(), scope.clone(), id, message, origin).await?
     } else {
         super::send(
             State(s.clone()),
@@ -287,5 +421,6 @@ pub(super) async fn answer(
     row.updated_at = db::now();
     row.into_active_model().reset_all().update(&tx).await?;
     tx.commit().await?;
+    s.wake_conversation(id.into(), WakeKind::State).await;
     Ok(Json(receipt))
 }

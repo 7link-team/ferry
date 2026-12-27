@@ -10,7 +10,7 @@ export interface ActivityTurn {
   error?: string | undefined;
   created_at?: number | undefined;
   updated_at?: number | undefined;
-  decisions: Record<string, { tool?: string; decision: boolean | null; sent: boolean }>;
+  decisions: Record<string, { tool?: string; decision: boolean | null; resolved?: string | undefined; sent: boolean }>;
 }
 export type ActivityItems = ReadonlyMap<string, ReadonlyMap<string, { name?: string | undefined; state?: string | undefined }>>;
 
@@ -49,7 +49,7 @@ export function MemberActivity({ turns, items, files, onJump }: {
     return () => clearInterval(timer);
   }, [current]);
   const latest = current ? [...(items.get(current.id)?.values() ?? [])].at(-1) : undefined;
-  const pending = current ? Object.values(current.decisions).find((decision) => decision.decision === null && !decision.sent) : undefined;
+  const pending = current ? Object.values(current.decisions).find((decision) => decision.decision === null && !decision.resolved && !decision.sent) : undefined;
   return (
     <section data-member-activity aria-label={t("memberActivity")} className="mt-4 rounded-xl border p-4 text-sm">
       <h4 className="mb-3 font-medium">{t("memberActivity")}</h4>

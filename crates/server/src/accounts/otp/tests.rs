@@ -85,6 +85,7 @@ async fn fixture() -> (tempfile::TempDir, AppState) {
         bind: "127.0.0.1:0".parse().unwrap(),
         vault: crate::vault::Vault::open(dir.path(), false).unwrap(),
         cluster: None,
+        conversation_changed: Default::default(),
         host_monitor: Default::default(),
         geoip: Default::default(),
         scheduler: Default::default(),
@@ -112,6 +113,12 @@ async fn fixture() -> (tempfile::TempDir, AppState) {
         .await
         .unwrap();
         sessions::Entity::insert(sessions::ActiveModel {
+            client_kind: Set(None),
+            client_version: Set(None),
+            client_build: Set(None),
+            client_info: Set(None),
+            client_changed_at: Set(0),
+            client_changed_by: Set(0),
             id: Set(id + 10),
             user_id: Set(id),
             workspace_id: Set(0),
@@ -137,6 +144,7 @@ fn account(id: i64) -> Account {
             is_superadmin: false,
         },
         session_id: Id::from(id + 10),
+        token_id: None,
         token_workspace: None,
     }
 }
@@ -194,11 +202,19 @@ async fn challenge(s: &AppState, id: i64) -> String {
     result["otp_token"].as_str().unwrap().into()
 }
 async fn sign_in(s: &AppState, token: &str, code: &str) -> axum::response::Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-client-info",
+        data_encoding::BASE64URL_NOPAD
+            .encode(br#"{"kind":"android","version":"v1.2.3","language":"ms-MY"}"#)
+            .parse()
+            .unwrap(),
+    );
     match login(
         State(s.clone()),
         ConnectInfo("127.0.0.1:1234".parse().unwrap()),
         Extension(auth::TrustedProxies(vec![])),
-        HeaderMap::new(),
+        headers,
         Json(Login {
             token: token.into(),
             code: code.into(),
@@ -332,6 +348,16 @@ async fn challenge_attempts_commit_and_recovery_consumption_is_atomic() {
     let statuses = [a.status(), b.status()];
     assert_eq!(statuses.iter().filter(|&&v| v == StatusCode::OK).count(), 1);
     assert_eq!(sessions::Entity::find().count(&s.db).await.unwrap(), 3);
+    let reported: Vec<_> = sessions::Entity::find()
+        .all(&s.db)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.client_kind.is_some())
+        .collect();
+    assert_eq!(reported.len(), 1);
+    assert_eq!(reported[0].client_version.as_deref(), Some("1.2.3"));
+    assert_eq!(reported[0].client_changed_by, 1);
     assert_eq!(load(&s, &s.db, 1).await.unwrap().recovery_hashes.len(), 9);
     let row = users::Entity::find_by_id(1)
         .one(&s.db)

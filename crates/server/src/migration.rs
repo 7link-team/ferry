@@ -22,7 +22,9 @@ mod chat_external_agents;
 mod chat_interactions;
 mod chat_messages;
 mod chat_reminders;
+mod client_info;
 mod collaboration_goals;
+pub(crate) mod conversation_worktrees;
 mod conversations;
 mod deploy_specs;
 mod deployment_failover;
@@ -46,6 +48,7 @@ mod model_host_mode;
 mod model_hosts;
 mod monitoring;
 mod notification_center;
+mod notification_service;
 mod plan_versions;
 mod planning;
 mod platform_conversation;
@@ -54,6 +57,7 @@ mod platform_storage;
 mod preview_ingress;
 mod relay_summaries;
 mod resource_policy;
+mod result_reviews;
 pub(crate) mod room_agent_sponsors;
 pub(crate) mod room_threads;
 mod runner_timezones;
@@ -127,6 +131,12 @@ fn long_text(name: &str, backend: DbBackend) -> ColumnDef {
 }
 
 pub struct Migrator;
+
+pub(crate) async fn migrate_and_verify(db: &sea_orm::DatabaseConnection) -> Result<(), DbErr> {
+    Migrator::up(db, None).await?;
+    // A recorded migration can predate the final CHECK constraints.
+    conversation_worktrees::verify_installed(db).await
+}
 
 #[cfg(test)]
 mod lock_tests;
@@ -287,6 +297,10 @@ impl MigratorTrait for Migrator {
             Box::new(work_item_import_instances::Migration),
             Box::new(collaboration_goals::Migration),
             Box::new(login_records::Migration),
+            Box::new(notification_service::Migration),
+            Box::new(conversation_worktrees::Migration),
+            Box::new(result_reviews::Migration),
+            Box::new(client_info::Migration),
         ]
     }
 }
@@ -1928,6 +1942,7 @@ mod schema_tests {
         .flat_map(|schema| schema(DbBackend::MySql))
         .chain(std::iter::once(host_jump()))
         .chain(std::iter::once(pipeline_ownership()))
+        .chain(client_info::statements(DbBackend::MySql))
         .collect()
     }
 
@@ -1946,7 +1961,7 @@ mod schema_tests {
         Migrator::up(&db, None).await.unwrap();
         let inventory = [
             ("users", "id"),
-            ("sessions", "id user_id workspace_id"),
+            ("sessions", "id user_id workspace_id client_changed_by"),
             ("workspaces", "id owner_id"),
             ("workspace_roles", "id workspace_id"),
             ("workspace_members", "id workspace_id user_id role_id"),
@@ -2057,7 +2072,7 @@ mod schema_tests {
                 "{table}"
             );
         }
-        assert_eq!(count, 107);
+        assert_eq!(count, 108);
     }
 
     #[test]

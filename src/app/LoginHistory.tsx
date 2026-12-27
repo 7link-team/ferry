@@ -9,7 +9,8 @@ import { Badge } from "../shared/ui/badge";
 import { Button } from "../shared/ui/button";
 import { InlineAlert, RetryButton } from "../shared/ui/inline-alert";
 import { usePhone } from "../shared/ui/use-phone";
-import { deviceSummary } from "./AccountSessions";
+import { useQueryValue } from "./router";
+import { ClientDetails, deviceSummary, kindLabel, sessionName, type Session } from "./AccountSessions";
 import { ResourceTable } from "./resources/ResourceTable";
 
 export type LoginRecord = {
@@ -96,10 +97,72 @@ const phoneConfig: ListConfig<LoginRecord> = {
     { key: "ip", label: "IP address", labelKey: "security:ip", render: row => [locationText(row.location), row.ip].filter(Boolean).join(" · ") || "—" },
   ],
 };
+type ActiveSession = Session & { user_id: string; name: string; email: string };
+const activeConfig: ListConfig<ActiveSession> = {
+  resource: "platform-sessions", endpoint: "/platform/monitor/sessions", queryPrefix: "platform_sessions",
+  rowKey: row => row.id, defaultPageSize: 20,
+  toolbar: { create: false, import: false, export: false },
+  filters: [
+    { key: "kind", label: "Client type", labelKey: "security:updates.kind", type: "select", options: [
+      { value: "web", label: "Browser", labelKey: "security:updates.browser" },
+      { value: "desktop", label: "Desktop", labelKey: "security:updates.desktop" },
+      { value: "android", label: "Android" }, { value: "ios", label: "iOS" },
+      { value: "unknown", label: "Unknown", labelKey: "security:updates.unspecified" },
+    ] },
+    { key: "version", label: "Version", labelKey: "security:updates.version", type: "text", placeholderKey: "security:updates.versionFilter" },
+  ],
+  columns: [
+    { key: "name", label: "User", labelKey: "security:loginUser", render: row =>
+      <span className="block whitespace-normal [overflow-wrap:anywhere]">{row.name || row.user_id}<span className="block text-xs text-muted-foreground">{row.email}</span></span> },
+    { key: "client", label: "Client type", labelKey: "security:updates.kind", render: row => <ClientDetails item={row} /> },
+    { key: "seen_at", label: "Last active", labelKey: "security:lastActive", render: row => formatDate(row.seen_at, null) },
+    { key: "user_agent", label: "Device", labelKey: "security:device", render: sessionName },
+    { key: "ip", label: "IP address", labelKey: "security:ip", render: row => row.ip || "—" },
+  ],
+  actions: [{ label: "View user", labelKey: "security:viewUser", icon: <UserRound />, to: row => ({ workspace: "_platform", item: "users", id: row.user_id, mode: "view" }) }],
+  emptyKey: "security:noSessions",
+};
+
+// The shared phone "load more" grows page_size indefinitely. Keep bounded pages
+// for this endpoint, using the same URL state and envelope as the desktop table.
+function SessionPages({ total, size }: { total: number; size: number }) {
+  const [page, setPage] = useQueryValue("platform_sessions.page", 1);
+  const pages = Math.max(1, Math.ceil(total / size));
+  if (pages === 1 && page === 1) return null;
+  return <div className="flex flex-wrap items-center gap-2">
+    <Button variant="outline" className="min-h-11" disabled={page <= 1} onClick={() => setPage(page - 1)}>{t("security:previousPage")}</Button>
+    {page} / {pages}
+    <Button variant="outline" className="min-h-11" disabled={page >= pages} onClick={() => setPage(page + 1)}>{t("security:nextPage")}</Button>
+  </div>;
+}
+const activePhone: ListConfig<ActiveSession> = {
+  ...activeConfig,
+  summary: data => <SessionPages total={data.total} size={data.page_size} />,
+  columns: [
+    activeConfig.columns[0]!,
+    { key: "client", label: "Client", labelKey: "security:updates.kind", render: row =>
+      <span className="block whitespace-normal [overflow-wrap:anywhere]">{kindLabel(row.client?.kind ?? null)} · {row.client?.version || t("security:updates.unknown")} · {row.client?.build || "—"}</span> },
+    { key: "seen_at", label: "Last active", labelKey: "security:lastActive", render: row =>
+      <span className="block whitespace-normal [overflow-wrap:anywhere]">{sessionName(row)} · {row.ip} · {formatDate(row.seen_at, null)}</span> },
+  ],
+};
+
 const permissions = new Set<string>();
 /** Every account's sign-ins, for platform administrators. */
 export function PlatformLogins() {
   useCommonTranslation();
   const phone = usePhone();
-  return <ResourceTable config={phone ? phoneConfig : config} workspace="_platform" permissions={permissions} />;
+  const [view, setView] = useQueryValue("sessions", "history");
+  const active = view === "active";
+  const toolbar: ListConfig<LoginRecord>["toolbar"] = {
+    ...config.toolbar,
+    content: { render: reload => <>
+      <Button className="min-h-11!" aria-pressed={!active} variant={active ? "outline" : "secondary"} onClick={() => setView("history")}>{t("security:loginHistory")}</Button>
+      <Button data-active-sessions className="min-h-11!" aria-pressed={active} variant={active ? "secondary" : "outline"} onClick={() => setView("active")}>{t("security:updates.active")}</Button>
+      {phone && active && <Button className="min-h-11!" variant="outline" onClick={reload}>{t("security:retry")}</Button>}
+    </> },
+  };
+  return active ? <div className="flex min-h-0 min-w-0 flex-1 flex-col [&_[data-phone-list]>button]:hidden [&_[data-phone-list]]:overflow-y-auto">
+    <ResourceTable config={{ ...(phone ? activePhone : activeConfig), toolbar }} workspace="_platform" permissions={permissions} />
+  </div> : <ResourceTable config={{ ...(phone ? phoneConfig : config), toolbar }} workspace="_platform" permissions={permissions} />;
 }

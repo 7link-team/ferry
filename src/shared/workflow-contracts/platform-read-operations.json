@@ -652,6 +652,15 @@
     "path": "/conversations/{id}"
   },
   {
+    "path": "/conversations/{id}/changes",
+    "query": [
+      {
+        "name": "after",
+        "kind": "param"
+      }
+    ]
+  },
+  {
     "path": "/conversations/{id}/earlier",
     "query": [
       {
@@ -694,6 +703,19 @@
     ]
   },
   {
+    "path": "/conversations/{id}/message-search",
+    "query": [
+      {
+        "name": "q",
+        "kind": "param"
+      },
+      {
+        "name": "before",
+        "kind": "param"
+      }
+    ]
+  },
+  {
     "path": "/conversations/{id}/runs",
     "query": [
       {
@@ -708,6 +730,32 @@
   },
   {
     "path": "/conversations/{id}/shared-channels"
+  },
+  {
+    "path": "/conversations/{id}/worktrees",
+    "query": [
+      {
+        "name": "page",
+        "kind": "param"
+      },
+      {
+        "name": "page_size",
+        "kind": "param"
+      },
+      {
+        "name": "refresh_head",
+        "kind": "param"
+      }
+    ]
+  },
+  {
+    "path": "/conversations/{id}/worktrees/{wt}/diff"
+  },
+  {
+    "path": "/conversations/{id}/worktrees/{wt}/operations/{op}"
+  },
+  {
+    "path": "/conversations/{id}/worktrees/{wt}/orphan-evidence"
   },
   {
     "path": "/credentials",
@@ -1288,6 +1336,10 @@
   },
   {
     "path": "/holes/{id}"
+  },
+  {
+    "path": "/inbox",
+    "permission": "conversations.read"
   },
   {
     "path": "/iterations",
@@ -2235,7 +2287,13 @@
     "path": "/shared-channels"
   },
   {
-    "path": "/shared-channels/{share}"
+    "path": "/shared-channels/{share}",
+    "query": [
+      {
+        "name": "before",
+        "kind": "param"
+      }
+    ]
   },
   {
     "path": "/shared-channels/{share}/files/{file}"

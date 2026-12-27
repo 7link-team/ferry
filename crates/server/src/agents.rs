@@ -616,6 +616,12 @@ pub async fn remove(
     let scope =
         crate::accounts::workspace_admin::authorize(&tx, &scope, "ai-agents.delete").await?;
     let row = find(&tx, &scope, id).await?;
+    Box::pin(crate::conversations::admission::agent_free(
+        &tx,
+        scope.workspace_id,
+        id,
+    ))
+    .await?;
     let conversations = ai_conversations::Entity::find()
         .filter(ai_conversations::Column::WorkspaceId.eq(scope.workspace_id))
         .filter(ai_conversations::Column::AgentId.eq(row.id))

@@ -44,6 +44,7 @@ export interface ToolOutput { text: string; truncated: boolean; exit_code?: numb
 export interface LiveEvent {
   sequence: number;
   turn_id: string;
+  created_at?: number;
   event: ActivityEvent & {
     text?: string;
     replace?: boolean;
@@ -51,6 +52,8 @@ export interface LiveEvent {
     output?: ToolOutput;
     duration_ms?: number;
     steer_id?: string;
+    tool?: string;
+    allowed?: boolean;
   };
 }
 export type TimelineEntry =
@@ -150,8 +153,12 @@ export function mergeReads(entries: TimelineEntry[]): TimelineEntry[] {
 }
 
 /** The command, the file, or the first text argument; at most 80 characters. */
-export function stepSummary(_name: string, input: unknown): string {
+export function stepSummary(name: string, input: unknown): string {
   let text = "";
+  if (name === "compaction") {
+    const { before, after } = (input ?? {}) as { before?: number; after?: number };
+    return [before, after].filter(size => typeof size === "number").map(size => size!.toLocaleString()).join(" → ");
+  }
   if (typeof input === "string") text = input;
   else if (input && typeof input === "object") {
     const record = input as Record<string, unknown>;

@@ -67,6 +67,8 @@ jobs:
       - name: Build service and isolated API fixture
         run: cargo build --locked -p ferry-runner -p ferry-server
       - name: Runner tests
+        # A session that never ends must fail here, not use up the whole job.
+        timeout-minutes: 15
         run: cargo test --locked -p ferry-runner
       - name: Signed runner update verification
         run: python e2e/hosts/test-runner-update.py

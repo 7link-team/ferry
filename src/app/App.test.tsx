@@ -3,6 +3,7 @@ import { createRoot,type Root } from "react-dom/client";
 import { afterEach,beforeEach,expect,it,vi } from "vitest";
 import { parseActions } from "../features/pipelines/actions-workflow";
 import integrationCatalog from "../shared/workflow-contracts/workflow-integration-nodes.json";
+import { DOCUMENT, review } from "../features/result-review/mock-review";
 import { i18n, executionText, commonText } from "../shared/i18n/i18n";
 import { setLocale } from "../shared/i18n/locale";
 import { App } from "./App";
@@ -41,6 +42,74 @@ beforeEach(() => {
   } })));
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
+
+const reviewPage = "/zh-CN/workspaces/2/result-reviews/5";
+const reviewEndpoint = "/api/workspaces/2/result-reviews/5";
+const openReviewPage = async () => {
+  await act(async () => root.render(<App />));
+  await act(async () => { await vi.dynamicImportSettled(); });
+};
+
+it("renders the review detail and returns to its originating URL", async () => {
+  required = false;
+  permissions = ["collaboration.read", "hosts.read"];
+  const origin = "/zh-CN/workspaces/2/nodes?page=2";
+  history.replaceState({}, "", origin);
+  const fallback = fetch;
+  const fetchReview = vi.fn(async (url: string, options?: RequestInit) => {
+    if (url === reviewEndpoint) return Response.json(review());
+    if (url === `${reviewEndpoint}/revisions/1`) return Response.json({ text: DOCUMENT });
+    return fallback(url, options);
+  });
+  vi.stubGlobal("fetch", fetchReview);
+  await act(async () => root.render(<App />));
+  // Ordinary links from work items use the app's delegated link handling.
+  const link = document.createElement("a");
+  link.href = reviewPage;
+  host.append(link);
+  await act(async () => link.click());
+  link.remove();
+  await act(async () => { await vi.dynamicImportSettled(); });
+  expect(location.pathname).toBe(reviewPage);
+  expect(host.querySelector("[data-result-review]")?.textContent).toContain("Release notes");
+  const docLink = [...host.querySelectorAll<HTMLAnchorElement>("[data-result-review] a")]
+    .find(anchor => anchor.textContent === commonText("resultReview:openDocument"))!;
+  expect(parse(docLink.pathname, docLink.search)).toMatchObject({ workspace: "2", group: "collaboration", item: "knowledge" });
+  expect(new URLSearchParams(docLink.search).get("doc")).toBe("42");
+  expect(fetchReview).toHaveBeenCalledWith(reviewEndpoint, expect.anything());
+  const back = [...host.querySelectorAll<HTMLButtonElement>("main header button")]
+    .find(button => button.textContent === commonText("resultReview:back"))!;
+  await act(async () => {
+    const popped = new Promise<void>(resolve => window.addEventListener("popstate", () => resolve(), { once: true }));
+    back.click();
+    await popped;
+  });
+  expect(location.pathname + location.search).toBe(origin);
+});
+
+it("does not request a review without collaboration.read", async () => {
+  required = false;
+  history.replaceState({}, "", reviewPage);
+  await openReviewPage();
+  expect(host.querySelector("main [role=alert]")?.textContent).toBe(commonText("shell.forbidden"));
+  expect(vi.mocked(fetch).mock.calls.some(([url]) => url === reviewEndpoint)).toBe(false);
+});
+
+it("shows the missing-review message and backs out of a direct link", async () => {
+  required = false;
+  permissions = ["collaboration.read"];
+  history.replaceState({}, "", reviewPage);
+  const fallback = fetch;
+  vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => url === reviewEndpoint ?
+    Response.json({ error: "Missing review" }, { status: 404 }) : fallback(url, options)));
+  await openReviewPage();
+  expect(host.querySelector("[data-review-unavailable]")?.textContent).toBe(commonText("resultReview:unavailable"));
+  const back = [...host.querySelectorAll<HTMLButtonElement>("main header button")]
+    .find(button => button.textContent === commonText("resultReview:back"))!;
+  await act(async () => back.click());
+  expect(parse()).toMatchObject({ group: "collaboration", item: "knowledge", mode: "list" });
+});
+
 it("keeps the page heading independent of the workspace timezone notice", async () => {
   required = false;
   permissions = ["hosts.read", "settings.update"];
@@ -189,7 +258,7 @@ it("keeps notification templates and deliveries in tabs under one grouped mainte
   history.replaceState({}, "", "/zh-CN/workspaces/2/notification-templates");
   await act(async () => root.render(<App />));
   const sidebar = host.querySelector('nav[aria-label="维护"]')!;
-  expect([...sidebar.querySelectorAll("a")].map(a => a.textContent)).toEqual(["邮件", "短信", "第三方平台", "智能体", "成员", "角色", "模型", "配置项"]);
+  expect([...sidebar.querySelectorAll("a")].map(a => a.textContent)).toEqual(["邮件", "短信", "第三方平台", "移动推送记录", "智能体", "成员", "角色", "模型", "配置项"]);
   expect(sidebar.querySelector('[aria-current="page"]')?.textContent).toBe("邮件");
   expect(sidebar.querySelector('[role="group"][aria-label="身份与权限"]')?.textContent).toContain("智能体成员角色");
   const related = host.querySelector('nav[aria-label="通知页面"]')!;

@@ -35,7 +35,9 @@ pub use enrollment::{
     connection_command, create_token, fingerprint, reset_connection_command, secret, token_status,
 };
 use enrollment::{enrol, reported_address, verify_key};
-pub(crate) use transport::cluster_open;
+pub(crate) use transport::{
+    cluster_open, native_channel, recycle_installation, worktree_channel, worktree_installation,
+};
 pub use transport::{connect, open, session};
 pub(crate) use updates::older_version;
 use updates::stored_update_failure;
@@ -98,7 +100,13 @@ struct Live {
     supports_resource_policy: bool,
     /// Takes `agent::Input::Steer` for a running turn.
     supports_agent_steer: bool,
+    supports_native_questions: bool,
     supports_agent_reconnect: bool,
+    supports_agent_worktree: bool,
+    supports_agent_worktree_recycle: bool,
+    supports_agent_worktree_evidence: bool,
+    supports_agent_worktree_search: bool,
+    installation_id: Option<String>,
     /// Lists and reads the CLIs' own sessions (`SessionKind::NativeSessions`).
     supports_native_sessions: bool,
     version: String,
@@ -117,6 +125,35 @@ static LIVE: LazyLock<Mutex<HashMap<String, Arc<Live>>>> = LazyLock::new(Default
 
 fn live() -> MutexGuard<'static, HashMap<String, Arc<Live>>> {
     LIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// A capability hint for the page. The bound session checks it again on send.
+pub(crate) async fn worktree_evidence_capability(
+    s: &AppState,
+    host: &hosts::Model,
+    installation: &str,
+) -> Result<Option<bool>> {
+    if host.connection != "runner" || host.runner_key_hash.is_empty() {
+        return Ok(Some(false));
+    }
+    let id = host.id.to_string();
+    if let Some(cluster) = &s.cluster {
+        let Some(owner) = cluster.owner(&id).await? else {
+            return Ok(None);
+        };
+        Ok(owner.info.map(|info| {
+            i64::from(owner.workspace) == host.workspace_id
+                && info.worktree.registration == host.runner_key_hash
+                && info.worktree.installation_id.as_deref() == Some(installation)
+                && info.worktree.supports_agent_worktree_evidence
+        }))
+    } else {
+        Ok(live().get(&id).map(|reg| {
+            reg.key_hash == host.runner_key_hash
+                && reg.installation_id.as_deref() == Some(installation)
+                && reg.supports_agent_worktree_evidence
+        }))
+    }
 }
 
 /// A configured IANA zone, trimmed; empty is allowed and means "not set".
@@ -164,6 +201,22 @@ pub(crate) async fn supports_agent_steer(s: &crate::state::AppState, host_id: Id
             .flatten()
             .and_then(|owner| owner.info)
             .is_some_and(|info| info.supports_agent_steer),
+        None => false,
+    }
+}
+
+pub(crate) async fn supports_native_questions(s: &crate::state::AppState, host_id: Id) -> bool {
+    if let Some(registration) = live().get(&host_id.to_string()).cloned() {
+        return registration.supports_native_questions;
+    }
+    match &s.cluster {
+        Some(cluster) => cluster
+            .owner(&host_id.to_string())
+            .await
+            .ok()
+            .flatten()
+            .and_then(|owner| owner.info)
+            .is_some_and(|info| info.supports_native_questions),
         None => false,
     }
 }

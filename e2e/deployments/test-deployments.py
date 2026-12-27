@@ -291,6 +291,15 @@ RUN sed -i 's|http://archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu
                 command(args)
             def engine(args,node='manager'):
                 return command(['docker','exec',name+'-'+node,'/usr/bin/docker',*args])
+            def remove_stack(stack):
+                # Swarm keeps a network until its last task is gone, then removing the rest succeeds.
+                def removed():
+                    try: engine(['stack','rm',stack])
+                    except subprocess.CalledProcessError as error:
+                        if b'is in use by task' not in error.stderr: raise
+                        return False
+                    return True
+                eventually(removed)
             def daemon_ready(node):
                 state=json.loads(command(['docker','inspect',name+'-'+node]))[0]['State']
                 assert state['Running'], command(['docker','logs',name+'-'+node]).decode()
@@ -1099,7 +1108,7 @@ RUN sed -i 's|http://archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu
                     raise
                 report.setdefault('nats_example_runs',[]).append({'transport':kind,'deployment':sample,'revision':sample_revision,'protocol':protocol})
                 if mode=='stack':
-                    engine(['stack','rm',sample_project])
+                    remove_stack(sample_project)
                     eventually(lambda:not engine(['service','ls','-q','--filter','label=com.docker.stack.namespace='+sample_project]).decode().strip())
                 else:
                     command(['docker','rm','-f',*members.values()])
@@ -1221,7 +1230,7 @@ RUN sed -i 's|http://archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu
                     check(kind+' Swarm rollback leaves exactly two healthy tasks',len(eventually(healthy_tasks,120))==2)
                 stage_left=command(['docker','exec',name,'find',deployment_workdir,'-name','stack-*']).decode()
                 check(kind+' Swarm private runtime files cleaned',not stage_left.strip())
-                engine(['stack','rm',project])
+                remove_stack(project)
                 eventually(lambda:not engine(['service','ls','-q','--filter','label=com.docker.stack.namespace='+project]).strip())
                 # Wait for ingress port release before the next transport scenario.
                 eventually(lambda:all(not task_containers(node) for node in swarm_nodes))

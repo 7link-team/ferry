@@ -4,6 +4,7 @@
 #[cfg(test)]
 mod tests;
 
+use super::sessions::client_info::Snapshot;
 use crate::snowflake::Id;
 
 use crate::error::Json;
@@ -132,6 +133,7 @@ pub struct Account {
     pub user: User,
     /// `0` when the request authenticated with a personal API token.
     pub session_id: Id,
+    pub token_id: Option<Id>,
     /// The only workspace a personal API token may act in; `None` for a
     /// browser session.
     pub token_workspace: Option<Id>,
@@ -215,18 +217,36 @@ impl Account {
             .await?
             .ok_or_else(ApiError::unauthorized)?;
         if row.expires_at <= db::now() || row.active == 0 {
-            let refresh_alive = row.active != 0
-                && session_refresh_tokens::Entity::find_by_id(row.session_id)
-                    .filter(session_refresh_tokens::Column::ExpiresAt.gt(db::now()))
-                    .one(&s.db)
-                    .await?
-                    .is_some();
-            if !refresh_alive {
-                sessions::Entity::delete_many()
-                    .filter(sessions::Column::TokenHash.eq(hash))
-                    .exec(&s.db)
-                    .await?;
+            let tx = crate::notifications::devices::begin_change(&s.db).await?;
+            super::platform::lock(&tx).await?;
+            let enabled = users::Entity::find_by_id(row.id)
+                .lock_exclusive()
+                .one(&tx)
+                .await?
+                .is_some_and(|u| u.active != 0);
+            if let Some(current) = sessions::Entity::find_by_id(row.session_id)
+                .filter(sessions::Column::UserId.eq(row.id))
+                .filter(sessions::Column::TokenHash.eq(hash))
+                .lock_exclusive()
+                .one(&tx)
+                .await?
+            {
+                let now = db::now();
+                if !enabled
+                    || (current.expires_at <= now
+                        && session_refresh_tokens::Entity::find_by_id(row.session_id)
+                            .filter(session_refresh_tokens::Column::ExpiresAt.gt(now))
+                            .one(&tx)
+                            .await?
+                            .is_none())
+                {
+                    super::sessions::revoke_ids(s, &tx, &[row.session_id], 0).await?;
+                    sessions::Entity::delete_by_id(row.session_id)
+                        .exec(&tx)
+                        .await?;
+                }
             }
+            tx.commit().await?;
             return Err(ApiError::unauthorized());
         }
         let session_id = Id::from(row.session_id);
@@ -255,6 +275,7 @@ impl Account {
                 is_superadmin: row.is_superadmin != 0,
             },
             session_id,
+            token_id: None,
             token_workspace: None,
         })
     }
@@ -464,7 +485,7 @@ pub async fn register(
     }
     let ip = login_ip(peer.ip(), &headers, &proxies).to_string();
     let agent = user_agent(&headers);
-    let session = start_session_with(&s, &id, &tx, &ip, &agent).await?;
+    let session = start_session_with(&s, &id, &tx, &ip, &agent, &headers).await?;
     tx.commit().await?;
     super::logins::succeeded(&s, attempt(id.into(), "register", &ip, &agent)).await;
     Ok((session.headers(&s), Json(json!({"id": id, "email": email}))))
@@ -539,7 +560,7 @@ pub async fn login(
     }
     super::login_guard::succeeded(&tx, &email).await?;
     let agent = user_agent(&headers);
-    let session = start_session_with(&s, &id, &tx, &ip, &agent).await?;
+    let session = start_session_with(&s, &id, &tx, &ip, &agent, &headers).await?;
     users::Entity::update_many()
         .col_expr(users::Column::LastLoginAt, Expr::value(db::now()))
         .col_expr(
@@ -561,7 +582,7 @@ pub(crate) async fn start_session(
     user_id: &Id,
     conn: &impl sea_orm::ConnectionTrait,
 ) -> Result<SessionCookies> {
-    start_session_with(s, user_id, conn, "", "").await
+    start_session_with(s, user_id, conn, "", "", &HeaderMap::new()).await
 }
 
 /// Longest stored User-Agent; the session list only needs a summary.
@@ -596,6 +617,7 @@ pub(crate) async fn start_session_with(
     conn: &impl sea_orm::ConnectionTrait,
     ip: &str,
     user_agent: &str,
+    headers: &HeaderMap,
 ) -> Result<SessionCookies> {
     let (id, now) = (s.next_id()?, db::now());
     let policy = super::session_policy::Configuration::load(conn).await?;
@@ -612,6 +634,7 @@ pub(crate) async fn start_session_with(
         expires_at: Set(now + access_ms),
         ip: Set(ip.chars().take(64).collect()),
         user_agent: Set(user_agent.chars().take(USER_AGENT_CHARS).collect()),
+        ..Snapshot::initial(headers, user_agent, now, (*user_id).into())
     })
     .exec(conn)
     .await?;
@@ -666,10 +689,25 @@ pub async fn logout(
         }
     }
     if !ids.is_empty() {
-        let tx = s.db.begin().await?;
+        let tx = crate::notifications::devices::begin_change(&s.db).await?;
         super::platform::lock(&tx).await?;
         // Authorize the stable session id before taking the rotation fence.
         // One previous refresh hash is logout-only: it cannot mint credentials.
+        let rows = sessions::Entity::find()
+            .filter(sessions::Column::Id.is_in(ids.iter().copied()))
+            .order_by_asc(sessions::Column::Id)
+            .lock_exclusive()
+            .all(&tx)
+            .await?;
+        if let Some(first) = rows.first() {
+            let actor = if rows.iter().all(|r| r.user_id == first.user_id) {
+                first.user_id
+            } else {
+                0
+            };
+            super::sessions::revoke_ids(&s, &tx, &ids.iter().copied().collect::<Vec<_>>(), actor)
+                .await?;
+        }
         sessions::Entity::delete_many()
             .filter(sessions::Column::Id.is_in(ids))
             .exec(&tx)
@@ -701,7 +739,7 @@ pub async fn refresh(
         .one(&s.db)
         .await?
         .ok_or_else(ApiError::unauthorized)?;
-    let tx = s.db.begin().await?;
+    let tx = crate::notifications::devices::begin_change(&s.db).await?;
     let platform = super::platform::lock(&tx).await?;
     let policy = super::session_policy::Configuration::read(platform.session_config.as_deref())?;
     if !policy.auto_renew {
@@ -730,6 +768,11 @@ pub async fn refresh(
         .ok_or_else(ApiError::unauthorized)?;
     let now = db::now();
     if user.active == 0 || grant.expires_at <= now || grant.access_ttl_ms <= 0 {
+        sessions::Entity::find_by_id(grant.session_id)
+            .lock_exclusive()
+            .one(&tx)
+            .await?;
+        super::sessions::revoke_ids(&s, &tx, &[grant.session_id], 0).await?;
         sessions::Entity::delete_by_id(grant.session_id)
             .exec(&tx)
             .await?;
@@ -763,13 +806,18 @@ pub async fn refresh(
     if changed.rows_affected != 1 {
         return Err(ApiError::unauthorized());
     }
-    let updated = sessions::Entity::update_many()
+    let mut update = sessions::Entity::update_many()
         .col_expr(
             sessions::Column::TokenHash,
             Expr::value(crate::tokens::fingerprint(&token)),
         )
         .col_expr(sessions::Column::SeenAt, Expr::value(now))
-        .col_expr(sessions::Column::ExpiresAt, Expr::value(expires_at))
+        .col_expr(sessions::Column::ExpiresAt, Expr::value(expires_at));
+    if let Some(report) = Snapshot::reported(&headers) {
+        use sea_orm::ConnectionTrait;
+        update = report.merge(update, tx.get_database_backend(), now, user.id);
+    }
+    let updated = update
         .filter(sessions::Column::Id.eq(grant.session_id))
         .filter(sessions::Column::UserId.eq(user.id))
         .exec(&tx)
@@ -796,7 +844,25 @@ pub async fn refresh(
 }
 
 /// Who am I, and which workspaces can I open. The shell calls this on load.
-pub async fn me(State(s): State<AppState>, account: Account) -> Result<Json<Value>> {
+pub async fn me(
+    State(s): State<AppState>,
+    account: Account,
+    headers: HeaderMap,
+) -> Result<Json<Value>> {
+    if let Some(token) = cookie(&headers, COOKIE)
+        && let Some(report) = Snapshot::reported(&headers)
+    {
+        // A stale cookie, concurrent revocation or busy database cannot break identity recovery.
+        let _ = report
+            .restore(
+                &s,
+                account.user.id.into(),
+                account.session_id.into(),
+                crate::tokens::fingerprint(&token),
+                SEEN_EVERY_MS,
+            )
+            .await;
+    }
     #[derive(FromQueryResult)]
     struct WorkspaceRole {
         id: i64,
@@ -960,7 +1026,7 @@ pub async fn update_profile(
     if !body.new_password.is_empty() {
         password(&body.new_password)?;
     }
-    let tx = s.db.begin().await?;
+    let tx = crate::notifications::devices::begin_change(&s.db).await?;
     // Serialises email changes with registration, like the uniqueness check there.
     crate::accounts::platform::lock(&tx).await?;
     let row = users::Entity::find_by_id(i64::from(account.user.id))
@@ -1027,11 +1093,14 @@ pub async fn update_profile(
             .await?;
     }
     if email_changed || password_changed {
-        sessions::Entity::delete_many()
-            .filter(sessions::Column::UserId.eq(row.id))
-            .filter(sessions::Column::Id.ne(i64::from(account.session_id)))
-            .exec(&tx)
-            .await?;
+        super::sessions::revoke_in(
+            Some(&s),
+            &tx,
+            account.user.id,
+            Some(account.session_id),
+            account.user.id,
+        )
+        .await?;
     }
     let mut changed = Vec::new();
     if let Some(avatar) = &body.avatar {

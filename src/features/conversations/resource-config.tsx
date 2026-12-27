@@ -9,6 +9,7 @@ import {
 import type { FormConfig, ListConfig, Option } from "../../shared/resources/types";
 import { listResource } from "../../shared/api/resource";
 import { NativeSessionPicker } from "./NativeSessionPicker";
+import { WorktreeField } from "./WorktreeField";
 import { AgentRoster, KindChoice, PeoplePicker } from "./RosterFields";
 export const conversationText = (key: string) =>
   commonText(`conversations:${key}`);
@@ -79,6 +80,8 @@ export function conversationLists(
 export function conversationForms({
   workspace,
   permissions,
+  navigate,
+  onChanged,
 }: ResourceConfigContext): Record<string, FormConfig<AnyRow>> {
   return {
     conversations: form<AnyRow>({
@@ -194,6 +197,23 @@ export function conversationForms({
               render: ({ workspace, draft, onPatch }) => (
                 <PeoplePicker workspace={workspace} value={(draft.member_ids as string[] | undefined) ?? []}
                   onChange={(member_ids) => onPatch({ member_ids })} />
+              ),
+            },
+            {
+              key: "worktree",
+              label: "Isolated worktree",
+              labelKey: key("conversationExecution.tree"),
+              type: "custom",
+              width: "full",
+              span: 2,
+              when: r => !r.id && ["conversations.create","ai-agents.read","ai-agents.use","hosts.update","hosts.files"]
+                .every(permission => permissions?.has(permission)),
+              render: ({ draft, readOnly, onValidityChange }) => (
+                <WorktreeField key={workspace} workspace={workspace} draft={draft} readOnly={readOnly}
+                  onValidityChange={onValidityChange} onCreated={id => {
+                    onChanged?.();
+                    navigate({ workspace, group: "conversations", item: "conversations", mode: "view", id }, {});
+                  }} />
               ),
             },
             {

@@ -1,0 +1,47 @@
+{
+  "name": "finished-has-more",
+  "input": {
+    "turn": {
+      "id": "1",
+      "state": "completed"
+    },
+    "events": [
+      {
+        "sequence": 1,
+        "turn_id": "1",
+        "created_at": 1000,
+        "event": {
+          "type": "tool",
+          "item_id": "c1",
+          "state": "running",
+          "name": "Bash"
+        }
+      }
+    ],
+    "node_id": "turn:1",
+    "has_more": true
+  },
+  "expected": {
+    "partial": true,
+    "rows": [
+      {
+        "type": "step",
+        "id": "t:c1",
+        "sequence": 1
+      }
+    ],
+    "steps": {
+      "t:c1": {
+        "sequence": 1,
+        "kind": "command",
+        "name": "Bash",
+        "state": "loading",
+        "started_at": 1000,
+        "finished_at": null
+      }
+    },
+    "counts": {
+      "command": 1
+    }
+  }
+}

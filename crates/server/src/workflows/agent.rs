@@ -700,6 +700,7 @@ impl Session<'_> {
                 outcome: value,
                 usage,
                 cause,
+                ..
             } => {
                 self.log.event(
                     "model_usage",
@@ -1112,7 +1113,9 @@ async fn on_runner(
         platform_tools: true,
         provider: provider.clone(),
         timezone: timezone.clone(),
+        execution: None,
         write_workdir: files.is_some(),
+        native_questions: false,
     };
     if files.is_some() {
         let output = super::agent_files::join(&directory, super::agent_files::OUTPUT_DIR);
