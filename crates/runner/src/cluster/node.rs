@@ -1272,7 +1272,6 @@ pub(super) fn start(
     let domain = entry::start_domain(dir, store.clone(), upstream.clone(), entry_seen.clone());
     let tls = store.watch_tls();
     let entry_state = store.dir.clone();
-    let port = node.arguments.port;
     let (entry_bound, entry_bindings) = watch::channel(BTreeSet::new());
     tokio::spawn(listen(
         store.clone(),

@@ -25,6 +25,13 @@ use tokio::sync::watch;
 const RENEW_BEFORE_MS: i64 = 120 * 24 * 3_600_000;
 const CHECK_EVERY: Duration = Duration::from_secs(30);
 
+/// The copies of the database as their primary sees them.
+#[derive(Clone, Default)]
+pub(super) struct Snapshot {
+    pub(super) epoch: Option<u64>,
+    pub(super) copies: Vec<ferry_protocol::cluster::replica::Status>,
+}
+
 pub(super) fn chosen(members: &Members) -> Vec<&Member> {
     let placement = &members.replicas;
     placement
@@ -61,7 +68,7 @@ pub(super) async fn keep(
     peers: Arc<Peers>,
     health: watch::Sender<Health>,
     second: Duration,
-    #[cfg(target_os = "linux")] replicas: watch::Receiver<super::replica::Snapshot>,
+    #[cfg(target_os = "linux")] replicas: watch::Receiver<Snapshot>,
     failover: watch::Receiver<super::failover::Status>,
 ) {
     loop {
@@ -109,7 +116,7 @@ async fn step(
     store: &Store,
     server: &Upstream,
     peers: &Peers,
-    replicas: Option<super::replica::Snapshot>,
+    replicas: Option<Snapshot>,
     failover: Option<serde_json::Value>,
 ) -> anyhow::Result<bool> {
     let node = store.get();

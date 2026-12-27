@@ -11,7 +11,7 @@ use super::{
     database,
     host::Host,
     join,
-    members::chosen,
+    members::{Snapshot, chosen},
     node::Store,
 };
 use anyhow::{Context, bail, ensure};
@@ -354,12 +354,6 @@ async fn request(peers: &Peers, request: Request) -> anyhow::Result<Reply> {
     })
     .await
     .context("主库副本管理请求超时")?
-}
-
-#[derive(Clone, Default)]
-pub(super) struct Snapshot {
-    pub(super) epoch: Option<u64>,
-    pub(super) copies: Vec<Status>,
 }
 
 async fn send_reports(
