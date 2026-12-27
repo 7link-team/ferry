@@ -1032,7 +1032,13 @@ mod tests {
             Ok(())
         })
         .await;
-        assert_eq!(start.elapsed(), Duration::from_secs(30));
+        // A runtime paused after database setup can start between timer ticks.
+        let elapsed = start.elapsed();
+        let limit = Duration::from_secs(30);
+        assert!(
+            (limit..=limit + Duration::from_millis(1)).contains(&elapsed),
+            "{elapsed:?}"
+        );
         tokio::time::resume();
         occupied.rollback().await.unwrap();
     }

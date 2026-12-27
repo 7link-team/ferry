@@ -1504,16 +1504,7 @@ pub async fn scheduler(
                         {
                             continue;
                         }
-                        let claimed = runs::Entity::update_many()
-                            .col_expr(runs::Column::State, Expr::value("running"))
-                            .col_expr(runs::Column::StartedAt, Expr::value(db::now()))
-                            .col_expr(runs::Column::Node, Expr::value(s.scheduler.worker_id()))
-                            .col_expr(runs::Column::NodeBoot, Expr::value(s.scheduler.boot()))
-                            .filter(runs::Column::Id.eq(row.id))
-                            .filter(runs::Column::State.eq("queued"))
-                            .exec(&s.db)
-                            .await;
-                        if claimed.is_ok_and(|r| r.rows_affected == 1) {
+                        if matches!(claim_run(&s, row.id).await, Ok(true)) {
                             let state = s.clone();
                             let stopped = stop.clone();
                             let draining = drain.clone();
@@ -1547,6 +1538,19 @@ pub async fn scheduler(
             tracing::error!(%error,"等待定时任务退出失败");
         }
     }
+}
+
+async fn claim_run(s: &AppState, id: i64) -> Result<bool> {
+    let changed = runs::Entity::update_many()
+        .col_expr(runs::Column::State, Expr::value("running"))
+        .col_expr(runs::Column::StartedAt, Expr::value(db::now()))
+        .col_expr(runs::Column::Node, Expr::value(s.scheduler.worker_id()))
+        .col_expr(runs::Column::NodeBoot, Expr::value(s.scheduler.boot()))
+        .filter(runs::Column::Id.eq(id))
+        .filter(runs::Column::State.eq("queued"))
+        .exec(&s.db)
+        .await?;
+    Ok(changed.rows_affected == 1)
 }
 
 pub(crate) async fn queued_runs(s: &AppState, limit: Option<u64>) -> Result<Vec<runs::Model>> {
@@ -1824,6 +1828,7 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(queued.trigger_kind, "scheduled");
         assert_eq!(queued.state, "queued");
+        assert!(claim_run(&s, queued.id).await.unwrap());
         let (stop_tx, stop) = watch::channel(false);
         let (_drain_tx, drain) = watch::channel(false);
         let worker = tokio::spawn(crate::workflows::run::scheduler(
@@ -1899,6 +1904,7 @@ pub(crate) mod tests {
             .unwrap();
         let (_stop, stop) = watch::channel(false);
         let (_drain, drain) = watch::channel(false);
+        assert!(claim_run(&s, retry.id).await.unwrap());
         execute(s.clone(), retry, stop, drain).await.unwrap();
         let rejected = runs::Entity::find_by_id(i64::from(retry_id))
             .one(&s.db)
