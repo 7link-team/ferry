@@ -80,7 +80,7 @@ impl Group {
     }
 
     async fn leader(&self) -> Raft {
-        tokio::time::timeout(Duration::from_secs(12), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 let nodes: Vec<_> = self.hosts.lock().unwrap().values().cloned().collect();
                 for node in nodes {

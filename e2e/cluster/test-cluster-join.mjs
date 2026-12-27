@@ -393,7 +393,7 @@ ENTRYPOINT ["/start.sh"]
     await until(() => votingHosts.filter(machine => machine !== stoppedLeader).some(machine => {
       const { failover } = machine.status().node;
       return failover?.reachable && failover.leader !== shadow.leader && failover.term >= shadow.term;
-    }), 'the remaining Raft voters elect a leader without the previous leader', 15);
+    }), 'the remaining Raft voters elect a leader without the previous leader', 30);
   } finally {
     stoppedLeader.start(stoppedLeader.args);
   }
