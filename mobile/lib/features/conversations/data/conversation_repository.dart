@@ -342,14 +342,16 @@ class LiveConversationRepository implements ConversationRepository {
     required String action,
     String answer = '',
     String? optionId,
+    List<Json>? nativeAnswers,
   }) => _once(
     conversationId,
     'turns/$turnId/question-answers',
     {
       'request_id': requestId,
       'action': action,
-      'answer': answer,
+      if (answer.isNotEmpty) 'answer': answer,
       if (optionId != null) 'option_id': optionId,
+      if (nativeAnswers != null) 'answers': nativeAnswers,
     },
     key: '$conversationId/$turnId/$requestId',
   );
