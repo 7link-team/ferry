@@ -3323,3 +3323,18 @@ fn the_first_start_offers_worktrees_before_its_folder_exists() {
     drop(guard);
     assert_eq!(connection_installation(&state).unwrap().1, first);
 }
+
+#[test]
+fn a_turn_starts_before_the_cli_has_made_its_own_folder() {
+    let mut f = Fixture::new();
+    f.create();
+    let root = f._tmp.path().join("home").join(".codex");
+    let turn = Turn {
+        job: f.begin("turn", "11"),
+        record: f.tree.clone(),
+        shared: Default::default(),
+    };
+    turn.register_shared(&root).unwrap();
+    turn.publish_shared().unwrap();
+    assert!(root.is_dir());
+}

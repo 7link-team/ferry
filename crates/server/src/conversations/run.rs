@@ -2112,6 +2112,7 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
         deliver_files(&s, &row, &owner, channel.as_ref(), &workdir).await?;
     }
     if protected && (outcome.is_none() || resource_limited) {
+        tracing::warn!(turn = row.id, reason = %failure, "Worktree turn ended without a result; its slot is held until the Runner confirms");
         return finish(&s, &row, &owner, None, &failure, true).await;
     }
     finish(&s, &row, &owner, outcome, &failure, true).await

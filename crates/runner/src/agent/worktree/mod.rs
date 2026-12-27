@@ -417,6 +417,10 @@ impl Turn {
         identity::lock(&self.job.state, &format!("cwd/{id:?}"))
     }
     fn register_shared(&self, root: &Path) -> Result<()> {
+        // A login from the environment leaves no folder until the CLI has run once.
+        if !root.exists() {
+            fs::create_dir_all(root)?;
+        }
         let root = root.canonicalize()?;
         let id = identity::id(&root)?;
         ensure!(self.shared.set((root, id)).is_ok(), "unsafe");
