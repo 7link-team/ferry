@@ -246,8 +246,10 @@ async fn hold_sampled(
     send(
         &mut socket,
         &wire::Hello {
+            supports_agent_worktree_search: protected,
             supports_agent_worktree: protected,
             supports_agent_worktree_recycle: protected,
+            supports_agent_worktree_evidence: protected,
             installation_id: installation.as_ref().map(|(_, id)| id.clone()),
             version: wire::VERSION,
             auth,
@@ -275,6 +277,7 @@ async fn hold_sampled(
             supports_resource_policy: true,
             timezone: crate::timezone::detected(),
             supports_agent_steer: true,
+            supports_native_questions: true,
             supports_agent_reconnect: true,
             supports_native_sessions: true,
             supports_agent_tree: true,

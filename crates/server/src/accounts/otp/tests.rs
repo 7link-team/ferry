@@ -85,6 +85,7 @@ async fn fixture() -> (tempfile::TempDir, AppState) {
         bind: "127.0.0.1:0".parse().unwrap(),
         vault: crate::vault::Vault::open(dir.path(), false).unwrap(),
         cluster: None,
+        conversation_changed: Default::default(),
         host_monitor: Default::default(),
         geoip: Default::default(),
         scheduler: Default::default(),
@@ -137,6 +138,7 @@ fn account(id: i64) -> Account {
             is_superadmin: false,
         },
         session_id: Id::from(id + 10),
+        token_id: None,
         token_workspace: None,
     }
 }

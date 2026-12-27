@@ -231,7 +231,7 @@ If state and repository disagree, investigate; trust neither blindly. **Context 
 - Logs, probes and scratch files go to `.tmp/<task>.log` (ignored), same name on reruns. Never write them to the repository root or under `data/`.
 - Browser and release evidence goes to `%LOCALAPPDATA%/ferry-verification/<task-or-version>/`, overwritten per task; remove evidence older than 7 days.
 - No timestamped database backups or downloaded release copies in the repository. Back up only when a step is destructive, into `.tmp/`, and delete it once that step is verified.
-- Git worktrees reuse the main `target/` (`CARGO_TARGET_DIR`) and are removed after merging.
+- Git worktrees reuse the main `target/` (`CARGO_TARGET_DIR`) only while no other session builds: Cargo names the crates alike, so concurrent builds overwrite each other and can test the wrong branch. Otherwise use the worktree's own ignored `target/` and delete it with the worktree. Remove worktrees after merging.
 - Run `npm run clean:local` when a task ends (`-- --all` also removes `target/` when it grows large). `data/dev-backend` is the only persistent local data.
 
 **Commits.** Check `git status` before staging; never blind-stage with `git add -A` or `git add .`. Build outputs, binaries, coverage and test reports, logs, caches, scratch files, editor/OS files and local-only config MUST NOT be committed — delete them or add them to `.gitignore` (preferred for anything the toolchain regenerates). Never commit a file you cannot justify as part of the requested change.

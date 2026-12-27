@@ -1,0 +1,63 @@
+{
+  "name": "exit-code",
+  "input": {
+    "turn": {
+      "id": "1",
+      "state": "completed"
+    },
+    "events": [
+      {
+        "sequence": 1,
+        "turn_id": "1",
+        "created_at": 1000,
+        "event": {
+          "type": "tool",
+          "item_id": "c",
+          "state": "completed",
+          "name": "Bash",
+          "output": {
+            "text": "error",
+            "exit_code": 2,
+            "truncated": true
+          },
+          "duration_ms": 0
+        }
+      }
+    ],
+    "node_id": "turn:1"
+  },
+  "expected": {
+    "rows": [
+      {
+        "type": "step",
+        "id": "t:c",
+        "sequence": 1
+      }
+    ],
+    "steps": {
+      "t:c": {
+        "sequence": 1,
+        "kind": "command",
+        "name": "Bash",
+        "state": "failed",
+        "started_at": 1000,
+        "finished_at": 1000,
+        "exit_code": 2,
+        "output_sequence": 1,
+        "output_truncated": true,
+        "duration_ms": 0,
+        "duration_source": "reported"
+      }
+    },
+    "counts": {
+      "command": 1
+    },
+    "failed": 1,
+    "failed_rows": [
+      {
+        "node_id": "turn:1",
+        "step_id": "t:c"
+      }
+    ]
+  }
+}

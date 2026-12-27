@@ -45,10 +45,12 @@ COPY scripts/runner-install.sh scripts/runner-install.ps1 scripts/postgres-init.
 # The node program starts the server with this profile.
 COPY sandbox-seccomp.json ./sandbox-seccomp.json
 COPY --from=web /build/dist ./dist
+# Worktree tests need a disk that keeps its files; the image's own layers are an
+# overlay, which the Runner refuses on purpose. The cache mount is a real disk.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/build/target \
-    cargo test --locked --jobs ${BUILD_JOBS} && \
+    mkdir -p target/tmp && TMPDIR=/build/target/tmp cargo test --locked --jobs ${BUILD_JOBS} && \
     cargo build --locked --release --jobs ${BUILD_JOBS} -p ferry-server -p ferry-runner -p ferry-sandbox && \
     install -D target/release/ferry-server /out/ferry-server && \
     install -D target/release/ferry-runner /out/ferry-runner && \

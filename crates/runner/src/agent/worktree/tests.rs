@@ -2,6 +2,221 @@ use super::*;
 use std::process::Command;
 use tempfile::{TempDir, tempdir};
 
+#[test]
+fn worktree_probe_search_ranks_exact_refs_past_the_first_page() {
+    let f = Fixture::init(&["init", "-q", "-b", "initial"]);
+    for n in 0..201 {
+        raw(&f.src, &["branch", &format!("a-topic-{n:03}")]);
+    }
+    raw(&f.src, &["branch", "topic"]);
+    raw(&f.src, &["tag", "topic"]);
+    let repo = &f.tree.repo;
+    let (initial, base) = git::search_refs(repo, "", None).unwrap();
+    assert_eq!(initial.len(), 200);
+    assert!(base.refs_truncated);
+    assert!(!initial.iter().any(|r| r.name == "refs/heads/topic"));
+    for needle in ["topic", "refs/heads/topic"] {
+        let (refs, base) = git::search_refs(repo, needle, None).unwrap();
+        assert_eq!(refs[0].name, "refs/heads/topic");
+        assert_eq!(base.refs_truncated, needle == "topic");
+        assert!(refs.iter().all(|r| r.name.starts_with("refs/heads/")));
+    }
+    let (literal, base) = git::search_refs(repo, "-*[", None).unwrap();
+    assert!(literal.is_empty());
+    assert!(!base.refs_truncated);
+}
+
+#[test]
+fn worktree_probe_search_reports_only_locally_proven_bases_and_last_fetch_status() {
+    let f = Fixture::init(&["init", "-q", "-b", "initial"]);
+    let branch = raw(&f.src, &["symbolic-ref", "HEAD"]);
+    let start = raw(&f.src, &["rev-parse", "HEAD"]);
+    let (_, age) = git::discover_start(&f.state, &f.src, "HEAD", true).unwrap();
+    assert_eq!(
+        age,
+        raw(&f.src, &["show", "-s", "--format=%ct", "HEAD"])
+            .parse::<i64>()
+            .ok()
+    );
+    raw(
+        &f.src,
+        &["update-ref", "refs/remotes/upstream/stable", &start],
+    );
+    raw(&f.src, &["branch", "selected"]);
+    let before = git::search_refs(&f.tree.repo, "", Some(&branch)).unwrap().1;
+    assert_eq!(before.current_ref.as_deref(), Some(branch.as_str()));
+    assert_eq!(before.default_ref, None);
+    raw(
+        &f.src,
+        &[
+            "symbolic-ref",
+            "refs/remotes/upstream/HEAD",
+            "refs/remotes/upstream/stable",
+        ],
+    );
+    let equal = git::search_refs(&f.tree.repo, "", Some(&branch)).unwrap().1;
+    assert_eq!(
+        equal.default_ref.as_deref(),
+        Some("refs/remotes/upstream/stable")
+    );
+    assert_eq!(equal.behind_default, Some(false));
+    raw(&f.src, &["update-ref", "refs/remotes/other/main", &start]);
+    raw(
+        &f.src,
+        &[
+            "symbolic-ref",
+            "refs/remotes/other/HEAD",
+            "refs/remotes/other/main",
+        ],
+    );
+    let ambiguous = git::search_refs(&f.tree.repo, "", Some(&branch)).unwrap().1;
+    assert_eq!(ambiguous.default_ref, None);
+    assert_eq!(ambiguous.behind_default, None);
+    raw(
+        &f.src,
+        &["symbolic-ref", "--delete", "refs/remotes/other/HEAD"],
+    );
+    raw(
+        &f.src,
+        &["commit", "--allow-empty", "-qm", "advance remote snapshot"],
+    );
+    let tip = raw(&f.src, &["rev-parse", "HEAD"]);
+    raw(
+        &f.src,
+        &["update-ref", "refs/remotes/upstream/stable", &tip],
+    );
+    raw(&f.src, &["checkout", "--detach", &start]);
+    let behind = git::search_refs(&f.tree.repo, "", Some("refs/heads/selected"))
+        .unwrap()
+        .1;
+    assert_eq!(behind.current_ref, None);
+    assert_eq!(behind.behind_default, Some(true));
+    raw(
+        &f.src,
+        &["update-ref", "-d", "refs/remotes/upstream/stable"],
+    );
+    let dangling = git::search_refs(&f.tree.repo, "", Some(&branch)).unwrap().1;
+    assert_eq!(dangling.default_ref, None);
+    assert_eq!(dangling.behind_default, None);
+}
+
+#[test]
+fn evidence_preview_omits_large_file_and_commits_the_complete_staged_list() {
+    let mut f = Fixture::new();
+    f.create();
+    let head = f.tree.head.clone();
+    let root = f.tree.target.clone();
+    fs::write(root.join("a-large"), "large\n".repeat(220_000)).unwrap();
+    fs::write(root.join("z-small"), "small\n").unwrap();
+    raw(&root, &["add", "."]);
+    assert_eq!(diff::preview(&f.tree).unwrap().truncated, Some(true));
+    let p = diff::evidence_preview(&f.tree).unwrap();
+    assert_eq!(p.staged_complete, Some(true));
+    let files = p.files.unwrap();
+    assert_eq!(files[0].path, "a-large");
+    assert_eq!(files[0].size_bytes, Some(1_320_000));
+    assert_eq!(files[0].omitted, Some(w::Omission::FileLimit));
+    assert!(files[0].patch.is_none());
+    assert!(files[1].patch.as_deref().unwrap().contains("+small"));
+    let j = f.begin("commit", "2");
+    fs::write(root.join("z-small"), "revised\n").unwrap();
+    raw(&root, &["add", "z-small"]);
+    let stale =
+        commit::commit(&j, &mut f.tree, &head, &p.index_token.unwrap(), "message").unwrap_err();
+    assert_eq!(session::error(&stale), w::STALE_PREVIEW);
+    for i in 0..199 {
+        fs::write(root.join(format!("untracked-{i:03}")), "").unwrap();
+    }
+    let p = diff::evidence_preview(&f.tree).unwrap();
+    assert_eq!(p.truncated, Some(true));
+    assert_eq!(p.staged_complete, Some(true));
+    commit::commit(&j, &mut f.tree, &head, &p.index_token.unwrap(), "message").unwrap();
+    assert_eq!(raw(&root, &["show", "HEAD:z-small"]), "revised");
+}
+
+#[test]
+fn evidence_preview_refuses_incomplete_stage_even_with_matching_token() {
+    let mut f = Fixture::new();
+    f.create();
+    let head = f.tree.head.clone();
+    for i in 0..201 {
+        fs::write(f.tree.target.join(format!("change-{i:03}")), "new\n").unwrap();
+    }
+    raw(&f.tree.target, &["add", "."]);
+    let p = diff::evidence_preview(&f.tree).unwrap();
+    assert_eq!(p.truncated, Some(true));
+    assert_eq!(p.staged_complete, Some(false));
+    let j = f.begin("commit", "2");
+    let err =
+        commit::commit(&j, &mut f.tree, &head, &p.index_token.unwrap(), "message").unwrap_err();
+    assert_eq!(session::error(&err), w::STALE_PREVIEW);
+}
+
+#[test]
+fn evidence_preview_bounds_git_output_and_preserves_names_with_a_full_response() {
+    let mut f = Fixture::new();
+    f.create();
+    let root = &f.tree.target;
+    fs::write(root.join("a-patch"), "q\n".repeat(90_000)).unwrap();
+    let line = format!("{}\n", "a".repeat(99));
+    for i in 0..6 {
+        fs::write(root.join(format!("b-{i}")), line.repeat(2_100)).unwrap();
+    }
+    fs::write(root.join("z-small"), "small\n").unwrap();
+    raw(root, &["add", "."]);
+    fs::write(root.join("untracked-large"), vec![0; 550_000]).unwrap();
+    let p = diff::evidence_preview(&f.tree).unwrap();
+    assert_eq!(p.staged_complete, Some(true));
+    assert_eq!(p.truncated, Some(false));
+    assert!(serde_json::to_vec(&p).unwrap().len() < 1024 * 1024);
+    let files = p.files.unwrap();
+    assert_eq!(files.len(), 9);
+    assert_eq!(files[0].size_bytes, Some(180_000));
+    assert_eq!(files[0].omitted, Some(w::Omission::FileLimit));
+    assert!(
+        files
+            .iter()
+            .any(|f| f.omitted == Some(w::Omission::ResponseLimit))
+    );
+    assert!(files[7].patch.as_deref().unwrap().contains("+small"));
+    assert_eq!(files[8].path, "untracked-large");
+    assert_eq!(files[8].size_bytes, Some(550_000));
+    assert_eq!(files[8].omitted, Some(w::Omission::FileLimit));
+}
+
+#[test]
+fn orphan_evidence_reports_branch_and_original_place_without_writing() {
+    let mut f = Fixture::new();
+    f.create();
+    let recorded = f.tree.head.clone();
+    raw(
+        &f.tree.target,
+        &["commit", "--allow-empty", "-qm", "advance"],
+    );
+    let head = raw(&f.tree.target, &["rev-parse", "HEAD"]);
+    let moved = f.state.join("moved");
+    fs::rename(&f.tree.target, &moved).unwrap();
+    let journal = f.state.join("worktree-journal.json");
+    let bytes = fs::read(&journal).unwrap();
+    let modified = fs::metadata(&journal).unwrap().modified().unwrap();
+    let result = session::orphan_evidence(Some(&f.tree), Some(&recorded));
+    assert_eq!(result.branch, w::OrphanBranch::Ahead);
+    assert_eq!(result.place, w::OrphanPlace::Vacant);
+    fs::create_dir(&f.tree.target).unwrap();
+    let result = session::orphan_evidence(Some(&f.tree), Some(&head));
+    assert_eq!(result.branch, w::OrphanBranch::Same);
+    assert_eq!(result.place, w::OrphanPlace::OtherDirectory);
+    assert_eq!(
+        session::orphan_evidence(Some(&f.tree), None).branch,
+        w::OrphanBranch::Unknown
+    );
+    assert_eq!(fs::read(&journal).unwrap(), bytes);
+    assert_eq!(
+        fs::metadata(&journal).unwrap().modified().unwrap(),
+        modified
+    );
+}
+
 #[tokio::test]
 async fn disabled_ignores_lock_file_and_denied_machine_registry_even_on_resume() {
     use super::super::native_sessions::{Format, filtered_list, filtered_transcript};
@@ -1082,6 +1297,16 @@ fn initialized_main_submodule_does_not_belong_to_the_linked_tree() {
 
 #[test]
 fn reftable_uses_git_for_head_and_receipts_and_checks_table_locks() {
+    let version = raw(Path::new("/"), &["--version"]);
+    let mut parts = version
+        .trim_start_matches("git version ")
+        .split('.')
+        .map(|part| part.parse::<u32>().unwrap_or(0));
+    // Older Git cannot create such a repository, so it cannot meet one either.
+    if (parts.next(), parts.next()) < (Some(2), Some(45)) {
+        eprintln!("skipped: {version} has no reftable support");
+        return;
+    }
     let mut f = Fixture::init(&["init", "-q", "--ref-format=reftable"]);
     let book = journal::load(&f.state).unwrap();
     assert_eq!(

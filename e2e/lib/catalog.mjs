@@ -40,6 +40,10 @@ const account = 'uses the signed-in Claude Code on this computer';
 const edits = 'temporarily edits source files; run alone';
 const given = 'needs arguments or prepared files, see its header';
 export const BY_NAME = {
+  'agents/test-conversation-backpressure.mjs': 'requires an isolated machine for RSS and latency measurement',
+  'agents/test-conversation-compat.mjs': given,
+  'agents/test-conversation-load.mjs': 'requires an isolated machine for SQLite load measurement',
+  'agents/test-execution-view-ui.mjs': 'browser acceptance with independent V2, V3, V5 and V7 parts',
   'account/test-account-otp.mjs': outdated,
   'agents/test-agent-platform-tools.mjs': outdated,
   'agents/test-agent-runtime.mjs': outdated,
@@ -60,6 +64,7 @@ export const BY_NAME = {
   'agents/probe-chat-performance.mjs': account,
   'agents/probe-conversation-latency.mjs': 'measures for several minutes; run alone, on a quiet computer',
   'agents/test-chat.mjs': account,
+  'agents/test-claude-live.mjs': account,
   'agents/test-codex-subagents.mjs': account,
   'agents/test-native-session-import.mjs': account,
   'cluster/test-cluster-join.mjs': 'needs root and starts privileged containers',

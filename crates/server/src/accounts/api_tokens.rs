@@ -33,7 +33,11 @@ fn invalid(key: &str) -> ApiError {
     ApiError::localized(StatusCode::BAD_REQUEST, crate::i18n::Message::new(key))
 }
 
-async fn is_member(conn: &impl ConnectionTrait, user: Id, workspace: Id) -> Result<bool> {
+pub(super) async fn is_member(
+    conn: &impl ConnectionTrait,
+    user: Id,
+    workspace: Id,
+) -> Result<bool> {
     Ok(workspace_members::Entity::find()
         .filter(workspace_members::Column::UserId.eq(i64::from(user)))
         .filter(workspace_members::Column::WorkspaceId.eq(i64::from(workspace)))
@@ -86,6 +90,7 @@ pub(crate) async fn authenticate(s: &AppState, headers: &HeaderMap) -> Result<Ac
             is_superadmin: user.is_superadmin != 0,
         },
         session_id: Id::from(0),
+        token_id: Some(token.id.into()),
         token_workspace: Some(workspace),
     })
 }

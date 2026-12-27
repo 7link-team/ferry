@@ -279,6 +279,7 @@ async fn main() -> anyhow::Result<()> {
     };
     let s: state::AppState = Arc::new(state::State {
         monitor,
+        conversation_changed: Default::default(),
         host_monitor: Default::default(),
         geoip: Default::default(),
         scheduler: scheduler::Handle::for_worker(
@@ -365,6 +366,13 @@ async fn main() -> anyhow::Result<()> {
     hosts::runner::serving();
     let conversation_task = tokio::spawn(conversations::scheduler(s.clone(), drain_rx.clone()));
     let (cluster_stop, cluster_rx) = tokio::sync::watch::channel(false);
+    let wake_task = s.cluster.as_ref().map(|cluster| {
+        tokio::spawn(
+            cluster
+                .clone()
+                .serve_conversations(s.clone(), cluster_rx.clone()),
+        )
+    });
     let (cluster_ended, mut cluster_ends) = tokio::sync::watch::channel(false);
     let cluster_task = s.cluster.as_ref().map(|cluster| {
         let serving = tokio::spawn(cluster.clone().serve(s.clone(), cluster_rx));
@@ -712,6 +720,9 @@ async fn main() -> anyhow::Result<()> {
     };
     let cluster_lost = *cluster_ends.borrow();
     let _ = cluster_stop.send(true);
+    if let Some(task) = wake_task {
+        let _ = task.await;
+    }
     let coordinated = match cluster_task {
         Some(task) => match task.await? {
             Ok(result) => result.map_err(|error| anyhow::anyhow!("{}", error.1)),
@@ -817,6 +828,7 @@ async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
     }
     let s: state::AppState = Arc::new(state::State {
         monitor: Default::default(),
+        conversation_changed: Default::default(),
         host_monitor: Default::default(),
         geoip: Default::default(),
         scheduler: scheduler::Handle::for_worker(

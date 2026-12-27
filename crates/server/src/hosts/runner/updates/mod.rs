@@ -146,6 +146,7 @@ mod tests {
         scratch.db.execute_unprepared("CREATE TRIGGER fail_audit BEFORE INSERT ON activity BEGIN SELECT RAISE(FAIL, 'audit unavailable'); END").await.unwrap();
         scratch.db.execute_unprepared("CREATE TRIGGER fail_update_status BEFORE UPDATE OF agent_update ON hosts WHEN NEW.agent_update LIKE '%failed%' BEGIN SELECT RAISE(FAIL, 'status unavailable'); END").await.unwrap();
         let s = Arc::new(crate::state::State {
+            conversation_changed: Default::default(),
             host_monitor: Default::default(),
             geoip: Default::default(),
             scheduler: Default::default(),
@@ -185,8 +186,11 @@ mod tests {
                 failed_reason: Mutex::new(None),
                 update_error: Mutex::new(None),
                 supports_agent_steer: false,
+                supports_native_questions: false,
                 supports_agent_worktree: false,
                 supports_agent_worktree_recycle: false,
+                supports_agent_worktree_evidence: false,
+                supports_agent_worktree_search: false,
                 installation_id: None,
                 supports_agent_reconnect: false,
                 supports_native_sessions: false,
@@ -289,6 +293,7 @@ mod tests {
         .await
         .unwrap();
         let s = Arc::new(crate::state::State {
+            conversation_changed: Default::default(),
             host_monitor: Default::default(),
             geoip: Default::default(),
             scheduler: Default::default(),
@@ -346,8 +351,11 @@ mod tests {
             failed_reason: Mutex::new(None),
             update_error: Mutex::new(None),
             supports_agent_steer: false,
+            supports_native_questions: false,
             supports_agent_worktree: false,
             supports_agent_worktree_recycle: false,
+            supports_agent_worktree_evidence: false,
+            supports_agent_worktree_search: false,
             installation_id: None,
             supports_agent_reconnect: false,
             supports_native_sessions: false,
@@ -408,6 +416,7 @@ mod tests {
             .unwrap();
         let state = |cluster: Arc<crate::cluster::Cluster>| {
             Arc::new(crate::state::State {
+                conversation_changed: Default::default(),
                 host_monitor: Default::default(),
                 geoip: Default::default(),
                 scheduler: Default::default(),

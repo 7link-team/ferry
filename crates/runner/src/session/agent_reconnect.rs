@@ -143,6 +143,7 @@ mod tests {
                     outcome: Outcome::Cancelled,
                     usage: None,
                     cause: None,
+                    resets_at: None,
                 })
                 .await
                 .unwrap();
@@ -396,6 +397,7 @@ async fn pump(
                         outcome: *outcome,
                         usage: None,
                         cause: None,
+                        resets_at: None,
                     },
                 },
                 Err(error) => wire::Session::AgentFailureSequenced {

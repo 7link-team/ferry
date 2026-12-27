@@ -1544,8 +1544,9 @@
     "method": "POST",
     "handler": "probe",
     "source": "crates/server/src/conversations/worktrees.rs",
-    "signature": "async fn probe(\n    State(s): State<AppState>,\n    scope: Scope,\n    Json(p): Json<Probe>,\n) -> Result<Json<Value>>",
+    "signature": "async fn probe(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(search): Query<ProbeSearch>,\n    Json(p): Json<Probe>,\n) -> Result<Json<Value>>",
     "definitions": [
+      "struct ProbeSearch {\n    ref_search: Option<String>,\n}",
       "struct Probe {\n    host_id: String,\n    agent_ids: Vec<String>,\n    cwd: String,\n    #[serde(default = \"head\")]\n    start_ref: String,\n}"
     ],
     "permission_checks": [
@@ -1555,7 +1556,29 @@
       "hosts.files",
       "hosts.update"
     ],
-    "permission": "conversations.create"
+    "permission": "conversations.create",
+    "query": [
+      {
+        "name": "ref_search",
+        "kind": "param"
+      },
+      {
+        "name": "host_id",
+        "kind": "param"
+      },
+      {
+        "name": "agent_ids",
+        "kind": "param"
+      },
+      {
+        "name": "cwd",
+        "kind": "param"
+      },
+      {
+        "name": "start_ref",
+        "kind": "param"
+      }
+    ]
   },
   {
     "path": "/conversations/{id}",
@@ -1709,6 +1732,23 @@
       "conversations.update"
     ],
     "permission": "conversations.run"
+  },
+  {
+    "path": "/conversations/{id}/changes",
+    "method": "GET",
+    "handler": "runs::changes",
+    "source": "crates/server/src/conversations.rs",
+    "signature": "async fn changes(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Query(query): Query<ChangesQuery>,\n    headers: HeaderMap,\n    credential: Option<Extension<StreamCredential>>,\n) -> Result<Response>",
+    "definitions": [
+      "struct ChangesQuery {\n    pub(super) after: Option<i64>,\n}"
+    ],
+    "permission_checks": [],
+    "query": [
+      {
+        "name": "after",
+        "kind": "param"
+      }
+    ]
   },
   {
     "path": "/conversations/{id}/earlier",
@@ -1877,6 +1917,30 @@
     ],
     "permission_checks": [
       "conversations.update"
+    ]
+  },
+  {
+    "path": "/conversations/{id}/message-search",
+    "method": "GET",
+    "handler": "message_search",
+    "source": "crates/server/src/conversations.rs",
+    "signature": "async fn message_search(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Query(query): Query<SearchQuery>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct SearchQuery {\n    q: String,\n    before: Option<String>,\n}"
+    ],
+    "permission_checks": [
+      "conversations.read"
+    ],
+    "documentation": "Find visible messages, newest first. Pass next as before to continue.",
+    "query": [
+      {
+        "name": "q",
+        "kind": "param"
+      },
+      {
+        "name": "before",
+        "kind": "param"
+      }
     ]
   },
   {
@@ -2136,7 +2200,7 @@
     "source": "crates/server/src/conversations.rs",
     "signature": "async fn answer(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id, turn)): Path<(String, Id, Id)>,\n    Json(body): Json<Answer>,\n) -> Result<Json<Value>>",
     "definitions": [
-      "struct Answer {\n    request_id: String,\n    action: String,\n    #[serde(default)]\n    answer: String,\n    #[serde(default)]\n    option_id: Option<String>,\n}"
+      "struct Answer {\n    request_id: String,\n    action: String,\n    #[serde(default)]\n    answer: String,\n    #[serde(default)]\n    option_id: Option<String>,\n    #[serde(default, skip_serializing_if = \"Option::is_none\")]\n    answers: Option<Vec<QuestionAnswer>>,\n}"
     ],
     "permission_checks": [
       "conversations.run"
@@ -2249,6 +2313,21 @@
     "signature": "async fn operation(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, room, wt, op)): Path<(String, Id, Id, Id)>,\n) -> Result<Json<Value>>",
     "definitions": [],
     "permission_checks": []
+  },
+  {
+    "path": "/conversations/{id}/worktrees/{wt}/orphan-evidence",
+    "method": "GET",
+    "handler": "orphan_evidence",
+    "source": "crates/server/src/conversations/worktrees.rs",
+    "signature": "async fn orphan_evidence(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, room, wt)): Path<Target>,\n) -> Result<Json<Value>>",
+    "definitions": [],
+    "permission_checks": [
+      "conversations.read",
+      "conversations.run",
+      "conversations.update",
+      "hosts.files",
+      "hosts.update"
+    ]
   },
   {
     "path": "/conversations/{id}/worktrees/{wt}/recycle",
@@ -6500,10 +6579,18 @@
     "method": "GET",
     "handler": "history",
     "source": "crates/server/src/conversations/shared.rs",
-    "signature": "async fn history(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, share)): Path<(String, Id)>,\n) -> Result<Json<Value>>",
-    "definitions": [],
+    "signature": "async fn history(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, share)): Path<(String, Id)>,\n    Query(query): Query<HistoryQuery>,\n) -> Result<Json<Value>>",
+    "definitions": [
+      "struct HistoryQuery {\n    before: Option<Id>,\n}"
+    ],
     "permission_checks": [
       "conversations.read"
+    ],
+    "query": [
+      {
+        "name": "before",
+        "kind": "param"
+      }
     ]
   },
   {

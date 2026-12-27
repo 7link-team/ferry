@@ -236,6 +236,7 @@ pub(crate) mod tests {
         scheduler: Handle,
     ) -> crate::state::AppState {
         Arc::new(crate::state::State {
+            conversation_changed: Default::default(),
             scheduler,
             ids: s.ids.clone(),
             db: s.db.clone(),
