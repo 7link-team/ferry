@@ -73,6 +73,10 @@ enum Command {
         passphrase_file: Option<PathBuf>,
         #[arg(long, requires = "restore")]
         s3_credentials: Option<PathBuf>,
+        #[arg(long, conflicts_with_all = ["join", "token", "restore", "takeover"])]
+        from_compose: Option<PathBuf>,
+        #[arg(long, requires = "from_compose")]
+        yes: bool,
     },
     /// Back up this cluster from its database host.
     Backup {
@@ -251,6 +255,8 @@ pub(crate) fn dispatch(container: bool) -> anyhow::Result<()> {
             recovery,
             passphrase_file,
             s3_credentials,
+            from_compose,
+            yes,
         } => {
             #[cfg(target_os = "linux")]
             return installation::start(
@@ -268,11 +274,19 @@ pub(crate) fn dispatch(container: bool) -> anyhow::Result<()> {
                     passphrase_file,
                     s3_credentials,
                 }),
+                from_compose.as_deref().map(|path| (path, yes)),
             );
             #[cfg(not(target_os = "linux"))]
             {
                 let _ = (takeover, arguments, image, join, token, foreground);
-                let _ = (restore, recovery, passphrase_file, s3_credentials);
+                let _ = (
+                    restore,
+                    recovery,
+                    passphrase_file,
+                    s3_credentials,
+                    from_compose,
+                    yes,
+                );
                 bail!("集群主机需要 Linux");
             }
         }

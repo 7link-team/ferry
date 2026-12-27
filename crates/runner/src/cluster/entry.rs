@@ -327,6 +327,23 @@ pub(super) async fn serve(
     upstream: Arc<Upstream>,
     state: std::path::PathBuf,
 ) -> anyhow::Result<Infallible> {
+    serve_entry(listener, Some(tls), upstream, state).await
+}
+
+pub(super) async fn serve_http(
+    listener: TcpListener,
+    upstream: Arc<Upstream>,
+    state: std::path::PathBuf,
+) -> anyhow::Result<Infallible> {
+    serve_entry(listener, None, upstream, state).await
+}
+
+async fn serve_entry(
+    listener: TcpListener,
+    tls: Option<watch::Receiver<Arc<Tls>>>,
+    upstream: Arc<Upstream>,
+    state: std::path::PathBuf,
+) -> anyhow::Result<Infallible> {
     let state = Arc::new(state);
     loop {
         let (stream, peer) = match listener.accept().await {
@@ -339,14 +356,22 @@ pub(super) async fn serve(
             }
         };
         // Of this moment: a renewed certificate needs no restart.
-        let acceptor = TlsAcceptor::from(tls.borrow().web.clone());
+        let acceptor = tls
+            .as_ref()
+            .map(|tls| TlsAcceptor::from(tls.borrow().web.clone()));
         let upstream = upstream.clone();
         let state = state.clone();
         tokio::spawn(async move {
             let _ = stream.set_nodelay(true);
-            let Ok(Ok(stream)) = tokio::time::timeout(HANDSHAKE, acceptor.accept(stream)).await
-            else {
-                return;
+            let plain = acceptor.is_none();
+            let stream: Box<dyn Io> = if let Some(acceptor) = acceptor {
+                let Ok(Ok(stream)) = tokio::time::timeout(HANDSHAKE, acceptor.accept(stream)).await
+                else {
+                    return;
+                };
+                Box::new(stream)
+            } else {
+                Box::new(stream)
             };
             let client = peer.ip().to_canonical();
             let service = service_fn(|request| {
@@ -369,7 +394,7 @@ pub(super) async fn serve(
                             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
                         return Ok::<_, Infallible>(response);
                     }
-                    Ok::<_, Infallible>(answer(request, client, &upstream).await)
+                    Ok::<_, Infallible>(answer(request, client, &upstream, plain).await)
                 }
             });
             let result = hyper::server::conn::http1::Builder::new()
@@ -385,8 +410,13 @@ pub(super) async fn serve(
     }
 }
 
-async fn answer(request: Request<Incoming>, client: IpAddr, upstream: &Upstream) -> Response<Body> {
-    forward(request, client, upstream)
+async fn answer(
+    request: Request<Incoming>,
+    client: IpAddr,
+    upstream: &Upstream,
+    plain: bool,
+) -> Response<Body> {
+    forward(request, client, upstream, plain)
         .await
         .unwrap_or_else(|error| {
             tracing::warn!(error = %format!("{error:#}"), "Ferry 服务端没有回应");
@@ -404,6 +434,7 @@ async fn forward(
     mut request: Request<Incoming>,
     client: IpAddr,
     upstream: &Upstream,
+    plain: bool,
 ) -> anyhow::Result<Response<Body>> {
     let upgrade = upgrade_of(request.headers());
     let near = upgrade.is_some().then(|| hyper::upgrade::on(&mut request));
@@ -416,7 +447,7 @@ async fn forward(
     // The target of a proxy request names a server; ours is always the same.
     let path = request.uri().path_and_query();
     *request.uri_mut() = path.map_or("/", |path| path.as_str()).parse()?;
-    clean_request(request.headers_mut(), client, upgrade.as_ref())?;
+    clean_request(request.headers_mut(), client, upgrade.as_ref(), plain)?;
 
     let mut sender = speak(upstream.connect().await?).await?;
     let mut response = sender.send_request(request).await?;
@@ -479,8 +510,18 @@ fn clean_request(
     headers: &mut HeaderMap,
     client: IpAddr,
     upgrade: Option<&HeaderValue>,
+    plain: bool,
 ) -> anyhow::Result<()> {
     strip_connection(headers);
+    let forwarded: Vec<_> = if plain {
+        let mut chain: Vec<_> = headers.get_all("x-forwarded-for").iter().cloned().collect();
+        if chain.is_empty() {
+            chain.extend(headers.get("x-real-ip").cloned());
+        }
+        chain
+    } else {
+        Vec::new()
+    };
     let claimed: Vec<HeaderName> = headers
         .keys()
         .filter(|name| {
@@ -492,8 +533,14 @@ fn clean_request(
     for name in claimed {
         headers.remove(name);
     }
-    headers.insert("x-forwarded-for", client.to_string().parse()?);
-    headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+    for hop in forwarded {
+        headers.append("x-forwarded-for", hop);
+    }
+    headers.append("x-forwarded-for", client.to_string().parse()?);
+    headers.insert(
+        "x-forwarded-proto",
+        HeaderValue::from_static(if plain { "http" } else { "https" }),
+    );
     if let Some(upgrade) = upgrade {
         headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
         headers.insert(header::UPGRADE, upgrade.clone());
@@ -515,6 +562,28 @@ mod tests {
     use sha2::{Digest, Sha256};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_tungstenite::{Connector, tungstenite::Message};
+
+    #[test]
+    fn keeps_the_compose_proxy_chain_with_the_actual_peer_last() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("192.0.2.10"));
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        let peer = "192.0.2.20".parse().unwrap();
+        let mut cluster = headers.clone();
+
+        clean_request(&mut headers, peer, None, true).unwrap();
+        let chain: Vec<_> = headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .map(|value| value.to_str().unwrap())
+            .collect();
+        assert_eq!(chain, vec!["192.0.2.10", "192.0.2.20"]);
+        assert_eq!(headers["x-forwarded-proto"], "http");
+
+        clean_request(&mut cluster, peer, None, false).unwrap();
+        assert_eq!(cluster.get_all("x-forwarded-for").iter().count(), 1);
+        assert_eq!(cluster["x-forwarded-for"], "192.0.2.20");
+    }
 
     struct Lab {
         entry: SocketAddr,

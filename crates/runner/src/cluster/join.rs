@@ -293,6 +293,7 @@ fn settle(
             .into_iter()
             .map(|key| key.0)
             .collect(),
+        compose: None,
         database_password: welcome.database_password.0,
         superuser_password: String::new(),
         setup_token: String::new(),

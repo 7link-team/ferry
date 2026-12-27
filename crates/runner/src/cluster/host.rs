@@ -516,6 +516,12 @@ pub(super) async fn private_exec(name: &str, shell: &str, input: &str) -> Answer
 
 fn own_address(container: &Value) -> anyhow::Result<IpAddr> {
     let networks = container["NetworkSettings"]["Networks"].as_object();
+    if let Some(ip) = networks
+        .and_then(|networks| networks.get(super::container::NETWORK))
+        .and_then(|network| network["IPAddress"].as_str()?.parse().ok())
+    {
+        return Ok(ip);
+    }
     networks
         .into_iter()
         .flat_map(|networks| networks.values())

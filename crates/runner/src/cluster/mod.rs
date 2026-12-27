@@ -13,6 +13,8 @@ mod executor;
 mod failover;
 mod host;
 pub(crate) mod i18n;
+#[cfg(target_os = "linux")]
+mod import;
 mod join;
 mod journal;
 mod link;
