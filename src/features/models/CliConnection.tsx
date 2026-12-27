@@ -49,7 +49,6 @@ const TOOLS: Record<string, { formats: CliFormat[]; options: Option[] }> = {
   codex: {
     formats: ["openai_responses"],
     options: [
-      { key: "reasoning_effort", kind: "select", values: efforts },
       { key: "context_window", kind: "number", advanced: true },
       { key: "auto_compact_limit", kind: "number", advanced: true },
       { key: "subagent_model", kind: "text", advanced: true },
@@ -111,6 +110,12 @@ export const CLI_TOOLS = Object.fromEntries(
 export const cliToolOptions = Object.entries(CLI_TOOLS).map(
   ([value, tool]) => ({ value, label: tool.label }),
 );
+
+/** The effort belongs to the CLI, not to its connection, so it outlives a switch. */
+const keptEffort = (options: Record<string, unknown>) =>
+  options.reasoning_effort
+    ? { reasoning_effort: options.reasoning_effort }
+    : undefined;
 
 const presetFormat = (
   preset: ProviderPreset,
@@ -303,7 +308,7 @@ export function CliConnection({ workspace, draft, readOnly, onPatch }: Props) {
                 ? [t("apiModelSource"), linked.name]
                 : [t("cliBaseUrl"), draft.connection?.base_url],
               ...Object.entries(options)
-                .filter(([k]) => k !== "format" && k !== "headers")
+                .filter(([k]) => !["format", "headers", "reasoning_effort"].includes(k))
                 .map(([k, v]) => [
                   t(`opt.${k}`),
                   typeof v === "boolean" ? (v ? "✓" : "—") : String(v),
@@ -396,7 +401,7 @@ export function CliConnection({ workspace, draft, readOnly, onPatch }: Props) {
                   ? {
                       cliSource: "api",
                       connection: null,
-                      cli_options: { format: formats[0] },
+                      cli_options: { format: formats[0], ...keptEffort(options) },
                       provider_id: "0",
                     }
                   : {
@@ -406,12 +411,12 @@ export function CliConnection({ workspace, draft, readOnly, onPatch }: Props) {
                         protocol:
                           formats[0] === "anthropic" ? "anthropic" : "openai",
                       },
-                      cli_options: { format: formats[0] },
+                      cli_options: { format: formats[0], ...keptEffort(options) },
                       provider_id: "0",
                     }
                 : {
                     connection: null,
-                    cli_options: null,
+                    cli_options: keptEffort(options) ?? null,
                     provider_id: "0",
                     models: [],
                     default_model: "",

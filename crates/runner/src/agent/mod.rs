@@ -86,6 +86,12 @@ fn validate(request: &Request) -> Result<()> {
         !matches!(request.runtime, Runtime::Pi) || request.permission == Permission::ReadOnly,
         "Pi currently supports read-only conversations only"
     );
+    if let Some(effort) = &request.effort {
+        ensure!(
+            ferry_protocol::agent::valid_effort(request.runtime, effort),
+            "invalid reasoning effort"
+        );
+    }
     if let Some(provider) = &request.provider {
         provider::validate(request.runtime, provider)?;
     }
@@ -208,6 +214,9 @@ fn command_with(request: &Request, environment: &provision::Environment) -> Comm
             c.args(["--tools", tools.as_ref(), "--allowedTools", allowed]);
             if let Some(model) = &request.model {
                 c.arg("--model").arg(model);
+            }
+            if let Some(effort) = &request.effort {
+                c.arg("--effort").arg(effort);
             }
             if let Some(id) = &request.native_session_id {
                 c.arg("--resume").arg(id);
@@ -451,6 +460,10 @@ pub(super) async fn run_managed(
     if request.runtime == Runtime::Claude {
         let own_login = request.provider.is_none();
         let options = probe::claude_options(&environment, own_login).await;
+        ensure!(
+            request.effort.is_none() || options.effort,
+            "this Claude Code version has no reasoning effort option"
+        );
         apply_claude_options(&mut command, options, own_login, &policy);
     }
     command.args(&launch.args);

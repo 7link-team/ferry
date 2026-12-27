@@ -175,6 +175,29 @@ const choose = async (name: string, value: string) => {
   });
 };
 
+it("keeps the reasoning effort when the connection is switched and clears it on request", async () => {
+  history.replaceState({}, "", "/zh-CN/workspaces/ops/ai-models/9/edit");
+  stored = cli({ cli_options: { reasoning_effort: "max" } });
+  await act(async () => root.render(<ResourceForm config={config()} workspace="ops" permissions={permissions} />));
+  const effort = () => host.querySelector<HTMLSelectElement>('select[name="cli-reasoning_effort"]')!;
+  const toggle = () => host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="使用自定义 API 连接"]')!;
+  expect(effort().value).toBe("max");
+  await act(async () => toggle().click());
+  expect(effort().value).toBe("max");
+  await act(async () => toggle().click());
+  expect(effort().value).toBe("max");
+  await choose("cli-reasoning_effort", "");
+  await submit();
+  expect(JSON.parse(requests.find((r) => r.method === "PATCH" || r.method === "PUT")!.body!).cli_options).toBeNull();
+});
+
+it("asks for a default model before Codex's own login gets an effort", async () => {
+  history.replaceState({}, "", "/zh-CN/workspaces/ops/ai-models/9/edit");
+  stored = cli({ runtime: "codex" });
+  await act(async () => root.render(<ResourceForm config={config()} workspace="ops" permissions={permissions} />));
+  expect(host.textContent).toContain("请先选择默认模型");
+});
+
 it("lets a CLI reuse only API models it can call directly, without resaving their connection", async () => {
   history.replaceState({}, "", "/zh-CN/workspaces/ops/ai-models/9/edit");
   stored = cli({});
@@ -401,6 +424,39 @@ describe("loading a login-only CLI's native model catalog", () => {
     const text = host.textContent ?? "";
     expect(text).toContain("build-d：该主机未提供原生模型清单");
     expect(text).not.toContain("build-b：");
+  });
+
+  const levels = () => [...host.querySelectorAll<HTMLOptionElement>('select[name="cli-reasoning_effort"] option')].map((o) => o.value).filter((v) => v && v !== "__auto_empty__");
+  const saved = () => JSON.parse(requests.find((r) => r.method === "PATCH" || r.method === "PUT")!.body!);
+
+  it("offers only the reasoning efforts every host lists for the default model", async () => {
+    history.replaceState({}, "", "/zh-CN/workspaces/ops/ai-models/9/edit");
+    const row = (...efforts: string[]) => ({ models: ["sol"], has_more: false, efforts: [{ id: "sol", efforts }] });
+    catalogs["21"] = row("low", "high", "max");
+    catalogs["23"] = row("none", "low", "max");
+    stored = cli({ runtime: "codex", models: ["sol"], default_model: "sol", hosts: ["21", "23"], cli_options: { reasoning_effort: "high" } });
+    await act(async () => root.render(<ResourceForm config={config()} workspace="ops" permissions={permissions} />));
+    expect(levels()).toEqual(["low", "medium", "high", "xhigh"]);
+    expect(host.textContent).toContain("尚未确认该模型是否支持");
+    await load();
+    // The saved level stays visible, marked, until someone chooses another.
+    expect(levels().sort()).toEqual(["high", "low", "max"]);
+    expect(host.textContent).toContain("该模型未列出已保存的强度");
+    await choose("cli-reasoning_effort", "max");
+    expect(host.textContent).not.toContain("该模型未列出已保存的强度");
+    await submit();
+    expect(saved().cli_options).toEqual({ reasoning_effort: "max" });
+  });
+
+  it("treats a host without effort details as unknown, not as unsupported", async () => {
+    history.replaceState({}, "", "/zh-CN/workspaces/ops/ai-models/9/edit");
+    catalogs["21"] = { models: ["sol"], has_more: false, efforts: [{ id: "sol", efforts: ["max"] }] };
+    catalogs["23"] = { models: ["sol"], has_more: false };
+    stored = cli({ runtime: "codex", models: ["sol"], default_model: "sol", hosts: ["21", "23"] });
+    await act(async () => root.render(<ResourceForm config={config()} workspace="ops" permissions={permissions} />));
+    await load();
+    expect(levels()).toEqual(["low", "medium", "high", "xhigh"]);
+    expect(host.textContent).toContain("尚未确认该模型是否支持");
   });
 
   it("says so when no execution host is online", async () => {

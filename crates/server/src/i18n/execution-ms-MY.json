@@ -209,6 +209,7 @@
   "workflow.agentDirectoryMissing": "Direktori kerja {cli} tidak wujud pada Runner {host}.",
   "workflow.agentCliMissing": "{cli} tidak dipasang atau tidak boleh dimulakan pada Runner {host}.",
   "workflow.agentRunnerUpgrade": "Runner {host} tidak dapat menyediakan alat platform kepada {cli}. Naik taraf Runner.",
+  "workflow.agentEffortUnsupported": "Hos {host} tidak dapat menetapkan tahap penaakulan yang dipilih untuk {cli}. Naik taraf Runner dan CLI, atau pilih lalai CLI dalam model.",
   "workflow.agentLoginRequired": "{cli} pada Runner {host} belum log masuk. Log masuk pada hos atau konfigurasikan API tersuai untuk CLI ini.",
   "workflow.agentToolLimit": "Ejen AI membuat lebih daripada {max} panggilan alat platform dan telah dihentikan.",
   "workflow.agentOutputLimit": "Ejen AI melebihi had output peristiwa yang dikonfigurasi lalu dihentikan.",

@@ -1427,6 +1427,8 @@ async fn runner_problems_name_the_host_and_the_cli() {
         file_tools: vec![],
         skills: vec![],
         mcp_servers: vec![],
+        effort: true,
+        model_efforts: vec![],
     });
     let error = fixture.execute().await.unwrap_err();
     assert_eq!(key(&error), "workflow.agentCliMissing");
@@ -1452,6 +1454,8 @@ async fn runner_problems_name_the_host_and_the_cli() {
         file_tools: vec![],
         skills: vec![],
         mcp_servers: vec![],
+        effort: true,
+        model_efforts: vec![],
     });
     assert_eq!(
         key(&fixture.execute().await.unwrap_err()),

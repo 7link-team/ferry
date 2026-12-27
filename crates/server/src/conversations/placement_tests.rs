@@ -326,8 +326,8 @@ async fn concurrent_first_turns_bind_one_host_once() {
     let scope = admin(1);
     let usable = |_: &str| true;
     let (first, second) = tokio::join!(
-        place(&s, &scope, &row, &c, &agent, usable),
-        place(&s, &scope, &row, &c, &agent, usable)
+        place(&s, &scope, &row, &c, &agent, usable, false),
+        place(&s, &scope, &row, &c, &agent, usable, false)
     );
     let (first, second) = (first.unwrap(), second.unwrap());
     assert_eq!(first.host.id, alpha);
@@ -1231,4 +1231,57 @@ async fn worktrees_wg9_other_installation_cannot_list_or_import_from_shared_logi
             .is_err()
     );
     assert_ne!(config.cwd, cwd);
+}
+
+#[tokio::test]
+async fn a_chosen_effort_skips_hosts_that_cannot_apply_it() {
+    let (_dir, s, _) = seeded().await;
+    let agent = floating_agent(&s).await;
+    let (_, old) = runner(&s, "alpha").await;
+    old.agent_probe.lock().unwrap().replace({
+        let mut probe = fake::probe_answer(
+            ferry_protocol::agent::Runtime::Claude,
+            "/fake/workspaces/old",
+        );
+        probe.effort = false;
+        probe
+    });
+    let id = conversation(&s, &agent, json!({})).await;
+    // Without a chosen effort the older Runner is used as before.
+    old.agent_scripts
+        .lock()
+        .unwrap()
+        .push_back(reply("s1", "one"));
+    assert_eq!(turn(&s, id, "default").await.state, "completed");
+    assert_eq!(requests(&old).last().unwrap().effort, None);
+
+    crate::entities::ai_model_profiles::Entity::update_many()
+        .col_expr(
+            crate::entities::ai_model_profiles::Column::CliOptions,
+            sea_orm::sea_query::Expr::value(r#"{"reasoning_effort":"low"}"#),
+        )
+        .filter(crate::entities::ai_model_profiles::Column::Id.eq(agent.model_profile_id))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let before = requests(&old).len();
+    let refused = turn(&s, id, "refused").await;
+    assert_eq!(refused.state, "failed");
+    assert!(
+        refused.error.contains("models.reasonEffort"),
+        "{}",
+        refused.error
+    );
+    assert_eq!(requests(&old).len(), before);
+
+    let (_, new) = runner(&s, "beta").await;
+    new.agent_scripts
+        .lock()
+        .unwrap()
+        .push_back(reply("s2", "two"));
+    assert_eq!(turn(&s, id, "moved").await.state, "completed");
+    assert_eq!(
+        requests(&new).last().unwrap().effort.as_deref(),
+        Some("low")
+    );
 }

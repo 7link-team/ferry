@@ -78,6 +78,7 @@ pub(super) async fn place(
     c: &conversations::Model,
     agent: &ai_agents::Model,
     login_usable: impl Fn(&str) -> bool + Copy,
+    effort: bool,
 ) -> Result<Placement> {
     if let Some(t) = Box::pin(admission::dispatch(&s.db, row)).await? {
         let config: Configuration = serde_json::from_str(&c.config).map_err(|_| invalid())?;
@@ -144,7 +145,7 @@ pub(super) async fn place(
             {
                 return Err(conflict());
             }
-            match current(s, scope, &config, &binding, login_usable).await {
+            match current(s, scope, &config, &binding, login_usable, effort).await {
                 Ok((host, channel, files)) => {
                     return Ok(Placement {
                         config,
@@ -214,6 +215,7 @@ pub(super) async fn place(
             pinned,
             candidates,
             login_usable,
+            effort,
         )
         .await
         {
@@ -302,6 +304,7 @@ async fn current(
     config: &Configuration,
     binding: &Binding,
     login_usable: impl Fn(&str) -> bool,
+    effort: bool,
 ) -> std::result::Result<(hosts::Model, Box<dyn HostChannel>, FileCapability), Unusable> {
     let runtime = config.runtime.cli().map_err(|_| Unusable {
         host: None,
@@ -363,7 +366,7 @@ async fn current(
         }
     };
     let files = FileCapability::of(&probe);
-    let checked = match agent_hosts::check(probe, &cli, &login_usable) {
+    let checked = match agent_hosts::check(probe, &cli, &login_usable, effort) {
         Ok(checked) => checked,
         Err(reason) => return Err(unusable(&host, reason, false)),
     };
@@ -404,6 +407,7 @@ async fn allocate(
     pinned: bool,
     candidates: Vec<hosts::Model>,
     login_usable: impl Fn(&str) -> bool + Copy,
+    effort: bool,
 ) -> std::result::Result<(hosts::Model, Box<dyn HostChannel>, Binding, FileCapability), Unplaced> {
     let cli = agent_hosts::cli_name(config.runtime.cli()?);
     let mut reasons = Reasons::default();
@@ -447,7 +451,7 @@ async fn allocate(
             }
         };
         let files = FileCapability::of(&probe);
-        match agent_hosts::check(probe, &cli, login_usable) {
+        match agent_hosts::check(probe, &cli, login_usable, effort) {
             Ok(binding) => return Ok((host, channel, binding, files)),
             Err(reason) => reasons.push(&host, reason),
         }
