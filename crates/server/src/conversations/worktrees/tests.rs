@@ -299,7 +299,7 @@ fn worktree_probe_search_validates_literal_queries_and_typed_base_refs() {
     assert!(!valid_base_info(&base));
 }
 
-pub(in crate::conversations) async fn registered_tree(s: &AppState, room: Id) {
+pub(crate) async fn registered_tree(s: &AppState, room: Id) -> trees::Model {
     let tree = protected(s, room).await;
     let registration = source(&tree).unwrap()["registration"]
         .as_str()
@@ -314,6 +314,29 @@ pub(in crate::conversations) async fn registered_tree(s: &AppState, room: Id) {
         .exec(&s.db)
         .await
         .unwrap();
+    tree
+}
+
+pub(crate) async fn reply_and_finish_review(s: &AppState, turn: Id, replies: Value) -> Value {
+    use ferry_protocol::agent::{Event, Outcome};
+    let (row, _, owner) = run::claim(s, turn).await.unwrap().unwrap();
+    run::append(
+        s,
+        &row,
+        &owner,
+        Event::Session {
+            native_session_id: "review-test".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let result = super::super::review_delivery::reply(s, &row, &owner, replies)
+        .await
+        .unwrap();
+    run::finish(s, &row, &owner, Some(Outcome::Completed), "", true)
+        .await
+        .unwrap();
+    result
 }
 
 pub(in crate::conversations) async fn protected(s: &AppState, room: Id) -> trees::Model {

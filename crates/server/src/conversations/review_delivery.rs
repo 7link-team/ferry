@@ -208,6 +208,17 @@ fn public_text(trees: &[trees::Model], row: Option<&turns::Model>, text: &str) -
     })
 }
 
+pub(crate) async fn public_comment(
+    conn: &impl ConnectionTrait,
+    room: i64,
+    text: &str,
+) -> Result<String> {
+    if room == 0 {
+        return Ok(text.to_owned());
+    }
+    public_text(&worktrees_of(conn, room).await?, None, text)
+}
+
 impl Target {
     pub(crate) fn file_blocks(&self) -> impl Iterator<Item = Blocked> {
         [

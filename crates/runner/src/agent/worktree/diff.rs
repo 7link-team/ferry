@@ -323,9 +323,13 @@ pub(super) fn result_preview(r: &Record, before_recheck: impl FnOnce()) -> Resul
     git::manifest(r, &r.repo.oid)?;
     git::manifest(r, &head)?;
     let real_index = r.admin()?.join("index");
-    let index = identity::read(&real_index)?;
+    use std::io::Read;
+    let mut file = identity::open(&real_index)?;
+    let modified = file.metadata()?.modified()?;
+    let mut index = Vec::new();
+    file.read_to_end(&mut index)?;
     let git = git::ResultGit::new(r, &head)?;
-    let result_oid = result_tree(r, &git, &index, "first")?;
+    let result_oid = result_tree(r, &git, &index, modified, "first")?;
     let result = result_files(r, &git, &result_oid)?;
     before_recheck();
 
@@ -333,7 +337,7 @@ pub(super) fn result_preview(r: &Record, before_recheck: impl FnOnce()) -> Resul
         if r.verify()? != head || identity::read(&real_index)? != index {
             return Ok(false);
         }
-        let rechecked = result_tree(r, &git, &index, "recheck")?;
+        let rechecked = result_tree(r, &git, &index, modified, "recheck")?;
         Ok(rechecked == result_oid && identity::read(&real_index)? == index && r.verify()? == head)
     };
     ensure!(unchanged().unwrap_or(false), w::STALE_PREVIEW);
@@ -348,56 +352,91 @@ fn result_tree(
     r: &Record,
     git: &git::ResultGit<'_>,
     real_index: &[u8],
+    modified: std::time::SystemTime,
     name: &str,
 ) -> Result<String> {
+    use std::{collections::HashSet, io::Write};
+
     identity::scan(&r.target, &r.target, true)?;
-    let source = git.copy_index(real_index)?;
-    let (tracked, _) = git.read(&source, &["ls-files", "-z", "--stage"], None)?;
-    let (untracked, _) = git.read(
-        &source,
-        &["ls-files", "-z", "--others", "--exclude-standard"],
-        None,
-    )?;
+    let source = git.copy_index(real_index, modified)?;
+    let (tracked, _) = git.read(&source, &["ls-files", "-z", "-v", "--stage"], None)?;
+    let mut tracked_entries = Vec::new();
+    for entry in std::str::from_utf8(&tracked)?.split_terminator('\0') {
+        let (header, path) = entry.split_once('\t').context("unsafe")?;
+        identity::valid_name(path)?;
+        let mut fields = header.split_ascii_whitespace();
+        let flag = fields.next().context("unsafe")?;
+        let mode = fields.next().context("unsafe")?;
+        let oid = fields.next().context("unsafe")?;
+        ensure!(
+            matches!(mode, "100644" | "100755")
+                && hex(oid, r.repo.oid.len())
+                && fields.next() == Some("0")
+                && fields.next().is_none(),
+            "unsafe"
+        );
+        tracked_entries.push((path, flag, mode, oid));
+    }
     let (filemode, _) = git.read(
         &source,
         &["config", "--bool", "--default=true", "core.filemode"],
         None,
     )?;
     let trust_executable_bit = git::text(filemode)? == "true";
-
+    let dirty = git.changed_files(&source, trust_executable_bit)?;
+    let mut dirty_records = std::str::from_utf8(&dirty)?.split_terminator('\0');
+    let mut changed = HashSet::new();
+    while let Some(header) = dirty_records.next() {
+        ensure!(header.starts_with(':'), "unsafe");
+        changed.insert(dirty_records.next().context("unsafe")?);
+    }
+    let (untracked, _) = git.read(
+        &source,
+        &["ls-files", "-z", "--others", "--exclude-standard"],
+        None,
+    )?;
     let mut entries = Vec::new();
+    let mut candidates = Vec::new();
     let index = git.path().join(name);
-    for entry in std::str::from_utf8(&tracked)?.split_terminator('\0') {
-        let (header, path) = entry.split_once('\t').context("unsafe")?;
-        let mut fields = header.split_ascii_whitespace();
-        let mode = fields.next().context("unsafe")?;
-        ensure!(
-            matches!(mode, "100644" | "100755")
-                && fields.next().is_some_and(|oid| hex(oid, r.repo.oid.len()))
-                && fields.next() == Some("0")
-                && fields.next().is_none(),
-            "unsafe"
-        );
-        hash_result_file(
-            r,
-            git,
-            &index,
-            path,
-            mode,
-            trust_executable_bit,
-            &mut entries,
-        )?;
+    for (path, flag, mode, oid) in tracked_entries {
+        if changed.contains(path) || matches!(flag, "h" | "s" | "S") {
+            candidates.push((path, mode));
+        } else {
+            write!(entries, "{mode} {oid}\t{path}\0")?;
+        }
     }
     for path in std::str::from_utf8(&untracked)?.split_terminator('\0') {
-        hash_result_file(
-            r,
-            git,
-            &index,
-            path,
-            "100644",
-            trust_executable_bit,
-            &mut entries,
-        )?;
+        identity::valid_name(path)?;
+        candidates.push((path, "100644"));
+    }
+    // Limit simultaneous open handles even when the whole tree changed.
+    for batch in candidates.chunks(32) {
+        let mut files = Vec::new();
+        for &(path, mode) in batch {
+            if let Some(file) = open_result_file(r, path, mode, trust_executable_bit)? {
+                files.push((path, file));
+            }
+        }
+        if files.is_empty() {
+            continue;
+        }
+        // Changed files can show their raw content, including line endings or
+        // content normally cleaned by Git. No repository filter is run.
+        let output = git.hash_files(&index, files.iter().map(|(_, input)| &input.file))?;
+        let mut oids = output.lines();
+        for (path, ResultInput { file, stat, mode }) in files {
+            let oid = oids
+                .next()
+                .filter(|oid| hex(oid, r.repo.oid.len()))
+                .context("unsafe")?;
+            let after = file.metadata()?;
+            ensure!(
+                after.modified()? == stat.modified()? && after.len() == stat.len(),
+                w::STALE_PREVIEW
+            );
+            write!(entries, "{mode} {oid}\t{path}\0")?;
+        }
+        ensure!(oids.next().is_none(), "unsafe");
     }
     git.update_index(&index, &entries)?;
     let oid = git::text(git.read(&index, &["write-tree"], None)?.0)?;
@@ -407,35 +446,37 @@ fn result_tree(
     Ok(oid)
 }
 
-fn hash_result_file(
-    r: &Record,
-    git: &git::ResultGit<'_>,
-    index: &Path,
-    path: &str,
-    index_mode: &str,
-    trust_executable_bit: bool,
-    entries: &mut Vec<u8>,
-) -> Result<()> {
-    use std::io::{ErrorKind, Write};
+struct ResultInput<'a> {
+    file: fs::File,
+    stat: fs::Metadata,
+    mode: &'a str,
+}
 
-    identity::valid_name(path)?;
+fn open_result_file<'a>(
+    r: &Record,
+    path: &str,
+    index_mode: &'a str,
+    trust_executable_bit: bool,
+) -> Result<Option<ResultInput<'a>>> {
+    use std::io::ErrorKind;
+
     let absolute = r.target.join(path);
     match fs::symlink_metadata(&absolute) {
-        Ok(meta) if meta.is_dir() => return Ok(()), // File replaced by a directory.
+        Ok(meta) if meta.is_dir() => return Ok(None), // A directory replaced the file.
         Ok(meta) => ensure!(meta.is_file(), "unsafe"),
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-            return Ok(());
+            return Ok(None);
         }
         Err(e) => return Err(e.into()),
     }
     let file = identity::beneath(&r.target, &absolute)?;
-    let metadata = file.metadata()?;
-    ensure!(metadata.is_file(), "unsafe");
+    let stat = file.metadata()?;
+    ensure!(stat.is_file(), "unsafe");
     let mode = if trust_executable_bit {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            if metadata.permissions().mode() & 0o100 == 0 {
+            if stat.permissions().mode() & 0o100 == 0 {
                 "100644"
             } else {
                 "100755"
@@ -446,17 +487,7 @@ fn hash_result_file(
     } else {
         index_mode
     };
-    // Stream only through the verified handle. Git never opens the source path
-    // or runs attributes, clean filters, or line-ending conversion.
-    let oid = git.hash_file(index, &file)?;
-    ensure!(hex(&oid, r.repo.oid.len()), "unsafe");
-    ensure!(
-        file.metadata()?.modified()? == metadata.modified()?
-            && file.metadata()?.len() == metadata.len(),
-        w::STALE_PREVIEW
-    );
-    write!(entries, "{mode} {oid}\t{path}\0")?;
-    Ok(())
+    Ok(Some(ResultInput { file, stat, mode }))
 }
 
 fn result_files(r: &Record, git: &git::ResultGit<'_>, oid: &str) -> Result<w::ResultDiff> {

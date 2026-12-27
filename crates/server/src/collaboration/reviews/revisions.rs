@@ -1,5 +1,5 @@
 use super::{
-    anchor::{Anchor, Comparison, Lost, Position, State, Text},
+    anchor::{self, Anchor, Comparison, Lost, Position, Side, State, Text},
     detail,
     entities::{result_review_comments as comments, result_review_revisions as revisions},
     rounds,
@@ -9,7 +9,7 @@ use super::{
 use crate::{
     accounts::workspace::Scope,
     artifact_store::ArtifactStore,
-    conversations::files,
+    conversations::{files, worktrees},
     db,
     definitions::access,
     entities::{ai_chat_files as chat_files, ai_chat_messages as messages},
@@ -116,10 +116,10 @@ pub(super) async fn load(
     let previous = service::newest_revision(&read, &review).await?;
     let was_hidden = service::hidden(&read, &review, &previous).await?;
     let source = match &subject {
-        Subject::Document(_) if input.source_id.is_some() => {
+        Subject::Document(_) | Subject::Worktree(_) if input.source_id.is_some() => {
             return Err(super::super::api::invalid());
         }
-        Subject::Document(_) => None,
+        Subject::Document(_) | Subject::Worktree(_) => None,
         Subject::File(file) => {
             let mut choices = candidates(
                 &read,
@@ -153,22 +153,37 @@ pub(super) async fn load(
     read.commit().await?;
 
     let backend = ArtifactStore::for_state(s).await?;
+    let mut checked_tree = None;
     let current = match &subject {
         Subject::Document(doc) => snapshot::markdown(&doc.body)?,
         Subject::File(_) => {
             snapshot::file(s, &backend, source.as_ref().ok_or_else(conflict)?).await?
         }
+        Subject::Worktree(tree) => {
+            let (tree, diff) = worktrees::review_result_diff(s, &scope, tree).await?;
+            checked_tree = Some(tree);
+            snapshot::diff(&diff)?
+        }
     };
-    if previous.content_hash == current.hash {
+    let unchanged = if checked_tree.is_some() {
+        previous
+            .source_key
+            .split_once(':')
+            .zip(current.source_key.split_once(':'))
+            .is_some_and(|((_, old), (_, new))| old == new)
+    } else {
+        previous.content_hash == current.hash
+    };
+    if unchanged && checked_tree.is_none() {
         return Ok((StatusCode::OK, json!({"unchanged": true})));
     }
-    if previous.number >= MAX_REVISIONS {
+    if !unchanged && previous.number >= MAX_REVISIONS {
         return Err(ApiError::localized(
             StatusCode::CONFLICT,
             Message::new("resultReview.revisionLimit"),
         ));
     }
-    let positions = if rows.is_empty() {
+    let positions = if unchanged || rows.is_empty() {
         Vec::new()
     } else if was_hidden {
         rows.into_iter()
@@ -177,11 +192,23 @@ pub(super) async fn load(
     } else {
         let old = snapshot::read_revision(s, &backend, &scope, id, &previous).await?;
         let new = current.text.clone();
-        tokio::task::spawn_blocking(move || relocate(&old, &new, rows, previous.id))
-            .await
-            .map_err(|_| internal_fault("result review relocation task failed"))??
+        let is_diff = checked_tree.is_some();
+        let previous_id = previous.id;
+        tokio::task::spawn_blocking(move || {
+            if is_diff {
+                relocate_diff(&old, &new, rows, previous_id)
+            } else {
+                relocate(&old, &new, rows, previous_id)
+            }
+        })
+        .await
+        .map_err(|_| internal_fault("result review relocation task failed"))??
     };
-    let asset = snapshot::stage(s, &backend, &scope, &current).await?;
+    let asset = if unchanged {
+        None
+    } else {
+        Some(snapshot::stage(s, &backend, &scope, &current).await?)
+    };
 
     let tx = variables::transaction(s, scope.workspace_id).await?;
     let scope = service::current_scope(&tx, &scope).await?;
@@ -203,8 +230,18 @@ pub(super) async fn load(
                 return Err(conflict());
             }
         }
+        (Subject::Worktree(tree), None) => {
+            worktrees::review_ready(tree)?;
+            if checked_tree.as_ref() != Some(tree) {
+                return Err(conflict());
+            }
+        }
         _ => return Err(conflict()),
     }
+    let Some(asset) = asset else {
+        tx.commit().await?;
+        return Ok((StatusCode::OK, json!({"unchanged": true})));
+    };
     let now = db::now();
     let actor = i64::from(scope.user.id);
     let revision_id = s.next_id()?;
@@ -214,10 +251,10 @@ pub(super) async fn load(
         review_id: review.id,
         number: previous.number + 1,
         source_id: source.as_ref().map_or(0, |file| file.id),
-        source_key: String::new(),
+        source_key: current.source_key,
         content_hash: current.hash,
         asset_id: asset.into(),
-        truncated: 0,
+        truncated: current.truncated,
         created_at: now,
         created_by: actor,
     };
@@ -270,12 +307,64 @@ fn relocate(
     let old = Text::markdown(old);
     let new = Text::markdown(new);
     let comparison = Comparison::new(&old, &new, false);
+    relocate_rows(rows, previous_id, |_, from| {
+        Ok((comparison.place(from), Some(&new)))
+    })
+}
+
+fn relocate_diff(
+    old: &str,
+    new: &str,
+    rows: Vec<comments::Model>,
+    previous_id: i64,
+) -> Result<Vec<(comments::Model, &'static str, String)>> {
+    use std::collections::HashMap;
+    let old = snapshot::parse_diff(old)?;
+    let new = snapshot::parse_diff(new)?;
+    let mut texts = HashMap::new();
+    for file in &old.files {
+        for side in [Side::Old, Side::New] {
+            let pair = anchor::file_patch(&old, &file.path, side).and_then(|before| {
+                anchor::file_patch(&new, &file.path, side)
+                    .map(|after| (Text::patch(before, side), Text::patch(after, side)))
+            });
+            texts.insert((file.path.as_str(), side), pair);
+        }
+    }
+    let comparisons: HashMap<_, _> = texts
+        .iter()
+        .map(|(key, pair)| {
+            (
+                *key,
+                pair.as_ref().map(|(before, after)| {
+                    (
+                        Comparison::new(before, after, old.base_oid == new.base_oid),
+                        after,
+                    )
+                }),
+            )
+        })
+        .collect();
+    relocate_rows(rows, previous_id, |at, from| {
+        match comparisons.get(&(at.path.as_str(), at.side)) {
+            Some(Ok((comparison, after))) => Ok((comparison.place(from), Some(*after))),
+            Some(Err(reason)) => Ok((Position::Lost(**reason), None)),
+            None => Err(internal_fault("invalid result review patch path")),
+        }
+    })
+}
+
+fn relocate_rows<'a>(
+    rows: Vec<comments::Model>,
+    previous_id: i64,
+    place: impl Fn(&Anchor, Position) -> Result<(Position, Option<&'a Text<'a>>)>,
+) -> Result<Vec<(comments::Model, &'static str, String)>> {
     rows.into_iter()
         .map(|row| {
             if row.anchor_kind != "lines" || row.position_revision_id != previous_id {
                 return Err(internal_fault("invalid result review position revision"));
             }
-            let previous = match row.position_state.as_str() {
+            let (position, text, path) = match row.position_state.as_str() {
                 "lost" => {
                     #[derive(Deserialize)]
                     struct LostPosition {
@@ -283,7 +372,7 @@ fn relocate(
                     }
                     let stored: LostPosition = serde_json::from_str(&row.position_json)
                         .map_err(|_| internal_fault("invalid result review lost position"))?;
-                    Position::Lost(stored.reason)
+                    (Position::Lost(stored.reason), None, String::new())
                 }
                 state => {
                     let state = match state {
@@ -295,14 +384,17 @@ fn relocate(
                     };
                     let anchor: Anchor = serde_json::from_str(&row.position_json)
                         .map_err(|_| internal_fault("invalid result review line anchor"))?;
-                    Position::At(state, anchor.start, anchor.end)
+                    let (position, text) =
+                        place(&anchor, Position::At(state, anchor.start, anchor.end))?;
+                    (position, text, anchor.path)
                 }
             };
-            let (state, payload) = match comparison.place(previous) {
+            let (state, payload) = match position {
                 Position::Lost(reason) => ("lost", json!({"reason": reason})),
                 Position::At(state, start, end) => {
-                    let anchor = new
-                        .cut("", start, end)
+                    let anchor = text
+                        .ok_or_else(|| internal_fault("missing result review text"))?
+                        .cut(&path, start, end)
                         .map_err(|_| internal_fault("invalid result review relocated range"))?;
                     let state = match state {
                         State::Exact => "exact",

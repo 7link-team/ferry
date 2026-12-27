@@ -18,7 +18,7 @@ pub(super) mod membership;
 mod worker;
 pub(super) use worker::{attach, poll, recover_turn};
 #[cfg(test)]
-pub(super) mod tests;
+pub(crate) mod tests;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -1082,7 +1082,7 @@ async fn diff(
     match query.view.as_deref() {
         Some("result") => Ok(Json(json!(result_diff(&s, &scope, room, wt).await?))),
         None => {
-            let (tx, now, answer) = diff_exchange(&s, &scope, room, wt, false).await?;
+            let (tx, now, answer) = diff_exchange(&s, &scope, room, wt, DiffView::Layers).await?;
             apply_diff(tx, now, answer).await
         }
         Some(_) => Err(invalid()),
@@ -1095,8 +1095,102 @@ pub(crate) async fn result_diff(
     room: Id,
     wt: Id,
 ) -> Result<worktree::ResultDiff> {
-    let (tx, now, answer) = diff_exchange(s, scope, room, wt, true).await?;
+    let (tx, now, answer) = diff_exchange(s, scope, room, wt, DiffView::Result).await?;
     apply_result_diff(tx, now, answer).await
+}
+
+/// Review access uses the same authority as the live diff, even for retired trees.
+pub(crate) async fn review_tree(
+    db: &impl ConnectionTrait,
+    scope: &Scope,
+    id: Id,
+    conversation: Option<i64>,
+) -> Result<trees::Model> {
+    let t = trees::Entity::find_by_id(id)
+        .filter(trees::Column::WorkspaceId.eq(scope.workspace_id))
+        .one(db)
+        .await?
+        .filter(|t| conversation.is_none_or(|id| id == t.conversation_id))
+        .ok_or_else(ApiError::missing)?;
+    manage(db, scope, &t, "diff")
+        .await
+        .map_err(review_access_error)?;
+    Ok(t)
+}
+
+fn review_access_error(e: ApiError) -> ApiError {
+    if matches!(e.0, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND) {
+        ApiError::missing()
+    } else {
+        e
+    }
+}
+
+pub(crate) fn review_ready(tree: &trees::Model) -> Result<()> {
+    if tree.state != "ready" {
+        return Err(error(StatusCode::CONFLICT, "resultReview.worktreeNotReady"));
+    }
+    Ok(())
+}
+
+pub(crate) async fn review_result_diff(
+    s: &AppState,
+    scope: &Scope,
+    t: &trees::Model,
+) -> Result<(trees::Model, worktree::ResultDiff)> {
+    review_ready(t)?;
+    let (tx, now, answer) = diff_exchange(
+        s,
+        scope,
+        t.conversation_id.into(),
+        t.id.into(),
+        DiffView::Review,
+    )
+    .await
+    .map_err(|e| {
+        if e.0 == StatusCode::SERVICE_UNAVAILABLE {
+            error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "resultReview.worktreeHostOffline",
+            )
+        } else {
+            review_access_error(e)
+        }
+    })?;
+    apply_result_diff_with_tree(tx, now, answer).await
+}
+
+#[derive(Clone, Copy)]
+enum DiffView {
+    Layers,
+    Result,
+    Review,
+}
+
+impl DiffView {
+    async fn scope(self, db: &impl ConnectionTrait, prior: &Scope) -> Result<Scope> {
+        let mut scope = refresh(db, prior).await?;
+        if matches!(self, Self::Review) {
+            scope
+                .permissions
+                .retain(|permission| prior.permissions.contains(permission));
+        }
+        Ok(scope)
+    }
+
+    async fn authorize(
+        self,
+        db: &impl ConnectionTrait,
+        scope: &Scope,
+        tree: &trees::Model,
+    ) -> Result<()> {
+        manage(db, scope, tree, "diff").await?;
+        if matches!(self, Self::Review) {
+            scope.require("conversations.run")?;
+            review_ready(tree)?;
+        }
+        exclusive(db, tree, "diff").await
+    }
 }
 
 async fn diff_exchange(
@@ -1104,15 +1198,15 @@ async fn diff_exchange(
     scope: &Scope,
     room: Id,
     wt: Id,
-    result_view: bool,
+    view: DiffView,
 ) -> Result<(DatabaseTransaction, trees::Model, worktree::Response)> {
     let tx = crate::variables::transaction(s, scope.workspace_id).await?;
-    let scope = refresh(&tx, scope).await?;
+    let scope = view.scope(&tx, scope).await?;
     let t = tree(&tx, &scope, room, wt).await?;
-    manage(&tx, &scope, &t, "diff").await?;
-    exclusive(&tx, &t, "diff").await?;
+    view.authorize(&tx, &scope, &t).await?;
     let h = admission::host(&tx, &t).await?;
     tx.commit().await?;
+    let result_view = !matches!(view, DiffView::Layers);
     if result_view
         && runner::worktree_result_diff_capability(s, &h, &t.installation_id).await? == Some(false)
     {
@@ -1125,16 +1219,42 @@ async fn diff_exchange(
     {
         *view = result_view;
     }
-    let answer = worker::exchange(s, &h, request, None).await?;
+    let answer = match exchange_diff(s, &h, request).await {
+        Err(error) if !matches!(view, DiffView::Review) => return Err(error),
+        answer => answer,
+    };
     let tx = crate::variables::transaction(s, scope.workspace_id).await?;
-    let scope = refresh(&tx, &scope).await?;
+    let scope = view.scope(&tx, &scope).await?;
     let now = tree(&tx, &scope, room, wt).await?;
-    manage(&tx, &scope, &now, "diff").await?;
-    exclusive(&tx, &now, "diff").await?;
+    view.authorize(&tx, &scope, &now).await?;
     if now != t || admission::host(&tx, &now).await?.runner_key_hash != h.runner_key_hash {
         return Err(conflict());
     }
-    Ok((tx, now, answer))
+    Ok((tx, now, answer?))
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_DIFF_RESPONSE: worktree::Response;
+}
+
+async fn exchange_diff(
+    s: &AppState,
+    host: &hosts::Model,
+    request: worktree::Request,
+) -> Result<worktree::Response> {
+    #[cfg(test)]
+    if let Ok(answer) = TEST_DIFF_RESPONSE.try_with(Clone::clone) {
+        assert!(matches!(
+            request,
+            worktree::Request::Diff {
+                result_view: true,
+                ..
+            }
+        ));
+        return Ok(answer);
+    }
+    worker::exchange(s, host, request, None).await
 }
 
 async fn orphan_evidence(
@@ -1281,9 +1401,17 @@ async fn apply_diff(
 
 async fn apply_result_diff(
     tx: DatabaseTransaction,
+    now: trees::Model,
+    answer: worktree::Response,
+) -> Result<worktree::ResultDiff> {
+    Ok(apply_result_diff_with_tree(tx, now, answer).await?.1)
+}
+
+async fn apply_result_diff_with_tree(
+    tx: DatabaseTransaction,
     mut now: trees::Model,
     mut answer: worktree::Response,
-) -> Result<worktree::ResultDiff> {
+) -> Result<(trees::Model, worktree::ResultDiff)> {
     if answer.error_code.as_deref() == Some(worktree::STALE_PREVIEW) {
         return Err(error(
             StatusCode::CONFLICT,
@@ -1318,7 +1446,7 @@ async fn apply_result_diff(
         return Err(conflict());
     }
     tx.commit().await?;
-    Ok(result)
+    Ok((now, result))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1793,7 +1921,7 @@ fn with_secrets<T>(
     Ok(f(&secrets))
 }
 /// The same replacements as in events, for one complete text. Lines stay where they are.
-pub(super) fn public_text(
+pub(crate) fn public_text(
     t: &trees::Model,
     row: Option<&turns::Model>,
     text: &str,

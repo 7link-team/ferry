@@ -2921,6 +2921,108 @@ fn refusal_preserves_everything_and_recheck_requires_both_pointers_gone() {
 }
 
 #[test]
+fn result_diff_processes_do_not_grow_with_unchanged_files() {
+    let mut f = Fixture::new();
+    f.create();
+    let target = &f.tree.target;
+    fs::write(target.join("sub/file"), "changed content\n").unwrap();
+    let before = git::PROCESSES.with(|count| count.get());
+    diff::result_preview(&f.tree, || {}).unwrap();
+    let small = git::PROCESSES.with(|count| count.get()) - before;
+    let mut large = Fixture::new();
+    for n in 0..300 {
+        fs::write(large.src.join(format!("tracked-{n}")), "unchanged\n").unwrap();
+    }
+    raw(&large.src, &["add", "--", "tracked-*"]);
+    raw(&large.src, &["commit", "-qm", "Track more files"]);
+    large.tree.repo.oid = raw(&large.src, &["rev-parse", "HEAD"]);
+    large.tree.head.clone_from(&large.tree.repo.oid);
+    large.create();
+    fs::write(large.tree.target.join("sub/file"), "changed content\n").unwrap();
+    let before = git::PROCESSES.with(|count| count.get());
+    let diff = diff::result_preview(&large.tree, || {})
+        .unwrap()
+        .result_diff
+        .unwrap();
+    let processes = git::PROCESSES.with(|count| count.get()) - before;
+    assert_eq!(diff.files.len(), 1);
+    assert!(
+        processes <= small + 2 && processes < 50,
+        "{small} versus {processes}"
+    );
+}
+
+#[test]
+fn result_diff_keeps_index_blob_for_unchanged_crlf_file() {
+    let mut f = Fixture::new();
+    f.create();
+    let target = &f.tree.target;
+    let attributes = f._tmp.path().join("attributes");
+    fs::write(&attributes, "sub/file text eol=crlf\n").unwrap();
+    let attr_config = format!("core.attributesFile={}", attributes.display());
+    fs::write(target.join("sub/file"), "base\r\n").unwrap();
+    // Configure conversion for the fixture's add. Managed worktrees prohibit
+    // repository attribute files and external filter configuration.
+    raw(target, &["-c", &attr_config, "add", "sub/file"]);
+    let after_checkout = fs::metadata(target.join("sub/file"))
+        .unwrap()
+        .modified()
+        .unwrap()
+        + std::time::Duration::from_secs(1);
+    fs::File::open(f.tree.admin().unwrap().join("index"))
+        .unwrap()
+        .set_modified(after_checkout)
+        .unwrap();
+    let expected = raw(target, &["rev-parse", "HEAD^{tree}"]);
+    let result = diff::result_preview(&f.tree, || {})
+        .unwrap()
+        .result_diff
+        .unwrap();
+    assert_eq!(result.result_oid, expected);
+    assert!(result.files.is_empty());
+}
+
+#[test]
+fn result_diff_reads_an_edited_assume_unchanged_file() {
+    let mut f = Fixture::new();
+    f.create();
+    let target = &f.tree.target;
+    raw(target, &["update-index", "--assume-unchanged", "sub/file"]);
+    fs::write(target.join("sub/file"), "hidden modification\n").unwrap();
+    let result = diff::result_preview(&f.tree, || {})
+        .unwrap()
+        .result_diff
+        .unwrap();
+    assert_eq!(result.files.len(), 1);
+    assert_eq!(result.files[0].path, "sub/file");
+    assert!(
+        result.files[0]
+            .patch
+            .as_ref()
+            .unwrap()
+            .contains("+hidden modification")
+    );
+}
+
+#[test]
+fn result_diff_reports_deletions_hidden_by_index_flags() {
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        let mut f = Fixture::new();
+        f.create();
+        let target = &f.tree.target;
+        raw(target, &["update-index", flag, "sub/file"]);
+        fs::remove_file(target.join("sub/file")).unwrap();
+        let result = diff::result_preview(&f.tree, || {})
+            .unwrap()
+            .result_diff
+            .unwrap();
+        assert_eq!(result.files.len(), 1, "{flag}");
+        assert_eq!(result.files[0].path, "sub/file", "{flag}");
+        assert_eq!(result.files[0].status, w::FileStatus::Deleted, "{flag}");
+    }
+}
+
+#[test]
 fn result_diff_merges_all_layers_and_keeps_the_real_store_and_index_unchanged() {
     let mut f = Fixture::new();
     f.create();

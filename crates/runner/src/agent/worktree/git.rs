@@ -139,24 +139,33 @@ pub(super) struct Writer(fs::File);
 pub(super) fn inherit(command: &mut Command, file: &Writer) -> Result<()> {
     #[cfg(target_os = "linux")]
     {
-        use std::os::{fd::AsRawFd, unix::process::CommandExt};
-        let fd = file.0.as_raw_fd();
-        // SAFETY: child-only, async-signal-safe. The same open description
-        // holds flock across exec and survives loss of the Runner.
-        unsafe {
-            command.pre_exec(move || {
-                if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
+        use std::os::fd::AsRawFd;
+        // The child holds the same flock across exec.
+        inherit_fds(command, vec![file.0.as_raw_fd()]);
         Ok(())
     }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (command, &file.0);
         bail!("unsupported")
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn inherit_fds(command: &mut Command, fds: Vec<std::os::fd::RawFd>) {
+    use std::os::unix::process::CommandExt;
+
+    // SAFETY: fcntl runs only in the child and is async-signal-safe. Callers
+    // keep the owning files open until the child inherits them.
+    unsafe {
+        command.pre_exec(move || {
+            for &fd in &fds {
+                if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
     }
 }
 pub(super) fn writer(r: &Record) -> Result<Writer> {
@@ -240,7 +249,19 @@ fn spawn_at(
     {
         inherit(&mut command, guard.context("unsafe")?)?;
     }
-    Ok(command.spawn()?)
+    spawn(&mut command)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static PROCESSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn spawn(command: &mut Command) -> Result<Child> {
+    let child = command.spawn()?;
+    #[cfg(test)]
+    PROCESSES.with(|count| count.set(count.get() + 1));
+    Ok(child)
 }
 fn command_at(
     cwd: &Path,
@@ -310,10 +331,28 @@ pub(super) struct ResultGit<'a> {
     record: &'a Record,
     directory: tempfile::TempDir,
 }
+const RESULT_DIFF_FILES: &[&str] = &[
+    "diff-files",
+    "--raw",
+    "--no-renames",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--ignore-submodules=all",
+    "-z",
+    "--",
+];
+
 impl<'a> ResultGit<'a> {
     pub(super) fn new(record: &'a Record, head: &str) -> Result<Self> {
         let directory = tempfile::tempdir_in(record.state()?)?;
         fs::write(directory.path().join("HEAD"), format!("{head}\n"))?;
+        fs::create_dir(directory.path().join("refs"))?;
+        if head.len() == 64 {
+            fs::write(
+                directory.path().join("config"),
+                "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectformat = sha256\n",
+            )?;
+        }
         let info = directory.path().join("objects/info");
         fs::create_dir_all(&info)?;
         let real = record.repo.common.join("objects");
@@ -328,7 +367,11 @@ impl<'a> ResultGit<'a> {
         self.directory.path()
     }
 
-    pub(super) fn copy_index(&self, bytes: &[u8]) -> Result<PathBuf> {
+    pub(super) fn copy_index(
+        &self,
+        bytes: &[u8],
+        modified: std::time::SystemTime,
+    ) -> Result<PathBuf> {
         let admin = self.record.admin()?;
         // Even a read of a split index refreshes its shared base's timestamp.
         // Give Git private copies in its temporary worktree administration dir.
@@ -347,7 +390,9 @@ impl<'a> ResultGit<'a> {
             }
         }
         let index = self.path().join("source-index");
-        fs::write(&index, bytes)?;
+        let mut copy = fs::File::create(&index)?;
+        copy.write_all(bytes)?;
+        copy.set_modified(modified)?;
         Ok(index)
     }
 
@@ -357,45 +402,79 @@ impl<'a> ResultGit<'a> {
         args: &[&str],
         limit: Option<usize>,
     ) -> Result<(Vec<u8>, bool)> {
-        collect(self.command(index, args, false)?.spawn()?, None, limit)
+        collect(spawn(&mut self.command(index, args, false)?)?, None, limit)
+    }
+
+    pub(super) fn changed_files(&self, index: &Path, filemode: bool) -> Result<Vec<u8>> {
+        let mut command = self.command(index, RESULT_DIFF_FILES, false)?;
+        // Even a raw diff may read file content to resolve a racy stat match.
+        // Keep the repository's filter definitions out of that invocation.
+        command
+            .env("GIT_COMMON_DIR", self.path())
+            .env("GIT_CONFIG_COUNT", "2")
+            .env("GIT_CONFIG_KEY_1", "core.fileMode")
+            .env(
+                "GIT_CONFIG_VALUE_1",
+                if filemode { "true" } else { "false" },
+            );
+        Ok(collect(spawn(&mut command)?, None, None)?.0)
     }
 
     pub(super) fn update_index(&self, index: &Path, entries: &[u8]) -> Result<()> {
         let args = ["update-index", "-z", "--index-info"];
         collect(
-            self.command(index, &args, true)?.spawn()?,
+            spawn(&mut self.command(index, &args, true)?)?,
             Some(entries),
             None,
         )?;
         Ok(())
     }
 
-    pub(super) fn hash_file(&self, index: &Path, file: &fs::File) -> Result<String> {
-        // Give Git a regular file so it can hash large blobs without buffering a
-        // pipe. This procfs path opens the verified inode inherited as stdin.
-        let args = ["hash-object", "-w", "--no-filters", "--", "/proc/self/fd/0"];
-        let child = self
-            .command(index, &args, false)?
-            .stdin(Stdio::from(file.try_clone()?))
-            .spawn()?;
-        text(collect(child, None, None)?.0)
+    pub(super) fn hash_files<'b>(
+        &self,
+        index: &Path,
+        files: impl Iterator<Item = &'b fs::File>,
+    ) -> Result<String> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            // Git reads only inherited descriptors for already verified inodes.
+            let fds: Vec<_> = files.map(AsRawFd::as_raw_fd).collect();
+            let paths: Vec<_> = fds.iter().map(|fd| format!("/proc/self/fd/{fd}")).collect();
+            let mut args = vec!["hash-object", "-w", "--no-filters", "--"];
+            args.extend(paths.iter().map(String::as_str));
+            let mut command = self.command(index, &args, false)?;
+            inherit_fds(&mut command, fds);
+            text(collect(spawn(&mut command)?, None, None)?.0)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (index, files);
+            bail!("unsupported")
+        }
     }
 
     fn command(&self, index: &Path, args: &[&str], input: bool) -> Result<Command> {
         ensure!(index.parent() == Some(self.path()), "unsafe");
         // Only the temporary index and object store are writable via these commands.
         ensure!(
-            matches!(
-                args,
-                ["hash-object", "-w", "--no-filters", "--", "/proc/self/fd/0"]
-                    | ["update-index", "-z", "--index-info"]
-                    | ["write-tree"]
-                    | ["ls-files", ..]
-                    | ["diff", ..]
-                    | ["cat-file", ..]
-                    | ["ls-tree", ..]
-                    | ["config", "--bool", "--default=true", "core.filemode"]
-            ),
+            match args {
+                ["hash-object", "-w", "--no-filters", "--", paths @ ..] => {
+                    !paths.is_empty()
+                        && paths.iter().all(|path| {
+                            path.strip_prefix("/proc/self/fd/")
+                                .is_some_and(|fd| fd.parse::<u32>().is_ok())
+                        })
+                }
+                ["update-index", "-z", "--index-info"]
+                | ["write-tree"]
+                | ["ls-files", ..]
+                | ["diff", ..]
+                | ["cat-file", ..]
+                | ["ls-tree", ..]
+                | ["config", "--bool", "--default=true", "core.filemode"] => true,
+                _ => args == RESULT_DIFF_FILES,
+            },
             "unsafe"
         );
         let mut command = command_at(

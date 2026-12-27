@@ -1,4 +1,12 @@
 {
+  "resultReview.worktreeHostOffline": "工作樹主機已離線。請重新連線後載入新的審查版本。",
+  "resultReview.worktreeTitle": "工作樹",
+  "resultReview.worktreeNotReady": "請在此工作樹就緒後載入新的審查版本。",
+  "resultReview.worktreeTarget": "請在此工作樹所在的會話中將審查傳送給對應的智慧體。",
+  "resultReview.message.worktree": "請依下列儲存庫相對路徑修改工作目錄中的檔案。引用僅供參考。",
+  "resultReview.message.patchLocation": "{path}（{side}側），第 {start}–{end} 行",
+  "resultReview.message.oldSide": "舊",
+  "resultReview.message.newSide": "新",
   "resultReview.agentFileNoAccess": "此智慧體無法讀取此交談中的檔案。",
   "resultReview.sameName": "已有一個同名檔案的審查正在進行。",
   "resultReview.fileUtf8": "審查需要有效的 UTF-8 Markdown 檔案。",

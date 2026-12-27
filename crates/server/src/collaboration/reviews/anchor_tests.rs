@@ -397,14 +397,11 @@ fn result_review_patches() {
 
     // The old side of an unchanged base is frozen: the line number is the position.
     assert_eq!(place(PATCH, Side::Old, true, 1), At(Exact, 1, 1));
-    assert_eq!(
-        place(&PATCH.replace("-20,3", "-40,3"), Side::Old, true, 21),
-        Lost(Outside)
-    );
-    assert_eq!(
-        place(&PATCH.replace("-20,3", "-40,3"), Side::Old, false, 21),
-        At(Moved, 41, 41)
-    );
+    let shifted = PATCH.replace("-20,3", "-40,3");
+    for same_base in [false, true] {
+        assert_eq!(place(&shifted, Side::Old, same_base, 21), At(Moved, 41, 41));
+    }
+    assert_eq!(place(&shifted, Side::Old, true, 20), Lost(Neighbors));
     // What replaced the text must be in the same hunk.
     let split = "@@ -0,0 +20,2 @@\n+p\n+u\n@@ -0,0 +30,3 @@\n+v\n+more\n+r\n";
     assert_eq!(place(split, Side::New, false, 22), Lost(Neighbors));
@@ -423,6 +420,72 @@ fn result_review_patches() {
             "{broken}"
         );
     }
+}
+
+#[test]
+fn result_review_patch_ranges_and_limits() {
+    let patch = "@@ -9,4 +9,4 @@\n before\n-old\n+new\n \n after\n";
+    let text = Text::patch(patch, Side::New);
+    let blank = text.cut("a.rs", 11, 11).unwrap();
+    assert_eq!(blank.quote, "");
+    assert_eq!(blank.before, ["before", "new"]);
+    assert_eq!(blank.after, ["after"]);
+    let suppressed = patch.replace("\n \n", "\n\n");
+    assert_eq!(
+        Text::patch(&suppressed, Side::New).cut("a.rs", 11, 11),
+        Ok(blank)
+    );
+    assert_eq!(text.cut("a.rs", 9, 9).unwrap().before, Vec::<String>::new());
+    assert_eq!(
+        text.cut("a.rs", 12, 12).unwrap().after,
+        Vec::<String>::new()
+    );
+
+    let adjacent = format!("{patch}@@ -13 +13 @@\n-old two\n+new two\n");
+    let text = Text::patch(&adjacent, Side::New);
+    assert_eq!(text.cut("a.rs", 12, 13), Err(Refusal::Range));
+    assert!(text.cut("a.rs", 13, 13).unwrap().before.is_empty());
+
+    let added = "@@ -0,0 +1,201 @@\n".to_owned() + &"+x\n".repeat(201);
+    let text = Text::patch(&added, Side::New);
+    assert!(text.cut("a.rs", 1, 200).is_ok());
+    assert_eq!(text.cut("a.rs", 1, 201), Err(Refusal::Size));
+    assert_eq!(
+        Text::patch(&added, Side::Old).cut("a.rs", 1, 1),
+        Err(Refusal::Range)
+    );
+    for (chars, allowed) in [(4096, true), (4097, false)] {
+        let patch = format!("@@ -0,0 +1 @@\n+{}\n", "é".repeat(chars));
+        assert_eq!(
+            Text::patch(&patch, Side::New).cut("a.rs", 1, 1).is_ok(),
+            allowed
+        );
+    }
+}
+
+#[test]
+fn result_review_patch_rejects_incomplete_and_overflowing_hunks() {
+    for broken in [
+        "@@ -1,2 +1,2 @@\n context\n-old\n",
+        "@@ -1 +1,2 @@\n-old\n+new\n-old again\n+too late\n",
+        "@@ -0 +1 @@\n-old\n+new\n",
+        "@@ -1,2 +4294967295,2 @@\n-old\n+new\n context\n",
+    ] {
+        for side in [Side::Old, Side::New] {
+            assert!(
+                Text::patch(broken, side).lines.iter().all(Option::is_none),
+                "{broken}"
+            );
+        }
+    }
+    let old = "@@ -4294967295 +4294967295 @@\n-old\n+new\n";
+    assert_eq!(
+        Text::patch(old, Side::New)
+            .cut("a.rs", u32::MAX, u32::MAX)
+            .unwrap()
+            .quote,
+        "new"
+    );
 }
 
 /// Every line knows the section it was written in and which field it is, which the text alone

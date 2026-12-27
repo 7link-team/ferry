@@ -11,9 +11,12 @@ use crate::{
     accounts::workspace::Scope,
     artifact_store::ArtifactStore,
     collaboration::knowledge,
-    conversations::{self, files},
+    conversations::{self, files, worktrees},
     db,
-    entities::{ai_chat_files as chat_files, knowledge_docs as documents, work_items},
+    entities::{
+        ai_chat_files as chat_files, ai_chat_worktrees as trees, knowledge_docs as documents,
+        work_items,
+    },
     error::{ApiError, Result, internal_fault},
     i18n::Message,
     snowflake::Id,
@@ -29,17 +32,24 @@ use serde_json::{Value, json};
 
 pub(crate) const KNOWLEDGE_DOC: &str = "knowledge_doc";
 pub(super) const CHAT_FILE: &str = "chat_file";
+pub(super) const WORKTREE: &str = "worktree";
 
 pub(super) enum Subject {
     Document(documents::Model),
     File(chat_files::Model),
+    Worktree(trees::Model),
 }
 
 impl Subject {
-    pub(super) fn title(&self) -> &str {
+    pub(super) fn title(&self) -> std::borrow::Cow<'_, str> {
         match self {
-            Self::Document(doc) => &doc.title,
-            Self::File(file) => &file.name,
+            Self::Document(doc) => doc.title.as_str().into(),
+            Self::File(file) => file.name.as_str().into(),
+            Self::Worktree(_) => crate::i18n::render(
+                crate::i18n::current_locale(),
+                &Message::new("resultReview.worktreeTitle"),
+            )
+            .into(),
         }
     }
 }
@@ -78,6 +88,15 @@ pub(super) async fn subject_review(
                 .await?,
             )
         }
+        WORKTREE => Subject::Worktree(
+            worktrees::review_tree(
+                conn,
+                scope,
+                review.subject_id.into(),
+                Some(review.conversation_id),
+            )
+            .await?,
+        ),
         _ => return Err(ApiError::missing()),
     };
     Ok((review, subject))
@@ -155,6 +174,18 @@ pub(crate) async fn require_round_visible(
     if review.subject_kind == CHAT_FILE {
         let revision = revision_by_id(conn, review, round.revision_id).await?;
         require_visible(conn, review, &revision).await?;
+    }
+    if review.subject_kind == WORKTREE {
+        let scope =
+            Scope::for_actor_in(conn, review.workspace_id.into(), round.created_by.into()).await?;
+        worktrees::review_tree(
+            conn,
+            &scope,
+            review.subject_id.into(),
+            Some(round.conversation_id),
+        )
+        .await?;
+        writable(&scope, WORKTREE)?;
     }
     Ok(())
 }
@@ -464,6 +495,71 @@ pub(super) async fn create_file(
     Ok(result)
 }
 
+pub(super) async fn create_worktree(
+    s: &AppState,
+    original_scope: &Scope,
+    id: Id,
+    work_item_id: Option<Id>,
+) -> Result<(reviews::Model, bool)> {
+    let read = crate::definitions::access::snapshot(&s.db).await?;
+    let scope = current_scope(&read, original_scope).await?;
+    let tree = worktrees::review_tree(&read, &scope, id, None).await?;
+    let existing = open_review(&read, scope.workspace_id, WORKTREE, id).await?;
+    read.commit().await?;
+    if let Some(review) = existing {
+        return Ok((review, false));
+    }
+    writable(&scope, WORKTREE)?;
+    if work_item_id.is_some() {
+        scope.require("collaboration.update")?;
+    }
+    let (tree, diff) = worktrees::review_result_diff(s, &scope, &tree).await?;
+    let content = snapshot::diff(&diff)?;
+    let backend = ArtifactStore::for_state(s).await?;
+    let asset = snapshot::stage(s, &backend, &scope, &content).await?;
+
+    let tx = variables::transaction(s, scope.workspace_id).await?;
+    let scope = current_scope(&tx, &scope).await?;
+    let current = worktrees::review_tree(&tx, &scope, id, Some(tree.conversation_id)).await?;
+    if let Some(review) = open_review(&tx, scope.workspace_id, WORKTREE, id).await? {
+        return Ok((review, false));
+    }
+    writable(&scope, WORKTREE)?;
+    worktrees::review_ready(&current)?;
+    if current != tree {
+        return Err(conflict());
+    }
+    let item = if scope.require("collaboration.update").is_ok() {
+        let suggested = if work_item_id.is_none() {
+            super::super::agent::item_of(&tx, tree.workspace_id, tree.conversation_id)
+                .await?
+                .map_or(0, |item| item.id)
+        } else {
+            0
+        };
+        work_item(&tx, &scope, work_item_id, suggested).await?
+    } else if work_item_id.is_some() {
+        return Err(ApiError::forbidden());
+    } else {
+        0
+    };
+    let review = insert(
+        s,
+        &tx,
+        &scope,
+        &backend,
+        WORKTREE,
+        id,
+        tree.conversation_id,
+        item,
+        asset,
+        content,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok((review, true))
+}
+
 async fn insert(
     s: &AppState,
     tx: &DatabaseTransaction,
@@ -474,7 +570,7 @@ async fn insert(
     conversation_id: i64,
     work_item_id: i64,
     asset: Id,
-    markdown: snapshot::Markdown,
+    content: snapshot::Content,
 ) -> Result<reviews::Model> {
     let now = db::now();
     let id = s.next_id()?;
@@ -509,10 +605,10 @@ async fn insert(
             review_id: review.id,
             number: 1,
             source_id: if kind == CHAT_FILE { subject.into() } else { 0 },
-            source_key: String::new(),
-            content_hash: markdown.hash,
+            source_key: content.source_key,
+            content_hash: content.hash,
             asset_id: asset.into(),
-            truncated: 0,
+            truncated: content.truncated,
             created_at: now,
             created_by: actor,
         }
@@ -537,7 +633,7 @@ async fn insert(
 /// Writing needs more than reading, and its absence is reported as "not found" like the rest.
 pub(super) fn writable(scope: &Scope, kind: &str) -> Result<()> {
     scope
-        .require(if kind == CHAT_FILE {
+        .require(if matches!(kind, CHAT_FILE | WORKTREE) {
             "conversations.run"
         } else {
             "collaboration.update"
@@ -610,6 +706,9 @@ pub(super) async fn list(
         (Some(CHAT_FILE), Some(id)) => Some(eligible_file(conn, scope, id).await?),
         _ => None,
     };
+    if let (Some(WORKTREE), Some(id)) = (query.subject_kind.as_deref(), query.subject_id) {
+        worktrees::review_tree(conn, scope, id, None).await?;
+    }
     if query.subject_kind.as_deref() == Some(KNOWLEDGE_DOC)
         || query.work_item_id.is_some()
         || (file_subject.is_none() && scope.require("conversations.read").is_err())
@@ -672,8 +771,8 @@ pub(super) async fn list(
                     readable.push((row, title.clone()));
                 }
             }
-            CHAT_FILE => match subject_review(conn, scope, row.id.into()).await {
-                Ok((_, subject)) => readable.push((row, subject.title().to_owned())),
+            CHAT_FILE | WORKTREE => match subject_review(conn, scope, row.id.into()).await {
+                Ok((_, subject)) => readable.push((row, subject.title().into_owned())),
                 Err(error) if error.0 == axum::http::StatusCode::NOT_FOUND => {}
                 Err(error) => return Err(error),
             },
@@ -810,7 +909,7 @@ pub(crate) async fn forget_conversation(
 ) -> Result<()> {
     let rows = reviews::Entity::find()
         .filter(reviews::Column::WorkspaceId.eq(workspace))
-        .filter(reviews::Column::SubjectKind.eq(CHAT_FILE))
+        .filter(reviews::Column::SubjectKind.is_in([CHAT_FILE, WORKTREE]))
         .filter(reviews::Column::ConversationId.eq(room))
         .all(tx)
         .await?;
