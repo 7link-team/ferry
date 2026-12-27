@@ -815,7 +815,7 @@ impl RuntimeChild {
     }
 }
 async fn run_bound_command(
-    request: Request,
+    mut request: Request,
     mut command: Command,
     events: mpsc::Sender<Event>,
     inputs: mpsc::Receiver<Input>,
