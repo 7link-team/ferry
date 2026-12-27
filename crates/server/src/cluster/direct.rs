@@ -491,7 +491,8 @@ mod tests {
         );
         reader_writer_reservations(&a, &b, "1").await;
 
-        for requester in [&a, &b] {
+        // b has the control connection; the Runner calls back at either.
+        for (requester, entry) in [(&a, &b), (&b, &b), (&a, &a), (&b, &a)] {
             let route = SessionRoute {
                 host: "1".into(),
                 owner: new.clone(),
@@ -499,9 +500,9 @@ mod tests {
             let id = requester.session_id(|| panic!("Direct supplies the id"));
             assert!(id.starts_with(&format!("{}.", requester.node)));
             let pending = requester.new_session(&id, &route, None).await.unwrap();
-            assert!(b.claim_session(&id, "2").await.is_err());
-            let mut runner = b.claim_session(&id, "1").await.unwrap();
-            assert!(b.claim_session(&id, "1").await.is_err());
+            assert!(entry.claim_session(&id, "2").await.is_err());
+            let mut runner = entry.claim_session(&id, "1").await.unwrap();
+            assert!(entry.claim_session(&id, "1").await.is_err());
             let mut client = requester.wait_session(&id, pending).await.unwrap();
             let data = "metadata".repeat(100_000);
             let message: Message = Message::Text(data.clone().into());

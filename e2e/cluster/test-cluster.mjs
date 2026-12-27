@@ -296,7 +296,7 @@ try {
     const storedOn=async hash=>{
       assert.match(String(ws),/^\d+$/);
       assert.match(hash,/^[a-f0-9]{64}$/);
-      const asset=await database.query(`SELECT id FROM content_assets WHERE workspace_id = ${ws} AND sha256 = '${hash}';`);
+      const asset=await database.query(`SELECT id FROM assets WHERE workspace_id = ${ws} AND sha256 = '${hash}';`);
       assert.match(asset,/^\d+$/);
       const key=digest(`assets/${ws}/${hash}/${asset}`);
       const rows=await database.query(`SELECT c.node_id FROM file_copies c JOIN file_objects o ON c.object_id = o.id WHERE o.head_key = '${key}' AND c.state = 'durable' ORDER BY c.node_id;`);

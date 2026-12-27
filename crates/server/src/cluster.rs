@@ -469,12 +469,9 @@ impl Cluster {
                 broker.socket(self, session, true, &route).await
             }
             Transport::Direct(direct) => {
-                let owner = direct
-                    .node
-                    .owner(host)
-                    .await?
-                    .filter(|owner| owner.node == self.node)
-                    .ok_or_else(unavailable)?;
+                // The Runner may come back through any server, not only the one
+                // that has its control connection.
+                let owner = direct.node.owner(host).await?.ok_or_else(unavailable)?;
                 direct
                     .link
                     .connect(session, host, &owner.fence)

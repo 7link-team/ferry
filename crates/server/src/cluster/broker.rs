@@ -2278,10 +2278,8 @@ mod tests {
         });
         assert!(result.is_err());
         drop(closing);
-        assert!(
-            !String::from_utf8_lossy(&capture.0.lock().unwrap()).contains("WARN"),
-            "normal teardown must not warn"
-        );
+        let log = String::from_utf8_lossy(&capture.0.lock().unwrap()).into_owned();
+        assert!(!log.contains("WARN"), "normal teardown must not warn: {log}");
         b.revoke(&sb, "7", Some(&new)).await.unwrap();
         let error = tokio::time::timeout(Duration::from_secs(2), left.recv())
             .await
