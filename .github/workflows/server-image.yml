@@ -4,8 +4,7 @@ name: Server container
 # images (vX.Y.Z) and `latest`, which points at the newest stable release
 # (or the newest 0.x release before 1.0); commits on main never produce an image.
 on:
-  push:
-    tags: ["v*"]
+  workflow_call:
   workflow_dispatch:
     inputs:
       release_tag:
@@ -202,6 +201,17 @@ jobs:
             --certificate-identity-regexp 'https://github.com/.+/.github/workflows/server-image.yml@refs/tags/.*' \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
           echo "::notice::Signed $IMAGE@$DIGEST"
+      - name: Record the verified release index digest
+        if: github.ref_type == 'tag'
+        env:
+          DIGEST: ${{ steps.publish.outputs.digest }}
+        run: printf '%s\n' "$DIGEST" > "${{ matrix.image }}.txt"
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag'
+        with:
+          name: cluster-release-image-${{ matrix.image }}
+          path: ${{ matrix.image }}.txt
+          if-no-files-found: error
 
   # Remove registry entries no version uses: commit images (sha-*), build
   # scratch tags and untagged leftovers. Entries referenced by a version or

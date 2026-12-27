@@ -73,6 +73,14 @@ pub(crate) fn staged_binary(
         "0.0.0-0",
         &installed.version,
     )?;
+    verified_binary(&dir, installed, &artifact)
+}
+
+fn verified_binary(
+    dir: &Path,
+    installed: &Installed,
+    artifact: &Artifact,
+) -> anyhow::Result<std::path::PathBuf> {
     ensure!(
         artifact.sha256 == installed.digest,
         "版本目录与签名哈希不一致"
@@ -105,7 +113,6 @@ pub(crate) fn stage(
     source: &Path,
     version: &str,
 ) -> anyhow::Result<Installed> {
-    use std::io::Write;
     let artifact = verify_catalog(
         bytes,
         signature,
@@ -114,6 +121,27 @@ pub(crate) fn stage(
         env!("CARGO_PKG_VERSION"),
         version,
     )?;
+    write_stage(
+        root,
+        bytes,
+        signature,
+        source,
+        version,
+        &artifact,
+        |installed| staged_binary(root, installed),
+    )
+}
+
+fn write_stage(
+    root: &Path,
+    bytes: &[u8],
+    signature: &str,
+    source: &Path,
+    version: &str,
+    artifact: &Artifact,
+    existing: impl FnOnce(&Installed) -> anyhow::Result<std::path::PathBuf>,
+) -> anyhow::Result<Installed> {
+    use std::io::Write;
     let installed = Installed {
         version: version.to_owned(),
         digest: artifact.sha256.clone(),
@@ -163,7 +191,7 @@ pub(crate) fn stage(
     std::fs::File::open(directory.path())?.sync_all()?;
     let target = base.join(&installed.digest);
     if target.exists() {
-        staged_binary(root, &installed)?;
+        existing(&installed)?;
     } else {
         durable_rename(directory.path(), &target, false)?;
         #[cfg(unix)]
@@ -188,7 +216,6 @@ pub(crate) async fn download(
     version: &str,
     policy: &ferry_protocol::resources::ResourcePolicy,
 ) -> anyhow::Result<Installed> {
-    use std::io::Write;
     let artifact = verify_catalog(
         manifest.as_bytes(),
         signature,
@@ -214,6 +241,16 @@ pub(crate) async fn download(
     let client = builder
         .redirect(reqwest::redirect::Policy::limited(5))
         .build()?;
+    let file = download_artifact(&client, root, &artifact).await?;
+    stage(root, manifest.as_bytes(), signature, file.path(), version)
+}
+
+async fn download_artifact(
+    client: &reqwest::Client,
+    root: &Path,
+    artifact: &Artifact,
+) -> anyhow::Result<tempfile::NamedTempFile> {
+    use std::io::Write;
     let mut response = client.get(&artifact.url).send().await?.error_for_status()?;
     if let Some(size) = response.content_length() {
         ensure!(size == artifact.size, "更新下载长度与签名不一致");
@@ -226,8 +263,13 @@ pub(crate) async fn download(
         file.write_all(&chunk)?;
     }
     file.as_file().sync_all()?;
-    stage(root, manifest.as_bytes(), signature, file.path(), version)
+    Ok(file)
 }
+
+#[cfg(target_os = "linux")]
+mod cluster;
+#[cfg(target_os = "linux")]
+pub(crate) use cluster::{ClusterRelease, staged_cluster_binary};
 
 pub(crate) fn durable_rename(source: &Path, target: &Path, replace: bool) -> anyhow::Result<()> {
     #[cfg(windows)]

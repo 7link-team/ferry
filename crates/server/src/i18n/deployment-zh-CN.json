@@ -1,4 +1,6 @@
 {
+  "deployment.upgradeCatalog": "无法验证集群版本。",
+  "deployment.upgradeCatalogSize": "集群版本文件过大。",
   "deployment.error.001": "名称必须为1到60字。",
   "deployment.error.002": "请选择已支持的部署模式及单主机目标。",
   "deployment.error.003": "native工作目录不能包含控制字符、反斜线或glob通配符。",

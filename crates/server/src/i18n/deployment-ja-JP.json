@@ -1,4 +1,6 @@
 {
+  "deployment.upgradeCatalog": "クラスターのリリースを確認できません。",
+  "deployment.upgradeCatalogSize": "クラスターのリリース応答が大きすぎます。",
   "deployment.error.001": "名前は 1～60 文字で指定してください。",
   "deployment.error.002": "対応するデプロイ方式とホスト対象を選択してください。",
   "deployment.error.003": "Native 作業ディレクトリに制御文字、バックスラッシュ、glob ワイルドカードは使用できません。",

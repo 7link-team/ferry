@@ -140,7 +140,21 @@ enum Command {
         command: RecoveryCommand,
     },
     /// Show the plan, its phase and whether each role is ready.
-    Status,
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    Upgrade {
+        version: Option<String>,
+        #[arg(long, conflicts_with_all = ["resume", "abort"])]
+        offline: Option<PathBuf>,
+        #[arg(long = "continue", conflicts_with_all = ["version", "abort", "confirm_local_backup"])]
+        resume: bool,
+        #[arg(long, conflicts_with_all = ["version", "confirm_local_backup"])]
+        abort: bool,
+        #[arg(long)]
+        confirm_local_backup: bool,
+    },
     /// Try a failed plan again.
     Resume,
     /// Return from an unfinished or failed plan to the last completed one.
@@ -162,6 +176,8 @@ enum RecoveryCommand {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Action {
+    #[cfg(target_os = "linux")]
+    UpgradeHost(super::upgrade::Request),
     Probe,
     Status,
     Resume,
@@ -198,6 +214,7 @@ pub(crate) fn dispatch(container: bool) -> anyhow::Result<()> {
         Some(dir) => dir,
         None => crate::service::system_state_dir(&cli.name)?,
     };
+    let mut status_json = false;
     let action = match cli.command {
         Command::Start {
             takeover,
@@ -314,12 +331,50 @@ pub(crate) fn dispatch(container: bool) -> anyhow::Result<()> {
         } => {
             return recovery::export(&directory(&state_dir), &output, passphrase_file.as_deref());
         }
-        Command::Status => Action::Status,
+        Command::Status { json } => {
+            status_json = json;
+            Action::Status
+        }
+        Command::Upgrade {
+            version,
+            offline,
+            resume,
+            abort,
+            confirm_local_backup,
+        } => {
+            #[cfg(target_os = "linux")]
+            return runtime()?.block_on(super::upgrade::run(
+                &directory(&state_dir),
+                version.as_deref(),
+                offline.as_deref(),
+                resume,
+                abort,
+                confirm_local_backup,
+            ));
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (version, offline, resume, abort, confirm_local_backup);
+                bail!("闆嗙兢鍙敮鎸?Linux 涓绘満");
+            }
+        }
         Command::Resume => Action::Resume,
         Command::Rollback => Action::Rollback,
     };
     let dir = directory(&state_dir);
     let reading = matches!(action, Action::Status);
+    #[cfg(target_os = "linux")]
+    let upgrade = if reading {
+        super::upgrade::status(&dir)?
+    } else {
+        None
+    };
+    #[cfg(target_os = "linux")]
+    if !status_json && let Some(upgrade) = &upgrade {
+        super::upgrade::print_status(upgrade);
+        return Ok(());
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = status_json;
     let mut answer = match runtime()?.block_on(ask(&dir, &action)) {
         Ok(answer) => answer,
         // Reading is still possible, and is when it is needed most.
@@ -340,6 +395,10 @@ pub(crate) fn dispatch(container: bool) -> anyhow::Result<()> {
     };
     let problem = answer.problem.take();
     let mut output = serde_json::to_value(&answer)?;
+    #[cfg(target_os = "linux")]
+    if let Some(upgrade) = upgrade {
+        output["upgrade"] = upgrade;
+    }
     #[cfg(target_os = "linux")]
     if reading
         && Store::load(&dir)
@@ -585,6 +644,19 @@ const SOCKET: &str = "control.sock";
 
 #[cfg(unix)]
 async fn ask(dir: &Path, action: &Action) -> anyhow::Result<Answer> {
+    ask_raw(dir, action).await
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn upgrade_host(
+    dir: &Path,
+    request: super::upgrade::Request,
+) -> anyhow::Result<super::upgrade::Reply> {
+    ask_raw(dir, &Action::UpgradeHost(request)).await
+}
+
+#[cfg(unix)]
+async fn ask_raw<T: serde::de::DeserializeOwned>(dir: &Path, action: &Action) -> anyhow::Result<T> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut stream = tokio::net::UnixStream::connect(dir.join(SOCKET))
         .await
@@ -637,6 +709,8 @@ pub(super) fn listen(dir: &Path, cluster: super::Cluster) -> anyhow::Result<()> 
 async fn manage(cluster: &super::Cluster, action: Action) -> anyhow::Result<Option<CreatedToken>> {
     let running = cluster.running.get().context("此主机不是集群节点")?;
     match action {
+        #[cfg(target_os = "linux")]
+        Action::UpgradeHost(_) => unreachable!(),
         Action::Token { minutes } => return running.token(minutes).await.map(Some),
         Action::Remove { id, confirm_lost } => running.remove(&id, confirm_lost).await?,
         Action::Renew { recovery } => running.renew(recovery.as_ref()).await?,
@@ -654,10 +728,28 @@ async fn answer(
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut request = Vec::new();
     (&mut stream)
-        .take(64 * 1024)
+        .take(512 * 1024)
         .read_to_end(&mut request)
         .await?;
     let action = serde_json::from_slice(&request)?;
+    #[cfg(target_os = "linux")]
+    let action = match action {
+        Action::UpgradeHost(request) => {
+            ensure!(
+                stream.peer_cred()?.uid() == 0,
+                "{}",
+                super::upgrade::message("upgradeRoot")
+            );
+            let running = cluster
+                .running
+                .get()
+                .context(super::upgrade::message("upgradeNotReady"))?;
+            let reply = super::upgrade::receive(&running.store, request).await;
+            stream.write_all(&serde_json::to_vec(&reply)?).await?;
+            return Ok(());
+        }
+        other => other,
+    };
     if matches!(action, Action::Probe) {
         ensure!(cluster.running.get().is_some(), "本机没有运行节点程序");
         let answer = Answer {

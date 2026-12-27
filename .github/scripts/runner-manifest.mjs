@@ -1,5 +1,5 @@
 import { createHash, createPublicKey, verify } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -11,7 +11,7 @@ export const targets = {
   'x86_64-pc-windows-msvc': 'ferry-runner-x86_64-pc-windows-msvc.exe',
 };
 
-export function generate(directory, version, repository, protocol) {
+export function generate(directory, version, repository, protocol, cluster) {
   if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(version)) throw new Error('Invalid release version');
   if (!/^[\w-]+\/[\w.-]+$/.test(repository) || repository.endsWith('/..')) throw new Error('Invalid repository');
   if (!Number.isSafeInteger(protocol) || protocol < 1) throw new Error('Invalid protocol');
@@ -25,7 +25,29 @@ export function generate(directory, version, repository, protocol) {
       sha256: createHash('sha256').update(bytes).digest('hex'),
     };
   }
+  if (cluster) catalog.cluster = cluster;
   return catalog;
+}
+
+function clusterMetadata(repository, serverDigest, nodeDigest) {
+  if (!serverDigest && !nodeDigest) return undefined;
+  for (const digest of [serverDigest, nodeDigest]) {
+    if (!/^sha256:[a-f0-9]{64}$/.test(digest ?? '')) throw new Error('Cluster images require both published digests');
+  }
+  const schema = readFileSync(new URL('../../crates/server/src/schema.rs', import.meta.url), 'utf8');
+  const release = readFileSync(new URL('../../crates/protocol/src/release.rs', import.meta.url), 'utf8');
+  const schemaFormat = schema.match(/^const REVIEWED_MIGRATION: &str = "([^"]+)";$/m)?.[1];
+  const oldestVersion = schema.match(/^const OLDEST_COMPATIBLE: &str = "([^"]+)";$/m)?.[1];
+  const stateFormat = Number(release.match(/^pub const CLUSTER_STATE_FORMAT: u32 = (\d+);$/m)?.[1]);
+  if (!schemaFormat || !oldestVersion || !Number.isSafeInteger(stateFormat)) throw new Error('Invalid cluster release format');
+  const image = `ghcr.io/${repository.toLowerCase()}`;
+  return {
+    server_image: `${image}-server@${serverDigest}`,
+    node_image: `${image}-node@${nodeDigest}`,
+    schema_format: schemaFormat,
+    state_format: stateFormat,
+    oldest_compatible_version: oldestVersion,
+  };
 }
 
 export function verifySignature(bytes, signature, publicKey) {
@@ -48,11 +70,33 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const cargo = readFileSync(new URL('../../Cargo.toml', import.meta.url), 'utf8');
   checkVersions(version, cargo.match(/^version = "([^"]+)"$/m)?.[1], process.env.GITHUB_REF_TYPE === 'tag' ? process.env.GITHUB_REF_NAME : undefined);
   const protocol = Number(readFileSync(new URL('../../crates/protocol/src/lib.rs', import.meta.url), 'utf8').match(/pub const VERSION: u32 = (\d+);/)?.[1]);
+  const { CLUSTER_SERVER_IMAGE_DIGEST: serverDigest, CLUSTER_NODE_IMAGE_DIGEST: nodeDigest } = process.env;
+  const cluster = clusterMetadata(repository, serverDigest, nodeDigest);
+  const runnerCatalog = resolve(directory, 'runner-update.json');
+  const clusterCatalog = resolve(directory, 'cluster-update.json');
+  const catalogBytes = (metadata) => `${JSON.stringify(generate(directory, version, repository, protocol, metadata), null, 2)}\n`;
   if (process.argv.includes('--verify')) {
     const config = JSON.parse(readFileSync(new URL('../../desktop/tauri.conf.json', import.meta.url), 'utf8'));
-    const bytes = readFileSync(resolve(directory, 'runner-update.json'));
-    verifySignature(bytes, readFileSync(resolve(directory, 'runner-update.json.sig'), 'utf8'), config.plugins.updater.pubkey);
-    if (bytes.toString() !== `${JSON.stringify(generate(directory, version, repository, protocol), null, 2)}\n`) throw new Error('Signed catalog does not match release artifacts');
+    const verified = (path) => {
+      const bytes = readFileSync(path);
+      verifySignature(bytes, readFileSync(`${path}.sig`, 'utf8'), config.plugins.updater.pubkey);
+      return bytes.toString();
+    };
+    if (verified(runnerCatalog) !== catalogBytes()) throw new Error('Signed runner catalog does not match release artifacts');
+    if (cluster || existsSync(clusterCatalog)) {
+      const bytes = verified(clusterCatalog);
+      const signed = JSON.parse(bytes).cluster;
+      const metadata = cluster ?? clusterMetadata(
+        repository,
+        signed?.server_image?.split('@')[1],
+        signed?.node_image?.split('@')[1],
+      );
+      if (!metadata || bytes !== catalogBytes(metadata)) throw new Error('Signed cluster catalog does not match release artifacts');
+    }
     console.log('PASS signed runner catalog and release artifacts');
-  } else writeFileSync(resolve(directory, 'runner-update.json'), `${JSON.stringify(generate(directory, version, repository, protocol), null, 2)}\n`);
+  } else {
+    if (process.env.GITHUB_REF_TYPE === 'tag' && !cluster) throw new Error('Tagged releases require cluster image digests');
+    writeFileSync(runnerCatalog, catalogBytes());
+    if (cluster) writeFileSync(clusterCatalog, catalogBytes(cluster));
+  }
 }

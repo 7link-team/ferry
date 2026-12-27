@@ -102,15 +102,30 @@ pub async fn stand_by(
     s: &AppState,
     worker: &crate::worker::Worker,
     listener: TcpListener,
+    fence: &crate::cluster_maintenance::Fence,
 ) -> anyhow::Result<()> {
     tracing::info!(address = %listener.local_addr()?, worker = worker.id(), "Ferry 服务已就位，等待接手");
-    let app = axum::Router::new()
+    let mut app: axum::Router = axum::Router::new()
         .route("/api/status", axum::routing::get(crate::status))
         .route("/api/ready", axum::routing::get(ready))
         .fallback(|| async { StatusCode::SERVICE_UNAVAILABLE })
         .with_state(s.clone());
+    if fence.enabled() {
+        app = app
+            .layer(axum::middleware::from_fn_with_state(
+                fence.clone(),
+                crate::cluster_maintenance::gate,
+            ))
+            .layer(axum::middleware::from_fn(crate::i18n::middleware));
+    }
+    let fence = fence.clone();
     axum::serve(listener, app)
-        .with_graceful_shutdown(crate::shutdown())
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                _ = fence.wait() => {}
+                _ = crate::shutdown() => {}
+            }
+        })
         .await?;
     Ok(())
 }

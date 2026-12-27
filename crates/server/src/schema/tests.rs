@@ -56,6 +56,25 @@ async fn file_database(dir: &std::path::Path) -> DatabaseConnection {
 }
 
 #[tokio::test]
+async fn managed_server_refuses_pending_migrations_without_applying_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = file_database(dir.path()).await;
+    let before = report(&db).await.unwrap();
+    assert_eq!(before["ready"], false);
+    assert_eq!(before["floor"], serde_json::Value::Null);
+    assert_eq!(before["pending"], serde_json::json!(known()));
+    assert!(start(&db, true).await.is_err());
+    assert_eq!(report(&db).await.unwrap(), before);
+    drop(migrate(&db, None).await.unwrap());
+    let ready = report(&db).await.unwrap();
+    assert_eq!(ready["ready"], true);
+    assert_eq!(ready["pending"], serde_json::json!([]));
+    assert_eq!(ready["head"], REVIEWED_MIGRATION);
+    assert_eq!(ready["floor"], OLDEST_COMPATIBLE);
+    let _held = start(&db, true).await.unwrap();
+}
+
+#[tokio::test]
 async fn sqlite_processes_share_one_file_and_only_an_unused_file_is_migrated() {
     let dir = tempfile::tempdir().unwrap();
     let a = file_database(dir.path()).await;

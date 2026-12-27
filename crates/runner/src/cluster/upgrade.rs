@@ -1,0 +1,1687 @@
+//! The database host coordinates. Each worker owns its own durable fence, plan
+//! and observations through the same host service it runs during normal use.
+mod state;
+
+use super::{
+    backup,
+    channel::{Peers, Purpose},
+    container::{self, Spec},
+    database,
+    host::{Docker, Host, docker, inspect},
+    journal::{self, Journal, Stage, Volume},
+    local,
+    node::{self, Image, Node, Store},
+};
+use crate::{
+    service::supervisor::node as launcher,
+    update::{ClusterRelease, Installed},
+};
+use anyhow::{Context, bail, ensure};
+use ferry_protocol::cluster::{
+    Phase, Plan, Ready, Role,
+    members::{Member, MemberRole},
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use state::{Fence, Progress, Step};
+use std::{
+    collections::BTreeMap,
+    fs::{File, TryLockError},
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+const RECORD: &str = "upgrade.json";
+const HOST_RECORD: &str = "upgrade-host.json";
+const MARKER: &str = "maintenance";
+const VOLUMES: &str = "upgrade-volumes.json";
+const DATABASE_HOLD: &str = "upgrade-database.hold";
+const REBUILD: &str = "upgrade-replicas.json";
+const QUICK: Duration = Duration::from_secs(30);
+const RUN: Duration = Duration::from_secs(120);
+const MIGRATOR: &str = "ferry-cluster-schema";
+const MIGRATION_OPERATION: &str = "ferry.upgrade";
+const ACTIONS_LOCK: &str = "upgrade-actions.lock";
+
+pub(super) fn message(key: &str) -> &'static str {
+    super::recovery::message(&format!("runner.{key}"))
+}
+
+fn read<T: DeserializeOwned>(path: &Path) -> anyhow::Result<Option<T>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(journal::decode(&bytes)?)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn save(dir: &Path, name: &str, data: &impl Serialize) -> anyhow::Result<()> {
+    journal::write_versioned(dir, name, data)
+}
+
+fn controller(dir: &Path) -> anyhow::Result<File> {
+    let file = local::lock(dir, "upgrade-controller.lock")?;
+    file.try_lock().context(message("upgradeBusy"))?;
+    Ok(file)
+}
+
+fn current_controller(dir: &Path, fence: &Fence) -> anyhow::Result<File> {
+    let guard = controller(dir)?;
+    ensure!(
+        read::<Record>(&dir.join(RECORD))?.is_some_and(|record| record.progress.fence == *fence),
+        "{}",
+        message("upgradeStale")
+    );
+    Ok(guard)
+}
+
+fn checkpoint(dir: &Path, record: &Record) -> anyhow::Result<()> {
+    let _controller = current_controller(dir, &record.progress.fence)?;
+    save(dir, RECORD, record)
+}
+
+fn erase(dir: &Path, name: &str) -> anyhow::Result<()> {
+    match std::fs::remove_file(dir.join(name)) {
+        Ok(()) => File::open(dir)?.sync_all().map_err(Into::into),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(super) fn locked(dir: &Path) -> bool {
+    marker(dir).try_exists().unwrap_or(true)
+        || read::<HostRecord>(&dir.join(HOST_RECORD)).map_or(true, |record| {
+            record.is_some_and(|record| record.frozen && !record.released)
+        })
+}
+
+pub(super) fn entry_closed(dir: &Path) -> bool {
+    marker(dir).try_exists().unwrap_or(true)
+        || read::<HostRecord>(&dir.join(HOST_RECORD)).map_or(true, |record| {
+            record.is_some_and(|record| record.frozen && !record.open)
+        })
+}
+
+fn marker(dir: &Path) -> PathBuf {
+    dir.join("sockets").join(MARKER)
+}
+
+pub(super) fn mutation(dir: &Path) -> anyhow::Result<File> {
+    let lock = local::lock(dir, ACTIONS_LOCK)?;
+    lock.try_lock()?;
+    Ok(lock)
+}
+
+async fn maintenance_action(dir: &Path) -> anyhow::Result<File> {
+    let lock = local::lock(dir, ACTIONS_LOCK)?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(lock),
+            Err(TryLockError::WouldBlock) if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(error) => return Err(error).context(message("upgradeBusy")),
+        }
+    }
+}
+
+pub(super) fn ordinary(dir: &Path) -> anyhow::Result<File> {
+    let guard = mutation(dir).context(message("upgradeBusy"))?;
+    ensure!(!locked(dir), "{}", message("upgradeBusy"));
+    Ok(guard)
+}
+
+pub(super) fn database_held(dir: &Path) -> bool {
+    dir.join(DATABASE_HOLD).try_exists().unwrap_or(true)
+}
+
+pub(super) fn database_mutation(dir: &Path) -> anyhow::Result<File> {
+    let lock = local::lock(dir, "upgrade-database.lock")?;
+    lock.try_lock()?;
+    Ok(lock)
+}
+
+pub(super) fn replicas_frozen(dir: &Path) -> bool {
+    locked(dir) && !dir.join(REBUILD).try_exists().unwrap_or(false)
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Volumes {
+    pub database: String,
+    pub files: String,
+}
+
+pub(super) fn volumes(dir: &Path) -> anyhow::Result<Volumes> {
+    Ok(read(&dir.join(VOLUMES))?.unwrap_or_else(|| Volumes {
+        database: database::VOLUME.into(),
+        files: node::DATA_VOLUME.into(),
+    }))
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+enum HostAction {
+    Prepare {
+        manifest: Vec<u8>,
+        signature: String,
+        offline: Option<PathBuf>,
+        current: String,
+    },
+    Adopt,
+    Freeze,
+    Drain,
+    Stop,
+    Start,
+    Activate,
+    Return,
+    Protect,
+    Check {
+        returning: bool,
+    },
+    Open {
+        returning: bool,
+    },
+    Release,
+    Quorum,
+    Clock,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(super) struct Request {
+    fence: Fence,
+    action: HostAction,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(super) struct Reply {
+    pub problem: Option<String>,
+    pub value: Value,
+    pub healthy: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct HostRecord {
+    fence: Fence,
+    baseline: Stage,
+    baseline_image: Image,
+    baseline_version: String,
+    launcher: Vec<u8>,
+    installed: Installed,
+    image: String,
+    intent: Option<HostAction>,
+    stopped: bool,
+    frozen: bool,
+    opening: Option<String>,
+    open: bool,
+    released: bool,
+}
+
+fn active(dir: &Path) -> anyhow::Result<Journal> {
+    let journal = Journal::load(dir)?.context(message("upgradeNotReady"))?;
+    ensure!(
+        matches!(journal.phase, Phase::Committed | Phase::Failed),
+        "{}",
+        message("upgradeNotReady")
+    );
+    Ok(journal)
+}
+
+async fn prepare(
+    dir: &Path,
+    node: &Node,
+    fence: Fence,
+    action: HostAction,
+) -> anyhow::Result<HostRecord> {
+    let HostAction::Prepare {
+        manifest,
+        signature,
+        offline,
+        current,
+    } = action
+    else {
+        unreachable!()
+    };
+    ensure!(!locked(dir), "{}", message("upgradeBusy"));
+    ensure!(
+        !backup::isolating(dir)? && !backup::pending_restore(dir)?,
+        "{}",
+        message("upgradeNotReady")
+    );
+    let root = dir.parent().context(message("upgradeNotReady"))?;
+    let (version, before) = launcher::upgrade_snapshot(root)?;
+    ensure!(version == current, "{}", message("upgradeVersion"));
+    let journal = active(dir)?;
+    ensure!(
+        journal.phase == Phase::Committed,
+        "{}",
+        message("upgradeNotReady")
+    );
+    let baseline = journal.committed.context(message("upgradeNotReady"))?;
+    let release = ClusterRelease::from_signed(manifest, signature, None, &version)?;
+    backup::verify_upgrade_space(root, release.artifact_size(), offline.is_some()).await?;
+    let installed = release.stage(root, offline.as_deref()).await?;
+    let host = Docker::new(dir, &dir.join("sockets"))?;
+    for image in [
+        &baseline.plan.roles[0].image,
+        &release.cluster.server_image,
+        &release.cluster.node_image,
+    ] {
+        if offline.is_some() {
+            ensure!(
+                inspect("image", image).await?.is_some(),
+                "{} {image}",
+                message("upgradeMissingImage")
+            );
+        } else {
+            host.pull(image).await?;
+        }
+    }
+    let image = &baseline.plan.roles[0].image;
+    ensure!(
+        verify_container(
+            &node.cluster_id,
+            image,
+            &baseline.plan.roles[0],
+            baseline.generation(node::SERVER)
+        )
+        .await?
+        .is_some_and(|found| found["State"]["Running"] == true),
+        "{}",
+        message("upgradeNotReady")
+    );
+    Ok(HostRecord {
+        fence,
+        baseline_image: Image {
+            asked: image.clone(),
+            pinned: image.clone(),
+        },
+        baseline,
+        baseline_version: version,
+        launcher: before,
+        installed,
+        image: release.cluster.server_image,
+        intent: None,
+        stopped: false,
+        frozen: false,
+        opening: None,
+        open: false,
+        released: false,
+    })
+}
+
+async fn verify_container(
+    cluster: &str,
+    image: &str,
+    role: &Role,
+    generation: Option<u64>,
+) -> anyhow::Result<Option<Value>> {
+    let Some(found) = inspect("container", &container::name(&role.name)).await? else {
+        return Ok(None);
+    };
+    let expected = inspect("image", image)
+        .await?
+        .context(message("upgradeIdentity"))?;
+    let mounts = found["Mounts"]
+        .as_array()
+        .context(message("upgradeIdentity"))?;
+    ensure!(
+        found["Config"]["Labels"][container::LABEL_CLUSTER].as_str() == Some(cluster)
+            && generation.is_none_or(|number| found["Config"]["Labels"]
+                [container::LABEL_GENERATION]
+                .as_str()
+                .and_then(|value| value.parse().ok())
+                == Some(number))
+            && found["Image"] == expected["Id"]
+            && role.volumes.iter().all(|mount| mounts.iter().any(|value| {
+                value["Name"].as_str() == Some(&mount.volume)
+                    && value["Destination"].as_str() == Some(&mount.path)
+            })),
+        "{}",
+        message("upgradeIdentity")
+    );
+    Ok(Some(found))
+}
+
+fn target(dir: &Path, record: &HostRecord, returning: bool) -> anyhow::Result<Plan> {
+    let mut plan = record.baseline.plan.clone();
+    plan.generation = plan
+        .generation
+        .checked_add(if returning { 2 } else { 1 })
+        .context(message("upgradeIdentity"))?;
+    let role = &mut plan.roles[0];
+    if !returning {
+        role.image = record.image.clone();
+    }
+    role.volumes[0].volume = volumes(dir)?.files;
+    Ok(plan)
+}
+
+async fn ready(host: &Docker, role: &Role, cluster: &str, version: &str) -> anyhow::Result<()> {
+    let mut role = role.clone();
+    if let Ready::Http { path, expect, .. } = &mut role.ready {
+        *path = "/api/ready".into();
+        *expect = BTreeMap::from([
+            ("/ready".into(), true.into()),
+            ("/maintenance".into(), true.into()),
+            ("/cluster_id".into(), cluster.into()),
+            ("/version".into(), version.into()),
+        ]);
+    }
+    wait_ready(host, &role).await
+}
+
+async fn wait_ready(host: &Docker, role: &Role) -> anyhow::Result<()> {
+    let end = tokio::time::Instant::now() + RUN;
+    loop {
+        match host.ready(role).await {
+            Ok(()) => return Ok(()),
+            Err(error) if tokio::time::Instant::now() >= end => bail!(error),
+            Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
+        }
+    }
+}
+
+async fn replace(
+    dir: &Path,
+    host: &Docker,
+    record: &HostRecord,
+    returning: bool,
+) -> anyhow::Result<()> {
+    let plan = target(dir, record, returning)?;
+    let role = &plan.roles[0];
+    let cluster = &record.fence.cluster;
+    ensure!(
+        host.volume(&role.volumes[0].volume)
+            .await?
+            .flatten()
+            .as_deref()
+            == Some(cluster),
+        "{}",
+        message("upgradeIdentity")
+    );
+    let present = match verify_container(cluster, &role.image, role, Some(plan.generation)).await {
+        Ok(present) => present,
+        Err(mismatch) => {
+            let baseline = &record.baseline.plan.roles[0];
+            let mut old = verify_container(
+                cluster,
+                &baseline.image,
+                baseline,
+                record.baseline.generation(node::SERVER),
+            )
+            .await
+            .ok()
+            .flatten();
+            if old.is_none() && returning {
+                let mut new = target(dir, record, false)?;
+                new.roles[0].volumes = baseline.volumes.clone();
+                old = verify_container(cluster, &record.image, &new.roles[0], Some(new.generation))
+                    .await
+                    .ok()
+                    .flatten();
+            }
+            let old = old.ok_or(mismatch)?;
+            let id = old["Id"].as_str().context(message("upgradeIdentity"))?;
+            if old["State"]["Running"] == true {
+                host.stop(id).await?;
+            }
+            host.remove(id).await?;
+            None
+        }
+    };
+    if present.is_none() {
+        let spec = Spec {
+            role,
+            cluster_id: cluster,
+            generation: plan.generation,
+            database: false,
+            isolated: false,
+        };
+        host.write_files(&spec).await?;
+        host.create(&spec).await?;
+    }
+    let found = verify_container(cluster, &role.image, role, Some(plan.generation))
+        .await?
+        .context(message("upgradeIdentity"))?;
+    if found["State"]["Running"] != true {
+        host.start(found["Id"].as_str().context(message("upgradeIdentity"))?)
+            .await?;
+    }
+    let version = if returning {
+        &record.baseline_version
+    } else {
+        &record.installed.version
+    };
+    ready(host, role, cluster, version).await
+}
+
+async fn stop(dir: &Path, host: &Docker, record: &HostRecord) -> anyhow::Result<()> {
+    let stage = &record.baseline;
+    let role = &stage.plan.roles[0];
+    let cluster = &record.fence.cluster;
+    let found =
+        match verify_container(cluster, &role.image, role, stage.generation(node::SERVER)).await {
+            Ok(found) => found,
+            Err(_) => {
+                let plan = target(dir, record, false)?;
+                verify_container(
+                    cluster,
+                    &record.image,
+                    &plan.roles[0],
+                    Some(plan.generation),
+                )
+                .await?
+            }
+        };
+    if let Some(found) = found {
+        let id = found["Id"].as_str().context(message("upgradeIdentity"))?;
+        if found["State"]["Running"] == true {
+            host.stop(id).await?;
+        }
+        ensure!(
+            inspect("container", id)
+                .await?
+                .is_some_and(|found| found["State"]["Running"] == false),
+            "{}",
+            message("upgradeIdentity")
+        );
+    }
+    Ok(())
+}
+
+fn commit_plan(dir: &Path, record: &HostRecord, returning: bool) -> anyhow::Result<()> {
+    let mut journal = active(dir)?;
+    let plan = target(dir, record, returning)?;
+    let role = &plan.roles[0];
+    let image = Image {
+        asked: role.image.clone(),
+        pinned: role.image.clone(),
+    };
+    journal
+        .volumes
+        .insert(role.volumes[0].volume.clone(), Volume::Established);
+    let stage = Stage::after(plan, None);
+    journal.current = stage.clone();
+    journal.committed = Some(stage);
+    journal.phase = Phase::Committed;
+    journal.error = None;
+    journal.store(dir)?;
+    journal::write_versioned(dir, node::IMAGE_FILE, &image)
+}
+
+pub(super) async fn receive(store: &Arc<Store>, request: Request) -> Reply {
+    match receive_inner(store, request).await {
+        Ok((value, healthy)) => Reply {
+            problem: None,
+            value,
+            healthy,
+        },
+        Err(error) => Reply {
+            problem: Some(format!("{error:#}")),
+            value: Value::Null,
+            healthy: false,
+        },
+    }
+}
+
+async fn receive_inner(store: &Arc<Store>, request: Request) -> anyhow::Result<(Value, bool)> {
+    let dir = &store.dir;
+    let node = store.get();
+    let Request { fence, action } = request;
+    ensure!(
+        !node.removed
+            && node.cluster_id == fence.cluster
+            && uuid::Uuid::parse_str(&fence.operation).is_ok(),
+        "{}",
+        message("upgradeStale")
+    );
+    if matches!(action, HostAction::Quorum) {
+        let quorum = super::failover::maintenance_quorum(store).await;
+        return Ok((json!(quorum), quorum));
+    }
+    if matches!(action, HostAction::Clock) {
+        return Ok((
+            json!(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)?
+                    .as_secs()
+            ),
+            true,
+        ));
+    }
+    let _serial = maintenance_action(dir).await?;
+    let _controller = if node.role == MemberRole::Database {
+        Some(current_controller(dir, &fence)?)
+    } else {
+        None
+    };
+    let existing: Option<HostRecord> = read(&dir.join(HOST_RECORD))?;
+    if matches!(action, HostAction::Prepare { .. }) {
+        if let Some(existing) = &existing {
+            ensure!(
+                existing.fence.operation == fence.operation || !locked(dir),
+                "{}",
+                message("upgradeBusy")
+            );
+        }
+        state::accept_fence(dir, &fence, false)?;
+        let record = prepare(dir, &node, fence, action).await?;
+        save(dir, HOST_RECORD, &record)?;
+        return Ok((
+            json!({"version":record.baseline_version, "image":record.baseline_image.pinned}),
+            true,
+        ));
+    }
+    let mut record = existing.context(message("upgradeNotReady"))?;
+    ensure!(
+        record.fence.operation == fence.operation,
+        "{}",
+        message("upgradeStale")
+    );
+    record.frozen |= marker(dir).try_exists()?;
+    if matches!(action, HostAction::Adopt) {
+        state::accept_fence(dir, &fence, true)?;
+        record.fence = fence;
+        save(dir, HOST_RECORD, &record)?;
+        return Ok((Value::Null, true));
+    }
+    state::require_fence(dir, &fence)?;
+    ensure!(record.fence == fence, "{}", message("upgradeStale"));
+    ensure!(
+        node.members.active.len() < 3 || super::failover::maintenance_quorum(store).await,
+        "{}",
+        message("upgradeQuorum")
+    );
+    if !record.stopped && matches!(record.intent, Some(HostAction::Stop)) {
+        let role = &record.baseline.plan.roles[0];
+        record.stopped = !verify_container(
+            &node.cluster_id,
+            &role.image,
+            role,
+            record.baseline.generation(node::SERVER),
+        )
+        .await?
+        .is_some_and(|found| found["State"]["Running"] == true);
+    }
+    record.intent = Some(action.clone());
+    save(dir, HOST_RECORD, &record)?;
+    let host = Docker::new(dir, &dir.join("sockets"))?;
+    let root = dir.parent().context(message("upgradeNotReady"))?;
+    let mut value = Value::Null;
+    let mut healthy = true;
+    match action {
+        HostAction::Prepare { .. } | HostAction::Quorum | HostAction::Clock => unreachable!(),
+        HostAction::Adopt => unreachable!(),
+        HostAction::Freeze => {
+            if !locked(dir) {
+                ensure!(
+                    active(dir)?.committed.as_ref() == Some(&record.baseline),
+                    "{}",
+                    message("upgradePlanChanged")
+                );
+                erase(dir, REBUILD)?;
+                save(&dir.join("sockets"), MARKER, &record.fence)?;
+            }
+            record.frozen = true;
+        }
+        HostAction::Drain => {
+            ensure!(locked(dir), "{}", message("upgradeStale"));
+            ready(
+                &host,
+                &record.baseline.plan.roles[0],
+                &node.cluster_id,
+                &record.baseline_version,
+            )
+            .await?;
+        }
+        HostAction::Stop => {
+            ensure!(locked(dir), "{}", message("upgradeStale"));
+            stop(dir, &host, &record).await?;
+            record.stopped = true;
+        }
+        HostAction::Start => {
+            ensure!(locked(dir) && record.stopped, "{}", message("upgradeStale"));
+            if let Err(error) = replace(dir, &host, &record, false).await {
+                return Ok((json!(format!("{error:#}")), false));
+            }
+        }
+        HostAction::Activate => {
+            ensure!(locked(dir), "{}", message("upgradeStale"));
+            if launcher::upgrade_failed(root, &record.installed)? {
+                value = json!("failed");
+            } else {
+                launcher::stage_upgrade(root, &record.installed)?;
+                value = json!(
+                    env!("CARGO_PKG_VERSION") == record.installed.version
+                        && launcher::upgrade_committed(root, &record.installed)?
+                );
+            }
+        }
+        HostAction::Return if locked(dir) => {
+            if record.stopped {
+                replace(dir, &host, &record, true).await?;
+            }
+            launcher::return_upgrade(root, &record.launcher)?;
+            value = json!(env!("CARGO_PKG_VERSION") == record.baseline_version);
+        }
+        HostAction::Return => value = json!(true),
+        HostAction::Protect => {
+            ensure!(locked(dir), "{}", message("upgradeStale"));
+            save(dir, REBUILD, &record.fence)?;
+        }
+        HostAction::Check { returning } if locked(dir) => {
+            let version = if returning {
+                &record.baseline_version
+            } else {
+                &record.installed.version
+            };
+            healthy = env!("CARGO_PKG_VERSION") == version;
+            let plan = if returning && !record.stopped {
+                record.baseline.plan.clone()
+            } else {
+                target(dir, &record, returning)?
+            };
+            let role = &plan.roles[0];
+            let generation = if returning && !record.stopped {
+                record.baseline.generation(node::SERVER)
+            } else {
+                Some(plan.generation)
+            };
+            ensure!(
+                verify_container(&node.cluster_id, &role.image, role, generation)
+                    .await?
+                    .is_some_and(|found| found["State"]["Running"] == true),
+                "{}",
+                message("upgradeIdentity")
+            );
+            if let Err(error) = ready(&host, role, &node.cluster_id, version).await {
+                return Ok((json!(format!("{error:#}")), false));
+            }
+        }
+        HostAction::Check { returning: true } => {}
+        HostAction::Check { returning: false } => bail!("{}", message("upgradeStale")),
+        HostAction::Open { returning } => {
+            if record.frozen && !record.open {
+                let replaced = !returning || record.stopped;
+                if replaced {
+                    commit_plan(dir, &record, returning)?;
+                }
+                let plan = if replaced {
+                    target(dir, &record, returning)?
+                } else {
+                    record.baseline.plan.clone()
+                };
+                let role = &plan.roles[0];
+                let generation = if replaced {
+                    Some(plan.generation)
+                } else {
+                    record.baseline.generation(node::SERVER)
+                };
+                let found = verify_container(&node.cluster_id, &role.image, role, generation)
+                    .await?
+                    .context(message("upgradeIdentity"))?;
+                let id = found["Id"].as_str().context(message("upgradeIdentity"))?;
+                if record.opening.is_none() {
+                    record.opening = Some(id.into());
+                    save(dir, HOST_RECORD, &record)?;
+                }
+                ensure!(
+                    record.opening.as_deref() == Some(id),
+                    "{}",
+                    message("upgradeIdentity")
+                );
+                erase(&dir.join("sockets"), MARKER)?;
+                let mut public = role.clone();
+                if let Ready::Http { expect, .. } = &mut public.ready {
+                    expect.insert("/maintenance".into(), Value::Null);
+                }
+                if host.ready(&public).await.is_err() {
+                    docker(&["restart", id], RUN).await?;
+                }
+                wait_ready(&host, &public).await?;
+            }
+            record.open = true;
+        }
+        HostAction::Release => {
+            ensure!(record.open, "{}", message("upgradeStale"));
+            erase(dir, REBUILD)?;
+            record.released = true;
+        }
+    }
+    record.intent = None;
+    save(dir, HOST_RECORD, &record)?;
+    Ok((value, healthy))
+}
+
+fn admin(dir: &Path, node: &Node, image: &str, args: &[&str]) -> anyhow::Result<Vec<String>> {
+    let env = format!(
+        "FERRY_DATABASE_URL=postgres://ferry:{}@localhost/ferry?host={}\n",
+        node.database_password,
+        node::SOCKETS
+    );
+    journal::write(dir, "upgrade-schema.env", env.as_bytes())?;
+    let mount = format!(
+        "type=bind,src={},dst={},readonly",
+        dir.join("sockets").display(),
+        node::SOCKETS
+    );
+    let mut command = vec![
+        "--pull".into(),
+        "never".into(),
+        "--network".into(),
+        "none".into(),
+        "--mount".into(),
+        mount,
+        "--env-file".into(),
+        dir.join("upgrade-schema.env").display().to_string(),
+        image.into(),
+        "admin".into(),
+    ];
+    command.extend(args.iter().map(|arg| (*arg).to_owned()));
+    Ok(command)
+}
+
+pub(super) async fn bootstrap_schema(dir: &Path, node: &Node, image: &str) -> anyhow::Result<()> {
+    let host = Docker::new(dir, &dir.join("sockets"))?;
+    host.pull(image).await?;
+    let args = admin(dir, node, image, &["migrate"])?;
+    docker(
+        &[vec!["run".into(), "--rm".into()], args].concat(),
+        Duration::from_secs(900),
+    )
+    .await?;
+    erase(dir, "upgrade-schema.env")
+}
+
+async fn schema_report(dir: &Path, node: &Node, image: &str) -> anyhow::Result<Value> {
+    let args = admin(dir, node, image, &["check-schema"])?;
+    let raw = docker(&[vec!["run".into(), "--rm".into()], args].concat(), QUICK).await?;
+    Ok(serde_json::from_str(&raw)?)
+}
+
+async fn target_schema(dir: &Path, node: &Node, release: &ClusterRelease) -> anyhow::Result<Value> {
+    let report = schema_report(dir, node, &release.cluster.server_image).await?;
+    ensure!(
+        report["version"].as_str() == Some(&release.version)
+            && report["head"].as_str() == Some(&release.cluster.schema_format)
+            && report["oldest_compatible"].as_str()
+                == Some(&release.cluster.oldest_compatible_version),
+        "{}",
+        message("upgradeSchema")
+    );
+    Ok(report)
+}
+
+async fn migrate(
+    dir: &Path,
+    node: &Node,
+    release: &ClusterRelease,
+    peers: &Peers,
+    record: &mut Record,
+) -> anyhow::Result<bool> {
+    let image = &release.cluster.server_image;
+    let fence = record.progress.fence.clone();
+    let operation = &fence.operation;
+    let report = target_schema(dir, node, release).await?;
+    let existing = inspect("container", MIGRATOR).await?;
+    let baseline = record
+        .baseline_schema
+        .as_ref()
+        .context(message("upgradeSchema"))?;
+    let found = match existing {
+        Some(found) => found,
+        None if migration_committed(&report, baseline)? => return Ok(true),
+        None if record.migrator.is_some() => return Ok(false),
+        None if report["compatible"] != true => return Ok(false),
+        None => {
+            require_quorum(peers, node).await?;
+            let _controller = current_controller(dir, &fence)?;
+            let args = admin(dir, node, image, &["migrate"])?;
+            docker(
+                &[
+                    vec![
+                        "create".into(),
+                        "--name".into(),
+                        MIGRATOR.into(),
+                        "--label".into(),
+                        format!("{MIGRATION_OPERATION}={operation}"),
+                        "--label".into(),
+                        format!("{}={}", container::LABEL_CLUSTER, fence.cluster),
+                    ],
+                    args,
+                ]
+                .concat(),
+                QUICK,
+            )
+            .await?;
+            inspect("container", MIGRATOR)
+                .await?
+                .context(message("upgradeIdentity"))?
+        }
+    };
+    verify_migrator(dir, image, &fence, &found).await?;
+    let id = found["Id"].as_str().context(message("upgradeIdentity"))?;
+    if let Some(recorded) = &record.migrator {
+        ensure!(recorded == id, "{}", message("upgradeIdentity"));
+    } else {
+        record.migrator = Some(id.into());
+        checkpoint(dir, record)?;
+    }
+    if found["State"]["Status"] == "created" {
+        require_quorum(peers, node).await?;
+        let _controller = current_controller(dir, &fence)?;
+        docker(&["start", id], QUICK).await?;
+    }
+    loop {
+        drop(current_controller(dir, &fence)?);
+        let status = inspect("container", id)
+            .await?
+            .context(message("upgradeIdentity"))?;
+        if status["State"]["Running"] != true {
+            break;
+        }
+        if let Err(error) = require_quorum(peers, node).await {
+            let _controller = current_controller(dir, &fence)?;
+            docker(&["stop", id], RUN).await?;
+            return Err(error);
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let report = schema_report(dir, node, image).await?;
+    let baseline = record
+        .baseline_schema
+        .as_ref()
+        .context(message("upgradeSchema"))?;
+    Ok(report["ready"] == true
+        && (migration_committed(&report, baseline)?
+            || inspect("container", id).await?.is_some_and(|found| {
+                found["State"]["Status"] == "exited" && found["State"]["ExitCode"] == 0
+            })))
+}
+
+async fn verify_migrator(
+    dir: &Path,
+    image: &str,
+    fence: &Fence,
+    found: &Value,
+) -> anyhow::Result<()> {
+    let expected = inspect("image", image)
+        .await?
+        .context(message("upgradeIdentity"))?;
+    let labels = &found["Config"]["Labels"];
+    let source = dir.join("sockets");
+    ensure!(
+        found["Image"] == expected["Id"]
+            && labels[MIGRATION_OPERATION].as_str() == Some(&fence.operation)
+            && labels[container::LABEL_CLUSTER].as_str() == Some(&fence.cluster)
+            && found["Mounts"]
+                .as_array()
+                .is_some_and(|mounts| mounts.iter().any(|mount| {
+                    mount["Type"] == "bind"
+                        && mount["Destination"] == node::SOCKETS
+                        && mount["Source"]
+                            .as_str()
+                            .is_some_and(|path| Path::new(path) == source)
+                })),
+        "{}",
+        message("upgradeIdentity")
+    );
+    Ok(())
+}
+
+async fn require_quorum(peers: &Peers, node: &Node) -> anyhow::Result<()> {
+    if node.members.active.len() < 3 {
+        return Ok(());
+    }
+    let request = Request {
+        fence: Fence {
+            cluster: node.cluster_id.clone(),
+            operation: uuid::Uuid::nil().to_string(),
+            generation: 0,
+        },
+        action: HostAction::Quorum,
+    };
+    if matches!(tokio::time::timeout(
+        Duration::from_secs(3),
+        local::upgrade_host(&peers.store().dir, request.clone()),
+    ).await, Ok(Ok(answer)) if answer.healthy)
+    {
+        return Ok(());
+    }
+    for member in node
+        .members
+        .active
+        .iter()
+        .filter(|member| member.id != node.id)
+    {
+        let remote = async {
+            let mut stream = peers.dial_member(member, Purpose::Upgrade).await?;
+            write_frame(&mut stream, &request).await?;
+            read_frame::<Reply>(&mut stream).await
+        };
+        if matches!(tokio::time::timeout(Duration::from_secs(3), remote).await, Ok(Ok(reply)) if reply.healthy)
+        {
+            return Ok(());
+        }
+    }
+    bail!("{}", message("upgradeQuorum"))
+}
+
+#[derive(Serialize, Deserialize)]
+struct Record {
+    progress: Progress,
+    version: String,
+    current: String,
+    manifest: Vec<u8>,
+    signature: String,
+    offline: Option<PathBuf>,
+    confirm_local: bool,
+    backup: Option<backup::UpgradeBackup>,
+    recovery: Option<Value>,
+    recovery_published: bool,
+    baseline_schema: Option<SchemaIdentity>,
+    migrator: Option<String>,
+    hosts: Vec<Member>,
+    failure: Option<String>,
+    abort_requested: bool,
+}
+
+impl Record {
+    fn member(&self, id: &str) -> anyhow::Result<&Member> {
+        self.hosts
+            .iter()
+            .find(|member| member.id == id)
+            .context(message("upgradeIdentity"))
+    }
+}
+
+#[derive(PartialEq, Deserialize, Serialize)]
+struct SchemaIdentity {
+    applied: Vec<String>,
+    floor: Option<String>,
+}
+
+fn same_members(node: &Node, hosts: &[Member]) -> bool {
+    node.members.active.len() == hosts.len()
+        && hosts.iter().all(|host| {
+            node.members
+                .active
+                .iter()
+                .any(|active| active.id == host.id && active.role == host.role)
+        })
+}
+
+fn migration_committed(report: &Value, baseline: &SchemaIdentity) -> anyhow::Result<bool> {
+    let observed: SchemaIdentity = serde_json::from_value(report.clone())?;
+    // A release with an unchanged schema still needs its single explicit run.
+    Ok(report["ready"] == true && observed != *baseline)
+}
+
+pub(super) fn status(dir: &Path) -> anyhow::Result<Option<Value>> {
+    let Some(record) = read::<Record>(&dir.join(RECORD))? else {
+        return Ok(read::<HostRecord>(&dir.join(HOST_RECORD))?.map(|host| json!({
+            "operation": host.fence.operation, "generation": host.fence.generation,
+            "version": host.installed.version, "intent": host.intent, "open": host.open,
+            "next": if host.open { message("upgradeDone") } else { message("upgradeOnDatabaseHost") },
+        })));
+    };
+    let next = if record.progress.outcome.is_none() && !record.recovery_published {
+        json!("prepare")
+    } else {
+        json!(record.progress.next())
+    };
+    Ok(Some(json!({
+        "operation":record.progress.fence.operation,
+        "generation":record.progress.fence.generation,
+        "version":record.version,
+        "step":record.progress.step,
+        "intent":record.progress.intent,
+        "backup":record.backup.as_ref().map(|backup| backup.location()),
+        "outcome":record.progress.outcome,
+        "returning":record.progress.returning,
+        "lossless_return": !record.progress.writes_allowed && record.progress.outcome.is_none(),
+        "writes_allowed":record.progress.writes_allowed,
+        "failure":record.failure,
+        "next_step":next,
+        "next": if record.progress.outcome.is_some() { message("upgradeDone") } else { "ferry cluster upgrade --continue" },
+    })))
+}
+
+pub(super) fn print_status(status: &Value) {
+    println!(
+        "{} {}",
+        message("upgradeVersionLabel"),
+        status["version"].as_str().unwrap_or_default()
+    );
+    if let Some(failure) = status["failure"].as_str() {
+        println!("{failure}");
+    }
+    if let Some(outcome) = status["outcome"].as_str() {
+        println!("{}", message(&format!("upgradeOutcome_{outcome}")));
+    }
+    if let Some(step) = status["intent"]
+        .as_str()
+        .or_else(|| status["next_step"].as_str())
+    {
+        println!(
+            "{} {}",
+            message("upgradeStep"),
+            message(&format!("upgradeStep_{step}"))
+        );
+    } else if let Some(step) = status["intent"]
+        .as_object()
+        .or_else(|| status["next_step"].as_object())
+    {
+        if let Some((step, host)) = step.iter().next() {
+            println!(
+                "{} {} ({})",
+                message("upgradeStep"),
+                message(&format!("upgradeStep_{step}")),
+                host.as_str().unwrap_or_default()
+            );
+        }
+    }
+    if status["lossless_return"] == true {
+        println!("{}", message("upgradeCanReturn"));
+    }
+    if status["writes_allowed"] == true {
+        println!("{}", message("upgradeWritesAllowed"));
+    }
+    println!(
+        "{} {}",
+        message("upgradeNext"),
+        status["next"].as_str().unwrap_or_default()
+    );
+}
+
+async fn ask_host(
+    peers: &Peers,
+    own: &Node,
+    member: &Member,
+    fence: &Fence,
+    action: HostAction,
+) -> anyhow::Result<Reply> {
+    drop(current_controller(&peers.store().dir, fence)?);
+    let request = Request {
+        fence: fence.clone(),
+        action,
+    };
+    let reply: Reply = if member.id == own.id {
+        local::upgrade_host(&peers.store().dir, request).await?
+    } else {
+        // Serialize the dispatch with takeover. If the controller dies while
+        // a host is acting, that host serializes adoption with its action.
+        let _controller = current_controller(&peers.store().dir, fence)?;
+        let mut stream = peers.dial_member(member, Purpose::Upgrade).await?;
+        write_frame(&mut stream, &request).await?;
+        read_frame(&mut stream).await?
+    };
+    if let Some(problem) = &reply.problem {
+        bail!("{}: {problem}", member.name);
+    }
+    Ok(reply)
+}
+
+async fn adopt(peers: &Peers, own: &Node, member: &Member, fence: &Fence) -> anyhow::Result<()> {
+    let end = tokio::time::Instant::now() + QUICK;
+    loop {
+        drop(current_controller(&peers.store().dir, fence)?);
+        require_quorum(peers, own).await?;
+        match tokio::time::timeout(
+            Duration::from_secs(3),
+            ask_host(peers, own, member, fence, HostAction::Adopt),
+        )
+        .await
+        {
+            Ok(Ok(_)) => return Ok(()),
+            result if tokio::time::Instant::now() >= end => {
+                result??;
+                return Ok(());
+            }
+            _ => tokio::time::sleep(Duration::from_secs(1)).await,
+        }
+    }
+}
+
+async fn activate(
+    peers: &Peers,
+    own: &Node,
+    member: &Member,
+    fence: &Fence,
+    action: HostAction,
+) -> anyhow::Result<bool> {
+    let end = tokio::time::Instant::now() + 2 * RUN;
+    loop {
+        require_quorum(peers, own).await?;
+        drop(current_controller(&peers.store().dir, fence)?);
+        match ask_host(peers, own, member, fence, action.clone()).await {
+            Ok(reply) if reply.value == true => return Ok(true),
+            Ok(reply) if reply.value == "failed" => return Ok(false),
+            Ok(_) => ensure!(
+                tokio::time::Instant::now() < end,
+                "{}",
+                message("upgradeLauncher")
+            ),
+            Err(error) if tokio::time::Instant::now() >= end => return Err(error),
+            Err(_) => {}
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+pub(super) async fn run(
+    dir: &Path,
+    version: Option<&str>,
+    offline: Option<&Path>,
+    resume: bool,
+    abort: bool,
+    confirm_local: bool,
+) -> anyhow::Result<()> {
+    ensure!(
+        unsafe { libc::geteuid() } == 0,
+        "{}",
+        message("upgradeRoot")
+    );
+    let store = Arc::new(Store::load(dir)?.context(message("upgradeNotReady"))?);
+    let node = store.get();
+    ensure!(
+        node.role == MemberRole::Database && !node.id.is_empty() && !node.removed,
+        "{}",
+        message("upgradeDatabaseHost")
+    );
+    let controller_guard = controller(dir)?;
+    let peers = Peers::new(store);
+    let previous = read::<Record>(&dir.join(RECORD))?;
+    let generation = previous
+        .as_ref()
+        .map_or(0, |record| record.progress.fence.generation);
+    let mut record = if resume || abort {
+        let mut record = previous.context(message("upgradeNoOperation"))?;
+        if record.progress.outcome.is_some() {
+            ensure!(!abort, "{}", message("upgradeNoOperation"));
+            print_status(&status(dir)?.unwrap());
+            return Ok(());
+        }
+        record.progress.take_over()?;
+        record
+    } else {
+        ensure!(
+            previous.is_none_or(|record| record.progress.outcome.is_some()),
+            "{}",
+            message("upgradeBusy")
+        );
+        require_quorum(&peers, &node).await?;
+        let root = dir.parent().context(message("upgradeNotReady"))?;
+        let (current, _) = launcher::upgrade_snapshot(root)?;
+        let offline = offline.map(Path::canonicalize).transpose()?;
+        let release = ClusterRelease::read(version, offline.as_deref(), &current).await?;
+        let (manifest, signature) = release.signed();
+        let mut hosts = node.members.active.clone();
+        hosts.sort_by(|a, b| (a.id != node.id, &a.id).cmp(&(b.id != node.id, &b.id)));
+        ensure!(
+            hosts.first().is_some_and(|member| member.id == node.id),
+            "{}",
+            message("upgradeNotReady")
+        );
+        let fence = Fence {
+            cluster: node.cluster_id.clone(),
+            operation: uuid::Uuid::new_v4().simple().to_string(),
+            generation: generation.checked_add(1).context(message("upgradeStale"))?,
+        };
+        Record {
+            progress: Progress::new(
+                fence,
+                hosts.iter().map(|member| member.id.clone()).collect(),
+            ),
+            version: release.version.clone(),
+            current,
+            manifest: manifest.to_vec(),
+            signature: signature.into(),
+            offline,
+            confirm_local,
+            backup: None,
+            recovery: None,
+            recovery_published: false,
+            baseline_schema: None,
+            migrator: None,
+            hosts,
+            failure: None,
+            abort_requested: false,
+        }
+    };
+    ensure!(
+        record.progress.fence.cluster == node.cluster_id,
+        "{}",
+        message("upgradeStale")
+    );
+    let release = ClusterRelease::from_signed(
+        record.manifest.clone(),
+        record.signature.clone(),
+        Some(&record.version),
+        &record.current,
+    )?;
+    if abort && !record.recovery_published {
+        record.progress.outcome = Some(state::Outcome::Back);
+        save(dir, RECORD, &record)?;
+        print_status(&status(dir)?.unwrap());
+        return Ok(());
+    }
+    if abort {
+        ensure!(
+            !record.progress.writes_allowed,
+            "{}",
+            message("upgradeWritesAllowed")
+        );
+        record.abort_requested = !record.progress.returning;
+    }
+    save(dir, RECORD, &record)?;
+    drop(controller_guard);
+    if record.backup.is_none() {
+        let mut before = BTreeMap::new();
+        for member in &record.hosts {
+            require_quorum(&peers, &node).await?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_secs();
+            let clock = tokio::time::timeout(
+                Duration::from_secs(3),
+                ask_host(
+                    &peers,
+                    &node,
+                    member,
+                    &record.progress.fence,
+                    HostAction::Clock,
+                ),
+            )
+            .await??;
+            let observed = clock.value.as_u64().context(message("upgradeClock"))?;
+            let end = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_secs();
+            ensure!(
+                observed >= now.saturating_sub(30) && observed <= end.saturating_add(30),
+                "{}",
+                message("upgradeClock")
+            );
+            let reply = ask_host(
+                &peers,
+                &node,
+                member,
+                &record.progress.fence,
+                HostAction::Prepare {
+                    manifest: record.manifest.clone(),
+                    signature: record.signature.clone(),
+                    offline: record.offline.clone(),
+                    current: record.current.clone(),
+                },
+            )
+            .await?;
+            before.insert(
+                member.id.clone(),
+                json!({"version":reply.value["version"], "image":reply.value["image"]}),
+            );
+        }
+        let _mutation = mutation(dir)?;
+        {
+            let _controller = current_controller(dir, &record.progress.fence)?;
+            ensure!(
+                target_schema(dir, &node, &release).await?["compatible"] == true,
+                "{}",
+                message("upgradeSchema")
+            );
+            record.backup = Some(
+                backup::prepare_upgrade(
+                    dir,
+                    &record.progress.fence.operation,
+                    record.confirm_local,
+                )
+                .await?,
+            );
+        }
+        record.recovery = Some(json!({
+            "format": 1, "record": record, "members": before,
+            "continue": "ferry cluster upgrade --continue",
+            "return": "ferry cluster upgrade --abort",
+            "restore": "ferry cluster start --restore <backup> --recovery <recovery-file>",
+        }));
+        checkpoint(dir, &record)?;
+    }
+    if !record.recovery_published {
+        require_quorum(&peers, &node).await?;
+        let _mutation = mutation(dir)?;
+        {
+            let _controller = current_controller(dir, &record.progress.fence)?;
+            let backup = record.backup.as_ref().context(message("upgradeNotReady"))?;
+            let recovery = record
+                .recovery
+                .as_ref()
+                .context(message("upgradeNotReady"))?;
+            backup::publish_upgrade_record(dir, backup, &serde_json::to_vec(recovery)?).await?;
+        }
+        record.recovery_published = true;
+        record.recovery = None;
+        checkpoint(dir, &record)?;
+    }
+    for member in &record.hosts {
+        adopt(&peers, &node, member, &record.progress.fence).await?;
+    }
+    if record.abort_requested {
+        require_quorum(&peers, &node).await?;
+        choose_return(dir, &node, &release, &mut record).await?;
+    }
+    while let Some(step) = record.progress.next() {
+        if !record.progress.returning && matches!(step, Step::Freeze(_) | Step::Check) {
+            let current = Store::load(dir)?.context(message("upgradeNotReady"))?.get();
+            ensure!(
+                same_members(&current, &record.hosts),
+                "{}",
+                message("upgradePlanChanged")
+            );
+        }
+        if let Err(error) = require_quorum(&peers, &node).await {
+            record.failure = Some(error.to_string());
+            checkpoint(dir, &record)?;
+            return Err(error);
+        }
+        if step == Step::Migrate && record.baseline_schema.is_none() {
+            let _mutation = mutation(dir)?;
+            drop(current_controller(dir, &record.progress.fence)?);
+            let report = target_schema(dir, &node, &release).await?;
+            record.baseline_schema = Some(serde_json::from_value(report)?);
+        }
+        record.progress.begin(&step);
+        checkpoint(dir, &record)?;
+        match execute(dir, &peers, &node, &mut record, &release, &step).await {
+            Ok(None) => {
+                if !record.progress.returning {
+                    record.failure = None;
+                }
+                record.progress.observed(&step);
+                checkpoint(dir, &record)?;
+            }
+            Ok(Some(reason)) => {
+                record.failure = Some(reason);
+                choose_return(dir, &node, &release, &mut record).await?;
+                checkpoint(dir, &record)?;
+            }
+            Err(error) => {
+                record.failure = Some(format!("{error:#}"));
+                checkpoint(dir, &record)?;
+                return Err(error);
+            }
+        }
+    }
+    print_status(&status(dir)?.unwrap());
+    if !abort && let Some(failure) = record.failure.as_deref() {
+        bail!("{failure}");
+    }
+    Ok(())
+}
+
+async fn choose_return(
+    dir: &Path,
+    node: &Node,
+    release: &ClusterRelease,
+    record: &mut Record,
+) -> anyhow::Result<()> {
+    ensure!(
+        !record.progress.writes_allowed,
+        "{}",
+        message("upgradeWritesAllowed")
+    );
+    if record.progress.returning {
+        return Ok(());
+    }
+    record.abort_requested = true;
+    checkpoint(dir, record)?;
+    let _mutation = mutation(dir)?;
+    let mut restore = record.progress.migration_intended;
+    if restore {
+        {
+            let _controller = current_controller(dir, &record.progress.fence)?;
+            remove_migrator(dir, &release.cluster.server_image, &record.progress.fence).await?;
+        }
+        let host: HostRecord = read(&dir.join(HOST_RECORD))?.context(message("upgradeNotReady"))?;
+        if let Ok(report) = schema_report(dir, node, &host.baseline_image.pinned).await {
+            let ready = report["ready"] == true;
+            let observed: SchemaIdentity = serde_json::from_value(report)?;
+            let compatible = record.baseline_schema.as_ref() == Some(&observed)
+                || (release.cluster.rollback_compatible(&record.current)?
+                    && target_schema(dir, node, release)
+                        .await
+                        .is_ok_and(|report| report["ready"] == true));
+            restore = !(ready && compatible);
+        }
+    }
+    record.progress.abort(restore)?;
+    record.abort_requested = false;
+    checkpoint(dir, record)
+}
+
+async fn remove_migrator(dir: &Path, image: &str, fence: &Fence) -> anyhow::Result<()> {
+    if let Some(found) = inspect("container", MIGRATOR).await? {
+        verify_migrator(dir, image, fence, &found).await?;
+        let id = found["Id"].as_str().context(message("upgradeIdentity"))?;
+        if found["State"]["Running"] == true {
+            docker(&["stop", id], RUN).await?;
+        }
+        docker(&["rm", id], QUICK).await?;
+    }
+    Ok(())
+}
+
+async fn execute(
+    dir: &Path,
+    peers: &Peers,
+    node: &Node,
+    record: &mut Record,
+    release: &ClusterRelease,
+    step: &Step,
+) -> anyhow::Result<Option<String>> {
+    let fence = &record.progress.fence;
+    let backup = record.backup.as_ref().context(message("upgradeNotReady"))?;
+    let returning = record.progress.returning;
+    let action = match step {
+        Step::Freeze(id) => Some((id, HostAction::Freeze)),
+        Step::Drain(id) => Some((id, HostAction::Drain)),
+        Step::Stop(id) => Some((id, HostAction::Stop)),
+        Step::Start(id) => Some((id, HostAction::Start)),
+        Step::Open(id) => Some((id, HostAction::Open { returning })),
+        Step::Release(id) => Some((id, HostAction::Release)),
+        Step::Activate(id) => {
+            if !activate(peers, node, record.member(id)?, fence, HostAction::Activate).await? {
+                return Ok(Some(message("upgradeLauncher").into()));
+            }
+            None
+        }
+        Step::Return(id) => {
+            ensure!(
+                activate(peers, node, record.member(id)?, fence, HostAction::Return).await?,
+                "{}",
+                message("upgradeLauncher")
+            );
+            None
+        }
+        Step::Backup => {
+            let _mutation = mutation(dir)?;
+            let _controller = current_controller(dir, fence)?;
+            backup::make_upgrade(dir, backup).await?;
+            None
+        }
+        Step::Migrate => {
+            let _mutation = mutation(dir)?;
+            return Ok((!migrate(dir, node, release, peers, record).await?)
+                .then(|| message("upgradeSchema").into()));
+        }
+        Step::Restore => {
+            let _mutation = mutation(dir)?;
+            restore_database(dir, node, backup, peers, fence).await?;
+            None
+        }
+        Step::Check => {
+            if record.progress.restore && record.hosts.len() >= 3 {
+                for member in &record.hosts {
+                    drop(current_controller(dir, fence)?);
+                    ask_host(peers, node, member, fence, HostAction::Protect).await?;
+                }
+                let host = Docker::new(dir, &dir.join("sockets"))?;
+                let deadline = tokio::time::Instant::now() + 2 * RUN;
+                loop {
+                    require_quorum(peers, node).await?;
+                    let copies = host.primary_sql("SELECT count(*) FROM pg_stat_replication WHERE state='streaming' AND replay_lsn >= pg_current_wal_flush_lsn()").await?;
+                    if copies.trim().parse::<usize>()? >= 2 {
+                        break;
+                    }
+                    ensure!(
+                        tokio::time::Instant::now() < deadline,
+                        "{}",
+                        message("upgradeProtection")
+                    );
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }
+            for member in &record.hosts {
+                require_quorum(peers, node).await?;
+                let reply =
+                    ask_host(peers, node, member, fence, HostAction::Check { returning }).await?;
+                if !reply.healthy {
+                    let reason = reply.value.as_str().unwrap_or(message("upgradeNotReady"));
+                    ensure!(!returning, "{reason}");
+                    return Ok(Some(reason.into()));
+                }
+            }
+            if !returning {
+                let _mutation = mutation(dir)?;
+                let _controller = current_controller(dir, fence)?;
+                remove_migrator(dir, &release.cluster.server_image, fence).await?;
+            }
+            None
+        }
+        Step::AllowWrites => None,
+    };
+    if let Some((id, action)) = action {
+        drop(current_controller(dir, fence)?);
+        let reply = ask_host(peers, node, record.member(id)?, fence, action).await?;
+        if !reply.healthy {
+            return Ok(Some(
+                reply
+                    .value
+                    .as_str()
+                    .unwrap_or(message("upgradeNotReady"))
+                    .into(),
+            ));
+        }
+    }
+    Ok(None)
+}
+
+async fn restore_database(
+    dir: &Path,
+    node: &Node,
+    backup: &backup::UpgradeBackup,
+    peers: &Peers,
+    fence: &Fence,
+) -> anyhow::Result<()> {
+    let _guard = database_mutation(dir).context(message("upgradeBusy"))?;
+    let _controller = current_controller(dir, fence)?;
+    let old = volumes(dir)?;
+    let name = container::name(database::ROLE);
+    let restored = backup::restore_upgrade(dir, backup).await?;
+    if restored.database == old.database && !database_held(dir) {
+        return Ok(());
+    }
+    require_quorum(peers, node).await?;
+    journal::write(dir, DATABASE_HOLD, b"hold\n")?;
+    if let Some(found) = inspect("container", &name).await? {
+        let expected = inspect("image", database::IMAGE)
+            .await?
+            .context(message("upgradeIdentity"))?;
+        ensure!(
+            found["Config"]["Labels"][container::LABEL_CLUSTER].as_str() == Some(&node.cluster_id)
+                && found["Image"] == expected["Id"]
+                && found["Mounts"]
+                    .as_array()
+                    .is_some_and(|mounts| mounts.iter().any(|mount| {
+                        mount["Name"].as_str() == Some(&old.database)
+                            && mount["Destination"] == "/var/lib/postgresql/data"
+                    })),
+            "{}",
+            message("upgradeIdentity")
+        );
+        let id = found["Id"].as_str().context(message("upgradeIdentity"))?;
+        let host = Docker::new(dir, &dir.join("sockets"))?;
+        if found["State"]["Running"] == true {
+            host.stop(id).await?;
+        }
+        host.remove(id).await?;
+    }
+    save(dir, VOLUMES, &restored)?;
+    erase(dir, DATABASE_HOLD)?;
+    Ok(())
+}
+
+pub(super) async fn peer(
+    mut stream: impl AsyncRead + AsyncWrite + Unpin,
+    store: &Arc<Store>,
+) -> anyhow::Result<()> {
+    let request = tokio::time::timeout(QUICK, read_frame(&mut stream)).await??;
+    let answer = receive(store, request).await;
+    write_frame(&mut stream, &answer).await
+}
+
+async fn read_frame<T: DeserializeOwned>(
+    stream: &mut (impl AsyncRead + Unpin),
+) -> anyhow::Result<T> {
+    let length = stream.read_u32().await? as usize;
+    ensure!(length <= 512 * 1024, "{}", message("upgradeIdentity"));
+    let mut bytes = vec![0; length];
+    stream.read_exact(&mut bytes).await?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+async fn write_frame(
+    stream: &mut (impl AsyncWrite + Unpin),
+    value: &impl Serialize,
+) -> anyhow::Result<()> {
+    let bytes = serde_json::to_vec(value)?;
+    stream.write_u32(bytes.len().try_into()?).await?;
+    stream.write_all(&bytes).await?;
+    stream.flush().await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_migrator_is_reconciled_only_from_a_changed_ready_schema() {
+        let baseline = SchemaIdentity {
+            applied: vec!["old".into()],
+            floor: Some("1.0.0".into()),
+        };
+        let report = |applied: &[&str], floor: &str, ready| json!({"applied": applied, "floor": floor, "ready": ready});
+        assert!(!migration_committed(&report(&["old"], "1.0.0", true), &baseline).unwrap());
+        assert!(!migration_committed(&report(&["old"], "2.0.0", false), &baseline).unwrap());
+        assert!(migration_committed(&report(&["old"], "2.0.0", true), &baseline).unwrap());
+        assert!(migration_committed(&report(&["old", "new"], "1.0.0", true), &baseline).unwrap());
+    }
+
+    #[test]
+    fn the_durable_marker_blocks_ordinary_changes_without_a_running_node() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("sockets")).unwrap();
+        let guard = ordinary(dir.path()).unwrap();
+        assert!(mutation(dir.path()).is_err());
+        drop(guard);
+
+        journal::write(&dir.path().join("sockets"), MARKER, b"held").unwrap();
+        assert!(locked(dir.path()));
+        assert!(entry_closed(dir.path()));
+        assert!(ordinary(dir.path()).is_err());
+        assert!(mutation(dir.path()).is_ok());
+    }
+}

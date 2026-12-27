@@ -106,7 +106,7 @@ pub(super) async fn docker(args: &[impl AsRef<OsStr>], limit: Duration) -> anyho
 
 /// `None` when Docker says that the object does not exist, which is not the
 /// same as Docker not answering.
-async fn inspect(kind: &str, name: &str) -> anyhow::Result<Option<Value>> {
+pub(super) async fn inspect(kind: &str, name: &str) -> anyhow::Result<Option<Value>> {
     let args = [kind, "inspect", "--format", "{{json .}}", name];
     match docker(&args, QUICK).await {
         Ok(text) => Ok(Some(

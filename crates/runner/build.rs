@@ -1,10 +1,10 @@
 fn main() {
     println!("cargo:rerun-if-env-changed=RUNNER_UPDATE_PUBLIC_KEY");
     println!("cargo:rerun-if-changed=../../desktop/tauri.conf.json");
+    let config: serde_json::Value =
+        serde_json::from_str(include_str!("../../desktop/tauri.conf.json"))
+            .expect("desktop release configuration");
     let key = std::env::var("RUNNER_UPDATE_PUBLIC_KEY").unwrap_or_else(|_| {
-        let config: serde_json::Value =
-            serde_json::from_str(include_str!("../../desktop/tauri.conf.json"))
-                .expect("desktop release configuration");
         config["plugins"]["updater"]["pubkey"]
             .as_str()
             .expect("release public key")
@@ -15,6 +15,23 @@ fn main() {
         "invalid release public key"
     );
     println!("cargo:rustc-env=RUNNER_UPDATE_PUBLIC_KEY={key}");
+    let repository = config["plugins"]["release"]["repository"]
+        .as_str()
+        .expect("release repository");
+    assert!(
+        repository.split_once('/').is_some_and(|(owner, name)| {
+            [owner, name].iter().all(|part| {
+                !part.is_empty()
+                    && *part != "."
+                    && *part != ".."
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            })
+        }),
+        "invalid release repository"
+    );
+    println!("cargo:rustc-env=RUNNER_RELEASE_REPOSITORY={repository}");
     println!(
         "cargo:rustc-env=RUNNER_BUILD_TARGET={}",
         std::env::var("TARGET").unwrap()

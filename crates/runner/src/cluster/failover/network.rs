@@ -146,6 +146,8 @@ pub(in crate::cluster) async fn answer(
                 "只有数据库主机可协调 Raft 投票成员移除"
             );
             let _guard = store.raft_membership.lock().await;
+            #[cfg(target_os = "linux")]
+            let _maintenance = crate::cluster::upgrade::ordinary(&store.dir)?;
             super::change_membership(
                 &consensus.raft,
                 &consensus.disk.applied()?,
