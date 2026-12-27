@@ -502,6 +502,51 @@ async fn strict_confirmation_refuses_one_copy_without_replacing_the_old_name() {
 }
 
 #[tokio::test]
+async fn a_departed_host_returns_with_a_fresh_volume_and_keeps_what_exists_nowhere_else() {
+    use crate::entities::cluster_nodes as members;
+    let lab = Lab::new().await;
+    let (db, old) = (&lab.store.db, lab.store.member);
+    file_member(db, old, "server").await;
+    let kept = location("only-here");
+    let payload = Bytes::from_static(b"the last copy");
+    lab.store.put(&kept, payload.into()).await.unwrap();
+    lab.store.node.finish().await.unwrap();
+    let new = Node::start(db.clone(), &(old + 1).to_string())
+        .await
+        .unwrap();
+    let open = || ClusterStore::open(db.clone(), new.clone(), "test", lab.dir.path());
+    let aside = lab.dir.path().join(format!("cluster-files.{old}"));
+
+    assert!(open().await.is_err(), "the volume of an active member");
+    assert!(!aside.exists());
+    members::Entity::update_many()
+        .col_expr(members::Column::State, Expr::value("removed"))
+        .filter(members::Column::Id.eq(old))
+        .exec(db)
+        .await
+        .unwrap();
+    copies::Entity::delete_many()
+        .filter(copies::Column::NodeId.eq(old))
+        .exec(db)
+        .await
+        .unwrap();
+    let store = open().await.unwrap();
+    assert!(aside.join("volume").exists());
+    let path = location("new");
+    store
+        .put(&path, Bytes::from_static(b"works").into())
+        .await
+        .unwrap();
+    open().await.unwrap();
+
+    store.delete(&path).await.unwrap();
+    store.delete(&kept).await.unwrap();
+    store.collect().await.unwrap();
+    new.finish().await.unwrap();
+    members::Entity::delete_by_id(old).exec(db).await.unwrap();
+}
+
+#[tokio::test]
 async fn restart_keeps_only_published_objects_at_each_crash_point() {
     let lab = Lab::new().await;
     let mut store = lab.store.clone();

@@ -1074,9 +1074,13 @@ impl Broker {
                     }),
                     _ = pulse.tick() => {
                         // A blocked consumer can still answer independent probes.
-                        let heartbeat = queued(self.client.request(
-                            subject.to_owned(), Bytes::from_static(&[5]),
-                        )).await?;
+                        let probe = self.client.request(subject.to_owned(), Bytes::from_static(&[5]));
+                        let heartbeat = if closing {
+                            // The other side may have gone already.
+                            tokio::time::timeout(IO_TIMEOUT, probe).await.ok().and_then(|answer| answer.ok()).ok_or_else(unavailable)?
+                        } else {
+                            queued(probe).await?
+                        };
                         if heartbeat.payload.as_ref() != b"ok" { return Err(unavailable()); }
                     }
                 }
@@ -2279,7 +2283,10 @@ mod tests {
         assert!(result.is_err());
         drop(closing);
         let log = String::from_utf8_lossy(&capture.0.lock().unwrap()).into_owned();
-        assert!(!log.contains("WARN"), "normal teardown must not warn: {log}");
+        assert!(
+            !log.contains("WARN"),
+            "normal teardown must not warn: {log}"
+        );
         b.revoke(&sb, "7", Some(&new)).await.unwrap();
         let error = tokio::time::timeout(Duration::from_secs(2), left.recv())
             .await

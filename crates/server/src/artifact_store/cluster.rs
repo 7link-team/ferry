@@ -202,6 +202,7 @@ impl ClusterStore {
         fs::create_dir_all(&root).await?;
         let marker = root.join("volume");
         let prefix = format!("{cluster}/{member}/");
+        Self::set_departed_aside(&db, &root, cluster, member).await?;
         let volume = match fs::read_to_string(&marker).await {
             Ok(marker) => {
                 let volume = marker
@@ -259,6 +260,56 @@ impl ClusterStore {
             #[cfg(test)]
             protected_database: Default::default(),
         })
+    }
+
+    /// A host that was removed and has joined again finds the files of the
+    /// member it used to be. The catalogue no longer knows them.
+    async fn set_departed_aside(
+        db: &DatabaseConnection,
+        root: &FsPath,
+        cluster: &str,
+        member: i64,
+    ) -> anyhow::Result<()> {
+        use crate::entities::cluster_nodes as members;
+        let marker = match fs::read_to_string(root.join("volume")).await {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            marker => marker?,
+        };
+        let departed = marker
+            .strip_prefix(&format!("{cluster}/"))
+            .and_then(|rest| rest.split_once('/'))
+            .and_then(|(id, _)| id.parse::<i64>().ok())
+            .filter(|id| *id != member);
+        let Some(departed) = departed else {
+            return Ok(());
+        };
+        let removed = members::Entity::find_by_id(departed).one(db).await?;
+        if removed.is_none_or(|row| row.state != "removed") {
+            return Ok(());
+        }
+        let aside = root.with_file_name(format!("cluster-files.{departed}"));
+        fs::rename(root, &aside).await?;
+        fs::create_dir_all(root).await?;
+        sync_dir(root.parent().expect("volume path has a parent")).await?;
+        let only_here = objects::Entity::find()
+            .filter(objects::Column::State.eq(READY))
+            .filter(
+                objects::Column::Id.not_in_subquery(
+                    sea_orm::sea_query::Query::select()
+                        .column(copies::Column::ObjectId)
+                        .from(copies::Entity)
+                        .and_where(copies::Column::State.eq(DURABLE))
+                        .to_owned(),
+                ),
+            )
+            .one(db)
+            .await?;
+        if only_here.is_some() {
+            tracing::warn!(path = %aside.display(), "some files have no copy left; those of the departed member are kept");
+        } else {
+            fs::remove_dir_all(&aside).await?;
+        }
+        Ok(())
     }
 
     pub(crate) fn attach_peers(&mut self, peers: Arc<dyn PeerFiles>) {
