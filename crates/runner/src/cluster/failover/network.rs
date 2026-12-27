@@ -39,6 +39,7 @@ pub(super) enum Request {
     Reachable,
     Describe,
     Routing,
+    PrimaryAvailable { epoch: u64 },
     PlanSwitch { epoch: u64, target: u64 },
     Decide(super::Command),
     RetireVoter(u64),
@@ -64,6 +65,7 @@ impl Request {
     fn deadline(&self) -> Duration {
         match self {
             Self::PlanSwitch { .. } => Duration::from_secs(18),
+            Self::Decide(super::Command::EmergencySwitch { .. }) => Duration::from_secs(25),
             _ => DEADLINE,
         }
     }
@@ -77,6 +79,7 @@ impl Request {
             Self::Reachable
             | Self::Describe
             | Self::Routing
+            | Self::PrimaryAvailable { .. }
             | Self::Decide(_)
             | Self::PlanSwitch { .. }
             | Self::RetireVoter(_)
@@ -140,6 +143,13 @@ pub(in crate::cluster) async fn answer(
             let route = store.route.borrow().clone();
             return write(&mut stream, &Reply::Routing(route)).await;
         }
+        if let Request::PrimaryAvailable { epoch } = request {
+            #[cfg(target_os = "linux")]
+            let available = super::postgres::primary_available(store, epoch).await;
+            #[cfg(not(target_os = "linux"))]
+            let available = store.record().epoch == epoch && super::route::ready(store).is_ok();
+            return write(&mut stream, &Reply::Reachable(available)).await;
+        }
         #[cfg(target_os = "linux")]
         if let Request::PlanSwitch { epoch, target } = request {
             super::route::ready(store)?;
@@ -152,44 +162,11 @@ pub(in crate::cluster) async fn answer(
         }
         let consensus = store.consensus().context("本机未参加 Raft 共识组")?;
         if let Request::Decide(command) = request {
-            use super::Command;
-            let id = member.parse()?;
-            let _membership = if matches!(&command, Command::Protect { .. }) {
-                Some(store.raft_membership.lock().await)
-            } else {
-                None
-            };
-            let status = consensus.describe().await?;
-            let record = &status.record;
-            let source = record.replication_source().map(|copy| copy.member_id);
-            let allowed = match &command {
-                Command::Switch { .. } => true,
-                Command::Report { report, .. } => report.progress.copy.member_id == id,
-                Command::Protect { barriers, .. } => {
-                    source == Some(id)
-                        && status.voters.len() == 3
-                        && status.voters.contains(&id)
-                        && barriers
-                            .iter()
-                            .all(|barrier| status.voters.contains(&barrier.standby.copy.member_id))
-                }
-                Command::Activate { .. }
-                | Command::List { .. }
-                | Command::ConfirmWaitSet { .. }
-                | Command::FinishLeaving { .. }
-                | Command::StageReplacement { .. }
-                | Command::Retire { .. }
-                | Command::BeginLeaving { .. }
-                | Command::CancelLeaving { .. }
-                | Command::FinishRetirement { .. } => source == Some(id),
-                Command::Disable { .. } => {
-                    matches!(record.phase, super::state::Phase::Selected(_)) && source == Some(id)
-                }
-                _ => false,
-            };
-            ensure!(allowed, "Raft decision refused for this member");
-            consensus.verify_protection_voters(&command)?;
-            let error = consensus.submit(command).await.err().map(|e| e.to_string());
+            let peers = Peers::new(store.clone());
+            let error = super::decide(&peers, &consensus, member.parse()?, command)
+                .await
+                .err()
+                .map(|e| e.to_string());
             return write(&mut stream, &Reply::Decision(error)).await;
         }
         if matches!(request, Request::Describe) {
@@ -236,7 +213,7 @@ pub(in crate::cluster) async fn answer(
                 .membership()
                 .voter_ids()
                 .any(|id| id == sender);
-            let known_voter = if store.record().protected {
+            let known_voter = if store.record().requires_lease() {
                 store.route.borrow().voters.contains(member)
             } else {
                 super::assigned(&node.members).contains(&sender)
@@ -262,6 +239,7 @@ pub(super) async fn dispatch(raft: &Raft, request: Request) -> anyhow::Result<Re
         Request::Reachable => Reply::Reachable(super::has_quorum(raft).await),
         Request::Describe
         | Request::Routing
+        | Request::PrimaryAvailable { .. }
         | Request::PlanSwitch { .. }
         | Request::Decide(_)
         | Request::RetireVoter(_)

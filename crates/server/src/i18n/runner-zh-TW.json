@@ -1,4 +1,6 @@
 {
+  "runner.upgradePrimaryLost": "主庫無法使用。故障時請手動切換，再到新主庫繼續。",
+  "runner.upgradePrimaryLabel": "主庫機器",
   "runner.upgradeStep_prepare": "檢查機器並儲存復原記錄",
   "runner.upgradeOutcome_continued": "升級完成。",
   "runner.upgradeOutcome_back": "已退回原版本。",

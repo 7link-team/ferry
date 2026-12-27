@@ -700,11 +700,12 @@ pub(super) async fn backup(
     supplied: Option<&Path>,
 ) -> anyhow::Result<String> {
     let store = Store::load(dir)?.context("此主机不是集群节点")?;
-    let _lock = acquire(dir)?;
-    ensure!(
-        !super::upgrade::locked(dir),
-        recovery::message("runner.upgradeBackupBusy")
-    );
+    // The lock of the backup keeps an upgrade from starting; plans, copies and
+    // members must not wait until a long backup is done.
+    let _lock = {
+        let _maintenance = super::upgrade::ordinary_action(dir).await?;
+        acquire(dir)?
+    };
     let mut state = State::load(dir)?;
     let repository = Repository::target(to.unwrap_or(&state.target))?;
     let replacement = supplied.map(credentials).transpose()?;
@@ -718,7 +719,7 @@ pub(super) async fn backup(
         ensure!(supplied.is_none(), "只有 S3 备份需要凭据文件");
         None
     };
-    let files = super::upgrade::volumes(dir)?.files;
+    let files = store.get().data_volume().to_owned();
     let manifest = make_backup(dir, &store, &repository, creds.as_deref(), &files, None).await?;
     if let Some(bytes) = replacement {
         private_file(dir, CREDENTIALS, &bytes)?;
@@ -745,7 +746,6 @@ pub(super) struct UpgradeBackup {
     target: String,
     cluster_id: String,
     image: String,
-    files: String,
     confirm_local: bool,
 }
 
@@ -801,7 +801,6 @@ pub(super) async fn prepare_upgrade(
         target: repository.location(),
         cluster_id: node.cluster_id,
         image: store.image()?.pinned,
-        files: super::upgrade::volumes(dir)?.files,
         confirm_local,
     };
     let host = Docker::new(dir, &dir.join("sockets"))?;
@@ -866,7 +865,7 @@ pub(super) async fn make_upgrade(dir: &Path, backup: &UpgradeBackup) -> anyhow::
         &store,
         &repository,
         creds.as_deref(),
-        &backup.files,
+        node.data_volume(),
         Some(backup),
     )
     .await?;
@@ -921,13 +920,15 @@ async fn make_backup(
     upgrade: Option<&UpgradeBackup>,
 ) -> anyhow::Result<Manifest> {
     let node = store.get();
-    ensure!(
-        store.is_primary(false) && super::failover::route::ready(store).is_ok(),
-        "请在数据库主机上运行备份"
-    );
+    ensure!(store.is_primary(false), "请在数据库主机上运行备份");
     ensure!(!isolating(dir)?, "恢复隔离期间不能备份");
     let sockets = dir.join("sockets");
     let host = Docker::new(dir, &sockets)?;
+    let sockets = if upgrade.is_some() {
+        sockets.join(super::upgrade::ADMIN_SOCKET)
+    } else {
+        sockets
+    };
     ensure!(
         host.volume(files).await?.flatten().as_deref() == Some(node.cluster_id.as_str()),
         "缺少本集群的文件卷"
@@ -1303,7 +1304,7 @@ pub(super) async fn restore_upgrade(
         );
     }
     ensure!(
-        host.volume(&backup.files).await?.flatten().as_deref() == Some(&node.cluster_id),
+        host.volume(node.data_volume()).await?.flatten().as_deref() == Some(&node.cluster_id),
         recovery::message("runner.upgradeBackupIdentity")
     );
     let result = async {
@@ -1329,7 +1330,7 @@ pub(super) async fn restore_upgrade(
             .position(|arg| arg == "--entrypoint")
             .context("backup entrypoint")?;
         let mut old_files = Vec::new();
-        volume(&mut old_files, &backup.files, "/old-data", true);
+        volume(&mut old_files, node.data_volume(), "/old-data", true);
         args.splice(image..image, old_files);
         args.extend(command(&["--preserve-cluster", "--node-id", &node.id]));
         let restored: Manifest = serde_json::from_str(&docker(&args, LONG).await?)?;
@@ -1388,6 +1389,9 @@ fi
 }
 
 async fn drill(dir: &Path, store: &Store) -> anyhow::Result<()> {
+    if super::upgrade::ensure_open(dir).is_err() {
+        return Ok(());
+    }
     let _lock = acquire(dir)?;
     let mut state = State::load(dir)?;
     if !store.is_primary(false)
@@ -1841,7 +1845,6 @@ mod tests {
             target: "s3://backup-bucket/".into(),
             cluster_id: "abc".into(),
             image: "test-image".into(),
-            files: node::DATA_VOLUME.into(),
             confirm_local: false,
         };
         let mut manifest = Manifest {

@@ -312,12 +312,14 @@ pub(super) async fn relay(
     mut client: impl AsyncRead + AsyncWrite + Unpin,
     mut gate: Gate,
     _store: &Store,
+    _maintenance: bool,
 ) -> anyhow::Result<()> {
+    ready(_store, _maintenance)?;
     let address = (*gate.borrow_and_update()).context("数据库尚未开放")?;
     #[cfg(target_os = "linux")]
     let lease = {
         let record = _store.record();
-        record.protected.then_some(record.epoch)
+        record.requires_lease().then_some(record.epoch)
     };
     let copying = async {
         let startup = application_startup(&mut client).await?;
@@ -340,8 +342,18 @@ pub(super) async fn relay(
     tokio::select! {
         biased;
         _ = gate.changed() => Ok(()),
+        () = wait_sql_closed(_store), if !_maintenance => Ok(()),
         result = copying => result,
     }
+}
+
+async fn wait_sql_closed(_store: &Store) {
+    #[cfg(target_os = "linux")]
+    while !super::upgrade::sql_closed(&_store.dir) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    #[cfg(not(target_os = "linux"))]
+    std::future::pending::<()>().await;
 }
 
 #[cfg(target_os = "linux")]
@@ -456,6 +468,16 @@ mod startup_tests {
 #[derive(Clone)]
 pub(super) enum Source {
     Routed(Gate, Arc<Peers>),
+    #[cfg(target_os = "linux")]
+    Admin(Gate, Arc<Peers>),
+    #[cfg(target_os = "linux")]
+    Maintenance(Gate, Arc<Peers>),
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub(super) struct RouteRequest {
+    pub generation: Option<String>,
+    pub maintenance: bool,
 }
 
 impl Source {
@@ -463,29 +485,58 @@ impl Source {
         &self,
         mut client: impl AsyncRead + AsyncWrite + Unpin,
     ) -> anyhow::Result<()> {
-        match self {
-            Self::Routed(gate, peers) => {
+        let (gate, peers, maintenance) = match self {
+            Self::Routed(gate, peers) => (gate, peers, false),
+            #[cfg(target_os = "linux")]
+            Self::Admin(gate, peers) => {
                 let store = peers.store();
-                super::failover::route::ready(store)?;
-                if store.is_primary(false) {
-                    return relay(client, gate.clone(), store).await;
-                }
-                let mut route = store.route.subscribe();
-                let current = route.borrow_and_update().generation.clone();
-                let copying = async {
-                    let mut database = peers.dial(Purpose::Database).await?;
-                    super::join::write(&mut database, &current).await?;
-                    tokio::io::copy_bidirectional(&mut client, &mut database).await?;
-                    anyhow::Ok(())
-                };
-                tokio::select! {
-                    biased;
-                    _ = route.wait_for(|route| route.generation != current) => Ok(()),
-                    result = copying => result,
-                }
+                ensure!(
+                    store.is_primary(false),
+                    "{}",
+                    super::upgrade::message("upgradePrimaryLost")
+                );
+                return relay(client, gate.clone(), store, true).await;
             }
+            #[cfg(target_os = "linux")]
+            Self::Maintenance(gate, peers) => (gate, peers, true),
+        };
+        let store = peers.store();
+        ready(store, maintenance)?;
+        if store.is_primary(false) {
+            return relay(client, gate.clone(), store, maintenance).await;
+        }
+        let mut route = store.route.subscribe();
+        let generation = route.borrow_and_update().generation.clone();
+        let request = RouteRequest {
+            generation,
+            maintenance,
+        };
+        let copying = async {
+            let mut database = peers.dial(Purpose::Database).await?;
+            super::join::write(&mut database, &request).await?;
+            tokio::io::copy_bidirectional(&mut client, &mut database).await?;
+            anyhow::Ok(())
+        };
+        tokio::select! {
+            biased;
+            _ = route.wait_for(|route| route.generation != request.generation) => Ok(()),
+            result = copying => result,
         }
     }
+}
+
+pub(super) fn ready(store: &Store, maintenance: bool) -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    if maintenance {
+        return super::failover::route::ready_admin(store);
+    } else {
+        ensure!(
+            !super::upgrade::sql_closed(&store.dir),
+            "{}",
+            super::upgrade::message("upgradeBusy")
+        );
+    }
+    super::failover::route::ready(store)
 }
 
 /// Listens where the server's container has its database socket. A file

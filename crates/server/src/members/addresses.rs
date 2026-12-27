@@ -135,6 +135,7 @@ pub(super) async fn command(
     _: NodeProgram,
     Json(proof): Json<SignedCall>,
 ) -> Result<Json<AddressReply>> {
+    super::ensure_membership_open(&s)?;
     let tx = s.db.begin().await?;
     let info = known(lock(&tx).await?)?;
     let mut node = authenticate_call(&tx, ADDRESSES, &proof).await?;

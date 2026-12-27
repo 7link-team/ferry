@@ -1,4 +1,6 @@
 {
+  "runner.upgradePrimaryLost": "プライマリーデータベースを利用できません。障害時は手動で切り替え、新しいプライマリーで再開してください。",
+  "runner.upgradePrimaryLabel": "プライマリーデータベースのホスト",
   "runner.upgradeStep_prepare": "ホストを確認して復旧記録を保存",
   "runner.upgradeOutcome_continued": "アップグレードが完了しました。",
   "runner.upgradeOutcome_back": "以前のバージョンに戻しました。",

@@ -1,5 +1,6 @@
 use super::{
-    AUTOMATIC_SWITCH, Command, CopyId, Phase, Position, Promotion, Record, Status, confirmed,
+    AUTOMATIC_SWITCH, Command, CopyId, MaintenanceFence, Network, Phase, Position, Promotion,
+    Record, Reply, Request, Status, confirmed,
     route::{self, Route},
     state::{Barrier, Progress, Report},
     submit,
@@ -8,10 +9,11 @@ use crate::cluster::{
     channel::Peers,
     container,
     database::{self, Database},
-    host::{Docker, Host, docker, postgres_sql},
+    host::{Docker, Host, docker, inspect, postgres_sql},
     journal::Volume,
     node::{Health, Store},
     replica::{self, Primary},
+    upgrade,
 };
 use anyhow::{Context, ensure};
 use ferry_protocol::cluster::members::MemberRole;
@@ -20,7 +22,7 @@ use tokio::sync::watch;
 
 const TICK: Duration = Duration::from_millis(100);
 const RENEW: Duration = Duration::from_secs(2);
-const LEASE: Duration = Duration::from_secs(10);
+pub(super) const LEASE: Duration = Duration::from_secs(10);
 const QUERY: Duration = Duration::from_secs(5);
 const REPORT_WINDOW: Duration = Duration::from_secs(15);
 const PRIMARY_LSN: &str = "SELECT pg_current_wal_flush_lsn();";
@@ -87,12 +89,183 @@ fn automatic_due(enabled: bool, last_grant: Duration, now: Duration) -> bool {
             .is_some_and(|elapsed| elapsed >= REPORT_WINDOW)
 }
 
+pub(super) async fn primary_available(store: &Store, epoch: u64) -> bool {
+    if store.record().epoch != epoch || !store.is_primary(false) {
+        return false;
+    }
+    if upgrade::database_held(&store.dir) {
+        return true;
+    }
+    let name = container::name(database::ROLE);
+    matches!(
+        tokio::time::timeout(TICK * 10, postgres_sql(&name, "SELECT 1;")).await,
+        Ok(Ok(_))
+    )
+}
+
+pub(super) async fn wait_primary_lost(
+    peers: &Arc<Peers>,
+    primary: &CopyId,
+    epoch: u64,
+) -> anyhow::Result<()> {
+    let network = Network::member(peers);
+    let since = tokio::time::Instant::now();
+    loop {
+        let available = if peers.store().get().id.parse() == Ok(primary.member_id) {
+            primary_available(peers.store(), epoch).await
+        } else {
+            matches!(
+                network
+                    .send(primary.member_id, Request::PrimaryAvailable { epoch })
+                    .await,
+                Ok(Reply::Reachable(true))
+            )
+        };
+        ensure!(!available, "{}", upgrade::message("upgradeBusy"));
+        if since.elapsed() >= LEASE {
+            return Ok(());
+        }
+        tokio::time::sleep(RENEW).await;
+    }
+}
+
+pub(in crate::cluster) async fn restore(
+    store: &Arc<Store>,
+    fence: MaintenanceFence,
+    volumes: upgrade::Volumes,
+) -> anyhow::Result<()> {
+    let peers = Peers::new(store.clone());
+    let dir = &store.dir;
+    let _mutation = tokio::time::timeout(QUERY, async {
+        loop {
+            if let Ok(guard) = upgrade::database_mutation(dir) {
+                break guard;
+            }
+            tokio::time::sleep(TICK).await;
+        }
+    })
+    .await
+    .context(upgrade::message("upgradeBusy"))?;
+    let node = store.get();
+    let status = confirmed(&peers).await?;
+    let record = &status.record;
+    let restored = CopyId {
+        member_id: node.id.parse()?,
+        replica_id: volumes.database.clone(),
+    };
+    let held = record
+        .maintenance
+        .as_ref()
+        .context(upgrade::message("upgradeStale"))?;
+    ensure!(
+        held.fence == fence
+            && !held.writes_allowed
+            && record.active_copy() == Some(&held.primary)
+            && held.primary.member_id == restored.member_id
+            && held.restored.as_ref().is_none_or(|copy| copy == &restored)
+            && upgrade::sql_closed(dir),
+        "{}",
+        upgrade::message("upgradeStale")
+    );
+    if node.database_volume() == volumes.database && node.data_volume() == volumes.files {
+        ensure!(
+            held.restored.as_ref() == Some(&restored),
+            "{}",
+            upgrade::message("upgradeIdentity")
+        );
+    } else {
+        let host = Docker::new(&dir.join("database"), &dir.join("sockets"))?;
+        for volume in [&volumes.database, &volumes.files] {
+            ensure!(
+                host.volume(volume).await?.flatten().as_deref() == Some(&node.cluster_id),
+                "{}",
+                upgrade::message("upgradeIdentity")
+            );
+        }
+        let name = container::name(database::ROLE);
+        upgrade::hold_database(dir, true)?;
+        store.database_authority.send_replace(None);
+        if let Some(found) = inspect("container", &name).await? {
+            let image = inspect("image", database::IMAGE)
+                .await?
+                .context(upgrade::message("upgradeIdentity"))?;
+            ensure!(
+                found["Config"]["Labels"][container::LABEL_CLUSTER].as_str()
+                    == Some(&node.cluster_id)
+                    && found["Image"] == image["Id"]
+                    && found["Mounts"]
+                        .as_array()
+                        .is_some_and(|mounts| mounts.iter().any(|mount| {
+                            mount["Name"].as_str() == Some(node.database_volume())
+                                && mount["Destination"] == "/var/lib/postgresql/data"
+                        })),
+                "{}",
+                upgrade::message("upgradeIdentity")
+            );
+            route::publish(
+                store,
+                &dir.join("sockets"),
+                Route::from_status(&status, None),
+            )?;
+            host.fence(&name).await?;
+            host.remove(&name).await?;
+        }
+        if held.restored.is_none() {
+            submit(
+                &peers,
+                &status,
+                Command::Restore {
+                    epoch: record.epoch,
+                    fence,
+                    restored: restored.clone(),
+                },
+            )
+            .await?;
+        }
+        let record = confirmed(&peers).await?.record;
+        ensure!(
+            record.active_copy() == Some(&restored),
+            "{}",
+            upgrade::message("upgradeStale")
+        );
+        store.update(|node| {
+            node.protection_intent = true;
+            node.protected_record = Some(record.clone());
+            node.database = Some(Volume::Established);
+            node.database_volume = Some(volumes.database);
+            node.data_volume = Some(volumes.files);
+            node.promotion = None;
+            node.replicas.clear_grants();
+        })?;
+        store.decision.send_replace(record);
+    }
+    upgrade::hold_database(dir, false)?;
+    drop(_mutation);
+    store.protect_wake.notify_one();
+    tokio::time::timeout(Duration::from_secs(25), async {
+        loop {
+            if route::ready_admin(store).is_ok() {
+                return;
+            }
+            tokio::time::sleep(TICK).await;
+        }
+    })
+    .await
+    .context(upgrade::message("upgradePrimaryLost"))?;
+    Ok(())
+}
+
 pub(in crate::cluster) async fn protect(peers: &Arc<Peers>) -> anyhow::Result<()> {
     let store = peers.store();
     let status = confirmed(peers).await?;
     if status.record.protected {
         return Ok(());
     }
+    ensure!(
+        status.record.maintenance.is_none(),
+        "{}",
+        upgrade::message("upgradeBusy")
+    );
     ensure!(
         store.is_primary(false) && status.voters.len() == 3,
         "{}",
@@ -123,6 +296,11 @@ pub(in crate::cluster) struct PlannedSwitch {
 }
 
 pub(super) async fn plan_switch(store: &Store, epoch: u64, target: u64) -> anyhow::Result<()> {
+    ensure!(
+        store.record().maintenance.is_none(),
+        "{}",
+        upgrade::message("upgradeBusy")
+    );
     let mut pending = store.planned_switch.lock().await;
     ensure!(
         pending.is_none(),
@@ -162,7 +340,9 @@ impl Actuator {
                 .send_if_modified(|gate| gate.take().is_some());
         }
         let mut route = Route::from_status(status, None);
-        route.protected |= self.store().get().protection_intent;
+        if !status.record.requires_lease() {
+            route.protected |= self.store().get().protection_intent;
+        }
         if let Err(error) = route::publish(self.store(), &self.sockets, route) {
             tracing::error!(%error, "Database route could not be closed");
         }
@@ -176,6 +356,10 @@ impl Actuator {
     }
 
     async fn stop(&self) -> anyhow::Result<()> {
+        let _guard = upgrade::database_mutation(&self.store().dir)?;
+        if upgrade::database_held(&self.store().dir) {
+            return Ok(());
+        }
         let name = container::name(database::ROLE);
         self.stop_container(&name).await
     }
@@ -216,10 +400,11 @@ impl Actuator {
                 let sent = clock()?;
                 let status = confirmed(&self.peers).await?;
                 let record = &status.record;
-                if record.protected
+                if record.requires_lease()
                     && record.phase == Phase::Active
                     && self.store().is_primary(false)
                     && self.replication.borrow().is_some()
+                    && !upgrade::database_held(&self.store().dir)
                 {
                     self.host.primary_sql("SELECT 1;").await?;
                 }
@@ -234,14 +419,18 @@ impl Actuator {
                     .active_copy()
                     .is_some_and(|copy| self.store().get().id.parse() == Ok(copy.member_id));
                 self.store().database_authority.send_replace(
-                    (record.protected && local_primary).then_some((record.epoch, grant.sent)),
+                    (record.requires_lease()
+                        && local_primary
+                        && !upgrade::database_held(&self.store().dir))
+                    .then_some((record.epoch, grant.sent)),
                 );
                 result.send_replace(Some(grant));
             }
             if let Ok(now) = clock()
+                && self.store().record().maintenance.is_none()
                 && automatic_due(AUTOMATIC_SWITCH, last_primary_grant, now)
             {
-                let _ = super::switch(&self.peers, None).await;
+                let _ = super::switch_inner(&self.peers, None, false).await;
             }
         }
     }
@@ -253,7 +442,8 @@ impl Actuator {
         }
         let heartbeat = async {
             loop {
-                if self.store().record().protected && self.sql.borrow().is_some() {
+                let record = self.store().record();
+                if record.protected && record.maintenance.is_none() && self.sql.borrow().is_some() {
                     let _ = self.host.primary_sql(PROBE_WRITE).await;
                 }
                 tokio::time::sleep(RENEW).await;
@@ -266,7 +456,7 @@ impl Actuator {
             loop {
                 let node = self.store().get();
                 let record = self.store().record();
-                let lease_required = node.protection_intent || record.protected;
+                let lease_required = node.protection_intent || record.requires_lease();
                 let grant = grants
                     .borrow_and_update()
                     .clone()
@@ -287,7 +477,7 @@ impl Actuator {
                     && (!lease_required
                         || (grant.is_some()
                             && own_source
-                            && (!record.protected || status.record.protected)
+                            && (!record.requires_lease() || status.record.requires_lease())
                             && record.epoch <= status.record.epoch
                             && (record.epoch < status.record.epoch
                                 || record.phase == status.record.phase)));
@@ -305,7 +495,9 @@ impl Actuator {
                     promotion_failed_since = None;
                 }
 
-                if !authorized || (!legacy && !own_source) {
+                if upgrade::database_held(&self.store().dir) {
+                    self.close(&status, true);
+                } else if !authorized || (!legacy && !own_source) {
                     let listening =
                         self.sql.borrow().is_some() || self.replication.borrow().is_some();
                     if listening {
@@ -320,8 +512,8 @@ impl Actuator {
                     if let Err(error) = self.stop_unadopted_promotion(&node).await {
                         tracing::warn!(%error, "Interrupted promotion stop pending");
                     }
-                    if record.protected && !self.store().is_primary(false) {
-                        let next = if route::ready(self.store()).is_ok() {
+                    if record.requires_lease() && !self.store().is_primary(false) {
+                        let next = if route::ready_admin(self.store()).is_ok() {
                             Health::Ready
                         } else {
                             Health::Waiting(
@@ -352,7 +544,9 @@ impl Actuator {
                             tokio::time::sleep(TICK).await;
                             let current = self.store().record();
                             if current.epoch > status.record.epoch
-                                || (current.protected && current.phase != status.record.phase)
+                                || (current.requires_lease()
+                                    && current.phase != status.record.phase)
+                                || upgrade::database_held(&self.store().dir)
                                 || self.store().get().removed
                                 || self.peers.removed()
                                 || (!legacy
@@ -401,11 +595,30 @@ impl Actuator {
     async fn step(&self, status: &Status, legacy: bool) -> anyhow::Result<()> {
         let record = &status.record;
         let store = self.store();
-        let address = if let Phase::Selected(candidate) = &record.phase {
-            self.close(status, false);
-            tokio::time::timeout(REPORT_WINDOW, self.start_selected(status, candidate)).await??
-        } else {
-            self.start_database(status).await?
+        let address = {
+            let _mutation = upgrade::database_mutation(&store.dir)?;
+            ensure!(
+                !upgrade::database_held(&store.dir),
+                "{}",
+                upgrade::message("upgradeBusy")
+            );
+            if let Phase::Selected(candidate) = &record.phase {
+                self.close(status, false);
+                tokio::time::timeout(REPORT_WINDOW, self.start_selected(status, candidate))
+                    .await??
+            } else {
+                if let Some(restored) = record
+                    .maintenance
+                    .as_ref()
+                    .and_then(|held| held.restored.as_ref())
+                    && record.active_copy() == Some(restored)
+                    && store.get().database_volume() != restored.replica_id
+                {
+                    self.close(status, true);
+                    anyhow::bail!("{}", upgrade::message("upgradeIdentity"));
+                }
+                self.start_database(status).await?
+            }
         };
         self.replication.send_if_modified(|gate| {
             if *gate == Some(address) {
@@ -415,8 +628,11 @@ impl Actuator {
             true
         });
         if !record.protected {
-            if legacy && !store.get().protection_intent {
+            if record.requires_lease() || (legacy && !store.get().protection_intent) {
                 self.open(status, address)?;
+            }
+            if upgrade::replicas_frozen(&store.dir) {
+                return Ok(());
             }
             let request = store.protect.lock().await.take();
             if request.is_some() || store.get().protection_intent {
@@ -506,7 +722,9 @@ impl Actuator {
                 } else {
                     self.open(status, address)?;
                 }
-                self.stage_followers(status, primary, streaming).await?;
+                if record.maintenance.is_none() && !upgrade::replicas_frozen(&store.dir) {
+                    self.stage_followers(status, primary, streaming).await?;
+                }
             }
             _ => {}
         }
@@ -555,7 +773,13 @@ impl Actuator {
     }
 
     async fn planned_switch(&self, status: &Status, switch: &PlannedSwitch) -> anyhow::Result<()> {
+        let _maintenance = upgrade::ordinary_action(&self.store().dir).await?;
         let record = &status.record;
+        ensure!(
+            record.maintenance.is_none(),
+            "{}",
+            upgrade::message("upgradeBusy")
+        );
         let primary = record.active_copy().context("Database authority missing")?;
         ensure!(
             switch.epoch == record.epoch,
@@ -682,8 +906,14 @@ impl Actuator {
     }
 
     fn open(&self, status: &Status, address: SocketAddr) -> anyhow::Result<()> {
+        let _mutation = upgrade::database_mutation(&self.store().dir)?;
+        ensure!(
+            !upgrade::database_held(&self.store().dir),
+            "{}",
+            upgrade::message("upgradeBusy")
+        );
         let previous = self.store().route.borrow().generation.clone();
-        let opening = self.sql.borrow().is_none();
+        let opening = previous.is_none() || *self.sql.borrow() != Some(address);
         let generation = if opening {
             Some(uuid::Uuid::new_v4().simple().to_string())
         } else {
@@ -754,8 +984,10 @@ impl Actuator {
             );
             self.store().update(|node| node.protection_intent = true)?;
         }
-        self.close(status, false);
-        self.drain_clients().await?;
+        if !record.requires_lease() {
+            self.close(status, false);
+            self.drain_clients().await?;
+        }
         self.host
             .primary_sql(
                 "
@@ -1383,6 +1615,71 @@ mod tests {
             assert!(!world.containers[&standby].0.running);
         });
         Ok(effects)
+    }
+
+    #[test]
+    fn restored_primary_keeps_an_admin_only_lease_until_reprotected() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let authority = create_authority("c-1")?;
+        let node = node_tests::node(
+            &authority,
+            "2",
+            MemberRole::Server,
+            "127.0.0.1:7443".parse()?,
+        );
+        let store = Store::create(dir.path(), node)?;
+        let primary = CopyId {
+            member_id: 2,
+            replica_id: "original".into(),
+        };
+        let restored = CopyId {
+            member_id: 2,
+            replica_id: "restored".into(),
+        };
+        let fence = MaintenanceFence {
+            operation: "upgrade".into(),
+            generation: 1,
+        };
+        let mut record = Record::default();
+        record
+            .apply(Command::Mirror {
+                primary: primary.clone(),
+            })
+            .unwrap();
+        record.protected = true;
+        record
+            .apply(Command::BeginMaintenance {
+                epoch: 1,
+                primary,
+                fence: fence.clone(),
+                checkpoint: "checkpoint".into(),
+            })
+            .unwrap();
+        record
+            .apply(Command::Restore {
+                epoch: 1,
+                fence,
+                restored,
+            })
+            .unwrap();
+
+        let status = Status {
+            record,
+            ..Status::default()
+        };
+        let route = Route::from_status(&status, Some("admin".into()));
+        assert!(route.maintenance);
+        assert!(!route.protected);
+        assert_eq!(route.primary.as_deref(), Some("2"));
+        store.route.send_replace(route);
+        store.decision.send_replace(status.record);
+        assert!(route::ready_admin(&store).is_err());
+        store.database_authority.send_replace(Some((2, clock()?)));
+        assert!(route::ready_admin(&store).is_ok());
+        assert!(route::ready(&store).is_err());
+        upgrade::hold_database(dir.path(), true)?;
+        assert!(route::ready_admin(&store).is_err());
+        Ok(())
     }
 
     #[tokio::test]

@@ -372,14 +372,19 @@ async fn main() -> anyhow::Result<()> {
         .map_err(|_| anyhow::anyhow!("该数据目录已有服务运行，不能重复启动。"))?;
 
     let instance_id = instance_id(&cfg.data_dir)?;
-    let mut db = connect(&cfg).await?;
-    let _database_in_use = schema::start(&db, cfg.cluster_managed).await?;
     let maintenance_fence = cluster_maintenance::Fence::managed(cfg.cluster_managed);
     if maintenance_fence.closed() {
+        if let Ok(url) = std::env::var("FERRY_CLUSTER_MAINTENANCE_DATABASE_URL") {
+            cfg.database_url = Some(url);
+        }
+        let db = connect(&cfg).await?;
+        let _database_in_use = schema::start(&db, cfg.cluster_managed).await?;
         let _vault = vault::Vault::open(&cfg.data_dir, cfg.server_mode)?;
         let listener = tokio::net::TcpListener::bind(cfg.bind).await?;
         return cluster_maintenance::serve(db, listener, cfg.cluster_member.as_deref()).await;
     }
+    let mut db = connect(&cfg).await?;
+    let _database_in_use = schema::start(&db, cfg.cluster_managed).await?;
     maintenance_fence.bound_drain();
     let restore_mark = if cfg.cluster_link.is_some() || cfg.restore_isolated {
         restore::state(&db).await?

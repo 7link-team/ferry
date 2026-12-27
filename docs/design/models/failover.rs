@@ -7,6 +7,8 @@
 //! Checked: every acknowledged write stays on two listed copies, less the ones
 //! destroyed; the primary has all of them, whoever acknowledged and however
 //! late; and from every state the survivors get back to an open primary.
+//! The maintenance restore check explores which standby acknowledged the write,
+//! which copy rebuilds first, and a restart during the rebuild of each copy.
 //!   rustc -O failover.rs && ./failover [rule-to-break] [writes crashes epochs losses]
 //! With a rule broken it must find a violation; otherwise the model proves nothing.
 use std::collections::hash_map::DefaultHasher;
@@ -17,8 +19,8 @@ use std::hash::{Hash, Hasher};
 /// never compare content: they compare lineage records and positions.
 const MARK: u8 = 100;
 type Wal = Vec<u8>;
-/// Durable beside the data: each promotion's epoch and the position it forked at.
-type Line = Vec<(u8, u8)>;
+/// Durable beside the data: (epoch, fork position, restored history root).
+type Line = Vec<(u8, u8, bool)>;
 
 #[derive(Clone, PartialEq, Eq, Hash, Default, Debug)]
 struct Node {
@@ -85,8 +87,11 @@ impl Rules<'_> {
             return Self::timeline(&a.wal) <= Self::timeline(&b.wal) && a.wal.len() <= b.wal.len();
         }
         let k = a.line.len();
-        let fork = b.line.get(k).map_or(b.wal.len(), |(_, at)| *at as usize);
-        b.line.starts_with(&a.line) && a.wal.len() <= fork
+        b.line.starts_with(&a.line)
+            && b.line
+                .get(k)
+                .is_none_or(|(_, at, restored)| !restored && a.wal.len() <= *at as usize)
+            && a.wal.len() <= b.wal.len()
     }
     fn covers(&self, a: &Node, b: &Node) -> bool {
         a.wal.len() == b.wal.len() && (self.without("lineage") || a.line == b.line)
@@ -245,7 +250,7 @@ fn next(s: &State, r: &Rules, max: Bounds) -> Vec<(String, bool, State)> {
                 (t.n[i].primary, t.n[i].follows) = (t.n[i].grant, 0)
             });
         }
-        let recorded = n.line.last().is_some_and(|(epoch, _)| *epoch == n.told);
+        let recorded = n.line.last().is_some_and(|(epoch, _, _)| *epoch == n.told);
         let chosen = n.id > 0 && n.told > n.refused && n.told > n.grant;
         let late = r.without("record-before-promotion");
         if chosen && !recorded && (n.primary == n.told) == late && (late || n.primary == 0) {
@@ -256,7 +261,7 @@ fn next(s: &State, r: &Rules, max: Bounds) -> Vec<(String, bool, State)> {
                     .iter()
                     .position(|e| *e == MARK + k.told)
                     .unwrap_or(k.wal.len());
-                k.line.push((k.told, at as u8));
+                k.line.push((k.told, at as u8, false));
             });
         }
         if chosen && n.primary == 0 && (recorded || late) {
@@ -505,6 +510,115 @@ fn wrong(s: &State) -> Option<String> {
     }
     None
 }
+
+fn maintenance_restore(start: &State, rules: &Rules) -> Result<(), String> {
+    let primary = 1;
+    let peers = [0, 2];
+    for acknowledged_by in peers {
+        for rebuild_order in [peers, [peers[1], peers[0]]] {
+            for restarted in 0..=3 {
+                let mut s = start.clone();
+                s.epoch = 2;
+                s.primary = primary;
+                for (i, node) in s.n.iter_mut().enumerate() {
+                    node.line = vec![(2, 0, false)];
+                    node.primary = if i == primary { 2 } else { 0 };
+                    node.follows = if i == primary { 0 } else { 2 };
+                    node.open = i == primary;
+                    if i == primary || i == acknowledged_by {
+                        node.wal.push(1);
+                    }
+                }
+                s.acked = vec![1];
+                if let Some(error) = wrong(&s) {
+                    return Err(error);
+                }
+                s.n[primary].open = false;
+                let backup = if rules.without("restore-backup") {
+                    Vec::new()
+                } else {
+                    s.n[primary].wal.clone()
+                };
+                // The maintenance admin commit does not acknowledge a client write.
+                for i in [primary, acknowledged_by] {
+                    s.n[i].wal.push(2);
+                }
+                if rules.without("restore-before-writes") {
+                    s.acked.push(2);
+                }
+                s.epoch += 1;
+                s.listed = [0, 4, 0];
+                let p = &mut s.n[primary];
+                p.old = Some((p.id, p.wal.clone(), p.line.clone()));
+                (p.id, p.wal, p.line, p.primary) = (4, backup, vec![(s.epoch, 0, true)], s.epoch);
+                let source = p.clone();
+                if !s.acked.iter().all(|e| source.wal.contains(e)) {
+                    return Err("restored primary lost an acknowledged write".into());
+                }
+                let check_retained = |state: &State| {
+                    state.acked.iter().all(|e| {
+                        state
+                            .n
+                            .iter()
+                            .filter(|node| {
+                                node.wal.contains(e)
+                                    || node.old.as_ref().is_some_and(|(_, wal, _)| wal.contains(e))
+                            })
+                            .count()
+                            >= 2
+                    })
+                };
+                for (index, i) in rebuild_order.into_iter().enumerate() {
+                    let node = &mut s.n[i];
+                    if rules.continues(node, &source) {
+                        return Err(
+                            "a copy from before the restore can follow the new history".into()
+                        );
+                    }
+                    if !rules.without("restore-retain") {
+                        node.old = Some((node.id, node.wal.clone(), node.line.clone()));
+                    }
+                    (node.id, node.wal, node.line, node.follows) =
+                        (5 + index as u8, Vec::new(), source.line.clone(), 0);
+                    if !check_retained(&s) {
+                        return Err(
+                            "a rebuild discarded the old copy before the new copy streamed".into(),
+                        );
+                    }
+                    if rules.without("restore-protect") && index == 0 {
+                        return Err("protection enabled without two streaming copies".into());
+                    }
+                    let node = &mut s.n[i];
+                    if i == restarted {
+                        node.up = false;
+                        node.up = true;
+                    }
+                    node.wal.clone_from(&source.wal);
+                    node.follows = s.epoch;
+                }
+                if primary == restarted {
+                    s.n[primary].primary = 0;
+                    s.n[primary].primary = s.epoch;
+                }
+                if !peers
+                    .iter()
+                    .all(|&i| s.n[i].follows == s.epoch && rules.covers(&source, &s.n[i]))
+                {
+                    return Err("protection enabled without two streaming copies".into());
+                }
+                for i in 0..3 {
+                    s.listed[i] = s.n[i].id;
+                    s.n[i].old = None;
+                }
+                if let Some(error) = wrong(&s) {
+                    return Err(error);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn key(s: &State) -> u128 {
     let one = |salt: u64| {
         let mut h = DefaultHasher::new();
@@ -556,6 +670,10 @@ fn main() {
         crashes: 0,
         losses: 0,
     };
+    if let Err(error) = maintenance_restore(&start, &rules) {
+        println!("VIOLATION [{broken}] during maintenance restore: {error}");
+        std::process::exit(1);
+    }
     let mut ids = HashMap::from([(key(&start), 0u32)]);
     let mut from: Vec<(u32, String)> = vec![(0, "start".into())];
     let mut edges: Vec<(u32, u32)> = vec![]; // steps that are not failures
@@ -637,6 +755,10 @@ fn main() {
         );
         std::process::exit(1);
     }
-    println!("OK: {} states ({} checked for recovery); no acknowledged write lost, two copies less the destroyed ones, service can always return", ids.len(), room.iter().filter(|r| **r).count());
+    println!(
+        "OK: {} states ({} checked for recovery); no acknowledged write lost, two copies less the destroyed ones, service can always return",
+        ids.len(),
+        room.iter().filter(|r| **r).count()
+    );
     std::process::exit(0); // Freeing millions of states takes longer than finding them.
 }

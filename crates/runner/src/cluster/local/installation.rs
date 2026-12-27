@@ -563,6 +563,7 @@ pub(super) fn recover(root: &Path, requested: Option<&str>) -> anyhow::Result<()
         super::recovery::message("runner.recoverUnavailable")
     );
     let dir = directory(root);
+    let _maintenance = runtime()?.block_on(crate::cluster::upgrade::ordinary_installation(&dir))?;
     let stage = root.join("recovering");
     let saved = root.join("recovering-original");
     let cutover = root.join("recover-cutover");
@@ -680,6 +681,7 @@ pub(super) fn change(
         return Ok(());
     }
     let dir = directory(root);
+    let _maintenance = runtime()?.block_on(crate::cluster::upgrade::ordinary_installation(&dir))?;
     let node = Store::load(&dir)?.map(|store| store.get());
     if mode == Mode::Left
         && let Some(node) = &node

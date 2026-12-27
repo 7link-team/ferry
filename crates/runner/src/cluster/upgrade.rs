@@ -7,6 +7,7 @@ use super::{
     channel::{Peers, Purpose},
     container::{self, Spec},
     database,
+    failover::{self, MaintenanceFence},
     host::{Docker, Host, docker, inspect},
     journal::{self, Journal, Stage, Volume},
     local,
@@ -17,10 +18,7 @@ use crate::{
     update::{ClusterRelease, Installed},
 };
 use anyhow::{Context, bail, ensure};
-use ferry_protocol::cluster::{
-    Phase, Plan, Ready, Role,
-    members::{Member, MemberRole},
-};
+use ferry_protocol::cluster::{Phase, Plan, Ready, Role, members::Member};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use state::{Fence, Progress, Step};
@@ -37,6 +35,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 const RECORD: &str = "upgrade.json";
 const HOST_RECORD: &str = "upgrade-host.json";
 const MARKER: &str = "maintenance";
+const SQL_FENCE: &str = "upgrade-sql.closed";
+pub(super) const ADMIN_SOCKET: &str = "admin";
+pub(super) const CHECK_SOCKET: &str = "maintenance-check";
 const DATABASE_HOLD: &str = "upgrade-database.hold";
 const REBUILD: &str = "upgrade-replicas.json";
 const QUICK: Duration = Duration::from_secs(30);
@@ -104,6 +105,10 @@ pub(super) fn entry_closed(dir: &Path) -> bool {
         })
 }
 
+pub(super) fn sql_closed(dir: &Path) -> bool {
+    dir.join(SQL_FENCE).try_exists().unwrap_or(true)
+}
+
 fn marker(dir: &Path) -> PathBuf {
     dir.join("sockets").join(MARKER)
 }
@@ -130,12 +135,36 @@ async fn maintenance_action(dir: &Path) -> anyhow::Result<File> {
 
 pub(super) fn ordinary(dir: &Path) -> anyhow::Result<File> {
     let guard = mutation(dir).context(message("upgradeBusy"))?;
-    ensure!(!locked(dir), "{}", message("upgradeBusy"));
+    ensure_open(dir)?;
     Ok(guard)
+}
+
+/// For what somebody asked for: the regular checks hold the lock for moments.
+pub(super) async fn ordinary_action(dir: &Path) -> anyhow::Result<File> {
+    let guard = maintenance_action(dir).await?;
+    ensure_open(dir)?;
+    Ok(guard)
+}
+
+pub(super) fn ensure_open(dir: &Path) -> anyhow::Result<()> {
+    ensure!(
+        !locked(dir) && Store::load(dir)?.is_none_or(|store| store.record().maintenance.is_none()),
+        "{}",
+        message("upgradeBusy")
+    );
+    Ok(())
 }
 
 pub(super) fn database_held(dir: &Path) -> bool {
     dir.join(DATABASE_HOLD).try_exists().unwrap_or(true)
+}
+
+pub(super) fn hold_database(dir: &Path, held: bool) -> anyhow::Result<()> {
+    if held {
+        journal::write(dir, DATABASE_HOLD, b"hold\n")
+    } else {
+        erase(dir, DATABASE_HOLD)
+    }
 }
 
 pub(super) fn database_mutation(dir: &Path) -> anyhow::Result<File> {
@@ -173,6 +202,7 @@ enum HostAction {
     Adopt,
     Freeze,
     Drain,
+    SealSql,
     Stop,
     Start,
     Activate,
@@ -186,6 +216,7 @@ enum HostAction {
     },
     Release,
     Quorum,
+    Voter,
     Clock,
 }
 
@@ -200,6 +231,89 @@ pub(super) struct Reply {
     pub problem: Option<String>,
     pub value: Value,
     pub healthy: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(super) enum ConsensusAction {
+    Status,
+    Decide(failover::Command),
+    PrimaryReady,
+    Restore {
+        fence: MaintenanceFence,
+        volumes: Volumes,
+    },
+}
+
+pub(super) async fn consensus_action(store: &Arc<Store>, action: ConsensusAction) -> Reply {
+    let peers = Peers::new(store.clone());
+    let result = async {
+        match action {
+            ConsensusAction::Status => {
+                Ok(serde_json::to_value(failover::confirmed(&peers).await?)?)
+            }
+            ConsensusAction::Decide(command) => {
+                failover::maintenance_submit(&peers, command).await?;
+                Ok(Value::Null)
+            }
+            ConsensusAction::PrimaryReady => {
+                ensure!(store.is_primary(false), "{}", message("upgradePrimaryLost"));
+                failover::route::ready_admin(store)?;
+                Ok(Value::Null)
+            }
+            ConsensusAction::Restore { fence, volumes } => {
+                failover::postgres::restore(store, fence, volumes).await?;
+                Ok(Value::Null)
+            }
+        }
+    }
+    .await;
+    match result {
+        Ok(value) => Reply {
+            problem: None,
+            value,
+            healthy: true,
+        },
+        Err(error) => Reply {
+            problem: Some(format!("{error:#}")),
+            value: Value::Null,
+            healthy: false,
+        },
+    }
+}
+
+async fn consensus(dir: &Path, action: ConsensusAction) -> anyhow::Result<Value> {
+    let reply = local::upgrade_consensus(dir, action).await?;
+    if let Some(problem) = reply.problem {
+        bail!("{problem}");
+    }
+    Ok(reply.value)
+}
+
+async fn confirmed(dir: &Path) -> anyhow::Result<failover::Status> {
+    Ok(serde_json::from_value(
+        consensus(dir, ConsensusAction::Status).await?,
+    )?)
+}
+
+pub(super) async fn ordinary_installation(dir: &Path) -> anyhow::Result<File> {
+    let guard = ordinary_action(dir).await?;
+    if Store::load(dir)?.is_some_and(|store| store.record().requires_lease())
+        && let Ok(Ok(status)) = tokio::time::timeout(QUICK, confirmed(dir)).await
+    {
+        ensure!(
+            status.record.maintenance.is_none(),
+            "{}",
+            message("upgradeBusy")
+        );
+    }
+    // Offline disaster recovery still uses the durable fence checked above.
+    ensure!(!locked(dir), "{}", message("upgradeBusy"));
+    Ok(guard)
+}
+
+async fn decide(dir: &Path, command: failover::Command) -> anyhow::Result<()> {
+    consensus(dir, ConsensusAction::Decide(command)).await?;
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -512,8 +626,8 @@ fn commit_plan(dir: &Path, record: &HostRecord, returning: bool) -> anyhow::Resu
     journal::write_versioned(dir, node::IMAGE_FILE, &image)
 }
 
-pub(super) async fn receive(store: &Arc<Store>, request: Request) -> Reply {
-    match receive_inner(store, request).await {
+pub(super) async fn receive(store: &Arc<Store>, request: Request, sender: &str) -> Reply {
+    match receive_inner(store, request, sender).await {
         Ok((value, healthy)) => Reply {
             problem: None,
             value,
@@ -527,7 +641,11 @@ pub(super) async fn receive(store: &Arc<Store>, request: Request) -> Reply {
     }
 }
 
-async fn receive_inner(store: &Arc<Store>, request: Request) -> anyhow::Result<(Value, bool)> {
+async fn receive_inner(
+    store: &Arc<Store>,
+    request: Request,
+    sender: &str,
+) -> anyhow::Result<(Value, bool)> {
     let dir = &store.dir;
     let node = store.get();
     let Request { fence, action } = request;
@@ -542,6 +660,10 @@ async fn receive_inner(store: &Arc<Store>, request: Request) -> anyhow::Result<(
         let quorum = super::failover::maintenance_quorum(store).await;
         return Ok((json!(quorum), quorum));
     }
+    if matches!(action, HostAction::Voter) {
+        let ready = store.consensus().is_some_and(|raft| raft.live_voter());
+        return Ok((json!(ready), ready));
+    }
     if matches!(action, HostAction::Clock) {
         return Ok((
             json!(
@@ -553,7 +675,46 @@ async fn receive_inner(store: &Arc<Store>, request: Request) -> anyhow::Result<(
         ));
     }
     let _serial = maintenance_action(dir).await?;
-    let _controller = if node.role == MemberRole::Database {
+    let authority = store.record();
+    let protected = node.protection_intent || authority.requires_lease();
+    if protected {
+        let authority = failover::confirmed(&Peers::new(store.clone()))
+            .await?
+            .record;
+        ensure!(
+            authority
+                .active_copy()
+                .is_some_and(|copy| copy.member_id.to_string() == sender),
+            "{}",
+            message("upgradeDatabaseHost")
+        );
+        if matches!(action, HostAction::Prepare { .. }) {
+            ensure!(
+                authority.maintenance.is_none(),
+                "{}",
+                message("upgradeBusy")
+            );
+        } else {
+            ensure!(
+                authority.maintenance.as_ref().is_some_and(|maintenance| {
+                    maintenance.fence.operation == fence.operation
+                        && maintenance.fence.generation == fence.generation
+                        && maintenance.primary.member_id.to_string() == sender
+                        && (!matches!(action, HostAction::Open { .. })
+                            || maintenance.writes_allowed)
+                }),
+                "{}",
+                message("upgradeStale")
+            );
+        }
+    } else {
+        ensure!(
+            store.primary_id(false).as_deref() == Some(sender),
+            "{}",
+            message("upgradeDatabaseHost")
+        );
+    }
+    let _controller = if sender == node.id {
         Some(current_controller(dir, &fence)?)
     } else {
         None
@@ -595,6 +756,11 @@ async fn receive_inner(store: &Arc<Store>, request: Request) -> anyhow::Result<(
         save(dir, HOST_RECORD, &record)?;
         return Ok((Value::Null, true));
     }
+    if protected && record.fence != fence {
+        state::accept_fence(dir, &fence, true)?;
+        record.fence = fence.clone();
+        save(dir, HOST_RECORD, &record)?;
+    }
     state::require_fence(dir, &fence)?;
     ensure!(record.fence == fence, "{}", message("upgradeStale"));
     ensure!(
@@ -620,7 +786,9 @@ async fn receive_inner(store: &Arc<Store>, request: Request) -> anyhow::Result<(
     let mut value = Value::Null;
     let mut healthy = true;
     match action {
-        HostAction::Prepare { .. } | HostAction::Quorum | HostAction::Clock => unreachable!(),
+        HostAction::Prepare { .. } | HostAction::Quorum | HostAction::Voter | HostAction::Clock => {
+            unreachable!()
+        }
         HostAction::Adopt => unreachable!(),
         HostAction::Freeze => {
             if !locked(dir) {
@@ -643,6 +811,10 @@ async fn receive_inner(store: &Arc<Store>, request: Request) -> anyhow::Result<(
                 &record.baseline_version,
             )
             .await?;
+        }
+        HostAction::SealSql => {
+            ensure!(locked(dir), "{}", message("upgradeStale"));
+            save(dir, SQL_FENCE, &record.fence)?;
         }
         HostAction::Stop => {
             ensure!(locked(dir), "{}", message("upgradeStale"));
@@ -741,6 +913,7 @@ async fn receive_inner(store: &Arc<Store>, request: Request) -> anyhow::Result<(
                     message("upgradeIdentity")
                 );
                 erase(&dir.join("sockets"), MARKER)?;
+                erase(dir, SQL_FENCE)?;
                 let mut public = role.clone();
                 if let Ready::Http { expect, .. } = &mut public.ready {
                     expect.insert("/maintenance".into(), Value::Null);
@@ -754,6 +927,7 @@ async fn receive_inner(store: &Arc<Store>, request: Request) -> anyhow::Result<(
         }
         HostAction::Release => {
             ensure!(record.open, "{}", message("upgradeStale"));
+            remove_migrator(dir, &record.image, &record.fence).await?;
             erase(dir, REBUILD)?;
             record.released = true;
         }
@@ -772,7 +946,7 @@ fn admin(dir: &Path, node: &Node, image: &str, args: &[&str]) -> anyhow::Result<
     journal::write(dir, "upgrade-schema.env", env.as_bytes())?;
     let mount = format!(
         "type=bind,src={},dst={},readonly",
-        dir.join("sockets").display(),
+        dir.join("sockets").join(ADMIN_SOCKET).display(),
         node::SOCKETS
     );
     let mut command = vec![
@@ -890,7 +1064,17 @@ async fn migrate(
         if status["State"]["Running"] != true {
             break;
         }
-        if let Err(error) = require_quorum(peers, node).await {
+        let available = async {
+            require_quorum(peers, node).await?;
+            if record.progress.protected {
+                consensus(dir, ConsensusAction::PrimaryReady)
+                    .await
+                    .context(message("upgradePrimaryLost"))?;
+            }
+            anyhow::Ok(())
+        }
+        .await;
+        if let Err(error) = available {
             let _controller = current_controller(dir, &fence)?;
             docker(&["stop", id], RUN).await?;
             return Err(error);
@@ -919,7 +1103,7 @@ async fn verify_migrator(
         .await?
         .context(message("upgradeIdentity"))?;
     let labels = &found["Config"]["Labels"];
-    let source = dir.join("sockets");
+    let source = dir.join("sockets").join(ADMIN_SOCKET);
     ensure!(
         found["Image"] == expected["Id"]
             && labels[MIGRATION_OPERATION].as_str() == Some(&fence.operation)
@@ -1003,6 +1187,71 @@ impl Record {
             .find(|member| member.id == id)
             .context(message("upgradeIdentity"))
     }
+
+    fn maintenance_fence(&self) -> MaintenanceFence {
+        MaintenanceFence {
+            operation: self.progress.fence.operation.clone(),
+            generation: self.progress.fence.generation,
+        }
+    }
+}
+
+async fn publish_checkpoint(dir: &Path, record: &Record) -> anyhow::Result<()> {
+    let _controller = current_controller(dir, &record.progress.fence)?;
+    if record.progress.protected {
+        let status = confirmed(dir).await?;
+        decide(
+            dir,
+            failover::Command::CheckpointMaintenance {
+                epoch: status.record.epoch,
+                fence: record.maintenance_fence(),
+                checkpoint: serde_json::to_string(record)?,
+            },
+        )
+        .await?;
+    }
+    save(dir, RECORD, record)
+}
+
+async fn begin_maintenance(dir: &Path, record: &Record) -> anyhow::Result<()> {
+    let status = confirmed(dir).await?;
+    let primary = status
+        .record
+        .active_copy()
+        .context(message("upgradePrimaryLost"))?
+        .clone();
+    ensure!(
+        primary.member_id.to_string() == record.progress.primary,
+        "{}",
+        message("upgradePrimaryLost")
+    );
+    decide(
+        dir,
+        failover::Command::BeginMaintenance {
+            epoch: status.record.epoch,
+            primary,
+            fence: record.maintenance_fence(),
+            checkpoint: serde_json::to_string(record)?,
+        },
+    )
+    .await
+}
+
+async fn end_maintenance(dir: &Path, record: &Record) -> anyhow::Result<()> {
+    if record.progress.protected {
+        let status = confirmed(dir).await?;
+        if status.record.maintenance.is_some() {
+            decide(
+                dir,
+                failover::Command::EndMaintenance {
+                    epoch: status.record.epoch,
+                    fence: record.maintenance_fence(),
+                },
+            )
+            .await?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(PartialEq, Deserialize, Serialize)]
@@ -1028,7 +1277,28 @@ fn migration_committed(report: &Value, baseline: &SchemaIdentity) -> anyhow::Res
 }
 
 pub(super) fn status(dir: &Path) -> anyhow::Result<Option<Value>> {
-    let Some(record) = read::<Record>(&dir.join(RECORD))? else {
+    let local = read::<Record>(&dir.join(RECORD))?;
+    let store = Store::load(dir)?;
+    let authority = store.as_ref().map(Store::record);
+    let maintenance = authority
+        .as_ref()
+        .and_then(|record| record.maintenance.as_ref());
+    let replicated = maintenance
+        .and_then(|maintenance| maintenance.checkpoint.as_deref())
+        .map(serde_json::from_str::<Record>)
+        .transpose()?;
+    let current_primary = store.as_ref().and_then(|store| store.primary_id(false));
+    let record = match (local, replicated) {
+        (Some(local), Some(remote))
+            if local.progress.fence == remote.progress.fence
+                && local.progress.step >= remote.progress.step =>
+        {
+            Some(local)
+        }
+        (_, Some(remote)) => Some(remote),
+        (local, None) => local,
+    };
+    let Some(record) = record else {
         return Ok(read::<HostRecord>(&dir.join(HOST_RECORD))?.map(|host| json!({
             "operation": host.fence.operation, "generation": host.fence.generation,
             "version": host.installed.version, "intent": host.intent, "open": host.open,
@@ -1041,6 +1311,8 @@ pub(super) fn status(dir: &Path) -> anyhow::Result<Option<Value>> {
         json!(record.progress.next())
     };
     Ok(Some(json!({
+        "primary":record.progress.primary,
+        "current_primary":current_primary,
         "operation":record.progress.fence.operation,
         "generation":record.progress.fence.generation,
         "version":record.version,
@@ -1053,7 +1325,15 @@ pub(super) fn status(dir: &Path) -> anyhow::Result<Option<Value>> {
         "writes_allowed":record.progress.writes_allowed,
         "failure":record.failure,
         "next_step":next,
-        "next": if record.progress.outcome.is_some() { message("upgradeDone") } else { "ferry cluster upgrade --continue" },
+        "next": if record.progress.outcome.is_some() && maintenance.is_none() {
+            message("upgradeDone")
+        } else if current_primary.is_none() && record.progress.protected {
+            message("upgradePrimaryLost")
+        } else if store.as_ref().is_some_and(|store| Some(store.get().id) != current_primary) {
+            message("upgradeOnDatabaseHost")
+        } else {
+            "ferry cluster upgrade --continue"
+        },
     })))
 }
 
@@ -1063,6 +1343,9 @@ pub(super) fn print_status(status: &Value) {
         message("upgradeVersionLabel"),
         status["version"].as_str().unwrap_or_default()
     );
+    if let Some(primary) = status["primary"].as_str() {
+        println!("{} {primary}", message("upgradePrimaryLabel"));
+    }
     if let Some(failure) = status["failure"].as_str() {
         println!("{failure}");
     }
@@ -1162,10 +1445,39 @@ async fn activate(
 ) -> anyhow::Result<bool> {
     let end = tokio::time::Instant::now() + 2 * RUN;
     loop {
-        require_quorum(peers, own).await?;
+        let available = async {
+            require_quorum(peers, own).await?;
+            if own.members.active.len() >= 3 {
+                require_other_voters(peers, own, &member.id, fence).await?;
+            }
+            anyhow::Ok(())
+        }
+        .await;
+        if let Err(error) = available {
+            if tokio::time::Instant::now() >= end {
+                return Err(error);
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            continue;
+        }
         drop(current_controller(&peers.store().dir, fence)?);
         match ask_host(peers, own, member, fence, action.clone()).await {
-            Ok(reply) if reply.value == true => return Ok(true),
+            Ok(reply) if reply.value == true => {
+                if member.id == own.id && peers.store().record().requires_lease() {
+                    while consensus(&peers.store().dir, ConsensusAction::PrimaryReady)
+                        .await
+                        .is_err()
+                    {
+                        ensure!(
+                            tokio::time::Instant::now() < end,
+                            "{}",
+                            message("upgradePrimaryLost")
+                        );
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                }
+                return Ok(true);
+            }
             Ok(reply) if reply.value == "failed" => return Ok(false),
             Ok(_) => ensure!(
                 tokio::time::Instant::now() < end,
@@ -1177,6 +1489,36 @@ async fn activate(
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
+}
+
+async fn require_other_voters(
+    peers: &Peers,
+    own: &Node,
+    restarting: &str,
+    fence: &Fence,
+) -> anyhow::Result<()> {
+    let status = confirmed(&peers.store().dir).await?;
+    let mut available = 0;
+    for member in &own.members.active {
+        if member.id == restarting
+            || !member
+                .id
+                .parse::<u64>()
+                .is_ok_and(|id| status.voters.contains(&id))
+        {
+            continue;
+        }
+        let alive = matches!(
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                ask_host(peers, own, member, fence, HostAction::Voter),
+            ).await,
+            Ok(Ok(reply)) if reply.healthy
+        );
+        available += usize::from(alive);
+    }
+    ensure!(available >= 2, "{}", message("upgradeQuorum"));
+    Ok(())
 }
 
 pub(super) async fn run(
@@ -1194,29 +1536,72 @@ pub(super) async fn run(
     );
     let store = Arc::new(Store::load(dir)?.context(message("upgradeNotReady"))?);
     let node = store.get();
+    let authority = if node.members.active.len() >= 3 || store.record().requires_lease() {
+        Some(confirmed(dir).await?)
+    } else {
+        None
+    };
+    let protected = authority
+        .as_ref()
+        .is_some_and(|status| status.record.requires_lease());
+    let primary = if protected {
+        authority
+            .as_ref()
+            .and_then(|status| status.record.active_copy())
+            .map(|copy| copy.member_id.to_string())
+            .context(message("upgradePrimaryLost"))?
+    } else {
+        store
+            .primary_id(false)
+            .context(message("upgradeDatabaseHost"))?
+    };
     ensure!(
-        node.role == MemberRole::Database && !node.id.is_empty() && !node.removed,
+        primary == node.id && !node.id.is_empty() && !node.removed,
         "{}",
         message("upgradeDatabaseHost")
     );
     let controller_guard = controller(dir)?;
     let peers = Peers::new(store);
-    let previous = read::<Record>(&dir.join(RECORD))?;
-    let generation = previous
+    let local = read::<Record>(&dir.join(RECORD))?;
+    let local_generation = local
         .as_ref()
         .map_or(0, |record| record.progress.fence.generation);
+    let held = authority
+        .as_ref()
+        .and_then(|status| status.record.maintenance.as_ref());
+    let previous = match held.and_then(|maintenance| maintenance.checkpoint.as_deref()) {
+        Some(checkpoint) => Some(serde_json::from_str::<Record>(checkpoint)?),
+        None => local,
+    };
+    let generation = previous
+        .as_ref()
+        .map_or(0, |record| record.progress.fence.generation)
+        .max(local_generation)
+        .max(
+            authority
+                .as_ref()
+                .map_or(0, |status| status.record.last_maintenance_generation),
+        )
+        .max(read::<HostRecord>(&dir.join(HOST_RECORD))?.map_or(0, |host| host.fence.generation));
     let mut record = if resume || abort {
         let mut record = previous.context(message("upgradeNoOperation"))?;
         if record.progress.outcome.is_some() {
             ensure!(!abort, "{}", message("upgradeNoOperation"));
+            end_maintenance(dir, &record).await?;
+            save(dir, RECORD, &record)?;
             print_status(&status(dir)?.unwrap());
             return Ok(());
         }
-        record.progress.take_over()?;
+        record.progress.take_over(generation)?;
+        if record.progress.primary != primary {
+            ensure!(held.is_some(), "{}", message("upgradePrimaryLost"));
+            record.progress.after_switch(primary.clone());
+            record.migrator = None;
+        }
         record
     } else {
         ensure!(
-            previous.is_none_or(|record| record.progress.outcome.is_some()),
+            held.is_none() && previous.is_none_or(|record| record.progress.outcome.is_some()),
             "{}",
             message("upgradeBusy")
         );
@@ -1242,6 +1627,8 @@ pub(super) async fn run(
             progress: Progress::new(
                 fence,
                 hosts.iter().map(|member| member.id.clone()).collect(),
+                primary,
+                protected,
             ),
             version: release.version.clone(),
             current,
@@ -1372,12 +1759,19 @@ pub(super) async fn run(
         record.recovery = None;
         checkpoint(dir, &record)?;
     }
-    for member in &record.hosts {
-        adopt(&peers, &node, member, &record.progress.fence).await?;
+    if record.progress.protected {
+        let _serial = mutation(dir)?;
+        let _controller = current_controller(dir, &record.progress.fence)?;
+        begin_maintenance(dir, &record).await?;
+    } else {
+        for member in &record.hosts {
+            adopt(&peers, &node, member, &record.progress.fence).await?;
+        }
     }
     if record.abort_requested {
         require_quorum(&peers, &node).await?;
         choose_return(dir, &node, &release, &mut record).await?;
+        publish_checkpoint(dir, &record).await?;
     }
     while let Some(step) = record.progress.next() {
         if !record.progress.returning && matches!(step, Step::Freeze(_) | Step::Check) {
@@ -1388,7 +1782,17 @@ pub(super) async fn run(
                 message("upgradePlanChanged")
             );
         }
-        if let Err(error) = require_quorum(&peers, &node).await {
+        let available = async {
+            require_quorum(&peers, &node).await?;
+            if record.progress.protected && step != Step::Restore {
+                consensus(dir, ConsensusAction::PrimaryReady)
+                    .await
+                    .context(message("upgradePrimaryLost"))?;
+            }
+            anyhow::Ok(())
+        }
+        .await;
+        if let Err(error) = available {
             record.failure = Some(error.to_string());
             checkpoint(dir, &record)?;
             return Err(error);
@@ -1400,19 +1804,19 @@ pub(super) async fn run(
             record.baseline_schema = Some(serde_json::from_value(report)?);
         }
         record.progress.begin(&step);
-        checkpoint(dir, &record)?;
+        publish_checkpoint(dir, &record).await?;
         match execute(dir, &peers, &node, &mut record, &release, &step).await {
             Ok(None) => {
                 if !record.progress.returning {
                     record.failure = None;
                 }
                 record.progress.observed(&step);
-                checkpoint(dir, &record)?;
+                publish_checkpoint(dir, &record).await?;
             }
             Ok(Some(reason)) => {
                 record.failure = Some(reason);
                 choose_return(dir, &node, &release, &mut record).await?;
-                checkpoint(dir, &record)?;
+                publish_checkpoint(dir, &record).await?;
             }
             Err(error) => {
                 record.failure = Some(format!("{error:#}"));
@@ -1420,6 +1824,10 @@ pub(super) async fn run(
                 return Err(error);
             }
         }
+    }
+    {
+        let _controller = current_controller(dir, &record.progress.fence)?;
+        end_maintenance(dir, &record).await?;
     }
     print_status(&status(dir)?.unwrap());
     if !abort && let Some(failure) = record.failure.as_deref() {
@@ -1441,6 +1849,11 @@ async fn choose_return(
     );
     if record.progress.returning {
         return Ok(());
+    }
+    if record.progress.protected {
+        consensus(dir, ConsensusAction::PrimaryReady)
+            .await
+            .context(message("upgradePrimaryLost"))?;
     }
     record.abort_requested = true;
     checkpoint(dir, record)?;
@@ -1513,6 +1926,9 @@ async fn execute(
             None
         }
         Step::Backup => {
+            for member in &record.hosts {
+                ask_host(peers, node, member, fence, HostAction::SealSql).await?;
+            }
             let _mutation = mutation(dir)?;
             let _controller = current_controller(dir, fence)?;
             backup::make_upgrade(dir, backup).await?;
@@ -1525,21 +1941,47 @@ async fn execute(
         }
         Step::Restore => {
             let _mutation = mutation(dir)?;
-            restore_database(dir, node, backup, peers, fence).await?;
+            ensure!(
+                !record.progress.writes_allowed,
+                "{}",
+                message("upgradeWritesAllowed")
+            );
+            if record.progress.protected {
+                let _controller = current_controller(dir, fence)?;
+                let volumes = backup::restore_upgrade(dir, backup).await?;
+                consensus(
+                    dir,
+                    ConsensusAction::Restore {
+                        fence: record.maintenance_fence(),
+                        volumes,
+                    },
+                )
+                .await?;
+            } else {
+                restore_database(dir, node, backup, peers, fence).await?;
+            }
             None
         }
         Step::Check => {
-            if record.progress.restore && record.hosts.len() >= 3 {
+            if record.progress.restore && record.hosts.len() >= 2 {
                 for member in &record.hosts {
                     drop(current_controller(dir, fence)?);
                     ask_host(peers, node, member, fence, HostAction::Protect).await?;
                 }
+            }
+            if record.progress.restore && record.hosts.len() >= 2
+                || !returning && record.hosts.len() == 2
+            {
                 let host = Docker::new(dir, &dir.join("sockets"))?;
                 let deadline = tokio::time::Instant::now() + 2 * RUN;
                 loop {
                     require_quorum(peers, node).await?;
                     let copies = host.primary_sql("SELECT count(*) FROM pg_stat_replication WHERE state='streaming' AND replay_lsn >= pg_current_wal_flush_lsn()").await?;
-                    if copies.trim().parse::<usize>()? >= 2 {
+                    let caught_up =
+                        copies.trim().parse::<usize>()? >= record.hosts.len().min(3) - 1;
+                    let protected =
+                        !record.progress.protected || confirmed(dir).await?.record.protected;
+                    if caught_up && protected {
                         break;
                     }
                     ensure!(
@@ -1567,7 +2009,21 @@ async fn execute(
             }
             None
         }
-        Step::AllowWrites => None,
+        Step::AllowWrites => {
+            if record.progress.protected {
+                let _controller = current_controller(dir, fence)?;
+                let status = confirmed(dir).await?;
+                decide(
+                    dir,
+                    failover::Command::AllowMaintenanceWrites {
+                        epoch: status.record.epoch,
+                        fence: record.maintenance_fence(),
+                    },
+                )
+                .await?;
+            }
+            None
+        }
     };
     if let Some((id, action)) = action {
         drop(current_controller(dir, fence)?);
@@ -1601,7 +2057,7 @@ async fn restore_database(
         return Ok(());
     }
     require_quorum(peers, node).await?;
-    journal::write(dir, DATABASE_HOLD, b"hold\n")?;
+    hold_database(dir, true)?;
     if let Some(found) = inspect("container", &name).await? {
         let expected = inspect("image", database::IMAGE)
             .await?
@@ -1629,16 +2085,17 @@ async fn restore_database(
         node.database_volume = Some(restored.database.clone());
         node.data_volume = Some(restored.files.clone());
     })?;
-    erase(dir, DATABASE_HOLD)?;
+    hold_database(dir, false)?;
     Ok(())
 }
 
 pub(super) async fn peer(
     mut stream: impl AsyncRead + AsyncWrite + Unpin,
     store: &Arc<Store>,
+    sender: &str,
 ) -> anyhow::Result<()> {
     let request = tokio::time::timeout(QUICK, read_frame(&mut stream)).await??;
-    let answer = receive(store, request).await;
+    let answer = receive(store, request, sender).await;
     write_frame(&mut stream, &answer).await
 }
 

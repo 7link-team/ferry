@@ -603,6 +603,7 @@ fn host_execution_orders_fence_lineage_promotion_and_step_down() {
             epoch: 2,
             promoted: b,
             at: 0,
+            restored: false,
         }],
         wal: vec![102],
     };
@@ -626,4 +627,124 @@ fn rebuilding_a_listed_copy_retains_its_old_wal_for_a_fresh_election() {
     world.hosts[1].rebuild(&source, 2, 4, true);
     assert_eq!(world.exact_copy(1, &listed).unwrap().wal, vec![1]);
     assert!(!world.raft.contains(&world.hosts[1].data.progress(1).copy));
+}
+
+#[test]
+fn maintenance_restore_preserves_prefence_acknowledgments_on_a_switched_primary() {
+    let primary = 1;
+    let peers = [0, 2];
+    for acknowledged_by in peers {
+        for rebuild_order in [peers, [peers[1], peers[0]]] {
+            for restarted in 0..=3 {
+                let mut world = World::start();
+                world.raft.protected = true;
+                world.raft.primary = Some(world.hosts[primary].data.progress(primary).copy);
+                world.raft.primary_lineage = world.hosts[primary]
+                    .data
+                    .progress(primary)
+                    .position
+                    .promotion(world.raft.primary.as_ref().unwrap(), 2);
+                world.raft.epoch = 2;
+                for (i, host) in world.hosts.iter_mut().enumerate() {
+                    host.data.lineage.clone_from(&world.raft.primary_lineage);
+                    host.primary = if i == primary { 2 } else { 0 };
+                    host.follows = if i == primary { 0 } else { 2 };
+                    host.open = i == primary;
+                    if i == primary || i == acknowledged_by {
+                        host.data.wal.push(1);
+                    }
+                }
+                world.acked = true;
+                world.safety();
+                let fence = MaintenanceFence {
+                    operation: "upgrade".into(),
+                    generation: 1,
+                };
+                world
+                    .raft
+                    .apply(Command::BeginMaintenance {
+                        epoch: 2,
+                        primary: world.raft.primary.clone().unwrap(),
+                        fence: fence.clone(),
+                        checkpoint: "fenced".into(),
+                    })
+                    .unwrap();
+                world.hosts[primary].open = false;
+                let backup = world.hosts[primary].data.clone();
+                // The migration may commit synchronously after the snapshot, with no
+                // client acknowledgment and no ordinary client channel.
+                for i in [primary, acknowledged_by] {
+                    world.hosts[i].data.wal.push(2);
+                }
+                let restored = copy(2, "4");
+                world
+                    .raft
+                    .apply(Command::Restore {
+                        epoch: 2,
+                        fence: fence.clone(),
+                        restored: restored.clone(),
+                    })
+                    .unwrap();
+                let epoch = world.raft.epoch;
+                assert_eq!(epoch, 3);
+                assert_eq!(world.raft.listed.len(), 1);
+                assert!(!world.raft.protected);
+                let restored_data = Data {
+                    id: 4,
+                    wal: backup.wal,
+                    lineage: world.raft.replication_lineage(),
+                };
+                assert_eq!(restored_data.progress(primary).copy, restored);
+                world.hosts[primary].old = Some(world.hosts[primary].data.clone());
+                world.hosts[primary].data = restored_data.clone();
+                world.hosts[primary].primary = epoch;
+                let count_prefence = |world: &World| {
+                    world
+                        .hosts
+                        .iter()
+                        .filter(|host| {
+                            host.data.wal.contains(&1)
+                                || host.old.as_ref().is_some_and(|old| old.wal.contains(&1))
+                        })
+                        .count()
+                };
+                assert!(count_prefence(&world) >= 2);
+                for (index, i) in rebuild_order.into_iter().enumerate() {
+                    let old = world.hosts[i].data.progress(i);
+                    assert!(
+                        !old.position
+                            .can_follow(&restored_data.progress(primary).position)
+                    );
+                    world.hosts[i].rebuild(&restored_data, epoch, 5 + index as u8, true);
+                    if i == restarted {
+                        world.hosts[i].crash();
+                        assert!(world.exact_copy(i, &old.copy).is_some());
+                        world.hosts[i].up = true;
+                        world.hosts[i].follow(&restored_data, epoch);
+                    }
+                    assert!(world.exact_copy(i, &old.copy).is_some());
+                    assert!(count_prefence(&world) >= 2);
+                }
+                if primary == restarted {
+                    world.hosts[primary].crash();
+                    world.hosts[primary].up = true;
+                    world.hosts[primary].primary = epoch;
+                }
+                world
+                    .raft
+                    .apply(Command::Protect {
+                        epoch,
+                        barriers: peers.map(|i| world.barrier(primary, i)),
+                    })
+                    .unwrap();
+                assert!(world.raft.protected);
+                for host in &mut world.hosts {
+                    host.old = None;
+                }
+                world.safety();
+                assert_eq!(count_prefence(&world), 3);
+                assert!(world.hosts.iter().all(|host| host.data.wal == [1]));
+            }
+        }
+    }
 }

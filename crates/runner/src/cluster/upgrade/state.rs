@@ -39,7 +39,10 @@ pub(super) enum Outcome {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Progress {
     pub fence: Fence,
+    pub primary: String,
+    pub protected: bool,
     pub hosts: Vec<String>,
+    restarts: Vec<String>,
     pub step: usize,
     pub intent: Option<Step>,
     pub returning: bool,
@@ -50,12 +53,16 @@ pub(super) struct Progress {
 }
 
 impl Progress {
-    /// Members are in verification order, with the database machine first.
-    pub fn new(fence: Fence, hosts: Vec<String>) -> Self {
-        assert!(!hosts.is_empty());
+    pub fn new(fence: Fence, mut hosts: Vec<String>, primary: String, protected: bool) -> Self {
+        assert!(hosts.contains(&primary));
+        hosts.sort_by_key(|id| (id != &primary, id.clone()));
+        let restarts = hosts.iter().rev().cloned().collect();
         Self {
             fence,
+            primary,
+            protected,
             hosts,
+            restarts,
             step: 0,
             intent: None,
             returning: false,
@@ -64,6 +71,31 @@ impl Progress {
             writes_allowed: false,
             outcome: None,
         }
+    }
+
+    pub fn after_switch(&mut self, primary: String) {
+        assert!(self.hosts.contains(&primary));
+        let first = if self.returning {
+            if self.restore {
+                self.hosts.len() + 1
+            } else {
+                0
+            }
+        } else {
+            4 * self.hosts.len() + 2
+        };
+        let issued = usize::from(matches!(
+            self.intent,
+            Some(Step::Activate(_) | Step::Return(_))
+        ));
+        let done = self.step.saturating_add(issued).saturating_sub(first);
+        if let Some(index) = self.restarts.iter().position(|id| id == &primary)
+            && index >= done
+        {
+            let id = self.restarts.remove(index);
+            self.restarts.push(id);
+        }
+        self.primary = primary;
     }
 
     pub fn next(&self) -> Option<Step> {
@@ -77,7 +109,7 @@ impl Progress {
                 steps.extend(hosts().map(Step::Stop));
                 steps.push(Step::Restore);
             }
-            steps.extend(hosts().map(Step::Return));
+            steps.extend(self.restarts.iter().cloned().map(Step::Return));
         } else {
             steps.extend(hosts().map(Step::Freeze));
             steps.extend(hosts().map(Step::Drain));
@@ -85,7 +117,7 @@ impl Progress {
             steps.extend(hosts().map(Step::Stop));
             steps.push(Step::Migrate);
             steps.extend(hosts().map(Step::Start));
-            steps.extend(hosts().rev().map(Step::Activate));
+            steps.extend(self.restarts.iter().cloned().map(Step::Activate));
         }
         steps.extend([Step::Check, Step::AllowWrites]);
         steps.extend(hosts().map(Step::Open));
@@ -93,10 +125,11 @@ impl Progress {
         steps.into_iter().nth(self.step)
     }
 
-    pub fn take_over(&mut self) -> anyhow::Result<()> {
+    pub fn take_over(&mut self, generation: u64) -> anyhow::Result<()> {
         self.fence.generation = self
             .fence
             .generation
+            .max(generation)
             .checked_add(1)
             .context("upgrade generation exhausted")?;
         Ok(())
@@ -133,6 +166,14 @@ impl Progress {
             self.intent = None;
             self.returning = true;
             self.restore = restore && self.migration_intended;
+            self.restarts = self
+                .hosts
+                .iter()
+                .rev()
+                .filter(|id| *id != &self.primary)
+                .cloned()
+                .collect();
+            self.restarts.push(self.primary.clone());
         }
         Ok(())
     }
@@ -168,6 +209,10 @@ mod tests {
     use std::collections::BTreeSet;
 
     fn progress(hosts: usize) -> Progress {
+        scenario(hosts, false)
+    }
+
+    fn scenario(hosts: usize, protected: bool) -> Progress {
         Progress::new(
             Fence {
                 cluster: "cluster".into(),
@@ -175,6 +220,8 @@ mod tests {
                 generation: 1,
             },
             (0..hosts).map(|id| id.to_string()).collect(),
+            if protected { "1" } else { "0" }.into(),
+            protected,
         )
     }
 
@@ -190,6 +237,9 @@ mod tests {
         schema: bool,
         migrations: u8,
         quorum: bool,
+        sealed: bool,
+        replica_epoch: u64,
+        protected: bool,
     }
 
     impl FakeHost {
@@ -208,6 +258,7 @@ mod tests {
                 }
                 Step::Backup => {
                     assert_eq!(self.drained.len(), progress.hosts.len());
+                    self.sealed = true;
                     self.backup = true;
                 }
                 Step::Stop(host) => {
@@ -216,6 +267,7 @@ mod tests {
                 }
                 Step::Migrate => {
                     assert_eq!(self.stopped.len(), progress.hosts.len());
+                    assert!(self.sealed && (!progress.protected || self.protected));
                     if !self.schema {
                         self.migrations += 1;
                         self.schema = true;
@@ -223,15 +275,13 @@ mod tests {
                 }
                 Step::Start(host) => {
                     assert!(self.schema);
-                    assert!(
-                        host == &progress.hosts[0] || self.upgraded.contains(&progress.hosts[0])
-                    );
+                    assert!(host == &progress.primary || self.upgraded.contains(&progress.primary));
                     self.upgraded.insert(host.clone());
                 }
                 Step::Activate(host) => {
                     assert_eq!(self.upgraded.len(), progress.hosts.len());
                     assert!(
-                        host != &progress.hosts[0] || self.nodes.len() + 1 >= progress.hosts.len()
+                        host != &progress.primary || self.nodes.len() + 1 >= progress.hosts.len()
                     );
                     self.nodes.insert(host.clone());
                 }
@@ -239,6 +289,10 @@ mod tests {
                     assert!(self.backup && !progress.writes_allowed);
                     assert_eq!(self.stopped.len(), progress.hosts.len());
                     self.schema = false;
+                    if progress.protected {
+                        self.replica_epoch = 2;
+                        self.protected = false;
+                    }
                 }
                 Step::Return(host) => {
                     self.upgraded.remove(host);
@@ -247,11 +301,18 @@ mod tests {
                 Step::Check => {
                     if progress.returning {
                         assert!(self.upgraded.is_empty() && self.nodes.is_empty());
+                        if progress.restore && progress.protected {
+                            assert_eq!(self.replica_epoch, 2);
+                            self.protected = true;
+                        }
                     } else {
                         assert_eq!(self.nodes.len(), progress.hosts.len());
                     }
                 }
-                Step::AllowWrites => assert!(self.opened.is_empty()),
+                Step::AllowWrites => {
+                    assert!(self.opened.is_empty());
+                    assert!(!progress.protected || self.protected);
+                }
                 Step::Open(host) => {
                     assert!(progress.writes_allowed);
                     self.opened.insert(host.clone());
@@ -271,14 +332,15 @@ mod tests {
 
     #[test]
     fn one_and_three_hosts_resume_or_return_at_every_interruption() {
-        for hosts in [1, 3] {
+        for (hosts, protected) in [(1, false), (2, false), (3, false), (3, true)] {
             for abort in [false, true] {
                 let steps = 7 * hosts + 4;
                 for interrupted in 0..steps {
                     for boundary in 0..=3 {
-                        let mut progress = progress(hosts);
+                        let mut progress = scenario(hosts, protected);
                         let mut fake = FakeHost {
                             quorum: true,
+                            protected,
                             ..Default::default()
                         };
                         while let Some(step) = progress.next() {
@@ -297,7 +359,7 @@ mod tests {
                             }
 
                             progress = round_trip(&progress);
-                            progress.take_over().unwrap();
+                            progress.take_over(0).unwrap();
                             if abort && !progress.writes_allowed && progress.outcome.is_none() {
                                 let restore = fake.schema || progress.migration_intended;
                                 progress.abort(restore).unwrap();
@@ -334,7 +396,8 @@ mod tests {
         accept_fence(disk.path(), &old, false).unwrap();
         require_fence(disk.path(), &old).unwrap();
         state.begin(&state.next().unwrap());
-        state.take_over().unwrap();
+        state.take_over(4).unwrap();
+        assert_eq!(state.fence.generation, 5);
         accept_fence(disk.path(), &state.fence, true).unwrap();
         // A crash can leave the host's action journal at the old generation.
         assert!(require_fence(disk.path(), &old).is_err());
@@ -354,12 +417,13 @@ mod tests {
 
     #[test]
     fn returning_can_resume_at_every_interruption() {
-        for hosts in [1, 3] {
+        for (hosts, protected) in [(1, false), (2, false), (3, true)] {
             for restore in [false, true] {
                 for boundary in 0..=3 {
-                    let mut state = progress(hosts);
+                    let mut state = scenario(hosts, protected);
                     let mut fake = FakeHost {
                         quorum: true,
+                        protected,
                         ..Default::default()
                     };
                     while let Some(step) = state.next() {
@@ -382,7 +446,7 @@ mod tests {
                             state.observed(&step);
                         }
                         state = round_trip(&state);
-                        state.take_over().unwrap();
+                        state.take_over(0).unwrap();
                         if boundary < 3 {
                             state.begin(&step);
                             assert!(fake.apply(&state, &step));
@@ -397,6 +461,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn switching_primary_preserves_completed_actions_and_restarts_the_new_primary_last() {
+        let mut state = scenario(3, true);
+        while let Some(step) = state.next() {
+            if matches!(step, Step::Activate(_)) {
+                break;
+            }
+            state.begin(&step);
+            state.observed(&step);
+        }
+        let before = state.step;
+        state.after_switch("2".into());
+        assert_eq!(state.step, before);
+        assert_eq!(state.next(), Some(Step::Activate("0".into())));
+        let mut restarted = Vec::new();
+        while let Some(Step::Activate(id)) = state.next() {
+            let step = Step::Activate(id.clone());
+            state.begin(&step);
+            state.observed(&step);
+            restarted.push(id);
+        }
+        assert_eq!(restarted, ["0", "1", "2"]);
     }
 
     #[test]

@@ -265,7 +265,7 @@ pub(super) async fn rotate(
             message("runner.rotationRestore")
         );
         // Held until the intent is on disk, which then keeps an upgrade out.
-        let _guard = super::upgrade::ordinary(dir)?;
+        let _guard = super::upgrade::ordinary_action(dir).await?;
         single_member(&docker, &node.id).await?;
         let mut rotation = Rotation::new(&node, Enrolment::load(state_dir))?;
         rotation.advance(dir, Step::Prepared)?;

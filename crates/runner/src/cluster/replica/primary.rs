@@ -122,7 +122,7 @@ impl Primary {
             let record = self.store.get();
             let decision = self.store.record();
             ensure!(
-                !decision.protected
+                !decision.requires_lease()
                     || (decision.epoch == epoch
                         && self.store.is_primary(true)
                         && epoch > record.replicas.refused_through),
@@ -151,7 +151,7 @@ impl Primary {
                 _ = async {
                     loop {
                         let record = self.store.record();
-                        if record.protected && (record.epoch != epoch || !self.store.is_primary(true)) { break; }
+                        if record.requires_lease() && (record.epoch != epoch || !self.store.is_primary(true)) { break; }
                         tokio::time::sleep(Duration::from_millis(100)).await;
                     }
                 } => Ok(()),
@@ -197,8 +197,14 @@ impl Primary {
             return Ok(Reply::Status(self.status()));
         }
         let _upgrade = crate::cluster::upgrade::mutation(&self.store.dir)?;
+        let follows_selected = match &request {
+            Request::Prepare { id } | Request::Inspect { id: Some(id) } => member
+                .parse()
+                .is_ok_and(|member| self.store.record().can_reuse_copy(member, id)),
+            _ => false,
+        };
         ensure!(
-            !crate::cluster::upgrade::replicas_frozen(&self.store.dir),
+            !crate::cluster::upgrade::replicas_frozen(&self.store.dir) || follows_selected,
             "{}",
             crate::cluster::upgrade::message("upgradeBusy")
         );
@@ -234,7 +240,7 @@ impl Primary {
         let members = self.store.members();
         let members = members.borrow();
         ensure!(!channel::denied(certificate, &members), "证书已被停用");
-        if self.store.record().protected {
+        if self.store.record().requires_lease() {
             ensure!(
                 picked(&self.store).iter().any(|m| m.id == member),
                 "此成员未被选为备用副本"

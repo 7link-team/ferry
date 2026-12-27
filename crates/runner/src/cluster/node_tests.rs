@@ -457,7 +457,7 @@ async fn a_route_change_disconnects_busy_sessions_before_the_new_primary_answers
     ) {
         let (mut near, far) = tokio::io::duplex(128);
         let (gate, store) = (open.clone(), store.clone());
-        let task = tokio::spawn(async move { relay(far, gate, &store).await });
+        let task = tokio::spawn(async move { relay(far, gate, &store, false).await });
         let settings = b"user\0ferry\0database\0ferry\0\0";
         near.write_u32((settings.len() + 8) as u32).await.unwrap();
         near.write_u32(196608).await.unwrap();
@@ -483,7 +483,7 @@ async fn a_route_change_disconnects_busy_sessions_before_the_new_primary_answers
     let (second, second_task) = database(2).await;
     let (gate, open) = tokio::sync::watch::channel(None);
     let (_, far) = tokio::io::duplex(128);
-    assert!(relay(far, open.clone(), &store).await.is_err());
+    assert!(relay(far, open.clone(), &store, false).await.is_err());
     gate.send_replace(Some(first));
 
     tokio::time::timeout(Duration::from_secs(2), async {
