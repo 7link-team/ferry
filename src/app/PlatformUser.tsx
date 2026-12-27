@@ -14,7 +14,7 @@ import { AvatarEditor, type AvatarValue } from "../shared/ui/identity-avatar";
 import { InlineAlert } from "../shared/ui/inline-alert";
 import { Input } from "../shared/ui/input";
 import { SecurityDialog } from "./AccountOtp";
-import { deviceSummary, SessionRows, type Session } from "./AccountSessions";
+import { sessionName, TokenApplicability, SessionRows, type Session } from "./AccountSessions";
 import { LoginHistory } from "./LoginHistory";
 import { TokenRows, type Token } from "./AccountTokens";
 
@@ -110,6 +110,7 @@ function PlatformUserSecurity({ userId }: { userId: string }) {
     </section>
     <section className="space-y-2">
       <h3 className="text-sm font-medium">{t("security:tokensTitle")}</h3>
+      <TokenApplicability />
       {state.tokens.length ? <TokenRows items={state.tokens} workspaceName={id => state.tokens.find(token => token.workspace_id === id)?.workspace_name ?? id} onRevoke={token => ask({ action: "revoke_token", token })} />
         : <p className={empty}>{t("security:noTokens")}</p>}
     </section>
@@ -118,7 +119,7 @@ function PlatformUserSecurity({ userId }: { userId: string }) {
       <Button type="button" variant="destructive" disabled={busy || (pending.action === "disable_otp" && !password)} onClick={() => void run()}>{busy && <Loader2 className="size-4 animate-spin" />}{t("security:confirm")}</Button>
     </>}>
       {pending.action === "disable_otp" && <AutoField label={t("security:adminPassword")} required><Input type="password" name="admin_password" autoComplete="current-password" className="min-h-11" value={password} onChange={event => setPassword(event.target.value)} /></AutoField>}
-      {pending.action === "revoke_sessions" && pending.session && <p className="break-words text-sm [overflow-wrap:anywhere]">{deviceSummary(pending.session.user_agent)} · {pending.session.ip || "—"}</p>}
+      {pending.action === "revoke_sessions" && pending.session && <p className="break-words text-sm [overflow-wrap:anywhere]">{sessionName(pending.session)} · {pending.session.ip || "—"}</p>}
       {pending.action === "revoke_token" && <p className="break-words text-sm [overflow-wrap:anywhere]">{pending.token.name} · <code className="text-xs">{pending.token.prefix}…</code></p>}
       {error && <InlineAlert>{error}</InlineAlert>}
     </SecurityDialog>}

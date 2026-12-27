@@ -52,13 +52,15 @@ mod tests {
 
     #[tokio::test]
     async fn invalidation_above_bind_limit_closes_all_siblings() {
+        // Preparing this many rows can outlast an ordinary lease on a busy computer.
         let (_dir, s) = crate::agents::tests::setup().await;
         let dispatch = dispatch_fixture(&s).await;
         s.db.execute_unprepared("CREATE TEMP TABLE numbers AS WITH RECURSIVE seq(n) AS (VALUES(2) UNION ALL SELECT n+1 FROM seq WHERE n<65536) SELECT n FROM seq;
             INSERT INTO notification_requests(id,workspace_id,kind,source_id,dedup_key,created_at) SELECT n,1,'conversation',n,printf('%064x',n),1 FROM numbers;
             INSERT INTO push_outbox(id,workspace_id,device_id,binding_id,channel_epoch,event_id,notification_id,member_id,user_id,provider,state,next_at,expires_at,created_at,updated_at) SELECT 65538-n,1,1,printf('%032x',1),channel_epoch,printf('%032x',n),n,1,1,'apns','pending',1,expires_at,1,1 FROM numbers CROSS JOIN push_outbox WHERE id=1;
             UPDATE push_outbox SET state='leased',attempts=1,lease_owner='other',lease_until=2 WHERE id=501;
-            INSERT INTO notification_attempts(outbox_id,attempt_no,token_version,outcome,started_at) VALUES(501,1,1,'started',1)").await.unwrap();
+            INSERT INTO notification_attempts(outbox_id,attempt_no,token_version,outcome,started_at) VALUES(501,1,1,'started',1);
+            UPDATE push_outbox SET lease_until=lease_until+3600000 WHERE id=1").await.unwrap();
         complete(&s, &dispatch, Report::new("invalid_token"), 1)
             .await
             .unwrap();
@@ -410,9 +412,8 @@ fn quiet_until(tz: chrono_tz::Tz, start: i32, end: i32, mut ts: i64) -> i64 {
 }
 
 fn due() -> Condition {
-    Condition::any()
-        .add(jobs::Column::State.eq("pending"))
-        .add(jobs::Column::State.eq("leased"))
+    // One list instead of OR: SQLite otherwise walks every open task per lookup.
+    Condition::all().add(jobs::Column::State.is_in(["pending", "leased"]))
 }
 fn matches_version(job: &jobs::Model) -> Condition {
     Condition::all()
@@ -489,6 +490,68 @@ async fn finish_parent(tx: &DatabaseTransaction, t: &jobs::Model, ts: i64) -> Re
             .await
             .map_err(database)?;
     }
+    Ok(())
+}
+
+/// The rows are locked already, so whole batches change at once: a long backlog
+/// must not keep the device and the workspace waiting for one statement per task.
+async fn cancel_siblings(
+    tx: &DatabaseTransaction,
+    workspace: i64,
+    batch: &[&jobs::Model],
+    ts: i64,
+) -> Result<()> {
+    let ids = || batch.iter().map(|t| t.id);
+    let changed = jobs::Entity::update_many()
+        .col_expr(
+            jobs::Column::Version,
+            Expr::col(jobs::Column::Version).add(1),
+        )
+        .col_expr(jobs::Column::UpdatedAt, Expr::value(ts))
+        .col_expr(jobs::Column::UpdatedBy, Expr::value(0_i64))
+        .col_expr(jobs::Column::State, Expr::value("cancelled"))
+        .col_expr(jobs::Column::LastCode, Expr::value("revoked"))
+        .col_expr(jobs::Column::LeaseOwner, Expr::value(None::<String>))
+        .col_expr(jobs::Column::LeaseUntil, Expr::value(0_i64))
+        .filter(jobs::Column::WorkspaceId.eq(workspace))
+        .filter(jobs::Column::Id.is_in(ids()))
+        .filter(due())
+        .exec(tx)
+        .await
+        .map_err(database)?
+        .rows_affected;
+    if changed != batch.len() as u64 {
+        return Err(ApiError::missing());
+    }
+    let unknown = Report::new("unknown");
+    attempts::Entity::update_many()
+        .col_expr(attempts::Column::Outcome, Expr::value(unknown.outcome()))
+        .col_expr(attempts::Column::ReasonCode, Expr::value(unknown.code))
+        .col_expr(attempts::Column::FinishedAt, Expr::value(ts))
+        .filter(attempts::Column::OutboxId.is_in(ids()))
+        .filter(attempts::Column::Outcome.eq("started"))
+        .exec(tx)
+        .await
+        .map_err(database)?;
+    let parents = || batch.iter().map(|t| t.notification_id);
+    let open = jobs::Entity::find()
+        .select_only()
+        .column(jobs::Column::NotificationId)
+        .filter(jobs::Column::WorkspaceId.eq(workspace))
+        .filter(jobs::Column::NotificationId.is_in(parents()))
+        .filter(due())
+        .into_tuple::<i64>()
+        .all(tx)
+        .await
+        .map_err(database)?;
+    parents::Entity::update_many()
+        .col_expr(parents::Column::FinishedAt, Expr::value(ts))
+        .filter(parents::Column::WorkspaceId.eq(workspace))
+        .filter(parents::Column::Id.is_in(parents().filter(|id| !open.contains(id))))
+        .filter(parents::Column::FinishedAt.is_null())
+        .exec(tx)
+        .await
+        .map_err(database)?;
     Ok(())
 }
 
@@ -1043,28 +1106,13 @@ async fn complete(s: &AppState, dispatch: &Dispatch, report: Report, elapsed: i3
             serde_json::json!({"state":"invalid"}),
         )
         .await?;
-        for other in &siblings {
-            if other.id != t.id
-                && !transition(
-                    &tx,
-                    other,
-                    matches_version(other),
-                    "cancelled",
-                    "revoked",
-                    ts,
-                    other.next_at,
-                )
-                .await?
-            {
-                return Err(ApiError::missing());
-            }
-        }
-        for other in &siblings {
-            if other.id == t.id {
-                close_attempt(&tx, t, &report, ts, Some(elapsed)).await?
-            } else {
-                close_attempt(&tx, other, &Report::new("unknown"), ts, None).await?
-            }
+        close_attempt(&tx, t, &report, ts, Some(elapsed)).await?;
+        let others = siblings
+            .iter()
+            .filter(|other| other.id != t.id)
+            .collect::<Vec<_>>();
+        for batch in others.chunks(super::ID_BATCH) {
+            cancel_siblings(&tx, t.workspace_id, batch, ts).await?
         }
     } else {
         if report.code == "auth"

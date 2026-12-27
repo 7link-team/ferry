@@ -1,9 +1,11 @@
 use super::*;
-use ferry_protocol::agent::{Event, Input, Outcome, Permission, Request};
+use crate::state::WakeKind;
+use ferry_protocol::agent::{Event, FailureCause, Input, Outcome, Permission, Request};
 use std::time::Duration;
 use tokio::{
     sync::{mpsc, watch},
     task::JoinSet,
+    time::Instant,
 };
 const LEASE: i64 = 30_000;
 /// Longest admission, including choosing a host among several Runners.
@@ -212,7 +214,7 @@ async fn platform_call_with_slots(
             return Err(ApiError::forbidden());
         }
         let post_only = grant.is_some_and(|grant| grant.mode == "post_only");
-        if super::questions::pending(&current) { return Err(error(StatusCode::CONFLICT,"conversations.questionPending")); }
+        if super::questions::blocks_platform_calls(&current) { return Err(error(StatusCode::CONFLICT,"conversations.questionPending")); }
         let execution = groups::execution(&tx, &current, c).await?;
         tx.rollback().await?;
         let scope = actor(&s, &current, &execution).await?;
@@ -249,6 +251,11 @@ async fn platform_call_with_slots(
                 "body":{"id":"omit to create; an item of this conversation to update","title":"What is being done","description":"Markdown","kind":"task|defect|requirement","status":"todo|in_progress|review","attention":"human or empty","attention_note":"what the person must decide or do","assignee_kind":"user|agent","assignee_id":"workspace member or Agent ID","parent_id":"work item ID","due_date":"YYYY-MM-DD"},
                 "description":"Track the task you are doing in this conversation as a work item, without approval. Create one when the user asks for real work (not a quick question), then keep it current: status in_progress while working, review when done (a person accepts it). When a person must decide, approve or act, set attention to human with attention_note, and assign that person if you know who; clear attention when resolved. Find this conversation's items with GET /work-items?origin_conversation_id=this conversation ID. Only items of this conversation can be changed here."
             }]);
+            if super::review_delivery::answers_round(&s.db, &current).await?
+                && let Some(actions) = catalogue["conversation_actions"].as_array_mut()
+            {
+                actions.push(super::review_delivery::description(current.conversation_id));
+            }
             return Ok(Some(catalogue));
         }
         let call: crate::platform_tools::Call = serde_json::from_value(arguments.clone()).map_err(|_| invalid())?;
@@ -263,6 +270,13 @@ async fn platform_call_with_slots(
             }
             let item = Box::pin(crate::collaboration::agent::track(&s, scope, current.conversation_id.into(), agent.id.into(), call.body)).await?;
             return Ok(Some(json!({"status":200,"ok":true,"data":item})));
+        }
+        if call.method == "POST" && conversation_action(&call.path, "review-replies") {
+            if call.path != format!("/conversations/{}/review-replies", Id::from(current.conversation_id)) {
+                return Err(ApiError::forbidden());
+            }
+            let saved = Box::pin(crate::platform_tools::as_agent(agent.id.into(), super::review_delivery::reply(&s, &current, &owner, call.body))).await?;
+            return Ok(Some(json!({"status":200,"ok":true,"data":saved})));
         }
         if call.method == "POST" && conversation_action(&call.path, "reminders") {
             let reminder = super::reminders::propose(&s, &current, &owner, &request_id, &call.path, call.body).await?;
@@ -280,7 +294,7 @@ async fn platform_call_with_slots(
             display["_sealed"] = json!(sealed);
             let mode=super::approval::mode(&execution.config)?;
             let automatic=super::approval::automatic(&mode,&call);
-            append_with_policy(&s,&row,&owner,Event::Approval { request_id:request_id.clone(), tool:"ferry_request".into(), input:display },!automatic).await?;
+            append_with_policy(&s,&row,&owner,Event::Approval { parent_item_id:None, request_id:request_id.clone(), tool:"ferry_request".into(), input:display },!automatic).await?;
             if automatic {
                 super::approval::decide_automatically(&s,&row,&owner,&request_id,&mode).await?;
                 approved=Some(true);
@@ -396,9 +410,10 @@ pub(crate) async fn housekeeping(s: &AppState, round: u64) {
     {
         tracing::warn!(error = %error.1, "Cannot retry turns waiting for a host");
     }
-    // Steers whose turn ended before taking them become messages.
     if let Err(error) = super::steers::settle(s).await {
-        tracing::warn!(error = %error.1, "Cannot queue undelivered steers");
+        tracing::warn!(error = %error.1, "Cannot settle undelivered steers");
+    } else if let Err(error) = super::queue::sweep(s).await {
+        tracing::warn!(error = %error.1, "Cannot sweep conversation queues");
     }
 }
 
@@ -449,7 +464,11 @@ pub async fn scheduler(s: AppState, mut stop: watch::Receiver<bool>) {
                         let s=s.clone();let stop=stop.clone();
                         tasks.spawn(async move {
                             if let Err(e)=execute(s.clone(),row.id.into(),stop).await {tracing::warn!(error=%e.1,"Conversation execution interrupted");}
-                            if let Err(e)=super::steers::settle(&s).await {tracing::warn!(error=%e.1,"Cannot queue undelivered steers");}
+                            if let Err(e) = super::steers::settle(&s).await {
+                                tracing::warn!(error = %e.1, "Cannot settle undelivered steers");
+                            } else if let Err(e) = super::queue::dispatch(&s, row.conversation_id).await {
+                                tracing::warn!(error = %e.1, "Cannot dispatch conversation queue");
+                            }
                         });
                     },
                     Err(e)=>tracing::warn!(error=%e,"Cannot poll conversation turns"),
@@ -518,6 +537,8 @@ pub(super) async fn claim(
             c.into_active_model().reset_all().update(&tx).await?;
             notify_ended(s, &tx, &ended).await?;
             tx.commit().await?;
+            s.wake_conversation(ended.conversation_id, WakeKind::State)
+                .await;
         }
         return Ok(None);
     }
@@ -533,6 +554,8 @@ pub(super) async fn claim(
         let ended = row.into_active_model().reset_all().update(&tx).await?;
         notify_ended(s, &tx, &ended).await?;
         tx.commit().await?;
+        s.wake_conversation(ended.conversation_id, WakeKind::State)
+            .await;
         return Ok(None);
     }
     if let Err(e) = super::introductions::validate(&tx, &row, &c).await {
@@ -543,6 +566,8 @@ pub(super) async fn claim(
         let ended = row.into_active_model().reset_all().update(&tx).await?;
         notify_ended(s, &tx, &ended).await?;
         tx.commit().await?;
+        s.wake_conversation(ended.conversation_id, WakeKind::State)
+            .await;
         return Ok(None);
     }
     // One turn at a time per room Agent (and per private conversation), in
@@ -599,6 +624,8 @@ pub(super) async fn claim(
             let ended = row.into_active_model().reset_all().update(&tx).await?;
             notify_ended(s, &tx, &ended).await?;
             tx.commit().await?;
+            s.wake_conversation(ended.conversation_id, WakeKind::State)
+                .await;
             return Ok(None);
         }
     };
@@ -623,6 +650,8 @@ pub(super) async fn claim(
         )
         .await?;
         tx.commit().await?;
+        s.wake_conversation(row.conversation_id, WakeKind::State)
+            .await;
         return Ok(None);
     }
     let version = row.version;
@@ -669,6 +698,8 @@ pub(super) async fn claim(
             .await?;
     }
     tx.commit().await?;
+    s.wake_conversation(row.conversation_id, WakeKind::State)
+        .await;
     Ok(Some((row, execution, owner)))
 }
 async fn actor(s: &AppState, row: &turns::Model, c: &conversations::Model) -> Result<Scope> {
@@ -818,6 +849,11 @@ pub(super) async fn append(
     let manual = matches!(&event,Event::Approval{tool,..} if !tool.starts_with("ferry_"));
     append_with_policy(s, row, owner, event, manual).await
 }
+#[cfg(test)]
+tokio::task_local! {
+    static BEFORE_SAVE: std::sync::Arc<tokio::sync::Barrier>;
+}
+
 async fn append_with_policy(
     s: &AppState,
     row: &turns::Model,
@@ -827,6 +863,13 @@ async fn append_with_policy(
 ) -> Result<()> {
     let (tx, mut current, mut c) = leased(s, row, owner).await?;
     let tree = Box::pin(admission::dispatch(&tx, &current)).await?;
+    let kind = match &event {
+        Event::Approval { .. } | Event::DecisionSent { .. } => WakeKind::State,
+        Event::Tool { name, state, .. } if name == "approval" && state == "expired" => {
+            WakeKind::State
+        }
+        _ => WakeKind::Event,
+    };
     let approval = Box::pin(record_event(
         s,
         &tx,
@@ -837,6 +880,11 @@ async fn append_with_policy(
         manual,
     ))
     .await?;
+    #[cfg(test)]
+    if let Ok(gate) = BEFORE_SAVE.try_with(Clone::clone) {
+        gate.wait().await;
+        gate.wait().await;
+    }
     save_turn(&tx, current, tree.is_some(), owner, row.version).await?;
     c.into_active_model().reset_all().update(&tx).await?;
     if let Some(request) = approval {
@@ -844,6 +892,7 @@ async fn append_with_policy(
         publish_in(s, &tx, Notice::Approval(row.workspace_id, row.id, request)).await?;
     }
     tx.commit().await?;
+    s.wake_conversation(row.conversation_id, kind).await;
     Ok(())
 }
 
@@ -965,6 +1014,42 @@ async fn persist_event(
     public_event: Value,
     manual: bool,
 ) -> Result<Option<String>> {
+    // Older peers can decode this as a tool. Store it as an expiry, so it
+    // neither creates a second step nor pretends a decision was delivered.
+    let mut public_event = public_event;
+    if let Event::Tool {
+        item_id,
+        name,
+        state,
+        parent_item_id,
+        ..
+    } = &event
+        && name == "approval"
+        && state == "expired"
+    {
+        let mut decisions: Value =
+            serde_json::from_str(&current.decisions).map_err(|_| invalid())?;
+        let item = decisions.get_mut(item_id).ok_or_else(invalid)?;
+        let question = super::questions::native(item);
+        if !(question
+            || matches!(
+                item["tool"].as_str(),
+                Some("item/commandExecution/requestApproval" | "item/fileChange/requestApproval")
+            ))
+            || item["parent_item_id"].as_str() != parent_item_id.as_deref()
+            || item["sent"] == true
+        {
+            return Err(invalid());
+        }
+        if item["decision"].is_null() {
+            item["ended_undecided"] = json!(true);
+        }
+        if !question || item["resolved"].is_null() {
+            item["resolved"] = json!(if question { "abandoned" } else { "dismissed" });
+        }
+        current.decisions = decisions.to_string();
+        public_event = json!({"type":"approval_expired","request_id":public_event["item_id"],"parent_item_id":public_event["parent_item_id"]});
+    }
     let payload = serde_json::to_string(&public_event).map_err(|_| invalid())?;
     let event_id = s.next_id()?;
     let mut approval = None;
@@ -996,12 +1081,20 @@ async fn persist_event(
             current.candidate_session = native_session_id.clone()
         }
         Event::Approval {
+            parent_item_id,
             request_id,
             tool,
             input,
         } => {
             if tool == "ferry_ask_user" && super::questions::pending(&current) {
                 return Err(error(StatusCode::CONFLICT, "conversations.questionPending"));
+            }
+            if tool == "ferry_ask_user"
+                && input.get("questions").is_some()
+                && !serde_json::from_value::<ferry_protocol::agent::NativeQuestions>(input.clone())
+                    .is_ok_and(|questions| questions.valid())
+            {
+                return Err(bad("conversations.questionInvalid"));
             }
             let mut decisions: Value =
                 serde_json::from_str(&current.decisions).map_err(|_| invalid())?;
@@ -1010,6 +1103,13 @@ async fn persist_event(
             }
             decisions[request_id] =
                 json!({"tool":tool,"input":input,"decision":null,"dispatching":false,"sent":false});
+            if super::questions::native(&decisions[request_id]) {
+                decisions[request_id]["question_lease"] =
+                    json!(crate::hosts::runner::fingerprint(&current.lease_owner));
+            }
+            if let Some(parent) = parent_item_id {
+                decisions[request_id]["parent_item_id"] = json!(parent);
+            }
             // YOLO covers the CLI's own commands and edits too, not only platform
             // calls; questions to the user and platform calls keep their own paths.
             if !tool.starts_with("ferry_") {
@@ -1042,7 +1142,18 @@ async fn persist_event(
             let mut decisions: Value =
                 serde_json::from_str(&current.decisions).map_err(|_| invalid())?;
             let item = decisions.get_mut(request_id).ok_or_else(invalid)?;
-            if item["decision"] != json!(allowed) || item["dispatching"] != true {
+            if item["dispatching"] != true {
+                return Err(invalid());
+            }
+            if super::questions::native(item) {
+                if !allowed
+                    || item["response"]["action"] != "continue"
+                    || !item["resolved"].is_null()
+                {
+                    return Err(invalid());
+                }
+                item["resolved"] = json!("answered");
+            } else if item["decision"] != json!(allowed) {
                 return Err(invalid());
             }
             item["sent"] = json!(true);
@@ -1067,9 +1178,7 @@ async fn persist_event(
     )
     .exec(tx)
     .await?;
-    if managed {
-        c.version += 1;
-    } else {
+    if !managed {
         current.version += 1;
     }
     current.updated_at = db::now();
@@ -1102,8 +1211,24 @@ pub(super) async fn heartbeat(
     let mut inputs = vec![];
     if !cancel {
         for (id, item) in decisions.as_object_mut().ok_or_else(invalid)? {
+            if super::questions::native(item) {
+                if item["dispatching"] == false
+                    && item["resolved"].is_null()
+                    && item["response"]["action"] == "continue"
+                    && super::questions::lease_matches(item, owner)
+                {
+                    let answers = serde_json::from_value(item["response"]["answers"].clone())
+                        .map_err(|_| invalid())?;
+                    item["dispatching"] = json!(true);
+                    inputs.push(Input::QuestionAnswer {
+                        request_id: id.clone(),
+                        answers,
+                    });
+                }
+                continue;
+            }
             if let Some(allow) = item["decision"].as_bool() {
-                if item["dispatching"] == false {
+                if item["dispatching"] == false && !item["resolved"].is_string() {
                     item["dispatching"] = json!(true);
                     inputs.push(Input::Decision {
                         request_id: id.clone(),
@@ -1187,7 +1312,13 @@ pub(super) fn mark_ended_undecided(turn: &mut turns::Model) {
         .into_iter()
         .flat_map(|map| map.values_mut())
     {
-        if item["decision"].is_null() && item["ended_undecided"] != true {
+        if super::questions::native(item) && item["resolved"].is_null() {
+            item["resolved"] = json!("abandoned");
+            changed = true;
+        } else if item["decision"].is_null()
+            && item["ended_undecided"] != true
+            && !super::questions::native(item)
+        {
             item["ended_undecided"] = json!(true);
             changed = true;
         }
@@ -1195,6 +1326,36 @@ pub(super) fn mark_ended_undecided(turn: &mut turns::Model) {
     if changed {
         turn.decisions = decisions.to_string();
     }
+}
+
+fn cli_failure(cause: Option<FailureCause>, resets_at: Option<u64>) -> Option<String> {
+    let cause = cause.filter(|cause| *cause != FailureCause::Unknown)?;
+    let mut message = Message::new("execution.cliFailed").with_message(
+        "cause",
+        Message::new(format!("workflow.agentCause.{}", cause.key())),
+    );
+    if let Some(at) = resets_at
+        .filter(|_| cause == FailureCause::UsageLimit)
+        .and_then(|at| i64::try_from(at).ok())
+        .and_then(|at| chrono::DateTime::from_timestamp(at, 0))
+    {
+        message.key = "execution.cliFailedWithReset".into();
+        message = message.with(
+            "resets_at",
+            at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        );
+    }
+    Some(crate::i18n::store_message(&message))
+}
+
+pub(super) fn cli_failure_reset(message: &Message) -> Option<u64> {
+    if message.key != "execution.cliFailedWithReset"
+        || message.children.get("cause")?.key != "workflow.agentCause.usage_limit"
+    {
+        return None;
+    }
+    let at = chrono::DateTime::parse_from_rfc3339(message.params.get("resets_at")?).ok()?;
+    u64::try_from(at.timestamp()).ok()
 }
 
 pub(super) async fn finish(
@@ -1216,6 +1377,8 @@ pub(super) async fn finish(
             save_turn(&tx, current, true, owner, row.version).await?;
             c.into_active_model().reset_all().update(&tx).await?;
             tx.commit().await?;
+            s.wake_conversation(row.conversation_id, WakeKind::State)
+                .await;
             return Err(conflict());
         }
         if matches!(outcome, Some(Outcome::Completed)) {
@@ -1234,7 +1397,14 @@ pub(super) async fn finish(
     }
     .into();
     let unexplained = failure.is_empty() && matches!(outcome, Some(Outcome::Failed));
-    current.error = if managed && (!failure.is_empty() || unexplained) {
+    current.error = if crate::i18n::decode_stored(failure).is_some_and(|message| {
+        matches!(
+            message.key.as_str(),
+            "execution.cliFailed" | "execution.cliFailedWithReset"
+        )
+    }) {
+        failure.into()
+    } else if managed && (!failure.is_empty() || unexplained) {
         crate::i18n::store_message(&Message::new("conversationExecution.failed"))
     } else if unexplained {
         // The Runner gave no reason: name the CLI and host so the user knows where to look.
@@ -1278,6 +1448,8 @@ pub(super) async fn finish(
     c.into_active_model().reset_all().update(&tx).await?;
     notify_ended(s, &tx, row).await?;
     tx.commit().await?;
+    s.wake_conversation(row.conversation_id, WakeKind::State)
+        .await;
     // Work items handed to this room mirror its outcome; never fail the turn for it.
     if reflected
         && let Err(error) =
@@ -1315,6 +1487,8 @@ async fn wait_for_host(
     current.updated_at = db::now();
     save_turn(&tx, current, managed, owner, row.version).await?;
     tx.commit().await?;
+    s.wake_conversation(row.conversation_id, WakeKind::State)
+        .await;
     Ok(())
 }
 
@@ -1393,6 +1567,95 @@ pub(crate) async fn resume_waiting_while(s: &AppState, active: impl Fn() -> bool
         }
     }
     Ok(count)
+}
+
+/// Only the CLI receive loop owns this buffer. The database's redaction tails
+/// remain independent and can outlive any number of timed flushes.
+#[derive(Default)]
+struct TextBuffer {
+    pending: Option<(Instant, Event)>,
+    last_write: Option<Instant>,
+    #[cfg(test)]
+    clock: Option<Instant>,
+}
+
+impl TextBuffer {
+    const WINDOW: Duration = Duration::from_millis(100);
+    const LIMIT: usize = 64 * 1024;
+
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(now) = self.clock {
+            return now;
+        }
+        Instant::now()
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.pending.as_ref().map(|(deadline, _)| *deadline)
+    }
+
+    async fn flush(&mut self, s: &AppState, row: &turns::Model, owner: &str) -> Result<()> {
+        // Never replay a failed commit from the loop's common exit.
+        if let Some((_, event)) = self.pending.take() {
+            append(s, row, owner, event).await?;
+            self.last_write = Some(self.now());
+        }
+        Ok(())
+    }
+
+    async fn push(
+        &mut self,
+        s: &AppState,
+        row: &turns::Model,
+        owner: &str,
+        event: Event,
+    ) -> Result<()> {
+        let Event::Text {
+            item_id,
+            parent_item_id,
+            text,
+            replace: false,
+        } = &event
+        else {
+            self.flush(s, row, owner).await?;
+            return append(s, row, owner, event).await;
+        };
+        let now = self.now();
+        if let Some((
+            deadline,
+            Event::Text {
+                item_id: item,
+                parent_item_id: parent,
+                text: pending,
+                ..
+            },
+        )) = &mut self.pending
+            && now < *deadline
+            && item == item_id
+            && parent == parent_item_id
+            && pending.len() + text.len() <= Self::LIMIT
+        {
+            pending.push_str(text);
+            if pending.len() == Self::LIMIT {
+                self.flush(s, row, owner).await?;
+            }
+            return Ok(());
+        }
+        self.flush(s, row, owner).await?;
+        let now = self.now();
+        if text.len() >= Self::LIMIT
+            || self
+                .last_write
+                .is_none_or(|last| now >= last + Self::WINDOW)
+        {
+            append(s, row, owner, event).await?;
+            self.last_write = Some(self.now());
+        } else {
+            self.pending = Some((now + Self::WINDOW, event));
+        }
+        Ok(())
+    }
 }
 
 fn account_event(
@@ -1546,6 +1809,27 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
         if !ferry_protocol::resources::allows(resources.agent_prompt_bytes, prompt.len()) {
             return Err(invalid());
         }
+        let runtime = config.runtime.cli()?;
+        let mut native_questions = runtime == ferry_protocol::agent::Runtime::Claude
+            && config.permission == Permission::OnRequest
+            && !post_only
+            && row.owner_id > 0
+            && row.purpose == "message"
+            && crate::hosts::runner::supports_native_questions(&s, config.host_id).await;
+        if native_questions {
+            let message_id = crate::entities::ai_chat_turns::Entity::find_by_id(row.id)
+                .one(&s.db)
+                .await?
+                .map_or(row.id, |link| link.message_id);
+            native_questions = crate::entities::ai_chat_messages::Entity::find_by_id(message_id)
+                .one(&s.db)
+                .await?
+                .is_some_and(|message| {
+                    message.conversation_id == row.conversation_id
+                        && message.role == "user"
+                        && message.owner_id > 0
+                });
+        }
         Ok((
             channel,
             files,
@@ -1553,7 +1837,7 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
             Request {
                 resource_policy: Some(resources),
                 binding: Some(binding),
-                runtime: config.runtime.cli()?,
+                runtime,
                 cwd: config.cwd,
                 prompt,
                 model: (!config.model.is_empty()).then_some(config.model),
@@ -1569,6 +1853,7 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                 timezone,
                 execution: None,
                 write_workdir: confined,
+                native_questions,
             },
         ))
     };
@@ -1606,7 +1891,8 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                 .min(tokio::sync::Semaphore::MAX_PERMITS),
         ))
     });
-    let mut pending_inputs = std::collections::VecDeque::new();
+    let mut pending_inputs = std::collections::VecDeque::<(Input, Option<i64>)>::new();
+    let mut unhanded_steers = Vec::new();
     let workdir = request.cwd.clone();
     let (cancel, cancelled) = watch::channel(false);
     let (events, mut receiver) = mpsc::channel(32);
@@ -1628,96 +1914,173 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
         finish(&s, &row, &owner, Some(Outcome::Cancelled), "", false).await?;
         return Ok(());
     }
-    loop {
-        tokio::select! {
-            permit=inputs.reserve(),if !pending_inputs.is_empty() && !stopping => match permit {
-                Ok(permit) => {
-                    let (input, steer) = pending_inputs.pop_front().unwrap();
-                    permit.send(input);
-                    if let Some(id) = steer { super::steers::delivered(&s, id).await?; }
-                },
-                Err(_) => { cancel.send_replace(true); stopping=true; }
-            },
-            Some(result)=tool_tasks.join_next(),if !tool_tasks.is_empty()=> {
-                if let Ok((request_id,result))=result {
-                    if !result.is_null() { pending_inputs.push_back((Input::PlatformResult{request_id,result},None)); }
-                } else { cancel.send_replace(true);stopping=true; }
-            },
-            result=&mut running=>{
-                while let Ok(event)=receiver.try_recv(){
-                    if resource_limited { continue; }
-                    if !account_event(&policy, &event, &mut received, &mut platform_calls)? {
-                        resource_limited = true;
-                        cancel.send_replace(true);
-                        failure = "conversations.outputLimit".into();
-                        outcome = Some(Outcome::Failed);
-                        stopping = true;
-                        continue;
-                    }
-                    // Calls already emitted by the CLI still need a receipt. In particular,
-                    // a queued write must persist its approval before finish marks it expired.
-                    if let Event::PlatformCall { request_id, name, arguments } = event {
-                        if !stopping {
-                            tool_tasks.spawn(platform_call_with_slots(s.clone(), row.clone(), owner.clone(), request_id, name, arguments, None, tool_slots.clone(), Some(cli_host)));
+    let mut text = TextBuffer::default();
+    let mut draining = false;
+    let mut wait_for_runner = false;
+    // Keep every early return (including ?) inside the awaited cleanup boundary.
+    let result: Result<()> = async {
+        loop {
+            let deadline = text.deadline();
+            let event = if draining {
+                let Ok(event) = receiver.try_recv() else { break };
+                event
+            } else {
+                tokio::select! {
+                    _ = async { tokio::time::sleep_until(deadline.unwrap()).await }, if deadline.is_some() => {
+                        if text.flush(&s, &row, &owner).await.is_err() {
+                            wait_for_runner = true;
+                            break;
                         }
                         continue;
                     }
-                    if let Event::Finished{outcome:value,..}=&event {outcome=Some(*value);}
-                    append(&s,&row,&owner,event).await?;
-                }
-                if let Err(e)=result{if !resource_limited {failure=e.stored();}}
-                break;
-            }
-            event=receiver.recv()=>if let Some(event)=event {
-                if resource_limited { continue; }
-                if !account_event(&policy, &event, &mut received, &mut platform_calls)? {
-                    resource_limited = true;
-                    cancel.send_replace(true);
-                    failure = "conversations.outputLimit".into();
-                    outcome = Some(Outcome::Failed);
-                    stopping = true;
-                    continue;
-                }
-                if let Event::PlatformCall{request_id,name,arguments} = event {
-                    if !stopping {
-                        tool_tasks.spawn(platform_call_with_slots(s.clone(),row.clone(),owner.clone(),request_id,name,arguments,None,tool_slots.clone(),Some(cli_host)));
-                    } else { cancel.send_replace(true);stopping=true; }
-                    continue;
-                }
-                if let Event::Finished{outcome:value,..}=&event {outcome=Some(*value);}
-                if append(&s,&row,&owner,event).await.is_err(){
-                    cancel.send_replace(true);
-                    let _=tokio::time::timeout(Duration::from_secs(85),&mut running).await;
-                    return Err(error(StatusCode::CONFLICT,"conversations.leaseLost"));
-                }
-            },
-            _=stop.changed(),if !stopping=>{cancel.send_replace(true);stopping=true;failure="conversations.interrupted".into();},
-            _=tick.tick()=>match heartbeat(&s,&row,&owner).await {
-                Ok((must_stop,decisions))=>{
-                    if must_stop {cancel.send_replace(true);stopping=true;}
-                    if !stopping {for input in decisions {
-                        if let Input::Decision{ref request_id,allow} = input {
-                            if let Some(arguments)=approved_platform_call(&s,&row,&owner,request_id).await? {
-                                tool_tasks.spawn(platform_call_with_slots(s.clone(),row.clone(),owner.clone(),request_id.clone(),"ferry_request".into(),arguments,Some(allow),tool_slots.clone(),Some(cli_host)));
-                                continue;
+                    permit = inputs.reserve(), if !pending_inputs.is_empty() && !stopping => {
+                        match permit {
+                            Ok(permit) => {
+                                let (input, steer) = pending_inputs.pop_front().unwrap();
+                                if let Some(id) = steer {
+                                    if let Err(e) = text.flush(&s, &row, &owner).await {
+                                        if e.2.as_ref().is_some_and(|message| message.key == "conversations.leaseLost") {
+                                            unhanded_steers.push(id);
+                                            continue;
+                                        }
+                                        return Err(e);
+                                    }
+                                    if let Some(tx) = super::steers::handover(&s, row.id, &owner, id).await? {
+                                        permit.send(input);
+                                        tx.rollback().await?;
+                                        super::steers::delivered(&s, id).await?;
+                                    } else {
+                                        unhanded_steers.push(id);
+                                    }
+                                } else {
+                                    permit.send(input);
+                                }
+                            }
+                            Err(_) => {
+                                text.flush(&s, &row, &owner).await?;
+                                cancel.send_replace(true);
+                                stopping = true;
                             }
                         }
-                        pending_inputs.push_back((input,None));
+                        continue;
                     }
-                    for (id,text) in super::steers::take(&s,row.id).await? {
-                        pending_inputs.push_back((Input::Steer{text},Some(id)));
-                    }}
+                    Some(result) = tool_tasks.join_next(), if !tool_tasks.is_empty() => {
+                        if let Ok((request_id, result)) = result {
+                            if !result.is_null() {
+                                pending_inputs.push_back((Input::PlatformResult { request_id, result }, None));
+                            }
+                        } else {
+                            text.flush(&s, &row, &owner).await?;
+                            cancel.send_replace(true);
+                            stopping = true;
+                        }
+                        continue;
+                    }
+                    result = &mut running => {
+                        if let Err(e) = result && !resource_limited {
+                            failure = e.stored();
+                        }
+                        draining = true;
+                        continue;
+                    }
+                    Some(event) = receiver.recv() => event,
+                    _ = stop.changed(), if !stopping => {
+                        text.flush(&s, &row, &owner).await?;
+                        cancel.send_replace(true);
+                        stopping = true;
+                        failure = "conversations.interrupted".into();
+                        continue;
+                    }
+                    _ = tick.tick() => {
+                        let Ok((must_stop, decisions)) = heartbeat(&s, &row, &owner).await else {
+                            wait_for_runner = true;
+                            break;
+                        };
+                        if must_stop {
+                            text.flush(&s, &row, &owner).await?;
+                            cancel.send_replace(true);
+                            stopping = true;
+                        }
+                        if !stopping {
+                            for input in decisions {
+                                if let Input::Decision { ref request_id, allow } = input {
+                                    text.flush(&s, &row, &owner).await?;
+                                    if let Some(arguments) = approved_platform_call(&s, &row, &owner, request_id).await? {
+                                        tool_tasks.spawn(platform_call_with_slots(
+                                            s.clone(), row.clone(), owner.clone(), request_id.clone(),
+                                            "ferry_request".into(), arguments, Some(allow), tool_slots.clone(), Some(cli_host),
+                                        ));
+                                        continue;
+                                    }
+                                }
+                                pending_inputs.push_back((input, None));
+                            }
+                            for (id, text) in super::steers::take(&s, row.id, &owner).await? {
+                                pending_inputs.push_back((Input::Steer { text }, Some(id)));
+                            }
+                        }
+                        continue;
+                    }
                 }
-                Err(_)=>{
-                    cancel.send_replace(true);
-                    let _=tokio::time::timeout(Duration::from_secs(85),&mut running).await;
-                    return Err(error(StatusCode::CONFLICT,"conversations.leaseLost"));
+            };
+            if resource_limited {
+                continue;
+            }
+            if !account_event(&policy, &event, &mut received, &mut platform_calls)? {
+                text.flush(&s, &row, &owner).await?;
+                resource_limited = true;
+                cancel.send_replace(true);
+                failure = "conversations.outputLimit".into();
+                outcome = Some(Outcome::Failed);
+                stopping = true;
+                continue;
+            }
+            // Calls already emitted by the CLI still need a receipt before finish.
+            if let Event::PlatformCall { request_id, name, arguments } = event {
+                text.flush(&s, &row, &owner).await?;
+                if !stopping {
+                    tool_tasks.spawn(platform_call_with_slots(
+                        s.clone(), row.clone(), owner.clone(), request_id, name, arguments,
+                        None, tool_slots.clone(), Some(cli_host),
+                    ));
+                }
+                continue;
+            }
+            if let Event::Finished { outcome: value, cause, resets_at, .. } = &event {
+                outcome = Some(*value);
+                if *value == Outcome::Failed && failure.is_empty()
+                    && let Some(message) = cli_failure(*cause, *resets_at)
+                {
+                    failure = message;
                 }
             }
+            // A task can independently commit an approval or receipt.
+            let write = if tool_tasks.is_empty() {
+                text.push(&s, &row, &owner, event).await
+            } else {
+                append(&s, &row, &owner, event).await
+            };
+            if let Err(e) = write {
+                if draining {
+                    return Err(e);
+                }
+                wait_for_runner = true;
+                break;
+            }
         }
+        Ok(())
+    }.await;
+    let flushed = text.flush(&s, &row, &owner).await;
+    if wait_for_runner {
+        cancel.send_replace(true);
+        let _ = tokio::time::timeout(Duration::from_secs(85), &mut running).await;
+        return Err(error(StatusCode::CONFLICT, "conversations.leaseLost"));
     }
+    result?;
+    flushed?;
     // Steers still waiting here never reached the CLI; settle queues them.
-    super::steers::release(&s, row.id).await?;
+    unhanded_steers.extend(pending_inputs.into_iter().filter_map(|(_, steer)| steer));
+    super::steers::release(&s, row.id, &owner, &unhanded_steers).await?;
     // Do not cancel a task between receiving a call and storing its approval.
     // The CLI has ended, so results cannot be delivered to it, but the durable
     // receipt must survive for the owner to continue in another turn.
@@ -1771,6 +2134,8 @@ async fn deliver_files(
             )
             .await?;
             tx.commit().await?;
+            s.wake_conversation(row.conversation_id, WakeKind::State)
+                .await;
             return Ok(());
         }
     };
@@ -1781,11 +2146,24 @@ async fn deliver_files(
     for file in &produced {
         attachments.push(files::produced(s, row, file).await?);
     }
+    attach_reply_files(s, row, owner, attachments).await?;
+    agent_files::remove(channel, workdir, &produced).await;
+    Ok(())
+}
+
+async fn attach_reply_files(
+    s: &AppState,
+    row: &turns::Model,
+    owner: &str,
+    attachments: Vec<Attachment>,
+) -> Result<()> {
     let (tx, current, c) = leased(s, row, owner).await?;
     let execution = groups::execution(&tx, &current, c).await?;
     messages::attach_files(&tx, &current, &execution, s.next_id()?.into(), attachments).await?;
+    worktrees::bump(&tx, row.conversation_id).await?;
     tx.commit().await?;
-    agent_files::remove(channel, workdir, &produced).await;
+    s.wake_conversation(row.conversation_id, WakeKind::State)
+        .await;
     Ok(())
 }
 
@@ -1896,6 +2274,598 @@ async fn sharing_directory(
         .filter(|row| row.id == agent || (mine.is_some() && directory(&row.config) == mine))
         .map(|row| row.id)
         .collect())
+}
+
+#[cfg(test)]
+mod write_tests {
+    use super::*;
+    use crate::conversations::tests::{seeded, sent};
+    use crate::entities::ai_chat_messages as chat;
+    use futures::FutureExt;
+
+    #[test]
+    fn typed_cli_failure_is_localized_before_conversation_storage() {
+        let stored = cli_failure(Some(FailureCause::HandshakeTimeout), None).unwrap();
+        let message = crate::i18n::decode_stored(&stored).unwrap();
+        assert_eq!(message.key, "execution.cliFailed");
+        assert_eq!(
+            message.children["cause"].key,
+            "workflow.agentCause.handshake_timeout"
+        );
+        assert!(cli_failure(Some(FailureCause::Unknown), None).is_none());
+    }
+
+    #[tokio::test]
+    async fn usage_reset_uses_existing_failure_storage_and_turn_view() {
+        let (_dir, s, id) = seeded().await;
+        let turn = sent(&s, id, "usage reset").await;
+        let (row, _, owner) = claim(&s, turn).await.unwrap().unwrap();
+        let reset = 1_800_000_000;
+        let usage_error = cli_failure(Some(FailureCause::UsageLimit), Some(reset)).unwrap();
+        finish(&s, &row, &owner, Some(Outcome::Failed), &usage_error, true)
+            .await
+            .unwrap();
+        let mut row = turns::Entity::find_by_id(row.id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        let view = super::super::view_turn(&row);
+        assert_eq!(view["error_reset_at"], reset);
+        let current_error = cli_failure(Some(FailureCause::UsageLimit), None).unwrap();
+        assert_eq!(
+            view["error"],
+            crate::i18n::render_stored(crate::i18n::current_locale(), &current_error)
+        );
+        row.error = current_error;
+        assert!(
+            super::super::view_turn(&row)
+                .get("error_reset_at")
+                .is_none()
+        );
+        row.error = cli_failure(Some(FailureCause::RateLimited), Some(reset)).unwrap();
+        assert!(
+            super::super::view_turn(&row)
+                .get("error_reset_at")
+                .is_none()
+        );
+    }
+
+    fn delta(text: &str, parent: Option<&str>) -> Event {
+        Event::Text {
+            item_id: "a".into(),
+            parent_item_id: parent.map(str::to_owned),
+            text: text.into(),
+            replace: false,
+        }
+    }
+
+    async fn history(s: &AppState, row: &turns::Model) -> Vec<Value> {
+        events::Entity::find()
+            .filter(events::Column::TurnId.eq(row.id))
+            .order_by_asc(events::Column::Sequence)
+            .all(&s.db)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| serde_json::from_str(&e.payload).unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires CONVERSATION_WORKTREES=1"]
+    async fn p2_worktree_text_tail_releases_at_block_end_before_tool() {
+        let (_dir, s, id) = seeded().await;
+        let (row, _, owner) = claim(&s, sent(&s, id, "tail").await)
+            .await
+            .unwrap()
+            .unwrap();
+        worktrees::tests::registered_tree(&s, id).await;
+        let mut wakes = s.subscribe_conversation(id.into());
+        let mut buffer = TextBuffer::default();
+        buffer
+            .push(&s, &row, &owner, delta("before /", None))
+            .await
+            .unwrap();
+        assert_eq!(wakes.recv().now_or_never(), Some(Some(WakeKind::Event)));
+        assert_eq!(history(&s, &row).await, vec![json!(delta("before ", None))]);
+        let page = super::super::history_page(&s.db, id, 0).await.unwrap();
+        assert_eq!(page["items"][0]["event"]["text"], "before ");
+        let reply = chat::Entity::find()
+            .filter(chat::Column::TurnId.eq(row.id))
+            .filter(chat::Column::Role.eq("assistant"))
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.prompt, "before ");
+
+        let complete = Event::Text {
+            item_id: "a".into(),
+            text: "before /".into(),
+            replace: true,
+            parent_item_id: None,
+        };
+        buffer
+            .push(&s, &row, &owner, complete.clone())
+            .await
+            .unwrap();
+        assert_eq!(wakes.recv().now_or_never(), Some(Some(WakeKind::Event)));
+        assert_eq!(
+            history(&s, &row).await,
+            vec![json!(delta("before ", None)), json!(complete)]
+        );
+        let page = super::super::history_page(&s.db, id, 0).await.unwrap();
+        assert_eq!(page["items"][1]["event"]["text"], "before /");
+        assert_eq!(
+            turns::Entity::find_by_id(row.id)
+                .one(&s.db)
+                .await
+                .unwrap()
+                .unwrap()
+                .usage,
+            "null"
+        );
+        let tool = Event::Tool {
+            item_id: "tool".into(),
+            name: "Read".into(),
+            input: None,
+            state: "running".into(),
+            duration_ms: None,
+            output: None,
+            parent_item_id: None,
+        };
+        buffer.push(&s, &row, &owner, tool.clone()).await.unwrap();
+        assert_eq!(history(&s, &row).await[2], json!(tool));
+
+        buffer
+            .push(&s, &row, &owner, delta("safe /so", Some("child")))
+            .await
+            .unwrap();
+        let secret = Event::Text {
+            item_id: "a".into(),
+            text: "safe /source".into(),
+            replace: true,
+            parent_item_id: Some("child".into()),
+        };
+        buffer.push(&s, &row, &owner, secret).await.unwrap();
+        assert!(!history(&s, &row).await.iter().any(|event| {
+            event["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("/so"))
+        }));
+    }
+
+    #[tokio::test]
+    async fn p1_write_buffer_deadline_and_bytes() {
+        let (_dir, s, id) = seeded().await;
+        let (row, _, owner) = claim(&s, sent(&s, id, "clock").await)
+            .await
+            .unwrap()
+            .unwrap();
+        let start = Instant::now();
+        let mut b = TextBuffer {
+            clock: Some(start),
+            ..Default::default()
+        };
+        b.push(&s, &row, &owner, delta("first", None))
+            .await
+            .unwrap();
+        assert!(b.deadline().is_none());
+        b.clock = Some(start + Duration::from_millis(10));
+        b.push(&s, &row, &owner, delta("1", None)).await.unwrap();
+        b.clock = Some(start + Duration::from_millis(109));
+        b.push(&s, &row, &owner, delta("2", None)).await.unwrap();
+        assert_eq!(b.deadline(), Some(start + Duration::from_millis(110)));
+        assert_eq!(history(&s, &row).await.len(), 1);
+        b.clock = b.deadline();
+        b.push(&s, &row, &owner, delta("3", None)).await.unwrap();
+        assert_eq!(history(&s, &row).await[1]["text"], "12");
+        let near = "x".repeat(65535);
+        for part in [&near[..], "界", &"x".repeat(65533), "a", &"x".repeat(65537)] {
+            b.push(&s, &row, &owner, delta(part, None)).await.unwrap();
+        }
+        assert!(b.deadline().is_none());
+        let events = history(&s, &row).await;
+        let sizes: Vec<_> = events
+            .iter()
+            .map(|e| e["text"].as_str().unwrap().len())
+            .collect();
+        assert_eq!(sizes, [5, 2, 65536, 65536, 1, 65537]);
+        b.clock = Some(start + Duration::from_millis(210));
+        b.push(&s, &row, &owner, delta("idle", None)).await.unwrap();
+        assert!(b.deadline().is_none());
+    }
+
+    async fn replay(buffered: bool, managed: bool) -> (Vec<Value>, String) {
+        let (_dir, s, id) = seeded().await;
+        let turn = sent(&s, id, "replay").await;
+        let (row, c, owner) = claim(&s, turn).await.unwrap().unwrap();
+        if managed {
+            worktrees::tests::registered_tree(&s, id).await;
+        }
+        let mut b = TextBuffer {
+            clock: Some(Instant::now()),
+            ..Default::default()
+        };
+        let mut pieces = vec![
+            delta("开始 ", None),
+            delta("/so", None),
+            delta("urce!", None),
+            delta("child ", Some("p")),
+            delta("/sou", Some("p")),
+            delta("rce!", Some("p")),
+            delta("other", Some("q")),
+            delta("main", None),
+            Event::Text {
+                item_id: "b".into(),
+                parent_item_id: None,
+                text: "second".into(),
+                replace: false,
+            },
+            Event::Tool {
+                item_id: "tool".into(),
+                parent_item_id: None,
+                name: "read".into(),
+                state: "done".into(),
+                input: None,
+                output: None,
+                duration_ms: None,
+            },
+            delta("old", None),
+            Event::Text {
+                item_id: "a".into(),
+                parent_item_id: None,
+                text: "new".into(),
+                replace: true,
+            },
+            delta("tail", None),
+            Event::Session {
+                native_session_id: "session-id".into(),
+            },
+        ];
+        pieces.extend((0..100).map(|_| delta("字", None)));
+        pieces.push(Event::Finished {
+            outcome: Outcome::Completed,
+            usage: None,
+            cause: None,
+            resets_at: None,
+        });
+        for event in pieces {
+            if buffered {
+                b.push(&s, &row, &owner, event).await.unwrap();
+            } else {
+                append(&s, &row, &owner, event).await.unwrap();
+            }
+        }
+        assert!(b.deadline().is_none());
+        let stored = history(&s, &row).await;
+        if buffered {
+            assert!(stored.len() < 20);
+        }
+        if managed {
+            assert_eq!(
+                conversations::Entity::find_by_id(id)
+                    .one(&s.db)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .version,
+                c.version
+            );
+            assert_eq!(
+                turns::Entity::find_by_id(turn)
+                    .one(&s.db)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .version,
+                row.version
+            );
+        }
+        let mut normalized: Vec<Value> = vec![];
+        for event in stored {
+            if event["type"] == "text"
+                && event["replace"] == false
+                && let Some(last) = normalized.last_mut()
+                && last["type"] == "text"
+                && last["replace"] == false
+                && last["item_id"] == event["item_id"]
+                && last["parent_item_id"] == event["parent_item_id"]
+            {
+                last["text"] = json!(format!(
+                    "{}{}",
+                    last["text"].as_str().unwrap(),
+                    event["text"].as_str().unwrap()
+                ));
+            } else {
+                normalized.push(event);
+            }
+        }
+        if managed {
+            assert!(!json!(normalized).to_string().contains("/source"));
+        }
+        let reply = chat::Entity::find()
+            .filter(chat::Column::TurnId.eq(row.id))
+            .filter(chat::Column::Role.eq("assistant"))
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        (normalized, reply.prompt)
+    }
+
+    #[tokio::test]
+    async fn p1_write_buffer_matches_separate_appends() {
+        assert_eq!(replay(true, false).await, replay(false, false).await);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires CONVERSATION_WORKTREES=1"]
+    async fn p1_write_buffer_managed_redaction_and_versions() {
+        assert!(replay(true, true).await == replay(false, true).await);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires CONVERSATION_WORKTREES=1"]
+    async fn p1_write_commit_sqlite_managed_expiry() {
+        let (_dir, s, id) = seeded().await;
+        let turn = sent(&s, id, "expiry").await;
+        let (row, _, owner) = claim(&s, turn).await.unwrap().unwrap();
+        worktrees::tests::registered_tree(&s, id).await;
+        let mut wakes = s.subscribe_conversation(id.into());
+        // Expire the generation between INSERT and save_turn, inside the same transaction.
+        s.db.execute_unprepared("CREATE TRIGGER expire_write AFTER INSERT ON ai_events BEGIN UPDATE ai_turns SET expires_at = 0 WHERE id = NEW.turn_id; END").await.unwrap();
+        assert!(
+            append(&s, &row, &owner, delta("expired", None))
+                .await
+                .is_err()
+        );
+        assert!(history(&s, &row).await.is_empty());
+        assert!(wakes.recv().now_or_never().is_none());
+        s.db.execute_unprepared("DROP TRIGGER expire_write")
+            .await
+            .unwrap();
+        append(&s, &row, &owner, delta("accepted /so", None))
+            .await
+            .unwrap();
+        assert_eq!(wakes.recv().now_or_never(), Some(Some(WakeKind::Event)));
+        assert_eq!(history(&s, &row).await[0]["text"], "accepted ");
+        assert!(finish(&s, &row, &owner, None, "", true).await.is_err());
+        assert_eq!(wakes.recv().now_or_never(), Some(Some(WakeKind::State)));
+        assert_eq!(history(&s, &row).await[1]["text"], "/so");
+        assert!(wakes.recv().now_or_never().is_none());
+    }
+
+    #[tokio::test]
+    async fn p1_write_buffer_revoked_or_dropped_keeps_prefix() {
+        for revoked in [true, false] {
+            let (_dir, s, id) = seeded().await;
+            let (row, _, owner) = claim(&s, sent(&s, id, "prefix").await)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut b = TextBuffer {
+                clock: Some(Instant::now()),
+                ..Default::default()
+            };
+            for text in ["prefix", "a", "b"] {
+                b.push(&s, &row, &owner, delta(text, None)).await.unwrap();
+            }
+            let mut wakes = s.subscribe_conversation(row.conversation_id);
+            if revoked {
+                turns::Entity::update_many()
+                    .col_expr(
+                        turns::Column::ExpiresAt,
+                        sea_orm::sea_query::Expr::value(0_i64),
+                    )
+                    .filter(turns::Column::Id.eq(row.id))
+                    .exec(&s.db)
+                    .await
+                    .unwrap();
+                assert!(b.flush(&s, &row, &owner).await.is_err());
+                assert!(b.deadline().is_none());
+            }
+            drop(b);
+            assert_eq!(history(&s, &row).await, vec![json!(delta("prefix", None))]);
+            assert!(wakes.recv().now_or_never().is_none());
+        }
+    }
+
+    async fn runner_exit(end: &str) {
+        use crate::agents::tests::admin;
+        use crate::entities::{hosts, platform_state};
+        use crate::hosts::fake::{self, AgentStep};
+        let (_dir, s, _) = seeded().await;
+        let host = i64::from(rand::random::<u32>()) + 10_000_000;
+        hosts::Entity::insert(fake::host_row(1, host, "write", "online").into_active_model())
+            .exec(&s.db)
+            .await
+            .unwrap();
+        let runner = fake::register(host);
+        let data = json!({"name":"Writer","runtime":"claude",
+                "model_profile_id":crate::agents::tests::test_cli_model(1,"claude").to_string(),
+                "owner_id":"1","system_prompt":"","visibility":"workspace","state":"enabled"});
+        let (_, Json(agent)) = crate::agents::create(
+            State(s.clone()),
+            admin(1),
+            Json(serde_json::from_value(data).unwrap()),
+        )
+        .await
+        .unwrap();
+        let (_, Json(room)) = crate::conversations::create(
+            State(s.clone()),
+            admin(1),
+            Json(serde_json::from_value(json!({"agent_id":agent["id"]})).unwrap()),
+        )
+        .await
+        .unwrap();
+        let room: Id = serde_json::from_value(room["id"].clone()).unwrap();
+        let id = sent(&s, room, end).await;
+        let mut script = vec![delta("first", None), delta("a", None), delta("b", None)];
+        match end {
+            "limit" => {
+                let budget: usize = script
+                    .iter()
+                    .map(|e| serde_json::to_vec(e).unwrap().len())
+                    .sum();
+                platform_state::Entity::update_many()
+                    .col_expr(
+                        platform_state::Column::ResourceConfig,
+                        sea_orm::sea_query::Expr::value(
+                            json!({"agent_turn_output_bytes":budget}).to_string(),
+                        ),
+                    )
+                    .exec(&s.db)
+                    .await
+                    .unwrap();
+                script.push(delta("rejected", None));
+            }
+            "error" => script.push(Event::DecisionSent {
+                request_id: "missing".into(),
+                allowed: false,
+            }),
+            "platform" => script.extend([
+                Event::PlatformCall {
+                    request_id: "call".into(),
+                    name: "ferry_discover".into(),
+                    arguments: json!({}),
+                },
+                delta("c", None),
+                delta("d", None),
+            ]),
+            _ => {}
+        }
+        let mut steps: Vec<_> = script.into_iter().map(AgentStep::Event).collect();
+        if end == "stop" {
+            steps.push(AgentStep::Hang);
+        }
+        runner.agent_scripts.lock().unwrap().push_back(steps);
+        let (stop, signal) = watch::channel(false);
+        let mut wakes = s.subscribe_conversation(room.into());
+        let mut run = Box::pin(execute(s.clone(), id, signal));
+        if end == "stop" {
+            tokio::select! {
+                _ = &mut run => panic!("Runner exited before stop"),
+                _ = async { while wakes.recv().await != Some(WakeKind::Event) {} } => {
+                    stop.send_replace(true);
+                }
+            }
+        }
+        // Only the turn is timed: preparing the database takes longer under load.
+        let result = tokio::time::timeout(Duration::from_secs(15), run)
+            .await
+            .expect("the turn did not settle");
+        assert_eq!(result.is_err(), end == "error");
+        let row = turns::Entity::find_by_id(id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        let events = history(&s, &row).await;
+        let parts: Vec<_> = events.iter().filter_map(|e| e["text"].as_str()).collect();
+        if end == "platform" {
+            assert!(parts.ends_with(&["c", "d"]));
+            assert_eq!(parts.concat(), "firstabcd");
+            let receipt = events
+                .iter()
+                .position(|e| e["type"] == "platform_result")
+                .unwrap();
+            assert!(
+                events[..receipt]
+                    .iter()
+                    .any(|e| e["text"].as_str().is_some_and(|v| v.ends_with('b')))
+            );
+        } else {
+            assert_eq!(parts.concat(), "firstab");
+        }
+        if end == "limit" {
+            assert!(row.error.contains("conversations.outputLimit"));
+        }
+    }
+
+    #[tokio::test]
+    async fn p1_write_buffer_runner_drain_and_limits() {
+        runner_exit("disconnect").await;
+        runner_exit("limit").await;
+        runner_exit("error").await;
+    }
+
+    #[tokio::test]
+    async fn p1_write_buffer_runner_stop_and_platform() {
+        runner_exit("stop").await;
+        runner_exit("platform").await;
+    }
+
+    #[tokio::test]
+    async fn p1_write_commit_sqlite() {
+        let (_dir, s, id) = seeded().await;
+        let turn = sent(&s, id, "commit").await;
+        let mut wakes = s.subscribe_conversation(id.into());
+        let (row, _, owner) = claim(&s, turn).await.unwrap().unwrap();
+        assert_eq!(wakes.recv().now_or_never(), Some(Some(WakeKind::State)));
+        s.db.execute_unprepared("CREATE TRIGGER fail_save BEFORE UPDATE ON ai_turns BEGIN SELECT RAISE(ABORT, 'rollback'); END").await.unwrap();
+        assert!(
+            append(&s, &row, &owner, delta("rollback", None))
+                .await
+                .is_err()
+        );
+        assert!(history(&s, &row).await.is_empty());
+        assert!(wakes.recv().now_or_never().is_none());
+        s.db.execute_unprepared("DROP TRIGGER fail_save")
+            .await
+            .unwrap();
+        let gate = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let write = BEFORE_SAVE.scope(gate.clone(), append(&s, &row, &owner, delta("ok", None)));
+        tokio::pin!(write);
+        tokio::select! {
+            _=&mut write=>panic!("write bypassed save barrier"),
+            _=gate.wait()=>{}
+        }
+        assert!(wakes.recv().now_or_never().is_none());
+        let (result, _) = tokio::join!(write, gate.wait());
+        result.unwrap();
+        assert_eq!(wakes.recv().now_or_never(), Some(Some(WakeKind::Event)));
+        let version = conversations::Entity::find_by_id(id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .version;
+        let file = serde_json::from_value(json!({"name":"report.txt","text":"report"})).unwrap();
+        attach_reply_files(&s, &row, &owner, vec![file])
+            .await
+            .unwrap();
+        assert_eq!(
+            conversations::Entity::find_by_id(id)
+                .one(&s.db)
+                .await
+                .unwrap()
+                .unwrap()
+                .version,
+            version + 1
+        );
+        assert_eq!(wakes.recv().now_or_never(), Some(Some(WakeKind::State)));
+        append(
+            &s,
+            &row,
+            &owner,
+            Event::Approval {
+                request_id: "question".into(),
+                tool: "ferry_ask_user".into(),
+                input: json!({}),
+                parent_item_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(wakes.recv().now_or_never(), Some(Some(WakeKind::State)));
+        finish(&s, &row, &owner, Some(Outcome::Cancelled), "", true)
+            .await
+            .unwrap();
+        assert_eq!(wakes.recv().now_or_never(), Some(Some(WakeKind::State)));
+        assert!(wakes.recv().now_or_never().is_none());
+    }
 }
 
 #[cfg(test)]

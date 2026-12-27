@@ -522,6 +522,7 @@ async fn a_request_reaches_every_node_once_and_old_releases_are_told_apart() {
         crate::accounts::platform::Admin(crate::accounts::auth::Account {
             user: crate::agents::tests::admin(1).user,
             session_id: 0.into(),
+            token_id: None,
             token_workspace: None,
         })
     };

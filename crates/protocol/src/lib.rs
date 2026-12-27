@@ -66,6 +66,10 @@ pub struct Hello {
     pub supports_agent_worktree: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_agent_worktree_recycle: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_agent_worktree_evidence: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_agent_worktree_search: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installation_id: Option<String>,
     pub version: u32,
@@ -105,6 +109,8 @@ pub struct Hello {
     /// Understands `agent::Input::Steer` for running turns.
     #[serde(default)]
     pub supports_agent_steer: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_native_questions: bool,
     /// Accepts sequenced Agent sessions with reattachment after a transport loss.
     #[serde(default)]
     pub supports_agent_reconnect: bool,
@@ -536,6 +542,8 @@ mod tests {
         assert!(!hello.supports_agent_worktree && hello.installation_id.is_none());
         let old = serde_json::to_value(&hello).unwrap();
         assert!(!hello.supports_agent_worktree_recycle);
+        assert!(!hello.supports_agent_worktree_evidence);
+        assert!(old.get("supports_agent_worktree_evidence").is_none());
         assert!(old.get("supports_agent_worktree_recycle").is_none());
         assert!(
             old.get("supports_agent_worktree").is_none() && old.get("installation_id").is_none()
@@ -543,8 +551,10 @@ mod tests {
         assert!(
             !hello.supports_agent_tree
                 && !hello.supports_agent_steer
+                && !hello.supports_native_questions
                 && !hello.supports_agent_reconnect
         );
+        assert!(old.get("supports_native_questions").is_none());
     }
 
     #[test]
@@ -552,6 +562,8 @@ mod tests {
         let hello = Hello {
             supports_agent_worktree: false,
             supports_agent_worktree_recycle: true,
+            supports_agent_worktree_evidence: true,
+            supports_agent_worktree_search: true,
             installation_id: None,
             version: VERSION,
             auth: Auth::Enroll {
@@ -573,6 +585,7 @@ mod tests {
             supports_resource_policy: true,
             supports_agent_tree: false,
             supports_agent_steer: false,
+            supports_native_questions: false,
             supports_agent_reconnect: false,
             supports_native_sessions: false,
             timezone: "Asia/Shanghai".into(),
@@ -584,6 +597,7 @@ mod tests {
         assert_eq!(back.ip_address, "192.168.0.10");
         assert!(back.supports_monitor);
         assert!(back.supports_agent_worktree_recycle);
+        assert!(back.supports_agent_worktree_evidence);
         assert!(back.supports_agent);
         let mut legacy: serde_json::Value = serde_json::from_str(&text).unwrap();
         legacy.as_object_mut().unwrap().remove("ip_address");
@@ -770,6 +784,7 @@ mod tests {
                     provider: None,
                     timezone: None,
                     write_workdir: false,
+                    native_questions: false,
                 },
             },
             Session::AgentInput {
@@ -783,6 +798,7 @@ mod tests {
             },
             Session::AgentEvent {
                 event: agent::Event::Approval {
+                    parent_item_id: None,
                     request_id: "a:1".into(),
                     tool: "Write".into(),
                     input: serde_json::json!({"path":"a.txt"}),
@@ -797,6 +813,7 @@ mod tests {
                         ..Default::default()
                     }),
                     cause: None,
+                    resets_at: None,
                 },
             },
         ] {
@@ -875,10 +892,12 @@ mod tests {
             provider: None,
             timezone: None,
             write_workdir: false,
+            native_questions: false,
         };
         let text = serde_json::to_string(&request).unwrap();
         assert!(!text.contains("timezone"), "{text}");
         assert!(!text.contains("execution"), "{text}");
+        assert!(!text.contains("native_questions"), "{text}");
         assert!(
             serde_json::from_str::<agent::Request>(&text)
                 .unwrap()
@@ -887,11 +906,13 @@ mod tests {
         );
         let zoned = agent::Request {
             timezone: Some("Europe/Berlin".into()),
+            native_questions: true,
             ..request
         };
         let back: agent::Request =
             serde_json::from_str(&serde_json::to_string(&zoned).unwrap()).unwrap();
         assert_eq!(back.timezone.as_deref(), Some("Europe/Berlin"));
+        assert!(back.native_questions);
     }
 }
 

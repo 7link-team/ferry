@@ -469,6 +469,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let scratch = scratch_db().await;
         let s = Arc::new(crate::state::State {
+            conversation_changed: Default::default(),
             host_monitor: Default::default(),
             geoip: Default::default(),
             scheduler: Default::default(),
@@ -561,8 +562,11 @@ mod tests {
                 supports_resource_policy: false,
                 timezone: String::new(),
                 supports_agent_steer: false,
+                supports_native_questions: false,
                 supports_agent_worktree: false,
                 supports_agent_worktree_recycle: false,
+                supports_agent_worktree_evidence: false,
+                supports_agent_worktree_search: false,
                 installation_id: None,
                 supports_agent_reconnect: false,
                 supports_native_sessions: false,
@@ -660,8 +664,11 @@ mod tests {
             supports_resource_policy: false,
             timezone: String::new(),
             supports_agent_steer: false,
+            supports_native_questions: false,
             supports_agent_worktree: false,
             supports_agent_worktree_recycle: false,
+            supports_agent_worktree_evidence: false,
+            supports_agent_worktree_search: false,
             installation_id: None,
             supports_agent_reconnect: false,
             supports_native_sessions: false,

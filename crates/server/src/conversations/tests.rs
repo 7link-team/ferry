@@ -3,6 +3,207 @@ use crate::agents::tests::{admin, setup};
 use ferry_protocol::agent::{Event, Outcome};
 use sea_orm::TransactionTrait;
 
+pub(super) fn assert_wakes(rx: &mut crate::state::ConversationSubscription, count: usize) {
+    use futures::FutureExt;
+    for _ in 0..count {
+        assert_eq!(
+            rx.recv().now_or_never(),
+            Some(Some(crate::state::WakeKind::State))
+        );
+    }
+    assert_eq!(rx.recv().now_or_never(), None);
+}
+
+#[tokio::test]
+async fn p1_commit_send_and_cancel() {
+    let (_dir, s, id) = seeded().await;
+    let mut wakes = s.subscribe_conversation(id.into());
+    let turn = sent(&s, id, "one").await;
+    assert_wakes(&mut wakes, 1);
+    assert_eq!(sent(&s, id, "one").await, turn);
+    assert_wakes(&mut wakes, 0);
+    let scope = admin(1);
+    let agent = Id::from(find(&s.db, &scope, id).await.unwrap().agent_id);
+    let forward = || post_to_agent(&s, &scope, id, agent, "next".into(), "two".into());
+    assert!(forward().await.is_err());
+    assert_wakes(&mut wakes, 0);
+    for expected in [1, 0] {
+        cancel(State(s.clone()), admin(1), Path(("1".into(), id, turn)))
+            .await
+            .unwrap();
+        assert_wakes(&mut wakes, expected);
+    }
+    assert!(
+        cancel(
+            State(s.clone()),
+            admin(1),
+            Path(("1".into(), id, 999.into()))
+        )
+        .await
+        .is_err()
+    );
+    assert_wakes(&mut wakes, 0);
+    for expected in [1, 0] {
+        forward().await.unwrap();
+        assert_wakes(&mut wakes, expected);
+    }
+}
+
+#[tokio::test]
+async fn p1_commit_group_send() {
+    let (_dir, s, id, owner, _) = sponsored_room().await;
+    let mut wakes = s.subscribe_conversation(id.into());
+    let agent = Id::from(find(&s.db, &owner, id).await.unwrap().agent_id);
+    for (prompt, expected) in [("hello", 1), ("hello", 0), ("changed", 0)] {
+        let result = groups::send_message(
+            State(s.clone()),
+            owner.clone(),
+            Path(("1".into(), id)),
+            message(json!({"prompt":prompt,"client_id":"one","targets":[agent]})),
+        )
+        .await;
+        assert_eq!(result.is_ok(), prompt == "hello");
+        assert_wakes(&mut wakes, expected);
+    }
+    for expected in [1, 0] {
+        post_to_agent(&s, &owner, id, agent, "next".into(), "two".into())
+            .await
+            .unwrap();
+        assert_wakes(&mut wakes, expected);
+    }
+    for (count, expected) in [(2, 1), (0, 0)] {
+        let Json(result) = cancel_all(State(s.clone()), owner.clone(), Path(("1".into(), id)))
+            .await
+            .unwrap();
+        assert_eq!(result["count"], count);
+        assert_wakes(&mut wakes, expected);
+    }
+}
+
+#[tokio::test]
+async fn p1_commit_automatic_decision() {
+    let (_dir, s, id) = seeded().await;
+    let turn = sent(&s, id, "automatic").await;
+    let (row, c, owner) = run::claim(&s, turn).await.unwrap().unwrap();
+    run::append(
+        &s,
+        &row,
+        &owner,
+        Event::Approval {
+            parent_item_id: None,
+            request_id: "request".into(),
+            tool: "ferry_request".into(),
+            input: json!({"method":"POST","path":"/node-groups"}),
+        },
+    )
+    .await
+    .unwrap();
+    let mode = approval::mode(&c.config).unwrap();
+    let mut wakes = s.subscribe_conversation(id.into());
+    for expected in [1, 0] {
+        let result = approval::decide_automatically(&s, &row, &owner, "request", &mode).await;
+        assert_eq!(result.is_ok(), expected == 1);
+        assert_wakes(&mut wakes, expected);
+    }
+}
+
+#[tokio::test]
+async fn p1_commit_question_answers() {
+    for (action, expected) in [("pause", 1), ("abandon", 1), ("continue", 1)] {
+        let (_dir, s, id) = seeded().await;
+        let turn = sent(&s, id, "question").await;
+        let (row, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
+        run::append(
+            &s,
+            &row,
+            &owner,
+            Event::Session {
+                native_session_id: "question".into(),
+            },
+        )
+        .await
+        .unwrap();
+        questions::record(
+            &s,
+            &row,
+            &owner,
+            "ask",
+            json!({"title":"Endpoint","question":"Which endpoint?"}),
+        )
+        .await
+        .unwrap();
+        run::finish(&s, &row, &owner, Some(Outcome::Completed), "", true)
+            .await
+            .unwrap();
+        let mut wakes = s.subscribe_conversation(id.into());
+        for count in [expected, 0] {
+            let body = serde_json::from_value(
+                json!({"request_id":"ask","action":action,"answer":"/health"}),
+            )
+            .unwrap();
+            questions::answer(
+                State(s.clone()),
+                admin(1),
+                Path(("1".into(), id, turn)),
+                Json(body),
+            )
+            .await
+            .unwrap();
+            assert_wakes(&mut wakes, count);
+        }
+    }
+}
+
+#[tokio::test]
+async fn p1_commit_steers() {
+    crate::hosts::runner::TEST_STEER_HOSTS
+        .lock()
+        .unwrap()
+        .insert(1.into());
+    for (state, expected) in [("delivered", 1), ("queued", 2), ("failed", 1)] {
+        let (_dir, s, id) = seeded().await;
+        let turn = sent(&s, id, "steer").await;
+        let (mut row, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
+        let mut wakes = s.subscribe_conversation(id.into());
+        steers::create(
+            State(s.clone()),
+            admin(1),
+            Path(("1".into(), id, turn)),
+            Json(serde_json::from_value(json!({"text":"more"})).unwrap()),
+        )
+        .await
+        .unwrap();
+        let taken = steers::take(&s, row.id, &owner).await.unwrap();
+        assert_wakes(&mut wakes, 0);
+        if state == "delivered" {
+            steers::delivered(&s, taken[0].0).await.unwrap();
+        } else {
+            steers::release(&s, row.id, &owner, &[taken[0].0])
+                .await
+                .unwrap();
+            row.state = "completed".into();
+            if state == "failed" {
+                row.owner_id = 999;
+            }
+            row.into_active_model()
+                .reset_all()
+                .update(&s.db)
+                .await
+                .unwrap();
+            steers::settle(&s).await.unwrap();
+        }
+        assert_wakes(&mut wakes, expected);
+        let saved = crate::entities::ai_turn_steers::Entity::find_by_id(taken[0].0)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.state, state);
+        steers::settle(&s).await.unwrap();
+        assert_wakes(&mut wakes, 0);
+    }
+}
+
 #[tokio::test]
 async fn introduction_is_a_real_turn_without_a_fabricated_human_message() {
     let (_dir, s, old) = seeded().await;
@@ -1162,6 +1363,7 @@ async fn yolo_approves_the_clis_own_commands_but_still_asks_questions() {
             &row,
             &owner,
             Event::Approval {
+                parent_item_id: None,
                 request_id: request_id.into(),
                 tool: tool.into(),
                 input: json!({"command":"git status"}),
@@ -1199,6 +1401,7 @@ async fn disabled_agent_blocks_new_admission_but_preserves_running_approval_and_
         &row,
         &owner,
         Event::Approval {
+            parent_item_id: None,
             request_id: "pending".into(),
             tool: "Write".into(),
             input: json!({}),
@@ -1388,7 +1591,69 @@ async fn messages_are_idempotent_frozen_and_serialized_without_duplicate_runs() 
     );
 }
 #[tokio::test]
-async fn decisions_persist_once_and_only_native_receipt_marks_them_sent() {
+async fn codex_subagent_expiry_rejects_late_decision_without_ending_turn() {
+    let (_dir, s, id) = seeded().await;
+    let turn = sent(&s, id, "child-expiry").await;
+    let (row, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
+    for event in [
+        tool(
+            "spawn",
+            "Agent",
+            "running",
+            json!({"subagent_type":"worker"}),
+            None,
+        ),
+        tool(
+            "nested",
+            "Agent",
+            "finished",
+            json!({"subagent_type":"leaf"}),
+            Some("spawn"),
+        ),
+        Event::Approval {
+            parent_item_id: Some("nested".into()),
+            request_id: "child".into(),
+            tool: "item/fileChange/requestApproval".into(),
+            input: json!({}),
+        },
+        Event::approval_expired("child".into(), Some("nested".into())),
+    ] {
+        run::append(&s, &row, &owner, event).await.unwrap();
+    }
+    for allow in [true, false] {
+        let err = decide(
+            State(s.clone()),
+            admin(1),
+            Path(("1".into(), id, turn)),
+            Json(Decision {
+                request_id: "child".into(),
+                allow,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.0, StatusCode::CONFLICT);
+    }
+    let live = live_of(&s, admin(1), id).await.unwrap();
+    let nested = node(&live, &format!("sub:{turn}:nested"));
+    assert_eq!(nested["parent"], json!(format!("sub:{turn}:spawn")));
+    assert_eq!(nested["steps"], 0);
+    assert_eq!(nested["state"], "finished");
+    let current = turns::Entity::find_by_id(turn)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.state, "running");
+    assert_eq!(pending_in(&current), 0);
+    assert_eq!(runs::waiting_kind(&current), None);
+    assert_eq!(public_decisions(&current)["child"]["resolved"], "dismissed");
+    let (stop, inputs) = run::heartbeat(&s, &row, &owner).await.unwrap();
+    assert!(!stop && inputs.is_empty());
+}
+
+#[tokio::test]
+async fn p1_commit_decisions_persist_once_and_only_native_receipt_marks_them_sent() {
     let (_dir, s, id) = seeded().await;
     let turn = sent(&s, id, "request-1").await;
     let (row, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
@@ -1407,6 +1672,7 @@ async fn decisions_persist_once_and_only_native_receipt_marks_them_sent() {
         &row,
         &owner,
         Event::Approval {
+            parent_item_id: None,
             request_id: "native-a:permission-1".into(),
             tool: "Write".into(),
             input: json!({"file":"test.txt"}),
@@ -1414,7 +1680,8 @@ async fn decisions_persist_once_and_only_native_receipt_marks_them_sent() {
     )
     .await
     .unwrap();
-    for _ in 0..2 {
+    let mut wakes = s.subscribe_conversation(id.into());
+    for expected in [1, 0] {
         decide(
             State(s.clone()),
             admin(1),
@@ -1426,7 +1693,22 @@ async fn decisions_persist_once_and_only_native_receipt_marks_them_sent() {
         )
         .await
         .unwrap();
+        assert_wakes(&mut wakes, expected);
     }
+    assert!(
+        decide(
+            State(s.clone()),
+            admin(1),
+            Path(("1".into(), id, turn)),
+            Json(Decision {
+                request_id: "native-a:permission-1".into(),
+                allow: false,
+            }),
+        )
+        .await
+        .is_err()
+    );
+    assert_wakes(&mut wakes, 0);
     let (stop, inputs) = run::heartbeat(&s, &row, &owner).await.unwrap();
     assert!(!stop);
     assert_eq!(inputs.len(), 1);
@@ -2021,6 +2303,7 @@ async fn an_approval_left_undecided_when_its_turn_ends_stays_pending_until_resol
             native_session_id: "native-b".into(),
         },
         Event::Approval {
+            parent_item_id: None,
             request_id: "platform-1".into(),
             tool: "ferry_request".into(),
             input: json!({"method":"POST","path":"/workflows","body":{"name":"Weekly"}}),
@@ -2078,7 +2361,7 @@ async fn an_approval_left_undecided_when_its_turn_ends_stays_pending_until_resol
 }
 
 #[tokio::test]
-async fn dismissing_an_ended_approval_clears_pending_without_executing_or_replaying_it() {
+async fn p1_commit_dismissing_an_ended_approval_clears_pending_without_executing_or_replaying_it() {
     let (_dir, s, id) = seeded().await;
     let turn = sent(&s, id, "dismiss-approval").await;
     let (row, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
@@ -2097,6 +2380,7 @@ async fn dismissing_an_ended_approval_clears_pending_without_executing_or_replay
         &row,
         &owner,
         Event::Approval {
+            parent_item_id: None,
             request_id: "old".into(),
             tool: "ferry_request".into(),
             input: json!({"method":"POST","path":"/workflows","body":{"name":"Never create"}}),
@@ -2122,6 +2406,7 @@ async fn dismissing_an_ended_approval_clears_pending_without_executing_or_replay
     run::finish(&s, &row, &owner, Some(Outcome::Completed), "", true)
         .await
         .unwrap();
+    let mut wakes = s.subscribe_conversation(id.into());
     assert!(
         resolve(admin(2), "dismissed").await.is_err(),
         "workspace isolation"
@@ -2139,6 +2424,7 @@ async fn dismissing_an_ended_approval_clears_pending_without_executing_or_replay
         "run permission required"
     );
     assert!(resolve(admin(1), "unknown").await.is_err());
+    assert_wakes(&mut wakes, 0);
     // Old stored decisions without the newer ended_undecided marker remain actionable.
     let mut old = turns::Entity::find_by_id(turn)
         .one(&s.db)
@@ -2157,7 +2443,9 @@ async fn dismissing_an_ended_approval_clears_pending_without_executing_or_replay
         .await
         .unwrap();
     resolve(admin(1), "dismissed").await.unwrap();
+    assert_wakes(&mut wakes, 1);
     resolve(admin(1), "dismissed").await.unwrap();
+    assert_wakes(&mut wakes, 0);
     let saved = turns::Entity::find_by_id(turn)
         .one(&s.db)
         .await
@@ -3126,16 +3414,18 @@ async fn relay_report_replies_to_original_dispatch_without_queuing() {
 }
 
 #[tokio::test]
-async fn relay_summary_waits_for_all_delegations_and_wakes_the_caller_once() {
+async fn p1_commit_relay_summary_waits_for_all_delegations_and_wakes_the_caller_once() {
     let (_dir, s, id, _, _, running, target) = running_caller_and_target().await;
     let mut first = relay_call(id, vec![target], "First branch");
     first.body["task_id"] = json!("first");
     first.body["summarize_when_done"] = json!(true);
     let mut second = relay_call(id, vec![target], "Second branch");
     second.body["task_id"] = json!("second");
-    for call in [&first, &second, &first] {
+    let mut wakes = s.subscribe_conversation(id.into());
+    for (call, expected) in [(&first, 1), (&second, 1), (&first, 0)] {
         let response = relay::intercept(&s, &running, call).await.unwrap().unwrap();
         assert_eq!(response["ok"], true, "{response}");
+        assert_wakes(&mut wakes, expected);
     }
     let deliveries = relayed_turns(&s, target).await;
     assert_eq!(deliveries.len(), 2);
@@ -3168,12 +3458,14 @@ async fn relay_summary_waits_for_all_delegations_and_wakes_the_caller_once() {
             .unwrap();
         if index == 0 {
             relay::sweep_summaries(&s).await.unwrap();
+            assert_wakes(&mut wakes, 0);
             assert!(followups().await.is_empty());
         }
     }
     let (first, second) = tokio::join!(relay::sweep_summaries(&s), relay::sweep_summaries(&s));
     first.unwrap();
     second.unwrap();
+    assert_wakes(&mut wakes, 1);
     let queued = followups().await;
     assert_eq!(queued.len(), 1);
     let wake = turns::Entity::find_by_id(queued[0].id)
@@ -3184,11 +3476,12 @@ async fn relay_summary_waits_for_all_delegations_and_wakes_the_caller_once() {
     assert!(wake.prompt.contains("(completed)"));
     assert!(wake.prompt.contains("(failed)"));
     relay::sweep_summaries(&s).await.unwrap();
+    assert_wakes(&mut wakes, 0);
     assert_eq!(followups().await.len(), 1);
 }
 
 #[tokio::test]
-async fn relay_worker_question_pauses_summary_and_continues_the_same_dispatch() {
+async fn p1_commit_relay_worker_question_pauses_summary_and_continues_the_same_dispatch() {
     let (_dir, s, id, owner, member, caller, target) = running_caller_and_target().await;
     let mut dispatch = relay_call(id, vec![target], "Check the endpoint");
     dispatch.body["task_id"] = json!("check-endpoint");
@@ -3257,13 +3550,16 @@ async fn relay_worker_question_pauses_summary_and_continues_the_same_dispatch() 
             ),
         )
     };
+    let mut wakes = s.subscribe_conversation(id.into());
     relay::sweep_summaries(&s).await.unwrap();
     assert!(followups().await.is_empty());
     assert!(answer(owner, "continue", "Wrong user").await.is_err());
+    assert_wakes(&mut wakes, 0);
     assert_eq!(
         answer(member.clone(), "pause", "").await.unwrap().0["state"],
         "paused"
     );
+    assert_wakes(&mut wakes, 1);
     relay::sweep_summaries(&s).await.unwrap();
     assert!(followups().await.is_empty());
 
@@ -3271,10 +3567,12 @@ async fn relay_worker_question_pauses_summary_and_continues_the_same_dispatch() 
         .await
         .unwrap()
         .0;
+    assert_wakes(&mut wakes, 1);
     assert_eq!(
         answer(member, "continue", "/health").await.unwrap().0,
         receipt
     );
+    assert_wakes(&mut wakes, 0);
     let replacement: Id = serde_json::from_value(receipt["turn_id"].clone()).unwrap();
     let deliveries = relayed_turns(&s, target).await;
     assert_eq!(deliveries.len(), 2);
@@ -3298,7 +3596,7 @@ async fn relay_worker_question_pauses_summary_and_continues_the_same_dispatch() 
 }
 
 #[tokio::test]
-async fn relay_caller_can_cancel_one_delivery_without_stopping_the_others() {
+async fn p1_commit_relay_caller_can_cancel_one_delivery_without_stopping_the_others() {
     let (_dir, s, id, owner, member, running, target) = running_caller_and_target().await;
     for text in ["First task", "Second task"] {
         let mut call = relay_call(id, vec![target], text);
@@ -3346,14 +3644,18 @@ async fn relay_caller_can_cancel_one_delivery_without_stopping_the_others() {
             room_agent_id: target,
         })
     };
+    let mut wakes = s.subscribe_conversation(id.into());
     let denied = relay::reassign(State(s.clone()), member, path(), body()).await;
     assert!(matches!(denied, Err(error) if error.0 == StatusCode::NOT_FOUND));
+    assert_wakes(&mut wakes, 0);
     let Json(assigned) = relay::reassign(State(s.clone()), owner.clone(), path(), body())
         .await
         .unwrap();
+    assert_wakes(&mut wakes, 1);
     let Json(replayed) = relay::reassign(State(s.clone()), owner, path(), body())
         .await
         .unwrap();
+    assert_wakes(&mut wakes, 0);
     assert_eq!(assigned, replayed);
     let grant = relay::delegation(&s.db, first).await.unwrap().unwrap();
     assert_eq!(
@@ -3415,26 +3717,30 @@ async fn relay_task_id_reuses_delivery_from_another_turn_of_the_same_root() {
 }
 
 #[tokio::test]
-async fn relay_retry_with_a_request_id_reuses_the_original_delivery() {
+async fn p1_commit_relay_retry_with_a_request_id_reuses_the_original_delivery() {
     let (_dir, s, id, _owner, _member, running, target) = running_caller_and_target().await;
     let mut call = relay_call(id, vec![target], "Check this task");
     call.body["request_id"] = json!("verification");
+    let mut wakes = s.subscribe_conversation(id.into());
     let first = relay::intercept(&s, &running, &call)
         .await
         .unwrap()
         .unwrap();
+    assert_wakes(&mut wakes, 1);
     let retry = relay::intercept(&s, &running, &call)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(first["ok"], true);
     assert_eq!(retry, first);
+    assert_wakes(&mut wakes, 0);
     call.body["text"] = json!("Different task");
     let conflict = relay::intercept(&s, &running, &call)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(conflict["status"], 409);
+    assert_wakes(&mut wakes, 0);
     assert_eq!(relayed_turns(&s, target).await.len(), 1);
 }
 
@@ -3593,10 +3899,12 @@ fn ok_created(id: &str) -> Value {
 }
 
 #[tokio::test]
-async fn room_platform_calls_link_threads_and_runs_without_touching_resources() {
+async fn p1_commit_room_platform_calls_link_threads_and_runs_without_touching_resources() {
     use crate::entities::{ai_chat_run_links as run_links, ai_chat_threads as thread_rows};
     let (_dir, s, id, owner, _member, running, _target) = running_caller_and_target().await;
+    let mut wakes = s.subscribe_conversation(id.into());
     super::threads::record(&s, &running, "POST", "/pipelines", &ok_created("777")).await;
+    assert_wakes(&mut wakes, 1);
     super::threads::record(
         &s,
         &running,
@@ -3605,6 +3913,7 @@ async fn room_platform_calls_link_threads_and_runs_without_touching_resources() 
         &ok_created("888"),
     )
     .await;
+    assert_wakes(&mut wakes, 1);
     // Failed calls and reads record nothing.
     super::threads::record(
         &s,
@@ -3615,6 +3924,7 @@ async fn room_platform_calls_link_threads_and_runs_without_touching_resources() 
     )
     .await;
     super::threads::record(&s, &running, "GET", "/pipelines", &ok_created("1")).await;
+    assert_wakes(&mut wakes, 0);
     let rows = thread_rows::Entity::find()
         .filter(thread_rows::Column::ConversationId.eq(id))
         .order_by_asc(thread_rows::Column::ResourceId)
@@ -3670,7 +3980,7 @@ async fn room_platform_calls_link_threads_and_runs_without_touching_resources() 
 }
 
 #[tokio::test]
-async fn finished_room_runs_are_reported_once_and_wake_the_starting_agent() {
+async fn p1_commit_finished_room_runs_are_reported_once_and_wake_the_starting_agent() {
     use crate::entities::{ai_chat_run_links as run_links, ai_chat_turns as links};
     let (_dir, s, _id, _owner, _member, running, _target) = running_caller_and_target().await;
     // A run id with no run row counts as finished (deleted) and must not stay pending.
@@ -3687,12 +3997,15 @@ async fn finished_room_runs_are_reported_once_and_wake_the_starting_agent() {
         .await
         .unwrap()
         .unwrap();
+    let mut wakes = s.subscribe_conversation(_id.into());
     assert_eq!(super::threads::sweep(&s).await.unwrap(), 1);
+    assert_wakes(&mut wakes, 1);
     assert_eq!(
         super::threads::sweep(&s).await.unwrap(),
         0,
         "reported exactly once"
     );
+    assert_wakes(&mut wakes, 0);
     assert!(
         run_links::Entity::find_by_id(888_i64)
             .one(&s.db)
@@ -4741,7 +5054,7 @@ fn provider_limit_errors_are_recognised_without_matching_ids() {
 }
 
 #[tokio::test]
-async fn a_delegation_waiting_too_long_is_reported_once() {
+async fn p1_commit_a_delegation_waiting_too_long_is_reported_once() {
     use crate::entities::ai_chat_messages as chat;
     let (_dir, s, id, _, _, running, target) = running_caller_and_target().await;
     let mut call = relay_call(id, vec![target], "Check the Mac mini");
@@ -4759,8 +5072,10 @@ async fn a_delegation_waiting_too_long_is_reported_once() {
             .await
             .unwrap()
     };
+    let mut wakes = s.subscribe_conversation(id.into());
     relay::sweep_stalled(&s).await.unwrap();
     assert!(notices().await.is_empty(), "not yet");
+    assert_wakes(&mut wakes, 0);
     branch.updated_at = db::now() - 31 * 60 * 1000;
     branch
         .into_active_model()
@@ -4769,7 +5084,9 @@ async fn a_delegation_waiting_too_long_is_reported_once() {
         .await
         .unwrap();
     relay::sweep_stalled(&s).await.unwrap();
+    assert_wakes(&mut wakes, 1);
     relay::sweep_stalled(&s).await.unwrap();
+    assert_wakes(&mut wakes, 0);
     let sent = notices().await;
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].owner_id, running.owner_id, "the delegating person");
@@ -4895,6 +5212,291 @@ async fn unread_counts_follow_the_read_mark_and_who_a_message_concerns() {
     assert_eq!(counts.get(&room.id), Some(&(4, 0)));
 }
 
+async fn search_page(
+    s: &AppState,
+    scope: Scope,
+    room: Id,
+    q: &str,
+    before: Option<String>,
+) -> Result<Value> {
+    let Json(value) = message_search(
+        State(s.clone()),
+        scope,
+        Path(("1".into(), room)),
+        Query(SearchQuery {
+            q: q.into(),
+            before,
+        }),
+    )
+    .await?;
+    Ok(value)
+}
+
+#[tokio::test]
+async fn message_search_permission_and_query_limits() {
+    let (_dir, s, room) = seeded().await;
+    let mut denied = admin(1);
+    denied.permissions.clear();
+    let mut outsider = admin(1);
+    outsider.user.id = 99.into();
+    for (scope, status) in [
+        (denied, StatusCode::FORBIDDEN),
+        (outsider, StatusCode::NOT_FOUND),
+        (admin(2), StatusCode::NOT_FOUND),
+    ] {
+        assert_eq!(
+            search_page(&s, scope, room, "hello", None)
+                .await
+                .unwrap_err()
+                .0,
+            status
+        );
+    }
+    for q in ["  ".to_owned(), "界".repeat(201)] {
+        assert_eq!(
+            search_page(&s, admin(1), room, &q, None)
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let empty = search_page(&s, admin(1), room, &"界".repeat(200), None)
+        .await
+        .unwrap();
+    assert_eq!(empty, json!({"items":[],"complete":true,"next":null}));
+    sent(&s, room, "private").await;
+    assert_eq!(
+        search_page(&s, admin(1), room, "HELLO", None)
+            .await
+            .unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn message_search_visible_literal_unicode_and_thread() {
+    use crate::entities::{
+        ai_chat_messages as chat, ai_chat_thread_items as links, ai_chat_threads as threads,
+    };
+    let (_dir, s, room, owner, member) = sponsored_room().await;
+    let mut other = find(&s.db, &owner, room).await.unwrap();
+    other.id = s.next_id().unwrap().into();
+    let other_id = Id::from(other.id);
+    conversations::Entity::insert(other.into_active_model())
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let mut hit = 0;
+    for (id, retracted, hidden) in [
+        (room, false, false),
+        (room, true, false),
+        (other_id, false, false),
+        (room, false, true),
+    ] {
+        let key = chat_row(&s, id, 2, "user", "[]").await;
+        let mut row = chat::Entity::find_by_id(key)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        row.prompt = if hidden {
+            "visible".into()
+        } else {
+            format!("İ😀É_%.* {}", "界".repeat(200))
+        };
+        row.text_items = Some("É_%.* internal".into());
+        row.retracted_at = retracted.then_some(1);
+        row.into_active_model()
+            .reset_all()
+            .update(&s.db)
+            .await
+            .unwrap();
+        if !hidden && !retracted && id == room {
+            hit = key;
+        }
+    }
+    let thread = s.next_id().unwrap();
+    threads::Entity::insert(
+        threads::Model {
+            id: thread.into(),
+            workspace_id: 1,
+            conversation_id: room.into(),
+            kind: "pipeline".into(),
+            resource_id: 1,
+            linked: 1,
+            created_by: 1,
+            created_at: 1,
+        }
+        .into_active_model(),
+    )
+    .exec(&s.db)
+    .await
+    .unwrap();
+    links::Entity::insert(
+        links::Model {
+            message_id: hit,
+            thread_id: thread.into(),
+        }
+        .into_active_model(),
+    )
+    .exec(&s.db)
+    .await
+    .unwrap();
+    let page = search_page(&s, member.clone(), room, " é_%.* ", None)
+        .await
+        .unwrap();
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    let item = &page["items"][0];
+    assert_eq!(item["id"], json!(Id::from(hit)));
+    assert_eq!(item["thread_id"], json!(thread));
+    assert_eq!(item["start"], 3);
+    assert_eq!(item["length"], 5);
+    assert!(item["snippet"].as_str().unwrap().chars().count() <= 160);
+    assert!(!page.to_string().contains("internal"));
+    let Json(old) = earlier(
+        State(s.clone()),
+        member,
+        Path(("1".into(), room)),
+        Query(EarlierQuery {
+            before: s.next_id().unwrap(),
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(old["messages"][0]["thread_id"], json!(thread));
+}
+
+#[tokio::test]
+async fn message_search_paging_while_appending() {
+    let (_dir, s, room) = seeded().await;
+    let mut ids = Vec::new();
+    for _ in 0..61 {
+        ids.push(json!(Id::from(chat_row(&s, room, 1, "user", "[]").await)));
+    }
+    let mut before = None;
+    for count in [30, 30, 1] {
+        let page = search_page(&s, admin(1), room, "message", before)
+            .await
+            .unwrap();
+        let rows = page["items"].as_array().unwrap();
+        assert_eq!(rows.len(), count);
+        for row in rows {
+            assert_eq!(row["id"], ids.pop().unwrap());
+        }
+        assert_eq!(page["complete"], ids.is_empty());
+        before = page["next"].as_str().map(str::to_owned);
+        assert_eq!(before.is_none(), ids.is_empty());
+        chat_row(&s, room, 1, "user", "[]").await;
+    }
+}
+
+#[tokio::test]
+async fn message_search_scan_limits() {
+    use crate::entities::ai_chat_messages as chat;
+    let (_dir, s, room) = seeded().await;
+    let first = chat_row(&s, room, 1, "user", "[]").await;
+    let mut row = chat::Entity::find_by_id(first)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    row.prompt = "x".into();
+    for _ in 0..100 {
+        let batch = (0..50)
+            .map(|_| {
+                row.id = s.next_id().unwrap().into();
+                row.client_id = row.id.to_string();
+                row.clone().into_active_model()
+            })
+            .collect::<Vec<_>>();
+        chat::Entity::insert_many(batch).exec(&s.db).await.unwrap();
+    }
+    for bytes in [false, true] {
+        if bytes {
+            row.prompt = "x".repeat(8 * 1024 * 1024);
+            row.clone()
+                .into_active_model()
+                .reset_all()
+                .update(&s.db)
+                .await
+                .unwrap();
+        }
+        let page = search_page(&s, admin(1), room, "message", None)
+            .await
+            .unwrap();
+        assert_eq!(page["items"], json!([]));
+        assert_eq!(page["complete"], false);
+        let older = search_page(
+            &s,
+            admin(1),
+            room,
+            "message",
+            Some(page["next"].as_str().unwrap().into()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(older["items"][0]["id"], json!(Id::from(first)));
+        assert_eq!(older["complete"], true);
+    }
+}
+
+#[tokio::test]
+async fn message_search_oversized_text_and_localized_notices() {
+    use crate::entities::ai_chat_messages as chat;
+    let (_dir, s, room) = seeded().await;
+    let key = chat_row(&s, room, 1, "assistant", "[]").await;
+    let mut row = chat::Entity::find_by_id(key)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    row.prompt = format!("{}abCD{}", "😀".repeat(2 * 1024 * 1024 - 2), "x".repeat(16));
+    row.into_active_model()
+        .reset_all()
+        .update(&s.db)
+        .await
+        .unwrap();
+    let first = search_page(&s, admin(1), room, "abcd", None).await.unwrap();
+    assert_eq!(first["complete"], false);
+    assert_eq!(first["items"], json!([]));
+    let last = search_page(
+        &s,
+        admin(1),
+        room,
+        "abcd",
+        Some(first["next"].as_str().unwrap().into()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(last["items"][0]["id"], json!(Id::from(key)));
+    assert_eq!(last["complete"], true);
+    let key = chat_row(&s, room, 1, "notice", "[]").await;
+    let mut row = chat::Entity::find_by_id(key)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    row.prompt = crate::i18n::store_message(&Message::new("conversations.invalid"));
+    let visible = crate::i18n::render_stored(crate::i18n::current_locale(), &row.prompt);
+    row.into_active_model()
+        .reset_all()
+        .update(&s.db)
+        .await
+        .unwrap();
+    let hidden = search_page(&s, admin(1), room, "conversations.invalid", None)
+        .await
+        .unwrap();
+    assert_eq!(hidden["items"], json!([]));
+    let notice = search_page(&s, admin(1), room, &visible, None)
+        .await
+        .unwrap();
+    assert_eq!(notice["items"][0]["snippet"], visible);
+}
+
 #[tokio::test]
 async fn room_detail_returns_the_newest_page_and_earlier_pages_on_request() {
     let (_dir, s, id, owner, _member) = sponsored_room().await;
@@ -4928,6 +5530,77 @@ async fn room_detail_returns_the_newest_page_and_earlier_pages_on_request() {
     .unwrap();
     assert_eq!(listed(&older), ids[..30].to_vec());
     assert_eq!(older["has_earlier"], json!(false));
+}
+
+#[tokio::test]
+async fn history_bytes_pages_keep_escaped_text_and_the_linked_turn() {
+    use crate::entities::ai_chat_messages as chat;
+    use sea_orm::sea_query::Expr;
+
+    let (_dir, s, id) = seeded().await;
+    let turn = sent(&s, id, "root").await;
+    turns::Entity::update_many()
+        .col_expr(turns::Column::State, Expr::value("completed"))
+        .col_expr(turns::Column::Prompt, Expr::value("\u{1}".repeat(75_000)))
+        .filter(turns::Column::Id.eq(turn))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let mut ids = vec![i64::from(turn)];
+    // One message per role and turn.
+    for role in ["assistant", "relay", "notice"] {
+        ids.push(chat_row(&s, id, 0, role, "[]").await);
+    }
+    let escaped = "\"🦀".repeat(90_000);
+    let huge = "文".repeat(400_000);
+    let root = "x".repeat(80_000);
+    for (message, prompt) in ids.iter().zip([&root, &escaped, &huge, &escaped]) {
+        chat::Entity::update_many()
+            .col_expr(chat::Column::Prompt, Expr::value(prompt.clone()))
+            .col_expr(chat::Column::TurnId, Expr::value(i64::from(turn)))
+            .filter(chat::Column::Id.eq(*message))
+            .exec(&s.db)
+            .await
+            .unwrap();
+    }
+
+    let Json(newest) = detail(State(s.clone()), admin(1), Path(("1".into(), id)))
+        .await
+        .unwrap();
+    assert!(serde_json::to_vec(&newest).unwrap().len() <= 1024 * 1024);
+    assert_eq!(node_ids(&newest["messages"]), vec![ids[3].to_string()]);
+    assert_eq!(newest["messages"][0]["prompt"], json!(escaped));
+    assert_eq!(node_ids(&newest["turns"]), vec![turn.to_string()]);
+    assert_eq!(newest["has_earlier"], true);
+
+    let older = |before: i64| {
+        earlier(
+            State(s.clone()),
+            admin(1),
+            Path(("1".into(), id)),
+            Query(EarlierQuery {
+                before: before.into(),
+            }),
+        )
+    };
+    let Json(oversized) = older(ids[3]).await.unwrap();
+    assert_eq!(node_ids(&oversized["messages"]), vec![ids[2].to_string()]);
+    assert_eq!(oversized["messages"][0]["prompt"], json!(huge));
+    assert_eq!(node_ids(&oversized["turns"]), vec![turn.to_string()]);
+    assert_eq!(oversized["has_earlier"], true);
+
+    // Both messages fit on their own, but the linked turn puts the pair
+    // over budget. Each page still carries the same turn.
+    let Json(older_reply) = older(ids[2]).await.unwrap();
+    assert!(serde_json::to_vec(&older_reply).unwrap().len() <= 1024 * 1024);
+    assert_eq!(node_ids(&older_reply["messages"]), vec![ids[1].to_string()]);
+    assert_eq!(node_ids(&older_reply["turns"]), vec![turn.to_string()]);
+    assert_eq!(older_reply["has_earlier"], true);
+
+    let Json(tail) = older(ids[1]).await.unwrap();
+    assert_eq!(node_ids(&tail["messages"]), vec![ids[0].to_string()]);
+    assert_eq!(node_ids(&tail["turns"]), vec![turn.to_string()]);
+    assert_eq!(tail["has_earlier"], false);
 }
 
 #[test]
@@ -4995,10 +5668,17 @@ async fn change_stream_signals_when_a_new_message_arrives() {
     use axum::response::IntoResponse;
     use http_body_util::BodyExt;
     let (_dir, s, id, owner, _member) = sponsored_room().await;
-    let response = runs::changes(State(s.clone()), owner.clone(), Path(("1".into(), id)))
-        .await
-        .unwrap()
-        .into_response();
+    let response = runs::changes(
+        State(s.clone()),
+        owner.clone(),
+        Path(("1".into(), id)),
+        Query(runs::ChangesQuery::default()),
+        axum::http::HeaderMap::new(),
+        None,
+    )
+    .await
+    .unwrap()
+    .into_response();
     assert_eq!(
         response.headers()["content-type"],
         "text/event-stream",

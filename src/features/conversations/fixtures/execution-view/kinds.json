@@ -1,0 +1,87 @@
+{
+  "names": {
+    "command": [
+      "Bash",
+      "PowerShell",
+      "commandExecution"
+    ],
+    "subagent": [
+      "Task",
+      "Agent",
+      "spawnAgent"
+    ],
+    "agent_control": [
+      "TaskStop",
+      "TaskOutput",
+      "BashOutput",
+      "KillShell",
+      "SendMessage",
+      "sendInput",
+      "resumeAgent",
+      "wait",
+      "closeAgent",
+      "sendMessage",
+      "followupTask",
+      "interruptAgent",
+      "listAgents"
+    ],
+    "read": [
+      "Read"
+    ],
+    "search": [
+      "Glob",
+      "Grep"
+    ],
+    "web": [
+      "WebFetch",
+      "WebSearch"
+    ],
+    "edit": [
+      "Edit",
+      "MultiEdit",
+      "Write",
+      "NotebookEdit",
+      "fileChange"
+    ],
+    "mcp": [
+      "mcpToolCall"
+    ],
+    "thinking": [
+      "thinking"
+    ]
+  },
+  "tool_kind": {
+    "execute": "command",
+    "read": "read",
+    "search": "search",
+    "fetch": "web",
+    "edit": "edit",
+    "delete": "edit",
+    "move": "edit",
+    "think": "thinking"
+  },
+  "prefixes": {
+    "platform": [
+      "mcp__ferry__ferry_",
+      "ferry_"
+    ],
+    "mcp": [
+      "mcp__"
+    ]
+  },
+  "count_order": [
+    "command",
+    "edit",
+    "read",
+    "search",
+    "web",
+    "mcp",
+    "platform",
+    "platform_request",
+    "agent_control",
+    "other",
+    "thinking",
+    "subagent",
+    "background_command"
+  ]
+}

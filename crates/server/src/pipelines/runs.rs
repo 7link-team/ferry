@@ -2016,6 +2016,7 @@ mod tests {
         .await
         .unwrap();
         let s = std::sync::Arc::new(crate::state::State {
+            conversation_changed: Default::default(),
             host_monitor: Default::default(),
             geoip: Default::default(),
             scheduler: Default::default(),

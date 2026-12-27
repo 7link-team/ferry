@@ -193,77 +193,79 @@ pub(super) async fn eligible_member(
 /// Messages a view returns at once; older pages load on request.
 pub(super) const PAGE_SIZE: u64 = 200;
 
-/// A run of messages by id: from `floor` up to (not including) `before`.
+/// The turn window for a selected run of messages.
 pub(super) struct Page {
     pub floor: i64,
     pub before: Option<i64>,
-    pub has_earlier: bool,
-    /// When the page's oldest and the next newer message were written;
-    /// turns are windowed by time since their ids follow another sequence.
     pub from_at: i64,
     pub until_at: Option<i64>,
 }
 
-impl Page {
-    pub(super) async fn newest(conn: &impl ConnectionTrait, room: i64) -> Result<Self> {
-        Self::ending(conn, room, None).await
-    }
-    pub(super) async fn before(
-        conn: &impl ConnectionTrait,
-        room: i64,
-        before: i64,
-    ) -> Result<Self> {
-        Self::ending(conn, room, Some(before)).await
-    }
-    async fn ending(conn: &impl ConnectionTrait, room: i64, before: Option<i64>) -> Result<Self> {
-        let ids: Vec<i64> = messages::Entity::find()
-            .select_only()
-            .column(messages::Column::Id)
-            .filter(messages::Column::ConversationId.eq(room))
-            .filter(messages::Column::Id.lt(before.unwrap_or(i64::MAX)))
-            .order_by_desc(messages::Column::Id)
-            .limit(PAGE_SIZE + 1)
-            .into_tuple()
-            .all(conn)
-            .await?;
-        let has_earlier = ids.len() as u64 > PAGE_SIZE;
-        let floor = if has_earlier {
-            ids[PAGE_SIZE as usize - 1]
-        } else {
-            0
-        };
-        let at = |id: i64| async move {
-            messages::Entity::find_by_id(id)
-                .select_only()
-                .column(messages::Column::CreatedAt)
-                .into_tuple::<i64>()
-                .one(conn)
-                .await
-        };
-        let from_at = if has_earlier {
-            at(floor).await?.unwrap_or(0)
-        } else {
-            0
-        };
-        let until_at = match before {
-            Some(id) => at(id).await?,
-            None => None,
-        };
-        Ok(Self {
-            floor,
-            before,
-            has_earlier,
-            from_at,
-            until_at,
+pub(super) struct MessageSize {
+    pub id: i64,
+    pub created_at: i64,
+    pub bytes: i64,
+}
+
+pub(super) async fn message_sizes(
+    conn: &impl ConnectionTrait,
+    room: i64,
+    before: Option<i64>,
+) -> Result<Vec<MessageSize>> {
+    use sea_orm::{DatabaseBackend, sea_query::Expr};
+
+    // SQLite's text length counts characters (and stops at NUL).
+    let bytes = match conn.get_database_backend() {
+        DatabaseBackend::Sqlite => {
+            "LENGTH(CAST(prompt AS BLOB)) + LENGTH(CAST(attachments AS BLOB)) + LENGTH(CAST(mentions AS BLOB))"
+        }
+        DatabaseBackend::Postgres => {
+            "CAST(OCTET_LENGTH(prompt) AS BIGINT) + OCTET_LENGTH(attachments) + OCTET_LENGTH(mentions)"
+        }
+        // MySQL; the enum may grow.
+        _ => {
+            "CAST(OCTET_LENGTH(prompt) + OCTET_LENGTH(attachments) + OCTET_LENGTH(mentions) AS SIGNED)"
+        }
+    };
+    Ok(messages::Entity::find()
+        .select_only()
+        .columns([messages::Column::Id, messages::Column::CreatedAt])
+        .column_as(Expr::cust(bytes), "bytes")
+        .filter(messages::Column::ConversationId.eq(room))
+        .filter(messages::Column::Id.lt(before.unwrap_or(i64::MAX)))
+        .order_by_desc(messages::Column::Id)
+        .limit(PAGE_SIZE + 1)
+        .into_tuple::<(i64, i64, i64)>()
+        .all(conn)
+        .await?
+        .into_iter()
+        .map(|(id, created_at, bytes)| MessageSize {
+            id,
+            created_at,
+            bytes,
         })
-    }
+        .collect())
+}
+
+pub(super) async fn cursor_time(
+    conn: &impl ConnectionTrait,
+    room: i64,
+    before: Option<i64>,
+) -> Result<Option<i64>> {
+    let Some(id) = before else { return Ok(None) };
+    Ok(messages::Entity::find_by_id(id)
+        .filter(messages::Column::ConversationId.eq(room))
+        .select_only()
+        .column(messages::Column::CreatedAt)
+        .into_tuple::<i64>()
+        .one(conn)
+        .await?)
 }
 
 pub(super) async fn detail(
     conn: &impl ConnectionTrait,
     c: &conversations::Model,
     value: &mut Value,
-    page: &Page,
 ) -> Result<()> {
     let people = members::Entity::find()
         .filter(members::Column::ConversationId.eq(c.id))
@@ -366,7 +368,6 @@ pub(super) async fn detail(
         listed.push(entry);
     }
     value["agents"] = json!(listed);
-    view_messages(conn, c, value, page).await?;
     value["shared_members"] = json!(
         super::shared::guests(conn, c.id.into())
             .await?
@@ -374,8 +375,7 @@ pub(super) async fn detail(
             .map(|user| json!({"id":Id::from(user.id),"name":user.name}))
             .collect::<Vec<_>>()
     );
-    super::threads::detail(conn, c, value).await?;
-    link_turns(conn, c, value).await
+    super::threads::detail(conn, c, value).await
 }
 
 /// Adds each listed turn's message, room Agent and hop.
@@ -426,23 +426,14 @@ pub(super) async fn view_messages(
     conn: &impl ConnectionTrait,
     c: &conversations::Model,
     value: &mut Value,
-    page: &Page,
+    ids: &[i64],
 ) -> Result<()> {
     let chat = messages::Entity::find()
         .filter(messages::Column::ConversationId.eq(c.id))
-        .filter(messages::Column::Id.gte(page.floor))
-        .filter(messages::Column::Id.lt(page.before.unwrap_or(i64::MAX)))
-        .order_by_asc(messages::Column::Id)
+        .filter(messages::Column::Id.is_in(ids.iter().copied()))
+        .order_by_desc(messages::Column::Id)
         .all(conn)
         .await?;
-    // Platform notices are stored as messages and read in the reader's language.
-    let text = |m: &messages::Model| {
-        if m.role == "notice" {
-            crate::i18n::render_stored(crate::i18n::current_locale(), &m.prompt)
-        } else {
-            m.prompt.clone()
-        }
-    };
     // Who wrote each message, so views can mark outsiders and quiet lines.
     let owners: Vec<i64> = chat
         .iter()
@@ -467,8 +458,21 @@ pub(super) async fn view_messages(
             .chain([c.owner_id])
             .collect()
     };
-    let kind = |m: &messages::Model| message_kind(&m.role, m.owner_id, &insiders);
-    value["messages"]=json!(chat.iter().map(|m|json!({"id":Id::from(m.id),"owner_id":Id::from(m.owner_id),"role":m.role,"kind":kind(m),"turn_id":m.turn_id.map(Id::from),"reply_to":m.reply_to.map(Id::from),"agent_id":Id::from(m.agent_id),"sender_name":m.sender_name,"prompt":text(m),"attachments":serde_json::from_str::<Value>(&m.attachments).unwrap_or(json!([])),"targets":serde_json::from_str::<Value>(&m.targets).unwrap_or(json!([])),"created_at":m.created_at})).collect::<Vec<_>>());
+    value["messages"] = Value::Array(chat.into_iter().map(|m| {
+        let mut view = json!({"id":Id::from(m.id),"owner_id":Id::from(m.owner_id),
+            "role":m.role,"kind":message_kind(&m.role,m.owner_id,&insiders),
+            "turn_id":m.turn_id.map(Id::from),"reply_to":m.reply_to.map(Id::from),
+            "agent_id":Id::from(m.agent_id),"sender_name":m.sender_name,
+            "attachments":serde_json::from_str::<Value>(&m.attachments).unwrap_or(json!([])),
+            "targets":serde_json::from_str::<Value>(&m.targets).unwrap_or(json!([])),"created_at":m.created_at});
+        // Notices are stored as message keys and rendered in the reader's language.
+        view["prompt"] = Value::String(if m.role == "notice" {
+            crate::i18n::render_stored(crate::i18n::current_locale(), &m.prompt)
+        } else {
+            m.prompt
+        });
+        view
+    }).collect());
     Ok(())
 }
 
@@ -624,24 +628,44 @@ pub(super) async fn send_from(
     body.mentions.sort();
     body.mentions.dedup();
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
-    let mut c = find(&tx, &scope, id).await?;
-    super::interactions::parent(&tx, id, body.reply_to).await?;
+    let sent = send_in(&s, &tx, &scope, id, body, origin).await?;
+    let status = if sent.created {
+        tx.commit().await?;
+        s.wake_conversation(id.into(), WakeKind::State).await;
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(json!({"id":sent.message}))))
+}
+
+/// Caller owns the workspace transaction and wakes the conversation after commit.
+pub(super) async fn send_in(
+    s: &AppState,
+    tx: &sea_orm::DatabaseTransaction,
+    scope: &Scope,
+    id: Id,
+    mut body: MessageBody,
+    origin: Option<(i64, i64)>,
+) -> Result<Sent> {
+    let mut c = find(tx, scope, id).await?;
+    super::interactions::parent(tx, id, body.reply_to).await?;
     if body.mentions.len() > 100 {
         return Err(invalid());
     }
-    validate_mentions(&tx, &c, &body.mentions).await?;
-    files::validate_refs(&tx, &scope, id, &body.attachments).await?;
-    if !is_group(&tx, id).await? {
+    validate_mentions(tx, &c, &body.mentions).await?;
+    files::validate_refs(tx, scope, id, &body.attachments).await?;
+    if !is_group(tx, id).await? {
         return Err(invalid());
     }
     if let Some((turn, tree)) = origin {
         let row = turns::Entity::find_by_id(turn)
             .filter(turns::Column::ConversationId.eq(id))
             .filter(turns::Column::WorkspaceId.eq(scope.workspace_id))
-            .one(&tx)
+            .one(tx)
             .await?
             .ok_or_else(conflict)?;
-        let t = Box::pin(admission::dispatch(&tx, &row))
+        let t = Box::pin(admission::dispatch(tx, &row))
             .await?
             .ok_or_else(conflict)?;
         if t.id != tree || t.chat_agent_id == 0 || t.sponsor_id != i64::from(scope.user.id) {
@@ -651,7 +675,7 @@ pub(super) async fn send_from(
         body.agents = vec![t.chat_agent_id.into()];
     }
     let attachments = serde_json::to_string(&body.attachments).unwrap();
-    let candidates = super::room_agents::resolve(&tx, id, &body.agents, &body.targets).await?;
+    let candidates = super::room_agents::resolve(tx, id, &body.agents, &body.targets).await?;
     // Stored for display: the Agent definitions addressed (rows are in turn links).
     let mut addressed: Vec<Id> = candidates.iter().map(|a| Id::from(a.agent_id)).collect();
     addressed.sort();
@@ -662,7 +686,7 @@ pub(super) async fn send_from(
         .filter(messages::Column::Role.eq("user"))
         .filter(messages::Column::OwnerId.eq(scope.user.id))
         .filter(messages::Column::ClientId.eq(&body.client_id))
-        .one(&tx)
+        .one(tx)
         .await?
     {
         if old.prompt != body.prompt
@@ -673,26 +697,30 @@ pub(super) async fn send_from(
         {
             return Err(conflict());
         }
-        return Ok((StatusCode::OK, Json(json!({"id":Id::from(old.id)}))));
+        return Ok(Sent {
+            created: false,
+            message: Id::from(old.id),
+            turns: vec![],
+        });
     }
     if c.state != "active" {
         return Err(error(StatusCode::CONFLICT, "conversations.archived"));
     }
-    if Box::pin(admission::managed(&tx, c.id)).await? {
+    if Box::pin(admission::managed(tx, c.id)).await? {
         Box::pin(admission::sender(
-            &tx,
+            tx,
             c.workspace_id,
             c.id,
             scope.user.id.into(),
         ))
         .await?;
-        Box::pin(admission::message(&tx, &c)).await?;
+        Box::pin(admission::message(tx, &c)).await?;
     }
     let mut selected = vec![];
     for a in candidates {
         // The sponsor's use of the Agent is checked when the turn starts.
         if a.added_by == i64::from(scope.user.id) {
-            available(&tx, &scope, a.agent_id.into()).await?;
+            available(tx, scope, a.agent_id.into()).await?;
         }
         if a.state != "active" {
             return Err(error(StatusCode::CONFLICT, "conversations.interrupted"));
@@ -737,43 +765,49 @@ pub(super) async fn send_from(
         }
         .into_active_model(),
     )
-    .exec(&tx)
+    .exec(tx)
     .await?;
     if let Some(thread) = body.thread_id {
-        super::threads::file_message(&tx, id, thread, message.into()).await?;
+        super::threads::file_message(tx, id, thread, message.into()).await?;
     }
+    let mut turns = Vec::with_capacity(selected.len());
     for a in selected {
-        queue_turn(
-            &s,
-            &tx,
-            &a,
-            Queued {
-                message: message.into(),
-                prompt: &body.prompt,
-                attachments: &attachments,
-                state: "queued",
-                hop: 0,
-                caller: 0,
-                caller_turn: 0,
-            },
-        )
-        .await?;
+        turns.push(
+            queue_turn(
+                s,
+                tx,
+                &a,
+                Queued {
+                    message: message.into(),
+                    prompt: &body.prompt,
+                    attachments: &attachments,
+                    state: "queued",
+                    hop: 0,
+                    caller: 0,
+                    caller_turn: 0,
+                },
+            )
+            .await?,
+        );
     }
     c.updated_at = now;
     c.version += 1;
-    c.into_active_model().reset_all().update(&tx).await?;
+    c.into_active_model().reset_all().update(tx).await?;
     crate::hosts::activity_in(
-        &s,
-        &tx,
-        &scope,
+        s,
+        tx,
+        scope,
         "send",
         "conversations",
         &id,
         json!({"message_id":message,"target_count":body.targets.len()}),
     )
     .await?;
-    tx.commit().await?;
-    Ok((StatusCode::ACCEPTED, Json(json!({"id":message}))))
+    Ok(Sent {
+        created: true,
+        message,
+        turns,
+    })
 }
 /// Sends `prompt` to one Agent of a group room, naming it through the room
 /// Agent row (`agents`), exactly like a member posting from the room.

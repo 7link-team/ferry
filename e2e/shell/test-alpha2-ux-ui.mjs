@@ -175,7 +175,10 @@ try {
   await page.screenshot({path:join(work,'monitor-toolbar-mobile.png'),fullPage:true});await page.setViewportSize({width:1440,height:900});
   report.checks.push('Host monitor range label/select stay horizontal; same shared split refresh as resource lists; interval menu works and 390px has no page overflow');
   await new Promise(r=>smtp.listen(0,'127.0.0.1',r));
-  const patch=async values=>{const settings=await api(admin,'/platform/settings/1');return api(admin,'/platform/settings/1',{...settings,...values},'PATCH');};
+  const patch=async values=>{
+    const {version,registration_enabled}=await api(admin,'/platform/settings/1');
+    return api(admin,'/platform/settings/1',{version,registration_enabled,...values},'PATCH');
+  };
   await patch({mail_host:'127.0.0.1',mail_port:smtp.address().port,mail_security:'none',mail_from:'noreply@example.invalid'});
   await api(admin,'/platform/mail-test',{email:'recipient@example.invalid'});
   assert.match(messages.at(-1),/multipart\/alternative/);assert.match(messages.at(-1),/text\/plain/);assert.match(messages.at(-1),/text\/html/);

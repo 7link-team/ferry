@@ -14,6 +14,7 @@ let row: Row;
 let events: Record<string, unknown>[];
 let posts: { path: string; body: Record<string, unknown> }[];
 let mocked: ReturnType<typeof vi.spyOn>;
+let historyPages: Map<string, { messages: unknown[]; turns: Record<string, unknown>[]; has_earlier: boolean }>;
 
 const permissions = new Set(["conversations.read", "conversations.run"]);
 const turn = (id: string, state: string) => ({
@@ -44,8 +45,12 @@ beforeEach(async () => {
   root = createRoot(host);
   events = [];
   posts = [];
+  historyPages = new Map();
   mocked = vi.spyOn(apiModule, "api").mockImplementation(async (path, options) => {
     const url = String(path);
+    if (url.endsWith("/queue")) return { enabled: false, items: [], limit: 20, paused: false, reason: null, pause_version: 1 } as never;
+    const before = url.match(/\/earlier\?before=(\d+)$/)?.[1];
+    if (before) return structuredClone(historyPages.get(before)) as never;
     // Every poll reports a change, so details are re-read on each poll.
     if (/\/(events|live)\?|\/runs$/.test(url)) return { items: events, next: events.length, has_more: false, revision: String(Math.random()) } as never;
     if (options?.method === "POST") {
@@ -187,4 +192,94 @@ it("builds execution details only when opened and caps very large results", asyn
   expect(details.textContent).toContain(conversationText("truncatedNote"));
   await act(async () => ([...details.querySelectorAll("button")].find(item => item.textContent === conversationText("showAll")) as HTMLButtonElement).click());
   expect(details.querySelector("[data-long-text] pre")!.textContent!.length).toBe(large.length);
+});
+
+it("loads exactly one history page per button press when the feed is full", async () => {
+  const completed = turn("10", "completed");
+  row = { ...conversation("private", [completed], [reply("40", "10", "latest")]), has_earlier: true };
+  historyPages.set("40", { messages: [reply("30", "10", "recent")], turns: [completed], has_earlier: true });
+  historyPages.set("30", { messages: [reply("20", "10", "older")], turns: [completed], has_earlier: false });
+  await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
+  await act(async () => button(conversationText("loadEarlierMessages"))!.click());
+  expect(host.querySelector('[data-message-id="30"]')).not.toBeNull();
+  expect(host.querySelector('[data-message-id="20"]')).toBeNull();
+  await act(async () => button(conversationText("loadEarlierMessages"))!.click());
+  expect(host.querySelector('[data-message-id="20"]')).not.toBeNull();
+  expect(button(conversationText("loadEarlierMessages"))).toBeUndefined();
+});
+
+it.each(["unmount", "lost", "new search"])("cancels pending earlier history on %s", async (reason) => {
+  vi.useFakeTimers();
+  const completed = turn("10", "completed");
+  row = { ...conversation("private", [completed], [reply("40", "10", "latest")]), has_earlier: true };
+  const fallback = mocked.getMockImplementation()!;
+  let lost = false;
+  let signal: AbortSignal | null | undefined;
+  let respond!: (page: unknown) => void;
+  mocked.mockImplementation((path: string, options?: RequestInit) => {
+    if (path.includes("/earlier?")) {
+      signal = options?.signal;
+      return new Promise(resolve => { respond = resolve; });
+    }
+    if (lost && path.includes("/live?")) {
+      return Promise.reject(new apiModule.ApiError("Conversation gone", 404));
+    }
+    return fallback(path, options);
+  });
+  await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
+  await act(async () => button(conversationText("loadEarlierMessages"))!.click());
+  expect(signal?.aborted).toBe(false);
+  if (reason === "unmount") {
+    await act(async () => root.render(null));
+  } else if (reason === "lost") {
+    lost = true;
+    await poll();
+  } else {
+    const label = conversationText("searchMessages");
+    await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click());
+  }
+  expect(signal?.aborted).toBe(true);
+  await act(async () => respond({ messages: [reply("30", "10", "older")], turns: [completed], has_earlier: true }));
+  expect(host.querySelector('[data-message-id="30"]')).toBeNull();
+});
+
+it("loads older pages until the feed is filled and keeps the visible message in place", async () => {
+  const watchers = new Map<Element, Set<() => void>>();
+  vi.stubGlobal("ResizeObserver", class {
+    target?: Element;
+    constructor(private notify: () => void) {}
+    observe(target: Element) {
+      this.target = target;
+      const callbacks = watchers.get(target) ?? new Set();
+      callbacks.add(this.notify);
+      watchers.set(target, callbacks);
+    }
+    disconnect() {
+      if (this.target) watchers.get(this.target)?.delete(this.notify);
+    }
+  });
+  const completed = turn("10", "completed");
+  row = { ...conversation("private", [completed], [reply("40", "10", "latest")]), has_earlier: true };
+  historyPages.set("40", { messages: [reply("30", "10", "recent")], turns: [completed], has_earlier: true });
+  historyPages.set("30", { messages: [reply("20", "10", "older")], turns: [completed], has_earlier: true });
+  await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
+  const feed = host.querySelector<HTMLDivElement>(".conversation-feed")!;
+  const messages = () => [...feed.querySelectorAll("[data-message-id]")];
+  Object.defineProperties(feed, {
+    clientHeight: { get: () => 201 },
+    scrollHeight: { get: () => messages().length * 100 },
+  });
+  const measure = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    const top = this === feed ? 0 : messages().indexOf(this) * 100 - feed.scrollTop;
+    return { top, bottom: top + 100 } as DOMRect;
+  });
+  try {
+    await act(async () => {
+      [...(watchers.get(feed) ?? [])][0]?.();
+    });
+    expect(messages().map((message) => message.getAttribute("data-message-id"))).toEqual(["20", "30", "40"]);
+    expect(feed.scrollTop).toBe(200);
+  } finally {
+    measure.mockRestore();
+  }
 });

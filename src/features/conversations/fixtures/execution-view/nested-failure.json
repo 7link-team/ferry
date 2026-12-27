@@ -1,0 +1,164 @@
+{
+  "name": "nested-failure",
+  "input": {
+    "turn": {
+      "id": "1",
+      "state": "running"
+    },
+    "events": [
+      {
+        "sequence": 1,
+        "turn_id": "1",
+        "created_at": 1000,
+        "event": {
+          "type": "tool",
+          "item_id": "s1",
+          "state": "running",
+          "name": "Agent",
+          "input": {
+            "subagent_type": "explorer",
+            "description": "map"
+          }
+        }
+      },
+      {
+        "sequence": 2,
+        "turn_id": "1",
+        "created_at": 2000,
+        "event": {
+          "type": "tool",
+          "item_id": "s2",
+          "state": "running",
+          "name": "Agent",
+          "input": {
+            "subagent_type": "explorer",
+            "description": "map"
+          },
+          "parent_item_id": "s1"
+        }
+      },
+      {
+        "sequence": 3,
+        "turn_id": "1",
+        "created_at": 3000,
+        "event": {
+          "type": "tool",
+          "item_id": "k1",
+          "state": "failed",
+          "name": "Bash",
+          "parent_item_id": "s2",
+          "output": {
+            "exit_code": 2
+          }
+        }
+      },
+      {
+        "sequence": 4,
+        "turn_id": "1",
+        "created_at": 4000,
+        "event": {
+          "type": "tool",
+          "item_id": "k2",
+          "state": "running",
+          "name": "Read",
+          "parent_item_id": "s2",
+          "input": {
+            "file_path": "a.rs"
+          }
+        }
+      },
+      {
+        "sequence": 5,
+        "turn_id": "1",
+        "created_at": 5000,
+        "event": {
+          "type": "tool",
+          "item_id": "s3",
+          "state": "running",
+          "name": "Agent",
+          "input": {
+            "subagent_type": "explorer",
+            "description": "map"
+          }
+        }
+      }
+    ],
+    "node_id": "turn:1"
+  },
+  "expected": {
+    "rows": [
+      {
+        "type": "group",
+        "id": "g:turn:1|t:s1|subagents",
+        "group": "subagents",
+        "sequence": 1,
+        "state": "running",
+        "steps": [
+          "t:s1",
+          "t:s3"
+        ],
+        "counts": {
+          "subagent": 2
+        },
+        "pinned": [
+          "t:s1",
+          "t:s3"
+        ],
+        "failed_inside": 1
+      }
+    ],
+    "steps": {
+      "t:s1": {
+        "sequence": 1,
+        "kind": "subagent",
+        "name": "Agent",
+        "state": "running",
+        "started_at": 1000,
+        "finished_at": null,
+        "agent_name": "explorer",
+        "node_id": "sub:1:s1",
+        "title": "map",
+        "children": 1,
+        "current": "t:s2",
+        "failed_inside": 1
+      },
+      "t:s3": {
+        "sequence": 5,
+        "kind": "subagent",
+        "name": "Agent",
+        "state": "running",
+        "started_at": 5000,
+        "finished_at": null,
+        "agent_name": "explorer",
+        "node_id": "sub:1:s3",
+        "title": "map"
+      }
+    },
+    "active": [
+      "t:s1",
+      "t:s2",
+      "t:s3"
+    ],
+    "subagents": [
+      {
+        "node_id": "sub:1:s1",
+        "parent": "turn:1",
+        "step": "t:s1"
+      },
+      {
+        "node_id": "sub:1:s2",
+        "parent": "sub:1:s1",
+        "step": "t:s2"
+      },
+      {
+        "node_id": "sub:1:s3",
+        "parent": "turn:1",
+        "step": "t:s3"
+      }
+    ],
+    "counts": {
+      "subagent": 2
+    },
+    "failed_inside": 1
+  }
+}

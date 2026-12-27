@@ -7,6 +7,164 @@ use crate::{
 use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel};
 
 #[tokio::test]
+async fn native_question_answer_is_claimed_once_and_abandoned_if_delivery_is_unknown() {
+    let (_dir, s, row, owner) = enabled().await;
+    append(
+        &s,
+        &row,
+        &owner,
+        Event::Approval {
+            parent_item_id: None,
+            request_id: "native:1".into(),
+            tool: "ferry_ask_user".into(),
+            input: json!({"questions":[{"header":"Target","question":"Where?","options":[]}]}),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(heartbeat(&s, &row, &owner).await.unwrap().1.is_empty());
+    let call = || crate::platform_tools::Call {
+        method: "POST".into(),
+        path: format!(
+            "/conversations/{}/turns/{}/question-answers",
+            row.conversation_id, row.id
+        ),
+        body: json!({"request_id":"native:1","action":"continue","answers":[{"text":"Here"}]}),
+        ..Default::default()
+    };
+    assert_eq!(
+        crate::platform_tools::dispatch(&s, admin(2), call())
+            .await
+            .unwrap()["status"],
+        404
+    );
+    let accepted = crate::platform_tools::dispatch(&s, admin(1), call())
+        .await
+        .unwrap();
+    assert_eq!(accepted["status"], 200);
+    assert!(heartbeat(&s, &row, "other").await.is_err());
+    let inputs = heartbeat(&s, &row, &owner).await.unwrap().1;
+    assert!(
+        matches!(inputs.as_slice(), [Input::QuestionAnswer { request_id, .. }] if request_id == "native:1")
+    );
+    assert!(heartbeat(&s, &row, &owner).await.unwrap().1.is_empty());
+    finish(&s, &row, &owner, Some(Outcome::Cancelled), "", true)
+        .await
+        .unwrap();
+    let ended = turns::Entity::find_by_id(row.id)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let decisions: Value = serde_json::from_str(&ended.decisions).unwrap();
+    assert_eq!(decisions["native:1"]["resolved"], "abandoned");
+    assert_eq!(
+        crate::platform_tools::dispatch(&s, admin(1), call())
+            .await
+            .unwrap()["status"],
+        409
+    );
+}
+
+#[tokio::test]
+async fn native_questions_wait_under_yolo_and_close_when_withdrawn() {
+    let (_dir, s, row, owner) = enabled().await;
+    let room = conversations::Entity::find_by_id(row.conversation_id)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut config: Value = serde_json::from_str(&room.config).unwrap();
+    config["approval_mode"] = json!("yolo");
+    let mut room = room.into_active_model();
+    room.config = sea_orm::Set(config.to_string());
+    room.update(&s.db).await.unwrap();
+    append(
+        &s,
+        &row,
+        &owner,
+        Event::Approval {
+            parent_item_id: None,
+            request_id: "native:1".into(),
+            tool: "ferry_ask_user".into(),
+            input: json!({"questions":[{"header":"Target","question":"Where?","options":[]}]}),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(heartbeat(&s, &row, &owner).await.unwrap().1.is_empty());
+    append(
+        &s,
+        &row,
+        &owner,
+        Event::approval_expired("native:1".into(), None),
+    )
+    .await
+    .unwrap();
+    let current = turns::Entity::find_by_id(row.id)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let decisions: Value = serde_json::from_str(&current.decisions).unwrap();
+    assert_eq!(decisions["native:1"]["resolved"], "abandoned");
+    assert!(decisions["native:1"]["automatic"].is_null());
+    assert!(heartbeat(&s, &row, &owner).await.unwrap().1.is_empty());
+}
+
+#[tokio::test]
+async fn native_question_records_delivery_before_the_turn_ends() {
+    let (_dir, s, row, owner) = enabled().await;
+    append(
+        &s,
+        &row,
+        &owner,
+        Event::Approval {
+            parent_item_id: None,
+            request_id: "native:1".into(),
+            tool: "ferry_ask_user".into(),
+            input: json!({"questions":[{"header":"Target","question":"Where?","options":[]}]}),
+        },
+    )
+    .await
+    .unwrap();
+    let result = crate::platform_tools::dispatch(
+        &s,
+        admin(1),
+        crate::platform_tools::Call {
+            method: "POST".into(),
+            path: format!(
+                "/conversations/{}/turns/{}/question-answers",
+                row.conversation_id, row.id
+            ),
+            body: json!({"request_id":"native:1","action":"continue","answers":[{"text":"Here"}]}),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(result["status"], 200);
+    let receipt = || Event::DecisionSent {
+        request_id: "native:1".into(),
+        allowed: true,
+    };
+    assert!(append(&s, &row, &owner, receipt()).await.is_err());
+    assert_eq!(heartbeat(&s, &row, &owner).await.unwrap().1.len(), 1);
+    append(&s, &row, &owner, receipt()).await.unwrap();
+    finish(&s, &row, &owner, Some(Outcome::Cancelled), "", true)
+        .await
+        .unwrap();
+    let current = turns::Entity::find_by_id(row.id)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let decisions: Value = serde_json::from_str(&current.decisions).unwrap();
+    assert_eq!(decisions["native:1"]["resolved"], "answered");
+    assert_eq!(decisions["native:1"]["sent"], true);
+}
+
+#[tokio::test]
 async fn questions_survive_turn_completion_and_custom_replies_continue_exactly_once() {
     let (_dir, s, row, owner) = enabled().await;
     append(
@@ -252,8 +410,7 @@ async fn failed_question_continuation_keeps_one_answer_and_retries_without_dupli
         .await
         .unwrap();
     assert_eq!(paused["status"], 200);
-    // Fail normal turn admission after the answer transaction commits, without
-    // test hooks in production: an archived room cannot admit a new turn.
+    // An archived room cannot admit a new turn: the answer is refused with it.
     conversations::Entity::update_many()
         .col_expr(conversations::Column::State, Expr::value("archived"))
         .filter(conversations::Column::Id.eq(row.conversation_id))
@@ -270,14 +427,6 @@ async fn failed_question_continuation_keeps_one_answer_and_retries_without_dupli
         .exec(&s.db)
         .await
         .unwrap();
-    let replaced =
-        crate::platform_tools::dispatch(&s, admin(1), call("continue", "Conflicting answer"))
-            .await
-            .unwrap();
-    assert_eq!(
-        replaced["status"], 409,
-        "a committed continuation must not be replaced: {replaced}"
-    );
     let (first, again) = tokio::join!(
         crate::platform_tools::dispatch(&s, admin(1), call("continue", "First answer")),
         crate::platform_tools::dispatch(&s, admin(1), call("continue", "First answer")),
@@ -285,6 +434,14 @@ async fn failed_question_continuation_keeps_one_answer_and_retries_without_dupli
     let (first, again) = (first.unwrap(), again.unwrap());
     assert_eq!(first["status"], 200, "{first}");
     assert_eq!(first["data"]["id"], again["data"]["id"], "{again}");
+    let replaced =
+        crate::platform_tools::dispatch(&s, admin(1), call("continue", "Conflicting answer"))
+            .await
+            .unwrap();
+    assert_eq!(
+        replaced["status"], 409,
+        "a saved answer must not be replaced: {replaced}"
+    );
     assert_eq!(turns::Entity::find().count(&s.db).await.unwrap(), 2);
 }
 

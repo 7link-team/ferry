@@ -281,6 +281,14 @@ static CATALOGS: LazyLock<[Catalog; 6]> = LazyLock::new(|| {
             include_str!("i18n/collaboration-ko-KR.json"),
             include_str!("i18n/collaboration-ms-MY.json"),
         ],
+        [
+            include_str!("i18n/result-review-en-US.json"),
+            include_str!("i18n/result-review-zh-CN.json"),
+            include_str!("i18n/result-review-zh-TW.json"),
+            include_str!("i18n/result-review-ja-JP.json"),
+            include_str!("i18n/result-review-ko-KR.json"),
+            include_str!("i18n/result-review-ms-MY.json"),
+        ],
     ] {
         for (catalog, source) in catalogs.iter_mut().zip(domain) {
             let domain: Catalog =
@@ -1439,6 +1447,7 @@ mod tests {
             secure_cookie: false,
             bind: "127.0.0.1:0".parse().unwrap(),
             vault: crate::vault::Vault::open(dir.path(), false).unwrap(),
+            conversation_changed: Default::default(),
             host_monitor: Default::default(),
             geoip: Default::default(),
             scheduler: Default::default(),

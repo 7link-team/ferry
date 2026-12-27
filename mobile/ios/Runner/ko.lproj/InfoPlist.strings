@@ -1,0 +1,5 @@
+"NSCameraUsageDescription" = "메시지에 첨부할 사진을 촬영합니다.";
+"NSPhotoLibraryUsageDescription" = "메시지에 첨부할 사진을 선택합니다.";
+"NSMicrophoneUsageDescription" = "메시지에 첨부할 음성을 녹음합니다.";
+"NSFaceIDUsageDescription" = "Face ID로 앱 잠금을 해제합니다.";
+"NSLocalNetworkUsageDescription" = "로컬 네트워크에서 선택한 서버에 연결합니다.";

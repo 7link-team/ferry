@@ -32,6 +32,12 @@ mod tests {
                 expires_at: 10,
                 ip: String::new(),
                 user_agent: String::new(),
+                client_kind: None,
+                client_version: None,
+                client_build: None,
+                client_info: None,
+                client_changed_at: 0,
+                client_changed_by: 0,
             }
             .into_active_model(),
         )

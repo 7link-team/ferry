@@ -268,6 +268,7 @@ it.each([true, false])("publishes the pending count after allow=%s and ignores a
       (row.turns[0] as ReturnType<typeof turn>).decisions = { a: { ...createWorkflow, decision: allow }, b: createWorkflow };
       return { ok: true } as never;
     }
+    if (String(path).endsWith("/queue")) return { enabled: false, items: [], limit: 20, paused: false, reason: null, pause_version: 1 } as never;
     if (++reads === 2) return new Promise<never>(resolve => { releasePoll = resolve; });
     if (reads === 3) return new Promise<never>(resolve => { releaseRefresh = resolve; });
     return structuredClone(row) as never;
@@ -332,6 +333,22 @@ it("accepts a custom question response without any fixed choice and preserves it
   expect(input.value).toBe("Use my own alternative, not a fixed suggestion.");
   await submit();
   expect(answer).toHaveBeenLastCalledWith({ action: "continue", answer: input.value });
+});
+
+it("submits a grouped native response during execution and closes a withdrawn card", async () => {
+  const answer = vi.fn().mockResolvedValue(undefined);
+  const decision = { tool: "ferry_ask_user", input: { questions: [
+    { header: "Parts", question: "Which parts?", multiSelect: true, options: [{ label: "One" }, { label: "Two" }] },
+    { header: "Target", question: "Where?", options: [{ label: "Here" }] },
+  ] }, decision: null, dispatching: false, sent: false };
+  await act(async () => root.render(<QuestionCard request="native:1" decision={decision} canAnswer busy={false} executing onAnswer={answer} />));
+  for (const label of ["One", "Two", "Here"]) await act(async () => buttons(label)[0]!.click());
+  await act(async () => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+  expect(answer).toHaveBeenCalledOnce();
+  expect(answer).toHaveBeenCalledWith({ action: "continue", answers: [{ options: [0, 1], text: "" }, { options: [0], text: "" }] });
+  await act(async () => root.render(<QuestionCard request="native:1" decision={{ ...decision, resolved: "abandoned" }} canAnswer busy={false} executing onAnswer={answer} />));
+  expect(host.querySelector("form")).toBeNull();
+  expect(host.textContent).toContain(conversationText("questionAbandoned"));
 });
 
 it("lets users pause or abandon without selecting anything or typing an answer", async () => {
@@ -411,6 +428,16 @@ it("tells other members whose approval is awaited instead of offering buttons", 
   expect(host.querySelector("[data-pending-banner]")).toBeNull();
 });
 
+it("keeps only the live approval actionable after a child request expires", async () => {
+  const child = { ...createWorkflow, tool: "item/fileChange/requestApproval", input: {}, ended_undecided: true, resolved: "dismissed" };
+  const row = conversation([turn("10", { decisions: { child, main: createWorkflow } })], [chat("9", "user", "10")]);
+  vi.spyOn(apiModule, "api").mockImplementation(async (path) =>
+    (/\/(events|live)\?|\/runs$/.test(String(path)) ? { items: [], next: 0, has_more: false } : structuredClone(row)) as never);
+  await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
+  expect(host.querySelector('[data-pending-decision="main"]')).not.toBeNull();
+  expect(host.querySelector('[data-pending-decision="child"], [data-ended-decision="child"]')).toBeNull();
+});
+
 it("filters to turns needing action and continues an approval left when the reply ended", async () => {
   const ended = { ...createWorkflow, ended_undecided: true };
   let row = conversation(
@@ -420,6 +447,7 @@ it("filters to turns needing action and continues an approval left when the repl
   const posts: [string, Record<string, unknown>][] = [];
   vi.spyOn(apiModule, "api").mockImplementation(async (path, options) => {
     if (/\/(events|live)\?|\/runs$/.test(String(path))) return { items: [], next: 0, has_more: false } as never;
+    if (String(path).endsWith("/queue")) return { enabled: false, items: [], limit: 20, paused: false, reason: null, pause_version: 1 } as never;
     if (options?.method === "POST") {
       const body = JSON.parse(String(options.body));
       posts.push([String(path), body]);
@@ -551,6 +579,7 @@ it("keeps an ended approval unresolved when its follow-up fails", async () => {
   const posts: string[] = [];
   vi.spyOn(apiModule, "api").mockImplementation(async (path, options) => {
     if (/\/(events|live)\?|\/runs$/.test(String(path))) return { items: [], next: 0, has_more: false } as never;
+    if (String(path).endsWith("/queue")) return { enabled: false, items: [], limit: 20, paused: false, reason: null, pause_version: 1 } as never;
     if (options?.method === "POST") { posts.push(String(path)); throw Error("Offline"); }
     return structuredClone(row) as never;
   });

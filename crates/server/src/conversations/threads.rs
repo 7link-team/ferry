@@ -142,6 +142,8 @@ async fn record_in(s: &AppState, turn: &turns::Model, recorded: Recorded) -> Res
     )
     .await?;
     tx.commit().await?;
+    s.wake_conversation(turn.conversation_id, WakeKind::State)
+        .await;
     Ok(())
 }
 
@@ -320,6 +322,8 @@ pub async fn sweep(s: &AppState) -> Result<usize> {
             .await?;
         }
         tx.commit().await?;
+        s.wake_conversation(link.conversation_id, WakeKind::State)
+            .await;
         reported += 1;
     }
     Ok(reported)

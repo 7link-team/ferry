@@ -1,4 +1,39 @@
 use super::*;
+use crate::conversations::tests::assert_wakes;
+
+#[tokio::test]
+async fn p1_commit_recovery_outcome() {
+    for lost in [false, true] {
+        let (_dir, s, room) = crate::conversations::tests::seeded().await;
+        let id = crate::conversations::tests::sent(&s, room, "recovery").await;
+        let (mut row, _, _) = run::claim(&s, id).await.unwrap().unwrap();
+        let tree = protected(&s, room).await;
+        row.expires_at = 0;
+        row.clone()
+            .into_active_model()
+            .reset_all()
+            .update(&s.db)
+            .await
+            .unwrap();
+        let mut wakes = s.subscribe_conversation(room.into());
+        // No host is connected. The takeover without a tail only changes the lease.
+        assert!(worker::recover_turn(&s, &row).await.is_err());
+        assert_wakes(&mut wakes, 0);
+        let claimed = turns::Entity::find_by_id(id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(claimed.version, row.version + 1);
+        let settle = || {
+            worker::finish_recovery(&s, &row, &tree, &claimed.lease_owner, claimed.version, lost)
+        };
+        settle().await.unwrap();
+        assert_wakes(&mut wakes, 1);
+        assert!(settle().await.is_err());
+        assert_wakes(&mut wakes, 0);
+    }
+}
 
 pub(crate) async fn waiting_fixture(count: usize) -> (tempfile::TempDir, AppState, Id) {
     let (dir, s, room) = crate::conversations::tests::seeded().await;
@@ -152,8 +187,26 @@ fn worktrees_wg2_legacy_runner_cannot_open_protected_sessions() {
     let old: crate::cluster::RunnerInfo=serde_json::from_value(json!({"managed":false,"ready":true,"version":"1","failed_version":null,"supports_resource_policy":true})).unwrap();
     assert!(!old.worktree.supports_agent_worktree);
     assert!(!old.worktree.supports_agent_worktree_recycle);
+    assert!(!old.worktree.supports_agent_worktree_evidence);
+    assert!(json!(old)["supports_agent_worktree_evidence"].is_null());
     assert!(old.worktree.installation_id.is_none());
     assert!(serde_json::from_value::<Create>(json!({"agent_id":"1","worktree":{}})).is_err());
+}
+
+#[test]
+fn worktree_evidence_commit_preview_requires_complete_staged_list_and_matching_tokens() {
+    let intent = json!({"expected_head":"h","index_token":"t"});
+    let mut preview = json!({"head_oid":"h","index_token":"t","truncated":true,
+        "files":[{"kind":"staged","omitted":"file_limit","size_bytes":1000}]});
+    assert!(!commit_preview_matches(&preview, &intent));
+    preview["staged_complete"] = json!(true);
+    assert!(commit_preview_matches(&preview, &intent));
+    preview["staged_complete"] = json!(false);
+    preview["truncated"] = json!(false);
+    assert!(!commit_preview_matches(&preview, &intent));
+    preview["staged_complete"] = json!(true);
+    preview["index_token"] = json!("stale");
+    assert!(!commit_preview_matches(&preview, &intent));
 }
 
 #[test]
@@ -223,6 +276,44 @@ fn worktrees_wg9_reject_foreign_fields_and_revision_expressions() {
     }
     assert!(valid_ref("HEAD"));
     assert!(valid_ref("refs/remotes/origin/main"));
+}
+
+#[test]
+fn worktree_probe_search_validates_literal_queries_and_typed_base_refs() {
+    assert!(worktree::valid_ref_search(""));
+    assert!(worktree::valid_ref_search("--*["));
+    assert!(!worktree::valid_ref_search("a\n"));
+    assert!(!worktree::valid_ref_search(&"界".repeat(86)));
+    let mut base = worktree::BaseInfo {
+        refs_truncated: true,
+        default_ref: Some("refs/remotes/origin/main".into()),
+        current_ref: Some("refs/heads/main".into()),
+        commit_time: Some(0),
+        behind_default: Some(false),
+    };
+    assert!(valid_base_info(&base));
+    base.current_ref = Some("refs/tags/main".into());
+    assert!(!valid_base_info(&base));
+    base.current_ref = None;
+    base.default_ref = None;
+    assert!(!valid_base_info(&base));
+}
+
+pub(in crate::conversations) async fn registered_tree(s: &AppState, room: Id) {
+    let tree = protected(s, room).await;
+    let registration = source(&tree).unwrap()["registration"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    hosts::Entity::update_many()
+        .col_expr(
+            hosts::Column::RunnerKeyHash,
+            sea_orm::sea_query::Expr::value(registration),
+        )
+        .filter(hosts::Column::Id.eq(tree.host_id))
+        .exec(&s.db)
+        .await
+        .unwrap();
 }
 
 pub(in crate::conversations) async fn protected(s: &AppState, room: Id) -> trees::Model {
@@ -413,6 +504,13 @@ async fn worktrees_wg9_tree_parent_visibility_and_sensitive_view() {
             .await
             .is_err()
     );
+    for actor in [scope.clone(), crate::agents::tests::admin(2), other] {
+        let accessible = actor.workspace_id == scope.workspace_id && actor.user.id == scope.user.id;
+        assert_eq!(
+            manage(&s.db, &actor, &t, "orphan_evidence").await.is_ok(),
+            accessible
+        );
+    }
     let mut value = json!({"config":{"cwd":"/secret","name":"agent"},"binding":{"canonical_directory":"/secret"}});
     redact(&mut value);
     assert!(!value.to_string().contains("secret"));
@@ -470,7 +568,7 @@ async fn worktrees_wg9_history_protects_native_ids_and_the_whole_tree() {
 }
 
 #[tokio::test]
-async fn worktrees_wg7_detach_commits_stop_and_waits_outside_the_workspace_lock() {
+async fn p1_commit_worktrees_wg7_detach_commits_stop_and_waits_outside_the_workspace_lock() {
     let (_dir, s, room, owner, _) = crate::conversations::tests::sponsored_room().await;
     let member = members::Entity::find()
         .filter(members::Column::ConversationId.eq(room))
@@ -508,12 +606,14 @@ async fn worktrees_wg7_detach_commits_stop_and_waits_outside_the_workspace_lock(
         .update(&s.db)
         .await
         .unwrap();
+    let mut wakes = s.subscribe_conversation(room.into());
     let remove = room_agents::remove(
         State(s.clone()),
         owner,
         Path(("1".into(), room, member.id.into())),
     );
     let receipt = async {
+        assert_eq!(wakes.recv().await, Some(WakeKind::State));
         loop {
             let tx = crate::variables::transaction(&s, 1.into()).await.unwrap();
             let tree = admission::current(&tx, t.conversation_id, member.id)
@@ -521,6 +621,7 @@ async fn worktrees_wg7_detach_commits_stop_and_waits_outside_the_workspace_lock(
                 .unwrap()
                 .unwrap();
             if source(&tree).unwrap()["removing"] == true {
+                assert_wakes(&mut wakes, 0);
                 let mut current = turns::Entity::find_by_id(running.id)
                     .one(&tx)
                     .await
@@ -1010,6 +1111,111 @@ async fn worktrees_wg6_remove_cannot_acknowledge_an_unconfirmed_oid() {
 }
 
 #[test]
+fn worktrees_wg9_clipped_output_every_split() {
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let dir = format!("C:\\路径\\{id}/🦀");
+    let marker = "\n…[省略 1032192 字节]…\n";
+    for spelling in [
+        dir.clone(),
+        format!(r"C:\\路径\\{id}\/🦀"),
+        format!(r"\u0043:\u005C\u8DEF\u5f84\\{id}\u002f\uD83E\uDD80"),
+    ] {
+        for at in spelling
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([spelling.len()])
+        {
+            let (left, right) = spelling.split_at(at);
+            let before = "!".repeat(8192 - left.len());
+            let after = "!".repeat(8192 - right.len());
+            let old = format!("{before}{left}{marker}{right}{after}");
+            let expected = format!(
+                "{before}{}{marker}{}{after}",
+                if left.is_empty() { "" } else { "…" },
+                if right.is_empty() { "" } else { "…" }
+            );
+            let mut event = json!({"output":{"text":old,"diff":old,"truncated":true}});
+            scrub(&mut event, &["", "C:", &dir]);
+            for key in ["text", "diff"] {
+                assert!(event["output"][key] == expected, "{key} split {at}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn worktrees_wg9_windows_directories_match_either_slash() {
+    let (_dir, s, room) = crate::conversations::tests::seeded().await;
+    let turn = crate::conversations::tests::sent(&s, room, "slashes").await;
+    let (row, _, _) = run::claim(&s, turn).await.unwrap().unwrap();
+    let mut t = protected(&s, room).await;
+    let mut src = source(&t).unwrap();
+    src["relative_dir"] = json!("nested\\leaf");
+    src["cwd"] = json!("D:\\private\\origin");
+    t.source_json = src.to_string();
+    let mut bound: Value = serde_json::from_str(t.binding_json.as_ref().unwrap()).unwrap();
+    bound["binding"]["canonical_directory"] = json!("C:\\hidden\\root\\nested\\leaf");
+    t.binding_json = Some(bound.to_string());
+    let marker = "\n…[省略 1032192 字节]…\n";
+    let tail = "root/nested/leaf";
+    let clipped = format!(
+        "{}{marker}{tail}{}",
+        "!".repeat(8192),
+        "!".repeat(8192 - tail.len())
+    );
+    let mut event = json!({"output":{"truncated":true,"text":clipped},"input":"C:/hidden/root/nested/leaf D:/private/origin"});
+    public_event(&mut event, &t, &row).unwrap();
+    assert_eq!(event["input"], "… …");
+    let text = event["output"]["text"].as_str().unwrap();
+    assert!(!text.contains("root") && !text.contains("leaf"));
+}
+
+#[test]
+fn worktrees_wg9_clipped_output_marker_and_overlap() {
+    let marker = "\n…[省略 27 字节]…\n";
+    let literal = format!("ab{marker}yz");
+    let before = format!("{literal}{}", "!".repeat(8189 - literal.len() - 4));
+    let after = "!".repeat(8191 - 4);
+    let clipped = format!("{before}abcd{marker}wxyz{after}");
+    let mut output = json!({"truncated":true,"text":literal,"diff":clipped});
+    scrub(&mut output, &["abc", "cde", "vwx", "xyz", "7", ""]);
+    assert_eq!(output["text"], literal.replace('7', "…"));
+    assert_eq!(
+        output["diff"],
+        format!("{}…{marker}…{after}", before.replace('7', "…"))
+    );
+
+    let mut unchanged = json!({"truncated":true,"text":clipped,"diff":literal});
+    let original = unchanged.clone();
+    scrub(&mut unchanged, &["/private", "q"]);
+    assert_eq!(unchanged, original);
+
+    let mut short = json!({"truncated":true,"text":clipped});
+    scrub(&mut short, &["d", "w"]);
+    assert_eq!(short["text"], format!("{before}abc…{marker}…xyz{after}"));
+}
+
+#[test]
+fn worktrees_wg9_long_unclipped_text_is_preserved() {
+    let line = "!".repeat(1024 * 1024);
+    let mut output = json!({"text":line,"truncated":false});
+    scrub(&mut output, &["/private", "q", ""]);
+    assert_eq!(output["text"], line);
+}
+
+#[test]
+fn worktrees_wg9_escaped_text_every_stream_split() {
+    let text = r"start C:\\a\/\u8Def\uD83E\uDD80!";
+    for at in 0..=text.len() {
+        let mut pending = text[..at].to_owned();
+        let mut visible = filter_text(&mut pending, &["C:\\a/路🦀"], false);
+        pending.push_str(&text[at..]);
+        visible.push_str(&filter_text(&mut pending, &["C:\\a/路🦀"], true));
+        assert_eq!(visible, "start …!");
+    }
+}
+
+#[test]
 fn worktrees_wg9_every_split_of_overlapping_unicode_secrets() {
     let secrets = ["/路径/服务", "/路径", "native-session"];
     let original = "start /路径/服务 and native-session then /路";
@@ -1029,7 +1235,7 @@ fn worktrees_wg9_every_split_of_overlapping_unicode_secrets() {
 }
 
 #[tokio::test]
-async fn worktrees_wg9_text_stream_fenced_flush_and_plain_wire() {
+async fn p1_commit_worktrees_wg9_text_stream_fenced_flush_and_plain_wire() {
     use crate::entities::ai_chat_messages as chat;
     use ferry_protocol::agent::{Event, Outcome};
     for end in [
@@ -1079,6 +1285,7 @@ async fn worktrees_wg9_text_stream_fenced_flush_and_plain_wire() {
                 outcome: Outcome::Completed,
                 usage: None,
                 cause: None,
+                resets_at: None,
             });
         }
         let original = inputs.iter().map(|e| json!(e)).collect::<Vec<_>>();
@@ -1115,6 +1322,7 @@ async fn worktrees_wg9_text_stream_fenced_flush_and_plain_wire() {
             .await
             .unwrap(),
             "stop" => {
+                let mut wakes = s.subscribe_conversation(room.into());
                 cancel(
                     State(s.clone()),
                     crate::agents::tests::admin(1),
@@ -1122,6 +1330,7 @@ async fn worktrees_wg9_text_stream_fenced_flush_and_plain_wire() {
                 )
                 .await
                 .unwrap();
+                assert_wakes(&mut wakes, 1);
             }
             "disconnect" => {
                 assert!(run::finish(&s, &row, &owner, None, "", true).await.is_err());
@@ -1142,8 +1351,12 @@ async fn worktrees_wg9_text_stream_fenced_flush_and_plain_wire() {
                     .unwrap();
                 assert!(run::leased(&s, &row, &owner).await.is_err());
                 // Even without a reachable host, takeover seals the old stream only once.
-                for _ in 0..2 {
+                use futures::FutureExt;
+                let mut wakes = s.subscribe_conversation(room.into());
+                for expected in [Some(Some(crate::state::WakeKind::Event)), None] {
                     let _ = worker::recover_turn(&s, &expired).await;
+                    assert_eq!(wakes.recv().now_or_never(), expected);
+                    assert_wakes(&mut wakes, 0);
                 }
             }
             _ => (),
@@ -1542,7 +1755,7 @@ async fn worktrees_r7_historical_owner_requires_loss_of_sponsor_access() {
         .unwrap()
         .id;
     t.sponsor_id = 2;
-    for action in ["head", "restore", "remove", "recycle"] {
+    for action in ["head", "restore", "remove", "recycle", "orphan_evidence"] {
         assert!(manage(&s.db, &owner, &t, action).await.is_err());
     }
     t.current_slot = None;
@@ -1579,7 +1792,7 @@ async fn worktrees_r7_historical_owner_requires_loss_of_sponsor_access() {
         .exec(&s.db)
         .await
         .unwrap();
-    for action in ["head", "restore", "remove", "recycle"] {
+    for action in ["head", "restore", "remove", "recycle", "orphan_evidence"] {
         manage(&s.db, &owner, &t, action).await.unwrap();
         assert!(manage(&s.db, &other, &t, action).await.is_err());
         let mut revoked = owner.clone();
@@ -1630,6 +1843,7 @@ async fn worktrees_r7_frozen_denial_archive_and_unknown_occupancy() {
         &row,
         &owner,
         ferry_protocol::agent::Event::Approval {
+            parent_item_id: None,
             request_id: "pending".into(),
             tool: "Write".into(),
             input: json!({}),
@@ -2286,7 +2500,7 @@ async fn worktrees_r7_cancel_refuses_live_operation() {
 }
 
 #[tokio::test]
-async fn worktrees_r7_delayed_cancel_cannot_unfreeze_readded_member_at_same_version() {
+async fn p1_commit_worktrees_r7_delayed_cancel_cannot_unfreeze_readded_member_at_same_version() {
     let (_dir, s, room, owner, _) = crate::conversations::tests::sponsored_room().await;
     let mut a = members::Entity::find()
         .filter(members::Column::ConversationId.eq(room))
@@ -2335,9 +2549,11 @@ async fn worktrees_r7_delayed_cancel_cannot_unfreeze_readded_member_at_same_vers
     };
     let old = freeze().await;
     let path = || Path(("1".into(), room, member));
+    let mut wakes = s.subscribe_conversation(room.into());
     room_agents::remove(State(s.clone()), owner.clone(), path())
         .await
         .unwrap();
+    assert_wakes(&mut wakes, 0);
     // Re-add reuses the member id, but creates an independent tree.
     a.state = "active".into();
     a.into_active_model()

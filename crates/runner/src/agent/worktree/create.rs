@@ -96,7 +96,11 @@ pub(super) fn resume_checkout(j: &Job, r: &Record, repo: &Repo) -> Result<()> {
     verify_files(r, git::manifest(r, &r.repo.oid)?, &git::writer(r)?)?;
     j.phase("checkout", r)
 }
-fn verify_files(r: &Record, files: Vec<(String, String, String)>, writer: &fs::File) -> Result<()> {
+fn verify_files(
+    r: &Record,
+    files: Vec<(String, String, String)>,
+    writer: &git::Writer,
+) -> Result<()> {
     ensure!(r.verify()? == r.repo.oid, w::STALE_PREVIEW);
     let index = identity::read(&r.admin()?.join("index"))?;
     ensure!(

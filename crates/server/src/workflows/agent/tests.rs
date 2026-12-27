@@ -281,6 +281,7 @@ fn finished() -> AgentStep {
             ..Default::default()
         }),
         cause: None,
+        resets_at: None,
     })
 }
 
@@ -1297,6 +1298,7 @@ async fn an_approval_request_or_an_unfinished_run_fails_the_node() {
     let fixture = Fixture::new().await;
     fixture.script(vec![
         AgentStep::Event(Event::Approval {
+            parent_item_id: None,
             request_id: "a".into(),
             tool: "shell".into(),
             input: json!({}),
@@ -1314,6 +1316,7 @@ async fn an_approval_request_or_an_unfinished_run_fails_the_node() {
             outcome: Outcome::Failed,
             usage: None,
             cause: None,
+            resets_at: None,
         }),
     ]);
     let error = fixture.execute().await.unwrap_err();
@@ -1326,6 +1329,7 @@ fn turn_failure(cause: Option<FailureCause>) -> Vec<AgentStep> {
         outcome: Outcome::Failed,
         usage: None,
         cause,
+        resets_at: None,
     })]
 }
 
@@ -1359,6 +1363,9 @@ async fn retries_stop_at_the_limit_and_skip_lasting_failures() {
         FailureCause::ContextTooLong,
         FailureCause::BadRequest,
         FailureCause::Sandbox,
+        FailureCause::CliBusy,
+        FailureCause::PromptUnconfirmed,
+        FailureCause::HandshakeTimeout,
     ] {
         let fixture = Fixture::new().await;
         fixture.script(turn_failure(Some(cause)));
@@ -1371,6 +1378,7 @@ async fn retries_stop_at_the_limit_and_skip_lasting_failures() {
         outcome: Outcome::Cancelled,
         usage: None,
         cause: None,
+        resets_at: None,
     })]);
     assert!(fixture.execute().await.is_err());
     assert_eq!(fixture.requests().len(), 1);
@@ -2628,15 +2636,19 @@ async fn ordinary_provider_cancellation_and_optional_deadline_preserve_unknown_o
     let work = execute(0);
     tokio::pin!(work);
     tokio::select! { _ = arrived.notified() => {}, result = &mut work => panic!("request finished early: {}", result.is_ok()) }
-    workflow_executions::Entity::update_many()
+    // Keep the call running meanwhile: it may hold the only SQLite connection.
+    let cancel = workflow_executions::Entity::update_many()
         .col_expr(
             workflow_executions::Column::State,
             Expr::value("cancelling"),
         )
         .filter(workflow_executions::Column::Id.eq(fixture.run.id))
-        .exec(&fixture.s.db)
-        .await
-        .unwrap();
+        .exec(&fixture.s.db);
+    tokio::pin!(cancel);
+    tokio::select! {
+        saved = &mut cancel => { saved.unwrap(); }
+        result = &mut work => panic!("request finished early: {}", result.is_ok()),
+    }
     assert!(
         tokio::time::timeout(Duration::from_secs(3), &mut work)
             .await

@@ -7,6 +7,7 @@ use crate::{
     },
     hosts::runner,
 };
+use axum::extract::Query;
 use ferry_protocol::{
     Session,
     worktree::{self, digest},
@@ -31,6 +32,10 @@ pub(super) fn routes() -> Router<AppState> {
         .route(
             "/{workspace}/conversations/{id}/worktrees/{wt}/diff",
             get(diff),
+        )
+        .route(
+            "/{workspace}/conversations/{id}/worktrees/{wt}/orphan-evidence",
+            get(orphan_evidence),
         )
         .route(
             "/{workspace}/conversations/{id}/worktrees/{wt}/retry",
@@ -182,6 +187,10 @@ struct Probe {
     #[serde(default = "head")]
     start_ref: String,
 }
+#[derive(Deserialize)]
+struct ProbeSearch {
+    ref_search: Option<String>,
+}
 
 pub(super) async fn runtime(
     db: &impl ConnectionTrait,
@@ -286,6 +295,7 @@ struct Preview {
     relative: String,
     oid: String,
     refs: Vec<worktree::Reference>,
+    base_info: Option<worktree::BaseInfo>,
 }
 impl Preview {
     fn token(&self) -> String {
@@ -326,6 +336,24 @@ async fn preview_tree(
     scope: &Scope,
     p: &Probe,
 ) -> Result<std::result::Result<Preview, &'static str>> {
+    preview_start(s, scope, p, None).await
+}
+fn valid_base_info(base: &worktree::BaseInfo) -> bool {
+    base.default_ref
+        .as_deref()
+        .is_none_or(|name| name.starts_with("refs/remotes/") && valid_ref(name))
+        && base
+            .current_ref
+            .as_deref()
+            .is_none_or(|name| name.starts_with("refs/heads/") && valid_ref(name))
+        && (base.behind_default.is_none() || base.default_ref.is_some())
+}
+async fn preview_start(
+    s: &AppState,
+    scope: &Scope,
+    p: &Probe,
+    ref_search: Option<String>,
+) -> Result<std::result::Result<Preview, &'static str>> {
     let (host, state) = settings(&s.db, scope, p).await?;
     let installation = runner::worktree_installation(s, &host).await?;
     let runtimes = p
@@ -343,6 +371,7 @@ async fn preview_tree(
         source_cwd: p.cwd.clone(),
         runtimes,
         start_ref: p.start_ref.clone(),
+        ref_search,
     };
     let answer = worker::exchange(s, &host, request, None).await?;
     if answer.status != "ok" {
@@ -355,8 +384,12 @@ async fn preview_tree(
     if repo.len() != 64
         || !hex_id(&repo)
         || !oid(&oid_value)
-        || refs.len() > 200
+        || refs.len() > worktree::PROBE_REF_LIMIT
         || refs.iter().any(|r| !valid_ref(&r.name) || !oid(&r.oid))
+        || answer
+            .base_info
+            .as_ref()
+            .is_some_and(|base| !valid_base_info(base))
     {
         return Err(conflict());
     }
@@ -367,11 +400,13 @@ async fn preview_tree(
         relative,
         oid: oid_value,
         refs,
+        base_info: answer.base_info,
     }))
 }
 async fn probe(
     State(s): State<AppState>,
     scope: Scope,
+    Query(search): Query<ProbeSearch>,
     Json(p): Json<Probe>,
 ) -> Result<Json<Value>> {
     scope.require("conversations.create")?;
@@ -382,7 +417,11 @@ async fn probe(
     if !enabled() {
         return Ok(Json(json!({"supported":false,"reason":"unsupported"})));
     }
-    let result = match preview_tree(&s, &scope, &p).await {
+    let search = search.ref_search.unwrap_or_default();
+    if !worktree::valid_ref_search(&search) {
+        return Err(invalid());
+    }
+    let result = match preview_start(&s, &scope, &p, Some(search)).await {
         Ok(Ok(v)) => {
             let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
             let fresh = refresh(&tx, &scope).await?;
@@ -390,9 +429,11 @@ async fn probe(
             if settings(&tx, &fresh, &p).await?.1 != v.settings {
                 return Err(conflict());
             }
-            return Ok(Json(
-                json!({"supported":true,"relative_dir":v.relative,"head_oid":v.oid,"refs":v.refs,"probe_token":v.token()}),
-            ));
+            let mut answer = json!({"supported":true,"relative_dir":v.relative,"head_oid":v.oid,"refs":v.refs,"probe_token":v.token()});
+            if let Some(base_info) = v.base_info {
+                answer["base_info"] = json!(base_info);
+            }
+            return Ok(Json(answer));
         }
         Ok(Err(reason)) => reason,
         Err(e) if e.0 == StatusCode::SERVICE_UNAVAILABLE => "host_offline",
@@ -768,8 +809,17 @@ async fn list_trees(
     // No network or Git under the workspace lock. Capability is only a hint,
     // checked again on every command and on the actual channel.
     let mut capable = HashMap::new();
+    let mut evidence_capable = HashMap::new();
     if enabled() {
         for t in &snapshots {
+            if t.state == "orphaned"
+                && let Ok(h) = admission::host(&s.db, t).await
+                && runner::worktree_evidence_capability(&s, &h, &t.installation_id)
+                    .await
+                    .is_ok_and(|supported| supported == Some(true))
+            {
+                evidence_capable.insert(t.id, t);
+            }
             if capable.contains_key(&t.host_id) {
                 continue;
             }
@@ -815,6 +865,12 @@ async fn list_trees(
         let mut item = json!({"id":Id::from(t.id),"chat_agent_id":Id::from(t.chat_agent_id),"current":t.current_slot==Some(1),"host_id":Id::from(t.host_id),"branch":t.branch,"state":t.state,"version":t.version});
         if source(&t)?["removing"] == true {
             item["removing"] = json!(true);
+        }
+        if evidence_capable.get(&t.id) == Some(&&t)
+            && manage(&tx, &scope, &t, "orphan_evidence").await.is_ok()
+            && admission::host(&tx, &t).await.is_ok()
+        {
+            item["orphan_evidence_supported"] = json!(true);
         }
         if let Some((reg, installation)) = capable.get(&t.host_id)
             && installation == &t.installation_id
@@ -890,7 +946,10 @@ async fn manage(
     {
         return Err(ApiError::missing());
     }
-    let management = matches!(action, "remove" | "restore" | "recycle" | "head");
+    let management = matches!(
+        action,
+        "remove" | "restore" | "recycle" | "head" | "orphan_evidence"
+    );
     if actor != t.sponsor_id {
         if !management
             || t.current_slot.is_some()
@@ -954,7 +1013,7 @@ async fn manage(
                 }
             }
         }
-        "diff" => (),
+        "diff" | "orphan_evidence" => (),
         _ => return Err(invalid()),
     }
     Ok(())
@@ -1032,6 +1091,82 @@ async fn diff(
     apply_diff(tx, now, answer).await
 }
 
+async fn orphan_evidence(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, room, wt)): Path<Target>,
+) -> Result<Json<Value>> {
+    let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    let scope = refresh(&tx, &scope).await?;
+    let t = tree(&tx, &scope, room, wt).await?;
+    manage(&tx, &scope, &t, "orphan_evidence").await?;
+    if t.state != "orphaned" || !enabled() {
+        return Err(unsupported());
+    }
+    let h = admission::host(&tx, &t).await?;
+    let src = source(&t)?;
+    let recorded = binding(&t)?["head_oid"]
+        .as_str()
+        .filter(|v| oid(v))
+        .map(str::to_owned);
+    let request = worktree::Request::OrphanEvidence {
+        request_id: key(),
+        installation_id: t.installation_id.clone(),
+        workspace_id: t.workspace_id.to_string(),
+        host_id: t.host_id.to_string(),
+        conversation_id: t.conversation_id.to_string(),
+        chat_agent_id: t.chat_agent_id.to_string(),
+        agent_id: t.agent_id.to_string(),
+        runtime: serde_json::from_value(src["runtime"].clone()).map_err(|_| conflict())?,
+        tree: worktree::Tree {
+            worktree_id: t.id.to_string(),
+            repo_identity: t.repo_identity.clone(),
+            branch: t.branch.clone(),
+            relative_dir: field(&src, "relative_dir")?.into(),
+        },
+        start_oid: field(&src, "start_oid")?.into(),
+        recorded_head: recorded,
+    };
+    tx.commit().await?;
+
+    let unavailable = json!({"branch":"unknown","place":"runner_unreachable"});
+    let unknown = json!(worktree::OrphanEvidence {
+        branch: worktree::OrphanBranch::Unknown,
+        place: worktree::OrphanPlace::Unknown,
+    });
+    let result = match runner::worktree_evidence_capability(&s, &h, &t.installation_id).await? {
+        None => unavailable,
+        Some(false) => return Err(unsupported()),
+        Some(true) => match tokio::time::timeout(
+            Duration::from_secs(25),
+            worker::exchange(&s, &h, request, None),
+        )
+        .await
+        {
+            Ok(Ok(answer)) => answer.orphan_evidence.map_or(unknown, |v| json!(v)),
+            Err(_) => unavailable,
+            Ok(Err(e)) if e.0 == StatusCode::SERVICE_UNAVAILABLE => unavailable,
+            Ok(Err(_)) => {
+                match runner::worktree_evidence_capability(&s, &h, &t.installation_id).await? {
+                    None => unavailable,
+                    Some(false) => return Err(unsupported()),
+                    Some(true) => unknown,
+                }
+            }
+        },
+    };
+
+    let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    let scope = refresh(&tx, &scope).await?;
+    let now = tree(&tx, &scope, room, wt).await?;
+    manage(&tx, &scope, &now, "orphan_evidence").await?;
+    if now != t || admission::host(&tx, &now).await?.runner_key_hash != h.runner_key_hash {
+        return Err(conflict());
+    }
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
 async fn apply_head(
     tx: &DatabaseTransaction,
     t: &mut trees::Model,
@@ -1087,7 +1222,10 @@ async fn apply_diff(
     }) {
         return Err(conflict());
     }
-    let result = json!({"head_oid":head,"index_token":answer.index_token.ok_or_else(conflict)?,"files":files,"truncated":answer.truncated.ok_or_else(conflict)?});
+    let mut result = json!({"head_oid":head,"index_token":answer.index_token.ok_or_else(conflict)?,"files":files,"truncated":answer.truncated.ok_or_else(conflict)?});
+    if let Some(complete) = answer.staged_complete {
+        result["staged_complete"] = json!(complete);
+    }
     if files.len() > 200 || result.to_string().len() > 1048576 {
         return Err(conflict());
     }
@@ -1348,13 +1486,7 @@ async fn submit(
     }
     if let Some(preview) = preview {
         let Json(v) = preview?;
-        if v["truncated"] != false
-            || v["head_oid"] != intent["expected_head"]
-            || v["index_token"] != intent["index_token"]
-            || !v["files"]
-                .as_array()
-                .is_some_and(|files| files.iter().any(|f| f["kind"] == "staged"))
-        {
+        if !commit_preview_matches(&v, &intent) {
             return Err(conflict());
         }
     }
@@ -1387,6 +1519,19 @@ async fn submit(
         });
     }
     Ok((StatusCode::ACCEPTED, Json(result)))
+}
+
+fn commit_preview_matches(v: &Value, intent: &Value) -> bool {
+    let complete = match v.get("staged_complete") {
+        Some(value) => value == true,
+        None => v["truncated"] == false,
+    };
+    complete
+        && v["head_oid"] == intent["expected_head"]
+        && v["index_token"] == intent["index_token"]
+        && v["files"]
+            .as_array()
+            .is_some_and(|files| files.iter().any(|f| f["kind"] == "staged"))
 }
 fn evidence(v: &Value) -> Option<Value> {
     let phase = v["phase"].as_str()?;
@@ -1481,7 +1626,19 @@ fn scrub(v: &mut Value, secrets: &[&str]) {
                         | "private_key"
                 )
             });
-            for child in fields.values_mut() {
+            let truncated = fields.get("truncated") == Some(&Value::Bool(true));
+            for (key, child) in fields {
+                if truncated
+                    && matches!(key.as_str(), "text" | "diff")
+                    && let Value::String(text) = child
+                    && let Some((head, marker, tail)) = clipped_parts(text)
+                {
+                    let mut clean = redact_text(head, secrets, Boundary::Head).0;
+                    clean.push_str(marker);
+                    clean.push_str(&redact_text(tail, secrets, Boundary::Tail).0);
+                    *text = clean;
+                    continue;
+                }
                 scrub(child, secrets);
             }
         }
@@ -1491,24 +1648,26 @@ fn scrub(v: &mut Value, secrets: &[&str]) {
             }
         }
         Value::String(text) => {
-            for secret in secrets.iter().copied().filter(|s| !s.is_empty()) {
-                if text.contains(secret) {
-                    *text = text.replace(secret, "…");
-                }
-            }
+            *text = redact_text(text, secrets, Boundary::End).0;
         }
         _ => (),
     }
 }
-fn with_secrets<T>(
-    t: &trees::Model,
-    row: &turns::Model,
-    f: impl FnOnce(&[&str]) -> T,
-) -> Result<T> {
-    let src = source(t)?;
-    let b = binding(t)?;
-    let cwd = field(&b["binding"], "canonical_directory")?;
-    let relative = field(&src, "relative_dir")?;
+/// The real directories of a tree and what identifies its host, as they may appear in text.
+/// A tree that is not bound yet has only the directory it was created from.
+fn tree_secrets(t: &trees::Model, src: &Value, b: &Value) -> Result<Vec<String>> {
+    let origin = field(src, "cwd")?;
+    // Tools on Windows also print these with forward slashes.
+    let mut secrets = vec![
+        field(src, "registration")?.to_owned(),
+        t.installation_id.clone(),
+        origin.to_owned(),
+        origin.replace('\\', "/"),
+    ];
+    let Some(cwd) = b["binding"]["canonical_directory"].as_str() else {
+        return Ok(secrets);
+    };
+    let relative = field(src, "relative_dir")?;
     let root = cwd
         .strip_suffix(relative)
         .unwrap_or(cwd)
@@ -1517,58 +1676,199 @@ fn with_secrets<T>(
     // Match the reserved names only for redaction. These strings are never
     // used as an execution location or sent to the Runner.
     let suffix = format!("/worktrees/{}/{}", t.workspace_id, t.id);
-    let recycled = normalized
-        .strip_suffix(&suffix)
-        .map(|prefix| format!("{prefix}/worktree-recycle/{}/{}", t.workspace_id, t.id))
-        .unwrap_or_default();
-    let recycled_cwd = if recycled.is_empty() || relative.is_empty() {
-        String::new()
-    } else {
-        format!("{recycled}/{relative}")
-    };
-    Ok(f(&[
-        &recycled_cwd,
-        &recycled,
-        cwd,
-        root,
-        &normalized,
-        field(&src, "registration")?,
-        &t.installation_id,
-        &row.native_session_id,
-        &row.candidate_session,
-        field(&src, "cwd")?,
-    ]))
+    if let Some(prefix) = normalized.strip_suffix(&suffix) {
+        let recycled = format!("{prefix}/worktree-recycle/{}/{}", t.workspace_id, t.id);
+        if !relative.is_empty() {
+            secrets.push(format!("{recycled}/{relative}"));
+        }
+        secrets.push(recycled);
+    }
+    secrets.extend([
+        cwd.to_owned(),
+        cwd.replace('\\', "/"),
+        root.to_owned(),
+        normalized,
+    ]);
+    Ok(secrets)
+}
+fn with_secrets<T>(
+    t: &trees::Model,
+    row: &turns::Model,
+    f: impl FnOnce(&[&str]) -> T,
+) -> Result<T> {
+    let b = binding(t)?;
+    field(&b["binding"], "canonical_directory")?;
+    let secrets = tree_secrets(t, &source(t)?, &b)?;
+    let mut secrets: Vec<&str> = secrets.iter().map(String::as_str).collect();
+    secrets.extend([row.native_session_id.as_str(), &row.candidate_session]);
+    Ok(f(&secrets))
+}
+/// The same replacements as in events, for one complete text. Lines stay where they are.
+pub(super) fn public_text(
+    t: &trees::Model,
+    row: Option<&turns::Model>,
+    text: &str,
+) -> Result<String> {
+    let secrets = tree_secrets(t, &source(t)?, &binding(t)?)?;
+    let mut secrets: Vec<&str> = secrets.iter().map(String::as_str).collect();
+    if let Some(row) = row {
+        secrets.extend([row.native_session_id.as_str(), &row.candidate_session]);
+    }
+    Ok(redact_text(text, &secrets, Boundary::End).0)
 }
 pub(super) fn public_event(v: &mut Value, t: &trees::Model, row: &turns::Model) -> Result<()> {
     with_secrets(t, row, |secrets| scrub(v, secrets))
 }
 
-// Retain only a proper prefix of a possible match. Prefer the longest
-// match, including when a complete root is also a prefix of the cwd.
-fn filter_text(pending: &mut String, secrets: &[&str], end: bool) -> String {
-    let mut rest = pending.as_str();
-    let mut out = String::new();
-    while !rest.is_empty() {
-        let mut matched = 0;
-        for &secret in secrets {
-            if !end && secret.len() > rest.len() && secret.starts_with(rest) {
-                let consumed = pending.len() - rest.len();
-                pending.drain(..consumed);
-                return out;
-            }
-            if rest.starts_with(secret) {
-                matched = matched.max(secret.len());
-            }
+// Runner clip_output keeps 8 KiB per side, rounding inward by up to three
+// UTF-8 bytes. ACP shares one truncated flag across text and diff, so check
+// the original offsets before replacing anything, even a complete secret.
+fn clipped_parts(text: &str) -> Option<(&str, &str, &str)> {
+    const HALF: usize = 8 * 1024;
+    let sizes = HALF - 3..=HALF;
+    sizes.clone().find_map(|at| {
+        let rest = text.get(at..)?.strip_prefix("\n…[省略 ")?;
+        let (count, tail) = rest.split_once(" 字节]…\n")?;
+        if !sizes.contains(&tail.len())
+            || count.starts_with(['0', '+'])
+            || count.parse::<usize>().ok()? <= 2 * HALF - at - tail.len()
+        {
+            return None;
         }
-        if matched > 0 {
-            out.push('…');
-            rest = &rest[matched..];
-        } else if let Some(ch) = rest.chars().next() {
-            out.push(ch);
-            rest = &rest[ch.len_utf8()..];
+        Some((&text[..at], &text[at..text.len() - tail.len()], tail))
+    })
+}
+
+fn short_escape(ch: char) -> Option<&'static str> {
+    Some(match ch {
+        '\\' => "\\\\",
+        '/' => "\\/",
+        '"' => "\\\"",
+        '\n' => "\\n",
+        '\r' => "\\r",
+        '\t' => "\\t",
+        '\x08' => "\\b",
+        '\x0c' => "\\f",
+        _ => return None,
+    })
+}
+
+fn unicode_escape(ch: char) -> String {
+    ch.encode_utf16(&mut [0; 2])
+        .iter()
+        .map(|unit| format!("\\u{unit:04x}"))
+        .collect()
+}
+
+// Match raw or JSON-escaped text without decoding/re-encoding unrelated bytes.
+// Return the longest complete spelling and whether more input could extend it.
+fn secret_start(text: &str, secret: &str) -> (usize, bool) {
+    let raw = if text.starts_with(secret) {
+        secret.len()
+    } else {
+        0
+    };
+    let partial = secret.len() > text.len() && secret.starts_with(text);
+    let mut rest = text;
+    for ch in secret.chars() {
+        if rest.is_empty() || rest == "\\" {
+            return (raw, true);
+        }
+        if rest.starts_with("\\u") {
+            let escape = unicode_escape(ch);
+            let n = escape.len().min(rest.len());
+            if !rest.as_bytes()[..n].eq_ignore_ascii_case(&escape.as_bytes()[..n]) {
+                return (raw, partial);
+            }
+            rest = &rest[n..];
+            if n < escape.len() {
+                return (raw, true);
+            }
+        } else if rest.starts_with('\\') {
+            let Some(next) = short_escape(ch).and_then(|s| rest.strip_prefix(s)) else {
+                return (raw, partial);
+            };
+            rest = next;
+        } else if let Some(next) = rest.strip_prefix(ch) {
+            rest = next;
+        } else {
+            return (raw, partial);
         }
     }
-    pending.clear();
+    (raw.max(text.len() - rest.len()), partial)
+}
+
+// The first visible byte can even be inside an escape or a surrogate pair.
+fn tail_match(text: &str, secret: &str) -> usize {
+    let mut longest = 0;
+    for (at, ch) in secret.char_indices() {
+        longest = longest.max(secret_start(text, &secret[at..]).0);
+        let after = &secret[at + ch.len_utf8()..];
+        let unicode = unicode_escape(ch);
+        for escape in short_escape(ch).into_iter().chain([unicode.as_str()]) {
+            for cut in 1..escape.len() {
+                let suffix = &escape[cut..];
+                let Some(prefix) = text.get(..suffix.len()) else {
+                    continue;
+                };
+                if prefix == suffix || (escape == unicode && prefix.eq_ignore_ascii_case(suffix)) {
+                    let n = secret_start(&text[suffix.len()..], after).0;
+                    if n > 0 || after.is_empty() {
+                        longest = longest.max(suffix.len() + n);
+                    }
+                }
+            }
+        }
+    }
+    longest
+}
+
+enum Boundary {
+    Head,
+    Tail,
+    Stream,
+    End,
+}
+
+fn redact_text(text: &str, secrets: &[&str], boundary: Boundary) -> (String, usize) {
+    let mut out = String::with_capacity(text.len());
+    let mut hidden = 0;
+    for (at, ch) in text.char_indices() {
+        let rest = &text[at..];
+        let mut matched = 0;
+        for &secret in secrets {
+            if secret.is_empty() {
+                continue;
+            }
+            if at == 0 && matches!(boundary, Boundary::Tail) {
+                matched = matched.max(tail_match(rest, secret));
+            }
+            if ch != '\\' && !secret.starts_with(ch) {
+                continue;
+            }
+            let (len, partial) = secret_start(rest, secret);
+            if partial {
+                match boundary {
+                    Boundary::Stream if at >= hidden => return (out, at),
+                    Boundary::Head => matched = rest.len(),
+                    _ => (),
+                }
+            }
+            matched = matched.max(len);
+        }
+        // Scan inside a match too: another secret can overlap its end.
+        if at >= hidden {
+            out.push(if matched > 0 { '…' } else { ch });
+        }
+        hidden = hidden.max(at + matched);
+    }
+    (out, text.len())
+}
+
+fn filter_text(pending: &mut String, secrets: &[&str], end: bool) -> String {
+    let boundary = if end { Boundary::End } else { Boundary::Stream };
+    let (out, consumed) = redact_text(pending, secrets, boundary);
+    pending.drain(..consumed);
     out
 }
 

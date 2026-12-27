@@ -26,7 +26,7 @@ export function InboxBadge({ inbox, open }: {
 }) {
   if (!inbox?.items?.length) return null;
   const count = inbox.truncated ? "100+" : inbox.items.length;
-  const label = `${t("personalInbox")} ? ${count}`;
+  const label = `${t("personalInbox")} · ${count}`;
   return <Dialog.Root>
     <Dialog.Trigger asChild>
       <Button type="button" variant="ghost" className="h-11 min-w-11 px-1" aria-label={label} title={label}>

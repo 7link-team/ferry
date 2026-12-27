@@ -71,7 +71,7 @@ DropdownMenuContent,
 DropdownMenuTrigger,
 } from "../../shared/ui/dropdown-menu";
 import { Input } from "../../shared/ui/input";
-import { InlineAlert } from "../../shared/ui/inline-alert";
+import { InlineAlert, RetryButton } from "../../shared/ui/inline-alert";
 import { LoadingSkeleton } from "../../shared/ui/loading-skeleton";
 import { RowActions,useRowActionsWidth,type RowActionItem } from "../../shared/ui/row-actions";
 import { usePhone } from "../../shared/ui/use-phone";
@@ -178,7 +178,8 @@ export function ResourceTable<T>({
   }, [filterKeys, config.queryPrefix]);
   const [hiddenColumns, setHiddenColumns] = useState<Set<string>>(new Set());
 
-  const [data, setData] = useState<Envelope<T>>();
+  const [result, setResult] = useState<{ query: string; envelope: Envelope<T> }>();
+  const [failedQuery, setFailedQuery] = useState<string>();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -205,8 +206,17 @@ export function ResourceTable<T>({
     [stableConditions, fixed, committed, grouped ? 1 : page, grouped ? 100 : pageSize, sort, grouped],
   );
 
+  const query = JSON.stringify([workspace, config.resource, config.endpoint, grouped, Object.entries(params).sort(([a], [b]) => a.localeCompare(b))]);
+  const activeQuery = useRef(query);
+  const latestRequest = useRef(0);
+  const staleRows = result !== undefined && result.query !== query && failedQuery === query;
+  const data = staleRows ? undefined : result?.envelope;
+
   const load = useCallback(
     (signal?: AbortSignal) => {
+      if (query !== activeQuery.current) return;
+      const request = ++latestRequest.current;
+      const isCurrent = () => !signal?.aborted && request === latestRequest.current && query === activeQuery.current;
       setLoading(true);
       const read = async () => {
         if (!grouped) return listResource<T>(workspace, config.resource, params, signal, config.endpoint);
@@ -224,24 +234,28 @@ export function ResourceTable<T>({
       };
       return read()
         .then((envelope) => {
-          setData(envelope);
+          if (!isCurrent()) return;
+          setResult({ query, envelope });
+          setFailedQuery(undefined);
           setError("");
           onLoaded?.();
         })
         .catch((cause: unknown) => {
-          if (cause instanceof DOMException && cause.name === "AbortError") return;
+          if (!isCurrent() || (cause instanceof DOMException && cause.name === "AbortError")) return;
+          setFailedQuery(query);
           setError(errorText(cause));
         })
-        .finally(() => setLoading(false));
+        .finally(() => { if (isCurrent()) setLoading(false); });
     },
-    [workspace, config.resource, config.endpoint, params, grouped, onLoaded],
+    [workspace, config.resource, config.endpoint, params, grouped, onLoaded, query],
   );
 
   useEffect(() => {
+    activeQuery.current = query;
     const controller = new AbortController();
     void load(controller.signal);
     return () => controller.abort();
-  }, [load, refreshKey]);
+  }, [load, query, refreshKey]);
 
   const remaining = useAutoRefresh(refresh, load, loading);
 
@@ -265,8 +279,8 @@ export function ResourceTable<T>({
   }, [grouped, data, config, folder]);
   const enterFolder = (path: string) => { setFolder(path); setPage(1); };
   useEffect(() => {
-    if (grouped && !loading && page > Math.max(1, Math.ceil(directoryRows.length / pageSize))) setPage(1);
-  }, [grouped, loading, page, pageSize, directoryRows.length, setPage]);
+    if (grouped && !loading && !staleRows && page > Math.max(1, Math.ceil(directoryRows.length / pageSize))) setPage(1);
+  }, [grouped, loading, staleRows, page, pageSize, directoryRows.length, setPage]);
   const scrollRef = useScrollSync(!loading && rows.length > 0);
 
   const search = () => {
@@ -481,7 +495,7 @@ export function ResourceTable<T>({
           sticky={{ header: true }} rowClickable={entry => !entry.row} onRowClick={entry => { if (!entry.row) enterFolder(entry.path); }}
           onPageChange={setPage} onPageSizeChange={value => { setPageSize(value); setPage(1); }} pageSizeOptions={[...PAGE_SIZES]} onRetry={reload} empty={commonText("repository.emptyGroup")} />
       </div> : phone ? <div data-phone-list className="flex min-w-0 flex-col gap-3 pb-4">
-        {error && !rows.length && <InlineAlert>{error}</InlineAlert>}
+        {error && !rows.length && <InlineAlert action={staleRows ? <RetryButton onClick={reload} disabled={loading} /> : undefined}>{error}</InlineAlert>}
         {!rows.length && loading && <LoadingSkeleton variant="page" />}
         {!rows.length && !loading && !error && <p role="status" className="py-10 text-center text-sm text-muted-foreground">{config.emptyKey ? commonText(config.emptyKey) : config.empty ?? commonText("table.empty")}</p>}
         {!!rows.length && <ul className="divide-y overflow-hidden rounded-xl border bg-card">

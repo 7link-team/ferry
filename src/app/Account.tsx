@@ -1,3 +1,4 @@
+import { VersionButton } from "./ClientUpdates";
 import { useMemo,useState,type ReactNode } from "react";
 import { toast } from "sonner";
 import type { Identity } from "../shared/api/api";
@@ -7,7 +8,7 @@ import { Button } from "../shared/ui/button";
 import { ResourceForm } from "./resources/ResourceForm";
 import { navigate } from "./router";
 import { AccountOtp } from "./AccountOtp";
-import { AccountSessions } from "./AccountSessions";
+import { AccountSessions, TokenApplicability } from "./AccountSessions";
 import { LoginHistory } from "./LoginHistory";
 import { AccountTokens } from "./AccountTokens";
 import { AvatarEditor, type AvatarValue } from "../shared/ui/identity-avatar";
@@ -47,7 +48,7 @@ const profile = (userId: string, workspaces: { id: string; name: string }[]): Fo
       { key: "logins", label: "登录记录", labelKey: "security:loginHistory", type: "custom", span: 2, render: () => <LoginHistory endpoint="/profile/logins" /> },
     ] },
     { group: "security", groupKey: "account.security", title: "个人 API 令牌", titleKey: "security:tokensTitle", fields: [
-      { key: "api_tokens", label: "个人 API 令牌", labelKey: "security:tokensTitle", type: "custom", span: 2, render: () => <AccountTokens workspaces={workspaces} /> },
+      { key: "api_tokens", label: "个人 API 令牌", labelKey: "security:tokensTitle", type: "custom", span: 2, render: () => <><TokenApplicability /><AccountTokens workspaces={workspaces} /></> },
     ] },
     { group: "security", groupKey: "account.security", title: "身份确认", titleKey: "account.verify", fields: [
       { key: "current_password", label: "当前密码", labelKey: "account.currentPassword", type: "password", help: "修改登录邮箱或密码时必须填写；只改姓名可留空。", helpKey: "account.verifyHelp" },
@@ -71,7 +72,7 @@ export function Account({ identity, reload, headerActions }: { identity: Identit
   return <div className="h-full min-w-0 overflow-auto bg-background">
     <AppHeader navigation={<Button variant="ghost" className="min-h-11 shrink-0" onClick={back}>{commonText("account.back")}</Button>} actions={headerActions} />
     <main className="mx-auto w-full max-w-5xl p-4 sm:p-6">
-      <h1 className="mb-6 text-xl font-semibold">{commonText("account.title")}</h1>
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3"><h1 className="text-xl font-semibold">{commonText("account.title")}</h1><VersionButton /></div>
       <ResourceForm key={saves} config={config} workspace="_account" permissions={permissions} showHeading={false} editInPlace
         onCancel={() => setSaves(count => count + 1)}
         onSaved={() => { toast.success(commonText("account.saved")); reload(); }} />

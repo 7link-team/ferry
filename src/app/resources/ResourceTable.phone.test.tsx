@@ -35,6 +35,22 @@ const config: ListConfig<{ id: string; name: string; group: string }> = {
   actions: [{ label: "View", to: row => ({ id: row.id, mode: "view" }) }, { label: "Edit", to: row => ({ id: row.id, mode: "edit" }) }],
 };
 
+it("offers a retry on phone after a changed query fails", async () => {
+  const render = (q: string) => root.render(
+    <ResourceTable config={config} workspace="ops" permissions={new Set()} conditions={{ q }} />,
+  );
+  await act(async () => render("Build"));
+  expect(element.querySelectorAll("[data-phone-row]")).toHaveLength(2);
+  vi.mocked(listResource).mockRejectedValueOnce(new Error("Search failed"));
+  await act(async () => render("Ship"));
+  expect(element.querySelectorAll("[data-phone-row]")).toHaveLength(0);
+  const alert = element.querySelector('[data-phone-list] [role="alert"]')!;
+  expect(alert.textContent).toContain("Search failed");
+  await act(async () => alert.querySelector("button")!.click());
+  expect(listResource).toHaveBeenLastCalledWith("ops", "workflows", expect.objectContaining({ q: "Ship" }), undefined, undefined);
+  expect(element.querySelectorAll("[data-phone-row]")).toHaveLength(2);
+});
+
 it("shows phone rows as a list with a search box, filters on demand and load more", async () => {
   await act(async () => root.render(<ResourceTable config={config} workspace="ops" permissions={new Set()} />));
   expect(element.querySelector("table")).toBeNull();
