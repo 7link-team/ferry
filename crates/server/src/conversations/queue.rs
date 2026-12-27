@@ -576,6 +576,56 @@ async fn previous(conn: &impl ConnectionTrait, id: i64, client: &str) -> Result<
         .map(|turn| json!({"state":"sent","turn_id":Id::from(turn)})))
 }
 
+/// Absence is not a refusal: an original request may still be in flight.
+pub(super) async fn send_receipt(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id, client)): Path<(String, Id, String)>,
+) -> Result<Json<Value>> {
+    use crate::entities::ai_chat_messages as messages;
+    scope.require("conversations.run")?;
+    check_message("receipt", &client, &[])?;
+    let room = find(&s.db, &scope, id).await?;
+    let actor = i64::from(scope.user.id);
+    let queued = rows::Entity::find()
+        .filter(rows::Column::ConversationId.eq(room.id))
+        .filter(rows::Column::CreatedBy.eq(actor))
+        .filter(rows::Column::ClientId.eq(&client))
+        .one(&s.db)
+        .await?;
+    let accepted = if let Some(row) = queued {
+        Some(row.id)
+    } else if let Some(row) = steers::Entity::find()
+        .filter(steers::Column::ConversationId.eq(room.id))
+        .filter(steers::Column::CreatedBy.eq(actor))
+        .filter(steers::Column::ClientId.eq(&client))
+        .one(&s.db)
+        .await?
+    {
+        Some(row.id)
+    } else if let Some(row) = messages::Entity::find()
+        .filter(messages::Column::ConversationId.eq(room.id))
+        .filter(messages::Column::OwnerId.eq(actor))
+        .filter(messages::Column::Role.eq("user"))
+        .filter(messages::Column::ClientId.eq(&client))
+        .one(&s.db)
+        .await?
+    {
+        Some(row.id)
+    } else {
+        turns::Entity::find()
+            .filter(turns::Column::ConversationId.eq(room.id))
+            .filter(turns::Column::OwnerId.eq(actor))
+            .filter(turns::Column::ClientId.eq(&client))
+            .one(&s.db)
+            .await?
+            .map(|row| row.id)
+    };
+    Ok(Json(
+        json!({ "id": accepted.map(Id::from), "client_id": client }),
+    ))
+}
+
 async fn legacy_pending(conn: &impl ConnectionTrait, id: i64) -> Result<bool> {
     let linked = SqlQuery::select()
         .column(rows::Column::SteerId)
@@ -1540,7 +1590,19 @@ mod tests {
         };
 
         save(0, "queued").await.unwrap();
+        let lookup = |client: &str| {
+            send_receipt(
+                State(s.clone()),
+                admin(1),
+                Path(("1".into(), id, client.to_owned())),
+            )
+        };
+        assert_eq!(lookup("p4-queue").await.unwrap().0["id"], Value::Null);
         let Json(first) = enqueue_version(1).await.unwrap();
+        assert_eq!(
+            lookup("p4-queue").await.unwrap().0["id"],
+            first["result"]["id"]
+        );
         assert_eq!(first["draft_version"], 2);
         save(2, "steered").await.unwrap();
         let Json(retry) = enqueue_version(3).await.unwrap();
@@ -1550,6 +1612,7 @@ mod tests {
         let (_, Json(steered)) = steer_version(3).await.unwrap();
         assert_eq!(steered["state"], "pending");
         assert_eq!(steered["draft_version"], 4);
+        assert_eq!(lookup("p4-steer").await.unwrap().0["id"], steered["id"]);
         assert_eq!(read().await.unwrap().unwrap().body, "{}");
         save(4, "new edit").await.unwrap();
         let (_, Json(retry)) = steer_version(5).await.unwrap();

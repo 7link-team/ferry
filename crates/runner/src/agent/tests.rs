@@ -3466,3 +3466,21 @@ fn codex_recording_shows_each_line_while_the_command_runs() {
     assert!(seen[7].ends_with("line 8 \u{4f60}\n"));
     assert_eq!(seen[7].lines().count(), 8);
 }
+
+#[test]
+fn codex_final_output_filters_credentials_even_without_live_output() {
+    let mut req = request(Runtime::Codex);
+    req.live_output_secrets.0.push("provider-credential".into());
+    let mut driver = codex_with_request(req);
+    let step = driver
+        .receive(json!({"method":"item/completed","params":{
+            "threadId":"thread-a","turnId":"turn-a","item":{
+                "id":"cmd","type":"commandExecution","status":"completed",
+                "aggregatedOutput":"provider-\n\ncredential\nlast\n","exitCode":0
+            }
+        }}))
+        .unwrap();
+    assert!(step.events.iter().any(|event| matches!(event,
+        Event::Tool { output: Some(output), .. } if output.text == "\u{2026}\nlast\n"
+    )));
+}

@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import {
-  followsScroll, forgetPlaces, readPlace, READING_PLACE_KEY, READING_PLACE_LIMIT, savePlace,
+  followsScroll, forgetPlaces, readMark, readPlace, visibleMessages, READING_PLACE_KEY, READING_PLACE_LIMIT, savePlace,
   type ReadingScope,
 } from "./reading-place";
 
@@ -66,4 +66,30 @@ it("pauses on any upward movement and resumes only when moving down to within on
   expect(followsScroll(100, 101, 1.01, false)).toBe(false);
   expect(followsScroll(100, 101, 1, false)).toBe(true);
   expect(followsScroll(100, 101, 0, false)).toBe(true);
+});
+
+it("marks only unread rows intersecting the open panel's viewport", () => {
+  const panel = document.createElement("section");
+  const geometry = (top: number, bottom: number) => ({ top, bottom, left: 0, right: 100 }) as DOMRect;
+  vi.spyOn(panel, "getBoundingClientRect").mockReturnValue(geometry(20, 100));
+  for (const [id, top, bottom] of [["offscreen", -10, 20], ["visible", 64, 120], ["already-read", 30, 60]] as const) {
+    const row = panel.appendChild(document.createElement("article"));
+    row.dataset.messageId = id;
+    vi.spyOn(row, "getBoundingClientRect").mockReturnValue(geometry(top, bottom));
+  }
+  const thread = document.createElement("section");
+  vi.spyOn(thread, "getBoundingClientRect").mockReturnValue(geometry(20, 100));
+  const reply = thread.appendChild(document.createElement("article"));
+  reply.dataset.messageId = "reply";
+  vi.spyOn(reply, "getBoundingClientRect").mockReturnValue(geometry(40, 70));
+  const unread = new Set(["offscreen", "visible", "reply"]);
+  expect(visibleMessages(panel, unread)).toEqual(["visible"]);
+  expect(visibleMessages(thread, unread)).toEqual(["reply"]);
+});
+
+it("moves the mark to the newest visible message, and a thread never past an unread message outside it", () => {
+  expect(readMark(["9", "10", "2"], [])).toBe("10");
+  expect(readMark([], [])).toBeUndefined();
+  expect(readMark(["12", "8"], ["11", "20"])).toBe("8");
+  expect(readMark(["12"], ["11"])).toBeUndefined();
 });

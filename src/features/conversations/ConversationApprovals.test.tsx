@@ -623,3 +623,36 @@ it("continues a CLI command as the command itself, not its protocol payload", as
   expect(operation).toContain("git status");
   expect(operation).not.toContain("availableDecisions");
 });
+
+it("keeps approval words after a rejected decision and reuses their client ID after remounting", async () => {
+  const row = conversation([turn("10", { decisions: { request: createWorkflow } })], []);
+  const ids: string[] = [];
+  vi.spyOn(apiModule, "api").mockImplementation(async (path, options) => {
+    if (path.endsWith("/queue")) {
+      if (options?.method === "POST") ids.push(JSON.parse(String(options.body)).client_id);
+      return { enabled: true, items: [], limit: 20, paused: false, reason: null, pause_version: 1 } as never;
+    }
+    if (path.endsWith("/decisions")) throw new apiModule.ApiError("decision failed", 409);
+    if (/\/(events|live)\?|\/runs$/.test(path))
+      return { items: [], next: 0, has_more: false, nodes: [] } as never;
+    return structuredClone(row) as never;
+  });
+  const render = () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />);
+  const note = () => host.querySelector<HTMLTextAreaElement>("[data-pending-decision] textarea")!;
+  const tryDecision = async () => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(note(), "Use the smaller change");
+      note().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => buttons(conversationText("deny"))[0]!.click());
+    expect(note().value).toBe("Use the smaller change");
+  };
+  await act(async () => render());
+  await tryDecision();
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await act(async () => render());
+  await tryDecision();
+  expect(ids).toHaveLength(2);
+  expect(ids[0]).toBe(ids[1]);
+});

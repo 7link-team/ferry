@@ -179,11 +179,13 @@ impl Protocol {
                                     }
                                 }
                             }
-                            let mut secrets = Vec::new();
-                            if self.request.live_output && self.request.execution.is_some() {
-                                secrets.extend(
-                                    self.request.live_output_secrets.iter().map(String::as_str),
-                                );
+                            let mut secrets: Vec<_> = self
+                                .request
+                                .live_output_secrets
+                                .iter()
+                                .map(String::as_str)
+                                .collect();
+                            if self.request.execution.is_some() {
                                 secrets.extend(self.session.as_deref());
                             }
                             let id = update["toolCallId"].as_str().unwrap_or("");

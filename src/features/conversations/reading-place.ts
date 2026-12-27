@@ -1,3 +1,5 @@
+import { beforeMessage } from "./history-pages";
+
 export interface ReadingPlace {
   messageId: string;
   offset: number;
@@ -64,4 +66,27 @@ export function followsScroll(previous: number, top: number, remaining: number, 
   if (top < previous) return false;
   if (top === previous) return following;
   return remaining <= 1;
+}
+
+export function visibleMessages(panel: HTMLElement, unread: ReadonlySet<string>) {
+  const box = panel.getBoundingClientRect();
+  const top = Math.max(0, box.top);
+  const bottom = Math.min(window.innerHeight, box.bottom);
+  const left = Math.max(0, box.left);
+  const right = Math.min(window.innerWidth, box.right);
+  return [...panel.querySelectorAll<HTMLElement>("[data-message-id]")].flatMap(node => {
+    const id = node.dataset.messageId!;
+    if (!unread.has(id)) return [];
+    const row = node.getBoundingClientRect();
+    return row.bottom > Math.max(top, row.top) && row.top < bottom
+      && row.right > Math.max(left, row.left) && row.left < right ? [id] : [];
+  });
+}
+
+/** One mark per person and conversation says how far they have read. It moves to the newest message
+ * seen in the open panel; a thread never carries it past something still unread in the conversation. */
+export function readMark(visible: string[], unreadElsewhere: string[]) {
+  const order = (a: string, b: string) => beforeMessage(a, b) ? -1 : 1;
+  const [limit] = [...unreadElsewhere].sort(order);
+  return visible.filter(id => limit === undefined || beforeMessage(id, limit)).sort(order).at(-1);
 }

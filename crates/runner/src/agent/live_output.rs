@@ -121,18 +121,21 @@ impl LiveOutput {
         }
     }
 
-    pub(super) fn lost_chunk(&mut self, id: &str) {
+    pub(super) fn lost_chunk(&mut self, id: &str, protected: bool) {
         if let Some(item) = self
             .items
             .iter_mut()
             .find(|item| item.id == id && item.active)
         {
-            item.ansi = Ansi::default();
+            // A line break can be inside a folded secret. Only a new command
+            // has a trustworthy starting boundary after an unknown gap.
             item.pending.clear();
             item.line.clear();
+            item.ansi = Ansi::default();
             item.long_line = false;
             item.after_cr = false;
             item.lost_line = true;
+            item.redaction_blocked |= protected;
             item.truncated = true;
         }
     }
@@ -266,7 +269,10 @@ mod tests {
             .chars()
             .map(|c| format!("\\u{:04x}", c as u32))
             .collect::<String>();
-        let fold = secret.replace(&marker, &format!("{}\r\n{}", &marker[..8], &marker[8..]));
+        let fold = secret.replace(
+            &marker,
+            &format!("{}\r\n\n\r{}", &marker[..8], &marker[8..]),
+        );
         let ansi = secret.replace(
             &marker,
             &format!("{}\x1b[32m{}\x1b]0;hidden\x07", &marker[..7], &marker[7..]),
@@ -311,6 +317,21 @@ mod tests {
             assert_eq!(item.text, "\u{2026}\nlast\n");
             assert_clean(&item.text);
         }
+    }
+
+    #[test]
+    fn an_unknown_gap_blocks_only_that_command() {
+        let mut output = LiveOutput::default();
+        output.start("lost");
+        output.start("intact");
+        output.lost_chunk("lost", true);
+        output.append(
+            "lost",
+            "fold\n\nsecret-suffix\n",
+            &["prefixfoldsecret-suffix"],
+        );
+        output.append("intact", "safe\n", &[]);
+        assert_eq!(snapshot(&mut output).text, "safe\n");
     }
 
     #[test]

@@ -84,6 +84,35 @@ mod tests {
     use super::*;
     use wire::agent::{Event, Input, Outcome};
 
+    #[test]
+    fn reconnect_replays_only_the_latest_buffered_command_output() {
+        let snapshot =
+            |sequence: u64, values: &[(&str, &str)]| wire::Session::AgentEventSequenced {
+                sequence,
+                event: Event::ToolOutputs {
+                    items: values
+                        .iter()
+                        .map(|(id, text)| wire::agent::ToolOutputTail {
+                            item_id: (*id).into(),
+                            text: (*text).into(),
+                            truncated: false,
+                        })
+                        .collect(),
+                },
+            };
+        let mut events = VecDeque::from([
+            snapshot(2, &[("one", "older\n"), ("two", "unchanged\n")]),
+            snapshot(3, &[("one", "newest\n")]),
+        ]);
+        coalesce_output_replay(&mut events);
+        assert!(matches!(&events[0], wire::Session::AgentEventSequenced {
+            sequence: 2, event: Event::ToolOutputs { items }
+        } if items.is_empty()));
+        assert!(matches!(&events[1], wire::Session::AgentEventSequenced {
+            sequence: 3, event: Event::ToolOutputs { items }
+        } if items.len() == 2 && items[0].text == "newest\n" && items[1].text == "unchanged\n"));
+    }
+
     async fn pair() -> (Socket, Socket) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
@@ -268,6 +297,40 @@ async fn receive(socket: Option<&mut Socket>) -> anyhow::Result<wire::Session> {
 
 // One task owns both the CLI and its current attachment. Replacing a socket
 // fences its input immediately. A new socket cannot create a second execution.
+// Keep the sequenced slots so the receiver can acknowledge a contiguous replay.
+// A superseded output slot carries no items and never reaches the database.
+fn coalesce_output_replay(events: &mut VecDeque<wire::Session>) {
+    use wire::agent::Event;
+    let mut latest: Option<&mut Vec<wire::agent::ToolOutputTail>> = None;
+    let mut ended = std::collections::HashSet::new();
+    for frame in events.iter_mut().rev() {
+        let wire::Session::AgentEventSequenced { event, .. } = frame else {
+            continue;
+        };
+        match event {
+            Event::Finished { .. } => latest = None,
+            Event::Tool { item_id, state, .. } if state != "running" => {
+                ended.insert(item_id.clone());
+            }
+            Event::ToolOutputs { items } => {
+                items.retain(|item| !ended.contains(&item.item_id));
+                if let Some(newest) = latest.as_deref_mut() {
+                    for item in items.drain(..) {
+                        if newest.len() < 8
+                            && !newest.iter().any(|entry| entry.item_id == item.item_id)
+                        {
+                            newest.push(item);
+                        }
+                    }
+                } else {
+                    latest = Some(items);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 async fn pump(
     socket: Socket,
     mut attachments: mpsc::Receiver<Attachment>,
@@ -311,6 +374,7 @@ async fn pump(
                 if (event_ack..=sent).contains(&after) {
                     events.drain(..(after - event_ack) as usize);
                     event_ack = after;
+                    coalesce_output_replay(&mut events);
                     sent = after;
                     socket = Some(replacement);
                     last_heard = Instant::now();

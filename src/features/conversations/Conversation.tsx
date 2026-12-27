@@ -16,10 +16,11 @@ import { randomUUID } from "../../shared/uuid";
 import { IdentityAvatar, type AvatarValue } from "../../shared/ui/identity-avatar";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type SetStateAction } from "react";
 import { addEarlier, beforeMessage, readEarlier, withEarlier, type EarlierPages } from "./history-pages";
-import { forgetPlaces, readPlace, type ReadingPlace, type ReadingScope } from "./reading-place";
+import { forgetPlaces, readPlace, readMark, visibleMessages, type ReadingPlace, type ReadingScope } from "./reading-place";
 import { useReadingPlace } from "./use-reading-place";
 import { MessageSearch, type SearchHit } from "./MessageSearch";
 import { api, ApiError, errorText } from "../../shared/api/api";
+import { sessionGeneration } from "../../shared/api/session";
 import { turnHasMoreEvents, useLive } from "./use-live";
 import { StepOutputFeed, useStepOutputSelection } from "./step-output-feed";
 import { NodeTimeline } from "./NodeTimeline";
@@ -82,13 +83,27 @@ import {
 export type ConversationDraft = ComposerDraft;
 
 // An old node rejects the new fields during JSON extraction, before accepting input.
-async function withDraftCompatibility<T>(versioned: boolean, write: (legacy: boolean) => Promise<T>) {
-  try { return await write(false); }
+async function withDraftCompatibility<T>(versioned: boolean, write: (legacy: boolean) => Promise<T>, beforeLegacy?: () => void) {
+  try { return { receipt: await write(false), legacy: false }; }
   catch (cause) {
     if (!versioned || !(cause instanceof ApiError) || cause.status !== 422) throw cause;
-    return write(true);
+    beforeLegacy?.();
+    return { receipt: await write(true), legacy: true };
   }
 }
+function refused(cause: unknown) {
+  return cause instanceof ApiError && cause.status >= 400 && cause.status < 500
+    && ![408, 425, 429, 499].includes(cause.status);
+}
+
+export function approvalInstructionClient(turn: string, request: string, text: string) {
+  // FNV-1a, for an idempotency key scoped to a single approval.
+  let value = 0x6c62272e07bb014262b821756295c58dn;
+  for (const byte of new TextEncoder().encode(JSON.stringify([turn, request, text])))
+    value = BigInt.asUintN(128, (value ^ BigInt(byte)) * 0x1000000000000000000013bn);
+  return "approval-" + value.toString(16).padStart(32, "0");
+}
+
 type OutgoingMessage = {
   client_id: string;
   prompt: string;
@@ -222,7 +237,8 @@ const needsReadingHistory = (room: ConversationData, place?: ReadingPlace) => {
   const oldest = room.messages[0]?.id;
   if (!oldest || !room.has_earlier) return false;
   if (place) return !place.following && beforeMessage(place.messageId, oldest);
-  return !!room.last_read_id && beforeMessage(room.last_read_id, oldest);
+  return (room.last_read_id !== undefined || room.messages.some(message => message.unread))
+    && beforeMessage(room.last_read_id || "0", oldest);
 };
 type Event = LiveEvent;
 export interface ConversationSnapshot {
@@ -354,7 +370,6 @@ export function Conversation({
   const timezone = useWorkspaceTimezone();
   const endpoint = `${base(workspace, "conversations")}/${encodeURIComponent(id)}`;
   const serverQueue = useConversationQueue(endpoint);
-  const queueClient = useRef<{ endpoint: string; content: string; id: string }>(undefined);
   const restored = initialSnapshot?.id === id ? initialSnapshot : undefined;
   const [data, setRawData] = useState<ConversationData | undefined>(restored?.data);
   // Older pages the reader loaded; every refresh of the newest page keeps them.
@@ -456,6 +471,7 @@ export function Conversation({
   const [memberIds, setMemberIds] = useState<string[]>([]);
   const [agentIds, setAgentIds] = useState<string[]>([]);
   const [openThread, setOpenThread] = useState("");
+  const [threadViewport, setThreadViewport] = useState<HTMLDivElement | null>(null);
   // Phones show a message's actions after a long press, like messaging apps.
   const [pressed, setPressed] = useState("");
   const pressTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -588,41 +604,55 @@ export function Conversation({
   const completeTurns = useMemo(() => new Set<string>(), [executionCache]);
   const executionOpen = useExecutionOpen(data ? executionOpenKey(data.viewer_id, endpoint) : undefined);
   const runScroll = useMemo(() => new Map<string, number>(), [executionCache]);
-  const readCursor = useRef("");
+  const readPending = useRef<string>(undefined);
   const lastMessage = data?.messages.at(-1)?.id;
   const executing = !!data?.turns.some((turn) => active(turn.state));
   useEffect(() => {
-    if (!ready || !lastMessage || !mainFeed || thread || !following)
-      return;
+    if (!ready || !data?.messages || (!openThread && (!mainFeed || infoOpen))) return;
+    const unread = new Set(data.messages.filter(message =>
+      message.unread && (openThread ? message.thread_id === openThread : !message.thread_id)
+    ).map(message => message.id));
+    if (!unread.size) return;
+    let frame = 0;
+    let panel: HTMLElement | null | undefined;
     const mark = () => {
-      if (
-        document.visibilityState !== "visible" ||
-        !document.hasFocus() ||
-        !follow.current ||
-        readCursor.current === lastMessage
-      )
-        return;
-      readCursor.current = lastMessage;
+      frame = 0;
+      if (!panel || panel.closest('[aria-hidden="true"], [inert]') || document.visibilityState !== "visible" || !document.hasFocus()) return;
+      const newest = readMark(visibleMessages(panel, unread),
+        openThread ? data.messages.filter(message => message.unread && !message.thread_id).map(message => message.id) : []);
+      if (!newest || readPending.current && !beforeMessage(readPending.current, newest)) return;
+      readPending.current = newest;
       void api(endpoint + "/read", {
-        method: "POST",
-        body: JSON.stringify({ message_id: lastMessage }),
+        method: "POST", body: JSON.stringify({ message_id: newest }),
       }).then(() => {
+        for (const id of unread) if (!beforeMessage(newest, id)) unread.delete(id);
         setData(previous => previous ? { ...previous, messages: previous.messages.map(message =>
-          BigInt(message.id) <= BigInt(lastMessage) && message.unread ? { ...message, unread: false } : message,
+          message.unread && !beforeMessage(newest, message.id) ? { ...message, unread: false } : message,
         ) } : previous);
         onRead?.();
-      }).catch(() => {
-        if (readCursor.current === lastMessage) readCursor.current = "";
+      }).catch(() => {}).finally(() => {
+        if (readPending.current === newest) readPending.current = undefined;
       });
     };
-    mark();
-    window.addEventListener("focus", mark);
-    document.addEventListener("visibilitychange", mark);
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(mark); };
+    panel = openThread ? threadViewport : scroll.current;
+    const observer = panel && typeof IntersectionObserver !== "undefined"
+      ? new IntersectionObserver(schedule, { root: panel }) : undefined;
+    panel?.querySelectorAll("[data-message-id]").forEach(node => observer?.observe(node));
+    panel?.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("focus", schedule);
+    window.addEventListener("resize", schedule);
+    document.addEventListener("visibilitychange", schedule);
+    schedule();
     return () => {
-      window.removeEventListener("focus", mark);
-      document.removeEventListener("visibilitychange", mark);
+      observer?.disconnect();
+      cancelAnimationFrame(frame);
+      panel?.removeEventListener("scroll", schedule);
+      window.removeEventListener("focus", schedule);
+      window.removeEventListener("resize", schedule);
+      document.removeEventListener("visibilitychange", schedule);
     };
-  }, [lastMessage, endpoint, mainFeed, thread, onRead, ready, following]);
+  }, [data?.messages, endpoint, infoOpen, mainFeed, onRead, openThread, ready, scroll, threadViewport]);
   type HistoryPage = { messages: ChatMessage[]; turns: Turn[]; has_earlier: boolean };
   const fetchEarlier = async (room: ConversationData, before: string, signal: AbortSignal) => {
     const page = await api<HistoryPage>(endpoint + "/earlier?before=" + encodeURIComponent(before), { signal });
@@ -654,7 +684,7 @@ export function Conversation({
       const before = row.messages[0]?.id;
       let bridge: EarlierPages<ChatMessage, Turn> | undefined;
       if (!openingComplete && before && needsReadingHistory(row, storedPlace)) {
-        const target = storedPlace?.messageId ?? row.last_read_id!;
+        const target = storedPlace?.messageId ?? row.last_read_id ?? "0";
         try {
           const result = await readEarlier(before, signal,
             (cursor, signal) => fetchEarlier(row, cursor, signal),
@@ -1037,11 +1067,13 @@ export function Conversation({
   async function act(path: string, body: unknown = {}, committed?: () => void, method = "POST") {
     setError("");
     setBusy(true);
+    let accepted = false;
     try {
       await api(endpoint + path, {
         method,
         body: JSON.stringify(body),
       });
+      accepted = true;
       const revision = ++decisionRevision.current;
       committed?.();
       const latest = await fetchConversation(endpoint);
@@ -1051,15 +1083,24 @@ export function Conversation({
     } finally {
       setBusy(false);
     }
+    return accepted;
   }
-  const instructionClients = useRef(new Map<string, string>());
   /** Words typed beside an approval reach the agent before the decision does, so that a
    * refusal is never left unexplained. A repeated attempt does not send them twice. */
   async function instruct(turn: Turn, request: string, text: string) {
-    const key = JSON.stringify([turn.id, request, text]);
-    const client_id = instructionClients.current.get(key) ?? randomUUID();
-    instructionClients.current.set(key, client_id);
-    const post = (path: string, body: unknown) => api(endpoint + path, { method: "POST", body: JSON.stringify(body) });
+    const client_id = approvalInstructionClient(turn.id, request, text);
+    const signal = sessionGeneration();
+    // A reload may change the available delivery route. Check the common
+    // receipt before sending the same words through a different route.
+    const prior = await api<{ client_id: string; id: string | null }>(
+      endpoint + "/send-receipts/" + encodeURIComponent(client_id),
+      { signal: AbortSignal.any([signal, AbortSignal.timeout(2500)]) },
+    ).catch(cause => {
+      if (cause instanceof ApiError && cause.status === 404) return undefined;
+      throw cause;
+    });
+    if (prior?.client_id === client_id && prior.id) return;
+    const post = (path: string, body: unknown) => api(endpoint + path, { method: "POST", signal, body: JSON.stringify(body) });
     if (turn.owner_id === data?.viewer_id && liveNodes.some(node => node.turn_id === turn.id && node.steer)) {
       try {
         await withDraftCompatibility(true, legacy => post(`/turns/${turn.id}/steers`, legacy ? { text } : { text, client_id }));
@@ -1072,25 +1113,30 @@ export function Conversation({
     if (data?.kind === "group") {
       await post("/messages", { client_id, prompt: text, attachments: [], agents: turn.agent_id ? [turn.agent_id] : [], mentions: [] });
     } else if (serverEnabled) {
-      await serverQueue.write("", "POST", { client_id, prompt: text, attachments: [] });
+      await serverQueue.write("", "POST", { client_id, prompt: text, attachments: [] }, signal);
       toast.info(t("steerQueuedState"));
     } else {
       // Without a queue on the server the text waits in the composer for this reply to end.
-      changeComposer(typed => returnDraft({ prompt: text, attachments: [] }, typed));
-      setQueue({ after: turn.id, state: "waiting" });
+      return () => {
+        changeComposer(typed => returnDraft({ prompt: text, attachments: [] }, typed));
+        setQueue({ after: turn.id, state: "waiting" });
+      };
     }
   }
   async function decide(turn: Turn, request: string, allow: boolean, instruction?: string) {
+    let queueLocally: (() => void) | undefined;
     if (instruction) {
       setError("");
       setBusy(true);
-      try { await instruct(turn, request, instruction); }
+      try { queueLocally = await instruct(turn, request, instruction); }
       catch (cause) { setError(errorText(cause)); return false; }
       finally { setBusy(false); }
     }
-    await act(`/turns/${turn.id}/decisions`, { request_id: request, allow },
-      () => updateDecision(turn.id, request, { decision: allow }));
-    return true;
+    return act(`/turns/${turn.id}/decisions`, { request_id: request, allow },
+      () => {
+        queueLocally?.();
+        updateDecision(turn.id, request, { decision: allow });
+      });
   }
   function stopTurn(id: string) {
     void act(`/turns/${id}/cancellations`);
@@ -1117,13 +1163,21 @@ export function Conversation({
     changeComposer(() => value);
     return true;
   }
-  async function beginDraftSend(): Promise<DraftSend> {
-    if (draftSync) return draftSync.begin();
+  async function beginDraftSend(client: string): Promise<DraftSend> {
+    if (draftSync) return draftSync.begin(false, client);
     const sent = composer;
+    const signal = sessionGeneration();
     changeComposer(() => emptyDraft);
     return {
+      async unknown(id) {
+        if (signal.aborted) return false;
+        const result = await api<{ id: string | null; client_id: string }>(endpoint + "/send-receipts/" + encodeURIComponent(id), {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(2500)]),
+        }).catch(() => undefined);
+        return !signal.aborted && result?.client_id === id && !!result.id;
+      },
       finish(accepted, _, returned = true) {
-        if (!accepted && returned) changeComposer(typed => returnDraft(sent, typed));
+        if (!signal.aborted && !accepted && returned) changeComposer(typed => returnDraft(sent, typed));
       },
     };
   }
@@ -1148,6 +1202,10 @@ export function Conversation({
     const sendMentions = followUp ? [] : mentions;
     if ((!prompt.trim() && !files.length) || !runnable || busy || sending.current) return false;
     const draftSend = !retry && !followUp;
+    if (draftSend && draftSync?.awaitingReceipt) {
+      await draftSync.refresh();
+      if (draftSync.awaitingReceipt) return false;
+    }
     // Until the queue is known only an idle conversation sends, as it did before there was one.
     if (queueOwner && !queueView && current) { toast.info(commonText("common.loading")); return false; }
     if (serverEnabled) {
@@ -1160,31 +1218,32 @@ export function Conversation({
         return false;
       }
       const body = { prompt, attachments: files, reply_to: replyTo || undefined };
-      const content = JSON.stringify(body);
-      const previous = queueClient.current;
-      const client_id = draftSend && previous?.endpoint === endpoint && previous.content === content
-        ? previous.id : randomUUID();
-      if (draftSend) queueClient.current = { endpoint, content, id: client_id };
+      const client_id = randomUUID();
       const message = { ...body, client_id };
       let sentDraft: DraftSend | undefined;
       sending.current = true;
       setBusy(true);
       setError("");
       try {
-        sentDraft = draftSend ? await beginDraftSend() : undefined;
+        sentDraft = draftSend ? await beginDraftSend(client_id) : undefined;
         const versioned = { ...message, draft_version: sentDraft?.version };
-        const receipt = await withDraftCompatibility(sentDraft?.version != null, legacy =>
+        const { receipt, legacy } = await withDraftCompatibility(sentDraft?.version != null, legacy =>
           enqueue || recoverable
-            ? serverQueue.write("", "POST", { ...(legacy ? message : versioned), ...(steer ? { steer } : {}) })
-            : sendWithQueueFallback(endpoint, serverQueue.write, legacy ? message : versioned));
+            ? serverQueue.write("", "POST", { ...(legacy ? message : versioned), ...(steer ? { steer } : {}) }, sentDraft?.signal)
+            : sendWithQueueFallback(endpoint, serverQueue.write, legacy ? message : versioned, sentDraft?.signal), sentDraft?.markLegacy);
         if (receipt.result?.state === "steering") toast.info(t("steerSent"));
-        sentDraft?.finish(true, receipt.draft_version);
-        if (draftSend) queueClient.current = undefined;
+        sentDraft?.finish(true, receipt.draft_version, true, legacy);
         reading.resume();
         return true;
       } catch (cause) {
         setError(errorText(cause));
-        sentDraft?.finish(false);
+        if (sentDraft && !refused(cause) && await sentDraft.unknown?.(client_id)) {
+          sentDraft.finish(true);
+          setError("");
+          reading.resume();
+          return true;
+        }
+        sentDraft?.finish(false, null, refused(cause));
         if (cause instanceof ApiError && cause.status === 409) void serverQueue.read().catch(() => {});
         return false;
       } finally {
@@ -1198,25 +1257,29 @@ export function Conversation({
       setBusy(true);
       setError("");
       let sentDraft: DraftSend | undefined;
+      let client_id: string | undefined;
       try {
-        sentDraft = await beginDraftSend();
         const steerEndpoint = endpoint + `/turns/${steerTurn.id}/steers`;
         const text = prompt.trim();
-        const previous = queueClient.current;
-        const client_id = previous?.endpoint === steerEndpoint && previous.content === text ? previous.id : randomUUID();
-        queueClient.current = { endpoint: steerEndpoint, content: text, id: client_id };
-        const receipt = await withDraftCompatibility(!!draftSync, legacy =>
+        client_id = randomUUID();
+        sentDraft = await beginDraftSend(client_id);
+        const { receipt, legacy } = await withDraftCompatibility(!!draftSync, legacy =>
           api<{ draft_version?: number | null }>(steerEndpoint, {
-            method: "POST",
+            method: "POST", ...(sentDraft?.signal ? { signal: sentDraft.signal } : {}),
             body: JSON.stringify(legacy || !draftSync ? { text } : { text, client_id, draft_version: sentDraft?.version }),
-          }));
-        sentDraft.finish(true, receipt.draft_version);
-        queueClient.current = undefined;
+          }), sentDraft.markLegacy);
+        sentDraft.finish(true, receipt.draft_version, true, legacy);
         setQueue(undefined);
         toast.info(t("steerSent"));
         return true;
       } catch (cause) {
-        sentDraft?.finish(false);
+        if (sentDraft && client_id && !refused(cause) && await sentDraft.unknown?.(client_id)) {
+          sentDraft.finish(true);
+          setQueue(undefined);
+          toast.info(t("steerSent"));
+          return true;
+        }
+        sentDraft?.finish(false, null, refused(cause));
         // Only a confirmed rejection permits queueing this same message.
         if (!(cause instanceof ApiError && cause.status === 409)) {
           setError(errorText(cause));
@@ -1238,14 +1301,14 @@ export function Conversation({
     reading.resume();
     return deliver(message, draftSend ? beginDraftSend : undefined);
   }
-  async function recoverInterruptedConversation() {
+  async function recoverInterruptedConversation(signal?: AbortSignal) {
     if (!recoverable || !data) return;
     await api(endpoint, {
-      method: "PATCH",
+      method: "PATCH", signal: signal ?? null,
       body: JSON.stringify({ title: data.title, state: "active", version: data.version }),
     });
   }
-  async function deliver(message: OutgoingMessage, begin?: () => Promise<DraftSend>): Promise<boolean> {
+  async function deliver(message: OutgoingMessage, begin?: (client: string) => Promise<DraftSend>): Promise<boolean> {
     if (blockedTargets(message.agents)) { setError(wt("busy")); return false; }
     if (!runnable || busy || sending.current || (current && data?.kind !== "group")) return false;
     sending.current = true;
@@ -1257,25 +1320,35 @@ export function Conversation({
     setError("");
     setBusy(true);
     let sentDraft: DraftSend | undefined;
+    let attempted = false;
     try {
-      sentDraft = await begin?.();
+      sentDraft = await begin?.(message.client_id);
       const draftVersion = message.draftVersion ?? sentDraft?.version;
       if (draftVersion != null) update({ draftVersion });
-      await recoverInterruptedConversation();
+      await recoverInterruptedConversation(sentDraft?.signal);
+      attempted = true;
       const { client_id, prompt, attachments, reply_to, agents, mentions } = message;
-      const receipt = await withDraftCompatibility(draftVersion != null, legacy =>
+      const { receipt, legacy } = await withDraftCompatibility(draftVersion != null, legacy =>
         api<{ id: string; draft_version?: number | null }>(endpoint + (data?.kind === "group" ? "/messages" : "/turns"), {
-          method: "POST",
+          method: "POST", ...(sentDraft?.signal ? { signal: sentDraft.signal } : {}),
           body: JSON.stringify({ client_id, prompt, attachments, reply_to,
             draft_version: legacy ? undefined : draftVersion,
             ...(data?.kind === "group" ? { agents, mentions } : {}) }),
-        }));
-      sentDraft?.finish(true, receipt.draft_version);
+        }), sentDraft?.markLegacy);
+      sentDraft?.finish(true, receipt.draft_version, true, legacy);
       update({ receipt: receipt.id });
+      if (!sentDraft && draftSync?.awaitingReceipt) void draftSync.refresh();
       const latest = await fetchConversation(endpoint).catch(() => undefined);
       if (latest) setData(latest);
       return true;
     } catch (cause) {
+      if (attempted && !refused(cause) && sentDraft) {
+        if (await sentDraft.unknown?.(message.client_id)) {
+          sentDraft.finish(true);
+          setOutgoing(previous => previous.filter(item => item.client_id !== message.client_id));
+          return true;
+        }
+      }
       sentDraft?.finish(false, null, false);
       update({ error: errorText(cause) });
       const latest = await fetchConversation(endpoint).catch(() => undefined);
@@ -1582,7 +1655,7 @@ export function Conversation({
       </header>
       <div className="hidden shrink-0 flex-wrap items-center gap-1 border-b px-3 py-1.5 sm:px-6 md:flex" role="group" aria-label={t("messageFilters")}>{messageFilters}</div>
       {data.kind === "group" && <RoomThreadList threads={data.threads ?? []} onOpen={setOpenThread} />}
-      <RoomThreadPanel thread={data.threads?.find((thread) => thread.id === openThread)}
+      <RoomThreadPanel onViewport={setThreadViewport} thread={data.threads?.find((thread) => thread.id === openThread)}
         messages={data.messages.filter((message) => message.thread_id === openThread)}
         workspace={workspace} endpoint={endpoint} onOpenChange={(open) => { if (!open) setOpenThread(""); }}
         onSent={async () => setData(await fetchConversation(endpoint))} />

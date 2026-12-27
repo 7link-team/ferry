@@ -121,6 +121,10 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/{workspace}/conversations/{id}/turns", post(send_human))
         .nest("/{workspace}/conversations/{id}/queue", queue::routes())
+        .route(
+            "/{workspace}/conversations/{id}/send-receipts/{client}",
+            get(queue::send_receipt),
+        )
         .merge(introductions::routes())
         .route(
             "/{workspace}/conversations/{id}/turns/{turn}/question-answers",

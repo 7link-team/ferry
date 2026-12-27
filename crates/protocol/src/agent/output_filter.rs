@@ -26,9 +26,7 @@ fn secret_start(text: &str, secret: &str) -> (usize, bool) {
 }
 
 fn skip_fold(text: &str) -> &str {
-    text.strip_prefix("\r\n")
-        .or_else(|| text.strip_prefix(['\n', '\r']))
-        .unwrap_or(text)
+    text.trim_start_matches(['\r', '\n'])
 }
 
 fn folded_raw(text: &str, secret: &str) -> (usize, bool) {

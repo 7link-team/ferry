@@ -2,7 +2,7 @@ import { prepareReport, resetReport } from "./clientInfo";
 import { i18n } from "../i18n/i18n";
 import { localeHeaders } from "../i18n/locale";
 import { beginActivity } from "./progress";
-import { clearSession, deferUnauthorized, observeSession, restoreInitialSession, waitForSessionRenewal } from "./session";
+import { clearSession, deferUnauthorized, observeSession, observeSessionIdentity, revokeSessionGeneration, sessionGeneration, restoreInitialSession, waitForSessionRenewal } from "./session";
 
 export interface AvatarValue {
   style: "portrait" | "adventurer" | "notionists" | "lorelei" | "pixel-art" | "pixel" | "initials" | "emoji" | "image";
@@ -40,10 +40,12 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
 
 async function requestApi<T>(path: string, options: RequestInit): Promise<T> {
   let response: Response;
+  let generation: AbortSignal;
   let finishReport: ReturnType<typeof prepareReport>;
   try {
     await waitForSessionRenewal(path);
     options.signal?.throwIfAborted();
+    generation = sessionGeneration();
     const headers = new Headers(options.headers);
     if (!(options.body instanceof FormData) && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
     if (!headers.has("X-Ferry-Request")) headers.set("X-Ferry-Request", "1");
@@ -60,18 +62,24 @@ async function requestApi<T>(path: string, options: RequestInit): Promise<T> {
     throw new ApiError(i18n.t("errors.network"), 0);
   }
   if (!response.ok) finishReport?.(false);
-  if (response.status === 401 && (!options.method || options.method === "GET") && await restoreInitialSession(path))
-    return requestApi<T>(path, options);
-  if (response.status === 401 && path !== "/sessions" && !deferUnauthorized())
-    window.dispatchEvent(new Event("ferry:unauthorized"));
+  const current = () => !generation.aborted && !options.signal?.aborted;
+  if (response.status === 401 && current()) {
+    if (path !== "/sessions") revokeSessionGeneration();
+    if ((!options.method || options.method === "GET") && await restoreInitialSession(path))
+      return requestApi<T>(path, options);
+    if (path !== "/sessions" && !deferUnauthorized()) window.dispatchEvent(new Event("ferry:unauthorized"));
+  }
   const plainText = response.headers?.get("content-type")?.startsWith("text/plain") ?? false;
   const data = plainText ? {} : await readJson(response, options.signal).catch(error => { finishReport?.(false); throw error; });
   if (response.ok) {
     finishReport?.(!!data?.user?.id);
     if (options.method === "POST" && ["/setup", "/users", "/sessions", "/sessions/otp"].includes(path) && !data?.otp_required) resetReport();
   }
-  if (response.ok && path === "/me") observeSession(data.session);
-  if (response.ok && path === "/sessions" && options.method === "DELETE") clearSession();
+  if (response.ok && current()) {
+    if (["/me", "/sessions", "/sessions/otp", "/setup"].includes(path)) observeSessionIdentity(data?.user?.id);
+    if (path === "/me") observeSession(data.session);
+    if (path === "/sessions" && options.method === "DELETE") clearSession();
+  }
   if (!response.ok) throw new ApiError(data.error ?? (plainText ? await plainError(response) : undefined) ?? failure(response.status), response.status, data);
   return data as T;
 }

@@ -5,12 +5,13 @@ use sea_orm::{
     Condition, ConnectionTrait, DatabaseTransaction,
     sea_query::{Expr, ExprTrait, OnConflict},
 };
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 
 const MAX_ITEMS: usize = 8;
 const MAX_TEXT: usize = 8 * 1024;
 const MAX_LINES: usize = 200;
-const WRITE_INTERVAL: Duration = Duration::from_millis(500);
+const WRITE_INTERVAL: Duration = Duration::from_secs(1);
 
 /// One execute loop owns the admitted command IDs for its lease generation.
 #[derive(Default)]
@@ -18,6 +19,7 @@ pub(super) struct Live {
     commands: HashMap<String, bool>,
     last_write: Option<Instant>,
     finished: bool,
+    pending: HashMap<String, ToolOutputTail>,
 }
 
 impl Live {
@@ -51,6 +53,7 @@ impl Live {
                 {
                     self.commands.entry(item_id.clone()).or_insert(true);
                 } else if terminal(state) {
+                    self.pending.remove(item_id);
                     if let Some(active) = self.commands.get_mut(item_id) {
                         *active = false;
                     } else if name == "commandExecution"
@@ -64,6 +67,7 @@ impl Live {
             Event::Finished { .. } => {
                 self.finished = true;
                 self.commands.clear();
+                self.pending.clear();
             }
             _ => {}
         }
@@ -76,7 +80,36 @@ impl Live {
         owner: &str,
         items: Vec<ToolOutputTail>,
     ) -> Result<()> {
-        if items.len() > MAX_ITEMS
+        if items.len() > MAX_ITEMS || self.finished {
+            return Ok(());
+        }
+        for item in items {
+            if item.text.len() <= MAX_TEXT
+                && item.text.ends_with('\n')
+                && !item.text.contains('\0')
+                && item.text.bytes().filter(|&byte| byte == b'\n').count() <= MAX_LINES
+                && self.commands.get(&item.item_id) == Some(&true)
+            {
+                self.pending.insert(item.item_id.clone(), item);
+            }
+        }
+        self.flush(s, turn, owner).await
+    }
+
+    pub(super) fn deadline(&self) -> Option<tokio::time::Instant> {
+        if self.pending.is_empty() {
+            return None;
+        }
+        self.last_write.map(|last| last + WRITE_INTERVAL)
+    }
+
+    pub(super) async fn flush(
+        &mut self,
+        s: &AppState,
+        turn: &turns::Model,
+        owner: &str,
+    ) -> Result<()> {
+        if self.pending.is_empty()
             || self
                 .last_write
                 .is_some_and(|last| last.elapsed() < WRITE_INTERVAL)
@@ -84,17 +117,10 @@ impl Live {
             return Ok(());
         }
         let now = db::now();
-        let mut seen = std::collections::HashSet::new();
-        let records: Vec<_> = items
-            .into_iter()
-            .filter(|item| {
-                item.text.len() <= MAX_TEXT
-                    && item.text.ends_with('\n')
-                    && !item.text.contains('\0')
-                    && item.text.bytes().filter(|&byte| byte == b'\n').count() <= MAX_LINES
-                    && self.commands.get(&item.item_id) == Some(&true)
-                    && seen.insert(item.item_id.clone())
-            })
+        let records: Vec<_> = self
+            .pending
+            .drain()
+            .map(|(_, item)| item)
             .map(|item| {
                 outputs::Model {
                     turn_id: turn.id,
@@ -142,6 +168,7 @@ impl Live {
             .exec_without_returning(&tx)
             .await?;
         tx.commit().await?;
+        self.last_write = Some(Instant::now());
         s.wake_conversation(turn.conversation_id, crate::state::WakeKind::Output)
             .await;
         Ok(())

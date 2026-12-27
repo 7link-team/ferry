@@ -12,6 +12,25 @@ let pending: Promise<boolean> | undefined;
 let initialIdentity = true;
 let resumeOnForeground = false;
 let accessRejected = false;
+let identity: string | undefined;
+let generation = new AbortController();
+
+export function sessionGeneration(account?: string) {
+  return account && identity && account !== identity ? AbortSignal.abort() : generation.signal;
+}
+
+export function revokeSessionGeneration() {
+  const previous = generation;
+  generation = new AbortController();
+  previous.abort();
+  if (typeof window !== "undefined") window.dispatchEvent(new Event("session:generation-ended"));
+}
+
+export function observeSessionIdentity(id: string | undefined) {
+  if (id && identity && id !== identity) revokeSessionGeneration();
+  if (id) identity = id;
+}
+
 const RENEW_BEFORE_MS = 60_000;
 
 /** Server durations are converted to monotonic deadlines, so a skewed local
@@ -48,6 +67,8 @@ export function observeSession(value: unknown) {
 }
 
 export function clearSession() {
+  revokeSessionGeneration();
+  identity = undefined;
   resetReport();
   snapshot = undefined;
   initialIdentity = false;
@@ -87,6 +108,7 @@ async function rotate() {
   if (identity.ok) {
     const data = await identity.json().catch(error => { finishReport?.(false); throw error; });
     finishReport?.(!!data?.user?.id);
+    observeSessionIdentity(data.user?.id);
     observeSession(data.session);
     if (
       !snapshot?.autoRenew ||
@@ -99,6 +121,7 @@ async function rotate() {
   } else if (identity.status !== 401) {
     throw new Error("Session identity request failed");
   }
+  if (identity.status === 401) revokeSessionGeneration();
   const refresh: RequestInit = {
     method: "POST",
     credentials: "same-origin",

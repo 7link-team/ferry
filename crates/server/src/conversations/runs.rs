@@ -486,6 +486,7 @@ struct Push {
     draft_version: i64,
     draft_changed: bool,
     selection: step_outputs::Selection,
+    output_ids: Vec<(String, String)>,
     skipped: bool,
 }
 
@@ -545,6 +546,7 @@ fn push_selected(
             draft_version,
             draft_changed: draft_version != 0,
             selection,
+            output_ids: Vec::new(),
             skipped: false,
         };
         let stream =
@@ -668,21 +670,39 @@ impl Push {
                 self.draft_changed = version != self.draft_version;
                 self.draft_version = version;
             }
-            if output && !history && !periodic {
-                if self.selection.is_empty() {
-                    continue;
-                }
+            // Read the snapshot before history. A removed tail and its terminal
+            // event commit together, so history can then replace the displayed
+            // text before the page applies the removal.
+            let mut snapshot = None;
+            if (first || output || state || self.more || periodic) && !self.selection.is_empty() {
                 self.allowed().await?;
                 let items = self
                     .selection
                     .snapshot(&self.s, &self.scope, self.id)
                     .await
                     .ok()?;
-                let mut event = b"event: step_outputs\ndata: ".to_vec();
-                serde_json::to_writer(&mut event, &items).ok()?;
-                event.extend_from_slice(b"\n\n");
-                let started = self.allowed().await?;
-                return (started.elapsed() < CHECK_LIFE).then_some(event);
+                let ids: Vec<_> = items
+                    .iter()
+                    .filter_map(|item| {
+                        Some((
+                            item["turn_id"].as_str()?.to_owned(),
+                            item["item_id"].as_str()?.to_owned(),
+                        ))
+                    })
+                    .collect();
+                if output
+                    && !history
+                    && !periodic
+                    && self.output_ids.iter().all(|id| ids.contains(id))
+                {
+                    let mut event = b"event: step_outputs\ndata: ".to_vec();
+                    serde_json::to_writer(&mut event, &items).ok()?;
+                    event.extend_from_slice(b"\n\n");
+                    let started = self.allowed().await?;
+                    self.output_ids = ids;
+                    return (started.elapsed() < CHECK_LIFE).then_some(event);
+                }
+                snapshot = Some((items, ids));
             }
             let mut page = if std::mem::take(&mut self.reset) {
                 self.changed = true;
@@ -709,18 +729,19 @@ impl Push {
                     self.changed = current != self.revision;
                     self.revision = current;
                 }
-                if items.is_empty() && (!(output || state) || self.selection.is_empty()) {
+                if items.is_empty()
+                    && snapshot
+                        .as_ref()
+                        .is_none_or(|(_, ids)| !(output || state) && ids == &self.output_ids)
+                {
                     continue;
                 }
             }
-            if (first || output || state) && !self.selection.is_empty() {
-                self.allowed().await?;
-                page["step_outputs"] = json!(
-                    self.selection
-                        .snapshot(&self.s, &self.scope, self.id)
-                        .await
-                        .ok()?
-                );
+            if !self.more
+                && let Some((items, ids)) = snapshot
+            {
+                self.output_ids = ids;
+                page["step_outputs"] = json!(items);
             }
 
             // No producer queue: construct and authorize only on a body pull,
@@ -1388,6 +1409,13 @@ mod stream_tests {
             );
             assert!(!statements.iter().any(|sql| sql.contains("ai_events")));
         }
+
+        outputs::Entity::delete_by_id((row.id, "open".to_owned()))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        s.wake_conversation_local(id.into(), WakeKind::Output);
+        assert_eq!(page(&mut body).await["step_outputs"], json!([]));
 
         let auth = session(&s).await;
         let mut legacy = open(&s, id, Some(0), None, Some(auth))

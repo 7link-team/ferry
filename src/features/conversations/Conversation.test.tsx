@@ -54,8 +54,14 @@ it("shows the outgoing reply during send and retries failures with the same requ
   let fail = true;
   let rejectSend!: (reason: Error) => void;
   const sent: Record<string, unknown>[] = [];
+  const receiptQueries: string[] = [];
   const mocked = vi.spyOn(apiModule, "api").mockImplementation(async (path, options) => {
     if (/\/(events|live)\?|\/runs$/.test(String(path))) return { items: [], next: 0, has_more: false } as never;
+    if (path.includes("/send-receipts/")) {
+      const client_id = path.split("/").at(-1);
+      receiptQueries.push(String(client_id));
+      return { id: null, client_id } as never;
+    }
     if (String(path).endsWith("/messages") && options?.method === "POST") {
       sent.push(JSON.parse(String(options.body)));
       if (fail) await new Promise<void>((_, reject) => { rejectSend = reject; });
@@ -87,6 +93,7 @@ it("shows the outgoing reply during send and retries failures with the same requ
     });
     await act(async () => rejectSend(Error("Network disconnected")));
     expect(host.textContent).toContain(conversationText("messageSendFailed"));
+    expect(receiptQueries).toEqual([sent[0]?.client_id]);
     fail = false;
     const resend = [...host.querySelectorAll("button")].find(button => button.textContent === conversationText("resendMessage"))!;
     await act(async () => resend.click());

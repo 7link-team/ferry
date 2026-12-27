@@ -1,10 +1,21 @@
 import { useEffect, useMemo, useReducer } from "react";
 import { api, ApiError } from "../../shared/api/api";
+import { revokeSessionGeneration, sessionGeneration } from "../../shared/api/session";
 import type { ComposerDraft } from "./Composer";
-import { draftLogoutKey, emptyDraft, readDraft, returnDraft, storeDraft, type LocalDraft } from "./draft-storage";
+import { draftAccount, draftLogoutKey, emptyDraft, readDraft, returnDraft, storeDraft, type LocalDraft } from "./draft-storage";
 
 // A composer reopened before its old requests finish owns the persisted copy.
 const owners = new WeakMap<Map<string, ComposerDraft>, Map<string, symbol>>();
+const memorySessions = new WeakMap<Map<string, ComposerDraft>, AbortSignal>();
+const watchedAccounts = new WeakMap<AbortSignal, Set<string>>();
+
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", event => {
+    if (event.key && watchedAccounts.get(sessionGeneration())?.has(event.key)) revokeSessionGeneration();
+  });
+  window.addEventListener("ferry:unauthorized", revokeSessionGeneration);
+  window.addEventListener("ferry:draft-logout", revokeSessionGeneration);
+}
 
 interface RemoteDraft {
   version: number;
@@ -14,8 +25,11 @@ interface RemoteDraft {
 
 export interface DraftSend {
   version?: number | undefined;
+  signal?: AbortSignal;
+  unknown?: (client: string) => Promise<boolean>;
+  markLegacy?: () => void;
   /** `returned: false` when a failed message stays visible with its own retry. */
-  finish: (accepted: boolean, cleared?: number | null, returned?: boolean) => void;
+  finish: (accepted: boolean, cleared?: number | null, returned?: boolean, legacy?: boolean) => void;
 }
 
 function normalize(body: ComposerDraft): ComposerDraft {
@@ -43,12 +57,23 @@ function sameBody(a: ComposerDraft, b: ComposerDraft) {
 function createSync(key: string | undefined, endpoint: string, changed: () => void,
   remembered?: { drafts: Map<string, ComposerDraft>; id: string }) {
   const url = endpoint + "/draft";
+  const generation = sessionGeneration(key ? draftAccount(key) : undefined);
+  if (key && !generation.aborted) {
+    const keys = watchedAccounts.get(generation) ?? new Set<string>();
+    keys.add(draftLogoutKey(key));
+    watchedAccounts.set(generation, keys);
+  }
+  if (remembered && !generation.aborted && memorySessions.get(remembered.drafts) !== generation) {
+    if (memorySessions.has(remembered.drafts)) remembered.drafts.clear();
+    memorySessions.set(remembered.drafts, generation);
+  }
   const access = new AbortController();
-  const requestSignal = () => AbortSignal.any([access.signal, AbortSignal.timeout(2500)]);
+  const requestSignal = () => AbortSignal.any([generation, access.signal, AbortSignal.timeout(2500)]);
+  const inactive = () => generation.aborted || revoked;
   const owner = Symbol();
   const ownsLocal = () => !remembered || owners.get(remembered.drafts)?.get(remembered.id) === owner;
-  const memory = remembered?.drafts.get(remembered.id);
-  let local: LocalDraft = (key && readDraft(key)) || { body: memory ?? emptyDraft, version: 0, dirty: !!memory };
+  const memory = generation.aborted ? undefined : remembered?.drafts.get(remembered.id);
+  let local: LocalDraft = (!generation.aborted && key && readDraft(key)) || { body: memory ?? emptyDraft, version: 0, dirty: !!memory };
   let known = false;
   let conflict: RemoteDraft | undefined;
   let removed = false;
@@ -59,9 +84,11 @@ function createSync(key: string | undefined, endpoint: string, changed: () => vo
   let revision = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pending = Promise.resolve();
+  let inFlight: { body: ComposerDraft; promise: Promise<number | undefined> } | undefined;
+  let uncertain = local.uncertain;
 
   function put(value: LocalDraft) {
-    if (revoked) return;
+    if (inactive()) return;
     local = value;
     if (ownsLocal()) {
       if (key) storeDraft(key, value);
@@ -71,20 +98,19 @@ function createSync(key: string | undefined, endpoint: string, changed: () => vo
   }
 
   function revoke() {
+    if (revoked) return;
+    if (key && !generation.aborted && ownsLocal()) storeDraft(key);
     revoked = true;
     access.abort();
     clearTimeout(timer);
     conflict = undefined;
     local = { body: emptyDraft, version: 0, dirty: false };
-    if (ownsLocal()) {
-      if (key) storeDraft(key);
-      if (remembered) remembered.drafts.delete(remembered.id);
-    }
+    if (remembered && ownsLocal()) remembered.drafts.delete(remembered.id);
     changed();
   }
 
   function failure(cause: unknown) {
-    if (revoked) return;
+    if (inactive()) return;
     if (cause instanceof ApiError && [401, 403].includes(cause.status)) {
       revoke();
       return;
@@ -95,16 +121,30 @@ function createSync(key: string | undefined, endpoint: string, changed: () => vo
 
   function serial(action: () => Promise<void>) {
     pending = pending.then(async () => {
-      if (!key || revoked) return;
+      if (!key || inactive()) return;
       try { await action(); }
       catch (cause) { failure(cause); }
     });
     return pending;
   }
 
+  async function checkReceipt(client: string) {
+    if (inactive()) return false;
+    const receipt = await api<{ id: string | null; client_id: string }>(endpoint + "/send-receipts/" + encodeURIComponent(client), {
+      signal: requestSignal(),
+    }).catch(() => undefined);
+    if (inactive() || !receipt?.id || receipt.client_id !== client || uncertain !== client) return false;
+    uncertain = undefined;
+    const { uncertain: _, legacyVersion, ...value } = local;
+    put(legacyVersion != null ? { ...value, pendingClear: legacyVersion } : value);
+    return true;
+  }
+
   async function read() {
+    if (inactive()) return;
     const result = await api<RemoteDraft>(url, { signal: requestSignal() });
-    if (revoked) return;
+    if (inactive()) return;
+    if (sending) { refreshAfterSend = true; return; }
     if (!Number.isSafeInteger(result.version) || !result.body) throw new Error();
     known = true;
     failed = false;
@@ -113,7 +153,7 @@ function createSync(key: string | undefined, endpoint: string, changed: () => vo
     if (!local.dirty || sameBody(local.body, body)) {
       conflict = undefined;
       put({ body, version: result.version, dirty: false });
-    } else if (local.version !== result.version && sameBody(body, emptyDraft)) {
+    } else if (!uncertain && local.version !== result.version && sameBody(body, emptyDraft)) {
       // The other device sent its text or cleared it: there is nothing to choose.
       conflict = undefined;
       put({ ...local, version: result.version });
@@ -128,12 +168,16 @@ function createSync(key: string | undefined, endpoint: string, changed: () => vo
   }
 
   async function save(value: LocalDraft, edited: number, keepalive = false) {
-    try {
-      const result = await api<{ version: number }>(url, {
+    if (inactive()) return;
+    const request = api<{ version: number }>(url, {
         method: "PUT", body: JSON.stringify({ version: value.version, body: wireBody(value.body) }),
         signal: requestSignal(), keepalive,
-      });
-      if (revoked) return;
+    });
+    const flight = { body: value.body, promise: request.then(result => result.version === value.version + 1 ? result.version : undefined, () => undefined) };
+    inFlight = flight;
+    try {
+      const result = await request;
+      if (inactive()) return;
       if (result.version !== value.version + 1) throw new Error();
       known = true;
       failed = false;
@@ -141,20 +185,47 @@ function createSync(key: string | undefined, endpoint: string, changed: () => vo
     } catch (cause) {
       if (!(cause instanceof ApiError && cause.status === 409)) throw cause;
       await read();
+    } finally {
+      if (inFlight === flight) inFlight = undefined;
     }
+  }
+
+  async function clearLegacy() {
+    const expected = local.pendingClear;
+    if (expected == null || inactive()) return;
+    let result: { version: number } | undefined;
+    try {
+      result = await api<{ version: number }>(url, {
+        method: "PUT",
+        body: JSON.stringify({ version: expected, body: wireBody(emptyDraft) }),
+        signal: requestSignal(),
+      });
+    } catch (cause) {
+      if (!(cause instanceof ApiError && cause.status === 409)) throw cause;
+    }
+    if (inactive() || local.pendingClear !== expected) return;
+    const { pendingClear: _, ...value } = local;
+    if (result?.version === expected + 1) put({ ...value, version: result.version });
+    else {
+      put(value);
+      await read();
+    }
+    schedule();
   }
 
   function flush(keepalive = false) {
     clearTimeout(timer);
     return serial(async () => {
-      if (sending || !local.dirty || conflict) return;
+      if (sending || uncertain) return;
+      await clearLegacy();
+      if (inactive() || !local.dirty || conflict) return;
       await save(local, revision, keepalive);
     });
   }
 
   function schedule() {
     clearTimeout(timer);
-    if (key && !revoked && !sending && !conflict && local.dirty)
+    if (key && !inactive() && !sending && !uncertain && !conflict && local.dirty)
       timer = setTimeout(() => void flush(), 800);
   }
 
@@ -165,14 +236,15 @@ function createSync(key: string | undefined, endpoint: string, changed: () => vo
       scopedOwners.set(remembered.id, owner);
       owners.set(remembered.drafts, scopedOwners);
     },
-    get body() { return local.body; },
+    get body() { return inactive() ? emptyDraft : local.body; },
     get conflict() { return conflict; },
     get failed() { return failed; },
     /** Something here is not on the server yet; an emptied composer needs no warning. */
     get dirty() { return local.dirty && !sameBody(local.body, emptyDraft); },
     get removed() { return removed; },
+    get awaitingReceipt() { return !!uncertain; },
     edit(body: ComposerDraft) {
-      if (revoked || sameBody(local.body, body)) return;
+      if (inactive() || sameBody(local.body, body)) return;
       revision++;
       put({ ...local, body, dirty: true });
       schedule();
@@ -180,13 +252,17 @@ function createSync(key: string | undefined, endpoint: string, changed: () => vo
     refresh(version?: number) {
       return serial(async () => {
         if (sending) { refreshAfterSend = true; return; }
-        if (version === local.version && !failed && !conflict) return;
+        await clearLegacy();
+        if (uncertain) {
+          if (!await checkReceipt(uncertain)) return;
+          await clearLegacy();
+        } else if (version === local.version && !failed && !conflict) return;
         await read();
         schedule();
       });
     },
     choose(choice: "local" | "remote" | "both") {
-      if (!conflict) return;
+      if (inactive() || uncertain || !conflict) return;
       const remote = conflict;
       conflict = undefined;
       revision++;
@@ -196,30 +272,52 @@ function createSync(key: string | undefined, endpoint: string, changed: () => vo
     },
     /** Empties the composer at once, so the next message can be typed while this one
      * is on its way. `keep`: the sent text is not the composer's (a repeated message). */
-    async begin(keep = false): Promise<DraftSend> {
+    async begin(keep = false, client?: string): Promise<DraftSend> {
       const sent = local.body;
+      let version = known && !conflict && !uncertain ? local.version : undefined;
+      const sameSave = !uncertain && inFlight && sameBody(inFlight.body, sent) ? inFlight.promise : undefined;
       sending = true;
+      let ambiguity = false;
+      if (client) uncertain = client;
       clearTimeout(timer);
       if (!keep) {
         revision++;
-        put({ ...local, body: emptyDraft, dirty: false });
+        put({ ...local, ...(client ? { uncertain: client } : {}), body: emptyDraft, dirty: false });
       }
-      let version: number | undefined;
-      // Only a save already on its way has to finish: it decides the version to clear.
-      await serial(async () => { version = known && !conflict ? local.version : undefined; });
+      if (sameSave) version = (await sameSave) ?? version;
       return {
         version,
-        finish(accepted, cleared, returned = true) {
+        signal: generation,
+        markLegacy() {
+          if (client && version != null) put({ ...local, legacyVersion: version });
+        },
+        async unknown(client) {
+          ambiguity = true;
+          if (inactive()) return false;
+          uncertain = client;
+          put({ ...local, uncertain: client });
+          const accepted = await checkReceipt(client);
+          if (accepted) refreshAfterSend = true;
+          return accepted;
+        },
+        finish(accepted, cleared, returned = true, legacy = false) {
           sending = false;
-          if (revoked) return;
+          if (inactive()) return;
+          if (!ambiguity || accepted) {
+            uncertain = undefined;
+            const { uncertain: _, legacyVersion: _legacyVersion, ...value } = local;
+            put(value);
+          }
           if (accepted && cleared != null) put({ ...local, version: cleared });
-          if (!accepted && !keep && returned) {
+          if (accepted && legacy && version != null) put({ ...local, pendingClear: version });
+          if (local.pendingClear != null) void serial(clearLegacy);
+          if (!accepted && !keep && returned && !uncertain) {
             revision++;
             put({ ...local, body: returnDraft(sent, local.body), dirty: true });
           }
           if (refreshAfterSend) {
             refreshAfterSend = false;
-            if (!accepted || cleared != null) void thisSync.refresh();
+            if (!legacy) void thisSync.refresh();
           }
           schedule();
         },
@@ -227,34 +325,36 @@ function createSync(key: string | undefined, endpoint: string, changed: () => vo
     },
     flush,
     revoke,
+    generation,
   };
   return thisSync;
 }
 
 export function useConversationDraft(key: string | undefined, endpoint: string, drafts: Map<string, ComposerDraft>, id?: string) {
   const [, render] = useReducer(value => value + 1, 0);
-  const sync = useMemo(() => createSync(key, endpoint, render, key && id ? { drafts, id } : undefined), [key, endpoint, drafts, id]);
+  const [renewals, reopen] = useReducer(value => value + 1, 0);
+  const sync = useMemo(() => createSync(key, endpoint, render, key && id ? { drafts, id } : undefined), [key, endpoint, drafts, id, renewals]);
+  const generation = sync.generation;
   useEffect(() => {
     if (!key) return;
-    sync.activate();
+    if (!generation.aborted) sync.activate();
+    const renewed = () => {
+      if (generation.aborted && !sessionGeneration(draftAccount(key)).aborted) reopen();
+    };
     const flush = () => void sync.flush(true);
     const online = () => { void sync.refresh(); };
     const visibility = () => { if (document.hidden) flush(); else online(); };
-    const unauthorized = () => sync.revoke();
-    const logout = (event: StorageEvent) => { if (event.key === draftLogoutKey(key)) sync.revoke(); };
+    generation.addEventListener("abort", sync.revoke);
     void sync.refresh();
     window.addEventListener("online", online);
-    window.addEventListener("storage", logout);
+    window.addEventListener("session:renewed", renewed);
     window.addEventListener("pagehide", flush);
-    window.addEventListener("ferry:unauthorized", unauthorized);
-    window.addEventListener("ferry:draft-logout", unauthorized);
     document.addEventListener("visibilitychange", visibility);
     return () => {
+      generation.removeEventListener("abort", sync.revoke);
       window.removeEventListener("online", online);
-      window.removeEventListener("storage", logout);
+      window.removeEventListener("session:renewed", renewed);
       window.removeEventListener("pagehide", flush);
-      window.removeEventListener("ferry:unauthorized", unauthorized);
-      window.removeEventListener("ferry:draft-logout", unauthorized);
       document.removeEventListener("visibilitychange", visibility);
       flush();
     };

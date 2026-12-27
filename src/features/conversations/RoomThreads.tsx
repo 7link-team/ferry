@@ -44,9 +44,10 @@ export function RoomThreadList({ threads, onOpen }: { threads: RoomThread[]; onO
 }
 
 /** One thread: its run results and discussion, with a composer that posts into it. */
-export function RoomThreadPanel({ thread, messages, workspace, endpoint, onOpenChange, onSent }: {
+export function RoomThreadPanel({ thread, messages, workspace, endpoint, onOpenChange, onSent, onViewport }: {
   thread: RoomThread | undefined; messages: ThreadMessage[]; workspace: string; endpoint: string;
   onOpenChange: (open: boolean) => void; onSent: () => Promise<void>;
+  onViewport?: (node: HTMLDivElement | null) => void;
 }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -72,12 +73,12 @@ export function RoomThreadPanel({ thread, messages, workspace, endpoint, onOpenC
           </div>
           <Dialog.Close asChild><Button variant="ghost" size="icon" className="size-11" aria-label={t("close")}><X /></Button></Dialog.Close>
         </header>
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-4">
+        <div ref={onViewport} className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-4">
           {thread?.latest_run && <div className="flex flex-wrap items-center gap-2 rounded-xl border p-3 text-sm">
             <span className="min-w-0 flex-1">{t("threadLatestRun")}: {thread.latest_run.state ? t(thread.latest_run.state) : "—"}</span>
             {link && <a className="text-primary underline" href={link}>{t("threadOpenRun")}</a>}
           </div>}
-          {messages.map(message => <article key={message.id} className="rounded-xl border bg-card px-3 py-2 text-sm">
+          {messages.map(message => <article key={message.id} data-message-id={message.id} className="rounded-xl border bg-card px-3 py-2 text-sm">
             {message.role !== "notice" && <p className="text-xs font-medium">{message.sender_name}</p>}
             <p className={`whitespace-pre-wrap break-words ${message.role === "notice" ? "text-muted-foreground" : ""}`}>{message.prompt}</p>
           </article>)}

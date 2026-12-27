@@ -126,7 +126,7 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
     let renderedAt = -Infinity;
     let outputQuery = latest.current.outputQuery ?? "";
     let stopped = new Set<string>();
-    let legacy = false;
+
 
     function snapshots(items: StepOutput[]) {
       const subscribed = new Set<string>();
@@ -134,12 +134,11 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
       for (const [turn, commands] of requested) {
         for (const command of commands) subscribed.add(outputKey(turn, command));
       }
-      // A deletion may reach this connection just before the terminal event.
-      // Keep the previous body mounted until that event replaces it.
+      const present = new Set(items.map(item => outputKey(item.turn_id, item.item_id)));
       setOutput(previous => {
         const next = new Map(previous?.endpoint === endpoint ? previous.items : undefined);
         for (const key of next.keys()) {
-          if (!subscribed.has(key) || stopped.has(key)) next.delete(key);
+          if (!present.has(key) || !subscribed.has(key) || stopped.has(key)) next.delete(key);
         }
         for (const item of items) {
           const key = outputKey(item.turn_id, item.item_id);
@@ -338,11 +337,11 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
       }
     }
 
-    function connect() {
+    function connect(fallback = false) {
       reconnect = undefined;
       if (document.hidden || typeof EventSource === "undefined") return;
       const after = latest.current.cursor.current;
-      const selected = !legacy && outputQuery;
+      const selected = !fallback && outputQuery;
       const path = selected
         ? "/live?after=" + after + "&output=" + encodeURIComponent(outputQuery)
         : "/changes?after=" + after;
@@ -355,7 +354,10 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
         flush();
         close();
         setOutput(undefined);
-        if (selected && !ready) legacy = true;
+        if (selected && !ready) {
+          connect(true);
+          return;
+        }
         recovering = true;
         void refresh();
       };
@@ -433,7 +435,7 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
       if (requested === outputQuery) return;
       outputQuery = requested;
       snapshots([]);
-      if (legacy || document.hidden) return;
+      if (document.hidden) return;
       flush();
       close();
       connect();

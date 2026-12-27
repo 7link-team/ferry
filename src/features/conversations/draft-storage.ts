@@ -2,6 +2,10 @@ import type { ComposerDraft } from "./Composer";
 
 const prefix = "conversation-draft/";
 
+if (typeof window !== "undefined") {
+  window.addEventListener("session:generation-ended", () => forgetDrafts());
+}
+
 export function draftKey(account: string, workspace: string, id: string) {
   return prefix + JSON.stringify([account, workspace, id]);
 }
@@ -10,11 +14,17 @@ export interface LocalDraft {
   body: ComposerDraft;
   version: number;
   dirty: boolean;
+  uncertain?: string;
+  legacyVersion?: number;
+  pendingClear?: number;
   logoutMarker?: string | null;
 }
 
+export function draftAccount(key: string): string {
+  return JSON.parse(key.slice(prefix.length))[0];
+}
 export function draftLogoutKey(key: string) {
-  return "conversation-draft-logout/" + JSON.parse(key.slice(prefix.length))[0];
+  return "conversation-draft-logout/" + draftAccount(key);
 }
 
 export function markDraftLogout(account: string) {

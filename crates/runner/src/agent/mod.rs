@@ -454,6 +454,10 @@ pub(super) async fn run_managed(
         };
         launch =
             provider::prepare(&home, request.runtime, &provider, request.model.as_deref()).await?;
+        request
+            .live_output_secrets
+            .0
+            .append(&mut launch.output_secrets);
         environment.home = Some(home);
         request.model = launch.model.take();
     }

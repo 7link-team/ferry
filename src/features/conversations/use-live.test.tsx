@@ -474,6 +474,9 @@ it("reads only selected commands from the one live stream and suppresses stale f
   await act(async () => source.emit("step_outputs", JSON.stringify([{ ...item, text: "older", updated_at: 19 }])));
   expect(mock.mock.calls.length).toBe(before);
   expect(host.textContent).toBe("current tail");
+  await act(async () => source.emit("step_outputs", "[]"));
+  expect(host.textContent).toBe("");
+  await act(async () => source.emit("step_outputs", JSON.stringify([item])));
   await act(async () => source.send({
     ...events, next: 1, items: [{ sequence: 1, turn_id: "1", event: { type: "tool", state: "finished", item_id: "cmd" } }],
     step_outputs: [],
@@ -498,4 +501,16 @@ it("falls back to the historical stream on a node without SSE support on live", 
   expect(old.closed).toBe(true);
   expect(FakeStream.last!.url).toContain("/changes?after=");
   expect(host.textContent).toBe("");
+});
+
+it("negotiates output again after a legacy connection drops", async () => {
+  mockLive({ nodes: [running], revision: "r" });
+  await act(async () => root.render(<Probe load={async () => {}} outputQuery={'[["1",["cmd"]]]'} />));
+  const first = FakeStream.last!;
+  await act(async () => first.onerror?.());
+  const legacy = FakeStream.last!;
+  expect(legacy.url).toContain("/changes?");
+  await act(async () => legacy.onerror?.());
+  await advance(1200);
+  expect(FakeStream.last!.url).toContain("/live?after=0&output=");
 });

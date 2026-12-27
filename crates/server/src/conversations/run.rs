@@ -1956,6 +1956,7 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
     let result: Result<()> = async {
         loop {
             let deadline = text.deadline();
+            let output_deadline = outputs.deadline();
             let event = if draining {
                 let Ok(event) = receiver.try_recv() else { break };
                 event
@@ -1965,6 +1966,16 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                         if text.flush(&s, &row, &owner).await.is_err() {
                             wait_for_runner = true;
                             break;
+                        }
+                        continue;
+                    }
+                    _ = async { tokio::time::sleep_until(output_deadline.unwrap()).await }, if output_deadline.is_some() => {
+                        if let Err(error) = outputs.flush(&s, &row, &owner).await {
+                            if error.2.as_ref().is_some_and(|message| message.key == "conversations.leaseLost") {
+                                wait_for_runner = true;
+                                break;
+                            }
+                            tracing::warn!("Cannot save command output snapshot");
                         }
                         continue;
                     }
@@ -1988,6 +1999,16 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                                         unhanded_steers.push(id);
                                     }
                                 } else {
+                                    if let Input::Decision { ref request_id, allow } = input {
+                                        text.flush(&s, &row, &owner).await?;
+                                        if let Some(arguments) = approved_platform_call(&s, &row, &owner, request_id).await? {
+                                            tool_tasks.spawn(platform_call_with_slots(
+                                                s.clone(), row.clone(), owner.clone(), request_id.clone(),
+                                                "ferry_request".into(), arguments, Some(allow), tool_slots.clone(), Some(cli_host),
+                                            ));
+                                            continue;
+                                        }
+                                    }
                                     permit.send(input);
                                 }
                             }
@@ -2037,22 +2058,11 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                             stopping = true;
                         }
                         if !stopping {
-                            for input in decisions {
-                                if let Input::Decision { ref request_id, allow } = input {
-                                    text.flush(&s, &row, &owner).await?;
-                                    if let Some(arguments) = approved_platform_call(&s, &row, &owner, request_id).await? {
-                                        tool_tasks.spawn(platform_call_with_slots(
-                                            s.clone(), row.clone(), owner.clone(), request_id.clone(),
-                                            "ferry_request".into(), arguments, Some(allow), tool_slots.clone(), Some(cli_host),
-                                        ));
-                                        continue;
-                                    }
-                                }
-                                pending_inputs.push_back((input, None));
-                            }
-                            for (id, text) in super::steers::take(&s, row.id, &owner).await? {
-                                pending_inputs.push_back((Input::Steer { text }, Some(id)));
-                            }
+                            queue_run_inputs(
+                                &mut pending_inputs,
+                                super::steers::take(&s, row.id, &owner).await?,
+                                decisions,
+                            );
                         }
                         continue;
                     }
@@ -2331,6 +2341,21 @@ async fn sharing_directory(
         .collect())
 }
 
+fn queue_run_inputs(
+    pending: &mut std::collections::VecDeque<(Input, Option<i64>)>,
+    steers: Vec<(i64, String)>,
+    decisions: Vec<Input>,
+) {
+    let before_decisions = pending
+        .iter()
+        .position(|(input, _)| matches!(input, Input::Decision { .. }))
+        .unwrap_or(pending.len());
+    for (index, (id, text)) in steers.into_iter().enumerate() {
+        pending.insert(before_decisions + index, (Input::Steer { text }, Some(id)));
+    }
+    pending.extend(decisions.into_iter().map(|input| (input, None)));
+}
+
 #[cfg(test)]
 mod write_tests {
     use super::*;
@@ -2474,6 +2499,7 @@ mod write_tests {
 
         let terminal = live_command("finished");
         live.observe(&terminal);
+        assert!(live.deadline().is_none());
         let (tx, mut current, mut room) = leased(&s, &row, &owner).await.unwrap();
         record_event(
             &s,
@@ -2508,7 +2534,7 @@ mod write_tests {
         assert_eq!(history(&s, &row).await.len(), 1);
         append(&s, &row, &owner, terminal).await.unwrap();
 
-        tokio::time::sleep(Duration::from_millis(510)).await;
+        tokio::time::sleep(Duration::from_millis(1010)).await;
         live.write(&s, &row, &owner, live_tail("late\n"))
             .await
             .unwrap();
@@ -2521,6 +2547,60 @@ mod write_tests {
                 .is_none()
         );
         assert_eq!(history(&s, &row).await.len(), 2);
+    }
+
+    #[test]
+    fn approval_words_are_handed_over_before_both_waiting_decisions() {
+        let decision = |id: &str| {
+            (
+                Input::Decision {
+                    request_id: id.into(),
+                    allow: true,
+                },
+                None,
+            )
+        };
+        let mut pending = std::collections::VecDeque::from([decision("already waiting")]);
+        queue_run_inputs(
+            &mut pending,
+            vec![(71, "words".into())],
+            vec![decision("new").0],
+        );
+        assert!(matches!(
+            pending.pop_front(),
+            Some((Input::Steer { .. }, Some(71)))
+        ));
+        assert!(
+            matches!(pending.pop_front(), Some((Input::Decision { request_id, .. }, None)) if request_id == "already waiting")
+        );
+        assert!(
+            matches!(pending.pop_front(), Some((Input::Decision { request_id, .. }, None)) if request_id == "new")
+        );
+    }
+
+    #[tokio::test]
+    async fn e3_writes_only_the_latest_throttled_output_at_one_second() {
+        let (_dir, s, id) = seeded().await;
+        let (row, _, owner) = claim(&s, sent(&s, id, "e3-latest").await)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut live = super::super::step_outputs::Live::default();
+        live.observe(&live_command("running"));
+        live.write(&s, &row, &owner, live_tail("first\n"))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        live.write(&s, &row, &owner, live_tail("older\n"))
+            .await
+            .unwrap();
+        live.write(&s, &row, &owner, live_tail("newest\n"))
+            .await
+            .unwrap();
+        assert_eq!(live_snapshot(&s, &row).await[0]["text"], "first\n");
+        tokio::time::sleep_until(live.deadline().unwrap()).await;
+        live.flush(&s, &row, &owner).await.unwrap();
+        assert_eq!(live_snapshot(&s, &row).await[0]["text"], "newest\n");
     }
 
     #[tokio::test]

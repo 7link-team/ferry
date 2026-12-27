@@ -1679,6 +1679,7 @@ const messages = <String,List<String>>{
 "conversations.execFailedInside_other": ["{{count}} failed inside","内部 {{count}} 个失败","內部 {{count}} 個失敗","内部の失敗 {{count}} 件","내부 실패 {{count}}개","{{count}} gagal di dalam"],
 "conversations.execFailed_one": ["{{count}} failed","{{count}} 个失败","{{count}} 個失敗","失敗 {{count}} 件","실패 {{count}}개","{{count}} gagal"],
 "conversations.execFailed_other": ["{{count}} failed","{{count}} 个失败","{{count}} 個失敗","失敗 {{count}} 件","실패 {{count}}개","{{count}} gagal"],
+"conversations.execLiveTruncated": ["Some output was omitted","部分输出已省略","部分輸出已省略","一部の出力は省略されました","일부 출력이 생략되었습니다","Sebahagian output telah dipendekkan"],
 "conversations.execLoading": ["Loading history","正在载入历史","正在載入歷史","履歴を読み込み中","기록 불러오는 중","Memuatkan sejarah"],
 "conversations.execMcp_one": ["{{count}} MCP call","{{count}} 次 MCP 调用","{{count}} 次 MCP 呼叫","MCP 呼び出し {{count}} 回","MCP 호출 {{count}}회","{{count}} panggilan MCP"],
 "conversations.execMcp_other": ["{{count}} MCP calls","{{count}} 次 MCP 调用","{{count}} 次 MCP 呼叫","MCP 呼び出し {{count}} 回","MCP 호출 {{count}}회","{{count}} panggilan MCP"],

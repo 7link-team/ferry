@@ -823,15 +823,19 @@ impl Protocol {
             "commandExecution" if completed => {
                 let raw = item["aggregatedOutput"].as_str().unwrap_or("");
                 let redacted;
-                let raw = if self.request.live_output && self.request.execution.is_some() {
+                let raw = if !self.request.live_output_secrets.is_empty()
+                    || self.request.execution.is_some()
+                {
                     let mut secrets: Vec<&str> = self
                         .request
                         .live_output_secrets
                         .iter()
                         .map(String::as_str)
                         .collect();
-                    secrets.extend(self.session.as_deref());
-                    secrets.extend(params["threadId"].as_str());
+                    if self.request.execution.is_some() {
+                        secrets.extend(self.session.as_deref());
+                        secrets.extend(params["threadId"].as_str());
+                    }
                     redacted = super::live_output::final_text(raw, &secrets);
                     &redacted
                 } else {
@@ -1063,7 +1067,11 @@ impl Protocol {
                     }
                     self.live_output.append(item, delta, &secrets);
                 } else {
-                    self.live_output.lost_chunk(item);
+                    self.live_output.lost_chunk(
+                        item,
+                        self.request.execution.is_some()
+                            || !self.request.live_output_secrets.is_empty(),
+                    );
                 }
             }
             return Ok(Step::default());
@@ -1483,6 +1491,17 @@ impl Protocol {
                             .collect::<Vec<_>>()
                             .join("\n"),
                         _ => String::new(),
+                    };
+                    let secrets: Vec<_> = self
+                        .request
+                        .live_output_secrets
+                        .iter()
+                        .map(String::as_str)
+                        .collect();
+                    let raw = if secrets.is_empty() {
+                        raw
+                    } else {
+                        super::live_output::final_text(&raw, &secrets)
                     };
                     let (text, truncated) = super::output::clip_output(&raw);
                     let (duration_ms, name) = self.finish(id);

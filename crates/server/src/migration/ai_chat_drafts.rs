@@ -85,16 +85,23 @@ impl MigrationTrait for Migration {
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        if manager.has_column("ai_turn_steers", "client_id").await? {
+            manager
+                .alter_table(
+                    Table::alter()
+                        .table(Alias::new("ai_turn_steers"))
+                        .drop_column(Alias::new("client_id"))
+                        .to_owned(),
+                )
+                .await?;
+        }
         manager
-            .alter_table(
-                Table::alter()
-                    .table(Alias::new("ai_turn_steers"))
-                    .drop_column(Alias::new("client_id"))
+            .drop_table(
+                Table::drop()
+                    .table(Alias::new(TABLE))
+                    .if_exists()
                     .to_owned(),
             )
-            .await?;
-        manager
-            .drop_table(Table::drop().table(Alias::new(TABLE)).to_owned())
             .await
     }
 }
@@ -122,6 +129,7 @@ mod tests {
                 .await
                 .unwrap()
         );
+        Migration.down(&manager).await.unwrap();
         Migration.up(&manager).await.unwrap();
         assert!(
             manager
@@ -135,5 +143,39 @@ mod tests {
                 .await
                 .unwrap()
         );
+    }
+}
+
+#[cfg(test)]
+mod mysql_down_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn mysql_down_can_resume_after_dropping_the_steer_column() {
+        let Ok(url) = std::env::var("FERRY_DRAFTS_TEST_MYSQL") else {
+            eprintln!("SKIP MySQL draft rollback: FERRY_DRAFTS_TEST_MYSQL is unset");
+            return;
+        };
+        let db = sea_orm::Database::connect(url).await.unwrap();
+        let manager = SchemaManager::new(&db);
+        assert!(!manager.has_table(TABLE).await.unwrap());
+        assert!(
+            !manager.has_table("ai_turn_steers").await.unwrap(),
+            "use an empty, dedicated test database"
+        );
+        for name in [TABLE, "ai_turn_steers"] {
+            let mut table = create_table(name, manager.get_database_backend());
+            table.col(ColumnDef::new(Alias::new("id")).big_integer().primary_key());
+            manager.create_table(table).await.unwrap();
+        }
+        // The table remains but MySQL has already committed dropping the column.
+        Migration.down(&manager).await.unwrap();
+        Migration.down(&manager).await.unwrap();
+        assert!(!manager.has_table(TABLE).await.unwrap());
+        assert!(manager.has_table("ai_turn_steers").await.unwrap());
+        manager
+            .drop_table(Table::drop().table(Alias::new("ai_turn_steers")).to_owned())
+            .await
+            .unwrap();
     }
 }
