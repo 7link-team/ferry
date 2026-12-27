@@ -280,7 +280,10 @@ async fn bind_all(entry: Arc<DomainEntry>) {
             return;
         }
         for ip in &node.binds {
-            if !listeners.contains_key(ip)
+            // Port 80 can be the address of the Compose installation moved here.
+            let taken = node.compose.as_ref().is_some_and(|old| old.port == 80);
+            if !taken
+                && !listeners.contains_key(ip)
                 && let Ok(listener) = TcpListener::bind(SocketAddr::new(*ip, 80)).await
             {
                 listeners.insert(*ip, tokio::spawn(serve_http(listener, entry.clone())));

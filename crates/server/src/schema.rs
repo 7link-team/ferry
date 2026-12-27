@@ -215,6 +215,15 @@ pub async fn verify(db: &DatabaseConnection) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(crate) async fn verify_import_source(db: &DatabaseConnection) -> anyhow::Result<()> {
+    verify(db).await?;
+    ensure!(
+        lock::holder(db, GUARD).await?.is_none(),
+        "database maintenance is unfinished"
+    );
+    Ok(())
+}
+
 /// Standalone services own their schema; a managed server uses only what the
 /// node program's explicit migration has already committed.
 pub(crate) async fn start(db: &DatabaseConnection, managed: bool) -> anyhow::Result<InUse> {

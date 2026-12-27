@@ -14,6 +14,7 @@ mod client_updates;
 mod cluster;
 mod cluster_maintenance;
 mod collaboration;
+mod compose_import;
 mod content_assets;
 mod credentials;
 mod cron_jobs;
@@ -209,6 +210,11 @@ enum Command {
 
 #[derive(clap::Subcommand)]
 enum AdminCommand {
+    #[command(hide = true)]
+    ComposeImport {
+        #[command(subcommand)]
+        action: compose_import::Action,
+    },
     Backup {
         #[arg(long)]
         target: String,
@@ -324,6 +330,7 @@ async fn main() -> anyhow::Result<()> {
         &cfg.command,
         Some(Command::Admin(
             AdminCommand::Backup { .. }
+                | AdminCommand::ComposeImport { .. }
                 | AdminCommand::VerifyBackup { .. }
                 | AdminCommand::Restore { .. }
                 | AdminCommand::BackupRecord { .. }
@@ -1117,6 +1124,11 @@ async fn connect(cfg: &Config) -> anyhow::Result<sea_orm::DatabaseConnection> {
 /// start no HTTP listener or background work, so they run beside it.
 async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
     let account_or_rotation = match command {
+        AdminCommand::ComposeImport { action } => {
+            anyhow::ensure!(cfg.database_url.is_some(), "PostgreSQL is required");
+            let db = connect(cfg).await?;
+            return compose_import::run(&db, &cfg.data_dir, action).await;
+        }
         AdminCommand::Backup {
             target,
             control,

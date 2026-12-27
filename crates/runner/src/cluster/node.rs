@@ -221,6 +221,8 @@ pub(super) struct Node {
     pub(super) master_key: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) previous_master_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) compose: Option<ComposeSettings>,
     pub(super) database_password: String,
     pub(super) superuser_password: String,
     pub(super) setup_token: String,
@@ -256,6 +258,15 @@ pub(super) struct Node {
     pub(super) address_recovery: Option<ferry_protocol::cluster::members::RecoveredAddresses>,
     #[serde(default)]
     pub(super) removed: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct ComposeSettings {
+    pub(super) binds: Vec<IpAddr>,
+    pub(super) port: u16,
+    pub(super) environment: BTreeMap<String, String>,
+    pub(super) s3: bool,
+    pub(super) proxy_network: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -626,6 +637,7 @@ pub(super) fn new_node(
         pinned,
         master_key: secret()?,
         previous_master_keys: Vec::new(),
+        compose: None,
         database_password: secret()?,
         superuser_password: secret()?,
         setup_token: secret()?,
@@ -813,7 +825,7 @@ impl Node {
         if !self.id.is_empty() && (first || active) {
             expect.insert("/cluster_id".into(), self.cluster_id.clone().into());
         }
-        Plan {
+        let mut plan = Plan {
             cluster_id: self.cluster_id.clone(),
             generation,
             // The first start creates the whole schema.
@@ -842,7 +854,28 @@ impl Node {
                     expect,
                 },
             }],
+        };
+        if let Some(compose) = &self.compose {
+            let env = &mut plan.roles[0].env;
+            if compose.s3 {
+                env.remove("FERRY_ARTIFACT_STORE");
+            }
+            for (key, value) in &compose.environment {
+                let value = if key == "FERRY_TRUSTED_PROXIES" {
+                    format!("{gateway}/{},{}", prefix(gateway), value)
+                } else {
+                    value.clone()
+                };
+                env.insert(key.clone(), Secret(value));
+            }
+            if let Some(network) = &compose.proxy_network {
+                env.insert(
+                    container::COMPOSE_PROXY_NETWORK.into(),
+                    Secret(network.clone()),
+                );
+            }
         }
+        plan
     }
 
     /// Where this host opens its own web interface.
@@ -921,6 +954,7 @@ pub(super) struct Running {
     channel_bound: watch::Receiver<BTreeSet<SocketAddr>>,
     database: watch::Receiver<Health>,
     entry: watch::Receiver<Health>,
+    compose_entry: Option<watch::Receiver<Health>>,
     channel: watch::Receiver<Health>,
     server: watch::Sender<Health>,
     membership: watch::Receiver<Health>,
@@ -976,7 +1010,12 @@ impl Running {
             urls: node.arguments.urls(),
             fingerprint: certificates::fingerprint(&node.certificates.node)?,
             database: self.database.borrow().clone(),
-            entry: self.entry.borrow().clone(),
+            entry: self
+                .compose_entry
+                .as_ref()
+                .map(|entry| entry.borrow().clone())
+                .filter(|entry| *entry != Health::Ready)
+                .unwrap_or_else(|| self.entry.borrow().clone()),
             channel: self.channel.borrow().clone(),
             server: self.server.borrow().clone(),
             membership: self.membership.borrow().clone(),
@@ -1250,6 +1289,15 @@ pub(super) fn start(
             )
         },
     ));
+    let compose_entry = node.compose.as_ref().map(|compose| {
+        let (health, seen) = waiting(super::i18n::text("importPlan"));
+        let serving = Arc::new(Upstream::web(local_server.clone(), peers.clone(), &store));
+        let state = store.dir.clone();
+        tokio::spawn(listen_compose(compose.clone(), health, move |listener| {
+            entry::serve_http(listener, serving.clone(), state.clone())
+        }));
+        seen
+    });
     let (channel_health, channel_seen) = waiting("集群端口正在启动");
     let offer = Arc::new(Offer {
         store: store.clone(),
@@ -1296,6 +1344,7 @@ pub(super) fn start(
         channel_bound: channel_bindings,
         database: database_seen,
         entry: entry_seen,
+        compose_entry,
         channel: channel_seen,
         server: server_health,
         membership: membership_seen,
@@ -1307,6 +1356,40 @@ pub(super) fn start(
     };
     tokio::spawn(deploy(running.clone(), docker, cluster, activation));
     Ok(running)
+}
+
+/// The address of the Compose installation this one was moved from.
+async fn listen_compose<F, W>(compose: ComposeSettings, health: watch::Sender<Health>, serve: F)
+where
+    F: Fn(TcpListener) -> W,
+    W: Future<Output = anyhow::Result<std::convert::Infallible>> + Send + 'static,
+{
+    let mut serving = tokio::task::JoinSet::new();
+    for ip in compose.binds {
+        let address = SocketAddr::new(ip, compose.port);
+        let listener = loop {
+            #[cfg(target_os = "linux")]
+            let binding = super::import::bind(address);
+            #[cfg(not(target_os = "linux"))]
+            let binding = TcpListener::bind(address).await;
+            match binding {
+                Ok(listener) => break listener,
+                Err(error) => {
+                    let error = format!("无法监听 {address}：{error}");
+                    tracing::warn!("{error}");
+                    health.send_replace(Health::Waiting(error));
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+            }
+        };
+        serving.spawn(serve(listener));
+    }
+    health.send_replace(Health::Ready);
+    while let Some(ended) = serving.join_next().await {
+        if let Ok(Err(error)) = ended {
+            health.send_replace(Health::Waiting(error.to_string()));
+        }
+    }
 }
 
 /// Opens one port on every address. They may appear only after the program

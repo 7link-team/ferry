@@ -21,6 +21,7 @@ export const SYSTEMS = {
   'clients/test-ios-client.mjs': ['darwin'],
   'cluster/test-cluster-join.mjs': ['linux'],
   'cluster/test-cluster-start.mjs': ['linux'],
+  'cluster/test-import-compose.mjs': ['linux'],
   'cluster/test-node-plan.mjs': ['linux'],
   'cluster/test-upgrade.mjs': ['linux'],
   'cluster/test-switch.mjs': ['linux'],
@@ -31,7 +32,7 @@ export const SYSTEMS = {
 
 /** Tools beyond Node, Python and the built programs. */
 export const NEEDS = {
-  docker: ['cluster/test-backends.sh', 'cluster/test-cluster-dependencies.py', 'cluster/test-cluster-join.mjs', 'cluster/test-cluster-start.mjs', 'cluster/test-node-plan.mjs', 'cluster/test-switch.mjs', 'cluster/test-upgrade.mjs', 'deployments/test-compose-storage.py', 'deployments/test-deployments.sh', 'deployments/test-ha-topologies.py', 'deployments/test-pxc-swarm.py', 'hosts/test-ssh.sh', 'pipelines/test-pipelines.sh', 'workflows/test-sandbox-container.py', 'clients/smoke-server-image.mjs'],
+  docker: ['cluster/test-backends.sh', 'cluster/test-cluster-dependencies.py', 'cluster/test-cluster-join.mjs', 'cluster/test-cluster-start.mjs', 'cluster/test-import-compose.mjs', 'cluster/test-node-plan.mjs', 'cluster/test-switch.mjs', 'cluster/test-upgrade.mjs', 'deployments/test-compose-storage.py', 'deployments/test-deployments.sh', 'deployments/test-ha-topologies.py', 'deployments/test-pxc-swarm.py', 'hosts/test-ssh.sh', 'pipelines/test-pipelines.sh', 'workflows/test-sandbox-container.py', 'clients/smoke-server-image.mjs'],
 };
 
 /**
@@ -74,6 +75,7 @@ export const BY_NAME = {
   'agents/test-native-session-import.mjs': account,
   'cluster/test-cluster-join.mjs': 'needs root and starts privileged containers',
   'cluster/test-cluster-start.mjs': 'needs root and a computer that is not a cluster host',
+  'cluster/test-import-compose.mjs': 'needs root, systemd, a prepared runtime image, and an empty Docker host',
   'cluster/test-node-plan.mjs': 'needs root and a computer that is not a cluster host',
   'cluster/test-upgrade.mjs': 'needs root, the Rust toolchain, and an empty Docker host',
   'cluster/test-switch.mjs': 'needs root and starts privileged containers',

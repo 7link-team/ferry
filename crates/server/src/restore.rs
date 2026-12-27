@@ -95,6 +95,25 @@ pub(crate) async fn prepare(
     node_id: i64,
     vault: &crate::vault::Vault,
 ) -> anyhow::Result<()> {
+    prepare_inner(tx, identity, node_id, vault, false).await
+}
+
+pub(crate) async fn prepare_import(
+    tx: &DatabaseTransaction,
+    identity: &Identity,
+    node_id: i64,
+    vault: &crate::vault::Vault,
+) -> anyhow::Result<()> {
+    prepare_inner(tx, identity, node_id, vault, true).await
+}
+
+async fn prepare_inner(
+    tx: &DatabaseTransaction,
+    identity: &Identity,
+    node_id: i64,
+    vault: &crate::vault::Vault,
+    importing: bool,
+) -> anyhow::Result<()> {
     for table in [
         "file_copies",
         "cluster_tokens",
@@ -114,13 +133,28 @@ pub(crate) async fn prepare(
         tx.execute_unprepared(&format!("DELETE FROM {table}"))
             .await?;
     }
-    tx.execute_unprepared(
-        "UPDATE hosts SET runner_key_hash = '', enroll_token = '', enroll_token_hash = '', \
-         state = 'offline' WHERE connection = 'runner'",
-    )
+    let runner_keys = if importing {
+        ""
+    } else {
+        "runner_key_hash = '', "
+    };
+    tx.execute_unprepared(&format!(
+        "UPDATE hosts SET {runner_keys}enroll_token = '', enroll_token_hash = '', \
+         state = 'offline' WHERE connection = 'runner'"
+    ))
     .await?;
     crate::scheduler::leader::seed(tx).await?;
     work_state::prepare(tx).await?;
+    if importing {
+        for (table, predicate) in [
+            ("pipeline_runs", "state = 'queued'"),
+            ("workflow_executions", "state = 'queued'"),
+            ("cron_runs", "state = 'queued'"),
+            ("push_outbox", "state = 'pending'"),
+        ] {
+            work_state::finish_unselected(tx, table, predicate).await?;
+        }
+    }
     work_state::finish_unselected(
         tx,
         "notification_deliveries",
@@ -129,7 +163,7 @@ pub(crate) async fn prepare(
     .await?;
     crate::hosts::runner::prepare_restore(tx).await?;
     clear_interrupted_integrations(tx).await?;
-    crate::members::install_restored_member(tx, identity, node_id, vault).await?;
+    crate::members::install_restored_member(tx, identity, node_id, vault, importing).await?;
     let now = db::now();
     records::Entity::insert(records::ActiveModel {
         name: Set(RECORD.into()),
@@ -149,6 +183,42 @@ pub(crate) async fn prepare(
     })
     .exec(tx)
     .await?;
+    Ok(())
+}
+
+pub(crate) async fn release_import(
+    db: &sea_orm::DatabaseConnection,
+    cluster_id: &str,
+    at: i64,
+) -> anyhow::Result<()> {
+    let tx = db.begin().await?;
+    let record = records::Entity::find_by_id(RECORD)
+        .one(&tx)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    let mut marker: Marker = serde_json::from_str(&record.value)?;
+    anyhow::ensure!(
+        marker.cluster_id == cluster_id,
+        "import isolation identity differs"
+    );
+    if let Some(release) = &marker.release {
+        anyhow::ensure!(
+            release.at == at && release.by == 0,
+            "import activation differs"
+        );
+        return Ok(());
+    }
+    marker.release = Some(Release {
+        at,
+        by: 0,
+        resume: BTreeSet::new(),
+    });
+    let mut record: records::ActiveModel = record.into();
+    record.value = Set(serde_json::to_string(&marker)?);
+    record.updated_at = Set(at);
+    record.updated_by = Set(0);
+    record.update(&tx).await?;
+    tx.commit().await?;
     Ok(())
 }
 

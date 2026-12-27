@@ -211,6 +211,18 @@ pub(crate) async fn probe(store: &ArtifactStore, local: Option<&FsPath>) -> Resu
 }
 
 impl Configuration {
+    pub(crate) fn for_import(
+        vault: &crate::vault::Vault,
+        sealed: Option<&str>,
+        data: &FsPath,
+    ) -> anyhow::Result<(bool, ArtifactStore)> {
+        if let Ok(kind) = std::env::var("FERRY_ARTIFACT_STORE") {
+            return Ok((kind == "s3", ArtifactStore::configured(data)?));
+        }
+        let config = Self::read_sealed(vault, sealed)?;
+        Ok((config.kind == "s3", config.backend(data)?))
+    }
+
     /// Field checks that need no network, each with its own message.
     fn check_fields(&self) -> Result<(), Problem> {
         match self.kind.as_str() {
@@ -250,8 +262,12 @@ impl Configuration {
         })
     }
     pub(crate) fn read(s: &crate::state::State, sealed: Option<&str>) -> anyhow::Result<Self> {
+        Self::read_sealed(&s.vault, sealed)
+    }
+
+    fn read_sealed(vault: &crate::vault::Vault, sealed: Option<&str>) -> anyhow::Result<Self> {
         let mut config: Self = match sealed {
-            Some(value) => serde_json::from_str(&s.vault.open_secret(value, FILE_STORAGE_AAD)?)?,
+            Some(value) => serde_json::from_str(&vault.open_secret(value, FILE_STORAGE_AAD)?)?,
             None => Self::default(),
         };
         if config.kind.is_empty() {
@@ -437,6 +453,32 @@ pub(crate) struct ArtifactStore(
 );
 
 impl ArtifactStore {
+    pub(crate) async fn import_digest(&self, key: &str) -> anyhow::Result<(i64, String)> {
+        use futures::TryStreamExt;
+        use sha2::{Digest, Sha256};
+
+        self.transfer(async {
+            let result = self
+                .read_on(
+                    None::<&sea_orm::DatabaseConnection>,
+                    &Self::path(key)?,
+                    Default::default(),
+                )
+                .await?;
+            let mut stream = result.into_stream();
+            let mut length = 0i64;
+            let mut hash = Sha256::new();
+            while let Some(bytes) = stream.try_next().await? {
+                length = length
+                    .checked_add(i64::try_from(bytes.len())?)
+                    .ok_or_else(|| anyhow::anyhow!("object exceeds size limit"))?;
+                hash.update(bytes);
+            }
+            Ok((length, hex::encode(hash.finalize())))
+        })
+        .await
+    }
+
     async fn transfer<T>(
         &self,
         work: impl std::future::Future<Output = anyhow::Result<T>>,
