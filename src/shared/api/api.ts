@@ -16,6 +16,7 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly details?: unknown,
   ) {
     super(message);
   }
@@ -71,7 +72,7 @@ async function requestApi<T>(path: string, options: RequestInit): Promise<T> {
   }
   if (response.ok && path === "/me") observeSession(data.session);
   if (response.ok && path === "/sessions" && options.method === "DELETE") clearSession();
-  if (!response.ok) throw new ApiError(data.error ?? (plainText ? await plainError(response) : undefined) ?? failure(response.status), response.status);
+  if (!response.ok) throw new ApiError(data.error ?? (plainText ? await plainError(response) : undefined) ?? failure(response.status), response.status, data);
   return data as T;
 }
 

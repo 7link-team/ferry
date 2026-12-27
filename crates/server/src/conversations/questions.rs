@@ -155,6 +155,15 @@ pub(super) struct Answer {
     answers: Option<Vec<QuestionAnswer>>,
 }
 
+/// The client ID of the message an answer sends. It depends on nothing else, so the message can be
+/// found again when the server stopped before it recorded the receipt.
+pub(super) fn follow_up_id(person: Id, turn: Id, request: &str, response: &Value) -> String {
+    format!(
+        "question-{}",
+        crate::hosts::runner::fingerprint(&format!("{person}:{turn}:{request}:{response}"))
+    )
+}
+
 /// Human-only response to a saved Agent question: continue with arbitrary text
 /// and/or a suggested option, pause, or abandon. Agents cannot answer themselves.
 pub(super) async fn answer(
@@ -262,6 +271,11 @@ pub(super) async fn answer(
     } else {
         groups::execution(&tx, &row, c.clone()).await?
     };
+    // The room Agent that asked: several members may each have added the same Agent.
+    let asker = crate::entities::ai_chat_turns::Entity::find_by_id(row.id)
+        .one(&tx)
+        .await?
+        .map(|link| Id::from(link.chat_agent_id));
     let question: Question =
         serde_json::from_value(item["input"].clone()).map_err(|_| invalid())?;
     let option = body
@@ -313,13 +327,7 @@ pub(super) async fn answer(
         _ => body.answer.trim().to_owned(),
     };
     let prompt = format!("{}\n\n{text}", question.question);
-    let client_id = format!(
-        "question-{}",
-        crate::hosts::runner::fingerprint(&format!(
-            "{}:{}:{}:{}",
-            scope.user.id, turn, body.request_id, response
-        ))
-    );
+    let client_id = follow_up_id(scope.user.id, turn, &body.request_id, &response);
     item["response"] = response;
     item["decided_by"] = json!(scope.user.id);
     let mut delegated_receipt = None;
@@ -379,10 +387,13 @@ pub(super) async fn answer(
     // Existing send endpoints own admission, group targeting and idempotency.
     // Persisting the response first makes a retry after a network failure safe.
     let (_, Json(receipt)) = if groups::is_group(&s.db, id).await? {
-        let message = serde_json::from_value(
-            json!({"prompt":prompt,"client_id":client_id,"targets":[Id::from(execution.agent_id)]}),
-        )
-        .map_err(|_| invalid())?;
+        let mut message = json!({"prompt":prompt,"client_id":client_id});
+        match asker {
+            Some(asker) => message["agents"] = json!([asker]),
+            // A turn from before the room became a group belongs to no room Agent.
+            None => message["targets"] = json!([Id::from(execution.agent_id)]),
+        }
+        let message = serde_json::from_value(message).map_err(|_| invalid())?;
         groups::send_from(s.clone(), scope.clone(), id, message, origin).await?
     } else {
         super::send(

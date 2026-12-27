@@ -44,6 +44,8 @@ function parseRoute(pathname: string, search: string): Route {
   if (segments[0] === "account") return { workspace: "_account", group: "account", item: "profile", id: "1", mode: "edit" };
   if (segments[0] === "workspaces") {
     const [, workspace = "", resource = "dashboard", detail = "", action = ""] = segments;
+    if (resource === "result-reviews") return { workspace, group: "collaboration", item: resource,
+      ...(detail && !action ? { id: detail, mode: "view" } : { mode: "list" }) };
     if (resource === "workspace-settings" && !detail) return { workspace, group: "ops", item: "workspace-settings", id: "1", mode: "view" };
     if (resource === "application-health") return { workspace, group: "deploy", item: "overview", mode: detail && detail !== "new" ? "view" : "list", ...(detail && detail !== "new" ? { id: detail } : {}) };
     const scope = new URLSearchParams(search).get("scope");
@@ -152,8 +154,19 @@ export function navigate(
   window.dispatchEvent(new Event("ferry:before-navigate"));
   const target = href(route, query);
   if (target === snapshot()) return;
-  history[options?.replace ? "replaceState" : "pushState"]({}, "", target);
+  if (options?.replace) {
+    history.replaceState(isResultReviewPath(target) ? history.state : {}, "", target);
+  } else {
+    pushPath(target);
+  }
   announce();
+}
+
+const isResultReviewPath = (path: string) =>
+  /^\/workspaces\/[^/]+\/result-reviews\/[^/?#]+\/?(?:[?#]|$)/.test(stripLocalePrefix(path));
+
+function pushPath(path: string) {
+  history.pushState(isResultReviewPath(path) ? { resultReviewBack: true } : {}, "", path);
 }
 
 /** Route ordinary application links through the mounted shell, including portals. */
@@ -177,7 +190,7 @@ export function useInternalNavigation() {
       const destination = url.pathname + url.search + url.hash;
       if (destination === location.pathname + location.search + location.hash) return;
       const previousLocale = currentLocale();
-      history.pushState({}, "", destination);
+      pushPath(destination);
       const locale = pathLocale(url.pathname);
       if (locale && locale !== previousLocale) setLocale(locale, false, false);
       announce();

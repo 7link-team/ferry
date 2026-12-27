@@ -99,7 +99,7 @@ pub(crate) async fn authorized_scope(
     intersect_agent(&s.db, scope, agent).await
 }
 
-async fn intersect_agent(
+pub(crate) async fn intersect_agent(
     conn: &impl ConnectionTrait,
     mut scope: Scope,
     agent: &ai_agents::Model,

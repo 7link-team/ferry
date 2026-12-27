@@ -57,6 +57,7 @@ mod platform_storage;
 mod preview_ingress;
 mod relay_summaries;
 mod resource_policy;
+mod result_reviews;
 pub(crate) mod room_agent_sponsors;
 pub(crate) mod room_threads;
 mod runner_timezones;
@@ -298,6 +299,7 @@ impl MigratorTrait for Migrator {
             Box::new(login_records::Migration),
             Box::new(notification_service::Migration),
             Box::new(conversation_worktrees::Migration),
+            Box::new(result_reviews::Migration),
             Box::new(client_info::Migration),
         ]
     }

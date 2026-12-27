@@ -305,6 +305,21 @@ impl Store<'_> {
             .await
     }
 
+    /// Attaches a review snapshot staged before the workspace transaction.
+    pub(crate) async fn attach_review_snapshot(
+        &self,
+        tx: &DatabaseTransaction,
+        workspace: crate::snowflake::Id,
+        asset_id: crate::snowflake::Id,
+        revision_id: crate::snowflake::Id,
+    ) -> Result<()> {
+        let (workspace, asset_id, revision_id) =
+            (workspace.into(), asset_id.into(), revision_id.into());
+        asset_lock(tx, workspace, asset_id).await?;
+        self.attach_metadata(tx, workspace, asset_id, "result_review", revision_id)
+            .await
+    }
+
     async fn attach_metadata(
         &self,
         tx: &DatabaseTransaction,
@@ -323,6 +338,7 @@ impl Store<'_> {
                 | "workflow"
                 | "conversation_file"
                 | "collab_file"
+                | "result_review"
         ) || owner_id <= 0
         {
             return Err(fault());
