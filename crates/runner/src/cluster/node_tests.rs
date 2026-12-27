@@ -133,6 +133,7 @@ pub(super) fn node(authority: &Authority, id: &str, role: MemberRole, at: Socket
         image: "ferry:1".into(),
         pinned: "ferry@sha256:1".into(),
         master_key: "ab".repeat(32),
+        previous_master_keys: Vec::new(),
         database_password: "cd".repeat(32),
         superuser_password: String::new(),
         setup_token: "ef".repeat(32),
@@ -512,7 +513,11 @@ async fn a_certificate_is_renewed_without_a_server_by_the_recovery_file() {
     let dir = tempfile::tempdir().unwrap();
     let store = prepared(dir.path()).await;
     let recovery = |of: &Store| -> super::certificates::Recovery {
-        serde_json::from_value(of.get().recovery()).unwrap()
+        let certificates = of.get().certificates;
+        super::certificates::Recovery {
+            ca_certificate: certificates.ca,
+            ca_private_key: certificates.ca_key.unwrap(),
+        }
     };
     let (own, before) = (recovery(&store), store.get().certificates.serial);
     store

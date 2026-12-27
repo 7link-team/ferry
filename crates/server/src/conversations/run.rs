@@ -492,7 +492,7 @@ pub(super) async fn direct_turn_owner_alive(s: &AppState, owner: &str) -> Result
     )
 }
 
-pub(super) async fn claim(
+pub(crate) async fn claim(
     s: &AppState,
     id: Id,
 ) -> Result<Option<(turns::Model, conversations::Model, String)>> {
@@ -1357,6 +1357,25 @@ pub(super) fn mark_ended_undecided(turn: &mut turns::Model) {
     if changed {
         turn.decisions = decisions.to_string();
     }
+}
+
+pub(crate) fn settle_restored_decisions(raw: &str) -> String {
+    let Ok(Value::Object(mut decisions)) = serde_json::from_str(raw) else {
+        return raw.to_owned();
+    };
+    for item in decisions.values_mut().filter(|item| item.is_object()) {
+        if item["tool"] == "ferry_ask_user"
+            && (item["resolved"].is_null() || item["resolved"] == "paused")
+        {
+            item["resolved"] = json!("abandoned");
+        } else if item["decision"].is_null() && item["resolved"].is_null() {
+            item["resolved"] = json!("dismissed");
+        }
+        if item["continuing"] == true {
+            item["continuing"] = json!(false);
+        }
+    }
+    Value::Object(decisions).to_string()
 }
 
 fn cli_failure(cause: Option<FailureCause>, resets_at: Option<u64>) -> Option<String> {

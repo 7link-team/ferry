@@ -1,5 +1,6 @@
 {
   "en-US": {
+    "platform.sshHostMonitoring": "SSH host monitoring",
     "push.title": "Mobile push",
     "push.enabled": "Enable push",
     "push.channel": "Push channel",
@@ -1485,6 +1486,7 @@
     "monitor.scheduler.state.timeout": "Timed out"
   },
   "zh-CN": {
+    "platform.sshHostMonitoring": "SSH 主机监控",
     "push.title": "移动推送",
     "push.enabled": "启用推送",
     "push.channel": "推送渠道",
@@ -2970,6 +2972,7 @@
     "monitor.scheduler.state.timeout": "超时"
   },
   "zh-TW": {
+    "platform.sshHostMonitoring": "SSH 主機監控",
     "push.title": "行動推播",
     "push.enabled": "啟用推播",
     "push.channel": "推播管道",
@@ -4455,6 +4458,7 @@
     "monitor.scheduler.state.timeout": "逾時"
   },
   "ja-JP": {
+    "platform.sshHostMonitoring": "SSH ホスト監視",
     "push.title": "モバイルプッシュ通知",
     "push.enabled": "プッシュ通知を有効にする",
     "push.channel": "通知チャネル",
@@ -5940,6 +5944,7 @@
     "monitor.scheduler.state.timeout": "タイムアウト"
   },
   "ko-KR": {
+    "platform.sshHostMonitoring": "SSH 호스트 모니터링",
     "push.title": "모바일 푸시",
     "push.enabled": "푸시 사용",
     "push.channel": "푸시 채널",
@@ -7425,6 +7430,7 @@
     "monitor.scheduler.state.timeout": "시간 초과"
   },
   "ms-MY": {
+    "platform.sshHostMonitoring": "Pemantauan hos SSH",
     "push.title": "Pemberitahuan tolak mudah alih",
     "push.enabled": "Aktifkan pemberitahuan tolak",
     "push.channel": "Saluran pemberitahuan",

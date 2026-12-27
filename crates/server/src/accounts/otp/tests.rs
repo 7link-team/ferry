@@ -214,6 +214,7 @@ async fn sign_in(s: &AppState, token: &str, code: &str) -> axum::response::Respo
         State(s.clone()),
         ConnectInfo("127.0.0.1:1234".parse().unwrap()),
         Extension(auth::TrustedProxies(vec![])),
+        None,
         headers,
         Json(Login {
             token: token.into(),

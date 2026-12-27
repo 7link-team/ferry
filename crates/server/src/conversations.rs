@@ -28,7 +28,7 @@ mod steers;
 mod steers_tests;
 #[cfg(test)]
 mod tests;
-mod threads;
+pub(crate) mod threads;
 mod worktrees;
 use crate::{
     accounts::workspace::Scope,

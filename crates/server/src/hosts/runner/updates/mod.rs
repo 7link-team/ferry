@@ -10,7 +10,7 @@ use persistence::*;
 pub(crate) use policy::automatic_updates;
 pub(crate) use policy::older_version;
 use policy::*;
-pub(crate) use recovery::recover_updates;
+pub(crate) use recovery::{prepare_restore, recover_updates};
 #[cfg(test)]
 mod auto_tests;
 

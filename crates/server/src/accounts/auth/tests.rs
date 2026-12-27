@@ -1790,6 +1790,7 @@ async fn setup_registration_and_password_sign_in_store_only_successful_reports()
         State(s.clone()),
         peer(),
         proxies(),
+        None,
         headers("password"),
         Json(serde_json::from_value(member.clone()).unwrap()),
     )
@@ -1813,6 +1814,7 @@ async fn setup_registration_and_password_sign_in_store_only_successful_reports()
             State(s.clone()),
             peer(),
             proxies(),
+            None,
             headers("failure"),
             Json(serde_json::from_value(wrong).unwrap())
         )

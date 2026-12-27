@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const PREFIXES: [&str; 3] = ["assets", "artifacts", "value-files"];
 const TOMBSTONE: &str = "tombstone";
-const COMPLETE: &str = "legacy-import-v1";
+pub(crate) const COMPLETE: &str = "legacy-import-v1";
 const MARKER_TEMP: &str = ".legacy-import-writing";
 
 #[derive(Clone)]

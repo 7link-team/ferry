@@ -322,8 +322,14 @@ async fn turnstile(config: &Configuration, proof: &Proof, ip: &str) -> Result<()
     Ok(())
 }
 
-pub async fn admit(s: &AppState, email: &str, ip: &str, proof: &Proof) -> Result<()> {
-    check(s, email, ip, proof, false).await
+pub async fn admit(
+    s: &AppState,
+    email: &str,
+    ip: &str,
+    proof: &Proof,
+    isolated: bool,
+) -> Result<()> {
+    check(s, email, ip, proof, false, isolated).await
 }
 
 async fn check(
@@ -332,10 +338,10 @@ async fn check(
     ip: &str,
     proof: &Proof,
     verification: bool,
+    isolated: bool,
 ) -> Result<()> {
     let tx = s.db.begin().await?;
     let row = platform::lock(&tx).await?;
-    let config = Configuration::read(s, row.login_security.as_deref())?;
     let now = db::now();
     sweep(&tx, now).await?;
     if let Err(error) = rate(
@@ -374,6 +380,12 @@ async fn check(
         tx.commit().await?;
         return Err(error);
     }
+    if isolated {
+        // Recovery uses the same account and IP limits without contacting a CAPTCHA provider.
+        tx.commit().await?;
+        return Ok(());
+    }
+    let config = Configuration::read(s, row.login_security.as_deref())?;
     if !verification && !proof.login_verification_token.is_empty() {
         if proof.login_verification_token.len() > 128 {
             tx.commit().await?;
@@ -433,7 +445,7 @@ pub async fn verify(
         return Err(error(StatusCode::BAD_REQUEST, "auth.login_invalid"));
     }
     let ip = auth::login_ip(peer.ip(), &headers, &proxies).to_string();
-    check(&s, &email, &ip, &body.proof, true).await?;
+    check(&s, &email, &ip, &body.proof, true, false).await?;
     let token = crate::hosts::runner::secret();
     let tx = s.db.begin().await?;
     platform::lock(&tx).await?;

@@ -9,12 +9,15 @@ use sea_orm::{PaginatorTrait, QueryOrder, QuerySelect};
 pub struct Limits {
     pub days: u64,
     pub rows: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssh_host_monitoring: Option<bool>,
 }
 impl Default for Limits {
     fn default() -> Self {
         Self {
             days: 30,
             rows: 100_000,
+            ssh_host_monitoring: None,
         }
     }
 }
@@ -46,12 +49,22 @@ impl Limits {
         if let Some(rows) = patch.get("monitor_max_rows") {
             value.rows = rows.as_u64().ok_or_else(bad_query)?;
         }
+        if let Some(enabled) = patch
+            .get("ssh_host_monitoring")
+            .filter(|_| value.ssh_host_monitoring.is_some())
+        {
+            value.ssh_host_monitoring = Some(enabled.as_bool().ok_or_else(bad_query)?);
+        }
         Self::read(Some(
             &serde_json::to_string(&value).map_err(std::io::Error::other)?,
         ))
     }
     pub fn view(&self) -> Value {
-        json!({"monitor_retention_days":self.days,"monitor_max_rows":self.rows})
+        let mut view = json!({"monitor_retention_days": self.days, "monitor_max_rows": self.rows});
+        if let Some(enabled) = self.ssh_host_monitoring {
+            view["ssh_host_monitoring"] = json!(enabled);
+        }
+        view
     }
 }
 pub async fn count(db: &DatabaseConnection, instance: &str) -> Result<u64> {

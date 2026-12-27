@@ -155,7 +155,10 @@ impl Docker {
             return Ok(found);
         }
         let mut args = vec!["network", "create"];
-        if name == container::DATABASE_NETWORK {
+        if matches!(
+            name,
+            container::DATABASE_NETWORK | container::RESTORE_NETWORK
+        ) {
             args.push("--internal");
         }
         args.push(name);
@@ -166,6 +169,15 @@ impl Docker {
 
     async fn run(&self, args: &[&str], limit: Duration) -> anyhow::Result<()> {
         docker(args, limit).await.map(drop)
+    }
+
+    pub(super) async fn role_gateway(&self, name: &str) -> Answer<IpAddr> {
+        let found = self.network(name).await?;
+        let configs = found["IPAM"]["Config"].as_array().into_iter().flatten();
+        configs
+            .filter_map(|config| config["Gateway"].as_str()?.parse().ok())
+            .next()
+            .context("Docker 网络没有网关地址")
     }
 }
 
@@ -305,12 +317,7 @@ impl Host for Docker {
     }
 
     async fn gateway(&self) -> Answer<IpAddr> {
-        let found = self.network(container::NETWORK).await?;
-        let configs = found["IPAM"]["Config"].as_array().into_iter().flatten();
-        configs
-            .filter_map(|config| config["Gateway"].as_str()?.parse().ok())
-            .next()
-            .context("Docker 网络没有网关地址")
+        self.role_gateway(container::NETWORK).await
     }
 
     async fn address(&self, name: &str) -> Answer<IpAddr> {

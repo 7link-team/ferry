@@ -245,13 +245,19 @@ ENTRYPOINT ["/start.sh"]
   one.args = ['--private-ip', at('private', 11), '--public-ip', at('public', 11)];
   one.start(one.args);
   await one.ready(400);
-  // The foreground process writes the recovery file after reporting ready.
-  const recovery = await until(
-    () => one.must('cat', '/var/lib/ferry-cluster/recovery.json'),
-    'the recovery file is written',
-    30,
-  );
-  ca = JSON.parse(recovery).ca_certificate;
+  const state = JSON.parse(one.must('cat', '/var/lib/ferry-cluster/cluster/node.json'));
+  ca = state.certificates.ca;
+  one.must('test', '!', '-e', '/var/lib/ferry-cluster/recovery.json');
+  const passphrase = randomBytes(24).toString('hex');
+  const copyFixture = (machine, path, input) => {
+    const result = spawnSync('docker', ['exec', '--interactive', machine.name, 'sh', '-c', 'umask 077; cat > "$1"', 'sh', path], { input, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  copyFixture(one, '/recovery-passphrase', passphrase);
+  one.must('ferry', 'cluster', 'recovery-file', 'export', '--output', '/recovery.ferry', '--passphrase-file', '/recovery-passphrase');
+  assert.equal(one.must('stat', '-c', '%a', '/recovery.ferry'), '600');
+  const recovery = Buffer.from(one.must('base64', '-w0', '/recovery.ferry'), 'base64');
+  assert(!recovery.includes(state.master_key));
   const token = () => {
     const result = one.ferry('token');
     assert.equal(result.status, 0, result.stderr);
@@ -502,10 +508,10 @@ ENTRYPOINT ["/start.sh"]
   passed('a removed member is cut off at once');
 
   three.stop();
-  const input = spawnSync('docker', ['exec', '--interactive', three.name, 'sh', '-c', 'cat > /recovery.json'], { input: recovery, encoding: 'utf8' });
-  assert.equal(input.status, 0);
+  copyFixture(three, '/recovery.ferry', recovery);
+  copyFixture(three, '/recovery-passphrase', passphrase);
   assert.notEqual(three.ferry('renew-certificates').status, 0, 'alone it has no key to sign with');
-  const offline = three.ferry('renew-certificates', '--recovery', '/recovery.json');
+  const offline = three.ferry('renew-certificates', '--recovery', '/recovery.ferry', '--passphrase-file', '/recovery-passphrase');
   assert.equal(offline.status, 0, offline.stderr);
   three.start(three.args);
   await three.ready();

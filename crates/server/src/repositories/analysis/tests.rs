@@ -1176,6 +1176,43 @@ pub(crate) fn replica(s: &AppState) -> AppState {
 }
 
 #[tokio::test]
+async fn restored_repository_job_claims_only_after_collection_is_requested_again() {
+    let (_dir, s) = fixture().await;
+    let mut old = queued_repository(&s, 27, 26, 1).await;
+    (old.state, old.cursor, old.lease_owner) =
+        ("running".into(), "old cursor".into(), "old owner".into());
+    jobs::Entity::update(old.clone().into_active_model().reset_all())
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let tx = s.db.begin().await.unwrap();
+    crate::restore::work_state::prepare(&tx).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let read = || async { jobs::Entity::find_by_id(old.id).one(&s.db).await };
+    let stopped = read().await.unwrap().unwrap();
+    assert_eq!(stopped.state, "failed");
+    assert_eq!(stopped.retry_at, i64::MAX);
+    assert_eq!(stopped.completed_generation, old.completed_generation);
+    assert!(stopped.lease_owner.is_empty() && stopped.cursor.is_empty());
+    assert_eq!(
+        crate::i18n::decode_stored(&stopped.last_error).unwrap().key,
+        "restore.interruptedWork"
+    );
+    let concurrency = std::num::NonZeroUsize::new(1).unwrap();
+    assert!(try_claim(&s, stopped, concurrency).await.unwrap().is_none());
+
+    dirty(&s, &s.db, old.id, old.workspace_id).await.unwrap();
+    let requeued = read().await.unwrap().unwrap();
+    assert!(
+        try_claim(&s, requeued, concurrency)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
 async fn concurrency_slots_enforce_cap_across_repositories_workspaces_and_replicas() {
     for limit in [1, 2] {
         let (_dir, s) = fixture().await;

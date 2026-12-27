@@ -63,6 +63,17 @@ fn previous_keys(raw: &str) -> anyhow::Result<Vec<[u8; KEY_BYTES]>> {
 }
 
 impl Vault {
+    pub(crate) fn key_ids(&self) -> Vec<String> {
+        use sha2::{Digest, Sha256};
+        let mut ids: Vec<_> = std::iter::once(&self.key)
+            .chain(&self.previous)
+            .map(|key| hex::encode(Sha256::digest(key)))
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
     /// `FERRY_MASTER_KEY` wins; otherwise a key file in the data directory,
     /// generated on first run.
     ///
@@ -253,6 +264,26 @@ mod tests {
             key: [7u8; KEY_BYTES],
             previous: Vec::new(),
         }
+    }
+
+    #[test]
+    fn backup_key_ids_are_stable_across_rotation_and_hide_key_bytes() {
+        use sha2::{Digest, Sha256};
+        let first = [1u8; KEY_BYTES];
+        let second = [2u8; KEY_BYTES];
+        let before = Vault {
+            key: first,
+            previous: vec![second],
+        };
+        let after = Vault {
+            key: second,
+            previous: vec![first, first],
+        };
+        let ids = before.key_ids();
+        assert_eq!(ids, after.key_ids());
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains(&hex::encode(Sha256::digest(first))));
+        assert!(!ids.contains(&hex::encode(first)));
     }
 
     #[test]

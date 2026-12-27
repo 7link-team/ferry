@@ -1377,13 +1377,10 @@ pub async fn scheduler(
             .cron_concurrent_runs
             .is_none_or(|limit| (active.len() as u64) < limit)
         {
-            let mut queued = runs::Entity::find()
-                .filter(runs::Column::State.eq("queued"))
-                .order_by_asc(runs::Column::CreatedAt);
-            if let Some(limit) = policy.cron_concurrent_runs {
-                queued = queued.limit(limit.saturating_sub(active.len() as u64));
-            }
-            match queued.all(&s.db).await {
+            let remaining = policy
+                .cron_concurrent_runs
+                .map(|limit| limit.saturating_sub(active.len() as u64));
+            match queued_runs(&s, remaining).await {
                 Ok(rows) => {
                     for row in rows {
                         if s.require_live_cluster().is_err() {
@@ -1432,6 +1429,16 @@ pub async fn scheduler(
             tracing::error!(%error,"等待定时任务退出失败");
         }
     }
+}
+
+pub(crate) async fn queued_runs(s: &AppState, limit: Option<u64>) -> Result<Vec<runs::Model>> {
+    let mut queued = runs::Entity::find()
+        .filter(runs::Column::State.eq("queued"))
+        .order_by_asc(runs::Column::CreatedAt);
+    if let Some(limit) = limit {
+        queued = queued.limit(limit);
+    }
+    Ok(queued.all(&s.db).await?)
 }
 
 pub(crate) async fn prune(s: &AppState) -> Result<()> {

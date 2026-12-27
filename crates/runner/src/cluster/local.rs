@@ -7,7 +7,8 @@ use super::{
     directory,
     join::{self, Token},
     journal::{self, Journal},
-    node::{Arguments, Health, NodeStatus, RECOVERY_FILE, Store},
+    node::{Arguments, Health, NodeStatus, Store},
+    recovery,
 };
 use anyhow::{Context, bail, ensure};
 use clap::{Parser, Subcommand};
@@ -63,6 +64,22 @@ enum Command {
         /// Run here instead of as a system service, as in a container.
         #[arg(long, env = "FERRY_CLUSTER_FOREGROUND")]
         foreground: bool,
+        /// Restore this backup onto an empty host.
+        #[arg(long, requires = "recovery", conflicts_with_all = ["join", "token"])]
+        restore: Option<String>,
+        #[arg(long, requires = "restore")]
+        recovery: Option<PathBuf>,
+        #[arg(long, requires = "restore")]
+        passphrase_file: Option<PathBuf>,
+        #[arg(long, requires = "restore")]
+        s3_credentials: Option<PathBuf>,
+    },
+    /// Back up this cluster from its database host.
+    Backup {
+        #[arg(long)]
+        to: Option<String>,
+        #[arg(long)]
+        s3_credentials: Option<PathBuf>,
     },
     Pause,
     Continue,
@@ -114,6 +131,13 @@ enum Command {
     RenewCertificates {
         #[arg(long)]
         recovery: Option<PathBuf>,
+        #[arg(long, requires = "recovery")]
+        passphrase_file: Option<PathBuf>,
+    },
+    /// Manage the encrypted cluster recovery file.
+    RecoveryFile {
+        #[command(subcommand)]
+        command: RecoveryCommand,
     },
     /// Show the plan, its phase and whether each role is ready.
     Status,
@@ -121,6 +145,17 @@ enum Command {
     Resume,
     /// Return from an unfinished or failed plan to the last completed one.
     Rollback,
+}
+
+#[derive(Subcommand)]
+enum RecoveryCommand {
+    /// Export the cluster CA and Vault keys into a new encrypted file.
+    Export {
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long)]
+        passphrase_file: Option<PathBuf>,
+    },
 }
 
 /// What can be asked of the running service.
@@ -171,6 +206,10 @@ pub(crate) fn dispatch(container: bool) -> anyhow::Result<()> {
             join,
             token,
             foreground,
+            restore,
+            recovery,
+            passphrase_file,
+            s3_credentials,
         } => {
             #[cfg(target_os = "linux")]
             return installation::start(
@@ -182,10 +221,17 @@ pub(crate) fn dispatch(container: bool) -> anyhow::Result<()> {
                 token,
                 container || foreground,
                 takeover,
+                restore.zip(recovery).map(|(source, recovery)| Restore {
+                    source,
+                    recovery,
+                    passphrase_file,
+                    s3_credentials,
+                }),
             );
             #[cfg(not(target_os = "linux"))]
             {
                 let _ = (takeover, arguments, image, join, token, foreground);
+                let _ = (restore, recovery, passphrase_file, s3_credentials);
                 bail!("集群主机需要 Linux");
             }
         }
@@ -226,13 +272,47 @@ pub(crate) fn dispatch(container: bool) -> anyhow::Result<()> {
         | Command::Version
         | Command::SwarmInstaller { .. }
         | Command::SwarmInstall { .. } => bail!("集群主机需要 Linux"),
+        Command::Backup { to, s3_credentials } => {
+            #[cfg(target_os = "linux")]
+            {
+                ensure!(unsafe { libc::geteuid() } == 0, "请以 root 运行");
+                let result = runtime()?.block_on(super::backup::backup(
+                    &directory(&state_dir),
+                    to.as_deref(),
+                    s3_credentials.as_deref(),
+                ))?;
+                println!("{result}");
+                return Ok(());
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (to, s3_credentials);
+                bail!("集群主机需要 Linux");
+            }
+        }
         Command::Token { minutes } => return token(&directory(&state_dir), minutes),
         Command::Remove { node, confirm_lost } => Action::Remove {
             id: node,
             confirm_lost,
         },
-        Command::RenewCertificates { recovery } => {
-            return renew(&directory(&state_dir), recovery.as_deref());
+        Command::RenewCertificates {
+            recovery,
+            passphrase_file,
+        } => {
+            return renew(
+                &directory(&state_dir),
+                recovery.as_deref(),
+                passphrase_file.as_deref(),
+            );
+        }
+        Command::RecoveryFile {
+            command:
+                RecoveryCommand::Export {
+                    output,
+                    passphrase_file,
+                },
+        } => {
+            return recovery::export(&directory(&state_dir), &output, passphrase_file.as_deref());
         }
         Command::Status => Action::Status,
         Command::Resume => Action::Resume,
@@ -259,7 +339,24 @@ pub(crate) fn dispatch(container: bool) -> anyhow::Result<()> {
         }
     };
     let problem = answer.problem.take();
-    println!("{}", serde_json::to_string_pretty(&answer)?);
+    let mut output = serde_json::to_value(&answer)?;
+    #[cfg(target_os = "linux")]
+    if reading
+        && Store::load(&dir)
+            .ok()
+            .flatten()
+            .is_some_and(|store| store.get().role == MemberRole::Database)
+    {
+        let status = super::backup::status(&dir)?;
+        if status["outside_machine"] != true {
+            eprintln!("{}", recovery::message("runner.backupNoExternal"));
+        }
+        if status["test_restore_overdue"] == true {
+            eprintln!("{}", recovery::message("runner.backupDrillOverdue"));
+        }
+        output["backup"] = status;
+    }
+    println!("{}", serde_json::to_string_pretty(&output)?);
     match problem {
         Some(problem) => bail!(problem),
         None => Ok(()),
@@ -296,12 +393,22 @@ fn token(dir: &Path, minutes: u32) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn renew(dir: &Path, recovery: Option<&Path>) -> anyhow::Result<()> {
+fn renew(
+    dir: &Path,
+    recovery: Option<&Path>,
+    passphrase_file: Option<&Path>,
+) -> anyhow::Result<()> {
     let recovery = recovery
         .map(|path| -> anyhow::Result<Recovery> {
-            let bytes = std::fs::read(path)
-                .with_context(|| format!("无法读取恢复文件 {}", path.display()))?;
-            serde_json::from_slice(&bytes).context("恢复文件无法识别")
+            let bundle = recovery::read(path, passphrase_file)?;
+            let node = Store::load(dir)?
+                .context(recovery::message("runner.recoveryNode"))?
+                .get();
+            ensure!(
+                node.cluster_id == bundle.cluster_id,
+                recovery::message("runner.recoveryClusterMismatch")
+            );
+            Ok(bundle.authority)
         })
         .transpose()?;
     let action = Action::Renew { recovery };
@@ -329,6 +436,15 @@ fn renew(dir: &Path, recovery: Option<&Path>) -> anyhow::Result<()> {
     println!("证书已续期。新的 SHA-256 指纹：");
     println!("  {}", super::certificates::fingerprint(&own.node)?);
     Ok(())
+}
+
+/// From where `start --restore` takes the state of the new cluster.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct Restore {
+    source: String,
+    recovery: PathBuf,
+    passphrase_file: Option<PathBuf>,
+    s3_credentials: Option<PathBuf>,
 }
 
 const LINK_FILE: &str = "setup-link";
@@ -394,10 +510,9 @@ async fn follow(dir: &Path, store: &Store, logged: bool) -> anyhow::Result<()> {
         println!("尚未创建管理员：请使用第一台主机给出的初始化链接。");
         return Ok(());
     }
-    let recovery = serde_json::to_vec_pretty(&own.recovery())?;
-    journal::write(parent, RECOVERY_FILE, &recovery)?;
-    println!("恢复文件（主密钥与集群 CA）。请另存到别处，丢失主密钥后已保存的密钥无法读取：");
-    println!("  {}", parent.join(RECOVERY_FILE).display());
+    println!("{}", recovery::message("runner.recoveryAdvice"));
+    let state = parent.to_string_lossy().replace('\'', "'\\''");
+    println!("  ferry cluster recovery-file export --state-dir '{state}' --output recovery.ferry");
     println!("一次性初始化链接，用它创建管理员：");
     let link = format!("{}/#setup={}", node.urls[0], own.setup_token);
     if logged {
@@ -459,6 +574,9 @@ fn progress(node: &NodeStatus, status: &Status) -> Progress {
         _ => return Progress::Waiting("Ferry 服务端正在启动".into()),
     }
     // Kept by the server, so only worth a look once that one answers.
+    if node.restoring {
+        return Progress::Done;
+    }
     judge("集群成员", &node.membership).unwrap_or(Progress::Done)
 }
 
@@ -581,6 +699,27 @@ async fn answer(
 mod tests {
     use super::*;
 
+    #[test]
+    fn restore_needs_recovery_and_can_only_start_a_new_installation() {
+        let args = [
+            "ferry",
+            "start",
+            "--private-ip",
+            "10.0.0.1",
+            "--restore",
+            "/backup",
+        ];
+        assert!(Cli::try_parse_from(args).is_err());
+        assert!(Cli::try_parse_from(args.into_iter().chain(["--recovery", "/keys"])).is_ok());
+        assert!(
+            Cli::try_parse_from(
+                args.into_iter()
+                    .chain(["--recovery", "/keys", "--token", "join"])
+            )
+            .is_err()
+        );
+    }
+
     fn answer(database: Health, phase: Option<Phase>, setup_required: Option<bool>) -> Answer {
         Answer {
             status: Status {
@@ -600,6 +739,7 @@ mod tests {
                 valid_until: 0,
                 members: vec![],
                 setup_required,
+                restoring: false,
                 activation: Health::Ready,
                 files: None,
                 replicas: vec![],

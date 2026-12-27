@@ -20,7 +20,7 @@ use axum::{
 };
 use hmac::{Hmac, Mac};
 use sea_orm::{
-    ColumnTrait, EntityTrait, QueryFilter, Set,
+    ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set,
     sea_query::{Expr, OnConflict},
 };
 use serde::{Deserialize, Serialize};
@@ -256,6 +256,62 @@ fn decode(s: &AppState, row: &monitors::Model) -> Result<Config> {
             crate::i18n::Message::new("repository.monitor.configRead"),
         )
     })
+}
+
+pub(crate) async fn restore_count(s: &AppState, conn: &impl ConnectionTrait) -> Result<usize> {
+    let mut count = 0;
+    for row in monitors::Entity::find().all(conn).await? {
+        count += usize::from(decode(s, &row)?.enabled);
+    }
+    Ok(count)
+}
+
+pub(crate) async fn restore_disable(s: &AppState, conn: &impl ConnectionTrait) -> Result<()> {
+    for row in monitors::Entity::find().all(conn).await? {
+        let mut config = decode(s, &row)?;
+        if !config.enabled {
+            continue;
+        }
+        config.enabled = false;
+        let encoded = serde_json::to_string(&config).map_err(crate::error::internal_fault)?;
+        let version = row.version.checked_add(1).ok_or_else(ApiError::missing)?;
+        monitors::Entity::update_many()
+            .col_expr(
+                monitors::Column::Config,
+                Expr::value(s.vault.seal(&encoded, &aad(row.workspace_id, row.id))?),
+            )
+            .col_expr(monitors::Column::Version, Expr::value(version))
+            .col_expr(monitors::Column::UpdatedAt, Expr::value(db::now()))
+            .filter(monitors::Column::Id.eq(row.id))
+            .exec(conn)
+            .await?;
+        // Keep the sampling baseline for the same monitor when its owner turns it on.
+        polls::Entity::update_many()
+            .col_expr(polls::Column::ConfigVersion, Expr::value(version))
+            .col_expr(polls::Column::NextPollAt, Expr::value(i64::MAX))
+            .filter(polls::Column::Id.eq(row.id))
+            .filter(polls::Column::ConfigVersion.eq(row.version))
+            .exec(conn)
+            .await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn restore_test_config(
+    s: &AppState,
+    workspace: i64,
+    id: i64,
+    provider: &str,
+) -> Result<String> {
+    let config = Config {
+        enabled: true,
+        mode: Mode::Poll,
+        provider: provider.into(),
+        ..Default::default()
+    };
+    let encoded = serde_json::to_string(&config).map_err(crate::error::internal_fault)?;
+    s.vault.seal(&encoded, &aad(workspace, id))
 }
 
 /// Convert legacy secrets without changing monitor versions or polling baselines.

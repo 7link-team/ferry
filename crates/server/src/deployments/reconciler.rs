@@ -486,6 +486,9 @@ static EPISODES: std::sync::LazyLock<tokio::sync::Mutex<Episodes>> =
 /// One reconcile round for the `deployments.reconcile` task. The old lease
 /// stays, so a round can never overlap one still running on another node.
 pub(crate) async fn reconcile_once(s: &AppState) -> Result<()> {
+    if !crate::restore::deployment_reconcile_enabled(s).await? {
+        return Ok(());
+    }
     if !crate::lock::acquire(&s.db, LEASE_NAME, &s.instance_id, db::now(), LEASE_MS).await? {
         return Ok(());
     }
@@ -523,6 +526,11 @@ pub async fn run(s: AppState, mut drain: tokio::sync::watch::Receiver<bool>) {
                 if *drain.borrow() { break; }
                 // Once the scheduler is active, `deployments.reconcile` runs this.
                 if s.scheduler.active() || !s.scheduler.claiming() || s.require_live_cluster().is_err() { continue; }
+                match crate::restore::deployment_reconcile_enabled(&s).await {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(error) => { tracing::warn!(error = %error.1, "Cannot read restored deployment schedule"); continue; }
+                }
                 match crate::lock::acquire(&s.db, LEASE_NAME, &s.instance_id, db::now(), LEASE_MS).await {
                     Ok(true) => {}, Ok(false) => continue,
                     Err(error) => { tracing::warn!(%error, "failover lease acquisition failed"); continue; }

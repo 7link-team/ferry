@@ -491,6 +491,7 @@ pub async fn login(
     State(s): State<AppState>,
     ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
     Extension(proxies): Extension<auth::TrustedProxies>,
+    restore: Option<Extension<crate::restore::SignIn>>,
     headers: HeaderMap,
     Json(body): Json<Login>,
 ) -> Result<impl IntoResponse> {
@@ -530,6 +531,7 @@ pub async fn login(
         .await?;
     let Some(user) = user.filter(|u| {
         u.active != 0
+            && (restore.is_none() || u.is_superadmin != 0)
             && equal(&digest(&u.password_hash), &challenge.password_tag)
             && equal(&ip, &challenge.ip)
     }) else {

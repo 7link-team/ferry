@@ -495,6 +495,7 @@ pub async fn login(
     State(s): State<AppState>,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
     axum::Extension(proxies): axum::Extension<TrustedProxies>,
+    restore: Option<axum::Extension<crate::restore::SignIn>>,
     headers: HeaderMap,
     Json(body): Json<Credentials>,
 ) -> Result<axum::response::Response> {
@@ -507,7 +508,7 @@ pub async fn login(
             crate::i18n::Message::new("auth.login_invalid"),
         ));
     }
-    super::login_guard::admit(&s, &email, &ip, &body.proof).await?;
+    super::login_guard::admit(&s, &email, &ip, &body.proof, restore.is_some()).await?;
     let row = users::Entity::find()
         .filter(users::Column::Email.eq(email.clone()))
         .one(&s.db)
@@ -520,10 +521,11 @@ pub async fn login(
             crate::i18n::Message::new("auth.login_invalid"),
         )
     };
-    if row
-        .as_ref()
-        .is_none_or(|row| row.active == 0 || !verify(&body.password, &row.password_hash))
-    {
+    if row.as_ref().is_none_or(|row| {
+        row.active == 0
+            || (restore.is_some() && row.is_superadmin == 0)
+            || !verify(&body.password, &row.password_hash)
+    }) {
         let captcha = super::login_guard::failed(&s, &email, &ip).await?;
         if let Some(row) = &row {
             let reason = if row.active == 0 {
@@ -534,7 +536,7 @@ pub async fn login(
             let agent = user_agent(&headers);
             super::logins::failed(&s, attempt(row.id, "password", &ip, &agent), reason).await;
         }
-        if captcha {
+        if captcha && restore.is_none() {
             return Err(ApiError::localized(
                 axum::http::StatusCode::PRECONDITION_REQUIRED,
                 crate::i18n::Message::new("auth.captchaRequired"),
@@ -551,7 +553,10 @@ pub async fn login(
         .one(&tx)
         .await?
         .ok_or_else(refused)?;
-    if current.active == 0 || current.password_hash != row.password_hash {
+    if current.active == 0
+        || (restore.is_some() && current.is_superadmin == 0)
+        || current.password_hash != row.password_hash
+    {
         return Err(refused());
     }
     if let Some(challenge) = super::otp::issue(&s, &tx, &current, &ip).await? {

@@ -34,6 +34,7 @@ use crate::{
 
 mod import;
 mod replication;
+pub(crate) use import::COMPLETE as LEGACY_IMPORT_MARKER;
 pub(crate) use replication::file_body;
 
 const WRITING: &str = "writing";
@@ -123,14 +124,14 @@ fn id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     id.len() == 32
         && id
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-async fn sync_dir(path: &FsPath) -> io::Result<()> {
+pub(crate) async fn sync_dir(path: &FsPath) -> io::Result<()> {
     #[cfg(unix)]
     fs::File::open(path).await?.sync_all().await?;
     // Windows does not expose FlushFileBuffers for directory handles.
@@ -140,7 +141,7 @@ async fn sync_dir(path: &FsPath) -> io::Result<()> {
     Ok(())
 }
 
-async fn install_file(from: &FsPath, to: &FsPath) -> io::Result<()> {
+pub(crate) async fn install_file(from: &FsPath, to: &FsPath) -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
@@ -804,6 +805,17 @@ impl ClusterStore {
     }
 
     pub(crate) async fn collect(&self) -> Result<()> {
+        let _gate = if self.db.get_database_backend() == sea_orm::DbBackend::Postgres {
+            let Some(gate) = crate::backup::collection_guard(&self.db)
+                .await
+                .map_err(fault)?
+            else {
+                return Ok(());
+            };
+            Some(gate)
+        } else {
+            None
+        };
         let mut after = String::new();
         loop {
             let batch = objects::Entity::find()

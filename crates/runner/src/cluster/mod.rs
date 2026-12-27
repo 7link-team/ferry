@@ -2,6 +2,8 @@
 //! reads the status; the plan is kept and carried out here, by one task that
 //! depends on no connection.
 
+#[cfg(target_os = "linux")]
+mod backup;
 mod certificates;
 mod channel;
 mod container;
@@ -18,6 +20,7 @@ pub(crate) mod local;
 mod members;
 mod node;
 mod preflight;
+mod recovery;
 #[cfg(target_os = "linux")]
 mod replica;
 

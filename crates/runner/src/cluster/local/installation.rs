@@ -181,6 +181,7 @@ pub(super) fn start(
     credential: Option<PathBuf>,
     container: bool,
     takeover: bool,
+    restore: Option<super::Restore>,
 ) -> anyhow::Result<()> {
     ensure!(unsafe { libc::geteuid() } == 0, "请以 root 运行");
     ensure!(root.is_absolute(), "--state-dir 必须是绝对路径");
@@ -292,6 +293,9 @@ pub(super) fn start(
             store.get().arguments == arguments,
             "启动参数与已安装节点不同，请使用原参数"
         );
+        if restore.is_some() {
+            eprintln!("本机已有集群，未再次恢复。");
+        }
         if image.is_some_and(|image| store.image().is_ok_and(|saved| saved.asked != image)) {
             eprintln!("保留已安装的服务端镜像。要更改版本，请用 cluster upgrade。");
         }
@@ -346,6 +350,28 @@ pub(super) fn start(
                     Duration::from_secs(2),
                 ),
             )?,
+            None if !rejoining && restore.is_some() => {
+                let from = restore.as_ref().context("缺少备份")?;
+                bootstrap(
+                    &rt,
+                    container,
+                    crate::cluster::backup::restore(
+                        &preparing,
+                        &arguments,
+                        image.as_deref(),
+                        &interfaces,
+                        crate::cluster::backup::RestoreInput {
+                            source: &from.source,
+                            recovery: &from.recovery,
+                            passphrase_file: from.passphrase_file.as_deref(),
+                            s3_credentials: from.s3_credentials.as_deref(),
+                        },
+                    ),
+                )?
+            }
+            None if crate::cluster::backup::pending_restore(&preparing)? => {
+                bail!("恢复未完成；请重新运行带 --restore 的命令")
+            }
             None => bootstrap(
                 &rt,
                 container,
@@ -570,7 +596,6 @@ pub(super) fn change(
         }
         remove_file(&crate::enrollment::Enrolment::path(root))?;
         remove_file(&root.join(super::LINK_FILE))?;
-        remove_file(&root.join(super::RECOVERY_FILE))?;
     }
     if mode == Mode::Left && state.owner == Owner::Container {
         // Last: this command may itself run in the container it removes.

@@ -127,6 +127,93 @@ pub(crate) async fn recompute_workspace_schedules(
     Ok(())
 }
 
+pub(crate) async fn restore_candidates(
+    conn: &impl ConnectionTrait,
+) -> Result<(usize, Vec<(i64, String)>)> {
+    let mut events = 0;
+    let mut scheduled = Vec::new();
+    for row in insights::Entity::find()
+        .order_by_asc(insights::Column::Id)
+        .all(conn)
+        .await?
+    {
+        let config = decode(&row)?;
+        if !config.enabled {
+            continue;
+        }
+        if config.update_mode == "scheduled" {
+            scheduled.push((row.id, row.name));
+        } else {
+            events += 1;
+        }
+    }
+    for row in configs::Entity::find().all(conn).await? {
+        let config = super::decode(&row)?;
+        events += usize::from(config.enabled && !config.insights_managed);
+    }
+    Ok((events, scheduled))
+}
+
+pub(crate) async fn restore_disable(
+    s: &AppState,
+    conn: &impl ConnectionTrait,
+    resume_events: bool,
+    resume_schedules: &BTreeSet<i64>,
+) -> Result<()> {
+    if !resume_events {
+        for row in configs::Entity::find().all(conn).await? {
+            let mut config = super::decode(&row)?;
+            if !config.enabled || config.insights_managed {
+                continue;
+            }
+            if let Some(connection) = connections::Entity::find_by_id(row.id).one(conn).await?
+                && let Ok(scope) = Scope::for_actor_in(
+                    conn,
+                    connection.workspace_id.into(),
+                    connection.user_id.into(),
+                )
+                .await
+            {
+                import_connection(s, conn, &scope, row.id).await?;
+            } else {
+                config.enabled = false;
+                configs::Entity::update_many()
+                    .col_expr(configs::Column::Config, Expr::value(encode(&config)?))
+                    .filter(configs::Column::Id.eq(row.id))
+                    .exec(conn)
+                    .await?;
+            }
+        }
+    }
+    for row in insights::Entity::find().all(conn).await? {
+        let mut config = decode(&row)?;
+        let selected = if config.update_mode == "scheduled" {
+            resume_schedules.contains(&row.id)
+        } else {
+            resume_events
+        };
+        if !config.enabled || selected {
+            continue;
+        }
+        config.enabled = false;
+        insights::Entity::update_many()
+            .col_expr(insights::Column::Config, Expr::value(encode(&config)?))
+            .col_expr(insights::Column::NextRunAt, Expr::value(0))
+            .col_expr(insights::Column::Version, Expr::value(row.version + 1))
+            .col_expr(insights::Column::UpdatedAt, Expr::value(db::now()))
+            .filter(insights::Column::Id.eq(row.id))
+            .exec(conn)
+            .await?;
+    }
+    for row in configs::Entity::find().all(conn).await? {
+        if super::decode(&row)?.insights_managed {
+            // Rebuild the shared projection without creating replacement jobs for the backup queue.
+            sync_aggregate(s, conn, row.workspace_id.into(), row.id, false).await?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn owned(
     tx: &impl ConnectionTrait,
     scope: &Scope,
@@ -767,6 +854,16 @@ async fn aggregate(
     {
         import_connection(s, tx, scope, connection).await?;
     }
+    sync_aggregate(s, tx, scope.workspace_id, connection, true).await
+}
+
+async fn sync_aggregate(
+    s: &AppState,
+    tx: &impl ConnectionTrait,
+    workspace: Id,
+    connection: i64,
+    enqueue: bool,
+) -> Result<()> {
     let old = configs::Entity::find_by_id(connection).one(tx).await?;
     let previous = old
         .as_ref()
@@ -774,12 +871,12 @@ async fn aggregate(
         .transpose()?
         .unwrap_or_default();
     let rows = selections::Entity::find()
-        .filter(selections::Column::WorkspaceId.eq(scope.workspace_id))
+        .filter(selections::Column::WorkspaceId.eq(workspace))
         .filter(selections::Column::ConnectionId.eq(connection))
         .all(tx)
         .await?;
     let parents: HashMap<i64, insights::Model> = insights::Entity::find()
-        .filter(insights::Column::WorkspaceId.eq(scope.workspace_id))
+        .filter(insights::Column::WorkspaceId.eq(workspace))
         .filter(insights::Column::Id.is_in(rows.iter().map(|r| r.insight_id)))
         .all(tx)
         .await?
@@ -886,10 +983,14 @@ async fn aggregate(
     config.identity_version = previous.identity_version;
     let row = configs::Model {
         id: connection,
-        workspace_id: scope.workspace_id.into(),
+        workspace_id: workspace.into(),
         config: encode(&config)?,
         coverage_start: start,
-        next_reconcile_at: 0,
+        next_reconcile_at: if enqueue {
+            0
+        } else {
+            old.as_ref().map_or(0, |r| r.next_reconcile_at)
+        },
         last_error: String::new(),
         version,
         created_at: old.as_ref().map(|r| r.created_at).unwrap_or_else(db::now),
@@ -923,7 +1024,9 @@ async fn aggregate(
             sources::Entity::update(source.into_active_model().reset_all())
                 .exec(tx)
                 .await?;
-            dirty(s, tx, id, scope.workspace_id.into()).await?;
+            if enqueue {
+                dirty(s, tx, id, workspace.into()).await?;
+            }
         } else {
             sources::Entity::update(source.into_active_model().reset_all())
                 .exec(tx)

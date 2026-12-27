@@ -2038,11 +2038,14 @@ name = "ferry-runner"
 version = "0.20.0-alpha"
 dependencies = [
  "anyhow",
+ "argon2 0.5.3",
  "axum",
  "base64 0.22.1",
+ "chacha20poly1305",
  "clap",
  "ferry-protocol",
  "futures-util",
+ "getrandom 0.4.3",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -2067,6 +2070,7 @@ dependencies = [
  "uuid",
  "windows-service",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

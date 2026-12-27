@@ -132,11 +132,67 @@ fn known(info: Option<info::Model>) -> Result<info::Model> {
     })
 }
 
-fn spec_aad() -> String {
+pub(crate) fn spec_aad() -> String {
     crate::vault::aad("0", "cluster-info", "1")
 }
 fn token_aad(node: i64) -> String {
     crate::vault::aad("0", "cluster-node", &node.to_string())
+}
+
+pub(crate) async fn install_restored_member(
+    tx: &sea_orm::DatabaseTransaction,
+    restored: &crate::restore::Identity,
+    id: i64,
+    vault: &crate::vault::Vault,
+) -> anyhow::Result<()> {
+    let applicant = &restored.applicant;
+    anyhow::ensure!(id > 0 && check(applicant).is_ok(), "invalid restore member");
+    let now = db::now();
+    let old = info::Entity::find_by_id(1)
+        .one(tx)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    anyhow::ensure!(
+        old.cluster_id != restored.cluster_id,
+        "restore requires a new cluster ID"
+    );
+    let mut cluster: info::ActiveModel = old.into();
+    cluster.cluster_id = Set(restored.cluster_id.clone());
+    cluster.ca_certificate = Set(restored.ca_certificate.clone());
+    cluster.spec = Set(vault.seal(&restored.ca_key, &spec_aad())?);
+    cluster.version = Set(1);
+    cluster.updated_at = Set(now);
+    cluster.updated_by = Set(0);
+    cluster.update(tx).await?;
+    nodes::Entity::insert(
+        nodes::ActiveModel::from(nodes::Model {
+            id,
+            name: crate::hosts::runner::reported_name(&applicant.name),
+            role: "database".into(),
+            state: "active".into(),
+            place: serde_json::to_string(&applicant.place)?,
+            domain: applicant.domain.clone().unwrap_or_default(),
+            public_key: applicant.public_key.clone(),
+            certificate: restored.issued.certificate.clone(),
+            certificate_serial: restored.issued.serial.clone(),
+            certificate_until: restored.issued.valid_until,
+            host_token: vault.seal(&applicant.host_token.0, &token_aad(id))?,
+            host_id: 0,
+            paths: "[]".into(),
+            seen_at: now,
+            seen_by: 0,
+            removed_at: 0,
+            removed_by: 0,
+            created_at: now,
+            created_by: 0,
+            updated_at: now,
+            updated_by: 0,
+        })
+        .reset_all(),
+    )
+    .exec(tx)
+    .await?;
+    Ok(())
 }
 
 fn authority(s: &AppState, info: &info::Model) -> Result<Authority> {

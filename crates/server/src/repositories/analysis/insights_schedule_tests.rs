@@ -1,7 +1,7 @@
 use super::*;
 use crate::entities::workspace_roles;
 use crate::repositories::analysis::{self as analysis, sync};
-use sea_orm::PaginatorTrait;
+use sea_orm::{PaginatorTrait, TransactionTrait};
 use sync::tests::{fixture, replica};
 
 async fn setup() -> (tempfile::TempDir, AppState) {
@@ -126,6 +126,113 @@ async fn send_event(s: &AppState, path: &str) {
     )
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn restore_without_approval_blocks_events_schedules_discovery_and_claims() {
+    let (_dir, s) = setup().await;
+    let scheduled = new(&s, request("Scheduled", "team/repo")).await;
+    due(&s, scheduled, 1).await;
+    let mut event = request("Events", "team/repo");
+    event["update_mode"] = json!("event");
+    let event = new(&s, event).await;
+    assert_eq!(
+        restore_candidates(&s.db).await.unwrap(),
+        (1, vec![(scheduled, "Scheduled".into())])
+    );
+
+    let tx = s.db.begin().await.unwrap();
+    restore_disable(&s, &tx, false, &BTreeSet::new())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let queued = job(&s, 7).await;
+    assert!(!analysis::restore_claim_once(&s, queued.id).await.unwrap());
+    send_event(&s, "team/repo").await;
+    schedule_due(&s).await.unwrap();
+    let before_discover = configs::Entity::find_by_id(4).one(&s.db).await.unwrap();
+    // A discovery that slips through will record an authorization failure without dialing.
+    connections::Entity::update_many()
+        .col_expr(connections::Column::State, Expr::value("disconnected"))
+        .filter(connections::Column::Id.eq(4))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    analysis::discover_due(&s).await.unwrap();
+    assert_eq!(
+        configs::Entity::find_by_id(4).one(&s.db).await.unwrap(),
+        before_discover
+    );
+    assert_eq!(job(&s, 7).await, queued);
+
+    recompute_workspace_schedules(&s.db, 1.into(), chrono_tz::UTC, db::now())
+        .await
+        .unwrap();
+    assert_eq!(row(&s, scheduled).await.next_run_at, 0);
+    assert!(!decode(&row(&s, scheduled).await).unwrap().enabled);
+    assert!(!decode(&row(&s, event).await).unwrap().enabled);
+}
+
+#[tokio::test]
+async fn restore_approves_only_the_selected_insight_schedule() {
+    let (_dir, s) = setup().await;
+    let approved = new(&s, request("Approved", "team/repo")).await;
+    let other = new(&s, request("Other", "team/repo")).await;
+    due(&s, approved, 1).await;
+    due(&s, other, 1).await;
+    let before = job(&s, 7).await;
+    let tx = s.db.begin().await.unwrap();
+    restore_disable(&s, &tx, false, &BTreeSet::from([approved]))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    schedule_due(&s).await.unwrap();
+    assert_eq!(job(&s, 7).await.generation, before.generation + 1);
+    assert!(row(&s, approved).await.next_run_at > db::now());
+    assert_eq!(row(&s, other).await.next_run_at, 0);
+}
+
+#[tokio::test]
+async fn restore_approves_events_independently_of_insight_schedules() {
+    let (_dir, s) = setup().await;
+    let scheduled = new(&s, request("Scheduled", "team/repo")).await;
+    due(&s, scheduled, 1).await;
+    let mut event = request("Events", "team/repo");
+    event["update_mode"] = json!("event");
+    let event = new(&s, event).await;
+    let before = job(&s, 7).await;
+
+    let tx = s.db.begin().await.unwrap();
+    restore_disable(&s, &tx, true, &BTreeSet::new())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    schedule_due(&s).await.unwrap();
+    assert_eq!(job(&s, 7).await, before);
+    send_event(&s, "team/repo").await;
+    assert!(job(&s, 7).await.generation > before.generation);
+    assert!(decode(&row(&s, event).await).unwrap().enabled);
+    assert!(!decode(&row(&s, scheduled).await).unwrap().enabled);
+}
+
+#[tokio::test]
+async fn restore_does_not_let_startup_reenable_legacy_insight_collection() {
+    let (_dir, s) = fixture().await;
+    assert_eq!(restore_candidates(&s.db).await.unwrap(), (1, vec![]));
+    let tx = s.db.begin().await.unwrap();
+    restore_disable(&s, &tx, false, &BTreeSet::new())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    recover(&s).await.unwrap();
+    assert!(!decode(&row(&s, 4).await).unwrap().enabled);
+    assert!(
+        analysis::monitor_subscription(&s.db, 4)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]

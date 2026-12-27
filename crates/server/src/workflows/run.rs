@@ -281,8 +281,16 @@ fn input(
     }
     Ok(())
 }
+fn display_end_reason(reason: &str) -> String {
+    match reason {
+        "restore.interruptedWork" => crate::i18n::message("restore.interruptedWork"),
+        "restore.skippedWork" => crate::i18n::message("restore.skippedWork"),
+        _ => reason.to_owned(),
+    }
+}
+
 fn summary(run: &runs::Model) -> Value {
-    json!({"id":Id::from(run.id),"workspace_id":Id::from(run.workspace_id),"workflow_id":Id::from(run.workflow_id),"revision_id":Id::from(run.revision_id),"number":run.number,"mode":run.mode,"state":run.state,"trigger_kind":run.trigger_kind,"trigger_ref":run.trigger_ref,"triggered_by":Id::from(run.triggered_by),"version":run.version,"created_at":run.created_at,"started_at":run.started_at,"finished_at":run.finished_at,"waiting_ms":run.waiting_ms,"data_bytes":run.data_bytes,"end_reason":run.end_reason,"queue_reason":run.queue_reason})
+    json!({"id":Id::from(run.id),"workspace_id":Id::from(run.workspace_id),"workflow_id":Id::from(run.workflow_id),"revision_id":Id::from(run.revision_id),"number":run.number,"mode":run.mode,"state":run.state,"trigger_kind":run.trigger_kind,"trigger_ref":run.trigger_ref,"triggered_by":Id::from(run.triggered_by),"version":run.version,"created_at":run.created_at,"started_at":run.started_at,"finished_at":run.finished_at,"waiting_ms":run.waiting_ms,"data_bytes":run.data_bytes,"end_reason":display_end_reason(&run.end_reason),"queue_reason":run.queue_reason})
 }
 pub async fn create(
     State(s): State<AppState>,
@@ -854,7 +862,7 @@ pub async fn node_data(
     Ok(Json(
         json!({"input":{"items":items,"sources":upstream},"output":output,
         "resolved_params":snapshot.params,"frozen_at":snapshot.frozen_at_ms,
-        "revision_id":Id::from(run.revision_id),"state":node.state,"end_reason":run.end_reason,
+        "revision_id":Id::from(run.revision_id),"state":node.state,"end_reason":display_end_reason(&run.end_reason),
         "logs":node.logs,"logs_truncated":node.logs_truncated,"logs_updated_at":node.logs_updated_at}),
     ))
 }
@@ -1879,7 +1887,7 @@ pub(crate) async fn scheduler(
     }
     while tasks.join_next().await.is_some() {}
 }
-async fn claim(s: &AppState, boot: &str) -> Result<Option<Lease>> {
+pub(crate) async fn claim(s: &AppState, boot: &str) -> Result<Option<Lease>> {
     let mut candidates = runs::Entity::find()
         .filter(runs::Column::State.is_in(["queued", "running", "waiting", "cancelling"]))
         .order_by_desc(runs::Column::Priority)

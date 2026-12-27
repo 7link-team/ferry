@@ -174,6 +174,8 @@ pub struct Welcome {
     pub identity: Identity,
     pub ca: String,
     pub master_key: Secret,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous_master_keys: Vec<Secret>,
     pub database_password: Secret,
     /// By digest.
     pub image: String,

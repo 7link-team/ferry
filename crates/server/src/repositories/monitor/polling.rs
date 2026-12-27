@@ -12,7 +12,7 @@ pub(super) type Snapshot = BTreeMap<String, Repository>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sea_orm::IntoActiveModel;
+    use sea_orm::{IntoActiveModel, TransactionTrait};
 
     #[tokio::test]
     async fn webhook_enrichment_uses_optional_task_deadline() {
@@ -208,6 +208,124 @@ mod tests {
         .await
         .unwrap();
         (dir, s)
+    }
+
+    #[tokio::test]
+    async fn restored_monitor_can_be_paused_before_poll_claim_or_inbound_authentication() {
+        let (_dir, s) = test_state().await;
+        let connection = connections::Model {
+            id: 2,
+            workspace_id: 1,
+            user_id: 1,
+            provider: "github".into(),
+            name: "Repository".into(),
+            description: String::new(),
+            credential_id: 3,
+            account: String::new(),
+            refresh_secret: String::new(),
+            expires_at: 0,
+            state: "connected".into(),
+            last_error: String::new(),
+            client_id: String::new(),
+            config_fingerprint: String::new(),
+            token_config: None,
+            version: 1,
+            created_at: 0,
+            updated_at: 0,
+        };
+        for (id, mode) in [(2, Mode::Poll), (3, Mode::Push)] {
+            connections::Entity::insert(
+                connections::Model {
+                    id,
+                    ..connection.clone()
+                }
+                .into_active_model(),
+            )
+            .exec(&s.db)
+            .await
+            .unwrap();
+            let config = Config {
+                enabled: true,
+                mode,
+                provider: "github".into(),
+                secret: "preserved secret".into(),
+                ..Default::default()
+            };
+            monitors::Entity::insert(
+                monitors::Model {
+                    id,
+                    workspace_id: 1,
+                    config: s
+                        .vault
+                        .seal(&serde_json::to_string(&config).unwrap(), &aad(1, id))
+                        .unwrap(),
+                    version: 1,
+                    created_at: 0,
+                    updated_at: 0,
+                }
+                .into_active_model(),
+            )
+            .exec(&s.db)
+            .await
+            .unwrap();
+        }
+        let pending = polls::Model {
+            id: 2,
+            workspace_id: 1,
+            config_version: 1,
+            snapshot: "saved baseline".into(),
+            last_polled_at: 1,
+            next_poll_at: 0,
+            last_error: String::new(),
+        };
+        polls::Entity::insert(pending.clone().into_active_model())
+            .exec(&s.db)
+            .await
+            .unwrap();
+        assert_eq!(restore_count(&s, &s.db).await.unwrap(), 2);
+        assert_eq!(
+            super::super::receive(
+                State(s.clone()),
+                Path(3.into()),
+                HeaderMap::new(),
+                Bytes::new()
+            )
+            .await
+            .unwrap_err()
+            .0,
+            StatusCode::FORBIDDEN
+        );
+        let tx = s.db.begin().await.unwrap();
+        restore_disable(&s, &tx).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(restore_count(&s, &s.db).await.unwrap(), 0);
+        assert!(!restore_claim_once(&s, pending.id).await.unwrap());
+        assert_eq!(
+            super::super::receive(
+                State(s.clone()),
+                Path(3.into()),
+                HeaderMap::new(),
+                Bytes::new()
+            )
+            .await
+            .unwrap_err()
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        let saved = polls::Entity::find_by_id(2)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        let monitor = monitors::Entity::find_by_id(2)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.snapshot, pending.snapshot);
+        assert_eq!(saved.config_version, monitor.version);
+        assert_eq!(saved.next_poll_at, i64::MAX);
+        assert_eq!(decode(&s, &monitor).unwrap().secret, "preserved secret");
     }
 
     #[tokio::test]
@@ -1501,6 +1619,16 @@ struct Claim {
 async fn claim(s: &AppState, row: polls::Model) -> Result<Option<Claim>> {
     claim_with_limit(s, row, std::num::NonZeroUsize::new(1).unwrap()).await
 }
+
+#[cfg(test)]
+pub(crate) async fn restore_claim_once(s: &AppState, id: i64) -> Result<bool> {
+    let row = polls::Entity::find_by_id(id)
+        .one(&s.db)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    Ok(claim(s, row).await?.is_some())
+}
+
 async fn claim_with_limit(
     s: &AppState,
     row: polls::Model,

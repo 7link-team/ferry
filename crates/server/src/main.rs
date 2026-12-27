@@ -8,6 +8,7 @@ mod platform_tools;
 const DEFAULT_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 mod artifact_store;
 mod assets;
+mod backup;
 mod blueprint;
 mod client_updates;
 mod cluster;
@@ -41,6 +42,7 @@ mod platform_monitor;
 mod report_pdf;
 mod repositories;
 mod resources;
+mod restore;
 mod scheduler;
 mod schema;
 mod snowflake;
@@ -129,6 +131,13 @@ struct Config {
     /// database does it. Two at work need a way to talk to each other.
     #[arg(long, env = "FERRY_STANDBY", default_value_t = false)]
     standby: bool,
+    #[arg(
+        long,
+        env = "FERRY_RESTORE_ISOLATED",
+        default_value_t = false,
+        hide = true
+    )]
+    restore_isolated: bool,
     /// Holds the only setup token to accept; by default one is generated.
     #[arg(long, env = "FERRY_SETUP_TOKEN_FILE")]
     setup_token_file: Option<PathBuf>,
@@ -195,6 +204,38 @@ enum Command {
 
 #[derive(clap::Subcommand)]
 enum AdminCommand {
+    Backup {
+        #[arg(long)]
+        target: String,
+        #[arg(long)]
+        control: PathBuf,
+        #[arg(long)]
+        s3_credentials: Option<PathBuf>,
+    },
+    VerifyBackup {
+        #[arg(long)]
+        source: String,
+        #[arg(long)]
+        control: Option<PathBuf>,
+        #[arg(long, requires = "control")]
+        stage_objects: bool,
+        #[arg(long)]
+        check_keys: bool,
+        #[arg(long)]
+        check_database: bool,
+        #[arg(long)]
+        s3_credentials: Option<PathBuf>,
+    },
+    Restore {
+        #[arg(long)]
+        source: String,
+        #[arg(long)]
+        identity_file: PathBuf,
+        #[arg(long)]
+        node_id: i64,
+        #[arg(long)]
+        s3_credentials: Option<PathBuf>,
+    },
     /// 重置账号密码：新密码从标准输入读取一行，并使该账号所有会话失效。
     ResetPassword { email: String },
     /// 只升级数据库然后退出，供集群在启动副本前执行。
@@ -237,6 +278,17 @@ async fn main() -> anyhow::Result<()> {
     ));
     // Compose substitutions are empty strings when unset.
     cfg.database_url = cfg.database_url.filter(|v| !v.is_empty());
+    if matches!(
+        &cfg.command,
+        Some(Command::Admin(
+            AdminCommand::Backup { .. }
+                | AdminCommand::VerifyBackup { .. }
+                | AdminCommand::Restore { .. }
+        ))
+    ) && let Some(Command::Admin(command)) = cfg.command.take()
+    {
+        return admin(&cfg, command).await;
+    }
 
     std::fs::create_dir_all(&cfg.data_dir)?;
     #[cfg(unix)]
@@ -280,14 +332,34 @@ async fn main() -> anyhow::Result<()> {
     let instance_id = instance_id(&cfg.data_dir)?;
     let mut db = connect(&cfg).await?;
     let _database_in_use = schema::migrate(&db, None).await?;
+    let restore_mark = if cfg.cluster_link.is_some() || cfg.restore_isolated {
+        restore::state(&db).await?
+    } else {
+        None
+    };
+    anyhow::ensure!(
+        !cfg.restore_isolated || restore_mark.is_some(),
+        "isolated server has no restore record"
+    );
+    let restoring = match restore_mark {
+        Some((cluster_id, false)) => Some(cluster_id),
+        Some((cluster_id, true)) if cfg.restore_isolated => {
+            let listener = tokio::net::TcpListener::bind(cfg.bind).await?;
+            return restore::handover(listener, cluster_id).await;
+        }
+        _ => None,
+    };
     let monitor = platform_monitor::Store::default();
     let sql_monitor = monitor.clone();
     db.set_metric_callback(move |info| sql_monitor.record(info));
 
-    workflows::extensions::initialize(
-        &cfg.data_dir,
-        cfg.nats_url.as_deref().is_some_and(|url| !url.is_empty()) || cfg.cluster_link.is_some(),
-    )?;
+    if restoring.is_none() {
+        workflows::extensions::initialize(
+            &cfg.data_dir,
+            cfg.nats_url.as_deref().is_some_and(|url| !url.is_empty())
+                || cfg.cluster_link.is_some(),
+        )?;
+    }
     let vault = vault::Vault::open(&cfg.data_dir, cfg.server_mode)?;
     let listener = tokio::net::TcpListener::bind(cfg.bind).await?;
     let worker = Arc::new(
@@ -312,6 +384,37 @@ async fn main() -> anyhow::Result<()> {
             std::process::exit(1);
         }
     });
+
+    if let Some(cluster_id) = restoring {
+        let scheduler = scheduler::Handle::for_worker(
+            worker.id(),
+            worker.boot().to_owned(),
+            worker.generator.clone(),
+            None,
+        );
+        scheduler.stop_claiming();
+        let state = Arc::new(state::State {
+            monitor,
+            conversation_changed: Default::default(),
+            host_monitor: Default::default(),
+            geoip: Default::default(),
+            scheduler,
+            cluster: None,
+            db,
+            data_dir: cfg.data_dir.clone(),
+            instance_id,
+            server_mode: cfg.server_mode,
+            secure_cookie: cfg.secure_cookie,
+            bind: cfg.bind,
+            vault,
+            ids: worker.generator.clone(),
+        });
+        let result = restore::serve(state.clone(), listener, cluster_id).await;
+        let _ = heartbeat_stop.send(true);
+        heartbeat_task.await?;
+        worker.release(&state.db).await?;
+        return result;
+    }
 
     let cluster = match (
         cfg.nats_url.as_deref().filter(|url| !url.is_empty()),
@@ -944,6 +1047,75 @@ async fn connect(cfg: &Config) -> anyhow::Result<sea_orm::DatabaseConnection> {
 /// start no HTTP listener or background work, so they run beside it.
 async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
     let email = match command {
+        AdminCommand::Backup {
+            target,
+            control,
+            s3_credentials,
+        } => {
+            let vault = backup::vault(&cfg.data_dir)?;
+            let db = connect(cfg).await?;
+            let manifest = backup::create(
+                &db,
+                &cfg.data_dir,
+                &vault,
+                &target,
+                s3_credentials.as_deref(),
+                &control,
+            )
+            .await?;
+            println!("{}", manifest.report());
+            return Ok(());
+        }
+        AdminCommand::VerifyBackup {
+            source,
+            control,
+            stage_objects,
+            check_keys,
+            check_database,
+            s3_credentials,
+        } => {
+            let vault = (check_keys || check_database)
+                .then(|| backup::vault(&cfg.data_dir))
+                .transpose()?;
+            let db = if check_database {
+                Some(connect(cfg).await?)
+            } else {
+                None
+            };
+            let manifest = backup::verify(
+                &source,
+                s3_credentials.as_deref(),
+                control.as_deref(),
+                stage_objects,
+                vault.as_ref(),
+                db.as_ref(),
+            )
+            .await?;
+            println!("{}", manifest.report());
+            return Ok(());
+        }
+        AdminCommand::Restore {
+            source,
+            identity_file,
+            node_id,
+            s3_credentials,
+        } => {
+            let identity = serde_json::from_slice(&std::fs::read(&identity_file)?)?;
+            let vault = backup::vault(&cfg.data_dir)?;
+            let db = connect(cfg).await?;
+            let manifest = backup::restore(
+                &db,
+                &cfg.data_dir,
+                &source,
+                s3_credentials.as_deref(),
+                &identity,
+                node_id,
+                &vault,
+            )
+            .await?;
+            println!("{}", manifest.report());
+            return Ok(());
+        }
         AdminCommand::ResetPassword { email } => email,
         AdminCommand::Migrate {
             take_over,

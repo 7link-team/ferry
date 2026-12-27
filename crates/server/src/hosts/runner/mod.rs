@@ -42,7 +42,7 @@ pub use transport::{connect, open, serving, session};
 pub(crate) use updates::older_version;
 use updates::stored_update_failure;
 pub use updates::{UpdateBody, start_update, update_status};
-pub(crate) use updates::{automatic_updates, recover_updates};
+pub(crate) use updates::{automatic_updates, prepare_restore, recover_updates};
 
 use crate::cluster::Socket;
 use crate::snowflake::Id;

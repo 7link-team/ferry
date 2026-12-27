@@ -1186,11 +1186,7 @@ pub async fn scheduler(s: AppState, mut drain: watch::Receiver<bool>) {
         if *drain.borrow() {
             break;
         }
-        match rules::Entity::find()
-            .filter(rules::Column::Enabled.eq(1))
-            .all(&s.db)
-            .await
-        {
+        match enabled_rules(&s).await {
             Ok(rows) => {
                 let started = std::time::Instant::now();
                 let mut ok = true;
@@ -1211,6 +1207,13 @@ pub async fn scheduler(s: AppState, mut drain: watch::Receiver<bool>) {
         tokio::select! {_=drain.changed()=>{},_=tokio::time::sleep(Duration::from_secs(2))=>{}}
     }
 }
+pub(crate) async fn enabled_rules(s: &AppState) -> Result<Vec<rules::Model>> {
+    Ok(rules::Entity::find()
+        .filter(rules::Column::Enabled.eq(1))
+        .all(&s.db)
+        .await?)
+}
+
 /// The rules this node evaluates: its shard once the scheduler is active.
 pub(crate) fn owned_rules(
     handle: &crate::scheduler::Handle,

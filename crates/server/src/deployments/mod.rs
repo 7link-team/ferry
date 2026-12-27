@@ -1888,7 +1888,10 @@ pub async fn scheduler(
         tokio::select! {_=drain.changed()=>break,_=stop.changed()=>break,_=tokio::time::sleep(Duration::from_millis(200))=>{}}
     }
 }
-async fn dispatch(s: &AppState, stop: &mut tokio::sync::watch::Receiver<bool>) -> Result<()> {
+pub(crate) async fn dispatch(
+    s: &AppState,
+    stop: &mut tokio::sync::watch::Receiver<bool>,
+) -> Result<()> {
     s.require_live_cluster()?;
     let Some(mut rev) = revisions::Entity::find()
         .filter(revisions::Column::State.eq("queued"))

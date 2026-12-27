@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="{lang}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{title}</title>
+  <style>
+    body {{ margin: 1rem; font: 1rem/1.5 system-ui, sans-serif; }}
+    main {{ max-width: 38rem; margin: 2rem auto; overflow-wrap: anywhere; }}
+    form, fieldset {{ min-width: 0; }}
+    label {{ display: block; margin-block: .5rem; }}
+    input, button {{ font: inherit; }}
+    input:not([type=checkbox]), button {{ box-sizing: border-box; min-height: 44px; max-width: 100%; }}
+    input:not([type=checkbox]) {{ display: block; width: 100%; }}
+    label:has(input[type=checkbox]) {{ min-height: 44px; display: flex; align-items: center; gap: .5rem; }}
+  </style>
+  <script src="/restore.js" defer></script>
+</head>
+<body>
+  <main data-restarting="{restarting}" data-failed="{failed}" data-select-all="{select_all}">
+    <h1>{title}</h1>
+    <p>{instruction}</p>
+    <form id="login">
+      <label>{email}<input name="email" type="email" autocomplete="username" required></label>
+      <label>{password}<input name="password" type="password" autocomplete="current-password" required></label>
+      <button>{login}</button>
+    </form>
+    <form id="otp" hidden>
+      <label>{otp}<input name="code" autocomplete="one-time-code" required></label>
+      <label><input type="checkbox" name="use_recovery">{recovery_code}</label>
+      <button>{login}</button>
+    </form>
+    <form id="release" hidden>
+      <fieldset>
+        <legend>{choose}</legend>
+        <div id="work"></div>
+        <p id="empty-work" hidden>{empty_work}</p>
+      </fieldset>
+      <label><input type="checkbox" name="confirmed" required>{confirm}</label>
+      <button>{release}</button>
+    </form>
+    <p id="message" role="status" aria-live="polite"></p>
+  </main>
+</body>
+</html>

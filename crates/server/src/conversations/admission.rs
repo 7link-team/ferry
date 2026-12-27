@@ -196,7 +196,7 @@ pub(super) async fn dispatch(
     available(db, &scope, t.agent_id.into()).await?;
     Ok(Some(t))
 }
-pub(super) fn unresolved(raw: &str) -> bool {
+pub(crate) fn unresolved(raw: &str) -> bool {
     let Ok(items) = serde_json::from_str::<HashMap<String, Value>>(raw) else {
         return true;
     };

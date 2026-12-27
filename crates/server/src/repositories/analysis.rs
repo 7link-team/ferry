@@ -918,6 +918,17 @@ pub(crate) async fn discover_due(s: &AppState) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+pub(crate) async fn restore_claim_once(s: &AppState, id: i64) -> Result<bool> {
+    let row = jobs::Entity::find_by_id(id)
+        .one(&s.db)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    Ok(sync::try_claim(s, row, std::num::NonZeroUsize::MIN)
+        .await?
+        .is_some())
+}
+
 pub async fn scheduler(
     s: AppState,
     concurrency: std::num::NonZeroUsize,

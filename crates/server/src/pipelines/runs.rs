@@ -1634,7 +1634,7 @@ pub async fn scheduler(
 }
 
 /// Serialize capacity, group exclusion and execution CAS on the workspace row.
-async fn claim(
+pub(crate) async fn claim(
     s: &AppState,
     boot: &str,
 ) -> Result<Option<(runs::Model, crate::executions::lease::Lease, bool)>> {

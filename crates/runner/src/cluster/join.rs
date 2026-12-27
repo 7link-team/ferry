@@ -140,6 +140,7 @@ fn welcome(store: &Store, identity: Identity) -> anyhow::Result<Welcome> {
         identity,
         ca: node.certificates.ca.clone(),
         master_key: Secret(node.master_key.clone()),
+        previous_master_keys: node.previous_master_keys.into_iter().map(Secret).collect(),
         database_password: Secret(node.database_password.clone()),
         image: store.image()?.pinned,
         members: node.members.active,
@@ -287,6 +288,11 @@ fn settle(
         image: welcome.image.clone(),
         pinned: welcome.image,
         master_key: welcome.master_key.0,
+        previous_master_keys: welcome
+            .previous_master_keys
+            .into_iter()
+            .map(|key| key.0)
+            .collect(),
         database_password: welcome.database_password.0,
         superuser_password: String::new(),
         setup_token: String::new(),
@@ -395,6 +401,9 @@ mod tests {
     async fn lab() -> Lab {
         let dir = tempfile::tempdir().unwrap();
         let store = prepared(dir.path()).await;
+        store
+            .update(|node| node.previous_master_keys = vec!["bc".repeat(32)])
+            .unwrap();
         let own = store.get();
         let authority = Authority {
             certificate: own.certificates.ca.clone(),
@@ -544,6 +553,13 @@ mod tests {
             .unwrap();
         assert_eq!(first.certificates.node_key, key);
         assert_eq!(first.role, MemberRole::Server);
+        assert_eq!(first.previous_master_keys, ["bc".repeat(32)]);
+        let image = Store::load(dir.path()).unwrap().unwrap().image().unwrap();
+        let plan = first.plan("10.0.0.1".parse().unwrap(), &image, 1, false);
+        assert_eq!(
+            plan.roles[0].env["FERRY_MASTER_KEY_PREVIOUS"].0,
+            "bc".repeat(32)
+        );
         // Stopped after the answer, before it was written.
         std::fs::remove_file(dir.path().join("node.json")).unwrap();
         std::fs::write(dir.path().join(PENDING), kept).unwrap();

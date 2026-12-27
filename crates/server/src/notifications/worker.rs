@@ -594,7 +594,7 @@ async fn transition(
     Ok(true)
 }
 
-async fn claim(s: &AppState, t: &jobs::Model) -> Result<Option<jobs::Model>> {
+pub(crate) async fn claim(s: &AppState, t: &jobs::Model) -> Result<Option<jobs::Model>> {
     if t.state == "leased"
         && crate::scheduler::nodes::direct_owner_alive(
             s.cluster.as_deref(),
@@ -1196,7 +1196,7 @@ async fn deliver(s: &AppState, t: jobs::Model) -> Result<()> {
     .await
 }
 
-async fn scan(s: &AppState, drain: &tokio::sync::watch::Receiver<bool>) -> Result<()> {
+pub(crate) async fn scan(s: &AppState, drain: &tokio::sync::watch::Receiver<bool>) -> Result<()> {
     let cfg = platform_state::Entity::find_by_id(1)
         .one(&s.db)
         .await

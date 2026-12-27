@@ -264,7 +264,7 @@ impl ServerCertVerifier for Pinned {
     }
 }
 
-/// What the operator took away when the cluster was created.
+/// The authority contained in an encrypted recovery file.
 #[derive(Serialize, Deserialize)]
 pub(super) struct Recovery {
     pub(super) ca_certificate: String,

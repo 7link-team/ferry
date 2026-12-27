@@ -291,7 +291,7 @@ fn updater(s: &AppState, config: &Configuration) -> Result<update::Updater> {
         .map_err(crate::error::internal_fault)
 }
 
-async fn round(s: &AppState) -> Result<()> {
+pub(crate) async fn round(s: &AppState) -> Result<()> {
     let store = &s.geoip;
     let row = platform_state::Entity::find_by_id(1)
         .one(&s.db)

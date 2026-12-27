@@ -1,6 +1,34 @@
 //! Restore update exclusion and reconcile interrupted jobs before admission.
 use super::*;
 
+pub(crate) async fn prepare_restore(conn: &impl sea_orm::ConnectionTrait) -> Result<()> {
+    for row in hosts::Entity::find()
+        .filter(hosts::Column::Connection.eq("runner"))
+        .filter(hosts::Column::AgentUpdate.is_not_null())
+        .all(conn)
+        .await?
+    {
+        let mut job: UpdateJob = serde_json::from_str(row.agent_update.as_deref().unwrap())
+            .map_err(crate::error::internal_fault)?;
+        if !matches!(job.state.as_str(), "draining" | "updating" | "unknown") {
+            continue;
+        }
+        job.state = "failed".into();
+        job.message =
+            crate::i18n::store_message(&crate::i18n::Message::new("restore.interruptedWork"));
+        job.owner = None;
+        job.auto = Some(AutoRetry {
+            attempts: job.auto.map_or(0, |retry| retry.attempts),
+            next_retry_at: i64::MAX,
+        });
+        let mut update: hosts::ActiveModel = row.into();
+        update.agent_update = Set(Some(
+            serde_json::to_string(&job).map_err(crate::error::internal_fault)?,
+        ));
+        sea_orm::ActiveModelTrait::update(update, conn).await?;
+    }
+    Ok(())
+}
 /// Restore exclusion before the schedulers or HTTP listener can admit new work.
 pub(crate) async fn recover_updates(s: &AppState) -> Result<()> {
     let rows = hosts::Entity::find()

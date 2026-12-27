@@ -36,10 +36,8 @@ const FILE: &str = "node.json";
 /// The server image, if another one than at first. Its own file, because the
 /// command that changes it runs beside the program that keeps the other.
 const IMAGE_FILE: &str = "image.json";
-/// Beside the state, not in it: it is for the operator to take away.
-pub(super) const RECOVERY_FILE: &str = "recovery.json";
-const SERVER: &str = "ferry";
-const DATA_VOLUME: &str = "ferry-cluster-data-1";
+pub(super) const SERVER: &str = "ferry";
+pub(super) const DATA_VOLUME: &str = "ferry-cluster-data-1";
 /// Of the server's image, which runs unprivileged.
 pub(super) const FERRY_USER: u32 = 10001;
 const SERVER_PORT: u16 = 4290;
@@ -153,7 +151,7 @@ impl Arguments {
     }
 
     /// Everything the host's certificate is valid for.
-    fn names(&self) -> Vec<String> {
+    pub(super) fn names(&self) -> Vec<String> {
         let addresses = self.addresses().map(|address| address.to_string());
         addresses.chain(self.domain.clone()).collect()
     }
@@ -203,6 +201,8 @@ pub(super) struct Node {
     pub(super) image: String,
     pub(super) pinned: String,
     pub(super) master_key: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) previous_master_keys: Vec<String>,
     pub(super) database_password: String,
     pub(super) superuser_password: String,
     pub(super) setup_token: String,
@@ -399,6 +399,11 @@ pub(super) async fn existing(
     if let Some(image) = image
         && image != store.image()?.asked
     {
+        #[cfg(target_os = "linux")]
+        ensure!(
+            !super::backup::isolating(dir)?,
+            "恢复隔离期间不能更换服务端镜像"
+        );
         let next = Image {
             asked: image.to_owned(),
             pinned: host.pin(image).await?,
@@ -419,18 +424,30 @@ pub(super) async fn prepare(
     if let Some(store) = existing(host, dir, arguments, image).await? {
         return Ok(store);
     }
-    let image = image.map_or_else(
-        || {
-            format!(
-                "ghcr.io/7link-team/ferry-server:v{}",
-                env!("CARGO_PKG_VERSION")
-            )
-        },
-        str::to_owned,
-    );
+    let image = server_image(image, env!("CARGO_PKG_VERSION"));
     let pinned = host.pin(&image).await?;
     let cluster_id = uuid::Uuid::new_v4().simple().to_string();
-    let node = Node {
+    let node = new_node(arguments, interfaces, image, pinned, cluster_id)?;
+    // Everything at once: before this nothing was created, after it the rest
+    // is repeated until it succeeds, always with the same secrets.
+    Ok(Arc::new(Store::create(dir, node)?))
+}
+
+pub(super) fn server_image(image: Option<&str>, version: &str) -> String {
+    image.map_or_else(
+        || format!("ghcr.io/7link-team/ferry-server:v{version}"),
+        str::to_owned,
+    )
+}
+
+pub(super) fn new_node(
+    arguments: &Arguments,
+    interfaces: &[IpAddr],
+    image: String,
+    pinned: String,
+    cluster_id: String,
+) -> anyhow::Result<Node> {
+    Ok(Node {
         certificates: certificates::create(&cluster_id, arguments.names())?,
         binds: arguments.binds(interfaces),
         arguments: arguments.clone(),
@@ -441,6 +458,7 @@ pub(super) async fn prepare(
         image,
         pinned,
         master_key: secret()?,
+        previous_master_keys: Vec::new(),
         database_password: secret()?,
         superuser_password: secret()?,
         setup_token: secret()?,
@@ -452,14 +470,11 @@ pub(super) async fn prepare(
         replicas: Default::default(),
         members: Members::default(),
         removed: false,
-    };
-    // Everything at once: before this nothing was created, after it the rest
-    // is repeated until it succeeds, always with the same secrets.
-    Ok(Arc::new(Store::create(dir, node)?))
+    })
 }
 
 /// Data without the secrets that belong to it is somebody's lost cluster.
-async fn refuse_leftovers(host: &impl Host, dir: &Path) -> anyhow::Result<()> {
+pub(super) async fn refuse_leftovers(host: &impl Host, dir: &Path) -> anyhow::Result<()> {
     ensure!(
         !dir.join(journal::FILE).exists(),
         "{} 中有另一个集群的计划，拒绝初始化",
@@ -483,6 +498,24 @@ async fn refuse_leftovers(host: &impl Host, dir: &Path) -> anyhow::Result<()> {
 }
 
 impl Node {
+    #[cfg(target_os = "linux")]
+    pub(super) fn original_image(&self) -> Image {
+        Image {
+            asked: self.image.clone(),
+            pinned: self.pinned.clone(),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn isolation_plan(&self, gateway: IpAddr, image: &Image, generation: u64) -> Plan {
+        let mut plan = self.plan(gateway, image, generation, true);
+        plan.roles[0].env.insert(
+            container::RESTORE_NETWORK_FLAG.into(),
+            Secret("true".into()),
+        );
+        plan
+    }
+
     /// What this host runs apart from the database.
     pub(super) fn plan(
         &self,
@@ -512,6 +545,12 @@ impl Node {
                 format!("{gateway}/{}", prefix(gateway)),
             ),
         ];
+        if !self.previous_master_keys.is_empty() {
+            env.push((
+                "FERRY_MASTER_KEY_PREVIOUS",
+                self.previous_master_keys.join(","),
+            ));
+        }
         // The initial server must serve /register before this node has an ID.
         // Once registered, standby servers also take part in file storage.
         if !self.id.is_empty() {
@@ -580,17 +619,6 @@ impl Node {
         }
     }
 
-    /// What the operator needs to start over from a copy of the database.
-    pub(super) fn recovery(&self) -> serde_json::Value {
-        serde_json::json!({
-            "cluster_id": self.cluster_id,
-            "master_key": self.master_key,
-            "ca_certificate": self.certificates.ca,
-            "ca_private_key": self.certificates.ca_key,
-            "urls": self.arguments.urls(),
-        })
-    }
-
     /// Where this host opens its own web interface.
     pub(super) fn local_entry(&self) -> SocketAddr {
         let ip = match self.binds[0] {
@@ -635,6 +663,8 @@ pub(super) struct NodeStatus {
     /// Whether the administrator still has to be created; unknown while the
     /// server does not answer.
     pub(super) setup_required: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) restoring: bool,
     pub(super) activation: Health,
     pub(super) files: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -677,7 +707,12 @@ impl Running {
             tokio::time::timeout(Duration::from_millis(500), self.setup_required()),
             failover.for_node(&node, &self.peers),
         );
-        let setup_required = setup_required.ok().and_then(Result::ok);
+        let (setup_required, restoring) = setup_required
+            .ok()
+            .and_then(Result::ok)
+            .map_or((None, false), |(required, restoring)| {
+                (Some(required), restoring)
+            });
         let activation = self.activation.borrow().clone();
         #[cfg(target_os = "linux")]
         let replicas = self.replicas.borrow().clone();
@@ -700,6 +735,7 @@ impl Running {
             valid_until: node.certificates.valid_until,
             members,
             setup_required,
+            restoring,
             activation: activation.health,
             files: activation.files,
             replica_notice: (!replicas.is_empty()).then(|| "备用副本目前不能接管数据库".into()),
@@ -708,9 +744,19 @@ impl Running {
         })
     }
 
-    async fn setup_required(&self) -> anyhow::Result<bool> {
+    async fn setup_required(&self) -> anyhow::Result<(bool, bool)> {
+        #[cfg(target_os = "linux")]
+        if super::backup::isolating(&self.store.dir)? {
+            let ready = self.upstream.get("/api/ready").await?;
+            if ready["restoring"].as_bool() == Some(true) {
+                return Ok((false, true));
+            }
+        }
         let answer = self.upstream.get("/api/setup").await?;
-        answer["required"].as_bool().context("服务端的回答无法识别")
+        answer["required"]
+            .as_bool()
+            .map(|required| (required, false))
+            .context("服务端的回答无法识别")
     }
 
     pub(super) async fn token(&self, minutes: u32) -> anyhow::Result<CreatedToken> {
@@ -820,6 +866,8 @@ pub(super) fn start(
     };
     let failover_seen = failover::start(dir.to_owned(), store.clone(), peers.clone(), streaming);
     let looking = if own {
+        #[cfg(target_os = "linux")]
+        tokio::spawn(super::backup::schedule(dir.to_owned(), store.clone()));
         // Its files are kept apart from those the plan executor tidies up.
         let docker = Docker::new(&dir.join("database"), sockets)?;
         let database = Database::new(docker, store.clone(), second);
@@ -945,10 +993,25 @@ async fn deploy(
         cluster.settled().await;
         let (status, _) = cluster.status().await;
         let plans = async {
-            let gateway = docker.gateway().await?;
             let generation = status.generation + 1;
             let node = store.get();
             let image = store.image()?;
+            #[cfg(target_os = "linux")]
+            if super::backup::isolating(&store.dir)? {
+                let ready = running.upstream.get("/api/ready").await.ok();
+                if ready.as_ref().is_some_and(|ready| {
+                    ready["ready"] == true
+                        && ready["cluster_id"].as_str() == Some(&node.cluster_id)
+                        && ready["restore_released"] == true
+                }) {
+                    super::backup::finish_isolation(&store.dir)?;
+                } else {
+                    let gateway = docker.role_gateway(container::RESTORE_NETWORK).await?;
+                    let plan = node.isolation_plan(gateway, &image, generation);
+                    return anyhow::Ok((node, plan.clone(), plan));
+                }
+            }
+            let gateway = docker.gateway().await?;
             let active = node.plan(gateway, &image, generation, true);
             let standby = node.plan(gateway, &image, generation, false);
             anyhow::Ok((node, active, standby))

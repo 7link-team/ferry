@@ -12,6 +12,8 @@ const SECCOMP: &str = "seccomp.json";
 /// reaches the database except through the proxy.
 pub(super) const NETWORK: &str = "ferry-cluster";
 pub(super) const DATABASE_NETWORK: &str = "ferry-cluster-database";
+pub(super) const RESTORE_NETWORK: &str = "ferry-cluster-restore";
+pub(super) const RESTORE_NETWORK_FLAG: &str = "FERRY_RESTORE_ISOLATED";
 
 pub(super) fn name(role: &str) -> String {
     format!("ferry-cluster-{role}")
@@ -52,6 +54,8 @@ impl Spec<'_> {
             "none"
         } else if self.database {
             DATABASE_NETWORK
+        } else if self.role.env.contains_key(RESTORE_NETWORK_FLAG) {
+            RESTORE_NETWORK
         } else {
             NETWORK
         }
@@ -150,6 +154,39 @@ impl Spec<'_> {
 mod tests {
     use super::*;
     use crate::cluster::fixture::plan;
+
+    #[test]
+    fn isolated_restore_selects_the_internal_network() {
+        let mut role = plan(1)
+            .roles
+            .into_iter()
+            .find(|role| role.name == "ferry")
+            .unwrap();
+        assert_eq!(
+            Spec {
+                role: &role,
+                cluster_id: "test",
+                generation: 1,
+                database: false,
+                isolated: false
+            }
+            .network(),
+            NETWORK
+        );
+        role.env
+            .insert(RESTORE_NETWORK_FLAG.into(), Secret("true".into()));
+        assert_eq!(
+            Spec {
+                role: &role,
+                cluster_id: "test",
+                generation: 2,
+                database: false,
+                isolated: false
+            }
+            .network(),
+            RESTORE_NETWORK
+        );
+    }
 
     #[test]
     fn a_role_becomes_separate_arguments_without_its_secrets() {

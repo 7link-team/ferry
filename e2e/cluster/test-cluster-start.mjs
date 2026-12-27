@@ -187,26 +187,29 @@ COPY --chmod=0755 docker-shim /usr/local/bin/docker
   console.log(result.stdout.replace(/setup=\w+/, 'setup=…'));
   assert(result.stdout.includes(`https://${NAT}:${port}`), 'every address is shown');
   const link = result.stdout.match(/https:\S+#setup=\w{64}/)[0];
-  const recovery = JSON.parse(await readFile(join(state, 'recovery.json'), 'utf8'));
-  assert.match(recovery.master_key, /^[0-9a-f]{64}$/);
-  for (const file of ['recovery.json', 'cluster/node.json']) assert.equal((await stat(join(state, file))).mode & 0o777, 0o600, file);
+  assert(result.stdout.includes('ferry cluster recovery-file export'));
+  assert(!existsSync(join(state, 'recovery.json')), 'installation does not write a recovery file');
+  const enrollment = JSON.parse(await readFile(join(state, 'cluster/node.json'), 'utf8'));
+  const caCertificate = enrollment.certificates.ca;
+  assert.match(enrollment.master_key, /^[0-9a-f]{64}$/);
+  assert.equal((await stat(join(state, 'cluster/node.json'))).mode & 0o777, 0o600);
   const shown = await new Promise((done, fail) => {
-    const socket = connect({ host: address, port, ca: recovery.ca_certificate }, () => { done(socket.getPeerCertificate()); socket.destroy(); });
+    const socket = connect({ host: address, port, ca: caCertificate }, () => { done(socket.getPeerCertificate()); socket.destroy(); });
     socket.on('error', fail);
   });
   assert(result.stdout.includes(shown.fingerprint256), 'the fingerprint is that of the certificate');
   assert(shown.subjectaltname.includes(NAT) && shown.subjectaltname.includes(address));
   const journal = must('journalctl', '--unit', service, '--no-pager');
-  for (const secret of [link.split('#setup=')[1], recovery.master_key, JSON.parse(await readFile(join(state, 'cluster/node.json'), 'utf8')).database_password]) assert(!journal.includes(secret), 'no secret in the log');
+  for (const secret of [link.split('#setup=')[1], enrollment.master_key, enrollment.database_password]) assert(!journal.includes(secret), 'no secret in the log');
   console.log('PASS one command starts Ferry and says how to reach it');
 
   await until(async()=>{
     const current=container('ferry');
     if(!current.Config.Env.includes('FERRY_CLUSTER_LINK=/run/ferry-database'))return false;
-    const response=await new Browser(port,recovery.ca_certificate).send('GET','/api/ready');
+    const response=await new Browser(port,caCertificate).send('GET','/api/ready');
     return response.status===200;
   },'registered member deploys the Direct plan',180);
-  const { browser: signedIn, workspace, node: own } = await setUp(port, recovery.ca_certificate, link);
+  const { browser: signedIn, workspace, node: own } = await setUp(port, caCertificate, link);
   const monitor=await signedIn.ok('GET','/api/platform/monitor/nats');
   assert.equal(monitor.transport,'direct');
   assert.deepEqual(monitor.peers,{});
@@ -259,10 +262,10 @@ COPY --chmod=0755 docker-shim /usr/local/bin/docker
 
   docker('kill', 'ferry-cluster-database');
   await until(() => container('database').State.Running, 'the database is started again', 60);
-  await until(() => login(port, recovery.ca_certificate), 'Ferry works again', 120);
+  await until(() => login(port, caCertificate), 'Ferry works again', 120);
   must('systemctl', 'restart', 'docker');
   must('systemctl', 'restart', service);
-  const browser = await until(() => login(port, recovery.ca_certificate), 'everything returns', 240);
+  const browser = await until(() => login(port, caCertificate), 'everything returns', 240);
   assert.equal((await browser.ok('GET', '/api/me')).workspaces[0].id, workspace);
   await until(async () => (await browser.ok('GET', `/api/workspaces/${workspace}/nodes`)).items[0].state === 'online', 'the host is back', 90);
   await command(browser, workspace, own);
@@ -308,7 +311,8 @@ COPY --chmod=0755 docker-shim /usr/local/bin/docker
   runNode(node);
   const secret = await until(async () => existsSync(join(state, 'setup-link')) && (await readFile(join(state, 'setup-link'), 'utf8')).trim(), 'the container is ready', 600);
   assert(!run('docker', ['logs', program]).stdout.includes('#setup='), 'the link is not in the container log');
-  const ca = JSON.parse(await readFile(join(state, 'recovery.json'), 'utf8')).ca_certificate;
+  assert(!existsSync(join(state, 'recovery.json')));
+  const ca = JSON.parse(await readFile(join(state, 'cluster/node.json'), 'utf8')).certificates.ca;
   const second = await setUp(port, ca, secret, docker('exec', program, 'hostname'));
   for (const role of ['ferry', 'database']) {
     const logging = container(role).HostConfig.LogConfig;

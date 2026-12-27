@@ -232,6 +232,21 @@ fn display_snapshot(mut value: Value) -> Value {
     value
 }
 
+async fn ssh_monitoring_enabled(s: &AppState) -> crate::error::Result<bool> {
+    if s.cluster
+        .as_ref()
+        .is_none_or(|cluster| cluster.transport_name() != "direct")
+    {
+        return Ok(true);
+    }
+    let row = crate::entities::platform_state::Entity::find_by_id(1)
+        .one(&s.db)
+        .await?;
+    let config = crate::platform_monitor::retention::Limits::read(
+        row.as_ref().and_then(|row| row.monitor_config.as_deref()),
+    )?;
+    Ok(config.ssh_host_monitoring.unwrap_or(true))
+}
 pub async fn collect(s: AppState, mut drain: tokio::sync::watch::Receiver<bool>) {
     let mut tick = tokio::time::interval(Duration::from_secs(COLLECTION_SECONDS));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -253,6 +268,16 @@ pub async fn collect(s: AppState, mut drain: tokio::sync::watch::Receiver<bool>)
         if summary {
             last_summary = tokio::time::Instant::now();
         }
+        let ssh_enabled = match ssh_monitoring_enabled(&s).await {
+            Ok(enabled) => enabled,
+            Err(error) => {
+                tracing::warn!(error = %error.1, "Cannot read SSH monitoring setting");
+                false
+            }
+        };
+        let rows = rows
+            .into_iter()
+            .filter(|row| ssh_enabled || row.connection != "ssh");
         let work = futures::stream::iter(rows).for_each_concurrent(8, |row| {
             let s = s.clone();
             async move {
