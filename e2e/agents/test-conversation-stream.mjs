@@ -107,6 +107,7 @@ async function replay({ db, room, stream, status, send, pageFor, origin }) {
   const shown = await page.locator('.conversation-feed').innerText();
   assert.equal(shown.match(/start|界\d{5}/g)?.join(''), stored, 'rendered reply differs from database');
   console.log('A2', { applied: applied.length, cuts, bytes: Buffer.byteLength(stored) });
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
   await page.close();
 }
 

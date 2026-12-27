@@ -1,0 +1,18 @@
+{"t":1165,"v":{"type":"system","subtype":"init","session_id":"fixture"}}
+{"t":20617,"v":{"type":"assistant","session_id":"fixture","message":{"id":"id-2","content":[{"type":"tool_use","id":"id-1","name":"Agent","input":{"run_in_background":true}}]}}}
+{"t":20658,"v":{"type":"system","subtype":"background_tasks_changed","session_id":"fixture","tasks":[{"task_type":"local_agent","task_id":"id-3","run_id":"id-4"}]}}
+{"t":20658,"v":{"type":"system","subtype":"task_started","session_id":"fixture","task_type":"local_agent","is_backgrounded":true,"task_id":"id-3","tool_use_id":"id-1","run_id":"id-4"}}
+{"t":20707,"v":{"type":"user","session_id":"fixture","message":{"content":[{"type":"tool_result","tool_use_id":"id-1","content":"Tool response"}]}}}
+{"t":21919,"v":{"type":"assistant","session_id":"fixture","message":{"id":"id-5","content":[{"type":"text","text":"Answer 1"}]}}}
+{"t":21981,"v":{"type":"result","subtype":"success","session_id":"fixture","is_error":false,"result_index":0,"total_cost_usd":0.00178273,"num_turns":2,"usage":{"input_tokens":4,"output_tokens":420,"cache_read_input_tokens":9903,"cache_creation_input_tokens":10660},"model_usage_since_last_result":{"model":{"costUSD":0.00178273}}}}
+{"t":22806,"v":{"type":"assistant","session_id":"fixture","parent_tool_use_id":"id-1","message":{"id":"id-7","content":[{"type":"tool_use","id":"id-6","name":"Bash","input":{}}]}}}
+{"t":26582,"v":{"type":"system","subtype":"task_started","session_id":"fixture","task_type":"local_bash","is_backgrounded":false,"owned_by_subagent":true,"task_id":"id-8","tool_use_id":"id-6","run_id":"id-9","parent_task_id":"id-3"}}
+{"t":27737,"v":{"type":"system","subtype":"task_notification","session_id":"fixture","owned_by_subagent":true,"status":"completed","task_id":"id-8","tool_use_id":"id-6","run_id":"id-9"}}
+{"t":27766,"v":{"type":"user","session_id":"fixture","parent_tool_use_id":"id-1","message":{"content":[{"type":"tool_result","tool_use_id":"id-6","is_error":false,"content":"Tool response"}]}}}
+{"t":29905,"v":{"type":"assistant","session_id":"fixture","parent_tool_use_id":"id-1","message":{"id":"id-10","content":[{"type":"text","text":"Answer 2"}]}}}
+{"t":29975,"v":{"type":"system","subtype":"task_updated","session_id":"fixture","task_id":"id-3","run_id":"id-4","patch":{"status":"completed"}}}
+{"t":29975,"v":{"type":"system","subtype":"task_notification","session_id":"fixture","status":"completed","task_id":"id-3","tool_use_id":"id-1","run_id":"id-4"}}
+{"t":29975,"v":{"type":"system","subtype":"background_tasks_changed","session_id":"fixture","tasks":[]}}
+{"t":30005,"v":{"type":"system","subtype":"init","session_id":"fixture"}}
+{"t":31905,"v":{"type":"assistant","session_id":"fixture","message":{"id":"id-11","content":[{"type":"text","text":"Answer 3"}]}}}
+{"t":31941,"v":{"type":"result","subtype":"success","session_id":"fixture","is_error":false,"result_index":1,"total_cost_usd":0.038615880000000005,"num_turns":1,"usage":{"input_tokens":4,"output_tokens":176,"cache_read_input_tokens":10660,"cache_creation_input_tokens":582},"model_usage_since_last_result":{"model":{"costUSD":0.036833149999999995}}}}

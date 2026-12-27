@@ -29,6 +29,7 @@ import { RunTreeBlock } from "./RunTreeBlock";
 import { RunStatusBar } from "./RunStatusBar";
 import { RunThreadPanel } from "./RunThreadPanel";
 import { base } from "../../shared/api/resource";
+import { useQueryValue } from "../../shared/routing/url-state";
 import { AlertDialog, Dialog } from "radix-ui";
 import { toast } from "sonner";
 import {
@@ -892,6 +893,49 @@ export function Conversation({
     return () => observer.disconnect();
   }, [endpoint, data, activity, thread, destination, loadingEarlier]);
 
+  const [inboxTarget, clearInboxTarget] = useQueryValue("inbox", "");
+  const inboxPage = useRef("");
+  useEffect(() => {
+    if (!inboxTarget) { inboxPage.current = ""; return; }
+    if (!data || !scroll.current || loadingEarlier) return;
+    if (activity !== "allMessages" || searchOpen || openThread || runView) {
+      setActivity("allMessages");
+      setSearchOpen(false);
+      setOpenThread("");
+      setRunView(undefined);
+      return;
+    }
+    // Request IDs are opaque and only unique within a turn. Never interpolate
+    // them into selectors. Keep the target while earlier history is loaded.
+    const nodes = scroll.current.querySelectorAll<HTMLElement>("[data-inbox-target], [data-pending-decision], [data-ended-decision], [data-user-question]");
+    const target = [...nodes].find(node => {
+      if (node.dataset.inboxTarget) return node.dataset.inboxTarget === inboxTarget;
+      const turn = node.closest<HTMLElement>("[data-turn-id]")?.dataset.turnId;
+      const request = node.dataset.pendingDecision ?? node.dataset.endedDecision ?? node.dataset.userQuestion;
+      return inboxTarget === `turn:${turn}:${request}`;
+    });
+    if (!target) {
+      if (restored && !applied.current) return;
+      // Only finished turns may fall outside the latest page. Never issue the
+      // same history read twice if a page fails or doesn't move the cursor.
+      const turn = /^turn:(\d+):/.exec(inboxTarget)?.[1];
+      const before = data.messages[0]?.id;
+      const page = `${inboxTarget}/${before}`;
+      if (turn && before && data.has_earlier && !data.turns.some(row => row.id === turn) && inboxPage.current !== page) {
+        inboxPage.current = page;
+        void loadHistory();
+      } else {
+        clearInboxTarget("");
+      }
+      return;
+    }
+    follow.current = false;
+    target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView?.({ block: "center" });
+    clearInboxTarget("");
+  }, [inboxTarget, clearInboxTarget, data, activity, searchOpen, openThread, runView, loadingEarlier]);
+
   const loaded = !!data;
   useEffect(() => {
     if (!destination || !data) return;
@@ -992,6 +1036,9 @@ export function Conversation({
     } finally {
       setBusy(false);
     }
+  }
+  function stopTurn(id: string) {
+    void act(`/turns/${id}/cancellations`);
   }
   async function retryIntroduction(turn: Turn) {
     const key = `${id}:${turn.id}`;
@@ -1273,7 +1320,7 @@ export function Conversation({
     }
   }
   if (!data) return <>
-    <div className="flex shrink-0 items-center gap-2 border-b px-2 py-1 md:hidden">{navigationAction}<div className="ml-auto flex min-w-0 flex-wrap items-center gap-1">{appActions}</div></div>
+    <div className="flex shrink-0 items-center gap-2 border-b px-2 py-1 md:hidden">{navigationAction}<div data-header-bar data-compact="" className="ml-auto flex min-w-0 flex-nowrap items-center gap-1">{appActions}</div></div>
     {connection ? <p role="alert">{connection}</p> : <LoadingSkeleton variant="form" />}
   </>;
   const executionApproval = (turn: Turn) => (request: string) => {
@@ -2045,7 +2092,7 @@ export function Conversation({
           {(activity === "allMessages" || activity === "pending") && data.action_cards
             ?.filter(card => activity !== "pending" || card.state === "pending")
             .map(card => (
-              <section key={card.id} aria-label={t("actionCardCreateGroup")} className="my-3 min-w-0 space-y-2 rounded-lg border bg-card p-3 text-sm">
+              <section key={card.id} data-inbox-target={`card:${card.id}`} aria-label={t("actionCardCreateGroup")} className="my-3 min-w-0 space-y-2 rounded-lg border bg-card p-3 text-sm">
                 <h3 className="font-semibold">{t("actionCardCreateGroup")}</h3>
                 {card.title && <p className="[overflow-wrap:anywhere]">{card.title}</p>}
                 <p className="text-muted-foreground [overflow-wrap:anywhere]">{[...card.targets.map(agent => agent.name), ...card.members].join(", ")}</p>
@@ -2075,7 +2122,7 @@ export function Conversation({
                 `/reminders/${reminder.id}`, { operation, version: reminder.version }, undefined, "PATCH",
               );
               return (
-                <section key={reminder.id} className="my-3 min-w-0 space-y-2 rounded-lg border bg-card p-3 text-sm" aria-label={t("reminder")}>
+                <section key={reminder.id} data-inbox-target={`reminder:${reminder.id}`} className="my-3 min-w-0 space-y-2 rounded-lg border bg-card p-3 text-sm" aria-label={t("reminder")}>
                   <h3 className="font-semibold [overflow-wrap:anywhere]">{reminder.title}</h3>
                   <p className="text-muted-foreground">
                     {t(`reminderState.${reminder.state}`)} · {formatDate(reminder.due_at, timezone, "datetime", i18n.language)}
@@ -2167,6 +2214,18 @@ export function Conversation({
           </InlineAlert>
         )}
         <BackgroundStrip key={endpoint} items={background} onOpen={openRun}
+          answered={data.turns.flatMap(turn => {
+            const index = indexes.get(turn.id);
+            if (!index?.backgroundWaiting) return [];
+            return [{
+              id: turn.id,
+              agent: data.kind === "group" ? knownNodes.get(index.root)?.agent_name : undefined,
+              count: index.runningBackground,
+              canStop: permissions.has("conversations.run") && turn.owner_id === data.viewer_id,
+              stopping: busy || turn.state === "stopping",
+            }];
+          })}
+          onStop={stopTurn}
           queued={!!localQueue || !!queueView?.items.length} />
         {queueOwner && serverQueue.error && <InlineAlert action={
           <button type="button" className="min-h-11 underline" onClick={() => void serverQueue.read().catch(() => {})}>
@@ -2231,7 +2290,7 @@ export function Conversation({
             agents={(data.agents ?? []).filter(agent => targets.includes(agent.id) || !blockedTargets([agent.id]))}
             people={[...new Map([...data.members, ...(data.shared_members ?? [])].map(member => [member.id, member])).values()].filter(member => member.id !== data.viewer_id)}
             onStop={() => {
-              if (current) void act(`/turns/${current.id}/cancellations`);
+              if (current) stopTurn(current.id);
             }}
           />
         </>)}

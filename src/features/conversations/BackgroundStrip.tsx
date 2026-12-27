@@ -25,14 +25,16 @@ export function backgroundItems(index: ExecutionIndex): BackgroundItem[] {
   return items.sort((a, b) => (a.step.sequence ?? Infinity) - (b.step.sequence ?? Infinity));
 }
 
-export function BackgroundStrip({ items, onOpen, queued }: {
+export function BackgroundStrip({ items, answered, onOpen, onStop, queued }: {
   items: readonly BackgroundItem[];
+  answered: readonly { id: string; agent: string | undefined; count: number; canStop: boolean; stopping: boolean }[];
   onOpen: ExecutionNavigate;
+  onStop: (id: string) => void;
   queued: boolean;
 }) {
   const id = useId();
   const [open, setOpen] = useState(false);
-  if (!items.length) return null;
+  if (!items.length && !answered.length) return null;
   const agents = items.filter(item => item.step.kind === "subagent").length;
   const commands = items.filter(item => item.step.kind === "background_command");
   const running = commands.filter(item => item.step.state === "running").length;
@@ -44,7 +46,18 @@ export function BackgroundStrip({ items, onOpen, queued }: {
   ].filter(Boolean).join(" · ");
   return <section data-execution-background className={"mx-auto mb-2 w-full min-w-0 max-w-4xl overflow-auto rounded-lg border bg-card/80 " +
     (queued ? "max-h-[min(30dvh,calc(45dvh-5.5rem))]" : "max-h-[30dvh]")}>
-    <button type="button" aria-expanded={open} aria-controls={id}
+    {answered.map(({ id, agent, count, canStop, stopping }) => <div key={id}
+      className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 px-2 text-xs">
+      <span role="status" className="min-w-0 [overflow-wrap:anywhere]">
+        {agent && <>{agent} · </>}
+        {commonText(count === 1 ? "conversations:execAnsweredBackgroundOne" : "conversations:execAnsweredBackground", { count })}
+      </span>
+      {canStop && <button type="button" disabled={stopping} onClick={() => onStop(id)}
+        className="min-h-11 rounded-md px-2 font-medium hover:bg-muted focus-visible:ring-2 disabled:opacity-50">
+        {t("execEndBackground")}
+      </button>}
+    </div>)}
+    {items.length > 0 && <><button type="button" aria-expanded={open} aria-controls={id}
       className="flex min-h-11 w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-start text-xs hover:bg-muted focus-visible:ring-2"
       onClick={() => setOpen(!open)}>
       <ChevronRight aria-hidden className={"size-4 shrink-0 " + (open ? "rotate-90" : "")} />
@@ -58,6 +71,6 @@ export function BackgroundStrip({ items, onOpen, queued }: {
           <ExecutionStatus state={step.state} />
         </button>
       </li>)}
-    </ul>
+    </ul></>}
   </section>;
 }

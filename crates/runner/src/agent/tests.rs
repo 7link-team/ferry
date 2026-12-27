@@ -124,6 +124,7 @@ pub(super) fn request(runtime: Runtime) -> Request {
         timezone: None,
         write_workdir: false,
         native_questions: false,
+        claude_background: None,
     }
 }
 
@@ -2364,6 +2365,240 @@ fn claude_fixture() -> (protocol::Protocol, Vec<Event>) {
         events.extend(step.events);
     }
     (p, events)
+}
+
+#[test]
+fn claude_background_recordings() {
+    for (recording, results, tasks, output_tokens, final_state) in [
+        (
+            include_str!("fixtures/claude-cmd-ok.jsonl"),
+            2,
+            1,
+            390,
+            "finished",
+        ),
+        (
+            include_str!("fixtures/claude-cmd-fail.jsonl"),
+            2,
+            1,
+            471,
+            "failed",
+        ),
+        (
+            include_str!("fixtures/claude-cmd-late.jsonl"),
+            2,
+            1,
+            459,
+            "finished",
+        ),
+        (
+            include_str!("fixtures/claude-two.jsonl"),
+            3,
+            2,
+            562,
+            "finished",
+        ),
+        (
+            include_str!("fixtures/claude-sub-ok.jsonl"),
+            2,
+            1,
+            596,
+            "finished",
+        ),
+    ] {
+        let mut req = request(Runtime::Claude);
+        req.claude_background = Some(ferry_protocol::agent::ClaudeBackground::Human);
+        let mut driver = protocol::Protocol::new(req, "recording".into());
+        driver.receive(json!({"type":"control_response","response":{"request_id":"initialize","subtype":"success"}})).unwrap();
+        let mut seen_results = 0;
+        let mut states = std::collections::HashMap::new();
+        let mut text = std::collections::HashSet::new();
+        for line in recording.lines() {
+            let row: Value = serde_json::from_str(line).unwrap();
+            let frame = row["v"].clone();
+            let step = driver.receive(frame.clone()).unwrap();
+            if frame["type"] == "result" && frame["parent_tool_use_id"].is_null() {
+                seen_results += 1;
+                assert_eq!(
+                    step.done,
+                    (seen_results == results).then_some(Outcome::Completed)
+                );
+            }
+            for event in step.events {
+                let event = serde_json::to_value(event).unwrap();
+                if event["type"] == "tool" && !event["background"].is_null() {
+                    assert_eq!(event["state"], "finished");
+                    states.insert(
+                        event["item_id"].as_str().unwrap().to_owned(),
+                        event["background"]["state"].clone(),
+                    );
+                }
+                if event["type"] == "text" && event["parent_item_id"].is_null() {
+                    text.insert(event["item_id"].as_str().unwrap().to_owned());
+                }
+            }
+        }
+        assert_eq!(seen_results, results);
+        assert_eq!(states.len(), tasks);
+        assert!(
+            states
+                .values()
+                .all(|state| state.as_str() == Some(final_state))
+        );
+        assert!(text.len() >= results);
+        assert_eq!(driver.usage().unwrap().output_tokens, output_tokens);
+    }
+}
+
+#[test]
+fn claude_background_unattended_deadline_starts_once_at_first_result() {
+    use ferry_protocol::agent::ClaudeBackground;
+    let mut req = request(Runtime::Claude);
+    req.claude_background = Some(ClaudeBackground::Unattended);
+    let mut driver = protocol::Protocol::new(req, "deadline".into());
+    driver.receive(json!({"type":"control_response","response":{"request_id":"initialize","subtype":"success"}})).unwrap();
+    let mut first_deadline = None;
+    for line in include_str!("fixtures/claude-two.jsonl").lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let frame = &row["v"];
+        let step = driver.receive(frame.clone()).unwrap();
+        match frame["result_index"].as_u64() {
+            Some(0) => {
+                let deadline = driver.claude_background_deadline.unwrap();
+                let remaining = deadline - tokio::time::Instant::now();
+                assert!(remaining <= Duration::from_secs(600));
+                assert!(remaining > Duration::from_secs(599));
+                first_deadline = Some(deadline);
+                assert!(step.done.is_none());
+                assert!(!driver.answered_and_waiting());
+                let duplicate = driver.receive(frame.clone()).unwrap();
+                assert!(duplicate.events.is_empty());
+                assert_eq!(driver.usage().unwrap().output_tokens, 355);
+            }
+            Some(1) => {
+                assert_eq!(driver.claude_background_deadline, first_deadline);
+                assert!(step.done.is_none());
+            }
+            Some(2) => assert_eq!(step.done, Some(Outcome::Completed)),
+            _ => {}
+        }
+    }
+    assert!(first_deadline.is_some());
+}
+
+fn background_runtime() -> Command {
+    let mut command = Command::new("node");
+    command.arg("-e").arg(r#"
+        const fs = require('node:fs');
+        const lines = require('node:readline').createInterface({input: process.stdin});
+        const frames = fs.readFileSync(process.argv[1], 'utf8').trim().split(/\r?\n/)
+            .map(line => JSON.parse(line).v);
+        function send(value) { console.log(JSON.stringify(value)); }
+        let inputs = 0;
+        lines.on('line', line => {
+            const input = JSON.parse(line);
+            if (++inputs === 1) {
+                send({type: 'control_response', response: {request_id: 'initialize', subtype: 'success'}});
+            } else if (inputs === 2) {
+                while (frames.length) {
+                    const frame = frames.shift();
+                    send(frame);
+                    if (frame.type === 'result') break;
+                }
+            } else if (input.type === 'user' && input.message.content === 'continue') {
+                frames.forEach(send);
+                lines.close();
+                process.stdin.pause();
+            }
+        });
+    "#).arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/agent/fixtures/claude-cmd-late.jsonl"));
+    command
+}
+
+async fn run_background_process(stop_after_answer: bool) {
+    use ferry_protocol::agent::{Background, BackgroundState, ClaudeBackground};
+    let mut req = request(Runtime::Claude);
+    req.claude_background = Some(ClaudeBackground::Human);
+    let (events, mut received) = mpsc::channel(32);
+    let (input, inputs) = mpsc::channel(2);
+    let (stop, cancel) = watch::channel(false);
+    let task = tokio::spawn(run_command(
+        req,
+        background_runtime(),
+        events,
+        inputs,
+        cancel,
+    ));
+    let mut answers = Vec::new();
+    let mut terminal = None;
+    let mut waiting = false;
+    let mut finished = false;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while let Some(event) = received.recv().await {
+            match event {
+                Event::Text {
+                    item_id,
+                    parent_item_id: None,
+                    ..
+                } => answers.push(item_id),
+                Event::BackgroundWaiting {
+                    waiting: true,
+                    count: 1,
+                } if !waiting => {
+                    waiting = true;
+                    assert!(!task.is_finished());
+                    if stop_after_answer {
+                        stop.send(true).unwrap();
+                    } else {
+                        input
+                            .send(Input::Steer {
+                                text: "continue".into(),
+                            })
+                            .await
+                            .unwrap();
+                    }
+                }
+                Event::Tool {
+                    background: Some(Background { state }),
+                    ..
+                } => terminal = Some(state),
+                Event::Finished { outcome, usage, .. } => {
+                    finished = true;
+                    assert_eq!(outcome, Outcome::Completed);
+                    assert_eq!(answers.len(), if stop_after_answer { 1 } else { 2 });
+                    assert_eq!(
+                        usage.unwrap().output_tokens,
+                        if stop_after_answer { 185 } else { 459 }
+                    );
+                    assert_eq!(
+                        terminal,
+                        Some(if stop_after_answer {
+                            BackgroundState::Stopped
+                        } else {
+                            BackgroundState::Finished
+                        })
+                    );
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(waiting && finished);
+        assert_eq!(task.await.unwrap().unwrap(), Outcome::Completed);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn claude_background_process_accepts_steer_and_reads_follow_up() {
+    run_background_process(false).await;
+}
+
+#[tokio::test]
+async fn claude_background_process_stop_keeps_answer_and_settles_task() {
+    run_background_process(true).await;
 }
 
 fn claude_partials_driver() -> protocol::Protocol {

@@ -18,7 +18,10 @@ use crate::{
 use axum::http::StatusCode;
 use ferry_protocol::resources::{ResourcePolicy, allows, byte_limit};
 use ferry_protocol::{
-    agent::{Binding, Event, FailureCause, Input, Outcome, Permission, Request, Runtime},
+    agent::{
+        Binding, ClaudeBackground, Event, FailureCause, Input, Outcome, Permission, Request,
+        Runtime,
+    },
     sandbox::{Asset, Item, Paired},
 };
 use serde_json::{Map, Value, json};
@@ -517,6 +520,7 @@ impl Session<'_> {
         let mut tasks: JoinSet<(String, Value, String)> = JoinSet::new();
         let mut pending_result = None;
         let mut texts: Vec<(String, String)> = Vec::new();
+        let mut answered = None;
         let mut session = None;
         let mut outcome = None;
         let mut failure: Option<ApiError> = None;
@@ -566,7 +570,7 @@ impl Session<'_> {
                 },
                 result = &mut running => {
                     while let Ok(event) = events.try_recv() {
-                        self.observe(event, &mut texts, &mut session, &mut outcome);
+                        self.observe(event, &mut texts, &mut answered, &mut session, &mut outcome);
                     }
                     if let Err(error) = result {
                         failure.get_or_insert(error);
@@ -595,7 +599,7 @@ impl Session<'_> {
                         // Read-only CLIs never ask; an unattended node cannot answer.
                         fail!(failed("workflow.agentApproval"));
                     }
-                    self.observe(event, &mut texts, &mut session, &mut outcome);
+                    self.observe(event, &mut texts, &mut answered, &mut session, &mut outcome);
                 },
                 _ = &mut deadline, if failure.is_none() => fail!(ApiError::localized(
                     StatusCode::GATEWAY_TIMEOUT,
@@ -638,11 +642,14 @@ impl Session<'_> {
             }
             _ => return Err(turn_failed(self.cause)),
         }
-        let text = texts
-            .into_iter()
-            .rev()
-            .map(|(_, text)| text)
-            .find(|text| !text.trim().is_empty())
+        let text = answered
+            .or_else(|| {
+                texts
+                    .into_iter()
+                    .rev()
+                    .map(|(_, text)| text)
+                    .find(|text| !text.trim().is_empty())
+            })
             .unwrap_or_default();
         Ok(Answer { text, session })
     }
@@ -672,6 +679,7 @@ impl Session<'_> {
         &mut self,
         event: Event,
         texts: &mut Vec<(String, String)>,
+        answered: &mut Option<String>,
         session: &mut Option<String>,
         outcome: &mut Option<Outcome>,
     ) {
@@ -695,6 +703,24 @@ impl Session<'_> {
             Event::Session { native_session_id } => {
                 self.log.event("model_session_ready", json!({}));
                 *session = Some(native_session_id);
+            }
+            Event::BackgroundWaiting { waiting: true, .. } if answered.is_none() => {
+                // The workflow's structured reply belongs to its prompt. The
+                // CLI can answer again when it receives a background notification.
+                *answered = texts
+                    .iter()
+                    .rev()
+                    .find_map(|(_, text)| (!text.trim().is_empty()).then(|| text.clone()));
+            }
+            Event::Tool {
+                item_id,
+                background: Some(background),
+                ..
+            } => {
+                self.log.event(
+                    "model_background_task",
+                    json!({"item_id":item_id,"state":background.state}),
+                );
             }
             Event::Finished {
                 outcome: value,
@@ -1095,6 +1121,7 @@ async fn on_runner(
             .push("agent", format!("time zone {zone}{caveat}").as_bytes());
     }
     let request = |prompt: String, native_session_id: Option<String>| Request {
+        claude_background: (runtime == Runtime::Claude).then_some(ClaudeBackground::Unattended),
         binding: Some(binding.clone()),
         runtime: runtime,
         cwd: directory.clone(),

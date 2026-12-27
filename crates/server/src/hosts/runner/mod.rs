@@ -101,6 +101,7 @@ struct Live {
     /// Takes `agent::Input::Steer` for a running turn.
     supports_agent_steer: bool,
     supports_native_questions: bool,
+    supports_claude_background: bool,
     supports_agent_reconnect: bool,
     supports_agent_worktree: bool,
     supports_agent_worktree_recycle: bool,

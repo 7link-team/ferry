@@ -38,7 +38,7 @@ export function LanguageSwitcher({ floating = false, showLabel = false, preserve
             className={`h-11 gap-1.5 rounded-md px-2 has-[>svg]:px-2 text-foreground transition-colors hover:bg-accent hover:text-accent-foreground ${showLabel ? "max-w-full" : "max-sm:size-11 max-sm:p-0 max-sm:has-[>svg]:px-0"}`}
           >
             <Globe aria-hidden="true" className="size-4 shrink-0" />
-            <span className={`${showLabel ? "inline" : "hidden sm:inline"} max-w-[100px] truncate text-sm font-medium`} lang={locale}>
+            <span data-header-label className={`${showLabel ? "inline" : "hidden sm:inline"} max-w-[100px] truncate text-sm font-medium`} lang={locale}>
               {localeNames[locale]}
             </span>
           </Button>

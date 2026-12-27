@@ -364,6 +364,27 @@ it("lets users pause or abandon without selecting anything or typing an answer",
   expect(host.textContent).toContain(conversationText("questionOwnerOnly"));
 });
 
+it.each([false, true])("locates an inbox approval by opaque request without deciding it (earlier page: %s)", async earlier => {
+  const previous = location.href;
+  const request = 'a:b"]';
+  const row = conversation([turn("10", { decisions: { first: createWorkflow, [request]: createWorkflow } })], [chat("9", "user", "10")]);
+  const latest = earlier ? conversation([], [chat("20", "user", null)], { has_earlier: true }) : row;
+  const api = vi.spyOn(apiModule, "api").mockImplementation(async path => {
+    if (/\/(events|live)\?|\/runs$/.test(path)) return { items: [], next: 0, has_more: false } as never;
+    return structuredClone(path.endsWith("/earlier?before=20") ? row : latest) as never;
+  });
+  try {
+    history.replaceState({}, "", "?" + new URLSearchParams({ inbox: "turn:10:" + request }));
+    await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
+    expect(document.activeElement?.getAttribute("data-pending-decision")).toBe(request);
+    expect(location.search).toBe("");
+    expect(api.mock.calls.filter(([path]) => path.includes("/earlier?"))).toHaveLength(earlier ? 1 : 0);
+    expect(api.mock.calls.some(([path]) => path.endsWith("/decisions"))).toBe(false);
+  } finally {
+    history.replaceState({}, "", previous);
+  }
+});
+
 it("shows a waiting approval inline with a readable summary even before any reply text", async () => {
   const row = conversation([turn("10", { decisions: { "req-1": createWorkflow } })], [chat("9", "user", "10")]);
   const decided: unknown[] = [];

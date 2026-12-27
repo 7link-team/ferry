@@ -243,48 +243,46 @@ async fn hold_sampled(
         },
         (None, None) => anyhow::bail!("没有可用的注册信息。"),
     };
-    send(
-        &mut socket,
-        &wire::Hello {
-            supports_agent_worktree_search: protected,
-            supports_agent_worktree: protected,
-            supports_agent_worktree_recycle: protected,
-            supports_agent_worktree_evidence: protected,
-            installation_id: installation.as_ref().map(|(_, id)| id.clone()),
-            version: wire::VERSION,
-            auth,
-            hostname,
-            ip_address: local_ip_address::local_ip()
-                .ok()
-                .filter(|address| !address.is_loopback() && !address.is_unspecified())
-                .map(|address| address.to_string())
-                .unwrap_or_default(),
-            os,
-            arch,
-            agent_version: env!("CARGO_PKG_VERSION").to_owned(),
-            managed_updates: cfg.managed,
-            installation_scope: if cfg.managed {
-                cfg.installation_scope.clone()
-            } else {
-                Some("foreground".into())
-            },
-            supports_monitor: true,
-            supports_agent: true,
-            supports_agent_probe: true,
-            supports_forward: true,
-            supports_timezone: true,
-            supports_process_timezone: true,
-            supports_resource_policy: true,
-            timezone: crate::timezone::detected(),
-            supports_agent_steer: true,
-            supports_native_questions: true,
-            supports_agent_reconnect: true,
-            supports_native_sessions: true,
-            supports_agent_tree: true,
-            supports_cluster: cluster.supported(),
+    let hello = wire::Hello {
+        supports_agent_worktree_search: protected,
+        supports_agent_worktree: protected,
+        supports_agent_worktree_recycle: protected,
+        supports_agent_worktree_evidence: protected,
+        installation_id: installation.as_ref().map(|(_, id)| id.clone()),
+        version: wire::VERSION,
+        auth,
+        hostname,
+        ip_address: local_ip_address::local_ip()
+            .ok()
+            .filter(|address| !address.is_loopback() && !address.is_unspecified())
+            .map(|address| address.to_string())
+            .unwrap_or_default(),
+        os,
+        arch,
+        agent_version: env!("CARGO_PKG_VERSION").to_owned(),
+        managed_updates: cfg.managed,
+        installation_scope: if cfg.managed {
+            cfg.installation_scope.clone()
+        } else {
+            Some("foreground".into())
         },
-    )
-    .await?;
+        supports_monitor: true,
+        supports_agent: true,
+        supports_agent_probe: true,
+        supports_forward: true,
+        supports_timezone: true,
+        supports_process_timezone: true,
+        supports_resource_policy: true,
+        timezone: crate::timezone::detected(),
+        supports_agent_steer: true,
+        supports_native_questions: true,
+        supports_claude_background: true,
+        supports_agent_reconnect: true,
+        supports_native_sessions: true,
+        supports_agent_tree: true,
+        supports_cluster: cluster.supported(),
+    };
+    send(&mut socket, &hello).await?;
 
     let (host_id, heartbeat_seconds, metrics_seconds) = match next_frame(&mut socket).await? {
         wire::Control::Welcome {

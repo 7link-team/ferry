@@ -1,6 +1,8 @@
 use super::*;
 use crate::state::WakeKind;
-use ferry_protocol::agent::{Event, FailureCause, Input, Outcome, Permission, Request};
+use ferry_protocol::agent::{
+    ClaudeBackground, Event, FailureCause, Input, Outcome, Permission, Request,
+};
 use std::time::Duration;
 use tokio::{
     sync::{mpsc, watch},
@@ -1714,8 +1716,9 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
         return super::api::execute(s, row, c, owner, stop).await;
     }
     let prepare = async {
-        let post_only = super::relay::delegation(&s.db, row.id)
-            .await?
+        let delegation = super::relay::delegation(&s.db, row.id).await?;
+        let post_only = delegation
+            .as_ref()
             .is_some_and(|grant| grant.mode == "post_only");
         let scope = actor(&s, &row, &c).await?;
         let agent = available(&s.db, &scope, c.agent_id.into()).await?;
@@ -1839,18 +1842,20 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
             return Err(invalid());
         }
         let runtime = config.runtime.cli()?;
-        let mut native_questions = runtime == ferry_protocol::agent::Runtime::Claude
+        let claude = runtime == ferry_protocol::agent::Runtime::Claude;
+        let human_candidate = row.owner_id > 0 && row.purpose == "message";
+        let mut native_questions = claude
             && config.permission == Permission::OnRequest
             && !post_only
-            && row.owner_id > 0
-            && row.purpose == "message"
+            && human_candidate
             && crate::hosts::runner::supports_native_questions(&s, config.host_id).await;
-        if native_questions {
+        let mut human_started = false;
+        if claude && human_candidate && (delegation.is_none() || native_questions) {
             let message_id = crate::entities::ai_chat_turns::Entity::find_by_id(row.id)
                 .one(&s.db)
                 .await?
                 .map_or(row.id, |link| link.message_id);
-            native_questions = crate::entities::ai_chat_messages::Entity::find_by_id(message_id)
+            human_started = crate::entities::ai_chat_messages::Entity::find_by_id(message_id)
                 .one(&s.db)
                 .await?
                 .is_some_and(|message| {
@@ -1858,12 +1863,18 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                         && message.role == "user"
                         && message.owner_id > 0
                 });
+            native_questions &= human_started;
         }
         Ok((
             channel,
             files,
             config.host_id,
             Request {
+                claude_background: claude.then_some(if human_started && delegation.is_none() {
+                    ClaudeBackground::Human
+                } else {
+                    ClaudeBackground::Unattended
+                }),
                 resource_policy: Some(resources),
                 binding: Some(binding),
                 runtime,
@@ -1932,6 +1943,7 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut outcome = None;
     let mut failure = String::new();
+    let mut answered_waiting = false;
     let mut stopping = false;
     let mut received = 0usize;
     let mut platform_calls = 0usize;
@@ -2075,8 +2087,14 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                 }
                 continue;
             }
+            if let Event::BackgroundWaiting { waiting, .. } = &event {
+                answered_waiting = *waiting;
+            }
             if let Event::Finished { outcome: value, cause, resets_at, .. } = &event {
                 outcome = Some(*value);
+                if *value == Outcome::Completed && answered_waiting && failure == "conversations.interrupted" {
+                    failure.clear();
+                }
                 if *value == Outcome::Failed && failure.is_empty()
                     && let Some(message) = cli_failure(*cause, *resets_at)
                 {
@@ -2382,6 +2400,66 @@ mod write_tests {
     }
 
     #[tokio::test]
+    async fn claude_background_events_and_follow_up_share_the_turn_history() {
+        use ferry_protocol::agent::{Background, BackgroundState};
+        let (_dir, s, id) = seeded().await;
+        let turn = sent(&s, id, "background task").await;
+        let (row, _, owner) = claim(&s, turn).await.unwrap().unwrap();
+        let update = |state| Event::Tool {
+            item_id: "command".into(),
+            name: "Bash".into(),
+            state: "finished".into(),
+            background: Some(Background { state }),
+            input: None,
+            parent_item_id: None,
+            output: None,
+            duration_ms: None,
+        };
+        let frames = [
+            Event::Session {
+                native_session_id: "fixture".into(),
+            },
+            update(BackgroundState::Running),
+            delta("First answer", None),
+            Event::BackgroundWaiting {
+                waiting: true,
+                count: 1,
+            },
+            update(BackgroundState::Finished),
+            Event::Text {
+                item_id: "follow-up".into(),
+                text: "Follow-up answer".into(),
+                replace: true,
+                parent_item_id: None,
+            },
+            Event::Finished {
+                outcome: Outcome::Completed,
+                usage: None,
+                cause: None,
+                resets_at: None,
+            },
+        ];
+        for frame in &frames {
+            append(&s, &row, &owner, frame.clone()).await.unwrap();
+        }
+        finish(&s, &row, &owner, Some(Outcome::Completed), "", true)
+            .await
+            .unwrap();
+        let stored = history(&s, &row).await;
+        assert_eq!(
+            stored,
+            frames.iter().map(|frame| json!(frame)).collect::<Vec<_>>()
+        );
+        let row = turns::Entity::find_by_id(row.id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.state, "completed");
+        assert!(row.error.is_empty());
+    }
+
+    #[tokio::test]
     #[ignore = "requires CONVERSATION_WORKTREES=1"]
     async fn p2_worktree_text_tail_releases_at_block_end_before_tool() {
         let (_dir, s, id) = seeded().await;
@@ -2440,6 +2518,7 @@ mod write_tests {
             name: "Read".into(),
             input: None,
             state: "running".into(),
+            background: None,
             duration_ms: None,
             output: None,
             parent_item_id: None,
@@ -2539,6 +2618,7 @@ mod write_tests {
                 state: "done".into(),
                 input: None,
                 output: None,
+                background: None,
                 duration_ms: None,
             },
             delta("old", None),

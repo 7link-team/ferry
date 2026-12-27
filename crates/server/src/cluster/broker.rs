@@ -1517,6 +1517,7 @@ mod tests {
             timezone: None,
             write_workdir: false,
             native_questions: false,
+            claude_background: None,
         };
         let payload=r#"{"resource_policy":POLICY,"binding":null,"runtime":"codex","cwd":"/project","prompt":"hello","model":null,"native_session_id":null,"permission":"on_request","timeout_seconds":60,"platform_tools":false}"#.replace("POLICY",policy);
         assert_eq!(

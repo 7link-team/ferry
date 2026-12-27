@@ -74,6 +74,7 @@ async fn connect_runner(
         timezone: "Asia/Tokyo".into(),
         supports_agent_steer: false,
         supports_native_questions: false,
+        supports_claude_background: false,
         supports_agent_worktree: false,
         supports_agent_worktree_recycle: false,
         supports_agent_worktree_evidence: false,

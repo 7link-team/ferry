@@ -185,6 +185,7 @@ impl Protocol {
                                     _ => "running",
                                 }
                                 .into(),
+                                background: None,
                                 duration_ms: None,
                                 output: acp_output(&update["content"]),
                                 parent_item_id: None,
