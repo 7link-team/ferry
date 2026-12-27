@@ -14,6 +14,8 @@ import { randomUUID } from "../../shared/uuid";
 import { IdentityAvatar, type AvatarValue } from "../../shared/ui/identity-avatar";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type SetStateAction } from "react";
 import { addEarlier, beforeMessage, readEarlier, withEarlier, type EarlierPages } from "./history-pages";
+import { forgetPlaces, readPlace, type ReadingPlace, type ReadingScope } from "./reading-place";
+import { useReadingPlace } from "./use-reading-place";
 import { MessageSearch, type SearchHit } from "./MessageSearch";
 import { api, ApiError, errorText } from "../../shared/api/api";
 import { turnHasMoreEvents, useLive } from "./use-live";
@@ -161,6 +163,7 @@ interface ConversationData {
   turns: Turn[];
   /** Older messages exist before the returned page. */
   has_earlier?: boolean;
+  last_read_id?: string;
   version: number;
   owner_id: string;
   members_version: string;
@@ -202,6 +205,12 @@ const runUrl = (view: { root: string; node: string } | undefined) => {
 };
 const fetchConversation = (endpoint: string, init?: RequestInit) =>
   api<ConversationData>(endpoint, init).then(row => normalizeRoom(row));
+const needsReadingHistory = (room: ConversationData, place?: ReadingPlace) => {
+  const oldest = room.messages[0]?.id;
+  if (!oldest || !room.has_earlier) return false;
+  if (place) return !place.following && beforeMessage(place.messageId, oldest);
+  return !!room.last_read_id && beforeMessage(room.last_read_id, oldest);
+};
 type Event = LiveEvent;
 export interface ConversationSnapshot {
   id: string;
@@ -294,6 +303,7 @@ function CopyMessage({ text }: { text: string }) {
 export function Conversation({
   workspace,
   id,
+  account,
   permissions,
   headerActions,
   initialDraft,
@@ -309,6 +319,7 @@ export function Conversation({
 }: {
   workspace: string;
   id: string;
+  account?: string | undefined;
   permissions: Set<string>;
   headerActions?: ReactNode;
   initialDraft?: ConversationDraft | undefined;
@@ -352,7 +363,6 @@ export function Conversation({
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   // Runs of platform notices fold into one quiet line until opened.
   const [openNotices, setOpenNotices] = useState<ReadonlySet<string>>(new Set());
-  const prepended = useRef<{ id?: string | undefined; top: number; height: number; scrollTop: number }>(undefined);
   const earlierRequest = useRef<AbortController>(undefined);
   const autoEarlier = useRef<string>(undefined);
   const displayed = useRef(data);
@@ -363,7 +373,6 @@ export function Conversation({
     return () => {
       earlierRequest.current?.abort();
       earlierRequest.current = undefined;
-      prepended.current = undefined;
       autoEarlier.current = undefined;
     };
   }, [endpoint]);
@@ -454,7 +463,6 @@ export function Conversation({
     setDestination(undefined);
     setLoadingEarlier(false);
   }, [endpoint]);
-  const [newBelow, setNewBelow] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [outgoing, setOutgoing] = useState<OutgoingMessage[]>([]);
@@ -469,11 +477,13 @@ export function Conversation({
     });
   }, [data, outgoing]);
   const cursor = useRef(restored?.cursor ?? 0);
+  const eventSequence = events.at(-1)?.sequence ?? 0;
   // The last conversation snapshot applied, so an unchanged poll renders nothing.
   const applied = useRef("");
   useEffect(() => {
-    onSnapshotChange?.(data ? { id, data, events, cursor: cursor.current } : undefined);
-  }, [id, data, events, onSnapshotChange]);
+    // The network cursor can be ahead while text waits for its render batch.
+    onSnapshotChange?.(data ? { id, data, events, cursor: eventSequence } : undefined);
+  }, [id, data, events, eventSequence, onSnapshotChange]);
   // A private message typed while a reply runs is sent once that reply finishes.
   const [queue, setQueue] = useState<{ after: string; state: "waiting" | "paused" }>();
   const queueSent = useRef("");
@@ -542,13 +552,19 @@ export function Conversation({
   useEffect(() => {
     if (data) onPendingChange?.(id, attention.count);
   }, [id, data, attention.count, onPendingChange]);
-  const scroll = useRef<HTMLDivElement>(null);
-  const follow = useRef(true);
-  const followPaused = useRef(false);
-  const stopExecutionFollow = () => {
-    followPaused.current = true;
-    follow.current = false;
-  };
+  const viewer = account ?? data?.viewer_id;
+  const scope = useMemo<ReadingScope | undefined>(() => viewer ? [viewer, workspace, id] : undefined,
+    [viewer, workspace, id]);
+  const place = useMemo(() => scope && readPlace(scope), [scope]);
+  const [openingComplete, setOpeningComplete] = useState(false);
+  const ready = !!data && (openingComplete || !needsReadingHistory(data, place));
+  const unread = data?.messages.find(message => message.unread && !message.thread_id)?.id;
+  const mainFeed = activity === "allMessages";
+  const last = data?.messages.at(-1);
+  const reading = useReadingPlace(scope, place, unread, ready, mainFeed,
+    `${last?.id ?? ""}/${last?.prompt.length ?? 0}/${eventSequence}/${data?.turns.length ?? 0}/${outgoing.length}`);
+  const { scroll, follow, following } = reading;
+  const stopExecutionFollow = reading.pause;
   const executionCache = useMemo(() => createExecutionViewCache(), [endpoint, data?.viewer_id]);
   const completeTurns = useMemo(() => new Set<string>(), [executionCache]);
   const executionOpen = useExecutionOpen(data ? executionOpenKey(data.viewer_id, endpoint) : undefined);
@@ -557,7 +573,7 @@ export function Conversation({
   const lastMessage = data?.messages.at(-1)?.id;
   const executing = !!data?.turns.some((turn) => active(turn.state));
   useEffect(() => {
-    if (!lastMessage || activity !== "allMessages" || thread)
+    if (!ready || !lastMessage || !mainFeed || thread || !following)
       return;
     const mark = () => {
       if (
@@ -583,14 +599,11 @@ export function Conversation({
     mark();
     window.addEventListener("focus", mark);
     document.addEventListener("visibilitychange", mark);
-    const node = scroll.current;
-    node?.addEventListener("scroll", mark);
     return () => {
       window.removeEventListener("focus", mark);
       document.removeEventListener("visibilitychange", mark);
-      node?.removeEventListener("scroll", mark);
     };
-  }, [lastMessage, endpoint, activity, thread, onRead]);
+  }, [lastMessage, endpoint, mainFeed, thread, onRead, ready, following]);
   type HistoryPage = { messages: ChatMessage[]; turns: Turn[]; has_earlier: boolean };
   const fetchEarlier = async (room: ConversationData, before: string, signal: AbortSignal) => {
     const page = await api<HistoryPage>(endpoint + "/earlier?before=" + encodeURIComponent(before), { signal });
@@ -605,6 +618,7 @@ export function Conversation({
       const revision = decisionRevision.current;
       const row = await fetchConversation(endpoint, { signal });
       if (signal.aborted) return;
+      const storedPlace = scope ? place : readPlace([row.viewer_id, workspace, id]);
       if (row.kind === "private" && row.owner_id === row.viewer_id && permissions.has("conversations.run")) {
         void serverQueue.read(signal).catch(() => {});
       }
@@ -616,6 +630,22 @@ export function Conversation({
       const last = previous?.id === row.id ? previous.messages.at(-1)?.id : undefined;
       const before = row.messages[0]?.id;
       let bridge: EarlierPages<ChatMessage, Turn> | undefined;
+      if (!openingComplete && before && needsReadingHistory(row, storedPlace)) {
+        const target = storedPlace?.messageId ?? row.last_read_id!;
+        try {
+          const result = await readEarlier(before, signal,
+            (cursor, signal) => fetchEarlier(row, cursor, signal),
+            oldest => beforeMessage(target, oldest),
+          );
+          if (!result || signal.aborted) return;
+          earlier.current = result.pages;
+        } catch (cause) {
+          if (signal.aborted) return;
+          if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) throw cause;
+          // The newest page still gives a usable place if older history fails.
+          toast.error(errorText(cause));
+        }
+      }
       if (last && before && beforeMessage(last, before) && row.has_earlier) {
         const result = await readEarlier(before, signal,
           (cursor, signal) => fetchEarlier(row, cursor, signal),
@@ -628,6 +658,7 @@ export function Conversation({
       applied.current = snapshot;
       const contiguous = withEarlier(row, bridge);
       setRawData((current) => withEarlier(contiguous, earlier.current, current?.id === row.id ? current : undefined));
+      setOpeningComplete(true);
     },
     onEvents: (fresh) => setEvents((old) => [...old, ...fresh]),
     onReset: () => {
@@ -635,11 +666,11 @@ export function Conversation({
       completeTurns.clear();
       setEvents([]);
     },
-    onLost: () => {
+    onLost: status => {
+      if (status === 404 && viewer) forgetPlaces(([a, w, c]) => a === viewer && w === workspace && c === id);
       earlierRequest.current?.abort();
       earlierRequest.current = undefined;
       autoEarlier.current = undefined;
-      prepended.current = undefined;
       displayed.current = undefined;
       setLoadingEarlier(false);
       setDestination(undefined);
@@ -742,7 +773,7 @@ export function Conversation({
   // reload, share and the phone's back button all work.
   const [runView, setRunView] = useState(readRunView);
   const [runTarget, setRunTarget] = useState<ExecutionTarget>();
-  const runAnchor = useRef<{ top: number; focus: HTMLElement | null }>(undefined);
+  const runAnchor = useRef<{ focus: HTMLElement | null }>(undefined);
   useEffect(() => {
     const sync = () => {
       setRunTarget(undefined);
@@ -755,7 +786,6 @@ export function Conversation({
     const anchor = runAnchor.current;
     if (runView || !anchor) return;
     runAnchor.current = undefined;
-    if (scroll.current) scroll.current.scrollTop = anchor.top;
     if (anchor.focus?.isConnected) anchor.focus.focus({ preventScroll: true });
     else scroll.current?.focus({ preventScroll: true });
   }, [runView]);
@@ -766,7 +796,6 @@ export function Conversation({
     if (runView) history.replaceState(history.state, "", runUrl(view));
     else {
       runAnchor.current = {
-        top: scroll.current?.scrollTop ?? 0,
         focus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
       };
       stopExecutionFollow();
@@ -791,24 +820,6 @@ export function Conversation({
   useEffect(() => {
     applied.current = "";
   }, [endpoint]);
-  const messageVersion = data?.messages
-    .map((message) => `${message.id}:${message.prompt.length}`)
-    .join(",");
-  useLayoutEffect(() => {
-    const node = scroll.current;
-    const anchor = prepended.current;
-    if (anchor && node) {
-      prepended.current = undefined;
-      const row = anchor.id && node.querySelector<HTMLElement>('[data-message-id="' + anchor.id + '"]');
-      node.scrollTop = row
-        ? node.scrollTop + row.getBoundingClientRect().top - anchor.top
-        : anchor.scrollTop + node.scrollHeight - anchor.height;
-      return;
-    }
-    if (follow.current && scroll.current)
-      scroll.current.scrollTop = scroll.current.scrollHeight;
-    else if (data?.messages.length) setNewBelow(true);
-  }, [messageVersion, data?.turns.length, events.length, outgoing.length]);
   const loadHistory = async (hit?: SearchHit) => {
     const room = displayed.current;
     if (!room || earlierFor.current !== endpoint || (!hit && earlierRequest.current)) return;
@@ -833,18 +844,6 @@ export function Conversation({
         if (result.stalled) autoEarlier.current = result.stalled;
         const fetched = result.pages;
         if (fetched) {
-          const node = scroll.current;
-          if (node && fetched.messages.length) {
-            const top = node.getBoundingClientRect().top;
-            const row = Array.from(node.querySelectorAll<HTMLElement>("[data-message-id]"))
-              .find((message) => message.getBoundingClientRect().bottom > top);
-            prepended.current = {
-              id: row?.dataset.messageId,
-              top: row?.getBoundingClientRect().top ?? top,
-              height: node.scrollHeight,
-              scrollTop: node.scrollTop,
-            };
-          }
           earlier.current = addEarlier(earlier.current, {
             messages: fetched.messages, turns: fetched.turns, has_earlier: fetched.hasEarlier,
           });
@@ -858,7 +857,7 @@ export function Conversation({
         toast.error(t("searchUnavailable"));
         return;
       }
-      follow.current = false;
+      reading.pause();
       setActivity("allMessages");
       if (hit.thread_id) setOpenThread(hit.thread_id);
       else if (message.role === "notice") {
@@ -879,7 +878,7 @@ export function Conversation({
   useEffect(() => {
     const node = scroll.current;
     const cursor = data?.messages[0]?.id;
-    if (!node || activity !== "allMessages" || thread || destination ||
+    if (!ready || !node || activity !== "allMessages" || thread || destination ||
         !cursor || !data?.has_earlier || loadingEarlier || autoEarlier.current === cursor) return;
     const fill = () => {
       if (autoEarlier.current !== cursor && node.clientHeight > 0 && node.scrollHeight <= node.clientHeight) {
@@ -891,7 +890,7 @@ export function Conversation({
     const observer = new ResizeObserver(fill);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [endpoint, data, activity, thread, destination, loadingEarlier]);
+  }, [endpoint, data, activity, thread, destination, loadingEarlier, ready]);
 
   const [inboxTarget, clearInboxTarget] = useQueryValue("inbox", "");
   const inboxPage = useRef("");
@@ -929,14 +928,14 @@ export function Conversation({
       }
       return;
     }
-    follow.current = false;
+    reading.pause();
     target.tabIndex = -1;
     target.focus({ preventScroll: true });
     target.scrollIntoView?.({ block: "center" });
+    reading.recordPosition();
     clearInboxTarget("");
   }, [inboxTarget, clearInboxTarget, data, activity, searchOpen, openThread, runView, loadingEarlier]);
 
-  const loaded = !!data;
   useEffect(() => {
     if (!destination || !data) return;
     const { id, thread_id } = destination;
@@ -952,21 +951,13 @@ export function Conversation({
         return;
       }
       node.scrollIntoView?.({ block: "center" });
+      if (!thread_id) reading.recordPosition();
       node.tabIndex = -1;
       node.focus({ preventScroll: true });
       node.animate?.([{ boxShadow: "inset 0 0 0 3px var(--primary)" }, { boxShadow: "inset 0 0 0 3px transparent" }], 1800);
     });
     return () => cancelAnimationFrame(frame);
   }, [destination, data]);
-  useEffect(() => {
-    const node = scroll.current;
-    if (!node || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      if (follow.current) node.scrollTop = node.scrollHeight;
-    });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [loaded]);
   const current = data?.turns.find(
     (turn) => active(turn.state) && turn.owner_id === data.viewer_id,
   );
@@ -1124,7 +1115,7 @@ export function Conversation({
           queueClient.current = undefined;
           clearComposer();
         }
-        follow.current = true;
+        reading.resume();
         return true;
       } catch (cause) {
         setError(errorText(cause));
@@ -1168,7 +1159,8 @@ export function Conversation({
     }
     const message = { client_id: randomUUID(), prompt, attachments: files, reply_to: replyTo || undefined, agents: sendTargets, mentions: sendMentions };
     if (draftSend) clearComposer();
-    follow.current = true;
+    // Whoever sends wants to see it arrive, wherever they were reading.
+    reading.resume();
     return deliver(message);
   }
   async function recoverInterruptedConversation() {
@@ -1220,6 +1212,7 @@ export function Conversation({
     setError("");
     try {
       await api(endpoint, { method: "DELETE" });
+      if (viewer) forgetPlaces(([a, w, c]) => a === viewer && w === workspace && c === id);
       setConfirmDelete(false);
       onDeleted?.();
     } catch (cause) {
@@ -1319,7 +1312,7 @@ export function Conversation({
       setBusy(false);
     }
   }
-  if (!data) return <>
+  if (!data || !ready) return <>
     <div className="flex shrink-0 items-center gap-2 border-b px-2 py-1 md:hidden">{navigationAction}<div data-header-bar data-compact="" className="ml-auto flex min-w-0 flex-nowrap items-center gap-1">{appActions}</div></div>
     {connection ? <p role="alert">{connection}</p> : <LoadingSkeleton variant="form" />}
   </>;
@@ -1519,6 +1512,7 @@ export function Conversation({
         activity={turnItems}
         files={turnFiles}
         onJumpToTurn={turnId => {
+          reading.pause();
           setActivity("allMessages");
           requestAnimationFrame(() => [...(scroll.current?.querySelectorAll("[data-turn-id]") ?? [])]
             .find(node => node.getAttribute("data-turn-id") === turnId)
@@ -1594,20 +1588,30 @@ export function Conversation({
       )}
       <div
         ref={scroll}
-        onScroll={() => {
-          const node = scroll.current!;
-          if (followPaused.current) return;
-          follow.current =
-            node.scrollHeight - node.scrollTop - node.clientHeight < 80;
-          if (follow.current) setNewBelow(false);
+        onScroll={reading.onScroll}
+        onWheel={event => { if (event.deltaY < 0 && event.currentTarget.scrollTop > 0) reading.pause(); }}
+        onKeyDown={event => {
+          if (event.target !== event.currentTarget) return;
+          if (event.key === "End") {
+            event.preventDefault();
+            reading.resume();
+          } else if (event.currentTarget.scrollTop > 0 &&
+                     (["ArrowUp", "PageUp", "Home"].includes(event.key) || (event.key === " " && event.shiftKey))) {
+            // Native keyboard scrolling can keep animating after a later End.
+            // Apply the upward step immediately and record where it lands.
+            event.preventDefault();
+            const node = event.currentTarget;
+            const distance = event.key === "Home" ? node.scrollTop
+              : event.key === "ArrowUp" ? 40 : Math.max(40, node.clientHeight - 40);
+            node.scrollTop = Math.max(0, node.scrollTop - distance);
+            reading.onScroll();
+          }
         }}
-        onWheel={() => { followPaused.current = false; }}
-        onTouchMove={() => { followPaused.current = false; }}
-        tabIndex={-1}
+        tabIndex={0}
         className="conversation-feed min-h-0 flex-1 overflow-auto overscroll-contain [overflow-anchor:none] px-2 pb-6 pt-3 motion-reduce:[&_svg]:animate-none [&_[data-run-tree]_button]:min-h-11 [&_[data-run-done]]:min-h-11 [&_[data-run-node]_.tabular-nums]:inline sm:px-6"
         aria-label={t("messages")}
       >
-        <div className={`mx-auto w-full max-w-4xl ${!data.turns.length && !data.messages.length ? "flex min-h-full flex-col" : ""}`}>
+        <div ref={reading.content} className={`mx-auto w-full max-w-4xl ${!data.turns.length && !data.messages.length ? "flex min-h-full flex-col" : "flow-root"}`}>
           {activity !== "allMessages" &&
             (activity === "pending"
               ? !attention.count
@@ -1668,7 +1672,7 @@ export function Conversation({
                 if (run.length >= QUIET_NOTICES && !openNotices.has(run.first)) {
                   if (run.first !== m.id) return null;
                   return (
-                    <button key={m.id} type="button" data-conversation-notices={run.length}
+                    <button key={m.id} type="button" data-message-id={m.id} data-conversation-notices={run.length}
                       className="mx-auto my-2 block max-w-xl rounded-2xl border border-dashed bg-card/70 px-3 py-1 text-center text-xs text-muted-foreground hover:bg-card"
                       onClick={() => setOpenNotices((old) => new Set(old).add(run.first))}>
                       {commonText("conversations:quietNotices", { count: run.length, last: entries[index + run.length - 1]?.message?.prompt ?? "" })}
@@ -1744,6 +1748,7 @@ export function Conversation({
                   )}
                   <article
                     data-message-id={m?.id}
+                    data-retracted-message={m?.retracted_at ? "" : undefined}
                     data-turn-id={m?.role === "user" ? undefined : turn?.id}
                     data-own-message={own || undefined}
                     data-pressed={(m && pressed === m.id) || undefined}
@@ -1813,7 +1818,7 @@ export function Conversation({
                                   ?.prompt || t("retracted")}
                               </button>
                             )}
-                            <CollapsibleMessage><p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
+                            <CollapsibleMessage expandForReading={place?.messageId === m.id && !place.following}><p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
                               {m.prompt}
                             </p></CollapsibleMessage>
                             {!!m.targets.length && (
@@ -1863,7 +1868,9 @@ export function Conversation({
                             data-agent-text
                             className="min-w-0 text-sm leading-relaxed break-words"
                           >
-                            <ConversationMessage streaming={!!turn && active(turn.state) && turn.state !== "waiting"} endpoint={endpoint}>
+                            <ConversationMessage streaming={!!turn && active(turn.state) && turn.state !== "waiting"}
+                              expandForReading={following && reply.id === lastMessage ||
+                                (place?.messageId === reply.id && !place.following)} endpoint={endpoint}>
                               {reply.prompt}
                             </ConversationMessage>
                           </div>
@@ -2150,23 +2157,15 @@ export function Conversation({
           ))}
         </div>
       </div>
-      {newBelow && (
+      {mainFeed && !following && (
         <Button
           variant="secondary"
           size="sm"
-          className="shrink-0 self-center shadow-sm"
-          onClick={() => {
-            followPaused.current = false;
-            follow.current = true;
-            setNewBelow(false);
-            scroll.current?.scrollTo({
-              top: scroll.current.scrollHeight,
-              behavior: "smooth",
-            });
-          }}
+          className="min-h-11 shrink-0 self-center shadow-sm"
+          onClick={() => { reading.resume(); scroll.current?.focus({ preventScroll: true }); }}
         >
           <ArrowDown className="size-3.5" />
-          {t("latestMessages")}
+          {t(reading.newBelow ? "newMessagesBelow" : "latestMessages")}
         </Button>
       )}
       {data.state === "archived" && (

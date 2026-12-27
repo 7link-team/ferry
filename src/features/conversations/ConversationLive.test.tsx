@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { Conversation } from "./Conversation";
+import { Conversation, type ConversationSnapshot } from "./Conversation";
 import * as apiModule from "../../shared/api/api";
 import { conversationText } from "./resource-config";
 
@@ -52,6 +52,30 @@ const runNode = (id: string, extra: Record<string, unknown> = {}) => ({
   current: null, waiting: null, steps: 1, started_at: 0, updated_at: 0, steer: false, ...extra,
 });
 const permissions = new Set(["conversations.read", "conversations.run"]);
+
+it("snapshots only rendered events while a text batch is waiting", async () => {
+  vi.useFakeTimers();
+  try {
+    let stream!: EventTarget;
+    vi.stubGlobal("EventSource", class extends EventTarget {
+      constructor() { super(); stream = this; }
+      close() {}
+    });
+    serve(() => row("running"), () => ({ items: [] }));
+    const first = vi.fn();
+    await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} onSnapshotChange={first} />));
+    await act(async () => stream.dispatchEvent(new MessageEvent("events", {
+      data: JSON.stringify({ items: events.slice(0, 1), next: 1, has_more: false }),
+    })));
+    const saved = vi.fn<(snapshot: ConversationSnapshot | undefined) => void>();
+    await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} onSnapshotChange={saved} />));
+    expect(saved.mock.lastCall?.[0]).toMatchObject({ events: [], cursor: 0 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+    expect(saved.mock.lastCall?.[0]).toMatchObject({ events: events.slice(0, 1), cursor: 1 });
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it.each(["completed", "running"])("V4 keeps a %s turn partial while its terminal page is in flight", async state => {
   vi.useFakeTimers();
@@ -279,7 +303,8 @@ it("follows new steps only while the reader is at the bottom", async () => {
     await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
     const feed = host.querySelector(".conversation-feed") as HTMLDivElement;
     let top = 0;
-    Object.defineProperty(feed, "scrollHeight", { configurable: true, get: () => 2000 });
+    let height = 2000;
+    Object.defineProperty(feed, "scrollHeight", { configurable: true, get: () => height });
     Object.defineProperty(feed, "clientHeight", { configurable: true, get: () => 500 });
     Object.defineProperty(feed, "scrollTop", { configurable: true, get: () => top, set: (value: number) => { top = value; } });
     // Reading further up: new steps do not move the view.
@@ -291,9 +316,10 @@ it("follows new steps only while the reader is at the bottom", async () => {
     // At the bottom: new steps keep the latest in view.
     top = 1500;
     await act(async () => { feed.dispatchEvent(new Event("scroll")); });
+    height = 2200;
     current = [...current, { sequence: 4, turn_id: "10", event: { type: "tool", item_id: "y", name: "Bash", state: "running", input: { command: "pwd" } } }];
     await act(async () => { await vi.advanceTimersByTimeAsync(600); });
-    expect(top).toBe(2000);
+    expect(top).toBe(1700);
   } finally {
     vi.useRealTimers();
   }

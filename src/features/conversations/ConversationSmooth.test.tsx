@@ -145,6 +145,25 @@ it("cancelling the queue keeps the draft and sends nothing", async () => {
   expect(textarea().value).toBe("maybe later");
 });
 
+it("returns to the end when someone reading further up sends a message", async () => {
+  row = conversation("private", [turn("10", "completed")]);
+  await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
+  const feed = host.querySelector(".conversation-feed") as HTMLDivElement;
+  let top = 1500;
+  Object.defineProperties(feed, {
+    scrollHeight: { get: () => 2000 }, clientHeight: { get: () => 500 },
+    scrollTop: { get: () => top, set: (value: number) => { top = value; } },
+  });
+  await act(async () => { feed.dispatchEvent(new Event("scroll")); });
+  top = 100;
+  await act(async () => { feed.dispatchEvent(new Event("scroll")); });
+  await type("my answer");
+  expect(top).toBe(100);
+  await submit();
+  expect(posts).toHaveLength(1);
+  expect(top).toBe(1500);
+});
+
 it("group chats still send immediately while an agent replies", async () => {
   row = conversation("group", [turn("10", "running")]);
   await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
@@ -243,7 +262,7 @@ it.each(["unmount", "lost", "new search"])("cancels pending earlier history on %
   expect(host.querySelector('[data-message-id="30"]')).toBeNull();
 });
 
-it("loads older pages until the feed is filled and keeps the visible message in place", async () => {
+it("loads older pages until the feed is filled and keeps following the end", async () => {
   const watchers = new Map<Element, Set<() => void>>();
   vi.stubGlobal("ResizeObserver", class {
     target?: Element;
@@ -268,17 +287,19 @@ it("loads older pages until the feed is filled and keeps the visible message in 
   Object.defineProperties(feed, {
     clientHeight: { get: () => 201 },
     scrollHeight: { get: () => messages().length * 100 },
+    scrollTop: { get: () => top, set: (next: number) => { top = Math.max(0, Math.min(next, feed.scrollHeight - feed.clientHeight)); } },
   });
+  let top = 0;
   const measure = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
     const top = this === feed ? 0 : messages().indexOf(this) * 100 - feed.scrollTop;
     return { top, bottom: top + 100 } as DOMRect;
   });
   try {
     await act(async () => {
-      [...(watchers.get(feed) ?? [])][0]?.();
+      for (const notify of watchers.get(feed) ?? []) notify();
     });
     expect(messages().map((message) => message.getAttribute("data-message-id"))).toEqual(["20", "30", "40"]);
-    expect(feed.scrollTop).toBe(200);
+    expect(feed.scrollTop).toBe(feed.scrollHeight - feed.clientHeight);
   } finally {
     measure.mockRestore();
   }

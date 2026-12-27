@@ -230,12 +230,32 @@ it("stops at the first hole and shares one paginated repair across repeated push
   const stream = await mount();
   const finish = hold(mock);
   await act(async () => { stream.send(page(1, 3, 4)); stream.send(page(4)); });
+  await advance(20);
   expect(received).toEqual([1]);
   expect(mock).toHaveBeenCalledTimes(2);
   expect(mock.mock.calls[1]![0]).toMatch(/events\?after=1$/);
   mock.mockResolvedValueOnce(page(3, 4) as never);
   await finish({ ...page(2), has_more: true });
   expect(mock.mock.calls[2]![0]).toMatch(/events\?after=2$/);
+  expect(received).toEqual([1, 2, 3, 4]);
+});
+
+it("batches same-frame text, throttles the next batch, and flushes its final words on finish", async () => {
+  mockLive({ nodes: [running], revision: "a" });
+  const stream = await mount();
+  await act(async () => { stream.send(page(1)); stream.send(page(2)); });
+  expect(received).toEqual([]);
+  expect(cursor.current).toBe(2);
+  await advance(20);
+  expect(received).toEqual([1, 2]);
+  await act(async () => stream.send(page(3)));
+  await advance(40);
+  expect(received).toEqual([1, 2]);
+  const finished = page(4);
+  finished.items[0]!.event.type = "finished";
+  await act(async () => stream.send(finished));
+  expect(received).toEqual([1, 2, 3, 4]);
+  await advance(120);
   expect(received).toEqual([1, 2, 3, 4]);
 });
 

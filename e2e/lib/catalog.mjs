@@ -42,6 +42,7 @@ export const BY_NAME = {
   'agents/test-conversation-compat.mjs': given,
   'agents/test-conversation-load.mjs': 'requires an isolated machine for SQLite load measurement',
   'agents/test-conversation-queue-ui.mjs': 'browser acceptance with independent Q7, Q14, Q16, Q18 and Q20 parts',
+  'agents/test-conversation-continuity-ui.mjs': 'A17 browser acceptance for reading position, stream following and responsive layouts',
   'agents/test-execution-view-ui.mjs': 'browser acceptance with independent V2, V3, V5 and V7 parts',
   'account/test-account-otp.mjs': outdated,
   'agents/test-agent-platform-tools.mjs': outdated,

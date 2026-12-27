@@ -123,7 +123,12 @@ export function ConversationMarkdown({ children, endpoint, sourceLines = false }
 
 /** Keep deliverable cards reachable even when the accompanying answer is folded. */
 /** Memoized: an unchanged message is not re-parsed when the conversation polls. */
-export const ConversationMessage = memo(function ConversationMessage({ children, endpoint, streaming }: { children: string; endpoint: string; streaming: boolean }) {
+export const ConversationMessage = memo(function ConversationMessage({ children, endpoint, streaming, expandForReading = false }: {
+  children: string;
+  endpoint: string;
+  streaming: boolean;
+  expandForReading?: boolean;
+}) {
   const reports: { name: string; href: string }[] = [];
   const prefix = `/api${endpoint}/files/`;
   const text = children.replace(/\[([^\]\n]+\.md)\]\(([^)\s]+)\)/gi, (original, name: string, href: string) => {
@@ -131,5 +136,5 @@ export const ConversationMessage = memo(function ConversationMessage({ children,
     if (!reports.some(item => item.href === href)) reports.push({name,href});
     return "";
   });
-  return <><CollapsibleMessage streaming={streaming}><ConversationMarkdown endpoint={endpoint}>{text}</ConversationMarkdown></CollapsibleMessage>{reports.map(report => <ConversationReport key={report.href} {...report} renderContent={value => <ConversationMarkdown endpoint={endpoint}>{value}</ConversationMarkdown>} />)}</>;
+  return <><CollapsibleMessage streaming={streaming} expandForReading={expandForReading}><ConversationMarkdown endpoint={endpoint}>{text}</ConversationMarkdown></CollapsibleMessage>{reports.map(report => <ConversationReport key={report.href} {...report} renderContent={value => <ConversationMarkdown endpoint={endpoint}>{value}</ConversationMarkdown>} />)}</>;
 });

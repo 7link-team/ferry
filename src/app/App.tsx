@@ -8,6 +8,7 @@ import { IdentityAvatar } from "../shared/ui/identity-avatar";
 import { installIntegrationCatalog, type IntegrationManifest } from "../features/workflows/integrations";
 import { TypedValueList } from "./pages/TypedValueList";
 import { ConversationsWorkspace, type ConversationsSession } from "./pages/ConversationsWorkspace";
+import { forgetPlaces } from "../features/conversations/reading-place";
 import { cn } from "cn";
 import { AppHeader } from "./AppHeader";
 import { ClientConnection } from "./ClientConnection";
@@ -178,7 +179,12 @@ export function App() {
       </div>
     );
 
-  const signedOut = () => { setIdentity(undefined); navigateToLogin(false); reload(); };
+  const signedOut = () => {
+    if (identity) forgetPlaces(([account]) => account === identity.user.id);
+    setIdentity(undefined);
+    navigateToLogin(false);
+    reload();
+  };
   if (!identity?.workspaces) return <><AppearanceActions floating /><Entry onReady={reload} error={error} /></>;
   if (setupRequired && !deferredSetup)
     return <><AppearanceActions floating /><Entry signedIn initialize onReady={() => { setDeferredSetup(true); reload(); }} error={error} /></>;
@@ -393,7 +399,7 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
         after: g.key === "conversations" && inbox?.items?.length ? inboxBadge : undefined,
       })) }} actions={appActions} />
 
-      {item.resource === "conversations" ? <ConversationsWorkspace key={current.id} workspace={current.id} permissions={permissions} form={formConfig} session={conversationSession} inboxBadge={inboxBadge} appActions={<><ClientConnection />{appActions}</>} /> : <div className="grid min-h-0 min-w-0 grid-cols-1 md:grid-cols-[180px_minmax(0,1fr)]">
+      {item.resource === "conversations" ? <ConversationsWorkspace key={current.id} account={identity.user.id} workspace={current.id} permissions={permissions} form={formConfig} session={conversationSession} inboxBadge={inboxBadge} appActions={<><ClientConnection />{appActions}</>} /> : <div className="grid min-h-0 min-w-0 grid-cols-1 md:grid-cols-[180px_minmax(0,1fr)]">
         <nav
           data-menu
           className="hidden flex-col gap-0.5 overflow-y-auto border-r border-sidebar-border bg-sidebar text-sidebar-foreground p-3 md:flex"

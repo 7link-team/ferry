@@ -981,6 +981,14 @@
     "메시지 복사됨",
     "Mesej disalin"
   ],
+  "newMessagesBelow": [
+    "New messages below",
+    "下方有新消息",
+    "下方有新訊息",
+    "下に新着メッセージ",
+    "아래에 새 메시지",
+    "Mesej baharu di bawah"
+  ],
   "latestMessages": [
     "Latest messages",
     "回到最新消息",

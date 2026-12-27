@@ -29,6 +29,7 @@ import {
   type ConversationSnapshot,
 } from "../../features/conversations/Conversation";
 import { conversationText as t } from "../../features/conversations/resource-config";
+import { forgetPlaces } from "../../features/conversations/reading-place";
 import { InlineAlert } from "../../shared/ui/inline-alert";
 import { usePhone } from "../../shared/ui/use-phone";
 import { SharedConversation, type Share } from "../../features/conversations/SharedChannels";
@@ -62,6 +63,7 @@ export interface ConversationsSession {
   drafts: Map<string, ConversationDraft>;
 }
 export function ConversationsWorkspace({
+  account,
   workspace,
   permissions,
   form,
@@ -69,6 +71,7 @@ export function ConversationsWorkspace({
   inboxBadge,
   appActions,
 }: {
+  account?: string;
   workspace: string;
   permissions: Set<string>;
   form: FormConfig<AnyRow> | undefined;
@@ -171,6 +174,10 @@ export function ConversationsWorkspace({
           ).values(),
         ];
         const total = results[0]?.total ?? 0;
+        if (account && !query && rows.length === total) {
+          const available = new Set(rows.map(row => row.id));
+          forgetPlaces(([a, w, c]) => a === account && w === workspace && !available.has(c));
+        }
         session.list = { rows, total, query, pages };
         setRows(rows);
         setTotal(total);
@@ -425,6 +432,7 @@ export function ConversationsWorkspace({
         ) : selected ? (
           <Conversation
             key={`${workspace}/${selected}`}
+            account={account}
             workspace={workspace}
             id={selected}
             permissions={permissions}

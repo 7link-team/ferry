@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MutableRefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
 import { ApiError, api, errorText } from "../../shared/api/api";
 import { canResumeSession } from "../../shared/api/session";
 import { watchPageResume } from "../../shared/api/use-auto-refresh";
@@ -14,14 +14,14 @@ export const READ_LIMIT = 30000;
 const RUNNING = ["queued", "running", "stopping"];
 
 export interface LiveOptions {
-  /** The last event sequence already applied; advanced by this hook. */
+  /** The last contiguous event sequence received, including text waiting to render. */
   cursor: MutableRefObject<number>;
   /** Re-reads the conversation; on the first poll and whenever the revision changes. */
   load: (signal: AbortSignal) => Promise<void>;
   onEvents: (fresh: LiveEvent[]) => void;
   onReset: () => void;
   /** The conversation is gone or no longer visible. */
-  onLost: () => void;
+  onLost: (status: number) => void;
 }
 interface EventPage {
   items: LiveEvent[];
@@ -62,6 +62,31 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
   const [history, setHistory] = useState({ endpoint, pending: true });
   const latest = useRef(options);
   latest.current = options;
+  const rendering = useRef<{ started: number; delay: number }>({ started: 0, delay: 100 });
+  useLayoutEffect(() => {
+    const batch = rendering.current;
+    if (batch.started) {
+      const started = batch.started;
+      batch.started = 0;
+      // Layout effects run before paint. Include the browser's work to show
+      // the update when measuring how soon it can afford the next batch.
+      let painted: number | undefined;
+      let settled: number | undefined;
+      const frame = requestAnimationFrame(() => {
+        painted = requestAnimationFrame(() => {
+          // Include the follow-up layout caused by asynchronous size observers.
+          settled = requestAnimationFrame(() => {
+            batch.delay = Math.max(100, 3 * (performance.now() - started));
+          });
+        });
+      });
+      return () => {
+        cancelAnimationFrame(frame);
+        if (painted !== undefined) cancelAnimationFrame(painted);
+        if (settled !== undefined) cancelAnimationFrame(settled);
+      };
+    }
+  });
   useEffect(() => {
     let historyPending = true;
     setHistory({ endpoint, pending: true });
@@ -86,6 +111,51 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
     let fillThrough = 0;
     let revision: string | undefined | null = null;
     let shown = "[]";
+    let text: LiveEvent[] = [];
+    let renderTimer: ReturnType<typeof setTimeout> | undefined;
+    let frame: number | undefined;
+    let renderedAt = -Infinity;
+
+    function clearRender() {
+      clearTimeout(renderTimer);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      renderTimer = frame = undefined;
+    }
+    function renderText() {
+      renderTimer = frame = undefined;
+      const wait = renderedAt + rendering.current.delay - performance.now();
+      if (wait > 0) renderTimer = setTimeout(requestFrame, wait);
+      else flush();
+    }
+    function requestFrame() {
+      renderTimer = undefined;
+      frame = requestAnimationFrame(renderText);
+    }
+    function flush() {
+      clearRender();
+      if (!text.length) return;
+      const batch = text;
+      text = [];
+      rendering.current.started = renderedAt = performance.now();
+      latest.current.onEvents(batch);
+    }
+    function publish(fresh: LiveEvent[], streamText: boolean) {
+      if (!fresh.length) return;
+      // HTTP reconciliation and state changes (including finished) publish the
+      // whole contiguous prefix immediately.
+      if (!streamText || fresh.some(item => item.event.type !== "text")) {
+        const batch = [...text, ...fresh];
+        text = [];
+        clearRender();
+        latest.current.onEvents(batch);
+        return;
+      }
+      text.push(...fresh);
+      if (renderTimer !== undefined || frame !== undefined) return;
+      const wait = renderedAt + rendering.current.delay - performance.now();
+      if (wait > 0) renderTimer = setTimeout(requestFrame, wait);
+      else requestFrame();
+    }
 
     function cancelReads() {
       controller.abort();
@@ -113,14 +183,16 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
         shown = "[]";
         setNodes([]);
         setTruncated(false);
-        latest.current.onLost();
+        clearRender();
+        text = [];
+        latest.current.onLost(cause.status);
       }
       setConnection(errorText(cause));
     }
 
     // Only the contiguous prefix counts. A page's next can be stale or beyond a hole.
-    function take(items: LiveEvent[], next: number) {
-      const { cursor, onEvents } = latest.current;
+    function take(items: LiveEvent[], next: number, streamText = false) {
+      const { cursor } = latest.current;
       const fresh: LiveEvent[] = [];
       for (const item of items) {
         if (item.sequence <= cursor.current) continue;
@@ -128,7 +200,7 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
         cursor.current = item.sequence;
         fresh.push(item);
       }
-      if (fresh.length) onEvents(fresh);
+      publish(fresh, streamText);
       if (next > cursor.current) {
         paging(true);
         fillThrough = Math.max(fillThrough, next);
@@ -194,6 +266,7 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
         }
         setTruncated(!!live.truncated);
         if (live.revision !== revision) {
+          flush();
           await latest.current.load(signal);
           if (signal.aborted) return;
           revision = live.revision;
@@ -228,6 +301,7 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
       recovering = false;
       const dropped = () => {
         if (stream !== source) return;
+        flush();
         close();
         recovering = true;
         void refresh();
@@ -259,6 +333,8 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
           streamed = true;
           backoff = 1000;
           if (page.reset) {
+            clearRender();
+            text = [];
             cancelReads();
             revision = null;
             latest.current.cursor.current = 0;
@@ -270,7 +346,7 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
           if (!reading) schedule();
         } else if (page.reset) return;
         if (page.has_more) paging(true);
-        const fresh = take(page.items, page.next);
+        const fresh = take(page.items, page.next, true);
         // The stream sends its next page while has_more is true. Only a gap needs an HTTP fill.
         if (!page.has_more && !filling && latest.current.cursor.current >= page.next) paging(false);
         if (tools === undefined && fresh.some(item => item.event.type !== "text")) {
@@ -284,13 +360,14 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
       if (!stream && !recovering) connect();
       void refresh();
     };
-    const hide = () => { if (document.hidden) close(); };
+    const hide = () => { if (document.hidden) { flush(); close(); } };
     const stop = watchPageResume(resume);
     document.addEventListener("visibilitychange", hide);
     if (!document.hidden) resume();
     return () => {
       stop();
       document.removeEventListener("visibilitychange", hide);
+      clearRender();
       close();
     };
   }, [endpoint]);

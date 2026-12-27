@@ -1791,6 +1791,7 @@ const messages = <String,List<String>>{
 "conversations.nativeQuestionSubmitting": ["Sending your response","正在发送你的回复","正在傳送你的回覆","回答を送信中","답변 전송 중","Sedang menghantar jawapan anda"],
 "conversations.nav": ["Conversations","会话","會話","会話","대화","Perbualan"],
 "conversations.newConversation": ["New conversation","新建会话","新增會話","新しい会話","새 대화","Perbualan baharu"],
+"conversations.newMessagesBelow": ["New messages below","下方有新消息","下方有新訊息","下に新着メッセージ","아래에 새 메시지","Mesej baharu di bawah"],
 "conversations.noAgents": ["No Agents are available to you yet.","还没有可用的智能体。","還沒有可用的智慧體。","利用できるエージェントはまだありません。","아직 사용할 수 있는 에이전트가 없습니다.","Belum ada ejen yang tersedia untuk anda."],
 "conversations.noConversations": ["No conversations yet.","还没有会话。","尚無會話。","まだ会話がありません。","아직 대화가 없습니다.","Belum ada perbualan."],
 "conversations.noExecution": ["No executions yet","尚无执行","尚無執行","実行履歴なし","실행 기록 없음","Belum ada pelaksanaan"],

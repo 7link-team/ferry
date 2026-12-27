@@ -1,14 +1,21 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { Button } from "../../shared/ui/button";
 import { conversationText as t } from "./resource-config";
 
 /** Measure rendered content: tables and diagrams can be tall even with few words. */
-export function CollapsibleMessage({ children, streaming = false }: { children: ReactNode; streaming?: boolean }) {
+export function CollapsibleMessage({ children, streaming = false, expandForReading = false }: {
+  children: ReactNode;
+  streaming?: boolean;
+  expandForReading?: boolean;
+}) {
   const content = useRef<HTMLDivElement>(null);
   const [long, setLong] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(expandForReading);
   const id = useId();
+  useLayoutEffect(() => {
+    if (expandForReading) setExpanded(true);
+  }, [expandForReading]);
   useEffect(() => {
     const node = content.current;
     if (!node) return;
@@ -26,7 +33,9 @@ export function CollapsibleMessage({ children, streaming = false }: { children: 
     </div>
     {long && !streaming && <Button type="button" variant="ghost" className="mt-1 min-h-11 gap-1.5 px-2 text-primary" aria-expanded={expanded} aria-controls={id} onClick={(event) => {
       setExpanded(!expanded);
-      if (expanded) event.currentTarget.closest("article")?.scrollIntoView({ block: "start" });
+      if (expanded && !event.currentTarget.closest(".conversation-feed")) {
+        event.currentTarget.closest("article")?.scrollIntoView({ block: "start" });
+      }
     }}>{expanded ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}{t(expanded ? "collapseMessage" : "expandMessage")}</Button>}
   </div>;
 }
