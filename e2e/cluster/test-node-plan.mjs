@@ -98,7 +98,7 @@ const kill = async () => {
 };
 /** Asynchronous: the server above lives in this process and must go on answering. */
 const local = action => new Promise(done => {
-  const child = spawn(builtBinary('ferry-runner'), ['cluster', action, '--state-dir', state]);
+  const child = spawn(builtBinary('ferry-runner'), ['cluster', action, ...(action === 'status' ? ['--json'] : []), '--state-dir', state]);
   let stdout = '', stderr = '';
   child.stdout.on('data', data => { stdout += data; });
   child.stderr.on('data', data => { stderr += data; });

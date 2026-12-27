@@ -146,7 +146,7 @@ export async function machineLab(label) {
       assert.equal(result.status, 0, result.stderr);
     }
     stop() { this.must('sh', '-c', 'rm -f /args; pkill -x ferry || true; while pgrep -x ferry >/dev/null; do sleep 0.1; done'); }
-    status() { return JSON.parse(this.must('ferry', 'cluster', 'status')); }
+    status() { return JSON.parse(this.must('ferry', 'cluster', 'status', '--json')); }
     serverEnv() {
       return JSON.parse(this.must('docker', 'container', 'inspect', '--format', '{{json .Config.Env}}', 'ferry-cluster-ferry'));
     }

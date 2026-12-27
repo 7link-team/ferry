@@ -528,7 +528,10 @@ async fn a_joined_host_takes_files_before_it_takes_work() {
     assert_eq!(role.env["FERRY_CLUSTER_LINK"].0, "/run/ferry-database");
     assert_eq!(role.env["FERRY_CLUSTER_MEMBER"].0, "2");
     assert_eq!(role.env["FERRY_ARTIFACT_STORE"].0, "cluster");
-    assert!(role.files.is_empty() && !role.env.contains_key("FERRY_SETUP_TOKEN_FILE"));
+    // The master key and nothing the first host keeps to itself.
+    let files: Vec<_> = role.files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(files, ["/etc/ferry/master.key"]);
+    assert!(!role.env.contains_key("FERRY_SETUP_TOKEN_FILE"));
     assert!(
         role.env["FERRY_DATABASE_URL"]
             .0

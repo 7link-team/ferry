@@ -183,8 +183,7 @@ mod tests {
             ..Status::default()
         };
         let mut bytes = Vec::new();
-        let authority =
-            ferry_protocol::cluster::certificates::create_authority("private-cluster").unwrap();
+        let authority = ferry_protocol::cluster::certificates::create_authority("c-1").unwrap();
         let mut saved = crate::cluster::node_tests::node(
             &authority,
             "42",

@@ -150,7 +150,11 @@ async fn database() -> SocketAddr {
 
 async fn database_dial(peers: &Peers) -> anyhow::Result<channel::Stream> {
     let mut stream = peers.dial(Purpose::Database).await?;
-    let _ = super::super::join::write(&mut stream, &Some("test")).await;
+    let request = super::super::database::RouteRequest {
+        generation: Some("test".into()),
+        maintenance: false,
+    };
+    let _ = super::super::join::write(&mut stream, &request).await;
     let _ = stream.write_all(&[0, 0, 0, 9, 0, 3, 0, 0, 0]).await;
     Ok(stream)
 }
