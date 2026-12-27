@@ -22,6 +22,7 @@ import { RunTreeBlock } from "./RunTreeBlock";
 import { RunStatusBar } from "./RunStatusBar";
 import { RunThreadPanel } from "./RunThreadPanel";
 import { base } from "../../shared/api/resource";
+import { useQueryValue } from "../../shared/routing/url-state";
 import { AlertDialog, Dialog } from "radix-ui";
 import { toast } from "sonner";
 import {
@@ -654,6 +655,70 @@ export function Conversation({
     else if (data?.messages.length) setNewBelow(true);
   }, [messageVersion, data?.turns.length, events.length, outgoing.length]);
   const loaded = !!data;
+  const [inboxTarget, clearInboxTarget] = useQueryValue("inbox", "");
+  const inboxPage = useRef("");
+  async function loadEarlier() {
+    if (!data || loadingEarlier) return;
+    const oldest = data.messages[0]?.id;
+    if (!oldest) return;
+    setLoadingEarlier(true);
+    try {
+      const page = await api<{ messages: ChatMessage[]; turns: Turn[]; has_earlier: boolean }>(
+        `${endpoint}/earlier?before=${encodeURIComponent(oldest)}`,
+      );
+      // Map the page's Agent ids as the newest page was: against the raw room rows.
+      const agents = data.agents.map((agent) => agent.room_agent_id && agent.agent_id ? { ...agent, id: agent.agent_id } : agent);
+      const room = normalizeRoom({ ...data, agents, ...page });
+      earlier.current = addEarlier(earlier.current, { ...page, messages: room.messages, turns: room.turns });
+      prepended.current = scroll.current?.scrollHeight;
+      setData((old) => old && { ...old });
+    } catch (error) {
+      toast.error(errorText(error));
+    } finally {
+      setLoadingEarlier(false);
+    }
+  }
+  useEffect(() => {
+    if (!inboxTarget) { inboxPage.current = ""; return; }
+    if (!data || !scroll.current || loadingEarlier) return;
+    if (activity !== "allMessages" || searchOpen || search || openThread || runView) {
+      setActivity("allMessages");
+      setSearchOpen(false);
+      setSearch("");
+      setOpenThread("");
+      setRunView(undefined);
+      return;
+    }
+    // Request IDs are opaque and only unique within a turn. Never interpolate
+    // them into selectors. Keep the target while earlier history is loaded.
+    const nodes = scroll.current.querySelectorAll<HTMLElement>("[data-inbox-target], [data-pending-decision], [data-ended-decision], [data-user-question]");
+    const target = [...nodes].find(node => {
+      if (node.dataset.inboxTarget) return node.dataset.inboxTarget === inboxTarget;
+      const turn = node.closest<HTMLElement>("[data-turn-id]")?.dataset.turnId;
+      const request = node.dataset.pendingDecision ?? node.dataset.endedDecision ?? node.dataset.userQuestion;
+      return inboxTarget === `turn:${turn}:${request}`;
+    });
+    if (!target) {
+      if (restored && !applied.current) return;
+      // Only finished turns may fall outside the latest page. Never issue the
+      // same history read twice if a page fails or doesn't move the cursor.
+      const turn = /^turn:(\d+):/.exec(inboxTarget)?.[1];
+      const before = data.messages[0]?.id;
+      const page = `${inboxTarget}/${before}`;
+      if (turn && before && data.has_earlier && !data.turns.some(row => row.id === turn) && inboxPage.current !== page) {
+        inboxPage.current = page;
+        void loadEarlier();
+      } else {
+        clearInboxTarget("");
+      }
+      return;
+    }
+    follow.current = false;
+    target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView?.({ block: "center" });
+    clearInboxTarget("");
+  }, [inboxTarget, clearInboxTarget, data, activity, searchOpen, search, openThread, runView, loadingEarlier]);
   useEffect(() => {
     const node = scroll.current;
     if (!node || typeof ResizeObserver === "undefined") return;
@@ -1228,26 +1293,7 @@ export function Conversation({
           )}
           {activity === "allMessages" && data.has_earlier && (
             <div className="flex justify-center py-2">
-              <Button type="button" variant="ghost" size="sm" disabled={loadingEarlier} onClick={async () => {
-                const oldest = data.messages[0]?.id;
-                if (!oldest) return;
-                setLoadingEarlier(true);
-                try {
-                  const page = await api<{ messages: ChatMessage[]; turns: Turn[]; has_earlier: boolean }>(
-                    `${endpoint}/earlier?before=${encodeURIComponent(oldest)}`,
-                  );
-                  // Map the page's Agent ids as the newest page was: against the raw room rows.
-                  const agents = data.agents.map((agent) => agent.room_agent_id && agent.agent_id ? { ...agent, id: agent.agent_id } : agent);
-                  const room = normalizeRoom({ ...data, agents, ...page });
-                  earlier.current = addEarlier(earlier.current, { ...page, messages: room.messages, turns: room.turns });
-                  prepended.current = scroll.current?.scrollHeight;
-                  setData((old) => old && { ...old });
-                } catch (error) {
-                  toast.error(errorText(error));
-                } finally {
-                  setLoadingEarlier(false);
-                }
-              }}>
+              <Button type="button" variant="ghost" size="sm" disabled={loadingEarlier} onClick={loadEarlier}>
                 {t(loadingEarlier ? "loadingEarlierMessages" : "loadEarlierMessages")}
               </Button>
             </div>
@@ -1707,7 +1753,7 @@ export function Conversation({
           {!search && (activity === "allMessages" || activity === "pending") && data.action_cards
             ?.filter(card => activity !== "pending" || card.state === "pending")
             .map(card => (
-              <section key={card.id} aria-label={t("actionCardCreateGroup")} className="my-3 min-w-0 space-y-2 rounded-lg border bg-card p-3 text-sm">
+              <section key={card.id} data-inbox-target={`card:${card.id}`} aria-label={t("actionCardCreateGroup")} className="my-3 min-w-0 space-y-2 rounded-lg border bg-card p-3 text-sm">
                 <h3 className="font-semibold">{t("actionCardCreateGroup")}</h3>
                 {card.title && <p className="[overflow-wrap:anywhere]">{card.title}</p>}
                 <p className="text-muted-foreground [overflow-wrap:anywhere]">{[...card.targets.map(agent => agent.name), ...card.members].join(", ")}</p>
@@ -1737,7 +1783,7 @@ export function Conversation({
                 `/reminders/${reminder.id}`, { operation, version: reminder.version }, undefined, "PATCH",
               );
               return (
-                <section key={reminder.id} className="my-3 min-w-0 space-y-2 rounded-lg border bg-card p-3 text-sm" aria-label={t("reminder")}>
+                <section key={reminder.id} data-inbox-target={`reminder:${reminder.id}`} className="my-3 min-w-0 space-y-2 rounded-lg border bg-card p-3 text-sm" aria-label={t("reminder")}>
                   <h3 className="font-semibold [overflow-wrap:anywhere]">{reminder.title}</h3>
                   <p className="text-muted-foreground">
                     {t(`reminderState.${reminder.state}`)} · {formatDate(reminder.due_at, timezone, "datetime", i18n.language)}

@@ -1,4 +1,6 @@
 import { WorkspaceTimezoneContext } from "../shared/timezone";
+import { useInbox } from "../features/conversations/use-inbox";
+import { InboxBadge, inboxTarget } from "../features/conversations/InboxBadge";
 import { useWaiting } from "../features/collaboration/use-waiting";
 import { ct as collaborationText } from "../features/collaboration/types";
 import { IdentityAvatar } from "../shared/ui/identity-avatar";
@@ -11,7 +13,7 @@ import { ClientConnection } from "./ClientConnection";
 import { MobileNavigation } from "./MobileNavigation";
 import { ChevronDown, ChevronRight, LogOut } from "lucide-react";
 import { LoadingSkeleton } from "../shared/ui/loading-skeleton";
-import { useCallback,useEffect,useMemo,useRef,useState } from "react";
+import { Fragment,useCallback,useEffect,useMemo,useRef,useState } from "react";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { Dashboard } from "../features/dashboard/Dashboard";
@@ -239,6 +241,11 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
   const permissions = useMemo(() => new Set<string>(JSON.parse(permissionKey)), [permissionKey]);
   // Work items waiting for this user: a badge on Collaboration and a toast as they arrive.
   const waiting = useWaiting(workspaceId, identity.user.id, permissions, item => navigate({ workspace: workspaceId, group: "collaboration", item: "overview", mode: "list" }, { view: "overview", item: item.id }));
+  const inbox = useInbox(workspaceId, identity.user.id, permissions);
+  const inboxBadge = <InboxBadge inbox={inbox} open={item => navigate(
+    { workspace: workspaceId, group: "conversations", item: "conversations", mode: "view", id: item.conversation_id },
+    { inbox: inboxTarget(item) },
+  )} />;
   const lists = useMemo(() => listConfigs(workspaceId, permissions, reload, undefined, preferences?.dictionaries), [workspaceId, permissions, reload, preferences]);
   const forms = useMemo(() => formConfigs(workspaceId, permissions), [workspaceId, permissions, nodeCatalogWorkspace]);
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
@@ -331,9 +338,8 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
     <div data-workspace-shell data-conversation-page={item.resource === "conversations" || undefined} data-conversation-open={(item.resource === "conversations" && !!route.id && route.mode === "view") || undefined} className="grid h-full min-h-0 min-w-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)_auto] max-md:overflow-hidden md:grid-rows-[auto_minmax(0,1fr)]">
       <AppHeader home={to(nav[0]!.key, nav[0]!.items[0]!.key)} navigation={
         <nav data-menu className="tab-row hidden min-w-0 max-w-full gap-1 overflow-x-auto md:flex" aria-label={t("app.modules")}>
-          {groups.map((g) => (
+          {groups.map((g) => <Fragment key={g.key}>
             <a
-              key={g.key}
               {...to(g.key, menuTarget(findGroup(g.key)!, g.items[0]!).key)}
               aria-current={g.key === group.key ? "page" : undefined}
               className={cn(
@@ -344,11 +350,12 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
               {g.label}
               {g.key === "collaboration" && waiting > 0 && <WaitingBadge count={waiting} />}
             </a>
-          ))}
+            {g.key === "conversations" && inboxBadge}
+          </Fragment>)}
         </nav>
       } actions={appActions} />
 
-      {item.resource === "conversations" ? <ConversationsWorkspace key={current.id} workspace={current.id} permissions={permissions} form={formConfig} session={conversationSession} appActions={<><ClientConnection />{appActions}</>} /> : <div className="grid min-h-0 min-w-0 grid-cols-1 md:grid-cols-[180px_minmax(0,1fr)]">
+      {item.resource === "conversations" ? <ConversationsWorkspace key={current.id} workspace={current.id} permissions={permissions} form={formConfig} session={conversationSession} inboxBadge={inboxBadge} appActions={<><ClientConnection />{appActions}</>} /> : <div className="grid min-h-0 min-w-0 grid-cols-1 md:grid-cols-[180px_minmax(0,1fr)]">
         <nav
           data-menu
           className="hidden flex-col gap-0.5 overflow-y-auto border-r border-sidebar-border bg-sidebar text-sidebar-foreground p-3 md:flex"
