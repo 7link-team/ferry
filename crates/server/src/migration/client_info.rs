@@ -90,7 +90,10 @@ mod tests {
     impl MigratorTrait for PreviousMigrator {
         fn migrations() -> Vec<Box<dyn MigrationTrait>> {
             let mut migrations = Migrator::migrations();
-            assert_eq!(migrations.pop().unwrap().name(), Migration.name());
+            // Later migrations stay: they do not depend on these columns.
+            let all = migrations.len();
+            migrations.retain(|migration| migration.name() != Migration.name());
+            assert_eq!(migrations.len() + 1, all);
             migrations
         }
     }
