@@ -51,7 +51,7 @@ fn resource(value: &str) -> Result<()> {
     }
 }
 fn directory(s: &AppState, workspace: Id, id: Id) -> std::path::PathBuf {
-    s.data_dir
+    crate::artifact_store::staging_root(&s.data_dir)
         .join("value-files")
         .join(workspace.to_string())
         .join(id.to_string())
@@ -70,14 +70,15 @@ async fn metadata(
     id: Id,
 ) -> Result<Metadata> {
     let path = directory(s, workspace, id).join("metadata.json");
-    crate::artifact_store::ArtifactStore::for_connection(s, conn)
-        .await?
-        .download_file(
+    let backend = crate::artifact_store::ArtifactStore::for_connection(s, conn).await?;
+    backend
+        .download_file_on(
+            Some(conn),
             &format!("value-files/{workspace}/{id}/metadata.json"),
             &path,
         )
         .await
-        .map_err(|_| ApiError::missing())?;
+        .map_err(|error| backend.object_error(error))?;
     let bytes = tokio::fs::read(directory(s, workspace, id).join("metadata.json"))
         .await
         .map_err(|_| ApiError::missing())?;
@@ -188,7 +189,7 @@ async fn upload(
                     &dir.join(name),
                 )
                 .await
-                .map_err(|_| ApiError::missing())?;
+                .map_err(|error| backend.object_error(error))?;
         }
         Ok((StatusCode::CREATED, Json(json!(meta))))
     }
@@ -217,14 +218,14 @@ async fn download(
     resource(&meta.resource)?;
     scope.require(&format!("{}.read", meta.resource))?;
     let path = directory(&s, scope.workspace_id, id).join("content");
-    crate::artifact_store::ArtifactStore::for_state(&s)
-        .await?
+    let backend = crate::artifact_store::ArtifactStore::for_state(&s).await?;
+    backend
         .download_file(
             &format!("value-files/{}/{id}/content", scope.workspace_id),
             &path,
         )
         .await
-        .map_err(|_| ApiError::missing())?;
+        .map_err(|error| backend.object_error(error))?;
     let file = tokio::fs::File::open(directory(&s, scope.workspace_id, id).join("content"))
         .await
         .map_err(|_| ApiError::missing())?;

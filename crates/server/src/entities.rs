@@ -778,6 +778,57 @@ pub mod cluster_nodes {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+pub mod file_objects {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "file_objects")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: String,
+        pub object_key: Vec<u8>,
+        pub key_hash: String,
+        pub head_key: Option<String>,
+        pub state: String,
+        pub writer_boot: String,
+        pub byte_len: Option<i64>,
+        pub sha256: Option<String>,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod file_copies {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "file_copies")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub object_id: String,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub node_id: i64,
+        pub attempt_id: String,
+        pub volume_id: String,
+        pub writer_boot: String,
+        pub state: String,
+        pub created_at: i64,
+        pub created_by: i64,
+        pub updated_at: i64,
+        pub updated_by: i64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 pub mod cluster_tokens {
     use sea_orm::entity::prelude::*;
     #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq)]

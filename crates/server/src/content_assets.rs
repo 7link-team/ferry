@@ -225,11 +225,15 @@ impl Store<'_> {
         tx.commit().await?;
         Ok(asset)
     }
-    async fn read_row(&self, asset: &assets::Model) -> Result<String> {
-        String::from_utf8(self.read_bytes_row(asset).await?).map_err(|_| fault())
+    async fn read_row(&self, db: &impl ConnectionTrait, asset: &assets::Model) -> Result<String> {
+        String::from_utf8(self.read_bytes_row(db, asset).await?).map_err(|_| fault())
     }
-    async fn read_bytes_row(&self, asset: &assets::Model) -> Result<Vec<u8>> {
-        let file = self.read_file_row(asset).await?;
+    async fn read_bytes_row(
+        &self,
+        db: &impl ConnectionTrait,
+        asset: &assets::Model,
+    ) -> Result<Vec<u8>> {
+        let file = self.read_file_row(db, asset).await?;
         tokio::fs::read(file.path()).await.map_err(storage)
     }
     pub(crate) async fn read_bytes(
@@ -245,7 +249,7 @@ impl Store<'_> {
         {
             return Err(ApiError::missing());
         }
-        self.read_bytes_row(&asset).await
+        self.read_bytes_row(db, &asset).await
     }
     pub(crate) async fn read(
         &self,
@@ -260,7 +264,7 @@ impl Store<'_> {
         {
             return Err(ApiError::missing());
         }
-        self.read_row(&asset).await
+        self.read_row(db, &asset).await
     }
     pub(crate) async fn attach_binary(
         &self,
@@ -300,7 +304,7 @@ impl Store<'_> {
     ) -> Result<()> {
         asset_lock(tx, workspace, id).await?;
         let asset = row(tx, workspace, id).await?;
-        let _verified = self.read_file_row(&asset).await?;
+        let _verified = self.read_file_row(tx, &asset).await?;
         self.attach_metadata(tx, workspace, id, owner_kind, owner_id)
             .await
     }
@@ -394,7 +398,7 @@ impl Store<'_> {
             .exec(tx)
             .await?;
         if pinned {
-            let _verified = self.read_file_row(&asset).await?;
+            let _verified = self.read_file_row(tx, &asset).await?;
             jobs::Entity::delete_many()
                 .filter(jobs::Column::AssetId.eq(id))
                 .exec(tx)

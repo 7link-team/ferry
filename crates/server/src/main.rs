@@ -250,6 +250,10 @@ async fn main() -> anyhow::Result<()> {
     cfg.validate_cluster_options(
         std::env::var("FERRY_MASTER_KEY").is_ok_and(|key| !key.is_empty()),
     )?;
+    anyhow::ensure!(
+        !artifact_store::cluster_selected() || (cfg.cluster_link.is_some() && !cfg.standby),
+        "cluster file storage requires Direct"
+    );
     node::configure(
         cfg.setup_token_file.take(),
         cfg.host_token_file.as_deref(),
@@ -341,6 +345,18 @@ async fn main() -> anyhow::Result<()> {
         }
         _ => None,
     };
+    if artifact_store::cluster_selected() {
+        let opened = match &cluster {
+            Some(cluster) => cluster.file_store(&cfg.data_dir).await.map(|_| ()),
+            None => Err(anyhow::anyhow!("cluster file storage requires Direct")),
+        };
+        if let Err(error) = opened {
+            let _ = heartbeat_stop.send(true);
+            heartbeat_task.await?;
+            worker.release(&db).await?;
+            return Err(error);
+        }
+    }
     let s: state::AppState = Arc::new(state::State {
         monitor,
         conversation_changed: Default::default(),

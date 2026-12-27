@@ -24,6 +24,8 @@ use tokio::sync::{mpsc, oneshot};
 mod broker;
 pub(crate) mod direct;
 pub(crate) mod leases;
+#[cfg(test)]
+pub(crate) use leases::tests::ALONE as LEASE_TEST_DB;
 pub(crate) mod link;
 pub(crate) mod nats;
 pub(crate) mod ownership;
@@ -594,6 +596,39 @@ impl Cluster {
             Transport::Nats(_) => "nats",
             Transport::Direct(_) => "direct",
         }
+    }
+
+    pub(crate) async fn file_store(
+        &self,
+        data: &std::path::Path,
+    ) -> anyhow::Result<Arc<crate::artifact_store::cluster::ClusterStore>> {
+        let Transport::Direct(direct) = &self.transport else {
+            anyhow::bail!("cluster file storage requires Direct");
+        };
+        let store = direct
+            .files
+            .get_or_try_init(|| async {
+                let active = crate::members::active(&self.db)
+                    .await
+                    .map_err(|error| anyhow::anyhow!("{}", error.1))?;
+                anyhow::ensure!(
+                    active.len() == 1,
+                    "cluster file storage currently requires one member"
+                );
+                let store = Arc::new(
+                    crate::artifact_store::cluster::ClusterStore::open(
+                        self.db.clone(),
+                        direct.node.clone(),
+                        &direct.id,
+                        data,
+                    )
+                    .await?,
+                );
+                store.start_collection();
+                Ok::<_, anyhow::Error>(store)
+            })
+            .await?;
+        Ok(store.clone())
     }
 
     pub(crate) fn publishes_local_wakes(&self) -> bool {

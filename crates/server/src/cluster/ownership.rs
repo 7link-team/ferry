@@ -236,6 +236,19 @@ impl Node {
         &self.id
     }
 
+    pub(crate) async fn fence_transaction(
+        &self,
+        txn: &sea_orm::DatabaseTransaction,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(self.held(), "cluster node lease has expired");
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        anyhow::ensure!(
+            self.leases.touch_node(txn, &self.lease, &nonce).await? && self.held(),
+            "cluster node lease was lost"
+        );
+        Ok(())
+    }
+
     pub(crate) fn lost(&self) -> watch::Receiver<bool> {
         self.lost.subscribe()
     }

@@ -65,7 +65,9 @@ pub fn validate_paths(paths: &[String]) -> Result<()> {
     Ok(())
 }
 pub fn directory(s: &ServerState, run: i64) -> PathBuf {
-    s.data_dir.join("artifacts").join(run.to_string())
+    crate::artifact_store::staging_root(&s.data_dir)
+        .join("artifacts")
+        .join(run.to_string())
 }
 pub fn file_path(s: &ServerState, row: &artifacts::Model) -> PathBuf {
     directory(s, row.run_id).join(row.id.to_string())
@@ -76,7 +78,7 @@ pub(crate) async fn available_path(s: &ServerState, row: &artifacts::Model) -> R
     backend
         .download_file(&format!("artifacts/{}/{}", row.run_id, row.id), &path)
         .await
-        .map_err(|_| ApiError::missing())?;
+        .map_err(|error| backend.object_error(error))?;
     Ok(path)
 }
 
@@ -438,7 +440,7 @@ pub(crate) async fn collect_with_modes(
                     &file_path(s, row),
                 )
                 .await
-                .map_err(|_| ApiError::missing())?;
+                .map_err(|error| backend.object_error(error))?;
         }
         // Bytes are staged under globally unique artifact IDs, never the
         // shared logical path. Serialize publication across all server tasks;
@@ -548,7 +550,7 @@ async fn delete_rows(s: &AppState, rows: Vec<artifacts::Model>) -> Result<()> {
         backend
             .delete(&format!("artifacts/{}/{}", row.run_id, row.id))
             .await
-            .map_err(|_| ApiError::missing())?;
+            .map_err(|error| backend.object_error(error))?;
     }
     artifacts::Entity::delete_many()
         .filter(artifacts::Column::Id.is_in(rows.iter().map(|row| row.id)))
@@ -1025,11 +1027,11 @@ pub(crate) async fn deployment_file(s: &ServerState, reference: &Value) -> Resul
             )
         })?;
     let path = directory(s, run).join(id.to_string());
-    crate::artifact_store::ArtifactStore::for_state(s)
-        .await?
+    let backend = crate::artifact_store::ArtifactStore::for_state(s).await?;
+    backend
         .download_file(&format!("artifacts/{run}/{id}"), &path)
         .await
-        .map_err(|_| ApiError::missing())?;
+        .map_err(|error| backend.object_error(error))?;
     if let Some(member) = reference["zip_member"].as_str() {
         let member = member.to_owned();
         let (file, hash, _, _) =

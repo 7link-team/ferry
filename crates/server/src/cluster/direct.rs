@@ -31,6 +31,7 @@ pub(super) struct Direct {
     pub(super) id: String,
     pub(super) node: Arc<Node>,
     pub(super) link: Link,
+    pub(super) files: tokio::sync::OnceCell<Arc<crate::artifact_store::cluster::ClusterStore>>,
     limit: watch::Receiver<Option<u64>>,
     refresh: JoinHandle<()>,
 }
@@ -154,6 +155,7 @@ impl Direct {
                 id,
                 node,
                 link,
+                files: tokio::sync::OnceCell::new(),
                 limit: limit_rx,
                 refresh,
             })),

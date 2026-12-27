@@ -4,7 +4,7 @@ use sea_orm_migration::MigratorTrait;
 use std::sync::atomic::{AtomicI32, Ordering::SeqCst};
 
 /// Tests share the database that is given to them.
-static ALONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static ALONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const SHORT: Duration = Duration::from_millis(1500);
 
 pub(in crate::cluster) struct Lab {

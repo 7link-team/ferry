@@ -106,14 +106,28 @@ fn completion_record(manifest: &Manifest) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::content_assets::tests::Fixture;
+    use crate::content_assets::tests::{Fixture, store_test};
 
-    #[derive(Debug, Default)]
+    #[derive(Debug)]
     struct AtomicOnly(
-        object_store::memory::InMemory,
+        std::sync::Arc<dyn object_store::ObjectStore>,
         std::sync::Mutex<Option<(object_store::path::Path, bytes::Bytes)>>,
         Option<std::sync::Arc<MetadataIoGate>>,
     );
+    impl AtomicOnly {
+        fn new(
+            fixture: &Fixture,
+            cluster: bool,
+            gate: Option<std::sync::Arc<MetadataIoGate>>,
+        ) -> Self {
+            let backend = if cluster {
+                fixture.backend()
+            } else {
+                std::sync::Arc::new(object_store::memory::InMemory::new())
+            };
+            Self(backend, Default::default(), gate)
+        }
+    }
     #[derive(Debug)]
     struct MetadataIoGate {
         // 1 = GET, 2 = PUT; consume the arm once, after fixture setup.
@@ -227,10 +241,13 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn late_canonical_create_winner_uses_its_own_child_identity() {
-        let fixture = Fixture::new().await;
-        let atomic = std::sync::Arc::new(AtomicOnly::default());
+    store_test!(
+        late_canonical_create_winner_uses_its_own_child_identity,
+        late_canonical_create_winner_uses_its_own_child_identity_case
+    );
+    async fn late_canonical_create_winner_uses_its_own_child_identity_case(cluster: bool) {
+        let fixture = Fixture::new(cluster).await;
+        let atomic = std::sync::Arc::new(AtomicOnly::new(&fixture, cluster, None));
         let backend = ArtifactStore::from_backend_for_test(atomic.clone());
         let store = Store {
             backend: &backend,
@@ -274,11 +291,15 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn bounded_immutable_segments_need_neither_multipart_nor_listing() {
-        let fixture = Fixture::new().await;
-        let backend =
-            ArtifactStore::from_backend_for_test(std::sync::Arc::new(AtomicOnly::default()));
+    store_test!(
+        bounded_immutable_segments_need_neither_multipart_nor_listing,
+        bounded_immutable_segments_need_neither_multipart_nor_listing_case
+    );
+    async fn bounded_immutable_segments_need_neither_multipart_nor_listing_case(cluster: bool) {
+        let fixture = Fixture::new(cluster).await;
+        let backend = ArtifactStore::from_backend_for_test(std::sync::Arc::new(AtomicOnly::new(
+            &fixture, cluster, None,
+        )));
         let store = Store {
             backend: &backend,
             ..fixture.store()
@@ -313,9 +334,14 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn partial_segments_resume_immutably_and_layout_corruption_fails_closed() {
-        let fixture = Fixture::new().await;
+    store_test!(
+        partial_segments_resume_immutably_and_layout_corruption_fails_closed,
+        partial_segments_resume_immutably_and_layout_corruption_fails_closed_case
+    );
+    async fn partial_segments_resume_immutably_and_layout_corruption_fails_closed_case(
+        cluster: bool,
+    ) {
+        let fixture = Fixture::new(cluster).await;
         let store = fixture.store();
         let bytes = vec![83; CHUNK * 31 + 9];
         let asset = store
@@ -355,7 +381,7 @@ mod tests {
             .create(&segment_key(&m, 0), first.clone().into())
             .await
             .unwrap();
-        assert!(!store.complete(&asset, &m).await.unwrap());
+        assert!(!store.complete(store.db, &asset, &m).await.unwrap());
         store
             .stage_bytes(11, &bytes, "application/octet-stream", 0, "resume", 7)
             .await
@@ -408,15 +434,18 @@ mod tests {
             .unwrap();
     }
     async fn manifest(store: &Store<'_>, asset: &assets::Model) -> Manifest {
-        match store.format(asset).await.unwrap() {
+        match store.format(store.db, asset).await.unwrap() {
             Format::Chunked(m) => m,
             _ => panic!("chunked object"),
         }
     }
 
-    #[tokio::test]
-    async fn streaming_roundtrip_dedup_and_gc_preserve_the_immutable_manifest() {
-        let fixture = Fixture::new().await;
+    store_test!(
+        streaming_roundtrip_dedup_and_gc_preserve_the_immutable_manifest,
+        streaming_roundtrip_dedup_and_gc_preserve_the_immutable_manifest_case
+    );
+    async fn streaming_roundtrip_dedup_and_gc_preserve_the_immutable_manifest_case(cluster: bool) {
+        let fixture = Fixture::new(cluster).await;
         let store = fixture.store();
         let bytes = vec![91; CHUNK * 3 + 17];
         let asset = store
@@ -461,9 +490,14 @@ mod tests {
         assert!(!store.backend.exists(&key(&asset)).await.unwrap());
     }
 
-    #[tokio::test]
-    async fn legacy_single_aead_objects_remain_readable_and_are_never_rewritten() {
-        let fixture = Fixture::new().await;
+    store_test!(
+        legacy_single_aead_objects_remain_readable_and_are_never_rewritten,
+        legacy_single_aead_objects_remain_readable_and_are_never_rewritten_case
+    );
+    async fn legacy_single_aead_objects_remain_readable_and_are_never_rewritten_case(
+        cluster: bool,
+    ) {
+        let fixture = Fixture::new(cluster).await;
         let store = fixture.store();
         let bytes = b"legacy-content-fixture";
         let asset = store
@@ -507,9 +541,14 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn manifest_first_missing_child_recovers_only_an_unreferenced_staged_asset() {
-        let fixture = Fixture::new().await;
+    store_test!(
+        manifest_first_missing_child_recovers_only_an_unreferenced_staged_asset,
+        manifest_first_missing_child_recovers_only_an_unreferenced_staged_asset_case
+    );
+    async fn manifest_first_missing_child_recovers_only_an_unreferenced_staged_asset_case(
+        cluster: bool,
+    ) {
+        let fixture = Fixture::new(cluster).await;
         let store = fixture.store();
         let bytes = vec![42; CHUNK + 9];
         let asset = store
@@ -583,10 +622,11 @@ mod tests {
         assert!(!store.backend.exists(&m.child).await.unwrap());
     }
 
-    #[tokio::test]
-    async fn authentication_rejects_tampering_reordering_truncation_extra_bytes_and_wrong_final_counts()
-     {
-        let fixture = Fixture::new().await;
+    store_test!(authentication_rejects_tampering_reordering_truncation_extra_bytes_and_wrong_final_counts, authentication_rejects_tampering_reordering_truncation_extra_bytes_and_wrong_final_counts_case);
+    async fn authentication_rejects_tampering_reordering_truncation_extra_bytes_and_wrong_final_counts_case(
+        cluster: bool,
+    ) {
+        let fixture = Fixture::new(cluster).await;
         let store = fixture.store();
         let bytes = vec![51; CHUNK * 2 + 7];
         let asset = store
@@ -660,18 +700,21 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn slow_object_io_does_not_hold_the_metadata_writer() {
+    store_test!(
+        slow_object_io_does_not_hold_the_metadata_writer,
+        slow_object_io_does_not_hold_the_metadata_writer_case
+    );
+    async fn slow_object_io_does_not_hold_the_metadata_writer_case(cluster: bool) {
         use std::time::Duration;
-        let fixture = Fixture::new().await;
+        let fixture = Fixture::new(cluster).await;
         let gate = std::sync::Arc::new(MetadataIoGate {
             armed: std::sync::atomic::AtomicU8::new(0),
             entered: tokio::sync::Notify::new(),
             release: tokio::sync::Semaphore::new(0),
         });
-        let backend = ArtifactStore::from_backend_for_test(std::sync::Arc::new(AtomicOnly(
-            Default::default(),
-            Default::default(),
+        let backend = ArtifactStore::from_backend_for_test(std::sync::Arc::new(AtomicOnly::new(
+            &fixture,
+            cluster,
             Some(gate.clone()),
         )));
         let store = Store {
@@ -745,9 +788,12 @@ mod tests {
         tx.commit().await.unwrap();
     }
 
-    #[tokio::test]
-    async fn expired_receipt_cannot_renew_attach_or_release_a_successor() {
-        let fixture = Fixture::new().await;
+    store_test!(
+        expired_receipt_cannot_renew_attach_or_release_a_successor,
+        expired_receipt_cannot_renew_attach_or_release_a_successor_case
+    );
+    async fn expired_receipt_cannot_renew_attach_or_release_a_successor_case(cluster: bool) {
+        let fixture = Fixture::new(cluster).await;
         let store = fixture.store();
         let asset = store
             .stage_bytes(11, b"fenced", "text/plain", 0, "lease", 7)
@@ -791,9 +837,12 @@ mod tests {
         assert_eq!(refs::Entity::find().count(store.db).await.unwrap(), 0);
     }
 
-    #[tokio::test]
-    async fn cancelled_input_leaves_no_asset_or_object_generation() {
-        let fixture = Fixture::new().await;
+    store_test!(
+        cancelled_input_leaves_no_asset_or_object_generation,
+        cancelled_input_leaves_no_asset_or_object_generation_case
+    );
+    async fn cancelled_input_leaves_no_asset_or_object_generation_case(cluster: bool) {
+        let fixture = Fixture::new(cluster).await;
         let store = fixture.store();
         let (mut sender, reader) = tokio::io::duplex(CHUNK * 2);
         sender.write_all(&vec![1; CHUNK]).await.unwrap();
@@ -1072,10 +1121,10 @@ impl Store<'_> {
                 == 0)
     }
 
-    async fn format(&self, asset: &assets::Model) -> Result<Format> {
+    async fn format(&self, db: &impl ConnectionTrait, asset: &assets::Model) -> Result<Format> {
         let Some(header) = self
             .backend
-            .header(&key(asset), MAGIC.len())
+            .header_on(Some(db), &key(asset), MAGIC.len())
             .await
             .map_err(storage)?
         else {
@@ -1086,7 +1135,7 @@ impl Store<'_> {
         }
         let body = self
             .backend
-            .get(&key(asset), MAX_MANIFEST)
+            .get_on(Some(db), &key(asset), MAX_MANIFEST)
             .await
             .map_err(storage)?;
         if !body.starts_with(MAGIC) {
@@ -1143,7 +1192,7 @@ impl Store<'_> {
                     return Err(ApiError::missing());
                 }
                 let mut encoded_ready = None;
-                let format = match self.format(&asset).await? {
+                let format = match self.format(self.db, &asset).await? {
                     Format::Missing => {
                         if !self.staged(self.db, &asset).await? {
                             return Err(fault());
@@ -1167,12 +1216,12 @@ impl Store<'_> {
                             // Another immutable manifest may bind a different child.
                             encoded_ready = None;
                         }
-                        self.format(&asset).await?
+                        self.format(self.db, &asset).await?
                     }
                     other => other,
                 };
                 if let Format::Chunked(manifest) = format {
-                    if !self.complete(&asset, &manifest).await? {
+                    if !self.complete(self.db, &asset, &manifest).await? {
                         if !self.staged(self.db, &asset).await? {
                             return Err(fault());
                         }
@@ -1187,7 +1236,7 @@ impl Store<'_> {
                     return Err(fault());
                 }
                 // Existing valid objects are reused; present corruption is never replaced.
-                let _verified = self.read_file_row(&asset).await?;
+                let _verified = self.read_file_row(self.db, &asset).await?;
                 Ok(())
             })
             .await;
@@ -1228,7 +1277,7 @@ impl Store<'_> {
                     return Err(ApiError::missing());
                 }
                 let current = row(self.db, workspace, id).await?;
-                let _verified = self.read_file_row(&current).await?;
+                let _verified = self.read_file_row(self.db, &current).await?;
                 Ok(())
             })
             .await;
@@ -1270,10 +1319,15 @@ impl Store<'_> {
         Ok(prepared)
     }
 
-    async fn complete(&self, asset: &assets::Model, manifest: &Manifest) -> Result<bool> {
+    async fn complete(
+        &self,
+        db: &impl ConnectionTrait,
+        asset: &assets::Model,
+        manifest: &Manifest,
+    ) -> Result<bool> {
         if !self
             .backend
-            .exists(&manifest.child)
+            .exists_on(Some(db), &manifest.child)
             .await
             .map_err(storage)?
         {
@@ -1281,7 +1335,7 @@ impl Store<'_> {
         }
         let sealed = self
             .backend
-            .get(&manifest.child, MAX_MANIFEST)
+            .get_on(Some(db), &manifest.child, MAX_MANIFEST)
             .await
             .map_err(storage)?;
         let sealed = std::str::from_utf8(&sealed).map_err(|_| fault())?;
@@ -1299,6 +1353,7 @@ impl Store<'_> {
     }
     async fn download_segments(
         &self,
+        db: &impl ConnectionTrait,
         manifest: &Manifest,
         output: &mut tokio::fs::File,
     ) -> Result<()> {
@@ -1306,7 +1361,7 @@ impl Store<'_> {
             let length = segment_length(manifest, index)?;
             let bytes = self
                 .backend
-                .get(&segment_key(manifest, index), length)
+                .get_on(Some(db), &segment_key(manifest, index), length)
                 .await
                 .map_err(storage)?;
             if bytes.len() != length {
@@ -1511,15 +1566,20 @@ impl Store<'_> {
         Ok(plain)
     }
 
-    pub(super) async fn read_file_row(&self, asset: &assets::Model) -> Result<NamedTempFile> {
-        match self.format(asset).await? {
+    pub(super) async fn read_file_row(
+        &self,
+        db: &impl ConnectionTrait,
+        asset: &assets::Model,
+    ) -> Result<NamedTempFile> {
+        match self.format(db, asset).await? {
             Format::Missing => Err(storage("content asset object missing")),
             Format::Legacy => {
                 // Historical v1 objects retain their original single-AEAD encoding.
                 let limit = usize::try_from(asset.size).map_err(|_| fault())?;
                 let cipher = self
                     .backend
-                    .get(
+                    .get_on(
+                        Some(db),
                         &key(asset),
                         limit
                             .checked_mul(2)
@@ -1543,12 +1603,12 @@ impl Store<'_> {
                 Ok(plain)
             }
             Format::Chunked(manifest) => {
-                if !self.complete(asset, &manifest).await? {
+                if !self.complete(db, asset, &manifest).await? {
                     return Err(storage("content asset completion missing"));
                 }
                 let encoded = temporary()?;
                 let mut output = tokio::fs::File::from_std(encoded.reopen().map_err(storage)?);
-                self.download_segments(&manifest, &mut output).await?;
+                self.download_segments(db, &manifest, &mut output).await?;
                 drop(output);
                 self.decode(asset, &manifest, encoded.path()).await
             }
@@ -1569,11 +1629,11 @@ impl Store<'_> {
         {
             return Err(ApiError::missing());
         }
-        self.read_file_row(&asset).await
+        self.read_file_row(db, &asset).await
     }
 
     pub(super) async fn delete_payload(&self, asset: &assets::Model) -> Result<()> {
-        if let Format::Chunked(manifest) = self.format(asset).await? {
+        if let Format::Chunked(manifest) = self.format(self.db, asset).await? {
             for index in 0..manifest.segments {
                 self.backend
                     .delete(&segment_key(&manifest, index))

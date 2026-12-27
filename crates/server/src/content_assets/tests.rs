@@ -4,6 +4,18 @@ use sea_orm::{ConnectOptions, Database};
 use sea_orm_migration::MigratorTrait;
 use std::time::Instant;
 
+macro_rules! store_test {
+    ($name:ident, $case:ident) => {
+        #[tokio::test]
+        async fn $name() {
+            $case(false).await;
+            $case(true).await;
+        }
+    };
+}
+
+pub(super) use store_test;
+
 pub(super) struct Fixture {
     dir: tempfile::TempDir,
     db: DatabaseConnection,
@@ -12,7 +24,7 @@ pub(super) struct Fixture {
     ids: Generator,
 }
 impl Fixture {
-    pub(super) async fn new() -> Self {
+    pub(super) async fn new(cluster: bool) -> Self {
         let _ = tracing_subscriber::fmt()
             .with_test_writer()
             .with_max_level(tracing::Level::ERROR)
@@ -39,7 +51,13 @@ impl Fixture {
         options.max_connections(4).sqlx_logging(false);
         let db = Database::connect(options).await.unwrap();
         Migrator::up(&db, None).await.unwrap();
-        let backend = if std::env::var_os("FERRY_TEST_ASSET_S3").is_some() {
+        let backend = if cluster {
+            crate::artifact_store::cluster::ClusterStore::test_store(
+                db.clone(),
+                &dir.path().join("objects"),
+            )
+            .await
+        } else if std::env::var_os("FERRY_TEST_ASSET_S3").is_some() {
             ArtifactStore::configured(&dir.path().join("objects")).unwrap()
         } else {
             ArtifactStore::local(&dir.path().join("objects")).unwrap()
@@ -54,6 +72,9 @@ impl Fixture {
             ids,
         }
     }
+    pub(super) fn backend(&self) -> std::sync::Arc<dyn object_store::ObjectStore> {
+        self.backend.backend_for_test()
+    }
     pub(super) fn store(&self) -> Store<'_> {
         Store {
             db: &self.db,
@@ -65,9 +86,12 @@ impl Fixture {
     }
 }
 
-#[tokio::test]
-async fn binary_bytes_roundtrip_encrypted_and_keep_text_packets_compatible() {
-    let f = Fixture::new().await;
+store_test!(
+    binary_bytes_roundtrip_encrypted_and_keep_text_packets_compatible,
+    binary_bytes_roundtrip_encrypted_and_keep_text_packets_compatible_case
+);
+async fn binary_bytes_roundtrip_encrypted_and_keep_text_packets_compatible_case(cluster: bool) {
+    let f = Fixture::new(cluster).await;
     let store = f.store();
     let bytes = [0, 255, 128, 13, 10, 42];
     let asset = store
@@ -97,9 +121,14 @@ async fn binary_bytes_roundtrip_encrypted_and_keep_text_packets_compatible() {
     );
 }
 
-#[tokio::test]
-async fn binary_pin_references_validate_tenant_metadata_and_block_gc_transactionally() {
-    let f = Fixture::new().await;
+store_test!(
+    binary_pin_references_validate_tenant_metadata_and_block_gc_transactionally,
+    binary_pin_references_validate_tenant_metadata_and_block_gc_transactionally_case
+);
+async fn binary_pin_references_validate_tenant_metadata_and_block_gc_transactionally_case(
+    cluster: bool,
+) {
+    let f = Fixture::new(cluster).await;
     let store = f.store();
     let asset = store
         .stage(11, "{\"pinned\":true}", 8, "node")
@@ -154,8 +183,13 @@ async fn binary_pin_references_validate_tenant_metadata_and_block_gc_transaction
     assert_eq!(jobs::Entity::find().count(&f.db).await.unwrap(), 0);
 }
 
-#[tokio::test]
-async fn binary_reference_lookup_reserves_sqlite_writer_before_reading_metadata() {
+store_test!(
+    binary_reference_lookup_reserves_sqlite_writer_before_reading_metadata,
+    binary_reference_lookup_reserves_sqlite_writer_before_reading_metadata_case
+);
+async fn binary_reference_lookup_reserves_sqlite_writer_before_reading_metadata_case(
+    cluster: bool,
+) {
     // This SQLite-specific probe must not inherit the optional MySQL fixture URL.
     let dir = tempfile::tempdir().unwrap();
     let url = format!(
@@ -166,7 +200,15 @@ async fn binary_reference_lookup_reserves_sqlite_writer_before_reading_metadata(
     options.max_connections(4).sqlx_logging(false);
     let db = Database::connect(options).await.unwrap();
     Migrator::up(&db, None).await.unwrap();
-    let backend = ArtifactStore::local(&dir.path().join("objects")).unwrap();
+    let backend = if cluster {
+        crate::artifact_store::cluster::ClusterStore::test_store(
+            db.clone(),
+            &dir.path().join("objects"),
+        )
+        .await
+    } else {
+        ArtifactStore::local(&dir.path().join("objects")).unwrap()
+    };
     let vault = Vault::open(dir.path(), false).unwrap();
     let ids = Generator::new(1, Instant::now()).unwrap();
     let store = Store {
@@ -240,9 +282,12 @@ async fn binary_reference_lookup_reserves_sqlite_writer_before_reading_metadata(
     assert_eq!(jobs::Entity::find().count(&db).await.unwrap(), 0);
 }
 
-#[tokio::test]
-async fn content_deduplicates_isolates_workspace_and_survives_restart() {
-    let f = Fixture::new().await;
+store_test!(
+    content_deduplicates_isolates_workspace_and_survives_restart,
+    content_deduplicates_isolates_workspace_and_survives_restart_case
+);
+async fn content_deduplicates_isolates_workspace_and_survives_restart_case(cluster: bool) {
+    let f = Fixture::new(cluster).await;
     let store = f.store();
     let plain = format!("{{\"secret\":\"{}\"}}", "private".repeat(20000));
     let a = store.stage(11, &plain, 8, "node").await.unwrap();
@@ -258,7 +303,15 @@ async fn content_deduplicates_isolates_workspace_and_survives_restart() {
     let b = store.stage(12, &plain, 10, "node").await.unwrap();
     assert_ne!(key(&a), key(&b));
     assert!(store.read(&f.db, 12, a.id).await.is_err());
-    let reopened = ArtifactStore::local(&f.dir.path().join("objects")).unwrap();
+    let reopened = if cluster {
+        crate::artifact_store::cluster::ClusterStore::test_store(
+            f.db.clone(),
+            &f.dir.path().join("objects"),
+        )
+        .await
+    } else {
+        ArtifactStore::local(&f.dir.path().join("objects")).unwrap()
+    };
     let store = Store {
         backend: &reopened,
         ..f.store()
@@ -270,9 +323,12 @@ async fn content_deduplicates_isolates_workspace_and_survives_restart() {
     assert!(store.read(&f.db, 12, b.id).await.is_err());
 }
 
-#[tokio::test]
-async fn content_reference_rollback_grace_and_gc_generation() {
-    let f = Fixture::new().await;
+store_test!(
+    content_reference_rollback_grace_and_gc_generation,
+    content_reference_rollback_grace_and_gc_generation_case
+);
+async fn content_reference_rollback_grace_and_gc_generation_case(cluster: bool) {
+    let f = Fixture::new(cluster).await;
     let store = f.store();
     let a = store.stage(11, "{\"value\":1}", 8, "node").await.unwrap();
     let tx = f.db.begin().await.unwrap();
@@ -312,9 +368,12 @@ async fn content_reference_rollback_grace_and_gc_generation() {
     assert_eq!(store.read(&f.db, 11, b.id).await.unwrap(), "{\"value\":1}");
 }
 
-#[tokio::test]
-async fn content_quota_counts_candidates_and_dedup_does_not_charge_twice() {
-    let f = Fixture::new().await;
+store_test!(
+    content_quota_counts_candidates_and_dedup_does_not_charge_twice,
+    content_quota_counts_candidates_and_dedup_does_not_charge_twice_case
+);
+async fn content_quota_counts_candidates_and_dedup_does_not_charge_twice_case(cluster: bool) {
+    let f = Fixture::new(cluster).await;
     crate::entities::platform_state::Entity::update_many()
         .col_expr(
             crate::entities::platform_state::Column::ResourceConfig,
@@ -333,9 +392,12 @@ async fn content_quota_counts_candidates_and_dedup_does_not_charge_twice() {
     assert_eq!(assets::Entity::find().count(&f.db).await.unwrap(), 1);
 }
 
-#[tokio::test]
-async fn content_deleting_rejects_references_and_missing_or_corrupt_data() {
-    let f = Fixture::new().await;
+store_test!(
+    content_deleting_rejects_references_and_missing_or_corrupt_data,
+    content_deleting_rejects_references_and_missing_or_corrupt_data_case
+);
+async fn content_deleting_rejects_references_and_missing_or_corrupt_data_case(cluster: bool) {
+    let f = Fixture::new(cluster).await;
     let store = f.store();
     let a = store.stage(11, "{\"x\":1}", 8, "n").await.unwrap();
     jobs::Entity::update_many()
@@ -360,9 +422,12 @@ async fn content_deleting_rejects_references_and_missing_or_corrupt_data() {
     assert!(store.read(&f.db, 11, b.id).await.is_err());
 }
 
-#[tokio::test]
-async fn content_competing_uploads_reserve_quota_once() {
-    let f = Fixture::new().await;
+store_test!(
+    content_competing_uploads_reserve_quota_once,
+    content_competing_uploads_reserve_quota_once_case
+);
+async fn content_competing_uploads_reserve_quota_once_case(cluster: bool) {
+    let f = Fixture::new(cluster).await;
     let a = f.store();
     let b = f.store();
     let (x, y) = tokio::join!(
@@ -373,9 +438,12 @@ async fn content_competing_uploads_reserve_quota_once() {
     assert_eq!(assets::Entity::find().count(&f.db).await.unwrap(), 1);
 }
 
-#[tokio::test]
-async fn content_backend_create_and_limits_are_real() {
-    let f = Fixture::new().await;
+store_test!(
+    content_backend_create_and_limits_are_real,
+    content_backend_create_and_limits_are_real_case
+);
+async fn content_backend_create_and_limits_are_real_case(cluster: bool) {
+    let f = Fixture::new(cluster).await;
     assert!(
         f.backend
             .create("path/run/object", bytes::Bytes::from_static(b"first"))
@@ -398,9 +466,12 @@ async fn content_backend_create_and_limits_are_real() {
     }
 }
 
-#[tokio::test]
-async fn content_pin_and_reference_race_with_gc_cannot_lose_live_data() {
-    let f = Fixture::new().await;
+store_test!(
+    content_pin_and_reference_race_with_gc_cannot_lose_live_data,
+    content_pin_and_reference_race_with_gc_cannot_lose_live_data_case
+);
+async fn content_pin_and_reference_race_with_gc_cannot_lose_live_data_case(cluster: bool) {
+    let f = Fixture::new(cluster).await;
     let store = f.store();
     let a = store.stage(11, "{\"x\":1}", 8, "n").await.unwrap();
     let tx = f.db.begin().await.unwrap();
@@ -434,7 +505,7 @@ async fn content_pin_and_reference_race_with_gc_cannot_lose_live_data() {
 #[tokio::test]
 async fn content_failed_object_delete_retains_metadata_and_retries_after_restart() {
     use std::os::windows::fs::OpenOptionsExt;
-    let f = Fixture::new().await;
+    let f = Fixture::new(false).await;
     let store = f.store();
     let a = store.stage(11, "{\"x\":1}", 8, "n").await.unwrap();
     let held = std::fs::OpenOptions::new()
@@ -469,9 +540,36 @@ async fn content_failed_object_delete_retains_metadata_and_retries_after_restart
     );
 }
 
+#[cfg(windows)]
 #[tokio::test]
-async fn content_failures_name_their_cause_and_never_show_internal_wording() {
-    let f = Fixture::new().await;
+async fn cluster_content_delete_retires_the_name_and_retries_locked_bytes() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let f = Fixture::new(true).await;
+    let store = f.store();
+    let asset = store.stage(11, "{\"x\":1}", 8, "n").await.unwrap();
+    let catalogue = f.backend.cluster_for_test();
+    let copy = catalogue.file_for_test(&key(&asset)).await;
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&copy)
+        .unwrap();
+
+    assert!(store.collect(11, asset.id, i64::MAX).await.unwrap());
+    assert!(!f.backend.exists(&key(&asset)).await.unwrap());
+    assert!(catalogue.collect().await.is_err());
+    assert!(copy.exists());
+    drop(held);
+    catalogue.collect().await.unwrap();
+    assert!(!copy.exists());
+}
+
+store_test!(
+    content_failures_name_their_cause_and_never_show_internal_wording,
+    content_failures_name_their_cause_and_never_show_internal_wording_case
+);
+async fn content_failures_name_their_cause_and_never_show_internal_wording_case(cluster: bool) {
+    let f = Fixture::new(cluster).await;
     let key_of = |error: ApiError| error.2.map(|m| m.key).unwrap_or_default();
     crate::entities::platform_state::Entity::update_many()
         .col_expr(
@@ -533,9 +631,14 @@ async fn content_failures_name_their_cause_and_never_show_internal_wording() {
     );
 }
 
-#[tokio::test]
-async fn resource_policy_ignores_legacy_storage_quota_and_enforces_explicit_ceilings() {
-    let f = Fixture::new().await;
+store_test!(
+    resource_policy_ignores_legacy_storage_quota_and_enforces_explicit_ceilings,
+    resource_policy_ignores_legacy_storage_quota_and_enforces_explicit_ceilings_case
+);
+async fn resource_policy_ignores_legacy_storage_quota_and_enforces_explicit_ceilings_case(
+    cluster: bool,
+) {
+    let f = Fixture::new(cluster).await;
     let store = Store {
         quota: 1,
         ..f.store()
@@ -586,9 +689,12 @@ async fn resource_policy_ignores_legacy_storage_quota_and_enforces_explicit_ceil
     );
 }
 
-#[tokio::test]
-async fn resource_policy_default_storage_roundtrips_past_legacy_file_ceiling() {
-    let fixture = Fixture::new().await;
+store_test!(
+    resource_policy_default_storage_roundtrips_past_legacy_file_ceiling,
+    resource_policy_default_storage_roundtrips_past_legacy_file_ceiling_case
+);
+async fn resource_policy_default_storage_roundtrips_past_legacy_file_ceiling_case(cluster: bool) {
+    let fixture = Fixture::new(cluster).await;
     let bytes = vec![b'z'; 33 * 1024 * 1024];
     let store = fixture.store();
     let asset = store

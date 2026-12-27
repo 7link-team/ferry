@@ -183,8 +183,16 @@ async fn delayed_s3_read(timeout: Option<u64>, delay: u64, succeeds: bool) {
 
 #[tokio::test]
 async fn configured_store_replaces_stale_cache_and_rejects_missing_objects() {
-    let store =
+    let (volume, db) = crate::lock::tests::database().await;
+    let local =
         ArtifactStore::from_backend_for_test(Arc::new(object_store::memory::InMemory::new()));
+    let cluster = cluster::ClusterStore::test_store(db, volume.path()).await;
+    for store in [local, cluster] {
+        replaces_stale_cache_and_rejects_missing_objects(&store).await;
+    }
+}
+
+async fn replaces_stale_cache_and_rejects_missing_objects(store: &ArtifactStore) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("cached");
     std::fs::write(&path, b"stale").unwrap();
@@ -202,7 +210,14 @@ async fn configured_store_replaces_stale_cache_and_rejects_missing_objects() {
 async fn local_same_path_streaming_preserves_large_files() {
     let dir = tempfile::tempdir().unwrap();
     let store = ArtifactStore::local(dir.path()).unwrap();
-    let path = dir.path().join("object");
+    same_path_streaming_preserves_large_files(&store, dir.path()).await;
+    let (volume, db) = crate::lock::tests::database().await;
+    let store = cluster::ClusterStore::test_store(db, volume.path()).await;
+    same_path_streaming_preserves_large_files(&store, dir.path()).await;
+}
+
+async fn same_path_streaming_preserves_large_files(store: &ArtifactStore, directory: &FsPath) {
+    let path = directory.join("object");
     let bytes: Vec<u8> = (0..12 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
     std::fs::write(&path, &bytes).unwrap();
     store.upload_file("object", &path).await.unwrap();

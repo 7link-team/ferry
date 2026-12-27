@@ -24,6 +24,7 @@ mod chat_interactions;
 mod chat_messages;
 mod chat_reminders;
 mod client_info;
+mod cluster_files;
 mod cluster_leases;
 mod cluster_members;
 mod collaboration_goals;
@@ -314,6 +315,7 @@ impl MigratorTrait for Migrator {
             Box::new(cluster_members::Migration),
             Box::new(cluster_leases::Migration),
             Box::new(scheduler_run_parameters::Migration),
+            Box::new(cluster_files::Migration),
         ]
     }
 }

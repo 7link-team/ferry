@@ -7,6 +7,19 @@ use sea_orm::{EntityTrait, PaginatorTrait};
 use serde::{Deserialize, Serialize};
 use std::{path::Path as FsPath, sync::Arc};
 
+pub(crate) mod cluster;
+
+pub(crate) fn cluster_selected() -> bool {
+    std::env::var("FERRY_ARTIFACT_STORE").is_ok_and(|kind| kind == "cluster")
+}
+
+pub(crate) fn staging_root(data: &FsPath) -> std::path::PathBuf {
+    if cluster_selected() {
+        return data.join("file-staging");
+    }
+    data.to_owned()
+}
+
 /// Preserve SDK proxy/security/environment options, overriding only I/O timers.
 #[derive(Debug)]
 struct TransferConnector;
@@ -418,7 +431,11 @@ impl Configuration {
 }
 
 #[derive(Clone)]
-pub(crate) struct ArtifactStore(Arc<dyn ObjectStore>, Option<std::time::Duration>);
+pub(crate) struct ArtifactStore(
+    Arc<dyn ObjectStore>,
+    Option<std::time::Duration>,
+    Option<Arc<cluster::ClusterStore>>,
+);
 
 impl ArtifactStore {
     async fn transfer<T>(
@@ -494,7 +511,18 @@ impl ArtifactStore {
     }
     #[cfg(test)]
     pub(crate) fn from_backend_for_test(backend: Arc<dyn ObjectStore>) -> Self {
-        Self(backend, None)
+        Self(backend, None, None)
+    }
+    #[cfg(test)]
+    pub(crate) fn backend_for_test(&self) -> Arc<dyn ObjectStore> {
+        self.0.clone()
+    }
+    #[cfg(all(test, windows))]
+    pub(crate) fn cluster_for_test(&self) -> &cluster::ClusterStore {
+        self.2.as_deref().unwrap()
+    }
+    pub(super) fn clustered(store: Arc<cluster::ClusterStore>) -> Self {
+        Self(store.clone(), None, Some(store))
     }
     fn normalize_prefix(prefix: &str) -> anyhow::Result<String> {
         let prefix = prefix.trim();
@@ -509,13 +537,14 @@ impl ArtifactStore {
     fn prefixed(store: Arc<dyn ObjectStore>, prefix: &str) -> anyhow::Result<Self> {
         let prefix = Self::normalize_prefix(prefix)?;
         if prefix.is_empty() {
-            return Ok(Self(store, None));
+            return Ok(Self(store, None, None));
         }
         Ok(Self(
             Arc::new(object_store::prefix::PrefixStore::new(
                 store,
                 Path::parse(prefix)?,
             )),
+            None,
             None,
         ))
     }
@@ -532,6 +561,16 @@ impl ArtifactStore {
         Ok(())
     }
     pub(crate) async fn download_file(&self, key: &str, file: &FsPath) -> anyhow::Result<()> {
+        self.download_file_on(None::<&sea_orm::DatabaseConnection>, key, file)
+            .await
+    }
+
+    pub(crate) async fn download_file_on(
+        &self,
+        db: Option<&impl sea_orm::ConnectionTrait>,
+        key: &str,
+        file: &FsPath,
+    ) -> anyhow::Result<()> {
         self.transfer(async {
             use futures::TryStreamExt;
             use tokio::io::AsyncWriteExt;
@@ -542,7 +581,10 @@ impl ArtifactStore {
             .await?;
             let temp = tempfile::NamedTempFile::new_in(file.parent().unwrap())?;
             let mut output = tokio::fs::File::from_std(temp.reopen()?);
-            let mut stream = self.0.get(&Self::path(key)?).await?.into_stream();
+            let mut stream = self
+                .read_on(db, &Self::path(key)?, Default::default())
+                .await?
+                .into_stream();
             while let Some(bytes) = stream.try_next().await? {
                 output.write_all(&bytes).await?;
             }
@@ -583,6 +625,15 @@ impl ArtifactStore {
         conn: &impl sea_orm::ConnectionTrait,
     ) -> crate::error::Result<Result<(Self, Option<std::path::PathBuf>), Problem>> {
         if let Ok(kind) = std::env::var("FERRY_ARTIFACT_STORE") {
+            if kind == "cluster" {
+                let result = match &s.cluster {
+                    Some(direct) => direct.file_store(&s.data_dir).await,
+                    None => Err(anyhow::anyhow!("cluster file storage requires Direct")),
+                };
+                return Ok(result
+                    .map(|store| (Self::clustered(store), None))
+                    .map_err(|error| Problem::check("environment", format!("{error:#}"))));
+            }
             let local = (kind == "local").then(|| s.data_dir.clone());
             return Ok(Self::configured(&s.data_dir)
                 .map(|store| (store, local))
@@ -638,6 +689,7 @@ impl ArtifactStore {
         std::fs::create_dir_all(root)?;
         Ok(Self(
             Arc::new(LocalFileSystem::new_with_prefix(root)?),
+            None,
             None,
         ))
     }
@@ -704,8 +756,20 @@ impl ArtifactStore {
         .await
     }
     pub(crate) async fn get(&self, key: &str, limit: usize) -> anyhow::Result<Bytes> {
+        self.get_on(None::<&sea_orm::DatabaseConnection>, key, limit)
+            .await
+    }
+
+    pub(crate) async fn get_on(
+        &self,
+        db: Option<&impl sea_orm::ConnectionTrait>,
+        key: &str,
+        limit: usize,
+    ) -> anyhow::Result<Bytes> {
         self.transfer(async {
-            let result = self.0.get(&Self::path(key)?).await?;
+            let result = self
+                .read_on(db, &Self::path(key)?, Default::default())
+                .await?;
             anyhow::ensure!(
                 result.meta.size <= limit as u64,
                 "object exceeds read limit"
@@ -726,8 +790,21 @@ impl ArtifactStore {
     }
     /// Inspect a format header without materializing the object body.
     pub(crate) async fn header(&self, key: &str, length: usize) -> anyhow::Result<Option<Bytes>> {
+        self.header_on(None::<&sea_orm::DatabaseConnection>, key, length)
+            .await
+    }
+
+    pub(crate) async fn header_on(
+        &self,
+        db: Option<&impl sea_orm::ConnectionTrait>,
+        key: &str,
+        length: usize,
+    ) -> anyhow::Result<Option<Bytes>> {
         self.transfer(async {
             let path = Self::path(key)?;
+            if let Some(cluster) = &self.2 {
+                return cluster.header(db, &path, length).await.map_err(Into::into);
+            }
             let metadata = match self.0.head(&path).await {
                 Ok(metadata) => metadata,
                 Err(object_store::Error::NotFound { .. }) => return Ok(None),
@@ -742,14 +819,61 @@ impl ArtifactStore {
         .await
     }
     pub(crate) async fn exists(&self, key: &str) -> anyhow::Result<bool> {
+        self.exists_on(None::<&sea_orm::DatabaseConnection>, key)
+            .await
+    }
+
+    pub(crate) async fn exists_on(
+        &self,
+        db: Option<&impl sea_orm::ConnectionTrait>,
+        key: &str,
+    ) -> anyhow::Result<bool> {
         self.transfer(async {
-            match self.0.head(&Self::path(key)?).await {
+            let path = Self::path(key)?;
+            let result = match (&self.2, db) {
+                (Some(cluster), Some(db)) => {
+                    let options = object_store::GetOptions {
+                        head: true,
+                        ..Default::default()
+                    };
+                    cluster
+                        .read_on(db, &path, options)
+                        .await
+                        .map(|result| result.meta)
+                }
+                _ => self.0.head(&path).await,
+            };
+            match result {
                 Ok(_) => Ok(true),
                 Err(object_store::Error::NotFound { .. }) => Ok(false),
                 Err(error) => Err(error.into()),
             }
         })
         .await
+    }
+    async fn read_on(
+        &self,
+        db: Option<&impl sea_orm::ConnectionTrait>,
+        path: &Path,
+        options: object_store::GetOptions,
+    ) -> object_store::Result<object_store::GetResult> {
+        if let (Some(cluster), Some(db)) = (&self.2, db) {
+            return cluster.read_on(db, path, options).await;
+        }
+        self.0.get_opts(path, options).await
+    }
+
+    pub(crate) fn object_error(&self, error: anyhow::Error) -> crate::error::ApiError {
+        if self.2.is_some()
+            && !matches!(
+                error.downcast_ref::<object_store::Error>(),
+                Some(object_store::Error::NotFound { .. })
+            )
+        {
+            tracing::warn!(%error, "cluster file operation failed");
+            return storage_unavailable();
+        }
+        crate::error::ApiError::missing()
     }
     pub(crate) async fn delete(&self, key: &str) -> anyhow::Result<()> {
         self.transfer(async {

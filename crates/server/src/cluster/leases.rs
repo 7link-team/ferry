@@ -351,7 +351,7 @@ impl Leases {
         self.answered(retry(|| self.touch_node(&self.db, node, &nonce)).await)
     }
 
-    async fn touch_node(
+    pub(super) async fn touch_node(
         &self,
         db: &impl ConnectionTrait,
         node: &str,
