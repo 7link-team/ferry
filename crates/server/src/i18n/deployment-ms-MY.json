@@ -315,5 +315,12 @@
   "deployment.replaceQuorumLost": "Rakan yang sihat tidak mencukupi untuk menggantikan ahli ini.",
   "deployment.failoverNotAttention": "Instans ini tidak memerlukan perhatian.",
   "deployment.alert.failoverAttention": "{count} instans penggunaan memerlukan perhatian untuk pemulihan kegagalan.",
-  "deployment.alert.failoverRecovered": "Tiada instans penggunaan memerlukan perhatian untuk pemulihan kegagalan."
+  "deployment.alert.failoverRecovered": "Tiada instans penggunaan memerlukan perhatian untuk pemulihan kegagalan.",
+  "deployment.clusterPaused": "Nod dijeda. Jalankan cluster continue untuk menyambung semula.",
+  "deployment.clusterLeft": "Nod telah keluar. Jalankan cluster start --join dengan token baharu.",
+  "deployment.clusterOwner": "Direktori keadaan sudah mempunyai pemilik. Hentikannya dan jalankan cluster start --takeover.",
+  "deployment.clusterPinned": "Nod kekal pada {version}. Gunakan cluster upgrade untuk menukar versi.",
+  "deployment.clusterDockerDesktop": "Docker Desktop menggunakan mesin maya. Gunakan Docker Engine pada hos Linux.",
+  "deployment.clusterRootless": "Docker tanpa root tidak menyediakan rangkaian hos yang diperlukan. Gunakan Docker Engine sistem.",
+  "deployment.clusterUpgradeRequired": "Gunakan cluster upgrade untuk mengemas kini nod kluster ini."
 }

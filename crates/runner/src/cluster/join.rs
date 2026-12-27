@@ -158,7 +158,7 @@ struct Pending {
 fn pending(dir: &Path, arguments: &Arguments, token: &Token) -> anyhow::Result<Pending> {
     match std::fs::read(dir.join(PENDING)) {
         Ok(bytes) => {
-            let found: Pending = serde_json::from_slice(&bytes).context("加入记录无法读取")?;
+            let found: Pending = journal::decode(&bytes).context("加入记录无法读取")?;
             if found.arguments == *arguments && found.authority == token.authority {
                 return Ok(found);
             }
@@ -172,7 +172,7 @@ fn pending(dir: &Path, arguments: &Arguments, token: &Token) -> anyhow::Result<P
         key: create_key()?,
         host_token: secret()?,
     };
-    journal::write(dir, PENDING, &serde_json::to_vec(&pending)?)?;
+    journal::write_versioned(dir, PENDING, &pending)?;
     Ok(pending)
 }
 

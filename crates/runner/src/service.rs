@@ -427,13 +427,21 @@ fn secure_directory(root: &Path) -> anyhow::Result<()> {
 }
 
 #[cfg(unix)]
-fn write_registration(path: &Path, content: &str) -> anyhow::Result<()> {
+fn check_registration(path: &Path, content: &str) -> anyhow::Result<bool> {
     if regular_file(path)? {
         anyhow::ensure!(
             std::fs::read(path)? == content.as_bytes(),
             "已有同名系统服务使用不同配置，拒绝覆盖：{}",
             path.display()
         );
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+#[cfg(unix)]
+fn write_registration(path: &Path, content: &str) -> anyhow::Result<()> {
+    if check_registration(path, content)? {
         return Ok(());
     }
     let parent = path.parent().context("服务注册路径无效")?;
@@ -466,6 +474,54 @@ pub(crate) fn system_state_dir(name: &str) -> anyhow::Result<PathBuf> {
 }
 
 /// Installs and starts a machine-wide service with the given state.
+#[cfg(target_os = "linux")]
+pub(crate) fn preflight_system(name: &str, root: &Path) -> anyhow::Result<()> {
+    validate_name(name)?;
+    let service = Identity {
+        name: name.into(),
+        user: false,
+    };
+    let legacy = root.join("runner-service");
+    let binary = if regular_file(&legacy)? {
+        legacy
+    } else {
+        root.join("ferry-runner-service")
+    };
+    let config = root.join("service.json");
+    if regular_file(&config)? {
+        let current = Settings::load(&config)?;
+        anyhow::ensure!(
+            current.service_name == name && current.state_dir == root && !current.user_service,
+            "状态目录已有其他系统服务配置"
+        );
+    }
+    let (path, unit) = service.registration(&binary, &config, true)?;
+    check_registration(&path, &unit)?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn control_system(name: &str, action: &str) -> anyhow::Result<()> {
+    Identity {
+        name: name.into(),
+        user: false,
+    }
+    .control(action)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn uninstall_system(name: &str) -> anyhow::Result<()> {
+    validate_name(name)?;
+    let service = Identity {
+        name: name.into(),
+        user: false,
+    };
+    if regular_file(&service.unit_path()?)? {
+        service.uninstall()?;
+    }
+    Ok(())
+}
+
 pub(crate) fn install_system(
     name: &str,
     server: String,
@@ -560,9 +616,6 @@ impl Identity {
             rebinding = old.token != settings.token
                 || old.server.trim_end_matches('/') != settings.server.trim_end_matches('/');
         }
-        if !rebinding {
-            settings.store(&config)?;
-        }
         let legacy_binary = root.join(if cfg!(windows) {
             "runner-service.exe"
         } else {
@@ -577,20 +630,22 @@ impl Identity {
                 "ferry-runner-service"
             })
         };
+        #[cfg(target_os = "linux")]
+        let cluster_node = crate::cluster::local::service_owner(root, &self.name)? == Some(true);
+        #[cfg(target_os = "linux")]
+        {
+            let (path, unit) = self.registration(&binary, &config, cluster_node)?;
+            check_registration(&path, &unit)?;
+        }
+        if !rebinding {
+            settings.store(&config)?;
+        }
+        supervisor::check_installed(root)?;
         // Reinstalling a different (normally newer) runner must replace the
         // service binary even when the connection settings are unchanged.
         let present = regular_file(&binary)?;
         let differs = present && !same_contents(&std::env::current_exe()?, &binary)?;
-        if rebinding || differs {
-            self.stop_old(&mut progress, stop_timeout, rebinding, &binary)?;
-        } else {
-            progress.finish("无需停止");
-        }
-        progress.begin("安装程序文件与配置");
-        if rebinding {
-            settings.rebind(&config)?;
-        }
-        if rebinding || differs || !present {
+        let staged = if rebinding || differs || !present {
             let mut temporary = tempfile::NamedTempFile::new_in(root)?;
             std::io::copy(
                 &mut std::fs::File::open(std::env::current_exe()?)?,
@@ -604,6 +659,20 @@ impl Identity {
                     .set_permissions(std::fs::Permissions::from_mode(0o700))?;
             }
             temporary.as_file().sync_all()?;
+            Some(temporary)
+        } else {
+            None
+        };
+        if rebinding || differs {
+            self.stop_old(&mut progress, stop_timeout, rebinding, &binary)?;
+        } else {
+            progress.finish("无需停止");
+        }
+        progress.begin("安装程序文件与配置");
+        if rebinding {
+            settings.rebind(&config)?;
+        }
+        if let Some(temporary) = staged {
             if rebinding || differs {
                 temporary.persist(&binary).map_err(|e| e.error)?;
             } else {
@@ -639,7 +708,12 @@ impl Identity {
         }
         cmd
     }
-    fn register(&self, binary: &Path, config: &Path) -> anyhow::Result<()> {
+    fn registration(
+        &self,
+        binary: &Path,
+        config: &Path,
+        cluster_node: bool,
+    ) -> anyhow::Result<(PathBuf, String)> {
         fn quote(path: &Path) -> anyhow::Result<String> {
             let text = path.to_str().context("服务路径不是UTF-8")?;
             anyhow::ensure!(!text.chars().any(char::is_control), "服务路径包含控制字符");
@@ -652,10 +726,11 @@ impl Identity {
             ))
         }
         let unit = format!(
-            "[Unit]\nDescription=Ferry Runner host execution agent\nAfter=network-online.target\nWants=network-online.target\nStartLimitIntervalSec=0\n[Service]\nType=simple\nExecStart={} service run --config {} --name {}\nRestart=on-failure\nRestartSec=5\nKillMode=mixed\nTimeoutStopSec=infinity\nUMask=0077\n[Install]\nWantedBy={}\n",
+            "[Unit]\nDescription=Ferry Runner host execution agent\nAfter=network-online.target\nWants=network-online.target\nStartLimitIntervalSec=0\n[Service]\nType=simple\nExecStart={} service run --config {} --name {}\nRestart=on-failure\nRestartSec=5\nKillMode=mixed\nTimeoutStopSec={}\nUMask=0077\n[Install]\nWantedBy={}\n",
             quote(binary)?,
             quote(config)?,
             self.name,
+            if cluster_node { "110s" } else { "infinity" },
             if self.user {
                 "default.target"
             } else {
@@ -663,7 +738,6 @@ impl Identity {
             }
         );
         let path = self.unit_path()?;
-        std::fs::create_dir_all(path.parent().unwrap())?;
         let unit = if binary
             .file_stem()
             .is_some_and(|name| name == "runner-service")
@@ -675,6 +749,16 @@ impl Identity {
         } else {
             unit
         };
+        Ok((path, unit))
+    }
+    fn register(&self, binary: &Path, config: &Path) -> anyhow::Result<()> {
+        let cluster_node = config
+            .parent()
+            .map(|root| crate::cluster::local::service_owner(root, &self.name))
+            .transpose()?
+            .flatten()
+            == Some(true);
+        let (path, unit) = self.registration(binary, config, cluster_node)?;
         write_registration(&path, &unit)?;
         command(self.systemctl().arg("daemon-reload"))?;
         command(
@@ -1011,6 +1095,18 @@ mod tests {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         secure_directory(&child).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_changed_existing_registration_fails_preflight() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.service");
+        assert!(!check_registration(&path, "ExecStart=/first").unwrap());
+        write_registration(&path, "ExecStart=/first").unwrap();
+        assert!(check_registration(&path, "ExecStart=/first").unwrap());
+        assert!(check_registration(&path, "ExecStart=/other").is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "ExecStart=/first");
     }
 
     #[test]

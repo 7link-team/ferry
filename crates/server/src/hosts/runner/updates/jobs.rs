@@ -35,6 +35,14 @@ pub async fn update_status(
             .and_then(|owner| owner.info),
         None => None,
     };
+    let cluster_node = registration
+        .as_ref()
+        .and_then(|peer| peer.installation_scope.as_deref())
+        == Some("cluster")
+        || info
+            .as_ref()
+            .and_then(|peer| peer.installation_scope.as_deref())
+            == Some("cluster");
     let mut status = host
         .agent_update
         .as_deref()
@@ -55,7 +63,7 @@ pub async fn update_status(
     }
     let global = global_auto_update(&s).await?;
     Ok(Json(
-        json!({"available":older_version(&host.agent_version, env!("CARGO_PKG_VERSION")),"agent_version":host.agent_version,"target_version":env!("CARGO_PKG_VERSION"),"supports_resource_policy":registration.as_ref().is_some_and(|r|r.supports_resource_policy)||info.as_ref().is_some_and(|info|info.supports_resource_policy),"global_auto_update":global,"auto_update":host.runner_auto_update,"enabled":policy_enabled(global,&host.runner_auto_update),"supported":registration.as_ref().is_some_and(|r|r.managed)||info.as_ref().is_some_and(|info|info.managed),"ready":registration.as_ref().is_some_and(|r|r.ready.load(std::sync::atomic::Ordering::Acquire))||info.as_ref().is_some_and(|info|info.ready),"update":status}),
+        json!({"available":!cluster_node && older_version(&host.agent_version, env!("CARGO_PKG_VERSION")),"agent_version":host.agent_version,"target_version":env!("CARGO_PKG_VERSION"),"supports_resource_policy":registration.as_ref().is_some_and(|r|r.supports_resource_policy)||info.as_ref().is_some_and(|info|info.supports_resource_policy),"global_auto_update":global,"auto_update":host.runner_auto_update,"enabled":policy_enabled(global,&host.runner_auto_update),"supported":registration.as_ref().is_some_and(|r|r.managed)||info.as_ref().is_some_and(|info|info.managed),"ready":registration.as_ref().is_some_and(|r|r.ready.load(std::sync::atomic::Ordering::Acquire))||info.as_ref().is_some_and(|info|info.ready),"update":status}),
     ))
 }
 
@@ -67,6 +75,24 @@ pub async fn start_update(
 ) -> Result<(StatusCode, Json<Value>)> {
     scope.require("hosts.update")?;
     let host = update_host(&s, &scope, id).await?;
+    let cluster_node = live()
+        .get(&id.to_string())
+        .is_some_and(|peer| peer.installation_scope.as_deref() == Some("cluster"));
+    let remote_cluster_node = if let Some(cluster) = &s.cluster {
+        cluster
+            .owner(&id.to_string())
+            .await?
+            .and_then(|owner| owner.info)
+            .is_some_and(|peer| peer.installation_scope.as_deref() == Some("cluster"))
+    } else {
+        false
+    };
+    if cluster_node || remote_cluster_node {
+        return Err(ApiError::localized(
+            StatusCode::BAD_REQUEST,
+            crate::i18n::Message::new("deployment.clusterUpgradeRequired"),
+        ));
+    }
     if host
         .agent_update
         .as_deref()

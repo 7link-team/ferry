@@ -187,17 +187,19 @@ async fn control(s: AppState, mut socket: Socket) {
     }
     let (control, inbox) = mpsc::channel(16);
     let (disconnect, disconnect_rx) = watch::channel(false);
+    let managed_updates =
+        hello.managed_updates && hello.installation_scope.as_deref() != Some("cluster");
     let registration = Arc::new(Live {
         owner,
         owner_revision: owner_revision.into(),
         key_hash: row.runner_key_hash,
         control,
         disconnect,
-        managed: hello.managed_updates,
+        managed: managed_updates,
         installation_scope: hello
             .installation_scope
             .as_deref()
-            .filter(|scope| matches!(*scope, "system" | "user" | "foreground"))
+            .filter(|scope| matches!(*scope, "system" | "user" | "foreground" | "cluster"))
             .map(str::to_owned),
         supports_monitor: hello.supports_monitor,
         supports_agent: hello.supports_agent,
@@ -217,7 +219,7 @@ async fn control(s: AppState, mut socket: Socket) {
         installation_id: hello.installation_id.clone(),
         supports_native_sessions: hello.supports_native_sessions,
         version: hello.agent_version.clone(),
-        ready: std::sync::atomic::AtomicBool::new(!hello.managed_updates),
+        ready: std::sync::atomic::AtomicBool::new(!managed_updates),
         failed_version: Mutex::new(None),
         failed_reason: Mutex::new(None),
         update_error: Mutex::new(None),

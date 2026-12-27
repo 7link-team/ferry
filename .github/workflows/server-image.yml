@@ -20,9 +20,6 @@ concurrency:
   group: server-image-${{ github.ref }}
   cancel-in-progress: false
 
-env:
-  IMAGE: ghcr.io/${{ github.repository }}-server
-
 jobs:
   build:
     strategy:
@@ -34,6 +31,9 @@ jobs:
           - runner: ubuntu-24.04-arm
             arch: arm64
     runs-on: ${{ matrix.runner }}
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}-server
+      NODE_IMAGE: ghcr.io/${{ github.repository }}-node
     permissions:
       contents: read
       packages: write
@@ -98,21 +98,47 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha,scope=server-${{ matrix.arch }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
-      - name: Record the pushed digest
+      - name: Push the node architecture by digest
+        id: push-node
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: node
+          provenance: mode=max
+          sbom: true
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=server-${{ matrix.arch }}
+          outputs: type=image,name=${{ env.NODE_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+      - name: Record the pushed digests
         shell: bash
         env:
           ARCH: ${{ matrix.arch }}
-          DIGEST: ${{ steps.push.outputs.digest }}
+          SERVER_DIGEST: ${{ steps.push.outputs.digest }}
+          NODE_DIGEST: ${{ steps.push-node.outputs.digest }}
         run: |
-          [[ "$DIGEST" == sha256:* ]] || { echo "::error::No pushed digest"; exit 1; }
-          mkdir -p digests && echo "$DIGEST" > "digests/$ARCH"
+          mkdir -p digests/server digests/node
+          for image in server node; do
+            if [ "$image" = server ]; then digest="$SERVER_DIGEST"; else digest="$NODE_DIGEST"; fi
+            [[ "$digest" == sha256:* ]] || { echo "::error::No pushed $image digest"; exit 1; }
+            echo "$digest" > "digests/$image/$ARCH"
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: digest-${{ matrix.arch }}
-          path: digests/${{ matrix.arch }}
+          name: digest-server-${{ matrix.arch }}
+          path: digests/server/${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-node-${{ matrix.arch }}
+          path: digests/node/${{ matrix.arch }}
 
   publish:
     needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [server, node]
     runs-on: ubuntu-24.04
     permissions:
       packages: write
@@ -120,10 +146,11 @@ jobs:
       id-token: write
     env:
       RELEASE_TAG: ${{ needs.build.outputs.release }}
+      IMAGE: ghcr.io/${{ github.repository }}-${{ matrix.image }}
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: digest-*
+          pattern: digest-${{ matrix.image }}-*
           merge-multiple: true
           path: digests
       - uses: docker/setup-buildx-action@v3
@@ -182,6 +209,12 @@ jobs:
   # attestations) are always kept, as are cosign signatures of kept digests.
   prune:
     needs: publish
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [server, node]
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}-${{ matrix.image }}
     runs-on: ubuntu-24.04
     permissions:
       packages: write
@@ -197,7 +230,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           OWNER: ${{ github.repository_owner }}
-          PACKAGE: ${{ github.event.repository.name }}-server
+          PACKAGE: ${{ github.event.repository.name }}-${{ matrix.image }}
         run: |
           set -euo pipefail
           api="/orgs/$OWNER/packages/container/$PACKAGE/versions"

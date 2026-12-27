@@ -7,7 +7,7 @@ use super::{
     Command, Shared,
     container::{self, Spec},
     host::{Container, Host},
-    journal::{Journal, Stage, Volume},
+    journal::{self, Journal, Stage, Volume},
 };
 use anyhow::{Context, anyhow, ensure};
 use ferry_protocol::cluster::{Phase, Plan, Refusal, Role, Status};
@@ -143,14 +143,15 @@ impl<H: Host> Executor<H> {
         plan.validate()?;
         let next = match &self.journal {
             None => {
-                self.require_unused(&plan).await?;
+                let volumes = journal::retained_volumes(&self.dir, &plan.cluster_id)?;
+                self.require_unused(&plan, &volumes).await?;
                 Journal {
                     names: names(&plan).collect(),
                     current: Stage::after(plan, None),
                     committed: None,
                     phase: Phase::Applying,
                     error: None,
-                    volumes: BTreeMap::new(),
+                    volumes,
                 }
             }
             Some(journal) => {
@@ -184,7 +185,11 @@ impl<H: Host> Executor<H> {
     }
 
     /// Before the first plan, nothing on the host may carry our names.
-    async fn require_unused(&self, plan: &Plan) -> anyhow::Result<()> {
+    async fn require_unused(
+        &self,
+        plan: &Plan,
+        retained: &BTreeMap<String, Volume>,
+    ) -> anyhow::Result<()> {
         for role in names(plan) {
             for name in [container::name(&role), container::previous(&role)] {
                 ensure!(
@@ -195,7 +200,7 @@ impl<H: Host> Executor<H> {
         }
         for volume in plan.volumes() {
             ensure!(
-                self.host.volume(volume).await?.is_none(),
+                retained.contains_key(volume) || self.host.volume(volume).await?.is_none(),
                 "主机上已有同名数据卷 {volume}"
             );
         }

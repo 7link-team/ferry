@@ -83,7 +83,7 @@ const STOP: Duration = Duration::from_secs(3900);
 const PULL: Duration = Duration::from_secs(3600);
 const PROBE: Duration = Duration::from_secs(5);
 
-async fn docker(args: &[impl AsRef<OsStr>], limit: Duration) -> anyhow::Result<String> {
+pub(super) async fn docker(args: &[impl AsRef<OsStr>], limit: Duration) -> anyhow::Result<String> {
     let action = args[0].as_ref().to_string_lossy().into_owned();
     let output = tokio::process::Command::new("docker")
         .args(args)

@@ -315,5 +315,12 @@
   "deployment.replaceQuorumLost": "正常なピアが不足しているため、このメンバーを置き換えられません。",
   "deployment.failoverNotAttention": "このインスタンスは手動対応を必要としていません。",
   "deployment.alert.failoverAttention": "{count} 個のデプロイインスタンスのフェイルオーバーに手動対応が必要です。",
-  "deployment.alert.failoverRecovered": "手動対応が必要なフェイルオーバーはありません。"
+  "deployment.alert.failoverRecovered": "手動対応が必要なフェイルオーバーはありません。",
+  "deployment.clusterPaused": "ノードは一時停止中です。cluster continue で再開してください。",
+  "deployment.clusterLeft": "ノードは離脱済みです。新しいトークンで cluster start --join を実行してください。",
+  "deployment.clusterOwner": "状態ディレクトリには既に所有者がいます。停止して cluster start --takeover を実行してください。",
+  "deployment.clusterPinned": "ノードのバージョンは {version} のままです。変更には cluster upgrade を使ってください。",
+  "deployment.clusterDockerDesktop": "Docker Desktop は仮想マシンを使います。Linux ホストの Docker Engine を使用してください。",
+  "deployment.clusterRootless": "ルートレス Docker では必要なホストネットワークを提供できません。システムの Docker Engine を使用してください。",
+  "deployment.clusterUpgradeRequired": "クラスターノードの更新には cluster upgrade を使ってください。"
 }

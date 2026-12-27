@@ -37,8 +37,17 @@ fn main() -> anyhow::Result<()> {
                 .unwrap_or_else(|_| "ferry_runner=info".into()),
         )
         .init();
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("cluster")) {
-        return cluster::local::dispatch();
+    match std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(std::ffi::OsStr::to_str)
+    {
+        Some("cluster") => return cluster::local::dispatch(false),
+        #[cfg(target_os = "linux")]
+        Some("node-container") => return cluster::local::dispatch(true),
+        #[cfg(target_os = "linux")]
+        Some("node-worker") => return cluster::local::worker(),
+        _ => {}
     }
     if service::dispatch()? {
         return Ok(());

@@ -315,5 +315,12 @@
   "deployment.replaceQuorumLost": "健康同伴不足，無法替換此成員。",
   "deployment.failoverNotAttention": "此執行個體無需人工處理。",
   "deployment.alert.failoverAttention": "{count} 個部署執行個體的容錯移轉需要人工處理。",
-  "deployment.alert.failoverRecovered": "目前沒有部署執行個體的容錯移轉需要人工處理。"
+  "deployment.alert.failoverRecovered": "目前沒有部署執行個體的容錯移轉需要人工處理。",
+  "deployment.clusterPaused": "節點已暫停。請用 cluster continue 繼續。",
+  "deployment.clusterLeft": "節點已離開。請用新權杖執行 cluster start --join。",
+  "deployment.clusterOwner": "狀態目錄已有安裝方式。停止原安裝後，用 cluster start --takeover 交接。",
+  "deployment.clusterPinned": "節點版本維持為 {version}。請用 cluster upgrade 變更版本。",
+  "deployment.clusterDockerDesktop": "Docker Desktop 使用虛擬機器。請使用 Linux 主機上的 Docker Engine。",
+  "deployment.clusterRootless": "無根 Docker 無法提供所需的主機網路。請使用系統層級的 Docker Engine。",
+  "deployment.clusterUpgradeRequired": "請用 cluster upgrade 更新叢集節點。"
 }

@@ -97,6 +97,9 @@ impl Spec<'_> {
             "unless-stopped"
         };
         option("--restart", restart.into());
+        option("--log-driver", "json-file".into());
+        option("--log-opt", "max-size=10m".into());
+        option("--log-opt", "max-file=3".into());
         option("--network", self.network().into());
         option("--security-opt", "no-new-privileges:true".into());
         option("--stop-timeout", role.stop_grace_seconds.to_string().into());
@@ -169,6 +172,9 @@ mod tests {
         has("--label", "ferry.generation=3");
         has("--stop-timeout", "30");
         has("--restart", "unless-stopped");
+        has("--log-driver", "json-file");
+        has("--log-opt", "max-size=10m");
+        has("--log-opt", "max-file=3");
         has("--network", NETWORK);
         has(
             "--mount",

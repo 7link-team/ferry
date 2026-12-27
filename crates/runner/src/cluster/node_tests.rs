@@ -501,7 +501,7 @@ async fn a_host_installed_before_there_were_members_is_taken_over() {
         let certificates = old["certificates"].as_object_mut().unwrap();
         certificates.remove(later).unwrap();
     }
-    std::fs::write(dir.path().join("node.json"), old.to_string()).unwrap();
+    super::journal::write_versioned(dir.path(), "node.json", &old).unwrap();
     let node = Store::load(dir.path()).unwrap().unwrap().get();
     assert_eq!((node.id.as_str(), node.role), ("", MemberRole::Database));
     assert!(node.certificates.ca_key.is_some());

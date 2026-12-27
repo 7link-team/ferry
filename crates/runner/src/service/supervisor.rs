@@ -1,4 +1,6 @@
 //! Stable native-service parent. Only authenticated, live workers become current.
+#[cfg(target_os = "linux")]
+pub(crate) mod node;
 use super::Settings;
 use crate::update::Installed;
 use anyhow::{Context, ensure};
@@ -91,8 +93,11 @@ impl Journal {
     }
 }
 
-/// Makes the installed binary win over older staged versions; used when the
-/// service is (re)installed and whenever the supervisor starts.
+pub(super) fn check_installed(root: &Path) -> anyhow::Result<()> {
+    Journal::load(root).map(drop)
+}
+
+/// A reinstalled Runner takes precedence over older staged Runner versions.
 pub(super) fn reconcile_installed(root: &Path, installed: &str) -> anyhow::Result<()> {
     let mut journal = Journal::load(root)?;
     if journal.reconcile(installed) {
@@ -156,8 +161,6 @@ pub(crate) fn emit(event: &Event) -> anyhow::Result<()> {
     Ok(())
 }
 
-// Reuse the same signal semantics as the foreground runner, without assuming a
-// child receives SCM stop controls or Unix service-manager signals itself.
 pub(super) fn foreground(config: PathBuf) -> anyhow::Result<()> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -245,11 +248,28 @@ fn exited(status: std::process::ExitStatus) -> String {
     }
 }
 
+/// A Runner waits for its jobs however long they take. A cluster node must
+/// come down in time, or one open terminal would hold up an upgrade.
+async fn finish_drain(child: &mut Child, limit: Option<Duration>) -> anyhow::Result<()> {
+    let Some(limit) = limit else {
+        child.wait().await?;
+        return Ok(());
+    };
+    match tokio::time::timeout(limit, child.wait()).await {
+        Ok(status) => {
+            status?;
+        }
+        Err(_) => child.kill().await?,
+    }
+    Ok(())
+}
+
 async fn monitor(
     child: &mut Child,
     expected: &str,
     checking: bool,
     timeout: Duration,
+    drain: Option<Duration>,
     stopped: &mut watch::Receiver<bool>,
     mut ready: impl FnMut() -> anyhow::Result<()>,
 ) -> anyhow::Result<Outcome> {
@@ -268,14 +288,14 @@ async fn monitor(
             _ = stopped.wait_for(|value| *value) => {
                 // EOF requests graceful session drain, including after parent death.
                 drop(input.take());
-                child.wait().await?;
+                finish_drain(child, drain).await?;
                 return Ok(Outcome::Stopped);
             }
             status = child.wait() => {
                 let status = status?;
                 // Stdout may already contain activation when process exit wins.
                 if output_open {
-                    while let Some(line) = output.next_line().await? {
+                    while let Some(line) = tokio::time::timeout(Duration::from_millis(100), output.next_line()).await.unwrap_or(Ok(None))? {
                         match parse(&line) {
                             Ok(Event::Activate { version, digest }) => activation = Some(Installed { version, digest }),
                             Ok(_) => {}
@@ -332,6 +352,14 @@ fn parse(line: &str) -> anyhow::Result<Event> {
 pub(super) async fn run(config: PathBuf, mut stopped: watch::Receiver<bool>) -> anyhow::Result<()> {
     let settings = Settings::load(&config)?;
     let root = &settings.state_dir;
+    #[cfg(target_os = "linux")]
+    if let Some(owns) = crate::cluster::local::service_owner(root, &settings.service_name)? {
+        return if owns {
+            node::run(root, Some(&settings.service_name), stopped).await
+        } else {
+            Ok(())
+        };
+    }
     let mut journal = Journal::load(root)?;
     // A reinstalled newer service binary must not keep running an older staged version.
     if journal.reconcile(env!("CARGO_PKG_VERSION")) {
@@ -399,6 +427,7 @@ pub(super) async fn run(config: PathBuf, mut stopped: watch::Receiver<bool>) -> 
                 &expected,
                 checking,
                 Duration::from_secs(60),
+                None,
                 &mut stopped,
                 || {
                     journal.confirm();
@@ -583,6 +612,7 @@ mod tests {
             "2.0.0",
             true,
             Duration::from_secs(5),
+            None,
             &mut stopped,
             || {
                 confirmed = true;
@@ -616,6 +646,7 @@ mod tests {
                 "2.0.0",
                 true,
                 Duration::from_secs(5),
+                None,
                 &mut stopped,
                 || {
                     confirmed = true;
@@ -631,6 +662,15 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn a_worker_that_never_drains_is_killed() {
+        let mut child = fixture("import time; time.sleep(60)");
+        finish_drain(&mut child, Some(Duration::from_millis(100)))
+            .await
+            .unwrap();
+        assert!(!child.try_wait().unwrap().unwrap().success());
+    }
+
+    #[tokio::test]
     async fn missing_readiness_times_out_before_confirmation() {
         let mut child = fixture("import sys; sys.stdin.read()");
         let (_stop, mut stopped) = watch::channel(false);
@@ -639,6 +679,7 @@ mod tests {
             "2.0.0",
             true,
             Duration::from_millis(100),
+            None,
             &mut stopped,
             || panic!("unhealthy worker confirmed"),
         )
@@ -661,6 +702,7 @@ mod tests {
             "1.0.0",
             false,
             Duration::from_secs(5),
+            None,
             &mut stopped,
             || Ok(()),
         )

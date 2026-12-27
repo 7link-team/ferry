@@ -228,7 +228,7 @@ pub(super) struct Node {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Image {
-    asked: String,
+    pub(super) asked: String,
     pub(super) pinned: String,
 }
 
@@ -248,7 +248,7 @@ impl Store {
     pub(super) fn load(dir: &Path) -> anyhow::Result<Option<Self>> {
         match std::fs::read(dir.join(FILE)) {
             Ok(bytes) => {
-                let node = serde_json::from_slice(&bytes).context("节点信息无法读取")?;
+                let node = journal::decode(&bytes).context("节点信息无法读取")?;
                 Self::new(dir, node).map(Some)
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -257,7 +257,7 @@ impl Store {
     }
 
     pub(super) fn create(dir: &Path, node: Node) -> anyhow::Result<Self> {
-        journal::write(dir, FILE, &serde_json::to_vec(&node)?)?;
+        journal::write_versioned(dir, FILE, &node)?;
         Self::new(dir, node)
     }
 
@@ -319,7 +319,7 @@ impl Store {
             true => None,
             false => Some(next.certificates.tls()?),
         };
-        journal::write(&self.dir, FILE, &serde_json::to_vec(&next)?)?;
+        journal::write_versioned(&self.dir, FILE, &next)?;
         if let Some(tls) = tls {
             self.tls.send_replace(Arc::new(tls));
         }
@@ -346,7 +346,7 @@ impl Store {
 
     pub(super) fn image(&self) -> anyhow::Result<Image> {
         match std::fs::read(self.dir.join(IMAGE_FILE)) {
-            Ok(bytes) => serde_json::from_slice(&bytes).context("镜像信息无法读取"),
+            Ok(bytes) => journal::decode(&bytes).context("镜像信息无法读取"),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 let node = self.get();
                 Ok(Image {
@@ -403,7 +403,7 @@ pub(super) async fn existing(
             asked: image.to_owned(),
             pinned: host.pin(image).await?,
         };
-        journal::write(dir, IMAGE_FILE, &serde_json::to_vec(&next)?)?;
+        journal::write_versioned(dir, IMAGE_FILE, &next)?;
     }
     Ok(Some(Arc::new(store)))
 }
@@ -1113,6 +1113,17 @@ pub(super) async fn check_host(
         for ip in arguments.binds(interfaces) {
             let address = SocketAddr::new(ip, port);
             if let Err(error) = TcpListener::bind(address).await {
+                #[cfg(target_os = "linux")]
+                if error.kind() == std::io::ErrorKind::AddrInUse {
+                    let owner = super::preflight::port_process(port)
+                        .unwrap_or_else(|| "未知进程（请在宿主机运行 ss -ltnp）".into());
+                    let flag = if port == arguments.port {
+                        "--port"
+                    } else {
+                        "--cluster-port"
+                    };
+                    bail!("{address} 被 {owner} 占用。请停止该进程或用 {flag} 更换端口");
+                }
                 bail!("无法监听 {address}：{error}");
             }
         }

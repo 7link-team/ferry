@@ -72,8 +72,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/*
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=server /out/ferry-runner /usr/local/bin/ferry
-ENV FERRY_CLUSTER_FOREGROUND=true
-ENTRYPOINT ["/usr/local/bin/ferry"]
+ENTRYPOINT ["/usr/local/bin/ferry", "node-container"]
+CMD ["cluster", "start"]
 
 FROM ${BASE_REGISTRY}/debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git openssh-client \

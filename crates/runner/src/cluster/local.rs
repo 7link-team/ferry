@@ -5,16 +5,21 @@
 use super::{
     certificates::Recovery,
     directory,
-    host::Docker,
     join::{self, Token},
     journal::{self, Journal},
-    node::{self, Arguments, Health, NodeStatus, RECOVERY_FILE, Store},
+    node::{Arguments, Health, NodeStatus, RECOVERY_FILE, Store},
 };
 use anyhow::{Context, bail, ensure};
 use clap::{Parser, Subcommand};
+#[cfg(target_os = "linux")]
+mod installation;
 use ferry_protocol::cluster::{
     Phase, Status,
     members::{CreatedToken, MemberRole},
+};
+#[cfg(target_os = "linux")]
+pub(crate) use installation::{
+    active, check_node_state, launcher_owns, lock, service_owner, worker, write_state,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -41,6 +46,8 @@ enum Command {
     /// Make this host a Ferry of its own or, with --join, a member of another
     /// one's cluster; or start it again.
     Start {
+        #[arg(long)]
+        takeover: bool,
         #[command(flatten)]
         arguments: Arguments,
         /// Server image; the one of this version by default.
@@ -50,13 +57,42 @@ enum Command {
         /// unless it is 7443.
         #[arg(long, value_delimiter = ',', value_parser = join::address, requires = "token")]
         join: Vec<SocketAddr>,
-        /// From `cluster token` on a member. Visible to other users of this
-        /// host while the command runs, unless given as a variable.
-        #[arg(long, env = "FERRY_JOIN_TOKEN", hide_env_values = true)]
-        token: Option<String>,
+        /// Read the join token from a file, or use - for standard input.
+        #[arg(long, requires = "join")]
+        token: Option<PathBuf>,
         /// Run here instead of as a system service, as in a container.
         #[arg(long, env = "FERRY_CLUSTER_FOREGROUND")]
         foreground: bool,
+    },
+    Pause,
+    Continue,
+    Leave {
+        #[arg(long)]
+        delete_data: bool,
+    },
+    Uninstall {
+        #[arg(long)]
+        delete_data: bool,
+    },
+    Version,
+    SwarmInstaller {
+        #[arg(long)]
+        image: String,
+        #[arg(long)]
+        join: String,
+        #[arg(long)]
+        first: String,
+        #[arg(long)]
+        secret: String,
+    },
+    #[command(hide = true)]
+    SwarmInstall {
+        #[arg(long)]
+        image: String,
+        #[arg(long)]
+        join: String,
+        #[arg(long)]
+        first: String,
     },
     /// Create a token with which one more host can join.
     Token {
@@ -91,6 +127,7 @@ enum Command {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Action {
+    Probe,
     Status,
     Resume,
     Rollback,
@@ -120,33 +157,75 @@ struct Answer {
     token: Option<CreatedToken>,
 }
 
-pub(crate) fn dispatch() -> anyhow::Result<()> {
-    let cli = Cli::parse_from(std::env::args_os().skip(1));
+pub(crate) fn dispatch(container: bool) -> anyhow::Result<()> {
+    let cli = Cli::parse_from(std::env::args_os().skip(if container { 2 } else { 1 }));
     let state_dir = match cli.state_dir {
         Some(dir) => dir,
         None => crate::service::system_state_dir(&cli.name)?,
     };
     let action = match cli.command {
         Command::Start {
+            takeover,
             arguments,
             image,
             join,
             token,
             foreground,
         } => {
-            // Given as a variable it may be there without being meant.
-            let token = match join.is_empty() {
-                true => None,
-                false => token.as_deref().map(Token::parse).transpose()?,
-            };
-            let how = How {
+            #[cfg(target_os = "linux")]
+            return installation::start(
+                &cli.name,
+                state_dir,
+                arguments,
                 image,
                 join,
                 token,
-                foreground,
-            };
-            return start(&cli.name, state_dir, &arguments, how);
+                container || foreground,
+                takeover,
+            );
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (takeover, arguments, image, join, token, foreground);
+                bail!("集群主机需要 Linux");
+            }
         }
+        #[cfg(target_os = "linux")]
+        Command::Pause => {
+            return installation::change(&state_dir, installation::Mode::Paused, false, false);
+        }
+        #[cfg(target_os = "linux")]
+        Command::Continue => {
+            return installation::change(&state_dir, installation::Mode::Active, false, false);
+        }
+        #[cfg(target_os = "linux")]
+        Command::Leave { delete_data } => {
+            return installation::change(&state_dir, installation::Mode::Left, delete_data, false);
+        }
+        #[cfg(target_os = "linux")]
+        Command::Uninstall { delete_data } => {
+            return installation::change(&state_dir, installation::Mode::Left, delete_data, true);
+        }
+        #[cfg(target_os = "linux")]
+        Command::Version => return crate::service::supervisor::node::show_version(&state_dir),
+        #[cfg(target_os = "linux")]
+        Command::SwarmInstaller {
+            image,
+            join,
+            first,
+            secret,
+        } => return installation::swarm_stack(&state_dir, &image, &join, &first, &secret),
+        #[cfg(target_os = "linux")]
+        Command::SwarmInstall { image, join, first } => {
+            return installation::swarm_install(&state_dir, &image, &join, &first);
+        }
+        #[cfg(not(target_os = "linux"))]
+        Command::Pause
+        | Command::Continue
+        | Command::Leave { .. }
+        | Command::Uninstall { .. }
+        | Command::Version
+        | Command::SwarmInstaller { .. }
+        | Command::SwarmInstall { .. } => bail!("集群主机需要 Linux"),
         Command::Token { minutes } => return token(&directory(&state_dir), minutes),
         Command::Remove { node, confirm_lost } => Action::Remove {
             id: node,
@@ -211,7 +290,7 @@ fn token(dir: &Path, minutes: u32) -> anyhow::Result<()> {
     println!("{}", token.text());
     eprintln!("以上令牌可让一台主机加入，{minutes} 分钟内有效。在新主机上运行：");
     eprintln!(
-        "  ferry-runner cluster start --private-ip … --public-ip … --join {} --token <令牌>",
+        "  ferry-runner cluster start --private-ip … --public-ip … --join {} --token <文件或->",
         addresses.join(",")
     );
     Ok(())
@@ -250,97 +329,6 @@ fn renew(dir: &Path, recovery: Option<&Path>) -> anyhow::Result<()> {
     println!("证书已续期。新的 SHA-256 指纹：");
     println!("  {}", super::certificates::fingerprint(&own.node)?);
     Ok(())
-}
-
-/// What `start` is told apart from the description of the host.
-struct How {
-    image: Option<String>,
-    join: Vec<SocketAddr>,
-    token: Option<Token>,
-    foreground: bool,
-}
-
-fn start(name: &str, state_dir: PathBuf, arguments: &Arguments, how: How) -> anyhow::Result<()> {
-    arguments.validate()?;
-    #[cfg(target_os = "linux")]
-    ensure!(unsafe { libc::geteuid() } == 0, "请以 root 运行");
-    #[cfg(not(target_os = "linux"))]
-    ensure!(false, "集群主机需要 Linux");
-    ensure!(state_dir.is_absolute(), "--state-dir 必须是绝对路径");
-    let dir = directory(&state_dir);
-    let store = runtime()?.block_on(create(&dir, arguments, &how))?;
-    let node = store.get();
-    let server = node.arguments.local_url();
-    if how.foreground {
-        let following = dir.clone();
-        std::thread::spawn(move || {
-            let shown =
-                runtime().and_then(|runtime| runtime.block_on(follow(&following, &store, true)));
-            if let Err(error) = shown {
-                // The program stays: it keeps trying, or shows why it cannot.
-                eprintln!("{error:#}");
-            }
-        });
-        return crate::runtime::foreground(crate::cli::Config {
-            managed: false,
-            installation_scope: None,
-            confirmation: None,
-            failed_version: None,
-            failed_reason: None,
-            server,
-            token: Some(node.host_token),
-            state_dir,
-        });
-    }
-    crate::service::install_system(name, server, node.host_token, state_dir)?;
-    runtime()?.block_on(async {
-        // Of a program that was running already; a new one looks by itself.
-        let _ = ask(&dir, &Action::Redeploy).await;
-        follow(&dir, &store, false).await
-    })
-}
-
-async fn create(
-    dir: &Path,
-    arguments: &Arguments,
-    how: &How,
-) -> anyhow::Result<std::sync::Arc<Store>> {
-    std::fs::create_dir_all(dir)?;
-    #[cfg(unix)]
-    std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-    let interfaces = node::interfaces()?;
-    let docker = Docker::new(dir, &dir.join("sockets"))?;
-    let image = how.image.as_deref();
-    if let Some(store) = node::existing(&docker, dir, arguments, image).await? {
-        join::forget_pending(dir);
-        if let Some(token) = &how.token {
-            ensure!(
-                store.get().certificates.ca_fingerprint()? == token.authority,
-                "此主机已经属于另一个集群"
-            );
-        }
-        return Ok(store);
-    }
-    let lock = std::fs::File::create(dir.join("lock"))?;
-    ensure!(
-        lock.try_lock().is_ok(),
-        "另一个代理进程正在使用 {}",
-        dir.display()
-    );
-    node::check_host(&docker, dir, arguments, &interfaces).await?;
-    let Some(token) = &how.token else {
-        println!("正在准备镜像并生成集群身份…");
-        return node::prepare(&docker, dir, arguments, image, &interfaces).await;
-    };
-    println!("正在加入集群…");
-    let binds = arguments.binds(&interfaces);
-    let pause = Duration::from_secs(2);
-    let store = join::join(dir, arguments, binds, &how.join, token, pause).await?;
-    if image.is_some() {
-        // As if it had been asked for later.
-        node::existing(&docker, dir, arguments, image).await?;
-    }
-    Ok(store)
 }
 
 const LINK_FILE: &str = "setup-link";
@@ -535,7 +523,7 @@ async fn manage(cluster: &super::Cluster, action: Action) -> anyhow::Result<Opti
         Action::Remove { id, confirm_lost } => running.remove(&id, confirm_lost).await?,
         Action::Renew { recovery } => running.renew(recovery.as_ref()).await?,
         Action::Redeploy => running.redeploy(),
-        Action::Status | Action::Resume | Action::Rollback => {}
+        Action::Probe | Action::Status | Action::Resume | Action::Rollback => {}
     }
     Ok(None)
 }
@@ -551,8 +539,20 @@ async fn answer(
         .take(64 * 1024)
         .read_to_end(&mut request)
         .await?;
+    let action = serde_json::from_slice(&request)?;
+    if matches!(action, Action::Probe) {
+        ensure!(cluster.running.get().is_some(), "本机没有运行节点程序");
+        let answer = Answer {
+            status: Status::default(),
+            node: None,
+            problem: None,
+            token: None,
+        };
+        stream.write_all(&serde_json::to_vec(&answer)?).await?;
+        return Ok(());
+    }
     let mut token = None;
-    let (status, result) = match serde_json::from_slice(&request)? {
+    let (status, result) = match action {
         Action::Status => cluster.status().await,
         Action::Resume => cluster.resume().await,
         Action::Rollback => cluster.rollback().await,

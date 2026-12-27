@@ -1,0 +1,33 @@
+# One file per machine. Only the node program: it creates the server and the database.
+services:
+  node:
+    image: "${FERRY_NODE_IMAGE:?Set FERRY_NODE_IMAGE to a versioned node image}"
+    container_name: ferry-node
+    network_mode: host
+    restart: unless-stopped
+    stop_grace_period: 120s
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - "${FERRY_NODE_STATE_DIR:-/var/lib/ferry-cluster}:${FERRY_NODE_STATE_DIR:-/var/lib/ferry-cluster}"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    command:
+      - cluster
+      - start
+      - --state-dir
+      - "${FERRY_NODE_STATE_DIR:-/var/lib/ferry-cluster}"
+      - --port
+      - "${FERRY_NODE_PORT:-443}"
+      - --cluster-port
+      - "${FERRY_NODE_CLUSTER_PORT:-7443}"
+      # The address is detected. With several, name them:
+      # - --private-ip
+      # - 10.0.0.1
+      # A further machine joins with the token kept in a file of the state directory:
+      # - --join
+      # - 10.0.0.1
+      # - --token
+      # - /var/lib/ferry-cluster/join.token

@@ -315,5 +315,12 @@
   "deployment.replaceQuorumLost": "健康同伴不足，无法替换此成员。",
   "deployment.failoverNotAttention": "此实例无需人工处理。",
   "deployment.alert.failoverAttention": "{count} 个部署实例的故障转移需要人工处理。",
-  "deployment.alert.failoverRecovered": "当前没有部署实例的故障转移需要人工处理。"
+  "deployment.alert.failoverRecovered": "当前没有部署实例的故障转移需要人工处理。",
+  "deployment.clusterPaused": "节点已暂停。请用 cluster continue 继续。",
+  "deployment.clusterLeft": "节点已离开。请用新令牌运行 cluster start --join。",
+  "deployment.clusterOwner": "状态目录已有安装方式。停止原安装后，用 cluster start --takeover 交接。",
+  "deployment.clusterPinned": "节点版本保持为 {version}。请用 cluster upgrade 更改版本。",
+  "deployment.clusterDockerDesktop": "Docker Desktop 使用虚拟机。请使用 Linux 主机上的 Docker Engine。",
+  "deployment.clusterRootless": "无根 Docker 无法提供所需的主机网络。请使用系统级 Docker Engine。",
+  "deployment.clusterUpgradeRequired": "请用 cluster upgrade 更新集群节点。"
 }

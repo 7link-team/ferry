@@ -10,12 +10,14 @@ mod entry;
 mod executor;
 mod failover;
 mod host;
+pub(crate) mod i18n;
 mod join;
 mod journal;
 mod link;
 pub(crate) mod local;
 mod members;
 mod node;
+mod preflight;
 #[cfg(target_os = "linux")]
 mod replica;
 

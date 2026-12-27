@@ -5,6 +5,7 @@
  * commands. Tokens that are used up, expired or foreign and an impostor get
  * nowhere. All machines restart, the one that was joined through goes away
  * and is removed, certificates are renewed online and with the recovery file.
+ * A removed host leaves, stays away after restart, and rejoins with a new token.
  * Two database copies stream and replay Ferry writes, even after a copy stops.
  *
  * Needs Linux, Docker, root and openssl, and the built ferry-server and
@@ -55,6 +56,7 @@ const six = n => `fd00:${octet}::${n}`;
 const registry = `registry-${id}`;
 const primaryDatabase = 'ferry-cluster-database';
 const replicaName = /^ferry-cluster-replica-([a-f0-9]{32})$/;
+const joinTokenFile = '/var/lib/ferry-cluster/join.token';
 const replicaNotice = '备用副本目前不能接管数据库';
 
 class Machine {
@@ -75,6 +77,13 @@ class Machine {
     return result.stdout.trim();
   }
   ferry(...args) { return this.exec('ferry', 'cluster', ...args); }
+  writeJoinToken(secret) {
+    const result = spawnSync('docker', [
+      'exec', '--interactive', this.name, 'sh', '-ec',
+      'umask 077; mkdir -p /var/lib/ferry-cluster; cat > "$1"', 'sh', joinTokenFile,
+    ], { input: `${secret}\n`, encoding: 'utf8', windowsHide: true });
+    assert.equal(result.status, 0, result.stderr);
+  }
   /** The loop in the image runs this again and again, as a service would. */
   start(args) {
     const result = spawnSync('docker', ['exec', '--interactive', this.name, 'sh', '-c', 'cat > /args.new && mv /args.new /args'], { input: args.join('\n'), encoding: 'utf8' });
@@ -255,14 +264,16 @@ ENTRYPOINT ["/start.sh"]
   const second = token();
   // By the private address; other ports; IPv6 among its own addresses.
   Object.assign(two, { port: 8443, args: ['--private-ip', at('private', 12), '--public-ip', `${at('public', 12)},${six(12)}`, '--port', '8443', '--cluster-port', '8444'] });
-  two.start([...two.args, '--join', at('private', 11), '--token', second]);
+  two.writeJoinToken(second);
+  two.start([...two.args, '--join', at('private', 11), '--token', joinTokenFile]);
   await two.ready();
   const primaryBeforeThird = databaseIdentity(one, primaryDatabase);
   // The first address is dead, the second one IPv6 with a port, and it leads
   // to a member that has no database of its own.
   const third = token();
   three.args = ['--public-ip', at('public', 13)];
-  three.start([...three.args, '--join', `${at('private', 11)},[${six(12)}]:8444`, '--token', third]);
+  three.writeJoinToken(third);
+  three.start([...three.args, '--join', `${at('private', 11)},[${six(12)}]:8444`, '--token', joinTokenFile]);
   const joined = await three.ready();
   assert.equal(joined.members.length, 3);
   for (const machine of [two, three]) {
@@ -285,7 +296,9 @@ ENTRYPOINT ["/start.sh"]
   // ------------------------------------------------- those who may not
   await until(() => other.exec('docker', 'version').status === 0, 'Docker runs in the fourth', 60);
   const attempt = (secret, ...addresses) => {
-    const result = other.exec('timeout', '60', 'ferry', 'cluster', 'start', '--foreground', '--public-ip', at('public', 14), '--join', addresses.join(','), '--token', secret);
+    const result = spawnSync('docker', ['exec', '-i', other.name, 'timeout', '60', 'ferry', 'cluster', 'start',
+      '--foreground', '--public-ip', at('public', 14), '--join', addresses.join(','), '--token', '-'],
+    { input: `${secret}\n`, encoding: 'utf8', windowsHide: true });
     assert(![0, 124].includes(result.status), `it must be refused: ${result.stdout}`);
     assert.notEqual(other.exec('test', '-e', '/var/lib/ferry-cluster/cluster/node.json').status, 0);
     return result.stderr;
@@ -306,8 +319,12 @@ ENTRYPOINT ["/start.sh"]
   await new Promise(done => impostor.listen(0, '0.0.0.0', done));
   // Not spawnSync: the impostor lives in this process.
   const fooled = await new Promise(done => {
-    const child = spawn('docker', ['exec', other.name, 'timeout', '60', 'ferry', 'cluster', 'start', '--foreground', '--public-ip', at('public', 14), '--join', `${at('public', 1)}:${impostor.address().port}`, '--token', good]);
+    const child = spawn('docker', ['exec', '-i', other.name, 'timeout', '60', 'ferry', 'cluster', 'start',
+      '--foreground', '--public-ip', at('public', 14), '--join', `${at('public', 1)}:${impostor.address().port}`, '--token', '-'],
+    { windowsHide: true });
     let text = '';
+    child.stdin.on('error', error => { if (error.code !== 'EPIPE') throw error; });
+    child.stdin.end(`${good}\n`);
     child.stderr.on('data', data => { text += data; });
     child.once('close', status => done({ status, text }));
   });
@@ -495,6 +512,32 @@ ENTRYPOINT ["/start.sh"]
   assert(offline.stdout.includes(await three.shown()), 'the one that was printed');
   await login(three);
   passed('after a long absence the recovery file is enough');
+
+  two.stop();
+  const left = two.ferry('leave');
+  assert.equal(left.status, 0, left.stderr);
+  // Simulate the original launch configuration, even with its old credential file.
+  two.writeJoinToken(second);
+  two.start([...two.args, '--join', at('private', 11), '--token', joinTokenFile]);
+  docker('restart', '--time', '20', two.name);
+  await until(() => two.exec('docker', 'version').status === 0, 'Docker on the departed host is back', 60);
+  await until(() => /节点已离开|The node has left/.test(two.must('tail', '-n', '20', '/var/log/ferry.log')),
+    'the old token cannot clear the departure', 30);
+  for (let i = 0; i < 3; i++) {
+    assert.equal(two.status().node, undefined, 'no live worker answers on the departed host');
+    assert.equal(one.status().node.members.length, 2);
+    await sleep(1000);
+  }
+  const returning = token();
+  two.writeJoinToken(returning);
+  two.start([...two.args, '--join', at('private', 11), '--token', joinTokenFile]);
+  const rejoined = await two.ready();
+  assert.equal(rejoined.members.length, 3);
+  assert.notEqual(rejoined.id, gone, 'the fresh token establishes a new member identity');
+  const session = await until(() => login(two), 'the rejoined node serves the existing installation', 120);
+  const { json } = await two.ok('GET', '/api/me', undefined, session);
+  assert(json.workspaces.some(item => item.id === workspace), 'the original workspace is still available');
+  passed('leave survives restart, and an explicit join with a new token restores access');
 } catch (error) {
   failed = true;
   for (const machine of machines) {

@@ -315,5 +315,12 @@
   "deployment.replaceQuorumLost": "정상 피어가 부족하여 이 멤버를 교체할 수 없습니다.",
   "deployment.failoverNotAttention": "이 인스턴스는 수동 조치가 필요하지 않습니다.",
   "deployment.alert.failoverAttention": "{count}개 배포 인스턴스의 장애 조치에 수동 대응이 필요합니다.",
-  "deployment.alert.failoverRecovered": "수동 대응이 필요한 장애 조치가 없습니다."
+  "deployment.alert.failoverRecovered": "수동 대응이 필요한 장애 조치가 없습니다.",
+  "deployment.clusterPaused": "노드가 일시 중지되었습니다. cluster continue로 다시 시작하세요.",
+  "deployment.clusterLeft": "노드가 탈퇴했습니다. 새 토큰으로 cluster start --join을 실행하세요.",
+  "deployment.clusterOwner": "상태 디렉터리에 이미 소유자가 있습니다. 중지한 뒤 cluster start --takeover를 실행하세요.",
+  "deployment.clusterPinned": "노드 버전은 {version}으로 유지됩니다. 변경하려면 cluster upgrade를 사용하세요.",
+  "deployment.clusterDockerDesktop": "Docker Desktop은 가상 머신을 사용합니다. Linux 호스트의 Docker Engine을 사용하세요.",
+  "deployment.clusterRootless": "루트리스 Docker는 필요한 호스트 네트워크를 제공할 수 없습니다. 시스템 Docker Engine을 사용하세요.",
+  "deployment.clusterUpgradeRequired": "클러스터 노드를 업데이트하려면 cluster upgrade를 사용하세요."
 }

@@ -3,7 +3,7 @@
 
 use anyhow::Context;
 use ferry_protocol::cluster::{Phase, Plan, Role, RoleStatus, Status};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write,
@@ -54,6 +54,29 @@ pub(super) fn write(dir: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<()> 
     Ok(())
 }
 
+pub(super) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> anyhow::Result<T> {
+    let mut value: serde_json::Value = serde_json::from_slice(bytes)?;
+    let fields = value.as_object_mut().context("集群状态必须是对象")?;
+    anyhow::ensure!(
+        fields.remove("format").and_then(|value| value.as_u64()) == Some(1),
+        "不支持此集群状态格式"
+    );
+    Ok(serde_json::from_value(value)?)
+}
+
+pub(super) fn write_versioned(
+    dir: &Path,
+    name: &str,
+    value: &impl Serialize,
+) -> anyhow::Result<()> {
+    let mut value = serde_json::to_value(value)?;
+    value
+        .as_object_mut()
+        .context("集群状态必须是对象")?
+        .insert("format".into(), 1.into());
+    write(dir, name, &serde_json::to_vec(&value)?)
+}
+
 impl Stage {
     /// Roles whose container is the same as in `before` keep it.
     pub(super) fn after(plan: Plan, before: Option<&Self>) -> Self {
@@ -82,16 +105,14 @@ impl Stage {
 impl Journal {
     pub(super) fn load(dir: &Path) -> anyhow::Result<Option<Self>> {
         match std::fs::read(dir.join(FILE)) {
-            Ok(bytes) => Ok(Some(
-                serde_json::from_slice(&bytes).context("集群日志无法读取")?,
-            )),
+            Ok(bytes) => Ok(Some(decode(&bytes).context("集群日志无法读取")?)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error).context("集群日志无法读取"),
         }
     }
 
     pub(super) fn store(&self, dir: &Path) -> anyhow::Result<()> {
-        write(dir, FILE, &serde_json::to_vec(self)?)
+        write_versioned(dir, FILE, self)
     }
 
     /// The plan whose containers the host has, or is on its way to.
@@ -126,5 +147,53 @@ impl Journal {
                 .collect(),
             refused: None,
         }
+    }
+}
+
+const RETAINED_VOLUMES: &str = "rejoin-volumes.json";
+
+#[derive(Serialize, Deserialize)]
+struct RetainedVolumes {
+    cluster: String,
+    volumes: BTreeMap<String, Volume>,
+}
+
+pub(super) fn save_retained_volumes(dir: &Path, previous: &Journal) -> anyhow::Result<()> {
+    write_versioned(
+        dir,
+        RETAINED_VOLUMES,
+        &RetainedVolumes {
+            cluster: previous.current.plan.cluster_id.clone(),
+            volumes: previous.volumes.clone(),
+        },
+    )
+}
+
+pub(super) fn retained_volumes(
+    dir: &Path,
+    cluster: &str,
+) -> anyhow::Result<BTreeMap<String, Volume>> {
+    match std::fs::read(dir.join(RETAINED_VOLUMES)) {
+        Ok(bytes) => {
+            let retained: RetainedVolumes = decode(&bytes)?;
+            anyhow::ensure!(retained.cluster == cluster, "保留的数据卷属于另一个集群");
+            Ok(retained.volumes)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_formats_are_refused_before_rewriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let content = br#"{"format":2,"fieldsFromTheFuture":true}"#;
+        std::fs::write(dir.path().join(FILE), content).unwrap();
+        assert!(Journal::load(dir.path()).is_err());
+        assert_eq!(std::fs::read(dir.path().join(FILE)).unwrap(), content);
     }
 }

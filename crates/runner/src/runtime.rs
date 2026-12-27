@@ -186,7 +186,17 @@ pub(super) async fn run_with_cluster(
     );
     forwards.abort_all();
     while forwards.join_next().await.is_some() {}
-    while sessions.join_next().await.is_some() {}
+    let drain = async { while sessions.join_next().await.is_some() {} };
+    if cluster.is_node() {
+        if tokio::time::timeout(Duration::from_secs(60), drain)
+            .await
+            .is_err()
+        {
+            sessions.abort_all();
+        }
+    } else {
+        drain.await;
+    }
     if let Some(candidate) = activation {
         service::supervisor::emit(&service::supervisor::Event::Activate {
             version: candidate.version,
@@ -260,8 +270,10 @@ async fn hold_sampled(
         os,
         arch,
         agent_version: env!("CARGO_PKG_VERSION").to_owned(),
-        managed_updates: cfg.managed,
-        installation_scope: if cfg.managed {
+        managed_updates: cfg.managed && !cluster.is_node(),
+        installation_scope: if cluster.is_node() {
+            Some("cluster".into())
+        } else if cfg.managed {
             cfg.installation_scope.clone()
         } else {
             Some("foreground".into())
@@ -306,7 +318,7 @@ async fn hold_sampled(
     };
     let enrolment = Enrolment::load(&cfg.state_dir).context("注册信息丢失")?;
     tracing::info!(%host_id, "控制连接已建立");
-    if cfg.managed {
+    if cfg.managed && !cluster.is_node() {
         service::supervisor::emit(&service::supervisor::Event::Ready {
             version: env!("CARGO_PKG_VERSION").into(),
         })?;
@@ -361,7 +373,7 @@ async fn hold_sampled(
                             if let Some(updated) = resource_policy { policy = updated; }
                         },
                         wire::Control::Update { request, version, manifest, signature } => {
-                            if !cfg.managed {
+                            if cluster.is_node() || !cfg.managed {
                                 send(&mut socket, &wire::Report::UpdateFailed { request, error: "代理不是托管服务，无法自动升级".into(), message: Some(wire::SystemMessage::new("runner.updateNotManaged")) }).await?;
                             } else if !preparing.is_empty() {
                                 send(&mut socket, &wire::Report::UpdateFailed { request, error: "已有升级正在进行".into(), message: Some(wire::SystemMessage::new("runner.updateInProgress")) }).await?;

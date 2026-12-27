@@ -3,7 +3,9 @@
  * and as a container, the printed setup link creates the administrator, the
  * machine appears as a host that runs commands, everything returns after
  * Docker and the service restart, and a database volume that has gone is
- * reported instead of being replaced.
+ * reported instead of being replaced. The container launcher keeps its pinned
+ * worker across image changes, rejects a failed activation while PostgreSQL is
+ * stopped, and retains paused and left states across Docker and Compose.
  *
  * Needs Linux with systemd, Docker and root, and the built ferry-server and
  * ferry-runner. It restarts the Docker service, so run it on a machine for
@@ -12,13 +14,14 @@
 import { builtBinary, freePort, launchBrowser } from '../lib/env.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { request as httpsRequest } from 'node:https';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect } from 'node:tls';
+import { fileURLToPath } from 'node:url';
 
 assert.equal(process.platform, 'linux', 'cluster hosts are Linux');
 assert.equal(process.getuid(), 0, 'run as root, e.g. sudo env "PATH=$PATH" node e2e/cluster/test-cluster-start.mjs');
@@ -35,12 +38,15 @@ const until = async (check, label, seconds) => {
   }
   throw new Error(`Timeout: ${label}; ${last?.message || ''}`);
 };
-const run = (command, args, options = {}) => spawnSync(command, args, { encoding: 'utf8', maxBuffer: 1 << 26, ...options });
-const must = (command, ...args) => {
-  const result = run(command, args);
+const run = (command, args, options = {}) => spawnSync(command, args, {
+  encoding: 'utf8', maxBuffer: 1 << 26, windowsHide: true, ...options,
+});
+const checked = (command, args, options) => {
+  const result = run(command, args, options);
   assert.equal(result.status, 0, `${command} ${args.join(' ')}: ${result.error?.message || result.stderr || result.stdout}`);
   return result.stdout.trim();
 };
+const must = (command, ...args) => checked(command, args);
 const docker = (...args) => must('docker', ...args);
 const container = name => JSON.parse(docker('container', 'inspect', `ferry-cluster-${name}`))[0];
 const DATABASE = 'ferry-cluster-database-1', DATA = 'ferry-cluster-data-1';
@@ -97,13 +103,13 @@ const login = async (port, ca) => {
   assert.equal((await browser.ok('GET', '/api/me')).user.email, person.email);
   return browser;
 };
-const command = async (browser, workspace, node) => {
+const command = async (browser, workspace, node, hostname = must('hostname')) => {
   const result = await browser.ok('POST', `/api/workspaces/${workspace}/nodes/${node}/commands`, { command: 'echo "ran on $(hostname)"', timeout_seconds: 30 });
-  assert.match(JSON.stringify(result), new RegExp(`ran on ${must('hostname')}`));
+  assert(JSON.stringify(result).includes(`ran on ${hostname}`));
 };
 
 /** From the printed link to a first command on this machine. */
-const setUp = async (port, ca, link) => {
+const setUp = async (port, ca, link, hostname = must('hostname')) => {
   assert(link.startsWith(`https://${address}:${port}/#setup=`), link);
   const browser = new Browser(port, ca);
   assert.match(await browser.ok('GET', '/'), /<div id="root">/);
@@ -120,8 +126,8 @@ const setUp = async (port, ca, link) => {
     assert.equal(items.length, 1);
     return items[0].state === 'online' && items[0];
   }, 'this machine appears as a host', 90);
-  assert.equal(node.name, must('hostname'));
-  await command(browser, workspace, node.id);
+  assert.equal(node.name, hostname);
+  await command(browser, workspace, node.id, hostname);
   return { browser, workspace, node: node.id };
 };
 const build = async (name, files, text) => {
@@ -134,7 +140,7 @@ const build = async (name, files, text) => {
   return tag;
 };
 
-let registryPort, installed = false, contained = false, failed = false;
+let registryPort, installed = false, contained = false, compose, failed = false;
 try {
   for (const name of ['ferry', 'database']) assert.notEqual(run('docker', ['container', 'inspect', `ferry-cluster-${name}`]).status, 0, 'this computer already is a cluster host');
   for (const name of [DATABASE, DATA]) assert(!volumeExists(name), `volume ${name} exists`);
@@ -150,10 +156,24 @@ VOLUME ["/data"]
 ENTRYPOINT ["/usr/local/bin/ferry-server"]
 `);
   await until(() => run('docker', ['push', '--quiet', server]).status === 0, 'the image is pushed', 60);
-  const node = await build('node', [[builtBinary('ferry-runner'), 'ferry'], [must('sh', '-c', 'command -v docker'), 'docker']], `FROM ${mirror}/ubuntu:24.04
+  const nodeFiles = [[builtBinary('ferry-runner'), 'ferry'], [must('sh', '-c', 'command -v docker'), 'docker']];
+  const nodeDockerfile = `FROM ${mirror}/ubuntu:24.04
 COPY ferry docker /usr/local/bin/
-ENV FERRY_CLUSTER_FOREGROUND=true
-ENTRYPOINT ["/usr/local/bin/ferry"]
+ENV FERRY_SERVER_IMAGE=${server}
+ENTRYPOINT ["/usr/local/bin/ferry", "node-container"]
+`;
+  const node = await build('node', nodeFiles, nodeDockerfile);
+  const dockerShim = join(work, 'docker-shim');
+  await writeFile(dockerShim, `#!/bin/sh
+if [ "$1" = start ] && [ "$2" = ferry-cluster-database ] && [ -f "$FERRY_TEST_HOLD_DATABASE" ]; then
+  echo 'PostgreSQL is held stopped for the launcher rollback test' >&2
+  exit 1
+fi
+exec /usr/local/bin/docker-real "$@"
+`);
+  const alternateNode = await build('node-alternate', [...nodeFiles, [dockerShim, 'docker-shim']], `${nodeDockerfile}
+RUN mv /usr/local/bin/docker /usr/local/bin/docker-real && printf 'alternate node image' >> /usr/local/bin/ferry
+COPY --chmod=0755 docker-shim /usr/local/bin/docker
 `);
 
   // ------------------------------------------------------- as a service
@@ -276,25 +296,139 @@ ENTRYPOINT ["/usr/local/bin/ferry"]
 
   // ----------------------------------------------------- as a container
   const program = `ferry-node-${suffix}`;
+  const mount = ['--volume', '/var/run/docker.sock:/var/run/docker.sock', '--volume', `${state}:${state}`];
+  const nodeCommand = ['cluster', 'start', '--state-dir', state, '--private-ip', address,
+    '--port', String(port), '--cluster-port', String(clusterPort)];
+  const holdDatabase = join(state, 'hold-database');
+  const runNode = image => docker('run', '--detach', '--name', program, '--network', 'host', '--restart',
+    'unless-stopped', '--stop-timeout', '120', ...mount, '--env', `FERRY_TEST_HOLD_DATABASE=${holdDatabase}`,
+    image, ...nodeCommand);
+  const control = (...args) => docker('exec', program, 'ferry', 'cluster', '--state-dir', state, ...args);
   contained = program;
-  docker('run', '--detach', '--name', program, '--network', 'host', '--restart', 'unless-stopped',
-    '--volume', '/var/run/docker.sock:/var/run/docker.sock', '--volume', `${state}:${state}`, '--env', `FERRY_SERVER_IMAGE=${server}`,
-    node, 'cluster', 'start', '--name', service, ...given);
+  runNode(node);
   const secret = await until(async () => existsSync(join(state, 'setup-link')) && (await readFile(join(state, 'setup-link'), 'utf8')).trim(), 'the container is ready', 600);
   assert(!run('docker', ['logs', program]).stdout.includes('#setup='), 'the link is not in the container log');
   const ca = JSON.parse(await readFile(join(state, 'recovery.json'), 'utf8')).ca_certificate;
-  const second = await setUp(port, ca, secret);
+  const second = await setUp(port, ca, secret, docker('exec', program, 'hostname'));
+  for (const role of ['ferry', 'database']) {
+    const logging = container(role).HostConfig.LogConfig;
+    assert.equal(logging.Type, 'json-file');
+    assert.deepEqual(logging.Config, { 'max-size': '10m', 'max-file': '3' });
+  }
+  const returning = async (hostname = docker('exec', program, 'hostname')) => {
+    const browser = await login(port, ca);
+    assert.equal((await browser.ok('GET', '/api/me')).workspaces[0].id, second.workspace);
+    await command(browser, second.workspace, second.node, hostname);
+    return true;
+  };
+  const initial = join(state, 'cluster-initial');
+
+  const hash = async path => createHash('sha256').update(await readFile(path)).digest('hex');
+  const pinnedWorkerIsRunning = () => docker('exec', program, 'sh', '-c',
+    'for file in /proc/[0-9]*/exe; do readlink "$file" || :; done')
+    .split('\n').includes(initial);
+  const pinned = await hash(initial);
+  const version = control('version');
+  assert.match(version, /^\d+\.\d+\.\d+/);
   docker('restart', program);
-  await until(async () => command(await login(port, ca), second.workspace, second.node).then(() => true), 'the container returns', 180);
-  console.log('PASS the same program works as a container');
+  await until(returning, 'the container returns', 180);
+  assert.equal(control('version'), version);
+  assert.equal(await hash(initial), pinned);
+  console.log('PASS the container restarts with the same version and workspace');
+
+  docker('stop', program);
+  docker('rm', program);
+  runNode(alternateNode);
+  await until(returning, 'the original worker starts from an alternate image', 180);
+  assert.notEqual(docker('exec', program, 'sha256sum', '/usr/local/bin/ferry').split(' ')[0], pinned);
+  assert.equal(await hash(initial), pinned);
+  assert.equal(control('version'), version);
+  assert(pinnedWorkerIsRunning(), 'the alternate image runs the saved program');
+  console.log('PASS an alternate image tag and different embedded binary preserve the installed version');
+
+  docker('stop', program);
+  docker('stop', 'ferry-cluster-database');
+  await writeFile(holdDatabase, '');
+  const versions = join(state, 'cluster-versions.json');
+  const readVersions = async () => JSON.parse(await readFile(versions, 'utf8'));
+  const badVersion = '999.0.0';
+  await writeFile(versions, JSON.stringify({
+    ...await readVersions(), pending: { version: badVersion, digest: 'a'.repeat(64) },
+  }));
+  docker('start', program);
+  await until(async () => {
+    const active = await readVersions();
+    return active.failed_version === badVersion && !active.pending && !active.attempting;
+  }, 'the launcher rejected the unavailable staged artifact', 60);
+  await until(() => !workerIsAbsent(), 'the pinned worker starts while PostgreSQL is stopped', 60);
+  assert.equal(container('database').State.Running, false);
+  assert.equal(control('version'), version);
+  assert.equal(await hash(initial), pinned);
+  await until(pinnedWorkerIsRunning, 'the pinned worker runs before PostgreSQL returns', 30);
+  assert.equal(container('database').State.Running, false);
+  await rm(holdDatabase);
+  await until(returning, 'the same workspace returns once the database can start', 180);
+  console.log('PASS a failed staged activation returns to the pinned worker while PostgreSQL is stopped');
+
+  control('pause');
+  await until(() => !pinnedWorkerIsRunning(), 'the paused worker stops', 60);
+  must('systemctl', 'restart', 'docker');
+  await until(() => JSON.parse(docker('inspect', program))[0].State.Running, 'the launcher returns', 60);
+  for (let i = 0; i < 3; i++) {
+    assert(!pinnedWorkerIsRunning(), 'Docker restart does not clear the pause');
+    await sleep(1000);
+  }
+  control('continue');
+  await until(returning, 'the worker returns after continue', 180);
+  console.log('PASS pause survives Docker restart and continue restores service');
+
+  // Compose uses the same container owner and the same bind-mounted state.
+  docker('stop', program);
+  docker('rm', program);
+  contained = false;
+  const composeFile = fileURLToPath(new URL('../../deploy/compose.node.yaml', import.meta.url));
+  const composeArgs = ['compose', '--project-name', service, '-f', composeFile];
+  const composeEnv = { ...process.env, FERRY_NODE_IMAGE: alternateNode,
+    FERRY_NODE_STATE_DIR: state, FERRY_NODE_PORT: String(port),
+    FERRY_NODE_CLUSTER_PORT: String(clusterPort) };
+  compose = { args: composeArgs, env: composeEnv };
+  const composeNode = (...args) => checked('docker', [...composeArgs, ...args], { env: composeEnv });
+  const composeReturning = () => returning(composeNode('exec', '-T', 'node', 'hostname'));
+  assert.deepEqual(composeNode('config', '--services').split('\n'), ['node']);
+  composeNode('up', '-d');
+  await until(composeReturning, 'Compose serves the original installation', 180);
+  assert.equal(composeNode('exec', '-T', 'node', 'ferry', 'cluster', '--state-dir', state, 'version'), version);
+  composeNode('down');
+  assert(volumeExists(DATABASE) && volumeExists(DATA), 'Compose down preserves both managed volumes');
+  composeNode('up', '-d');
+  await until(composeReturning, 'the old Compose file reuses the same installation', 180);
+  composeNode('down');
+  docker('run', '--rm', '--network', 'host', ...mount, alternateNode, 'cluster', 'leave', '--state-dir', state);
+  composeNode('up', '-d');
+  await until(() => /节点已离开|The node has left/.test(composeNode('logs', '--no-color', 'node')),
+    'the stale Compose command reports the departure', 30);
+  for (let i = 0; i < 3; i++) {
+    for (const role of ['ferry', 'database']) {
+      assert.notEqual(run('docker', ['container', 'inspect', `ferry-cluster-${role}`]).status, 0,
+        `Compose did not recreate ${role} after leave`);
+    }
+    await sleep(1000);
+  }
+  assert(volumeExists(DATABASE) && volumeExists(DATA), 'leave retains both managed volumes');
+  console.log('PASS Compose manages only the launcher and a stale Compose file cannot start a departed node');
 } catch (error) {
   failed = true;
+  if (compose) {
+    const { stdout, stderr } = run('docker', [...compose.args, 'logs', '--no-color', '--tail', '60'], { env: compose.env });
+    console.error(`--- compose\n${(stdout + stderr).replace(/setup=\w+/g, 'setup=…')}`);
+  }
   for (const [title, command, ...args] of [['service', 'journalctl', '--unit', service, '--no-pager', '--lines', '80'], ['server', 'docker', 'logs', '--tail', '60', 'ferry-cluster-ferry'], ['database', 'docker', 'logs', '--tail', '40', 'ferry-cluster-database'], ...(contained ? [['container', 'docker', 'logs', '--tail', '60', contained]] : [])]) {
     const { stdout, stderr } = run(command, args);
     console.error(`--- ${title}\n${(stdout + stderr).replace(/setup=\w+/g, 'setup=…')}`);
   }
   throw error;
 } finally {
+  if (compose) run('docker', [...compose.args, 'down'], { env: compose.env });
   if (installed) run(builtBinary('ferry-runner'), ['service', 'uninstall', '--name', service]);
   if (contained) run('docker', ['rm', '--force', contained]);
   clean();

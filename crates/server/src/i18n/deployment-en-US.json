@@ -315,5 +315,12 @@
   "deployment.replaceQuorumLost": "Not enough healthy peers remain to replace this member.",
   "deployment.failoverNotAttention": "This instance does not need attention.",
   "deployment.alert.failoverAttention": "{count} deployment instances need failover attention.",
-  "deployment.alert.failoverRecovered": "No deployment instances need failover attention."
+  "deployment.alert.failoverRecovered": "No deployment instances need failover attention.",
+  "deployment.clusterPaused": "The node is paused. Run cluster continue to resume.",
+  "deployment.clusterLeft": "The node has left. Run cluster start --join with a fresh token.",
+  "deployment.clusterOwner": "The state directory already has an owner. Stop it and run cluster start --takeover.",
+  "deployment.clusterPinned": "The node stays on {version}. Use cluster upgrade to change versions.",
+  "deployment.clusterDockerDesktop": "Docker Desktop uses a virtual machine. Use Docker Engine on a Linux host.",
+  "deployment.clusterRootless": "Rootless Docker cannot provide the required host networking. Use system-wide Docker Engine.",
+  "deployment.clusterUpgradeRequired": "Use cluster upgrade to update this cluster node."
 }
