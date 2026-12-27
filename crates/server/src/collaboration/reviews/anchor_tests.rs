@@ -398,10 +398,11 @@ fn result_review_patches() {
     // The old side of an unchanged base is frozen: the line number is the position.
     assert_eq!(place(PATCH, Side::Old, true, 1), At(Exact, 1, 1));
     let shifted = PATCH.replace("-20,3", "-40,3");
-    for same_base in [false, true] {
-        assert_eq!(place(&shifted, Side::Old, same_base, 21), At(Moved, 41, 41));
+    assert_eq!(place(&shifted, Side::Old, false, 21), At(Moved, 41, 41));
+    // In the same base, equal lines at another number are another place, never the moved one.
+    for line in [20, 21] {
+        assert_eq!(place(&shifted, Side::Old, true, line), Lost(Outside));
     }
-    assert_eq!(place(&shifted, Side::Old, true, 20), Lost(Neighbors));
     // What replaced the text must be in the same hunk.
     let split = "@@ -0,0 +20,2 @@\n+p\n+u\n@@ -0,0 +30,3 @@\n+v\n+more\n+r\n";
     assert_eq!(place(split, Side::New, false, 22), Lost(Neighbors));

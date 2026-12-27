@@ -1689,6 +1689,14 @@ fn account_event(
     )
 }
 
+/// Ends the session with its turn, also when the turn returns early.
+struct Session(tokio::task::JoinHandle<Result<()>>);
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>) -> Result<()> {
     let Some((row, c, owner)) = claim(&s, id).await? else {
         return Ok(());
@@ -1931,8 +1939,18 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
     let (cancel, cancelled) = watch::channel(false);
     let (events, mut receiver) = mpsc::channel(32);
     let (inputs, commands) = mpsc::channel(16);
-    let running = channel.agent(request, true, events, commands, cancelled);
-    tokio::pin!(running);
+    // A task of its own: the loop below also waits for the database, and SQLite has one
+    // connection. Polled only by the loop, a session that reads the database could be given that
+    // connection and then never run to return it.
+    let channel: std::sync::Arc<dyn crate::hosts::channel::HostChannel> = channel.into();
+    let mut running = Session(tokio::spawn({
+        let channel = channel.clone();
+        async move {
+            channel
+                .agent(request, true, events, commands, cancelled)
+                .await
+        }
+    }));
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut outcome = None;
@@ -2032,9 +2050,14 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                         }
                         continue;
                     }
-                    result = &mut running => {
-                        if let Err(e) = result && !resource_limited {
-                            failure = e.stored();
+                    result = &mut running.0 => {
+                        match result {
+                            Ok(Err(e)) if !resource_limited => failure = e.stored(),
+                            Err(error) => {
+                                tracing::error!(%error, "Agent session task stopped");
+                                failure = "conversations.interrupted".into();
+                            }
+                            _ => (),
                         }
                         draining = true;
                         continue;
@@ -2138,7 +2161,7 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
     let flushed = text.flush(&s, &row, &owner).await;
     if wait_for_runner {
         cancel.send_replace(true);
-        let _ = tokio::time::timeout(Duration::from_secs(85), &mut running).await;
+        let _ = tokio::time::timeout(Duration::from_secs(85), &mut running.0).await;
         return Err(error(StatusCode::CONFLICT, "conversations.leaseLost"));
     }
     result?;
@@ -2158,6 +2181,7 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
         deliver_files(&s, &row, &owner, channel.as_ref(), &workdir).await?;
     }
     if protected && (outcome.is_none() || resource_limited) {
+        tracing::warn!(turn = row.id, reason = %failure, "Worktree turn ended without a result; its slot is held until the Runner confirms");
         return finish(&s, &row, &owner, None, &failure, true).await;
     }
     finish(&s, &row, &owner, outcome, &failure, true).await

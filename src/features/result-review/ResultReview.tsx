@@ -23,6 +23,7 @@ import type { CardActions, CardDraft } from "./CommentCard";
 import { CommentPanel } from "./CommentPanel";
 import { closeTouch, Composer, field, positionLabel, problem, Quote, touch } from "./parts";
 import { DiffFileList } from "./DiffFileList";
+import { FileChoice } from "./FileChoice";
 import { ReviewContent } from "./ReviewContent";
 import { ReviewDiff, type DiffSelection } from "./ReviewDiff";
 import { SendDialog } from "./SendDialog";
@@ -414,9 +415,8 @@ function ReviewPage({ workspace, id, me, docHref, conversationHref, reviewHref }
     }} />}
     {candidates && <Dialog open onOpenChange={open => { if (!open) setCandidates(undefined); }}><DialogContent className={cn("flex", closeTouch)}>
       <DialogTitle className="pr-10">{rt("chooseFile")}</DialogTitle>
-      <div className="dialog-body flex flex-col gap-2">{candidates.map(file => <Button key={file.id} variant="outline" className={cn("h-auto justify-between gap-3 whitespace-normal py-2 text-left", touch)} disabled={busy} onClick={() => void loadRevision(file.id)}>
-        <span className="min-w-0 [overflow-wrap:anywhere]">{file.name}</span><span className="shrink-0 text-xs text-muted-foreground">{formatDate(file.created_at, timezone)}</span>
-      </Button>)}</div>
+      <FileChoice files={candidates} folder={`/api/workspaces/${workspace}/conversations/${review.conversation_id}/files`}
+        timezone={timezone} busy={busy} onChoose={id => void loadRevision(id)} />
     </DialogContent></Dialog>}
     {(running || review.subject_kind === "chat_file") && <Poll key={String(running)} load={load} seconds={running ? POLL_SECONDS : IDLE_POLL_SECONDS} />}
   </div>;

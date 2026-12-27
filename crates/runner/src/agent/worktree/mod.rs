@@ -31,7 +31,8 @@ mod tests;
 // Before enabling, pass Linux release tests including restored evidence,
 // failed launches and late stores, and verify user/system proof permissions
 // and refusal of foreign-owned CLI homes on enabled installations.
-const RELEASED: bool = false;
+// Released builds leave the feature out; acceptance runs build with it.
+const RELEASED: bool = cfg!(feature = "worktrees");
 
 // Scope by the test's unique temporary machine, not by the current thread:
 // requests can cross OS threads and Tokio blocking workers.
@@ -416,6 +417,10 @@ impl Turn {
         identity::lock(&self.job.state, &format!("cwd/{id:?}"))
     }
     fn register_shared(&self, root: &Path) -> Result<()> {
+        // A login from the environment leaves no folder until the CLI has run once.
+        if !root.exists() {
+            fs::create_dir_all(root)?;
+        }
         let root = root.canonicalize()?;
         let id = identity::id(&root)?;
         ensure!(self.shared.set((root, id)).is_ok(), "unsafe");
@@ -457,7 +462,11 @@ pub(crate) fn connection_installation(state: &Path) -> Option<(DirectoryLock, St
     if !supported(state) {
         return None;
     }
-    match installation(state) {
+    // The first start answers before enrolment has created the folder.
+    match std::fs::create_dir_all(state)
+        .map_err(Into::into)
+        .and_then(|()| installation(state))
+    {
         Ok(guard) => Some(guard),
         Err(_) => {
             tracing::debug!("Worktrees disabled: exclusive installation state unavailable");

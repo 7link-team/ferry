@@ -370,7 +370,15 @@ it("offers the choice when several files could be the new version", async () => 
   await open(review({ subject_kind: "chat_file", conversation_id: "70" }));
   server.overrides.set("POST /revisions", call => call.body.source_id ? undefined : { body: { unchanged: true, candidates: [{ id: "31", name: "notes.md", created_at: 1 }, { id: "32", name: "notes.md", created_at: 2 }] } });
   await click(button("Check for a new version"));
-  await click([...document.querySelectorAll('[role="dialog"] .dialog-body button')][1]!);
+  // The name and the time do not tell which one is right: the text does.
+  const answer = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => String(input).endsWith("/conversations/70/files/32") ? new Response("# The right one") : answer(input, init));
+  const look = document.querySelector('[data-review-look="32"]')!;
+  await click(look); await settle();
+  expect(look.getAttribute("aria-expanded")).toBe("true");
+  expect(document.querySelector("[data-review-candidate-content]")?.textContent).toContain("# The right one");
+  expect(server.of("POST", "/revisions").at(-1)!.body.source_id).toBeUndefined();
+  await click(document.querySelector('[data-review-choose="32"]')!);
   expect(server.of("POST", "/revisions").at(-1)!.body.source_id).toBe("32");
 });
 

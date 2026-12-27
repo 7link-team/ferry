@@ -608,12 +608,16 @@ async fn connect(cfg: &Config) -> anyhow::Result<sea_orm::DatabaseConnection> {
         None => {
             let path = cfg.data_dir.canonicalize()?.join("ferry.sqlite");
             let mut options = ConnectOptions::new("sqlite://ferry");
-            options.sqlx_logging(false).map_sqlx_sqlite_opts(move |o| {
-                o.filename(&path)
-                    .create_if_missing(true)
-                    .journal_mode(sea_orm::sqlx::sqlite::SqliteJournalMode::Wal)
-                    .foreign_keys(true)
-            });
+            // Statements without their values, only when RUST_LOG asks for `sqlx::query=debug`.
+            let statements = tracing::enabled!(target: "sqlx::query", tracing::Level::DEBUG);
+            options
+                .sqlx_logging(statements)
+                .map_sqlx_sqlite_opts(move |o| {
+                    o.filename(&path)
+                        .create_if_missing(true)
+                        .journal_mode(sea_orm::sqlx::sqlite::SqliteJournalMode::Wal)
+                        .foreign_keys(true)
+                });
             Database::connect(db::utc_options(options)).await?
         }
     };

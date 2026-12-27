@@ -17,7 +17,7 @@ async function work(prompt, call) {
     assert(text.includes(oldLine));
     await writeFile(tracked, text.replace(oldLine, newLine));
     await unlink(deleted);
-    await writeFile(added, `Pickup desk\nBring your order number.\n${addedLine}\nCollect at the main entrance.\nKeep the receipt.\n`);
+    await writeFile(added, `Pickup desk\nOpen from nine.\nBring your order number.\nShow your receipt.\n${addedLine}\nCollect at the main entrance.\nKeep the receipt.\n`);
     return 'Prepared the dispatch changes.';
   }
 

@@ -2730,3 +2730,32 @@ async fn result_diff_rejects_an_unknown_view() {
     .unwrap_err();
     assert_eq!(error.0, StatusCode::BAD_REQUEST);
 }
+
+/// SQLite has one connection, handed out in turn. Whoever is next in line must be able to use it.
+#[tokio::test]
+async fn a_renewal_never_waits_for_a_connection_the_paused_work_holds() {
+    let pool = tokio::sync::Semaphore::new(1);
+    let busy = pool.acquire().await.unwrap();
+    let work = async {
+        drop(pool.acquire().await.unwrap());
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        7
+    };
+    let renew = || async {
+        drop(pool.acquire().await.unwrap());
+        Ok(())
+    };
+    let release = async {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        drop(busy);
+    };
+    let both = async {
+        tokio::join!(
+            worker::beside(work, Duration::from_millis(5), renew),
+            release
+        )
+        .0
+    };
+    let value = tokio::time::timeout(Duration::from_secs(5), both).await;
+    assert_eq!(value.expect("waited forever").unwrap(), 7);
+}

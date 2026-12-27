@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
 import { MessageSquarePlus } from "lucide-react";
 import { useCommonTranslation } from "../../shared/i18n/i18n";
 import { Button } from "../../shared/ui/button";
@@ -14,10 +14,13 @@ export interface DiffMark extends Mark { side: DiffSide }
 type DiffJump = Pick<AnchorRange, "side" | "start" | "end">;
 
 const LINE = "[data-review-diff-line]";
+const CHUNK = 100;
 const sides = ["old", "new"] as const;
 const atLine = (target: EventTarget | null) => target instanceof Element ? target.closest<HTMLElement>(LINE) : null;
 const sideOf = (node: HTMLElement) => node.dataset.reviewDiffSide as DiffSide;
 const lineOf = (node: HTMLElement) => Number(node.dataset.reviewDiffLine);
+/** The browser lays out only the groups of rows near the screen. */
+const chunks = (rows: PatchRow[]) => Array.from({ length: Math.ceil(rows.length / CHUNK) }, (_, i) => rows.slice(i * CHUNK, (i + 1) * CHUNK));
 const marksAt = (marks: DiffMark[]) => {
   const result: Record<DiffSide, Map<number, DiffMark[]>> = { old: new Map(), new: new Map() };
   for (const mark of marks) {
@@ -51,8 +54,10 @@ const DiffRows = memo(function DiffRows({ hunks, markStarts, selectable }: {
   };
   return hunks.map((hunk, index) => <div key={index}>
     <div className="review-diff-header">{hunk.header}</div>
-    {hunk.rows.map((row, line) => <div key={line} className="review-diff-row" data-diff-prefix={row.prefix}>
-      {sides.map(side => gutter(row, side))}<code>{row.prefix}{row.text}</code>
+    {chunks(hunk.rows).map((rows, chunk) => <div key={chunk} className="review-diff-chunk" style={{ "--rows": rows.length } as CSSProperties}>
+      {rows.map((row, line) => <div key={line} className="review-diff-row" data-diff-prefix={row.prefix}>
+        {sides.map(side => gutter(row, side))}<code>{row.prefix}{row.text}</code>
+      </div>)}
     </div>)}
   </div>);
 });
