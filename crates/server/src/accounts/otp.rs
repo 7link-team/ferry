@@ -39,7 +39,7 @@ fn digest(value: &str) -> String {
 fn equal(a: &str, b: &str) -> bool {
     bool::from(a.as_bytes().ct_eq(b.as_bytes()))
 }
-fn aad(id: i64) -> String {
+pub(crate) fn aad(id: i64) -> String {
     format!("account/otp/v1/{id}")
 }
 fn secret() -> Vec<u8> {

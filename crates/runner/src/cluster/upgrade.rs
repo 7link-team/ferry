@@ -559,6 +559,13 @@ async fn receive_inner(store: &Arc<Store>, request: Request) -> anyhow::Result<(
         None
     };
     let existing: Option<HostRecord> = read(&dir.join(HOST_RECORD))?;
+    // Both replace the server's container, and the backup needs settled keys.
+    ensure!(
+        !matches!(action, HostAction::Prepare { .. } | HostAction::Freeze)
+            || !super::rotation::pending(dir),
+        "{}",
+        message("upgradeBusy")
+    );
     if matches!(action, HostAction::Prepare { .. }) {
         if let Some(existing) = &existing {
             ensure!(

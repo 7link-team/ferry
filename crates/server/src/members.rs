@@ -31,6 +31,7 @@ use sea_orm::{
 use std::{collections::BTreeSet, sync::OnceLock, time::Duration};
 
 pub(crate) mod ownership;
+pub(crate) mod rotation;
 
 /// A member that has not reported for this long is shown as away.
 const ONLINE_MS: i64 = 30_000;
@@ -46,12 +47,8 @@ const SHARE_AT_SETUP: i64 = -1;
 static SECRET: OnceLock<String> = OnceLock::new();
 
 /// Opens the paths below to the node programs of this cluster.
-pub fn configure() {
-    if let Ok(key) = std::env::var("FERRY_MASTER_KEY")
-        && !key.trim().is_empty()
-    {
-        let _ = SECRET.set(internal_secret(&key));
-    }
+pub fn configure(key: &str) {
+    let _ = SECRET.set(internal_secret(key));
 }
 
 pub fn routes() -> Router<AppState> {

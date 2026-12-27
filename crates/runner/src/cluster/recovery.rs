@@ -195,6 +195,38 @@ fn write(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
 }
 
 fn passphrase(file: Option<&Path>, confirm: bool) -> anyhow::Result<Zeroizing<Vec<u8>>> {
+    read_secret(
+        file,
+        confirm,
+        "runner.recoveryPrompt",
+        "runner.recoveryRepeat",
+        "runner.recoveryPassphrase",
+    )
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn admin_password(file: Option<&Path>) -> anyhow::Result<Zeroizing<Vec<u8>>> {
+    let bytes = read_secret(
+        file,
+        true,
+        "runner.recoverAdminPrompt",
+        "runner.recoverAdminRepeat",
+        "runner.recoverAdminPassword",
+    )?;
+    ensure!(
+        std::str::from_utf8(&bytes).is_ok(),
+        message("runner.recoverAdminPassword")
+    );
+    Ok(bytes)
+}
+
+fn read_secret(
+    file: Option<&Path>,
+    confirm: bool,
+    prompt: &str,
+    repeat: &str,
+    invalid: &str,
+) -> anyhow::Result<Zeroizing<Vec<u8>>> {
     let mut bytes = Zeroizing::new(Vec::new());
     if let Some(path) = file {
         File::open(path)
@@ -205,10 +237,10 @@ fn passphrase(file: Option<&Path>, confirm: bool) -> anyhow::Result<Zeroizing<Ve
             bytes.pop_if(|byte| *byte == b'\r');
         }
     } else {
-        read_terminal(message("runner.recoveryPrompt"), &mut bytes)?;
+        read_terminal(message(prompt), &mut bytes)?;
         if confirm {
             let mut repeated = Zeroizing::new(Vec::new());
-            read_terminal(message("runner.recoveryRepeat"), &mut repeated)?;
+            read_terminal(message(repeat), &mut repeated)?;
             ensure!(
                 bytes.as_slice() == repeated.as_slice(),
                 message("runner.recoveryMismatch")
@@ -219,7 +251,7 @@ fn passphrase(file: Option<&Path>, confirm: bool) -> anyhow::Result<Zeroizing<Ve
         !bytes.is_empty()
             && bytes.len() <= MAX_PASSPHRASE_BYTES
             && !bytes.iter().any(|&byte| matches!(byte, b'\r' | b'\n')),
-        message("runner.recoveryPassphrase")
+        message(invalid)
     );
     Ok(bytes)
 }
@@ -283,6 +315,21 @@ fn read_terminal(_prompt: &str, _bytes: &mut Vec<u8>) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn administrator_password_file_accepts_one_utf8_line() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), b"admin-password\r\n").unwrap();
+        assert_eq!(
+            admin_password(Some(file.path())).unwrap().as_slice(),
+            b"admin-password"
+        );
+        for invalid in [&b"\n"[..], &b"first\nsecond"[..], &b"\xff"[..]] {
+            std::fs::write(file.path(), invalid).unwrap();
+            assert!(admin_password(Some(file.path())).is_err());
+        }
+    }
 
     #[test]
     fn encrypted_export_recovers_every_key_and_rejects_wrong_passphrase_or_tampering() {

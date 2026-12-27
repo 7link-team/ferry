@@ -720,12 +720,16 @@ pub(super) async fn execute(
             output.push_message(Message::new("deployment.output.permissionRevoked"));
             return Ok((false, output.stored()));
         }
-        targets::Entity::update_many()
+        let started = targets::Entity::update_many()
             .col_expr(targets::Column::State, Expr::value("running"))
             .col_expr(targets::Column::StartedAt, Expr::value(db::now()))
             .filter(targets::Column::Id.eq(row.id))
+            .filter(targets::Column::State.eq("pending"))
             .exec(&s.db)
             .await?;
+        if started.rows_affected == 0 {
+            return Err(crate::executions::ownership_lost());
+        }
         let mut host_app = host_app(app, row.host_id.into(), app.manifest.clone());
         let mut host_revision = rev.clone();
         if let Some((manifest, sealed, _)) = per_host.get(&row.host_id.to_string()) {
@@ -764,7 +768,7 @@ pub(super) async fn execute(
         let (success, text) = match result {
             Ok(value) => value,
             Err(error) => {
-                return Err(if protected {
+                return Err(if protected && !super::machine_permission_revoked(&error) {
                     ApiError::localized(
                         axum::http::StatusCode::BAD_REQUEST,
                         crate::i18n::Message::new("deployment.error.064"),
@@ -775,7 +779,7 @@ pub(super) async fn execute(
             }
         };
         let tx = crate::variables::transaction(s, rev.workspace_id.into()).await?;
-        targets::Entity::update_many()
+        let finished = targets::Entity::update_many()
             .col_expr(
                 targets::Column::State,
                 Expr::value(if success { "succeeded" } else { "failed" }),
@@ -783,8 +787,12 @@ pub(super) async fn execute(
             .col_expr(targets::Column::Output, Expr::value(&text))
             .col_expr(targets::Column::FinishedAt, Expr::value(db::now()))
             .filter(targets::Column::Id.eq(row.id))
+            .filter(targets::Column::State.eq("running"))
             .exec(&tx)
             .await?;
+        if finished.rows_affected == 0 {
+            return Err(crate::executions::ownership_lost());
+        }
         if success {
             let existing = current::Entity::find()
                 .filter(current::Column::WorkspaceId.eq(rev.workspace_id))

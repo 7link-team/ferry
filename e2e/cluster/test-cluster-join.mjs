@@ -179,6 +179,11 @@ try {
   assert.deepEqual((await three.ok('GET', `${root}/nodes`, undefined, cookies)).json.items, []);
   const { items: machines } = (await two.ok('GET', '/api/platform/machines', undefined, cookies)).json;
   assert.equal(machines.length, 3);
+  const { items: alerts } = (await two.ok('GET', '/api/platform/machine-join-alerts', undefined, cookies)).json;
+  for (const joined of [two, three]) {
+    assert(alerts.some(alert => alert.name === joined.name && alert.fingerprint),
+      `administrator inbox has the join fingerprint for ${joined.name}`);
+  }
   for (const machine of machines) {
     assert.equal(machine.share, null);
     assert.equal((await three.send('POST', `${root}/nodes/${machine.id}/commands`,
@@ -326,7 +331,23 @@ try {
   const replicationRoleCount = "select count(*) from pg_roles where rolname ~ '^r_[a-f0-9]{32}$'";
   assert.equal(readDatabase(one, primaryDatabase, replicationSlotCount), '2');
   assert.equal(readDatabase(one, primaryDatabase, replicationRoleCount), '2');
+  assert.notEqual(one.ferry('rotate-secrets', '--confirm-name', one.name).status, 0);
+  assert.equal(one.exec('test', '-e', '/var/lib/ferry-cluster/cluster/rotation.json').status, 1,
+    'a multi-member refusal leaves no pending rotation');
+
+  const removedHost = nodes.find(node => node.name === two.name);
+  const commandOnRemoved = one.send('POST', `${root}/nodes/${removedHost.id}/commands`, {
+    command: 'echo $$ >/tmp/ferry-removal-probe-pid; exec sleep 90', timeout_seconds: 120,
+  }, cookies).catch(error => error);
+  const removedPid = await until(() => {
+    const pid = two.exec('cat', '/tmp/ferry-removal-probe-pid').stdout.trim();
+    return /^\d+$/.test(pid) && two.exec('test', '-d', `/proc/${pid}`).status === 0 && pid;
+  }, 'the member being removed is running a command', 35);
   assert.equal(one.ferry('remove', gone).status, 0);
+  await until(() => two.exec('test', '!', '-d', `/proc/${removedPid}`).status === 0,
+    'removal stops the running command within five seconds', 5);
+  const stopped = await commandOnRemoved;
+  assert(stopped instanceof Error || stopped.status >= 400 || stopped.json?.code !== 0);
   await until(() => {
     const { id, failover } = one.status().node;
     return failover?.reachable && failover.voters.length === 1 && failover.voters[0] === Number(id);

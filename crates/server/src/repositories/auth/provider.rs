@@ -19,7 +19,7 @@ pub(super) fn endpoint(base: &reqwest::Url, path: &str) -> Result<reqwest::Url> 
         .extend(path.split('/'));
     Ok(url)
 }
-const SETTINGS_AAD: &str = "platform-repository-oauth:1";
+pub(crate) const SETTINGS_AAD: &str = "platform-repository-oauth:1";
 const PROVIDERS: [&str; 4] = ["github", "gitlab", "gitee", "gitea"];
 
 #[derive(Default, Serialize, Deserialize)]

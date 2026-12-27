@@ -1991,35 +1991,80 @@ pub(crate) async fn cancel_machine_turns(
     workspace: i64,
     host: i64,
 ) -> Result<()> {
-    use crate::entities::{ai_chat_turns as links, ai_chat_worktrees as trees};
+    use crate::entities::{
+        ai_chat_agents as room_agents, ai_chat_turns as links, ai_chat_worktrees as trees,
+    };
     use crate::notifications::events::{Event, publish_in};
-    let mut ended = Vec::new();
-    for tree in trees::Entity::find()
+    let mut placements: std::collections::BTreeSet<_> = trees::Entity::find()
         .filter(trees::Column::WorkspaceId.eq(workspace))
         .filter(trees::Column::HostId.eq(host))
         .filter(trees::Column::CurrentSlot.eq(1_i16))
         .all(tx)
         .await?
+        .into_iter()
+        .map(|tree| (tree.conversation_id, tree.chat_agent_id))
+        .collect();
+    let on_host = |config: &str| {
+        serde_json::from_str::<Configuration>(config).is_ok_and(|config| {
+            config.runtime != Runtime::Api
+                && (config.host_id == host.into()
+                    || (is_zero_id(&config.host_id) && config.requested_host == host.into()))
+        })
+    };
+    for room in conversations::Entity::find()
+        .filter(conversations::Column::WorkspaceId.eq(workspace))
+        .filter(conversations::Column::State.eq("active"))
+        .all(tx)
+        .await?
     {
+        if on_host(&room.config) {
+            placements.insert((room.id, 0));
+        }
+    }
+    for agent in room_agents::Entity::find()
+        .filter(room_agents::Column::WorkspaceId.eq(workspace))
+        .filter(room_agents::Column::State.eq("active"))
+        .all(tx)
+        .await?
+    {
+        if on_host(&agent.config) {
+            placements.insert((agent.conversation_id, agent.id));
+        }
+    }
+    let mut ended = Vec::new();
+    for (conversation, room_agent) in placements {
         let mut pending = turns::Entity::find()
-            .filter(turns::Column::ConversationId.eq(tree.conversation_id))
-            .filter(turns::Column::State.is_in(["queued", "waiting", "held"]));
-        if tree.chat_agent_id == 0 {
-            queue::pause(tx, tree.conversation_id, false).await?;
+            .filter(turns::Column::ConversationId.eq(conversation))
+            .filter(
+                turns::Column::State.is_in(["queued", "waiting", "held", "running", "stopping"]),
+            );
+        let mut ids = sea_orm::sea_query::Query::select()
+            .column(links::Column::Id)
+            .from(links::Entity)
+            .to_owned();
+        if room_agent == 0 {
+            queue::pause(tx, conversation, false).await?;
+            ids.and_where(links::Column::ChatAgentId.ne(0));
+            pending = pending.filter(turns::Column::Id.not_in_subquery(ids));
         } else {
-            let ids = sea_orm::sea_query::Query::select()
-                .column(links::Column::Id)
-                .from(links::Entity)
-                .and_where(links::Column::ChatAgentId.eq(tree.chat_agent_id))
-                .to_owned();
+            ids.and_where(links::Column::ChatAgentId.eq(room_agent));
             pending = pending.filter(turns::Column::Id.in_subquery(ids));
         }
-        for row in pending.lock_exclusive().all(tx).await? {
+        for mut row in pending.lock_exclusive().all(tx).await? {
             relay::revoke(tx, row.id, 0.into()).await?;
-            if let Some(id) = apply_cancellation(s, tx, row).await? {
-                ended.push(id);
-            }
+            Box::pin(run::flush_revoked(s, tx, &mut row)).await?;
+            row.state = "cancelled".into();
+            row.error =
+                crate::i18n::store_message(&Message::new("execution.machinePermissionRevoked"));
+            row.expires_at = 0;
+            row.lease_owner.clear();
+            run::mark_ended_undecided(&mut row);
+            row.version += 1;
+            row.updated_at = db::now();
+            ended.push(row.id);
+            row.into_active_model().reset_all().update(tx).await?;
         }
+        worktrees::bump(tx, conversation).await?;
     }
     if !ended.is_empty() {
         publish_in(s, tx, Event::Ended(workspace, ended)).await?;

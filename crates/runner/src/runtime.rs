@@ -2,7 +2,7 @@
 
 use crate::{
     cli::Config,
-    cluster::Cluster,
+    cluster::{Cluster, ShareGrant},
     enrollment::Enrolment,
     service, session,
     transport::{dial, next_frame, send, ws_url},
@@ -146,6 +146,8 @@ pub(super) async fn run_with_cluster(
         if cluster.is_node() {
             sessions.abort_all();
             forwards.abort_all();
+            while sessions.join_next().await.is_some() {}
+            while forwards.join_next().await.is_some() {}
         }
         // A connection that worked for a while and then broke (e.g. TLS cut by
         // the network) is a fresh incident: start the schedule again.
@@ -219,38 +221,74 @@ async fn hold(
     forwards: &mut tokio::task::JoinSet<()>,
 ) -> anyhow::Result<()> {
     static SAMPLER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-    hold_sampled(
+    let mut share = cluster.watch_share();
+    let grant = share
+        .as_mut()
+        .map(|share| {
+            share
+                .borrow_and_update()
+                .as_ref()
+                .filter(|grant| grant.expires > tokio::time::Instant::now())
+                .cloned()
+                .context("cluster machine is not shared")
+        })
+        .transpose()?;
+    let holding = hold_sampled(
         cfg,
         cluster,
+        grant.as_ref().map(|grant| grant.host.as_str()),
         control_url,
         sessions,
         forwards,
         metrics,
         &SAMPLER,
-    )
-    .await
+    );
+    if let (Some(share), Some(grant)) = (share, grant.as_ref()) {
+        tokio::select! {
+            biased;
+            _ = share_ended(share, grant) => anyhow::bail!("cluster machine share expired"),
+            result = holding => result,
+        }
+    } else {
+        holding.await
+    }
+}
+
+async fn share_ended(
+    mut share: tokio::sync::watch::Receiver<Option<ShareGrant>>,
+    initial: &ShareGrant,
+) {
+    loop {
+        let expiry = share
+            .borrow_and_update()
+            .as_ref()
+            .filter(|grant| std::sync::Arc::ptr_eq(&grant.identity, &initial.identity))
+            .map(|grant| grant.expires);
+        let Some(expiry) = expiry else { return };
+        tokio::select! {
+            biased;
+            _ = tokio::time::sleep_until(expiry) => return,
+            result = share.changed() => if result.is_err() { return },
+        }
+    }
 }
 
 async fn hold_sampled(
     cfg: &Config,
     cluster: &Cluster,
+    shared_host: Option<&str>,
     control_url: &str,
     sessions: &mut tokio::task::JoinSet<()>,
     forwards: &mut tokio::task::JoinSet<()>,
     sample: fn() -> wire::Report,
     sampler_slot: &'static tokio::sync::Semaphore,
 ) -> anyhow::Result<()> {
-    let shared_host = cluster.shared_host();
-    anyhow::ensure!(
-        !cluster.is_node() || shared_host.is_some(),
-        "cluster machine is not shared"
-    );
     let mut socket = dial(control_url).await?;
     let installation = crate::agent::worktree::connection_installation(&cfg.state_dir);
     let protected = installation.is_some();
     let (hostname, os, arch) = facts();
     let stored = Enrolment::load(&cfg.state_dir)
-        .filter(|stored| shared_host.as_ref().is_none_or(|id| id == &stored.host_id));
+        .filter(|stored| shared_host.is_none_or(|id| id == stored.host_id));
     // A stored key wins over a token: re-running the install command on an
     // already-enrolled host must not burn a second token.
     let auth = match (&stored, &cfg.token) {
@@ -313,6 +351,10 @@ async fn hold_sampled(
             heartbeat_seconds,
             metrics_seconds,
         } => {
+            anyhow::ensure!(
+                shared_host.is_none_or(|id| id == host_id),
+                "cluster machine share changed"
+            );
             if let Some(key) = key {
                 Enrolment {
                     host_id: host_id.clone(),
@@ -366,17 +408,7 @@ async fn hold_sampled(
     let silence = Duration::from_secs(heartbeat_seconds.max(5).saturating_mul(3));
     let mut last_incoming = tokio::time::Instant::now();
     loop {
-        let check_share_at = if cluster.is_node() {
-            let (host, expiry) = cluster
-                .share_grant()
-                .context("cluster machine share expired")?;
-            anyhow::ensure!(host == host_id, "cluster machine share expired");
-            Some(expiry.min(tokio::time::Instant::now() + Duration::from_secs(1)))
-        } else {
-            None
-        };
         tokio::select! {
-            _ = async { tokio::time::sleep_until(check_share_at.unwrap()).await }, if check_share_at.is_some() => {},
             _ = tokio::time::sleep_until(last_incoming + silence) => {
                 anyhow::bail!("control connection silence exceeded {}s", silence.as_secs());
             },
@@ -405,9 +437,6 @@ async fn hold_sampled(
                             }
                         }
                         wire::Control::OpenSession { session: id, kind, resource_policy } => {
-                            anyhow::ensure!(!cluster.is_node() ||
-                                cluster.shared_host().as_deref() == Some(host_id.as_str()),
-                                "cluster machine share expired");
                             if kind == wire::SessionKind::AgentWorktree && (!protected || resource_policy.is_none()) {
                                 send(&mut socket,&wire::Report::SessionFailed{session:id,error:"unsupported".into(),message:None}).await?;
                                 continue;
@@ -427,8 +456,9 @@ async fn hold_sampled(
                             let root = cfg.state_dir.clone();
                             let policy = resource_policy.unwrap_or_else(|| policy.clone());
                             let set = if kind == wire::SessionKind::Forward { &mut *forwards } else { &mut *sessions };
+                            let shared = shared_host.is_some();
                             set.spawn(async move {
-                                if let Err(error) = session::run(&url, hello, kind, &root, policy).await {
+                                if let Err(error) = session::run(&url, hello, kind, &root, policy, shared).await {
                                     tracing::warn!(%id, ?kind, %error, "会话结束于错误");
                                 }
                             });
@@ -508,6 +538,49 @@ fn jitter_seed() -> u64 {
 mod tests {
     use super::*;
 
+    #[tokio::test(start_paused = true)]
+    async fn renewed_share_stays_open_until_expiry() {
+        use tokio::time::{Instant, advance};
+        let initial = ShareGrant {
+            host: "host".into(),
+            expires: Instant::now() + Duration::from_secs(30),
+            identity: std::sync::Arc::new(()),
+        };
+        let (share, watch) = tokio::sync::watch::channel(Some(initial.clone()));
+        let initial_grant = initial.clone();
+        let ended = tokio::spawn(async move { share_ended(watch, &initial_grant).await });
+        advance(Duration::from_secs(10)).await;
+        let expires = Instant::now() + Duration::from_secs(30);
+        share.send_replace(Some(ShareGrant { expires, ..initial }));
+        advance(Duration::from_secs(25)).await;
+        assert!(!ended.is_finished());
+        ended.await.unwrap();
+        assert_eq!(Instant::now(), expires);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn removal_and_resharing_end_the_original_grant_immediately() {
+        use tokio::time::Instant;
+        let now = Instant::now();
+        let initial = ShareGrant {
+            host: "host".into(),
+            expires: now + Duration::from_secs(30),
+            identity: std::sync::Arc::new(()),
+        };
+        let (share, watch) = tokio::sync::watch::channel(Some(initial.clone()));
+        for next in [
+            None,
+            Some(ShareGrant {
+                identity: std::sync::Arc::new(()),
+                ..initial.clone()
+            }),
+        ] {
+            share.send_replace(next);
+            share_ended(watch.clone(), &initial).await;
+            assert_eq!(Instant::now(), now);
+        }
+    }
+
     #[test]
     fn reconnects_quickly_at_first_then_backs_off_to_30_seconds_with_jitter() {
         let secs = |attempt, seed| super::reconnect_delay(attempt, seed).as_secs_f64();
@@ -561,6 +634,7 @@ mod tests {
             hold_sampled(
                 &cfg,
                 &Cluster::start(&cfg.state_dir),
+                None,
                 &url,
                 &mut tokio::task::JoinSet::new(),
                 &mut tokio::task::JoinSet::new(),

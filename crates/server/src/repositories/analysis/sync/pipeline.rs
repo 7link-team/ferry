@@ -10,6 +10,97 @@ pub(super) struct Cursor {
     run_id: Option<i64>,
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entities::workspace_roles;
+
+    #[tokio::test]
+    async fn revoked_runner_pipeline_settles_its_code_insights_job() {
+        let (_dir, s) = super::super::tests::fixture().await;
+        workspace_roles::Entity::update_many()
+            .col_expr(
+                workspace_roles::Column::Permissions,
+                Expr::value(
+                    encode(&["repositories.read", "credentials.read", "pipelines.run"]).unwrap(),
+                ),
+            )
+            .filter(workspace_roles::Column::Id.eq(2))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        let mut claim = super::super::tests::claimed(&s).await;
+        claim.config.config = encode(&Config {
+            pipeline_id: "13".into(),
+            ..decode(&claim.config).unwrap()
+        })
+        .unwrap();
+        claim.job.cursor = encode(&Cursor {
+            generation: claim.job.generation,
+            config_version: claim.source.config_version,
+            run_id: Some(12),
+        })
+        .unwrap();
+        pipeline_runs::Entity::insert(
+            pipeline_runs::Model {
+                id: 12,
+                workspace_id: 1,
+                pipeline_id: 13,
+                revision_id: 0,
+                environment_id: 0,
+                environment_name: String::new(),
+                host_id: 41,
+                pipeline_name: String::new(),
+                host_name: String::new(),
+                triggered_by_name: String::new(),
+                inputs: None,
+                concurrency_group: String::new(),
+                lease_owner: String::new(),
+                lease_epoch: 0,
+                not_before: None,
+                number: 1,
+                state: "running".into(),
+                trigger_kind: "manual".into(),
+                triggered_by: claim.connection.user_id,
+                definition: String::new(),
+                variable_snapshot: None,
+                repo_url: String::new(),
+                branch: String::new(),
+                commit: String::new(),
+                credential_id: 0,
+                created_at: 1,
+                started_at: 1,
+                finished_at: 0,
+            }
+            .into_active_model(),
+        )
+        .exec(&s.db)
+        .await
+        .unwrap();
+        crate::pipelines::runs::cancel_for_machine(&s, &s.db, 1, 41)
+            .await
+            .unwrap();
+
+        let result = collect(&s, &claim).await;
+        assert_eq!(
+            result.as_ref().unwrap_err().2.as_ref().unwrap().key,
+            "execution.machinePermissionRevoked"
+        );
+        super::super::finish(&s, &claim, result).await.unwrap_err();
+        let job = jobs::Entity::find_by_id(claim.job.id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(job.state, "failed");
+        assert!(job.lease_owner.is_empty());
+        assert_eq!(
+            crate::i18n::decode_stored(&job.last_error).unwrap().key,
+            "execution.machinePermissionRevoked"
+        );
+    }
+}
+
 pub(super) async fn collect(s: &AppState, claim: &Claim) -> Result<()> {
     let mut config = decode(&claim.config)?;
     if let Some(pipeline) = config.pipeline_bindings.get(&claim.source.remote_path) {
@@ -134,6 +225,12 @@ pub(super) async fn collect(s: &AppState, claim: &Claim) -> Result<()> {
         }
         match run.state.as_str() {
             "succeeded" => break,
+            "cancelled" if crate::pipelines::runs::permission_revoked(&s.db, run_id).await? => {
+                return Err(ApiError::localized(
+                    axum::http::StatusCode::FORBIDDEN,
+                    crate::i18n::Message::new("execution.machinePermissionRevoked"),
+                ));
+            }
             "failed" | "cancelled" | "skipped" => {
                 return Err(ApiError::localized(
                     axum::http::StatusCode::BAD_REQUEST,

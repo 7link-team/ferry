@@ -26,6 +26,7 @@ pub(super) async fn start(
     execution: String,
     request: wire::agent::Request,
     state_dir: &std::path::Path,
+    shared: bool,
 ) -> anyhow::Result<()> {
     use std::collections::hash_map::Entry;
     let (attach, attachments) = mpsc::channel(1);
@@ -47,7 +48,11 @@ pub(super) async fn start(
         receiver,
         inputs,
         stop,
-        RECONNECT_GRACE,
+        if shared {
+            std::time::Duration::ZERO
+        } else {
+            RECONNECT_GRACE
+        },
     )
     .await
 }
@@ -251,6 +256,41 @@ mod tests {
                 .contains("reconnect window expired")
         );
     }
+
+    #[tokio::test]
+    async fn shared_agent_drops_its_execution_when_the_attachment_closes() {
+        let (mut server, runner) = pair().await;
+        let (_attach, attachments) = mpsc::channel(1);
+        let (events, receiver) = mpsc::channel(1);
+        let (inputs, _commands) = mpsc::channel(1);
+        let (stop, _cancelled) = watch::channel(false);
+        let (owned, dropped) = tokio::sync::oneshot::channel::<()>();
+        let execution = async move {
+            let _owned = owned;
+            let _events = events;
+            std::future::pending::<anyhow::Result<Outcome>>().await
+        };
+        let running = tokio::spawn(pump(
+            runner,
+            attachments,
+            execution,
+            receiver,
+            inputs,
+            stop,
+            std::time::Duration::ZERO,
+        ));
+        assert!(matches!(
+            next(&mut server).await,
+            wire::Session::AgentAttached { .. }
+        ));
+        drop(server);
+        timeout(wire::agent::RECONNECT_IO_TIMEOUT, running)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(dropped.await.is_err());
+    }
 }
 
 async fn send(socket: &mut Socket, frame: &wire::Session) -> anyhow::Result<()> {
@@ -373,6 +413,10 @@ async fn pump(
                 }
             }
             _ = sleep_until(detached_at + grace), if socket.is_none() => {
+                if grace.is_zero() {
+                    // On a shared machine, a closed attachment may revoke the actor's grant.
+                    return Ok(());
+                }
                 stop.send_replace(true);
                 if outcome.is_none() {
                     // Keep draining while the CLI shuts down, including when
