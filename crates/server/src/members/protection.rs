@@ -8,7 +8,7 @@ use crate::{
         reauth::{Operation, Reauthenticated},
     },
     db,
-    entities::{cluster_leases as records, nodes},
+    entities::{cluster_leases as records, cluster_nodes as nodes},
     error::{ApiError, Json, Path, Result, internal_fault},
     snowflake::Id,
     state::AppState,

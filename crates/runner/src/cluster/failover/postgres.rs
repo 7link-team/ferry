@@ -9,6 +9,7 @@ use crate::cluster::{
     channel::Peers,
     container,
     database::{self, Database},
+    executor::Halt,
     host::{Docker, Host, docker, inspect, postgres_sql},
     journal::Volume,
     node::{Health, Store},
@@ -766,7 +767,9 @@ impl Actuator {
         )
         .start()
         .await
-        .map_err(|error| anyhow::anyhow!("{error:?}"))
+        .map_err(|halt| match halt {
+            Halt::Final(error) | Halt::Action(error) => error,
+        })
     }
 
     async fn drain_clients(&self) -> anyhow::Result<()> {
@@ -1319,7 +1322,7 @@ impl PromotionHost for Docker {
         let stopped = docker(&["stop", "--timeout", "5", name], Duration::from_secs(6)).await;
         if stopped.is_err() {
             let known_stopped = matches!(tokio::time::timeout(TICK * 10, self.container(name)).await,
-                Ok(Ok(found)) if found.is_none_or(|found| !found.running));
+                Ok(Ok(found)) if found.as_ref().is_none_or(|found| !found.running));
             if !known_stopped {
                 docker(&["kill", name], QUERY).await?;
             }

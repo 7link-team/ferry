@@ -657,7 +657,7 @@ fn ensure_membership_open(s: &AppState) -> Result<()> {
     {
         return Err(ApiError::localized(
             StatusCode::SERVICE_UNAVAILABLE,
-            crate::i18n::message("server.clusterMaintenance"),
+            crate::i18n::Message::new("server.clusterMaintenance"),
         ));
     }
     Ok(())
@@ -939,6 +939,7 @@ async fn list(s: &AppState, version: i64) -> Result<Members> {
         .into_iter()
         .partition(|node| node.state == "active");
     let member = |node: nodes::Model| {
+        let paths = machine_report(&node).paths;
         Some(Member {
             id: node.id.to_string(),
             name: node.name,
@@ -952,7 +953,7 @@ async fn list(s: &AppState, version: i64) -> Result<Members> {
             public_key: node.public_key,
             host_id: (node.host_id > 0).then(|| node.host_id.to_string()),
             online: node.seen_at > now - ONLINE_MS,
-            paths: machine_report(&node).paths,
+            paths,
             health: health
                 .get(&node.id.to_string())
                 .cloned()

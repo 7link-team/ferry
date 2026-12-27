@@ -21,8 +21,8 @@ use std::{
 use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
 use tokio_rustls::rustls::{
     ServerConfig,
-    crypto::CertifiedKey,
     server::{ClientHello, ResolvesServerCert},
+    sign::CertifiedKey,
 };
 
 const FILE: &str = "domain-certificate.json";

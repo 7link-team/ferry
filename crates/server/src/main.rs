@@ -1198,7 +1198,7 @@ async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
                 )
                 .await?
             } else {
-                let identity_file = identity_file.context("missing restore identity")?;
+                let identity_file = anyhow::Context::context(identity_file, "missing restore identity")?;
                 let identity = serde_json::from_slice(&std::fs::read(identity_file)?)?;
                 backup::restore(
                     &db,
@@ -1228,7 +1228,6 @@ async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
             )
             .await;
         }
-        AdminCommand::ResetPassword { email } => (email, false),
         AdminCommand::RecoverCopy {
             identity_file,
             node_id,

@@ -7,41 +7,13 @@ import { FerrySystemBackups } from "./FerrySystemBackups";
 import { DatabaseProtection, DomainCertificate } from "./FerrySystemOperations";
 import { backupsRoute, CommandText, machinesRoute, overviewRoute, statusCommand, SystemLink, SystemLoading, systemText as t, useSystemRecord } from "./FerrySystemControls";
 import type { Route } from "./router";
+import { overviewEndpoint, type OverviewData, type UpgradeStatus, type VerdictLevel } from "./ferry-system-data";
 
-export type VerdictLevel = "green" | "amber" | "red" | "grey";
-type Condition = "members" | "database" | "files" | "links" | "entry" | "switch" | "automatic_switch" | "backup" | "backup_place" | "test_restore";
-export type MachineHealth = {
-  clock_offset_ms: number | null;
-  disks: Partial<Record<"docker" | "state" | "database" | "backup", { available: number; total: number }>>;
-  clock_skewed?: boolean;
-  disk_warning?: boolean;
-  disk_blocked?: boolean;
-};
-type UpgradeStatus = {
-  version?: string | null;
-  phase?: string | null;
-  outcome?: "continued" | "back" | null;
-  failed?: boolean;
-  next_command?: string | null;
-};
-export type OverviewData = {
-  verdict: { level: VerdictLevel; conditions: Condition[] };
-  machines: { id: string; name: string; online: boolean; seconds_since_report?: number | null; verdict: { level: VerdictLevel };
-    health?: MachineHealth | null; clock_skewed?: boolean; disk_warning?: boolean }[];
-  stopped_apps: { id: string; workspace_id: string; name: string; machine: string }[];
-  files_without_copies?: number | null;
-  certificate_warning?: boolean;
-  switching?: "unavailable" | "manual" | "verified_automatic";
-  upgrade?: UpgradeStatus | null;
-  restore_isolation?: { active: boolean; release_path?: "/"; release_command?: string | null } | null;
-  details: unknown;
-};
-export const overviewEndpoint = "/platform/ferry-system/overview";
 const color: Record<VerdictLevel, string> = {
   green: "border-emerald-500", amber: "border-amber-500", red: "border-red-500", grey: "border-muted-foreground",
 };
 
-function UpgradeCard({ upgrade }: { upgrade?: UpgradeStatus | null }) {
+function UpgradeCard({ upgrade }: { upgrade: UpgradeStatus | null | undefined }) {
   const phases = new Set(["prepare", "freeze", "drain", "backup", "stop", "migrate", "start", "activate", "check", "allow_writes", "open", "release", "restore", "return", "complete", "waiting"]);
   const phase = upgrade?.phase && phases.has(upgrade.phase) ? t(`upgrade.phase.${upgrade.phase}`) : "—";
   return <section data-system-upgrade className="min-w-0 space-y-3 rounded-lg border p-4">
@@ -120,8 +92,8 @@ export function FerrySystem({ route }: { route: Route }) {
   useTranslation("ferry-system");
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
     <nav aria-label={t("title")} className="flex shrink-0 flex-wrap gap-1 border-b pb-2">
-      {[[overviewRoute, "overview"], [machinesRoute, "machines"], [backupsRoute, "backups"]].map(([target, key]) =>
-        typeof target !== "string" && <SystemLink key={target.item} route={target} current={route.item === target.item}>{t(String(key))}</SystemLink>
+      {([[overviewRoute, "overview"], [machinesRoute, "machines"], [backupsRoute, "backups"]] as const).map(([target, key]) =>
+        <SystemLink key={target.item} route={target} current={route.item === target.item}>{t(key)}</SystemLink>
       )}
     </nav>
     {route.item === machinesRoute.item ? <FerrySystemMachines key={`${route.mode}/${route.id ?? ""}`} mode={route.mode} machineId={route.id} />

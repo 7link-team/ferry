@@ -32,6 +32,7 @@ mod rotation;
 #[cfg(target_os = "linux")]
 mod upgrade;
 
+use anyhow::Context as _;
 use ferry_protocol::cluster::{Phase, Plan, Refusal, Status};
 use std::{
     path::{Path, PathBuf},
@@ -331,8 +332,7 @@ fn own_node(dir: &Path) -> anyhow::Result<Option<Arc<node::Store>>> {
     };
     let store = Arc::new(store);
     let node = store.get();
-    let store = Arc::new(store);
-    let trust = Arc::clone(&store);
+    let trust = Arc::downgrade(&store);
     let local = Arc::downgrade(&store);
     let initial = (node.arguments.local_url(), node.local_entry());
     crate::transport::own_server(
@@ -346,7 +346,10 @@ fn own_node(dir: &Path) -> anyhow::Result<Option<Arc<node::Store>>> {
                 },
             )
         },
-        move || trust.get().certificates.client(),
+        move || {
+            let store = trust.upgrade().context("node has stopped")?;
+            store.get().certificates.client()
+        },
     )?;
     Ok(Some(store))
 }

@@ -454,7 +454,7 @@ impl Primary {
                         None => Report::progress(Progress::Preparing),
                     }
                 };
-                report.status(member)
+                report.status(&member)
             })
             .collect()
     }
@@ -628,7 +628,7 @@ mod tests {
             retiring: false,
             rebuilding: true,
         };
-        let grants = BTreeMap::from([("1".into(), first)]);
+        let grants = BTreeMap::from([("1".to_owned(), first)]);
         let mut recovered: BTreeMap<String, Grant> =
             serde_json::from_str(&serde_json::to_string(&grants).unwrap()).unwrap();
         assert!(rebuild_in_progress(&recovered, "2"));

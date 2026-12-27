@@ -715,7 +715,7 @@ pub(super) async fn prepare(
     let file_bytes = usage
         .split_whitespace()
         .next()
-        .and_then(|size| size.parse().ok())
+        .and_then(|size| size.parse::<u64>().ok())
         .ok_or_else(|| error("importFiles"))?;
     // Local objects are also written into the cluster catalogue on first start.
     let file_budget = if s3 {

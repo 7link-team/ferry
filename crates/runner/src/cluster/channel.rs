@@ -377,7 +377,7 @@ impl Peers {
         self.found.subscribe()
     }
 
-    pub(super) fn store(&self) -> &Store {
+    pub(super) fn store(&self) -> &Arc<Store> {
         &self.store
     }
 

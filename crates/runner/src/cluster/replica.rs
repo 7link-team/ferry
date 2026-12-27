@@ -454,7 +454,7 @@ async fn listen(listener: UnixListener, store: Arc<Store>, peers: Arc<Peers>) {
                     &mut remote,
                     &Request::Stream {
                         id: id.into(),
-                        epoch: own.epoch.unwrap_or(epoch),
+                        epoch,
                         backup,
                     },
                 )
@@ -588,7 +588,7 @@ impl<H: Host, R: Remote> Follower<H, R> {
             self.store.update(|n| n.replicas = Copies::default())?;
             return Ok(());
         }
-        if let Some(copy) = node.replicas.retiring {
+        if let Some(copy) = node.replicas.retiring.clone() {
             if (!record.requires_lease() || record.protected)
                 && listed.is_none_or(|listed| listed.replica_id != copy.id)
             {
@@ -619,7 +619,7 @@ impl<H: Host, R: Remote> Follower<H, R> {
             }
             return Ok(());
         }
-        if let Some(mut copy) = node.replicas.installed {
+        if let Some(mut copy) = node.replicas.installed.clone() {
             if record.protected
                 && copy.epoch != record.epoch
                 && self.follow_compatible(cluster, &mut copy, &record).await?

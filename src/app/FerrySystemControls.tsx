@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { api } from "../shared/api/api";
-import { AutoField } from "../shared/forms/auto-form";
+import { AutoField, AutoForm } from "../shared/forms/auto-form";
 import { commonText, type TextValues } from "../shared/i18n/i18n";
 import { Button } from "../shared/ui/button";
 import { Input } from "../shared/ui/input";
@@ -46,7 +46,7 @@ export function useSystemRecord<T>(path?: string, interval?: number, revision?: 
   return record.path === path ? record : {};
 }
 
-export function SystemLoading({ error, retry }: { error?: string; retry?: () => void }) {
+export function SystemLoading({ error, retry }: { error?: string | undefined; retry?: (() => void) | undefined }) {
   return error ? <InlineAlert>{error} {retry && <Button variant="outline" onClick={retry}>{systemText("retry")}</Button>}</InlineAlert>
     : <p role="status" className="text-sm text-muted-foreground">{systemText("loading")}</p>;
 }
@@ -95,7 +95,7 @@ export function ConfirmationForm({ onSubmit, children, label }: {
       setPending(false);
     }
   }
-  return <form onSubmit={event => void submit(event)} noValidate={false} className="min-w-0 space-y-4">
+  return <AutoForm columns={1} onSubmit={event => void submit(event)} noValidate={false} className="min-w-0 space-y-4">
     {children}
     <AutoField label={systemText("password")} required>
       <Input className="min-h-11" name="password" autoComplete="current-password" type="password" required />
@@ -105,5 +105,5 @@ export function ConfirmationForm({ onSubmit, children, label }: {
     </AutoField>
     {error && <InlineAlert>{error}</InlineAlert>}
     <Button className="min-h-11 whitespace-normal" disabled={pending}>{pending ? systemText("pending") : label}</Button>
-  </form>;
+  </AutoForm>;
 }

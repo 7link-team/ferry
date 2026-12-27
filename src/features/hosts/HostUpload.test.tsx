@@ -28,6 +28,7 @@ class Request {
   }
   open = vi.fn();
   setRequestHeader = vi.fn();
+  getResponseHeader = () => null;
   send(file: File) {
     this.body = file;
   }

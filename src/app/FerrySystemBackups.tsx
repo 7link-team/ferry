@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Dialog } from "radix-ui";
 import { api, localizedFetch } from "../shared/api/api";
+import { AutoForm } from "../shared/forms/auto-form";
 import { formatDate } from "../shared/timezone";
 import { Button } from "../shared/ui/button";
 import { Input } from "../shared/ui/input";
@@ -25,7 +26,7 @@ const showDate = (seconds?: number | null) => seconds == null ? "—" : formatDa
 const targetRoute = { ...backupsRoute, mode: "edit", id: "target" } as const;
 
 function BackupTarget({ state }: { state: BackupState }) {
-  const [kind, setKind] = useState(state.target?.startsWith("s3://") ? "s3" : "directory");
+  const [kind, setKind] = useState<"directory" | "s3">(state.target?.startsWith("s3://") ? "s3" : "directory");
   const [draft, setDraft] = useState({ directory: state.target?.startsWith("s3://") ? "" : state.target ?? "", s3: state.target?.startsWith("s3://") ? state.target : "" });
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -54,7 +55,7 @@ function BackupTarget({ state }: { state: BackupState }) {
   }
   return <section className="max-w-2xl space-y-3 pb-4">
     <h1 className="text-lg font-semibold">{t("editTarget")}</h1>
-    <form className="space-y-4" onSubmit={event => void save(event)}>
+    <AutoForm columns={1} className="space-y-4" onSubmit={event => void save(event)}>
       <label className="block space-y-1">{t("installation")}
         <select className="block min-h-11 w-full rounded border bg-background p-2" value={kind} onChange={event => setKind(event.target.value as keyof typeof draft)}>
           <option value="directory">{t("directory")}</option><option value="s3">S3</option>
@@ -77,7 +78,7 @@ function BackupTarget({ state }: { state: BackupState }) {
         <Button className="min-h-11" disabled={busy || state.pending || !state.available}>{t(busy ? "pending" : "save")}</Button>
         <SystemLink route={backupsRoute}>{t("cancel")}</SystemLink>
       </div>
-    </form>
+    </AutoForm>
     <details><summary className="min-h-11 cursor-pointer py-2">{t("showCommand")}</summary>
       <CommandText command={'ferry cluster backup --configure-only --to "$FERRY_BACKUP_TARGET"' + (kind === "s3" ? ' --s3-credentials "$FERRY_BACKUP_CREDENTIALS"' : "")} />
     </details>

@@ -132,8 +132,9 @@ pub mod validation {
     use rustls::{
         RootCertStore,
         client::{WebPkiServerVerifier, danger::ServerCertVerifier},
-        crypto::{CertifiedKey, ring},
+        crypto::ring,
         pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime, pem::PemObject},
+        sign::CertifiedKey,
     };
     use std::sync::OnceLock;
     use x509_parser::parse_x509_certificate;

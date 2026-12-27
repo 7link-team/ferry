@@ -3,7 +3,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as api from "../shared/api/api";
 import { setLocale } from "../shared/i18n/locale";
-import { FerrySystem, type OverviewData } from "./FerrySystem";
+import { FerrySystem } from "./FerrySystem";
+import type { OverviewData } from "./ferry-system-data";
 import { joinCommand } from "./FerrySystemMachines";
 
 let root: Root;
@@ -124,7 +125,7 @@ it("blocks ending a share while it has a dependency", async () => {
     return { id: "20", role: "server", state: "online", name: "Machine B", share: { workspace_id: "3", workspace_name: "Team" } };
   });
   await act(async () => root.render(<FerrySystem route={{ ...route, item: "ferry-system-machines", id: "20", mode: "view" }} />));
-  const endShare = host.querySelectorAll("section button")[0]!;
+  const endShare = host.querySelectorAll<HTMLButtonElement>("section button")[0]!;
   await act(async () => endShare.click());
   const dialog = document.querySelector('[role="dialog"]')!;
   expect(dialog.textContent).toContain("Running application");

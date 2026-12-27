@@ -34,12 +34,12 @@ async fn surviving_files_must_match_the_recovered_catalogue() {
     assert!(verified_copy(&missing, digest).await.unwrap().is_none());
 
     let invalid = dir.path().join("invalid-attempt");
-    let damaged = dir.path().join(format!("{1:032x}"));
+    let damaged = dir.path().join(format!("{:032x}", 1));
     fs::write(invalid, b"file").await.unwrap();
     fs::write(damaged, b"fail").await.unwrap();
     assert!(verified_copy(dir.path(), digest).await.unwrap().is_none());
 
-    let good = dir.path().join(format!("{2:032x}"));
+    let good = dir.path().join(format!("{:032x}", 2));
     fs::write(&good, b"file").await.unwrap();
     assert_eq!(verified_copy(dir.path(), digest).await.unwrap(), Some(good));
 }

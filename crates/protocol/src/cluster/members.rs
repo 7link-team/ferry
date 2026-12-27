@@ -512,7 +512,7 @@ pub struct RecoveredAddresses {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "operation", rename_all = "snake_case")]
+#[serde(tag = "request", rename_all = "snake_case")]
 pub enum AddressRequest {
     Prepare {
         operation: String,

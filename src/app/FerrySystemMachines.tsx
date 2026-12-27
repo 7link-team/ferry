@@ -8,7 +8,7 @@ import { Input } from "../shared/ui/input";
 import { usePhone } from "../shared/ui/use-phone";
 import { ResourceTable } from "./resources/ResourceTable";
 import { CommandDetails, CommandText, ConfirmationForm, machinesRoute, overviewRoute, reauthenticate, SystemLink, SystemLoading, systemText as t, useSystemRecord } from "./FerrySystemControls";
-import { overviewEndpoint, type MachineHealth, type OverviewData } from "./FerrySystem";
+import { overviewEndpoint, type MachineHealth, type OverviewData } from "./ferry-system-data";
 import { navigate, type Route } from "./router";
 
 type Person = { id: string; name: string };
@@ -337,6 +337,6 @@ function MachineList() {
   return <ResourceTable config={config} workspace="_platform" permissions={permission} />;
 }
 
-export function FerrySystemMachines({ mode, machineId }: { mode: Route["mode"]; machineId?: string }) {
+export function FerrySystemMachines({ mode, machineId }: { mode: Route["mode"]; machineId?: string | undefined }) {
   return mode === "new" ? <AddMachine /> : machineId ? <MachineDetail id={machineId} editing={mode === "edit"} /> : <MachineList />;
 }
