@@ -20,7 +20,10 @@ use {
     std::{
         collections::HashMap,
         fs::{File, OpenOptions},
-        sync::{Mutex, MutexGuard, atomic::Ordering},
+        sync::{
+            Mutex, MutexGuard,
+            atomic::{AtomicBool, Ordering},
+        },
         time::{Duration, Instant},
     },
 };
@@ -134,8 +137,17 @@ impl Owners {
                 !lane.state.try_lock().is_ok_and(|state| {
                     !self.current_channel(state.fence)
                         && state.job.is_none()
-                        && matches!(state.journal.stage(), Stage::Proven { file_key, .. }
-                            if state.record.is_none() || file_key.is_some())
+                        && match state.journal.stage() {
+                            Stage::Proven { file_key, .. } => {
+                                state.record.is_none() || file_key.is_some()
+                            }
+                            Stage::Stopping { file_key, .. }
+                                if state.journal.confirmed_archive() =>
+                            {
+                                state.record.is_none() || file_key.is_some()
+                            }
+                            _ => false,
+                        }
                 })
             });
             let lanes: Vec<_> = registry.lanes.values().cloned().collect();
@@ -229,6 +241,7 @@ struct State {
     journal: Journal,
     fence: u64,
     attempted: bool,
+    stop_requested: bool,
     pending: Option<Challenge>,
     rights_check: Option<Challenge>,
     rights_delay: Duration,
@@ -277,6 +290,9 @@ impl State {
         if !self.rights_current() {
             self.writer.revoke();
         }
+        if self.stop_requested {
+            self.stop()?;
+        }
         if let Some(job) = &self.job {
             if matches!(
                 self.journal.stage(),
@@ -323,19 +339,25 @@ impl State {
     fn status(&self) -> Status {
         match self.journal.stage() {
             Stage::Proven { proof, .. } => Status::Absent(*proof),
+            _ if self.stop_requested => Status::Unknown,
             Stage::Stopping { .. } => Status::Unknown,
             Stage::Created { .. } | Stage::Bound { .. } if self.job.is_some() => Status::Attached,
             _ => Status::Unknown,
         }
     }
 
+    fn mark_stopping(&mut self) -> Result<()> {
+        self.stop_requested = true;
+        self.pending = None;
+        self.suspend_rights();
+        self.journal.stopping()
+    }
+
     fn stop(&mut self) -> Result<Status> {
         if let Status::Absent(_) = self.status() {
             return Ok(self.status());
         }
-        self.pending = None;
-        self.suspend_rights();
-        let stop_intent = self.journal.stopping();
+        let stop_intent = self.mark_stopping();
         if let Some(job) = &mut self.job {
             let proof = job.stop_and_drain(STOP)?;
             stop_intent?;
@@ -347,6 +369,7 @@ impl State {
                 self.journal.never_started()?;
             }
         }
+        self.stop_requested = false;
         Ok(self.status())
     }
 }
@@ -443,6 +466,7 @@ impl Owners {
                 journal,
                 fence: 0,
                 attempted: existed,
+                stop_requested: false,
                 pending: None,
                 rights_check: None,
                 rights_delay: Duration::from_millis(500),
@@ -521,8 +545,7 @@ impl Owners {
         Ok(Some(challenge))
     }
 
-    /// The launch callback must be prepared before entering this lane. It runs
-    /// synchronously because Stop must not intervene after the final check.
+    #[cfg(test)]
     fn start(
         &self,
         id: &Identity,
@@ -530,6 +553,33 @@ impl Owners {
         permit: &StartPermit,
         preflight: impl FnOnce() -> Result<()>,
         launch: impl FnOnce(&Binding) -> Result<JobProcess>,
+    ) -> Result<Status> {
+        self.start_guarded(
+            id,
+            challenge,
+            permit,
+            &AtomicBool::new(false),
+            preflight,
+            |binding, admit| {
+                if admit() {
+                    launch(binding).map(Some)
+                } else {
+                    Ok(None)
+                }
+            },
+        )
+    }
+
+    /// The lane stays locked from challenge consumption through CreateProcessW.
+    /// Launch calls the final check immediately before the system call.
+    pub(super) fn start_guarded(
+        &self,
+        id: &Identity,
+        challenge: &str,
+        permit: &StartPermit,
+        stop: &AtomicBool,
+        preflight: impl FnOnce() -> Result<()>,
+        launch: impl FnOnce(&Binding, &mut dyn FnMut() -> bool) -> Result<Option<JobProcess>>,
     ) -> Result<Status> {
         let _gate = self.gate.try_read()?;
         let Some(lane) = self.find(id)? else {
@@ -539,7 +589,11 @@ impl Owners {
         if !state.accept(id) {
             return Ok(Status::Unknown);
         }
-        if state.attempted || !matches!(state.journal.stage(), Stage::Reserved) {
+        if state.attempted
+            || state.stop_requested
+            || stop.load(Ordering::Acquire)
+            || !matches!(state.journal.stage(), Stage::Reserved)
+        {
             return Ok(state.status());
         }
         let b = state.journal.binding();
@@ -570,16 +624,28 @@ impl Owners {
         }
         preflight()?;
         let current = lock(&self.channel_fence)?;
-        if !(self.current_channel(id.fence) || cfg!(test) && *current == 0) {
+        let valid = || {
+            (self.current_channel(id.fence) || cfg!(test) && *current == 0)
+                && pending.sent.elapsed() < ADMISSION
+                && !stop.load(Ordering::Acquire)
+        };
+        if !valid() {
             return Ok(Status::Unknown);
         }
-        if pending.sent.elapsed() >= ADMISSION {
-            return Ok(Status::Unknown);
-        }
-        state.attempted = true;
-        let job = launch(state.journal.binding());
+        let State {
+            journal, attempted, ..
+        } = &mut *state;
+        let job = launch(journal.binding(), &mut || {
+            if !valid() {
+                return false;
+            }
+            *attempted = true;
+            true
+        });
         drop(current);
-        let job = job?;
+        let Some(job) = job? else {
+            return Ok(Status::Unknown);
+        };
         let pid = job.pid();
         state.job = Some(job);
         state.rights_until = Some(pending.sent + Duration::from_millis(900));
@@ -599,6 +665,7 @@ impl Owners {
         permit: &StartPermit,
         launch: Arc<hook::Launch>,
         listener: hook::Listener,
+        stop: &AtomicBool,
     ) -> Result<Status> {
         let runtime = tokio::runtime::Handle::try_current()?;
         let Some(lane) = self.find(id)? else {
@@ -606,10 +673,11 @@ impl Owners {
         };
         let output = Arc::clone(&lock(&lane.state)?.output);
         let mut created = false;
-        let status = self.start(
+        let status = self.start_guarded(
             id,
             challenge,
             permit,
+            stop,
             || {
                 ensure!(
                     launch.model() == permit.model.as_deref(),
@@ -617,15 +685,19 @@ impl Owners {
                 );
                 launch.check_unclaimed()
             },
-            |binding| {
-                let job = launch.spawn(binding, move |bytes| {
-                    output
-                        .lock()
-                        .ok()
-                        .and_then(|mut output| output.advance(bytes).ok())
-                        .unwrap_or_default()
-                })?;
-                created = true;
+            |binding, admit| {
+                let job = launch.spawn(
+                    binding,
+                    move |bytes| {
+                        output
+                            .lock()
+                            .ok()
+                            .and_then(|mut output| output.advance(bytes).ok())
+                            .unwrap_or_default()
+                    },
+                    admit,
+                )?;
+                created = job.is_some();
                 Ok(job)
             },
         )?;
@@ -814,16 +886,15 @@ impl Owners {
         id: &Identity,
         authoritative: &ferry_protocol::terminal_conversation::Cursor,
         reader: &mut Option<crate::agent::terminal_record::Record>,
-        confirmed: bool,
     ) -> Result<Option<ferry_protocol::terminal_conversation::FromRunner>> {
-        let result = self.read_record_tick(id, authoritative, reader, confirmed)?;
+        let result = self.read_record_tick(id, authoritative, reader)?;
         let Some(lane) = self.find(id)? else {
             return Ok(result);
         };
         let state = lock(&lane.state)?;
         if state.fence != id.fence
             || !(matches!(state.status(), Status::Absent(_))
-                || (confirmed
+                || (state.journal.confirmed_archive()
                     && state.job.is_none()
                     && matches!(state.journal.stage(), Stage::Stopping { .. }))
                 || (state.status() == Status::Attached && state.rights_current()))
@@ -839,7 +910,6 @@ impl Owners {
         id: &Identity,
         authoritative: &ferry_protocol::terminal_conversation::Cursor,
         reader: &mut Option<crate::agent::terminal_record::Record>,
-        confirmed: bool,
     ) -> Result<Option<ferry_protocol::terminal_conversation::FromRunner>> {
         use crate::agent::terminal_record::{Fault, Record};
         use ferry_protocol::terminal_conversation::FromRunner;
@@ -850,13 +920,14 @@ impl Owners {
             })
         };
         let Some(lane) = self.find(id)? else {
-            return Ok(if confirmed { unverified() } else { None });
+            return Ok(None);
         };
-        let (binding, exited) = {
+        let (binding, exited, confirmed) = {
             let mut state = lock(&lane.state)?;
             if !state.accept(id) {
                 return Ok(None);
             }
+            let confirmed = state.journal.confirmed_archive();
             let exited = matches!(state.status(), Status::Absent(_))
                 || (confirmed
                     && state.job.is_none()
@@ -864,7 +935,7 @@ impl Owners {
             if !exited && (state.status() != Status::Attached || !state.rights_current()) {
                 return Ok(None);
             }
-            (state.journal.binding().clone(), exited)
+            (state.journal.binding().clone(), exited, confirmed)
         };
         let fault = |reason: Fault| {
             Some(if exited {
@@ -1210,14 +1281,33 @@ impl Owners {
         if state.job.is_none() {
             state.stop()?;
         } else {
-            state.pending = None;
-            state.suspend_rights();
-            if !matches!(state.journal.stage(), Stage::Stopping { .. }) {
-                state.journal.stopping()?;
-            }
+            let intent = state.mark_stopping();
             state.job.as_mut().expect("live Job").begin_stop()?;
+            intent?;
         }
         Ok(true)
+    }
+
+    pub(super) fn archive_confirmed(&self, id: &Identity, binding: &Binding) -> Result<()> {
+        let _gate = self.gate.try_read()?;
+        ensure!(
+            matches_identity(binding, id),
+            "wrong terminal archive identity"
+        );
+        let lane = self.load_lane(binding, true)?.expect("archive requested");
+        let mut state = lock(&lane.state)?;
+        ensure!(
+            self.current_channel(id.fence)
+                && state.journal.binding() == binding
+                && state.accept(id)
+                && state.job.is_none(),
+            "terminal archive cannot be confirmed on this lane"
+        );
+        if !matches!(state.status(), Status::Absent(_)) {
+            state.mark_stopping()?;
+            state.stop_requested = false;
+        }
+        state.journal.confirm_archive()
     }
 
     pub(crate) fn forget_finished(&self, id: &Identity, confirmed: bool) -> bool {
@@ -1225,7 +1315,7 @@ impl Owners {
             return false;
         };
         let Some(lane) = registry.lanes.get(&id.conversation_id) else {
-            return true;
+            return !confirmed;
         };
         // Another holder may still be completing a record read or a Stop.
         // Keep one in-memory owner until there are no outstanding references.
@@ -1241,10 +1331,10 @@ impl Owners {
         {
             return false;
         }
-        if !matches!(state.status(), Status::Absent(_))
-            && !(confirmed
-                && state.job.is_none()
-                && matches!(state.journal.stage(), Stage::Stopping { .. }))
+        if (confirmed && !state.journal.confirmed_archive())
+            || (state.job.is_some()
+                || !(matches!(state.status(), Status::Absent(_))
+                    || state.journal.confirmed_archive()))
         {
             return false;
         }
@@ -1369,12 +1459,10 @@ mod tests {
             file_key: None,
             prefix_hash: None,
         };
+        assert_eq!(owner.record_tick(&id, &cursor, &mut None).unwrap(), None);
+        owner.archive_confirmed(&id, &binding).unwrap();
         assert_eq!(
-            owner.record_tick(&id, &cursor, &mut None, false).unwrap(),
-            None
-        );
-        assert_eq!(
-            owner.record_tick(&id, &cursor, &mut None, true).unwrap(),
+            owner.record_tick(&id, &cursor, &mut None).unwrap(),
             Some(FromRunner::RecordSeal {
                 cursor,
                 blocked_reason: Some("record_unverified".into())
@@ -1504,6 +1592,145 @@ mod tests {
         ));
         assert_eq!(owners.attach(&id).unwrap(), Status::Unknown);
         assert!(owners.reserve(&reconnect, b).unwrap().is_none());
+    }
+
+    #[test]
+    fn terminal_review_stop_terminates_job_when_journal_replace_fails() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+        let dir = tempfile::tempdir().unwrap();
+        let owner = Owners::new(dir.path());
+        let binding = binding();
+        let id = identity(&binding);
+        assert!(owner.open_channel(id.fence));
+        let challenge = owner.reserve(&id, binding.clone()).unwrap().unwrap();
+        let (cmd, cwd) = super::super::windows::test_cmd();
+        assert_eq!(
+            owner
+                .start(
+                    &id,
+                    &challenge.nonce,
+                    &permit(&binding),
+                    || Ok(()),
+                    |binding| {
+                        JobProcess::spawn(
+                            binding.key.clone(),
+                            &cmd,
+                            &["/D".into(), "/K".into()],
+                            &cwd,
+                            |_| {},
+                        )
+                    }
+                )
+                .unwrap(),
+            Status::Attached
+        );
+        let path = owner.root.join(format!("{}.json", id.conversation_id));
+        let lock = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&path)
+            .unwrap();
+        let lane = owner.find(&id).unwrap().unwrap();
+        {
+            let state = lane.state.lock().unwrap();
+            assert!(
+                !state
+                    .job
+                    .as_ref()
+                    .unwrap()
+                    .root_exited(Duration::ZERO)
+                    .unwrap()
+            );
+        }
+        assert!(owner.try_stop_reserved(&id, &binding).is_err());
+        assert!(matches!(
+            Journal::open(&path, &binding.key).unwrap().stage(),
+            Stage::Created { .. }
+        ));
+        assert!(owner.try_exit(&id).is_none());
+        owner.close_channel(id.fence);
+        let mut state = lane.state.lock().unwrap();
+        assert!(
+            state
+                .job
+                .as_ref()
+                .unwrap()
+                .root_exited(Duration::from_secs(5))
+                .unwrap()
+        );
+        assert!(state.stop_requested);
+        assert!(state.sweep().is_err());
+        assert!(matches!(state.status(), Status::Unknown));
+        drop(lock);
+        state.sweep().unwrap();
+        assert!(matches!(
+            state.status(),
+            Status::Absent(Proof::JobEmpty { .. })
+        ));
+        assert!(matches!(
+            Journal::open(&path, &binding.key).unwrap().stage(),
+            Stage::Proven {
+                proof: Proof::JobEmpty { .. },
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn terminal_review_confirmed_archive_reclaims_lane_without_record_done() {
+        use ferry_protocol::terminal_conversation::Cursor;
+        let dir = tempfile::tempdir().unwrap();
+        let binding = binding();
+        let mut id = identity(&binding);
+        {
+            let original = Owners::new(dir.path());
+            original.reserve(&id, binding.clone()).unwrap().unwrap();
+        }
+        id.fence += 1;
+        {
+            let owner = Arc::new(Owners::new(dir.path()));
+            assert!(owner.open_channel(id.fence));
+            assert!(!owner.seal_start(&id, &binding).unwrap());
+            assert!(!owner.forget_finished(&id, true));
+            owner.archive_confirmed(&id, &binding).unwrap();
+            assert!(owner.try_exit(&id).is_none());
+            // The server can commit the record seal without RecordDone making it back.
+            let cursor = Cursor {
+                offset: 0,
+                file_key: None,
+                prefix_hash: None,
+            };
+            assert!(matches!(
+                owner.record_tick(&id, &cursor, &mut None).unwrap(),
+                Some(FromRunner::RecordSeal { .. })
+            ));
+            owner.close_channel(id.fence);
+            owner.schedule_sweep(&mut tokio::task::JoinSet::new(), &mut 0);
+            assert!(owner.find(&id).unwrap().is_none());
+        }
+        id.fence += 1;
+        let restarted = Arc::new(Owners::new(dir.path()));
+        assert!(restarted.open_channel(id.fence));
+        assert_eq!(restarted.inventory(&id, &binding).unwrap(), Status::Unknown);
+        let cursor = Cursor {
+            offset: 0,
+            file_key: None,
+            prefix_hash: None,
+        };
+        assert!(matches!(
+            restarted.record_tick(&id, &cursor, &mut None).unwrap(),
+            Some(FromRunner::RecordSeal { .. })
+        ));
+        restarted.close_channel(id.fence);
+        restarted.schedule_sweep(&mut tokio::task::JoinSet::new(), &mut 0);
+        assert!(restarted.find(&id).unwrap().is_none());
+        let path = restarted.root.join(format!("{}.json", id.conversation_id));
+        assert!(
+            Journal::open(&path, &binding.key)
+                .unwrap()
+                .confirmed_archive()
+        );
     }
 
     #[test]

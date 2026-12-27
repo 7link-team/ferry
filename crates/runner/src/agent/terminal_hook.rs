@@ -206,17 +206,19 @@ mod windows {
             &self,
             binding: &Binding,
             output: impl FnMut(&[u8]) -> Vec<Vec<u8>> + Send + 'static,
-        ) -> Result<JobProcess> {
+            admit: impl FnOnce() -> bool,
+        ) -> Result<Option<JobProcess>> {
             ensure!(
                 self.binding.as_ref() == Some(binding),
                 "terminal launch binding changed"
             );
-            JobProcess::spawn_with_replies(
+            JobProcess::spawn_guarded(
                 binding.key.clone(),
                 &self.executable,
                 &self.args,
                 &self.cwd,
                 output,
+                admit,
             )
         }
     }

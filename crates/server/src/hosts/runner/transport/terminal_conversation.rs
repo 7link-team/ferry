@@ -57,7 +57,11 @@ impl TerminalPeer {
         if let Ok(mut slot) = self.channel.lock() {
             *slot = None;
         }
-        timeout(drain, self.commits.write()).await.is_ok()
+        timeout(drain, self.wait_for_commits()).await.is_ok()
+    }
+
+    pub(super) async fn wait_for_commits(&self) {
+        drop(self.commits.write().await);
     }
 
     pub(super) fn opened(&self) -> bool {
@@ -1503,6 +1507,53 @@ mod tests {
                 .await
                 .unwrap(),
         );
+    }
+
+    #[tokio::test]
+    async fn terminal_review_standalone_registration_isolates_in_flight_commit() {
+        use super::super::control::{isolate_registration, replace_registration};
+        let host = "terminal-review-isolated-commit".to_owned();
+        let peer = test_peer(TerminalPeer::new(true), mpsc::channel(1).0, None);
+        let replacement = test_peer(TerminalPeer::new(true), mpsc::channel(1).0, None);
+        let drain = Duration::from_millis(20);
+        assert!(
+            replace_registration(&host, &peer, true, drain)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let gate = Arc::clone(&peer.terminal.commits).read_owned().await;
+        let (entered, in_flight) = oneshot::channel();
+        let (resume, blocked) = oneshot::channel();
+        let commit = tokio::spawn(finish_commit(gate, async move {
+            entered.send(()).unwrap();
+            blocked.await.unwrap();
+            Ok(())
+        }));
+        in_flight.await.unwrap();
+        assert!(!peer.terminal.close(drain).await);
+        let isolated = isolate_registration(host.clone(), peer.clone());
+        assert!(
+            replace_registration(&host, &replacement, true, drain)
+                .await
+                .is_err()
+        );
+        assert!(
+            live()
+                .get(&host)
+                .is_some_and(|current| Arc::ptr_eq(current, &peer))
+        );
+        assert!(!isolated.is_finished());
+        resume.send(()).unwrap();
+        commit.await.unwrap().unwrap();
+        isolated.await.unwrap();
+        assert!(
+            replace_registration(&host, &replacement, true, drain)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        live().remove(&host);
     }
 
     #[tokio::test]

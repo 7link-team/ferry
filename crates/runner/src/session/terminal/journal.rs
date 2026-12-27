@@ -90,6 +90,8 @@ struct Receipt {
     binding: Binding,
     boot: BootId,
     stage: Stage,
+    #[serde(default)]
+    confirmed_archive: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,6 +162,11 @@ impl Receipt {
             pid != Some(0) && file_key.is_none_or(|value| pid.is_some() && lowercase_hex(value)),
             "invalid terminal journal stage"
         );
+        ensure!(
+            !self.confirmed_archive
+                || matches!(self.stage, Stage::Stopping { .. } | Stage::Proven { .. }),
+            "terminal archive requires a sealed generation"
+        );
         match self.stage {
             Stage::Proven {
                 proof: Proof::NeverStarted,
@@ -184,6 +191,7 @@ impl Journal {
             binding,
             boot,
             stage: Stage::Reserved,
+            confirmed_archive: false,
         };
         let receipt = persist(path, &receipt, false)?;
         Ok(Self {
@@ -313,15 +321,38 @@ impl Journal {
         })
     }
 
+    pub(super) fn confirmed_archive(&self) -> bool {
+        self.receipt.confirmed_archive
+    }
+
+    pub(super) fn confirm_archive(&mut self) -> Result<()> {
+        if self.confirmed_archive() {
+            return Ok(());
+        }
+        self.replace(Receipt {
+            confirmed_archive: true,
+            ..self.receipt.clone()
+        })
+    }
+
     fn transition(&mut self, stage: Stage) -> Result<()> {
-        ensure!(
-            read(&self.path)? == self.receipt,
-            "terminal journal changed under owner"
-        );
-        let next = Receipt {
+        self.replace(Receipt {
             stage,
             ..self.receipt.clone()
-        };
+        })
+    }
+
+    fn replace(&mut self, next: Receipt) -> Result<()> {
+        let stored = read(&self.path)?;
+        if stored == next {
+            // A previous attempt may have published the receipt before readback failed.
+            self.receipt = stored;
+            return Ok(());
+        }
+        ensure!(
+            stored == self.receipt,
+            "terminal journal changed under owner"
+        );
         self.receipt = persist(&self.path, &next, true)?;
         Ok(())
     }
@@ -393,6 +424,23 @@ pub(super) mod tests {
             revision_id: 7,
             cwd: ".".into(),
         }
+    }
+
+    #[test]
+    fn terminal_review_archive_write_can_be_retried_after_lost_readback() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("journal.json");
+        let mut journal = Journal::reserve(&path, binding(), BootId([1; 16])).unwrap();
+        journal.stopping().unwrap();
+        // Simulate publication followed by a failed readback in this owner.
+        let next = Receipt {
+            confirmed_archive: true,
+            ..journal.receipt.clone()
+        };
+        persist(&path, &next, true).unwrap();
+        assert!(!journal.confirmed_archive());
+        journal.confirm_archive().unwrap();
+        assert!(journal.confirmed_archive());
     }
 
     #[test]

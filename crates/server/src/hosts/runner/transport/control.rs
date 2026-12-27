@@ -232,8 +232,13 @@ async fn control(s: AppState, mut socket: Socket) {
     });
     // A replaced connection's own loop ends when its sender is dropped here,
     // so a half-dead socket cannot keep a host looking online.
-    if let Some(old) = replace_registration(&host_id, &registration, s.cluster.is_none()).await {
-        let _ = old.disconnect.send(true);
+    let isolate = s.cluster.is_none() && crate::terminal_conversations::TERMINAL_V1;
+    match replace_registration(&host_id, &registration, isolate, TERMINAL_DRAIN).await {
+        Ok(Some(old)) => {
+            let _ = old.disconnect.send(true);
+        }
+        Ok(None) => {}
+        Err(error) => return authentication_failure(&mut socket, &error).await,
     }
     // Enrolment already wrote the facts; a reconnect refreshes them.
     if matches!(hello.auth, wire::Auth::Key { .. }) {
@@ -296,22 +301,16 @@ async fn control(s: AppState, mut socket: Socket) {
 
     // Only tear down the registration if it is still ours: a reconnect that
     // replaced us must not be marked offline by our own exit.
-    let _terminal_guard =
-        if drained && s.cluster.is_none() && crate::terminal_conversations::TERMINAL_V1 {
-            Some(registration.terminal.lifetime.write().await)
-        } else {
-            None
-        };
-    let still_ours = {
-        let mut map = live();
-        let ours = map
-            .get(&host_id)
-            .is_some_and(|current| Arc::ptr_eq(current, &registration));
-        if ours {
-            map.remove(&host_id);
-        }
-        ours
+    if isolate && !drained {
+        drop(isolate_registration(host_id, registration));
+        return;
+    }
+    let _terminal_guard = if isolate {
+        Some(registration.terminal.lifetime.write().await)
+    } else {
+        None
     };
+    let still_ours = remove_registration(&host_id, &registration);
     if still_ours && drained {
         let mut update = hosts::Entity::update_many()
             .col_expr(hosts::Column::State, Expr::value("offline"))
@@ -337,31 +336,59 @@ async fn control(s: AppState, mut socket: Socket) {
     }
 }
 
-async fn replace_registration(
+fn remove_registration(host: &str, registration: &Arc<Live>) -> bool {
+    let mut map = live();
+    let ours = map
+        .get(host)
+        .is_some_and(|current| Arc::ptr_eq(current, registration));
+    if ours {
+        map.remove(host);
+    }
+    ours
+}
+
+pub(super) fn isolate_registration(
+    host: String,
+    registration: Arc<Live>,
+) -> tokio::task::JoinHandle<()> {
+    registration
+        .ready
+        .store(false, std::sync::atomic::Ordering::Release);
+    tokio::spawn(async move {
+        registration.terminal.wait_for_commits().await;
+        let _guard = registration.terminal.lifetime.write().await;
+        remove_registration(&host, &registration);
+    })
+}
+
+pub(super) async fn replace_registration(
     host: &str,
     registration: &Arc<Live>,
-    standalone: bool,
-) -> Option<Arc<Live>> {
-    if !standalone || !crate::terminal_conversations::TERMINAL_V1 {
-        return live().insert(host.to_owned(), registration.clone());
+    isolate: bool,
+    drain: Duration,
+) -> Result<Option<Arc<Live>>> {
+    if !isolate {
+        return Ok(live().insert(host.to_owned(), registration.clone()));
     }
     loop {
         let previous = {
             let mut map = live();
             let Some(previous) = map.get(host).cloned() else {
-                return map.insert(host.to_owned(), registration.clone());
+                return Ok(map.insert(host.to_owned(), registration.clone()));
             };
             previous
         };
         let _ = previous.disconnect.send(true);
-        previous.terminal.close(TERMINAL_DRAIN).await;
+        if !previous.terminal.close(drain).await {
+            return Err(crate::cluster::unavailable());
+        }
         let _guard = previous.terminal.lifetime.write().await;
         let mut map = live();
         if map
             .get(host)
             .is_some_and(|current| Arc::ptr_eq(current, &previous))
         {
-            return map.insert(host.to_owned(), registration.clone());
+            return Ok(map.insert(host.to_owned(), registration.clone()));
         }
     }
 }

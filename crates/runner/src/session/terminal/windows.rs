@@ -290,7 +290,6 @@ pub(crate) struct JobProcess {
     pty: Pty,
     key: Key,
     pid: u32,
-    output_drained: Option<bool>,
 }
 
 impl JobProcess {
@@ -316,6 +315,18 @@ impl JobProcess {
         cwd: &Path,
         on_output: impl FnMut(&[u8]) -> Vec<Vec<u8>> + Send + 'static,
     ) -> Result<Self> {
+        Self::spawn_guarded(key, executable, args, cwd, on_output, || true)
+            .map(|job| job.expect("unconditional launch"))
+    }
+
+    pub(crate) fn spawn_guarded(
+        key: Key,
+        executable: &Path,
+        args: &[OsString],
+        cwd: &Path,
+        on_output: impl FnMut(&[u8]) -> Vec<Vec<u8>> + Send + 'static,
+        admit: impl FnOnce() -> bool,
+    ) -> Result<Option<Self>> {
         ensure!(
             executable.is_absolute() && cwd.is_absolute(),
             "terminal requires absolute executable and cwd"
@@ -364,6 +375,11 @@ impl JobProcess {
         // The surrounding Runner may itself have redirected standard handles.
         startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         let mut info = PROCESS_INFORMATION::default();
+        if !admit() {
+            // The pipe handles must close before disposing of the pseudoconsole.
+            drop(child_pipe_ends);
+            return Ok(None);
+        }
         checked(unsafe {
             CreateProcessW(
                 application.as_ptr(),
@@ -382,14 +398,13 @@ impl JobProcess {
         let root = unsafe { OwnedHandle::from_raw_handle(info.hProcess) };
         drop(unsafe { OwnedHandle::from_raw_handle(info.hThread) });
         drop(child_pipe_ends);
-        Ok(Self {
+        Ok(Some(Self {
             job,
             root,
             pty,
             key,
             pid: info.dwProcessId,
-            output_drained: None,
-        })
+        }))
     }
 
     pub(crate) fn pid(&self) -> u32 {
@@ -466,7 +481,7 @@ impl JobProcess {
         Ok(code)
     }
 
-    /// The owner has already sealed writes and persisted stop intent.
+    /// Seal input and request termination even if persisting the intent failed.
     pub(super) fn begin_stop(&mut self) -> Result<()> {
         self.pty.stopping.store(true, Ordering::Release);
         drop(self.pty.input.take());
@@ -487,15 +502,9 @@ impl JobProcess {
             thread::sleep(remaining.min(Duration::from_millis(20)));
         }
         let exit_code = self.root_exit_code()?;
-        match self.output_drained {
-            None => {
-                let drained = self.pty.finish();
-                self.output_drained = Some(drained.is_ok());
-                drained?;
-            }
-            Some(false) => anyhow::bail!("terminal output drain failed"),
-            Some(true) => {}
-        }
+        // Each finish attempt joins only handles it still owns. An output
+        // failure can delay the receipt without invalidating later Job proof.
+        self.pty.finish()?;
         Ok(JobEmpty {
             owner: self,
             exit_code,
@@ -730,6 +739,36 @@ mod tests {
         let proof = job.stop_and_drain(Duration::from_secs(5)).unwrap();
         assert_eq!(proof.exit_code(), 0);
         assert_eq!(job.active_processes().unwrap(), 0);
+    }
+
+    #[test]
+    fn terminal_review_failed_drain_can_settle_on_retry() {
+        let key = super::super::journal::tests::binding().key;
+        let (exe, cwd) = test_cmd();
+        let mut job = JobProcess::spawn(
+            key,
+            &exe,
+            &["/D".into(), "/C".into(), "echo terminal-drain-test".into()],
+            &cwd,
+            |_| {},
+        )
+        .unwrap();
+        let drain = job.pty.drain.take().unwrap();
+        job.pty.drain = Some(thread::spawn(move || {
+            drain.join().unwrap()?;
+            Err(io::Error::other("synthetic drain failure"))
+        }));
+        assert!(job.root_exited(Duration::from_secs(5)).unwrap());
+        let Err(error) = job.stop_and_drain(Duration::from_secs(5)) else {
+            panic!("the injected drain failure must delay the first receipt");
+        };
+        assert_eq!(error.to_string(), "synthetic drain failure");
+        assert_eq!(
+            job.stop_and_drain(Duration::from_secs(5))
+                .unwrap()
+                .exit_code(),
+            0
+        );
     }
 
     #[test]

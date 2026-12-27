@@ -17,7 +17,10 @@ use futures_util::{SinkExt, StreamExt};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, LazyLock, Mutex, OnceLock},
+    sync::{
+        Arc, LazyLock, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -159,6 +162,14 @@ struct Lane {
     record_running: bool,
     exit_retry: Retry,
     stop: Stop,
+    stop_mark: Arc<AtomicBool>,
+}
+
+impl Lane {
+    fn request_stop(&mut self) {
+        self.stop_mark.store(true, Ordering::Release);
+        self.stop.request();
+    }
 }
 
 #[derive(Default)]
@@ -434,6 +445,7 @@ pub(crate) async fn run(
                                     exit_ack: false, confirmed_exit: false, reader: Arc::new(Mutex::new(None)),
                                     record_retry: Retry::default(), record_running: false, exit_retry: Retry::default(),
                                     stop: Stop::default(),
+                                    stop_mark: Arc::default(),
                                 });
                             }
                             binding = Some(next);
@@ -450,7 +462,7 @@ pub(crate) async fn run(
                             | ToRunner::Stop | ToRunner::Rights { .. } | ToRunner::Seal { .. }),
                             "unsupported terminal control frame");
                         if matches!(message, ToRunner::Stop) {
-                            lane.stop.request();
+                            lane.request_stop();
                             continue;
                         }
                         let (workers, limit) = if matches!(message, ToRunner::Rights { .. }) {
@@ -463,9 +475,10 @@ pub(crate) async fn run(
                         let sender = control.clone();
                         let priority = priority.clone();
                         let binding = binding.unwrap_or_else(|| lane.binding.clone());
+                        let stop_mark = Arc::clone(&lane.stop_mark);
                         workers.spawn_blocking(move || {
                             if owners.current_channel(id.fence) {
-                                for reply in dispatch(&owners, id, binding, message)? {
+                                for reply in dispatch(&owners, id, binding, message, &stop_mark)? {
                                     if matches!(&reply, Out::Conversation { frame, .. }
                                         if matches!(frame.message, FromRunner::Exit { .. }))
                                     {
@@ -506,14 +519,14 @@ pub(crate) async fn run(
                 }
                 if record_jobs.len() < 4 {
                     let ready: Vec<_> = lanes.values_mut()
-                        .filter(|lane| lane.cursor.is_some() && !lane.record_running && lane.record_retry.ready())
+                        .filter(|lane| (lane.cursor.is_some() || lane.confirmed_exit) && !lane.record_running && lane.record_retry.ready())
                         .collect();
                     let index = record_index % ready.len().max(1);
                     if let Some(lane) = ready.into_iter().nth(index) {
                         lane.record_running = true;
                         lane.record_retry.sent();
                         record_index = record_index.wrapping_add(1);
-                        let (id, cursor) = (lane.id.clone(), lane.cursor.clone().expect("record cursor"));
+                        let (id, cursor) = (lane.id.clone(), lane.cursor.clone());
                         let confirmed = lane.confirmed_exit;
                         let binding = lane.binding.clone();
                         let reader = Arc::clone(&lane.reader);
@@ -522,11 +535,17 @@ pub(crate) async fn run(
                         record_jobs.spawn_blocking(move || {
                             let conversation_id = id.conversation_id;
                             let read = || -> Result<bool> {
-                                if record.capacity() == 0 { return Ok(false); }
                                 if !owners.current_channel(id.fence) { return Ok(true); }
+                                if confirmed {
+                                    owners.archive_confirmed(&id, &binding)?;
+                                }
+                                let Some(cursor) = cursor else { return Ok(true) };
+                                if record.capacity() == 0 { return Ok(false); }
                                 let Ok(mut reader) = reader.try_lock() else { return Ok(false) };
-                                owners.inventory(&id, &binding)?;
-                                if let Some(frame) = owners.record_tick(&id, &cursor, &mut reader, confirmed)? {
+                                if !confirmed {
+                                    owners.inventory(&id, &binding)?;
+                                }
+                                if let Some(frame) = owners.record_tick(&id, &cursor, &mut reader)? {
                                     let _ = record.try_send(encode_page(&conversation(id, frame))?);
                                     return Ok(false);
                                 }
@@ -546,6 +565,7 @@ fn dispatch(
     id: Identity,
     binding: Binding,
     message: ToRunner,
+    stop_mark: &AtomicBool,
 ) -> Result<Vec<Out>> {
     if let ToRunner::Seal { request_id } = message {
         let alive = owners.seal_start(&id, &binding)?;
@@ -580,7 +600,14 @@ fn dispatch(
             permit: Some(permit),
         } => {
             let (launch, listener) = Launch::prepare(&binding, permit.model.as_deref())?;
-            owners.start_claude(&id, &challenge, &permit, Arc::new(launch), listener)?
+            owners.start_claude(
+                &id,
+                &challenge,
+                &permit,
+                Arc::new(launch),
+                listener,
+                stop_mark,
+            )?
         }
         ToRunner::Admission { permit: None, .. } => return Ok(Vec::new()),
         ToRunner::Attach { .. } => owners.reconcile(&id, &binding)?,
@@ -670,6 +697,68 @@ mod tests {
             record_running: false,
             exit_retry: Retry::default(),
             stop: Stop::default(),
+            stop_mark: Arc::default(),
+        }
+    }
+
+    #[test]
+    fn terminal_review_stop_received_before_admission_and_during_launch_setup() {
+        use super::super::windows::{JobProcess, test_cmd};
+        use ferry_protocol::terminal_conversation::StartPermit;
+        let dir = tempfile::tempdir().unwrap();
+        let owner = Owners::new(dir.path());
+        assert!(owner.open_channel(1));
+        for (conversation, early_stop) in [(1, true), (2, false)] {
+            let mut lane = lane_fixture(conversation);
+            let identity = lane.id.clone();
+            let binding = lane.binding.clone();
+            let challenge = owner.reserve(&identity, binding.clone()).unwrap().unwrap();
+            let permit = StartPermit {
+                native_id: binding.native_id.clone(),
+                cwd: binding.cwd.clone(),
+                request_hash: binding.request_hash.clone(),
+                workspace_id: binding.workspace_id,
+                owner_id: binding.owner_id,
+                login_id: binding.login_id,
+                agent_id: binding.agent_id,
+                revision_id: binding.revision_id,
+                model: None,
+                sql_now_ms: 1_000,
+                deadline_ms: 2_000,
+            };
+            if early_stop {
+                lane.request_stop();
+            }
+            let stop_mark = Arc::clone(&lane.stop_mark);
+            let (cmd, cwd) = test_cmd();
+            assert_eq!(
+                owner
+                    .start_guarded(
+                        &identity,
+                        &challenge.nonce,
+                        &permit,
+                        &stop_mark,
+                        || Ok(()),
+                        |binding, admit| {
+                            assert!(!early_stop, "an already queued Stop must refuse Admission");
+                            JobProcess::spawn_guarded(
+                                binding.key.clone(),
+                                &cmd,
+                                &["/D".into(), "/K".into()],
+                                &cwd,
+                                |_| Vec::new(),
+                                || {
+                                    lane.request_stop();
+                                    admit()
+                                },
+                            )
+                        }
+                    )
+                    .unwrap(),
+                Status::Unknown
+            );
+            assert!(owner.try_stop_reserved(&identity, &binding).unwrap());
+            assert_eq!(owner.try_exit(&identity), Some(Proof::NeverStarted));
         }
     }
 
