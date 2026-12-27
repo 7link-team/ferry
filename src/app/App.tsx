@@ -1,3 +1,4 @@
+import { useUpdateGuard } from "../shared/api/updateSafety";
 import { WorkspaceTimezoneContext } from "../shared/timezone";
 import { useWaiting } from "../features/collaboration/use-waiting";
 import { ct as collaborationText } from "../features/collaboration/types";
@@ -73,6 +74,17 @@ export function App() {
         conversationSessions.delete(workspace);
     }
   }, [identity, conversationSessions]);
+  // A conversation may still own a draft after its composer has unmounted.
+  useUpdateGuard(() => {
+    for (const session of conversationSessions.values()) {
+      const data = session.snapshot?.data;
+      if (data?.turns.some(turn => turn.owner_id === data.viewer_id && ["queued", "running", "stopping", "waiting"].includes(turn.state))) return true;
+      for (const draft of session.drafts.values()) {
+        if (draft.prompt || draft.attachments.length || draft.reply_to || draft.mentions?.length || draft.targets?.length) return true;
+      }
+    }
+    return false;
+  });
   useAccountPreferences(identity?.user.id);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);

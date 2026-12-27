@@ -1,6 +1,8 @@
 //! The signed-in user's own login sessions: list devices, sign one out, or
 //! sign out every other device. Revoking a session also revokes its refresh
 //! token, so the device cannot renew itself back in.
+#[path = "client_info.rs"]
+pub(super) mod client_info;
 use super::auth::Account;
 use crate::{
     db,
@@ -144,20 +146,22 @@ pub(crate) async fn active(s: &AppState, user_id: Id, current: Id) -> Result<Vec
     Ok(rows
         .into_iter()
         .filter(|row| row.expires_at > now || renewable.contains(&row.id))
-        .map(|row| {
-            json!({
-                "id": Id::from(row.id),
-                "location": s.geoip.locate_text(&row.ip),
-                "ip": row.ip,
-                "user_agent": row.user_agent,
-                "created_at": row.created_at,
-                "seen_at": row.seen_at,
-                "current": row.id == i64::from(current),
-            })
-        })
+        .map(|row| view(s, &row, current))
         .collect())
 }
 
+fn view(s: &AppState, row: &sessions::Model, current: Id) -> Value {
+    json!({
+        "id": Id::from(row.id),
+        "client":client_info::view(row),
+        "location": s.geoip.locate_text(&row.ip),
+        "ip": row.ip,
+        "user_agent": row.user_agent,
+        "created_at": row.created_at,
+        "seen_at": row.seen_at,
+        "current": row.id == i64::from(current),
+    })
+}
 pub async fn list(State(s): State<AppState>, account: Account) -> Result<Json<Value>> {
     let items = active(&s, account.user.id, account.session_id).await?;
     Ok(Json(
@@ -227,4 +231,98 @@ pub async fn revoke_others(State(s): State<AppState>, account: Account) -> Resul
     .await?;
     tx.commit().await?;
     Ok(Json(json!({ "revoked": revoked })))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Filters {
+    kind: Option<String>,
+    version: Option<String>,
+    page: Option<u64>,
+    page_size: Option<u64>,
+}
+
+pub async fn monitor(
+    State(s): State<AppState>,
+    admin: super::platform::Admin,
+    crate::error::Query(filters): crate::error::Query<Filters>,
+) -> Result<Json<Value>> {
+    use crate::entities::{session_refresh_tokens as grants, sessions::Column as C, users};
+    use sea_orm::{Condition, PaginatorTrait};
+    let invalid = || {
+        ApiError::localized(
+            StatusCode::BAD_REQUEST,
+            crate::i18n::Message::new("request.query"),
+        )
+    };
+    let page = filters.page.unwrap_or(1);
+    let page_size = filters
+        .page_size
+        .unwrap_or(crate::resources::resource::DEFAULT_PAGE_SIZE);
+    if !(1..=100).contains(&page_size) {
+        return Err(invalid());
+    }
+    let offset = page
+        .checked_sub(1)
+        .and_then(|p| p.checked_mul(page_size))
+        .filter(|n| *n <= i64::MAX as u64)
+        .ok_or_else(invalid)?;
+    let now = db::now();
+    let renewable = grants::Entity::find()
+        .select_only()
+        .column(grants::Column::SessionId)
+        .filter(grants::Column::ExpiresAt.gt(now))
+        .into_query();
+    let mut query = sessions::Entity::find().filter(
+        Condition::any()
+            .add(C::ExpiresAt.gt(now))
+            .add(C::Id.in_subquery(renewable)),
+    );
+    if let Some(kind) = filters.kind {
+        query = query.filter(match kind.as_str() {
+            "unknown" => C::ClientKind.is_null(),
+            k if client_info::valid_kind(k) => C::ClientKind.eq(kind),
+            _ => return Err(invalid()),
+        });
+    }
+    if let Some(version) = filters.version {
+        query = query.filter(if version == "unknown" {
+            C::ClientVersion.is_null()
+        } else {
+            C::ClientVersion.eq(crate::client_updates::Version::parse(&version)
+                .ok_or_else(invalid)?
+                .to_string())
+        });
+    }
+    let total = query.clone().count(&s.db).await?;
+    let rows = query
+        .order_by_desc(C::SeenAt)
+        .order_by_desc(C::Id)
+        .offset(offset)
+        .limit(page_size)
+        .all(&s.db)
+        .await?;
+    let names: std::collections::HashMap<_, _> = users::Entity::find()
+        .select_only()
+        .columns([users::Column::Id, users::Column::Name, users::Column::Email])
+        .filter(users::Column::Id.is_in(rows.iter().map(|r| r.user_id)))
+        .into_tuple::<(i64, String, String)>()
+        .all(&s.db)
+        .await?
+        .into_iter()
+        .map(|(id, name, email)| (id, (name, email)))
+        .collect();
+    let items: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let mut item = view(&s, row, admin.0.session_id);
+            item["user_id"] = json!(Id::from(row.user_id));
+            item["name"] = json!(names.get(&row.user_id).map(|u| &u.0));
+            item["email"] = json!(names.get(&row.user_id).map(|u| &u.1));
+            item
+        })
+        .collect();
+    Ok(Json(
+        json!({"items":items,"total":total,"page":page,"page_size":page_size,"location_sources":s.geoip.sources()}),
+    ))
 }

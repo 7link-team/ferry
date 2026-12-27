@@ -3,6 +3,7 @@ import { cn } from "cn";
 import { toast } from "sonner";
 import { CheckCircle2, Info, MessageSquareText, RefreshCw, Send, X } from "lucide-react";
 import { ApiError, errorText } from "../../shared/api/api";
+import { useUpdateGuard } from "../../shared/api/updateSafety";
 import { useAutoRefresh } from "../../shared/api/use-auto-refresh";
 import { commonText, useCommonTranslation } from "../../shared/i18n/i18n";
 import { formatDate, useWorkspaceTimezone } from "../../shared/timezone";
@@ -47,6 +48,8 @@ function Poll({ load, seconds }: { load: () => Promise<void>; seconds: number })
 
 /** Asks before leaving while something typed here is not saved. */
 function useLeaveGuard(dirty: boolean) {
+  // Also before the page reloads for an update or the desktop app switches servers.
+  useUpdateGuard(() => dirty);
   useEffect(() => {
     if (!dirty) return;
     const unload = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };

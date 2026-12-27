@@ -438,6 +438,8 @@ it("asks before the page's back button drops a comment being written", async () 
   await press(block(3), "Enter");
   await type("Half a thought");
   expect(leaves()).toBe(false);
+  // The desktop app asks this before it switches servers.
+  expect(window.dispatchEvent(new Event("client-shell:before-leave", { cancelable: true }))).toBe(false);
   confirm.mockReturnValue(true);
   expect(leaves()).toBe(true);
   confirm.mockRestore();

@@ -19,6 +19,9 @@ import java.io.File
 @InvokeArg
 class InstallUpdateArgs { lateinit var path: String }
 
+@InvokeArg
+class OpenReleasePageArgs { lateinit var url: String }
+
 @TauriPlugin
 class ClientUpdatePlugin(private val activity: Activity) : Plugin(activity) {
   init { nativeclient.tls.CertificateVerifier.initialize(activity.applicationContext) }
@@ -31,6 +34,20 @@ class ClientUpdatePlugin(private val activity: Activity) : Plugin(activity) {
   @Suppress("DEPRECATION")
   private fun version(info: PackageInfo): Long =
     if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+
+  @Command
+  fun openReleasePage(invoke: Invoke) {
+    try {
+      val args = invoke.parseArgs(OpenReleasePageArgs::class.java)
+      val intent = Intent(Intent.ACTION_VIEW, Uri.parse(args.url)).apply {
+        selector = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_BROWSER)
+      }
+      activity.startActivity(intent)
+      invoke.resolve(JSObject())
+    } catch (_: Exception) {
+      invoke.reject("install_failed")
+    }
+  }
 
   @Command
   @Suppress("DEPRECATION")

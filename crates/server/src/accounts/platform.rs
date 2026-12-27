@@ -199,7 +199,7 @@ pub async fn initialize(
         .await?;
     let ip = auth::login_ip(peer.ip(), &headers, &proxies).to_string();
     let agent = auth::user_agent(&headers);
-    let session = auth::start_session_with(&s, &id, &tx, &ip, &agent).await?;
+    let session = auth::start_session_with(&s, &id, &tx, &ip, &agent, &headers).await?;
     let actor = auth::User {
         id,
         email: email.clone(),

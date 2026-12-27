@@ -180,8 +180,9 @@ async function reviewDocument(harness, width, memberCookie, layout) {
       const load = button(review, 'New version available. Load');
       const revised = blockText(content, number === 1 ? targets[0].current : finalParagraph);
       await wait(`round ${number} new version or load action`, async () =>
-        await revised.isVisible() || (await load.isVisible() && await load.isEnabled()), 20000);
-      if (!await revised.isVisible() && await load.isVisible()) await load.click();
+        await revised.isVisible() || (await load.isVisible() && await load.isEnabled({ timeout: 500 }).catch(() => false)), 20000);
+      // The page can load the version by itself at any moment, which removes the button.
+      if (!await revised.isVisible() && await load.isVisible()) await load.click({ timeout: 3000 }).catch(() => {});
       await visible(revised);
       const next = await view();
       assert.equal(next.revisions.at(-1).number, number + 1);

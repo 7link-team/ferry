@@ -9,6 +9,7 @@ const DEFAULT_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'sel
 mod artifact_store;
 mod assets;
 mod blueprint;
+mod client_updates;
 mod cluster;
 mod collaboration;
 mod content_assets;
@@ -96,6 +97,14 @@ struct Config {
     /// Trusted reverse-proxy networks allowed to supply X-Forwarded-For.
     #[arg(long, env = "FERRY_TRUSTED_PROXIES")]
     trusted_proxies: Option<String>,
+    #[arg(long = "client_updates.enabled", env = "CLIENT_UPDATES_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
+    client_updates_enabled: bool,
+    #[arg(
+        long = "client_updates.channels",
+        env = "CLIENT_UPDATES_CHANNELS",
+        default_value = "alpha,beta,stable"
+    )]
+    client_updates_channels: String,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -123,6 +132,12 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
     let mut cfg = Config::parse();
+    let update_channels =
+        client_updates::channels(&cfg.client_updates_channels).map_err(anyhow::Error::msg)?;
+    let updates = Arc::new(client_updates::Service::new(
+        cfg.client_updates_enabled,
+        update_channels,
+    ));
     // Compose substitutions are empty strings when unset.
     cfg.database_url = cfg.database_url.filter(|v| !v.is_empty());
 
@@ -366,6 +381,7 @@ async fn main() -> anyhow::Result<()> {
         .collect::<Result<Vec<ipnet::IpNet>, _>>()?;
     let app = Router::new()
         .route("/api/status", get(status))
+        .route("/api/client-updates", get(client_updates::check).layer(axum::Extension(updates)))
         .merge(conversations::external::ingress())
         // A runner is not a browser: it proves itself with the protocol's Hello
         // frame, so these two sit outside the session cookie.
@@ -412,6 +428,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/platform/marketplace-sources/{id}/synchronizations",post(marketplace::platform::sync))
         .route("/api/platform/server-nodes",get(accounts::platform::server_nodes))
         .route("/api/platform/monitor/logins",get(accounts::logins::list_platform))
+        .route("/api/platform/monitor/sessions",get(accounts::sessions::monitor))
         .route("/api/platform/monitor/geoip",get(geoip::overview))
         .route("/api/platform/monitor/geoip/updates",get(geoip::history::list).post(geoip::update_now))
         .route("/api/platform/monitor/activity",get(accounts::platform::list_activity))

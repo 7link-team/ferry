@@ -82,10 +82,31 @@ test('empty address starts local workspace once and restores controls after fail
   reject('本地服务启动失败');
   await vi.waitFor(() => expect(document.getElementById('open').disabled).toBe(false));
   expect(document.getElementById('connection-error').textContent).toBe('本地服务启动失败');
-  invoke.mockResolvedValueOnce(undefined);
+  invoke.mockResolvedValueOnce({ changed: false, error: null });
   document.getElementById('open').click();
   await vi.waitFor(() => expect(document.getElementById('open').disabled).toBe(false));
   expect(document.getElementById('connection-error').textContent).toBe('');
+});
+
+test('clears the old update after a committed service switch with a launcher error', async () => {
+  const install = document.getElementById('install-update');
+  const open = document.getElementById('open');
+  const error = document.getElementById('connection-error');
+  document.getElementById('url').value = 'https://service.example.invalid';
+  invoke.mockResolvedValueOnce({ current_version: '0.1.0-alpha.2', version: '0.1.0-alpha.3' });
+  await click('check-update');
+  expect(install.hidden).toBe(false);
+
+  invoke.mockRejectedValueOnce('navigation_blocked');
+  open.click();
+  await vi.waitFor(() => expect(open.disabled).toBe(false));
+  expect(install.hidden).toBe(false);
+
+  invoke.mockResolvedValueOnce({ changed: true, error: 'Could not save the connection' });
+  open.click();
+  await vi.waitFor(() => expect(open.disabled).toBe(false));
+  expect(install.hidden).toBe(true);
+  expect(error.textContent).toBe('Could not save the connection');
 });
 
 test('upgrade locks controls through drain and installation and exposes failure', async () => {
@@ -107,7 +128,7 @@ test('upgrade locks controls through drain and installation and exposes failure'
 for (const server_url of ['', 'https://service.example.invalid']) {
   test(`restores saved connection and opens automatically: ${server_url || 'local'}`, async () => {
     vi.resetModules();
-    invoke.mockResolvedValueOnce({ server_url }).mockResolvedValueOnce(undefined);
+    invoke.mockResolvedValueOnce({ server_url }).mockResolvedValueOnce({ changed: false, error: null });
     await import('./ui/launcher.js');
     expect(invoke.mock.calls).toEqual([
       ['connection_settings'], ['open_workspace', { serverUrl: server_url }],

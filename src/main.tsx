@@ -1,3 +1,4 @@
+import { ClientUpdates } from "./app/ClientUpdates";
 import { createRoot } from "react-dom/client";
 import { App } from "./app/App";
 import {PlatformFrame} from "./app/PlatformFooter";
@@ -21,6 +22,7 @@ createRoot(document.getElementById("root")!).render(
   <>
     <ActivityProgress />
     <RecoveryBoundary><PlatformFrame><App /></PlatformFrame></RecoveryBoundary>
+    <ClientUpdates />
     <Toaster />
   </>,
 );

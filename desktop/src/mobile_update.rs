@@ -24,16 +24,21 @@ fn asset_url(channel: &Channel, release: &Release, asset: &Asset) -> bool {
 fn select<'a>(
     releases: &'a [Release],
     channel: &Channel,
-    current: &Version,
+    selected: Option<&str>,
     platform: &str,
     abi: &str,
 ) -> Option<(&'a Release, Option<&'a Asset>, Version)> {
     releases
         .iter()
         .filter(|r| !r.draft && (channel.include_prereleases || !r.prerelease))
+        .filter(|r| {
+            selected.is_none_or(|selected| {
+                crate::release::matches_channel(&r.tag_name, r.prerelease, selected)
+            })
+        })
         .filter_map(|r| {
             let version = Version::parse(r.tag_name.strip_prefix('v')?).ok()?;
-            if version <= *current || (!channel.include_prereleases && !version.pre.is_empty()) {
+            if !channel.include_prereleases && !version.pre.is_empty() {
                 return None;
             }
             let asset = if platform == "android" {
@@ -135,6 +140,7 @@ pub(crate) mod native {
     #[derive(Default)]
     pub struct State(pub tokio::sync::Mutex<Option<Pending>>);
     pub struct Pending {
+        generation: u64,
         asset: Option<Asset>,
         distribution: Option<String>,
     }
@@ -164,6 +170,8 @@ pub(crate) mod native {
     pub async fn mobile_check_update(
         window: tauri::WebviewWindow,
         state: tauri::State<'_, State>,
+        selected: Option<String>,
+        expected: Option<String>,
     ) -> Result<Info, String> {
         crate::mobile::native::require_settings(&window)?;
         let mut pending = state.0.try_lock().map_err(|_| "update_busy")?;
@@ -173,6 +181,20 @@ pub(crate) mod native {
         let channel = crate::release::channel(app)
             .map_err(|_| "update_unavailable")?
             .for_version(current);
+        let checks = app.state::<crate::release::Checks>();
+        let generation = checks.invalidate();
+        let exact = crate::release::canonical(&current.to_string()).is_some();
+        let selected = selected.unwrap_or_else(|| {
+            if current.pre.is_empty() {
+                "stable".into()
+            } else {
+                current.pre.to_string()
+            }
+        });
+        let mut channel = channel;
+        if exact {
+            channel.include_prereleases = selected != "stable";
+        }
         let mut releases = Vec::new();
         // Follow complete pages, rather than reporting up-to-date from a partial list.
         for page in 1.. {
@@ -212,20 +234,43 @@ pub(crate) mod native {
         } else {
             distribution.is_some()
         };
-        let Some((release, asset, version)) = select(&releases, &channel, current, platform, abi)
+        let candidate = select(
+            &releases,
+            &channel,
+            exact.then_some(selected.as_str()),
+            platform,
+            abi,
+        );
+        if checks.current() != generation {
+            return Err("update_missing".into());
+        }
+        if exact && candidate.is_none() {
+            return Err("unsupported".into());
+        }
+        let can_update = |version: &Version| {
+            if platform == "android" {
+                crate::release::android_update_available(current, version)
+            } else {
+                version > current
+            }
+        };
+        let Some((release, asset, version)) =
+            candidate.filter(|(_, _, version)| can_update(version))
         else {
-            if releases.iter().any(|release| {
-                !release.draft
-                    && (channel.include_prereleases || !release.prerelease)
-                    && release
-                        .tag_name
-                        .strip_prefix('v')
-                        .and_then(|value| Version::parse(value).ok())
-                        .is_some_and(|version| {
-                            version > *current
-                                && (channel.include_prereleases || version.pre.is_empty())
-                        })
-            }) {
+            if !exact
+                && releases.iter().any(|release| {
+                    !release.draft
+                        && (channel.include_prereleases || !release.prerelease)
+                        && release
+                            .tag_name
+                            .strip_prefix('v')
+                            .and_then(|value| Version::parse(value).ok())
+                            .is_some_and(|version| {
+                                can_update(&version)
+                                    && (channel.include_prereleases || version.pre.is_empty())
+                            })
+                })
+            {
                 return Err("update_unavailable".into());
             }
             return Ok(Info {
@@ -236,6 +281,9 @@ pub(crate) mod native {
                 installation_configured,
             });
         };
+        if expected.is_some_and(|v| v != version.to_string()) {
+            return Err("update_missing".into());
+        }
         let installable = platform == "android" || distribution.is_some();
         let info = Info {
             version: Some(version.to_string()),
@@ -252,10 +300,31 @@ pub(crate) mod native {
         });
         crate::mobile::native::require_settings(&window)?;
         *pending = Some(Pending {
+            generation,
             asset,
             distribution,
         });
         Ok(info)
+    }
+
+    #[cfg(target_os = "android")]
+    #[tauri::command]
+    pub async fn mobile_open_release_page(
+        window: tauri::WebviewWindow,
+        version: String,
+    ) -> Result<(), String> {
+        crate::release::require_launcher(&window)?;
+        let url = crate::release::official_release_page(&version).ok_or("update_invalid")?;
+        let native = window.state::<Native>();
+        native
+            .0
+            .run_mobile_plugin_async::<serde_json::Value>(
+                "openReleasePage",
+                serde_json::json!({ "url": url }),
+            )
+            .await
+            .map_err(|_| "install_failed".to_string())?;
+        Ok(())
     }
 
     #[tauri::command]
@@ -265,7 +334,12 @@ pub(crate) mod native {
     ) -> Result<serde_json::Value, String> {
         crate::mobile::native::require_settings(&window)?;
         let pending = state.0.try_lock().map_err(|_| "update_busy")?;
-        let update = pending.as_ref().ok_or("update_missing")?;
+        let update = pending
+            .as_ref()
+            .filter(|update| {
+                update.generation == window.state::<crate::release::Checks>().current()
+            })
+            .ok_or("update_missing")?;
         let app = window.app_handle();
         let native = app.state::<Native>();
         #[cfg(target_os = "ios")]
@@ -294,6 +368,9 @@ pub(crate) mod native {
             })
             .await?;
             crate::mobile::native::require_settings(&window)?;
+            if update.generation != window.state::<crate::release::Checks>().current() {
+                return Err("update_missing".into());
+            }
             // Native verifies package identity/version/signers before granting a content URI.
             native
                 .0
@@ -381,23 +458,16 @@ mod tests {
         (channel, releases)
     }
     #[test]
-    fn selects_newer_exact_abi_version_and_channel() {
+    fn selects_matching_release_even_if_current_or_older() {
         let (mut channel, releases) = fixture();
-        let current = Version::parse("1.0.0").unwrap();
-        assert!(select(&releases, &channel, &current, "android", "arm64-v8a").is_some());
-        assert!(select(&releases, &channel, &current, "android", "x86_64").is_none());
-        assert!(
-            select(
-                &releases,
-                &channel,
-                &Version::parse("1.2.0-alpha").unwrap(),
-                "android",
-                "arm64-v8a"
-            )
-            .is_none()
-        );
+        let candidate = select(&releases, &channel, Some("alpha"), "android", "arm64-v8a");
+        let (_, _, version) = candidate.unwrap();
+        assert_eq!(version, Version::parse("1.2.0-alpha").unwrap());
+        assert!(version < Version::parse("1.3.0-alpha").unwrap());
+        assert!(select(&releases, &channel, Some("beta"), "android", "arm64-v8a").is_none());
+        assert!(select(&releases, &channel, Some("alpha"), "android", "x86_64").is_none());
         channel.include_prereleases = false;
-        assert!(select(&releases, &channel, &current, "android", "arm64-v8a").is_none());
+        assert!(select(&releases, &channel, Some("stable"), "android", "arm64-v8a").is_none());
     }
     #[test]
     fn refuses_foreign_or_unverifiable_assets_and_corruption() {
@@ -412,16 +482,7 @@ mod tests {
         asset.browser_download_url = asset
             .browser_download_url
             .replace("example/client", "other/client");
-        assert!(
-            select(
-                &releases,
-                &channel,
-                &Version::parse("1.0.0").unwrap(),
-                "android",
-                "arm64-v8a"
-            )
-            .is_none()
-        );
+        assert!(select(&releases, &channel, None, "android", "arm64-v8a").is_none());
         assert!(distribution_url(Some("javascript:alert(1)")).is_none());
         assert!(distribution_url(Some("https://user:secret@example.invalid/")).is_none());
         assert!(distribution_url(None).is_none());
@@ -431,16 +492,15 @@ mod tests {
     #[test]
     fn rejects_drafts_missing_digests_and_unbound_tags() {
         let (channel, mut releases) = fixture();
-        let current = Version::parse("1.0.0").unwrap();
         releases[0].draft = true;
-        assert!(select(&releases, &channel, &current, "android", "arm64-v8a").is_none());
+        assert!(select(&releases, &channel, None, "android", "arm64-v8a").is_none());
         releases[0].draft = false;
         let expected = releases[0].assets[0].digest.take();
-        assert!(select(&releases, &channel, &current, "android", "arm64-v8a").is_none());
+        assert!(select(&releases, &channel, None, "android", "arm64-v8a").is_none());
         releases[0].assets[0].digest = expected;
         releases[0].assets[0].browser_download_url = releases[0].assets[0]
             .browser_download_url
             .replace("download/v1.2.0-alpha", "download/v9.9.9");
-        assert!(select(&releases, &channel, &current, "android", "arm64-v8a").is_none());
+        assert!(select(&releases, &channel, None, "android", "arm64-v8a").is_none());
     }
 }

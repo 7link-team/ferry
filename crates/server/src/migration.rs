@@ -23,6 +23,7 @@ mod chat_external_agents;
 mod chat_interactions;
 mod chat_messages;
 mod chat_reminders;
+mod client_info;
 mod collaboration_goals;
 pub(crate) mod conversation_worktrees;
 mod conversations;
@@ -300,6 +301,7 @@ impl MigratorTrait for Migrator {
             Box::new(notification_service::Migration),
             Box::new(conversation_worktrees::Migration),
             Box::new(result_reviews::Migration),
+            Box::new(client_info::Migration),
             Box::new(ai_chat_queue::Migration),
         ]
     }
@@ -1942,6 +1944,7 @@ mod schema_tests {
         .flat_map(|schema| schema(DbBackend::MySql))
         .chain(std::iter::once(host_jump()))
         .chain(std::iter::once(pipeline_ownership()))
+        .chain(client_info::statements(DbBackend::MySql))
         .collect()
     }
 
@@ -1960,7 +1963,7 @@ mod schema_tests {
         Migrator::up(&db, None).await.unwrap();
         let inventory = [
             ("users", "id"),
-            ("sessions", "id user_id workspace_id"),
+            ("sessions", "id user_id workspace_id client_changed_by"),
             ("workspaces", "id owner_id"),
             ("workspace_roles", "id workspace_id"),
             ("workspace_members", "id workspace_id user_id role_id"),
@@ -2071,7 +2074,7 @@ mod schema_tests {
                 "{table}"
             );
         }
-        assert_eq!(count, 107);
+        assert_eq!(count, 108);
     }
 
     #[test]
