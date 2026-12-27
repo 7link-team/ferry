@@ -12,6 +12,8 @@ npm run e2e -- release-upgrade -- 旧程序 新程序   # “--” 之后的参�
 
 退出码：全部通过为 0；有失败，或点名的脚本在本机全部跳过，为 1；名字不存在为 2。系统不符、Docker 未运行，或脚本只允许点名运行时显示 `SKIP`，不算通过。
 
+本机系统不对时，在 GitHub 的 Actions → “Run e2e scripts” 里填同样的名字，选 Linux、Windows 或 macOS 运行，截图和日志作为附件保留。
+
 ## 准备
 
 - 依赖：`npm ci`；浏览器用 `npx playwright install chromium`，没有时自动改用已安装的 Chrome 或 Edge。

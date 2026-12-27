@@ -217,7 +217,7 @@ async function freeBind() {
 
 export async function acceptance(run, plans = {}, {
   legacyServer, runnerBinary, shared, nats, baseline = false, timeout = 150000, captureLogs = false,
-  codexFixture, registrationEnabled, agentPermissions = ['conversations.read'],
+  codexFixture, registrationEnabled, agentPermissions = ['conversations.read'], serverEnv,
 } = {}) {
   const work = await mkdtemp(join(tmpdir(), 'conversation-stream-'));
   const fake = join(work, 'bin'), data = join(work, 'server'), home = join(work, 'home');
@@ -277,7 +277,8 @@ export async function acceptance(run, plans = {}, {
     const common = { ...(shared || external ? { FERRY_MASTER_KEY: randomBytes(32).toString('hex') } : {}), ...(external ? { FERRY_DATABASE_URL: external } : {}),
       ...(nats ? { FERRY_DATABASE_URL: external ?? 'sqlite://' + join(data, 'ferry.sqlite').replaceAll('\\', '/') + '?mode=rwc', FERRY_NATS_URL: nats, FERRY_CLUSTER_NAMESPACE: 'acceptance_' + randomBytes(4).toString('hex') } : {}) };
     async function startServer(address, directory, binary, extra = {}) {
-      const child = await start('ferry-server', [], { FERRY_BIND: address, FERRY_DATA_DIR: directory, ...common, ...extra }, binary);
+      const child = await start('ferry-server', [], { FERRY_BIND: address, FERRY_DATA_DIR: directory,
+        ...common, ...serverEnv, ...extra }, binary);
       await wait('server startup', async () => {
         assert.equal(child.exitCode, null, 'server exited');
         return (await fetch('http://' + address + '/api/status', { signal: AbortSignal.timeout(2000) }).catch(() => null))?.ok;
@@ -389,7 +390,7 @@ export async function acceptance(run, plans = {}, {
       try { return JSON.parse(await readFile(join(dir, n + '.json'), 'utf8')); }
       catch (error) { if (error.code !== 'ENOENT') throw error; }
     }
-    await run({ api, db, root, origin, agent, server, room, stream, status, login, member, pageFor, send,
+    await run({ api, db, root, origin, agent, host, runner, server, room, stream, status, login, member, pageFor, send,
       auth, startPeer, work, start, freeBind, record, addAgent, checkLogs,
       restartServer: () => startServer(bind, data, legacyServer) });
   } finally {

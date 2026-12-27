@@ -11,6 +11,7 @@ export const PARTS = new Set(['pipelines/test-actions-execution.py', 'pipelines/
 
 /** Systems a script can run on, when the thing under test exists only there. */
 export const SYSTEMS = {
+  'agents/test-result-review-diff.mjs': ['linux'],
   'pipelines/test-actions-windows.py': ['win32'],
   'repositories/test-contribution-actions-windows.py': ['win32'],
   'hosts/test-runner-download.ps1': ['win32'],
