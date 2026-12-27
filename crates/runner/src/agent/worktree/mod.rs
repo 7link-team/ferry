@@ -31,7 +31,8 @@ mod tests;
 // Before enabling, pass Linux release tests including restored evidence,
 // failed launches and late stores, and verify user/system proof permissions
 // and refusal of foreign-owned CLI homes on enabled installations.
-const RELEASED: bool = false;
+// Released builds leave the feature out; acceptance runs build with it.
+const RELEASED: bool = cfg!(feature = "worktrees");
 
 // Scope by the test's unique temporary machine, not by the current thread:
 // requests can cross OS threads and Tokio blocking workers.

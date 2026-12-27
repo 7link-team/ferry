@@ -46,7 +46,8 @@ jobs:
       - run: npm ci
       - run: npx playwright install ${{ runner.os == 'Linux' && '--with-deps' || '' }} chromium
       - run: npm run build
-      - run: cargo build --locked -p ferry-server -p ferry-runner -p ferry-sandbox
+      # The Runner of a release leaves worktrees out; the scripts about them need it.
+      - run: cargo build --locked -p ferry-server -p ferry-runner -p ferry-sandbox --features ferry-runner/worktrees
       - name: Allow the sandbox to create user namespaces
         if: runner.os == 'Linux'
         run: |
