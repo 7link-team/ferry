@@ -1107,6 +1107,8 @@ mod stream_tests {
         frame(&mut body).await;
         page(&mut body).await;
         for n in 1..=3 {
+            // Before the write: a slow one already uses up part of the reading interval.
+            let start = Instant::now();
             append(&s, id, n..=n, json!({"type":"text"})).await;
             if n != 3 {
                 s.wake_conversation_local(id.into(), WakeKind::Event);
@@ -1114,7 +1116,6 @@ mod stream_tests {
             if n == 2 {
                 s.wake_conversation_local(id.into(), WakeKind::State);
             }
-            let start = Instant::now();
             assert_eq!(page(&mut body).await["next"], n);
             if n == 3 {
                 assert!(start.elapsed() >= Duration::from_millis(1100));

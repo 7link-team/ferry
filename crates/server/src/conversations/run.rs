@@ -251,6 +251,11 @@ async fn platform_call_with_slots(
                 "body":{"id":"omit to create; an item of this conversation to update","title":"What is being done","description":"Markdown","kind":"task|defect|requirement","status":"todo|in_progress|review","attention":"human or empty","attention_note":"what the person must decide or do","assignee_kind":"user|agent","assignee_id":"workspace member or Agent ID","parent_id":"work item ID","due_date":"YYYY-MM-DD"},
                 "description":"Track the task you are doing in this conversation as a work item, without approval. Create one when the user asks for real work (not a quick question), then keep it current: status in_progress while working, review when done (a person accepts it). When a person must decide, approve or act, set attention to human with attention_note, and assign that person if you know who; clear attention when resolved. Find this conversation's items with GET /work-items?origin_conversation_id=this conversation ID. Only items of this conversation can be changed here."
             }]);
+            if super::review_delivery::answers_round(&s.db, &current).await?
+                && let Some(actions) = catalogue["conversation_actions"].as_array_mut()
+            {
+                actions.push(super::review_delivery::description(current.conversation_id));
+            }
             return Ok(Some(catalogue));
         }
         let call: crate::platform_tools::Call = serde_json::from_value(arguments.clone()).map_err(|_| invalid())?;
@@ -265,6 +270,13 @@ async fn platform_call_with_slots(
             }
             let item = Box::pin(crate::collaboration::agent::track(&s, scope, current.conversation_id.into(), agent.id.into(), call.body)).await?;
             return Ok(Some(json!({"status":200,"ok":true,"data":item})));
+        }
+        if call.method == "POST" && conversation_action(&call.path, "review-replies") {
+            if call.path != format!("/conversations/{}/review-replies", Id::from(current.conversation_id)) {
+                return Err(ApiError::forbidden());
+            }
+            let saved = Box::pin(crate::platform_tools::as_agent(agent.id.into(), super::review_delivery::reply(&s, &current, &owner, call.body))).await?;
+            return Ok(Some(json!({"status":200,"ok":true,"data":saved})));
         }
         if call.method == "POST" && conversation_action(&call.path, "reminders") {
             let reminder = super::reminders::propose(&s, &current, &owner, &request_id, &call.path, call.body).await?;
@@ -398,9 +410,10 @@ pub(crate) async fn housekeeping(s: &AppState, round: u64) {
     {
         tracing::warn!(error = %error.1, "Cannot retry turns waiting for a host");
     }
-    // Steers whose turn ended before taking them become messages.
     if let Err(error) = super::steers::settle(s).await {
-        tracing::warn!(error = %error.1, "Cannot queue undelivered steers");
+        tracing::warn!(error = %error.1, "Cannot settle undelivered steers");
+    } else if let Err(error) = super::queue::sweep(s).await {
+        tracing::warn!(error = %error.1, "Cannot sweep conversation queues");
     }
 }
 
@@ -452,7 +465,11 @@ pub async fn scheduler(s: AppState, mut stop: watch::Receiver<bool>) {
                         let s=s.clone();let stop=stop.clone();
                         tasks.spawn(async move {
                             if let Err(e)=execute(s.clone(),row.id.into(),stop).await {tracing::warn!(error=%e.1,"Conversation execution interrupted");}
-                            if let Err(e)=super::steers::settle(&s).await {tracing::warn!(error=%e.1,"Cannot queue undelivered steers");}
+                            if let Err(e) = super::steers::settle(&s).await {
+                                tracing::warn!(error = %e.1, "Cannot settle undelivered steers");
+                            } else if let Err(e) = super::queue::dispatch(&s, row.conversation_id).await {
+                                tracing::warn!(error = %e.1, "Cannot dispatch conversation queue");
+                            }
                         });
                     },
                     Err(e)=>tracing::warn!(error=%e,"Cannot poll conversation turns"),
@@ -1876,6 +1893,7 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
         ))
     });
     let mut pending_inputs = std::collections::VecDeque::<(Input, Option<i64>)>::new();
+    let mut unhanded_steers = Vec::new();
     let workdir = request.cwd.clone();
     let (cancel, cancelled) = watch::channel(false);
     let (events, mut receiver) = mpsc::channel(32);
@@ -1920,12 +1938,23 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                         match permit {
                             Ok(permit) => {
                                 let (input, steer) = pending_inputs.pop_front().unwrap();
-                                if steer.is_some() {
-                                    text.flush(&s, &row, &owner).await?;
-                                }
-                                permit.send(input);
                                 if let Some(id) = steer {
-                                    super::steers::delivered(&s, id).await?;
+                                    if let Err(e) = text.flush(&s, &row, &owner).await {
+                                        if e.2.as_ref().is_some_and(|message| message.key == "conversations.leaseLost") {
+                                            unhanded_steers.push(id);
+                                            continue;
+                                        }
+                                        return Err(e);
+                                    }
+                                    if let Some(tx) = super::steers::handover(&s, row.id, &owner, id).await? {
+                                        permit.send(input);
+                                        tx.rollback().await?;
+                                        super::steers::delivered(&s, id).await?;
+                                    } else {
+                                        unhanded_steers.push(id);
+                                    }
+                                } else {
+                                    permit.send(input);
                                 }
                             }
                             Err(_) => {
@@ -1987,7 +2016,7 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
                                 }
                                 pending_inputs.push_back((input, None));
                             }
-                            for (id, text) in super::steers::take(&s, row.id).await? {
+                            for (id, text) in super::steers::take(&s, row.id, &owner).await? {
                                 pending_inputs.push_back((Input::Steer { text }, Some(id)));
                             }
                         }
@@ -2051,7 +2080,8 @@ pub(super) async fn execute(s: AppState, id: Id, mut stop: watch::Receiver<bool>
     result?;
     flushed?;
     // Steers still waiting here never reached the CLI; settle queues them.
-    super::steers::release(&s, row.id).await?;
+    unhanded_steers.extend(pending_inputs.into_iter().filter_map(|(_, steer)| steer));
+    super::steers::release(&s, row.id, &owner, &unhanded_steers).await?;
     // Do not cancel a task between receiving a call and storing its approval.
     // The CLI has ended, so results cannot be delivered to it, but the durable
     // receipt must survive for the owner to continue in another turn.

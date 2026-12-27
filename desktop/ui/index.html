@@ -24,6 +24,21 @@
     <section class="updates" aria-labelledby="update-title" hidden>
       <div class="update-heading"><h2 id="update-title">应用更新</h2><a id="release-page" hidden target="_blank" rel="noopener noreferrer">GitHub 发布页 ↗</a></div>
       <p id="version">正在读取当前版本…</p>
+      <div id="notice" hidden>
+        <p id="notice-details"></p>
+        <div class="notice-controls">
+          <label for="notice-channel" id="notice-label"></label>
+          <select id="notice-channel"><option>alpha</option><option>beta</option><option>stable</option></select>
+          <button id="notice-check"></button>
+        </div>
+        <p id="notice-status" role="status" aria-live="polite"></p>
+        <pre id="notice-notes" hidden></pre>
+        <div class="notice-controls">
+          <button id="notice-action" hidden></button>
+          <button id="notice-later" hidden></button>
+          <button id="notice-skip" hidden></button>
+        </div>
+      </div>
       <button id="check-update">检查更新</button>
       <button id="install-update" hidden>下载并安装更新</button>
       <p id="update-status" role="status" aria-live="polite"></p>

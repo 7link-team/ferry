@@ -169,9 +169,10 @@ operations.pop(('/nodes/{id}/host-key','put'),None)
 # Server-sent event streams stay open for minutes; they are for browsers, not Agent calls.
 operations={key:value for key,value in operations.items() if 'Sse<' not in value.get('signature','')}
 # These handlers require a real account session and refuse DelegatedScope.
-operations={key:v for key,v in operations.items() if not re.search(r'\bPersonal\b',v.get('signature',''))}
+operations={key:v for key,v in operations.items() if not re.search(r'\b(?:Personal|ReviewerScope)\b',v.get('signature',''))}
 # Human-only operations must never become workflow templates or delegated calls.
 assert not any(v['handler'].startswith(('notifications::devices::','notifications::preferences::','notifications::inbox::','notifications::records::')) for v in operations.values()), 'Personal handler in Agent directory'
+assert not any(v['path'].startswith('/result-reviews') for v in operations.values()), 'Only people review results'
 rows=sorted(operations.values(),key=lambda v:(v['path'],v['method']))
 # Both MCP clients and the workflow editor need the actual supported query keys.
 output=json.dumps([{**{k:v for k,v in row.items() if k!='_query'},**({'query':row['_query']} if row.get('_query') else {})} for row in rows],ensure_ascii=False,indent=2)+'\n'

@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { nav } from "../../app/nav";
 import { i18n } from "../../shared/i18n/i18n";
+import { supportedLocales } from "../../shared/i18n/locale";
 import { canExecute, childKinds, WorkItemDrawer } from "./WorkItemDrawer";
 import { switchKind, blankDraft, changes, input } from "./WorkItemForm";
 import type { WorkItem } from "./types";
@@ -25,8 +26,12 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 const all = new Set(["collaboration.read", "collaboration.create", "collaboration.update", "collaboration.delete", "conversations.read", "conversations.run", "conversations.create"]);
 
 const noTime = { items: [], logged_minutes: 0, estimate_minutes: 0, remaining_minutes: 0, loggable: true };
-async function renderDrawer(current: WorkItem, execute?: () => Response, extra: { worklogs?: unknown; events?: unknown[] } = {}) {
+const reviewListPath = "/api/workspaces/1/result-reviews?work_item_id=11";
+async function renderDrawer(current: WorkItem, execute?: () => Response, extra: {
+  worklogs?: unknown; events?: unknown[]; reviews?: () => Response; permissions?: Set<string>;
+} = {}) {
   const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === reviewListPath && extra.reviews) return extra.reviews();
     if (url.endsWith("/execute") && execute) return execute();
     if (url.endsWith("/events")) return json({ items: extra.events ?? [] });
     if (url.includes("/worklogs")) {
@@ -39,7 +44,7 @@ async function renderDrawer(current: WorkItem, execute?: () => Response, extra: 
     return json(current);
   });
   vi.stubGlobal("fetch", fetch);
-  await act(async () => root.render(<WorkItemDrawer workspace="1" id={current.id} permissions={all} parents={[]} assignees={[]} conversationHref={id => `/c/${id}`} onClose={() => {}} onChanged={() => {}} />));
+  await act(async () => root.render(<WorkItemDrawer workspace="1" id={current.id} permissions={extra.permissions ?? all} parents={[]} assignees={[]} conversationHref={id => `/c/${id}`} reviewHref={extra.reviews ? id => `/workspaces/1/result-reviews/${id}` : undefined} onClose={() => {}} onChanged={() => {}} />));
   await act(async () => {});
   return fetch;
 }
@@ -48,6 +53,67 @@ const statusOptions = () => Array.from(
   document.body.querySelector<HTMLSelectElement>("#wi-status")!.options,
   option => [option.label, option.disabled],
 );
+
+it("lists linked reviews with status and a detail URL for a read-only user", async () => {
+  await i18n.changeLanguage("en-US");
+  const fetch = await renderDrawer(item(), undefined, {
+    permissions: new Set(["collaboration.read"]),
+    reviews: () => json({ items: [
+      { id: "7", title: "Design notes", state: "open" },
+      { id: "8", title: "Implementation notes", state: "accepted" },
+    ] }),
+  });
+  const section = document.querySelector('[aria-label="Result reviews"]')!;
+  expect([...section.querySelectorAll("li")].map(row => ({
+    href: row.querySelector("a")?.getAttribute("href"), text: row.textContent,
+  }))).toEqual([
+    { href: "/workspaces/1/result-reviews/7", text: "Design notesIn review" },
+    { href: "/workspaces/1/result-reviews/8", text: "Implementation notesAccepted" },
+  ]);
+  expect(fetch.mock.calls.filter(([url]) => url === reviewListPath)).toHaveLength(1);
+});
+
+it.each([200, 404])("omits the work-item review section for empty or unavailable lists (%i)", async status => {
+  await i18n.changeLanguage("en-US");
+  await renderDrawer(item(), undefined, { reviews: () => json({ items: [] }, status) });
+  expect(document.querySelector('[aria-label="Result reviews"]')).toBeNull();
+  expect(document.querySelector("[data-work-item-drawer] [role=alert]")).toBeNull();
+});
+
+it("skips the list request without collaboration.read", async () => {
+  const fetch = await renderDrawer(item(), undefined, {
+    permissions: new Set(["collaboration.update"]), reviews: () => json({ items: [] }),
+  });
+  expect(fetch.mock.calls.some(([url]) => url === reviewListPath)).toBe(false);
+});
+
+it("shows a review-list failure in the drawer", async () => {
+  await renderDrawer(item(), undefined, { reviews: () => json({ error: "Review list interrupted" }, 500) });
+  expect(document.querySelector("[data-work-item-drawer] [role=alert]")?.textContent).toContain("Review list interrupted");
+});
+
+it("reads sent, accepted and reopened activity with the recorded counts", async () => {
+  await i18n.changeLanguage("en-US");
+  const reviewEvents = [
+    ["review_sent", { review_id: "7", round: 1, revision: 2, comments: 3 }],
+    ["review_accepted", { review_id: "7", revision: 2, rounds: 1, comments: 3 }],
+    ["review_reopened", { review_id: "7" }],
+  ] as const;
+  await renderDrawer(item(), undefined, { events: reviewEvents.map(([action, detail], index) => ({
+    id: String(index), action, detail, created_at: 1, created_by: "1", created_by_name: "Alex",
+  })) });
+  const rows = [...document.querySelectorAll('[aria-label="History"] li')].map(row => row.textContent);
+  expect(rows).toEqual([
+    expect.stringContaining("sent review commentsRound 1, version 2, comments 3"),
+    expect.stringContaining("accepted the reviewVersion 2, rounds 1, comments 3"),
+    expect.stringContaining("reopened the review"),
+  ]);
+  for (const locale of supportedLocales) {
+    for (const key of [...reviewEvents.map(([action]) => `event.${action}`), "event.review_sent.detail", "event.review_accepted.detail"]) {
+      expect(i18n.getResource(locale, "collaboration", key), `${locale} ${key}`).toBeTruthy();
+    }
+  }
+});
 
 it("puts collaboration between conversations and applications", () => {
   const keys = nav.map(group => group.key);

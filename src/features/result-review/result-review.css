@@ -1,0 +1,9 @@
+.review-content { position: relative; padding-inline: 2.75rem 0.5rem; padding-bottom: 1.5rem; }
+.review-content[data-selectable] [data-source-start] { cursor: pointer; border-radius: 0.25rem; }
+.review-content [data-source-start]:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.review-content [data-review-commented] { box-shadow: -5px 0 0 var(--background), -8px 0 0 var(--warning); }
+.review-content [data-review-active] { background: color-mix(in oklch, var(--warning) 18%, var(--background)); }
+.review-content [data-review-selected] { background: color-mix(in oklch, var(--primary) 16%, var(--background)); box-shadow: -5px 0 0 var(--background), -8px 0 0 var(--primary); }
+@media (hover: hover) {
+  .review-content[data-selectable] [data-source-start]:hover:not(:has([data-source-start]:hover)):not([data-review-selected]) { background: color-mix(in oklch, var(--foreground) 6%, var(--background)); }
+}

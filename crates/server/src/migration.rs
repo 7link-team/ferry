@@ -11,6 +11,7 @@ mod account_preferences;
 mod account_security;
 mod agent_models;
 mod ai_agents;
+mod ai_chat_queue;
 mod ai_model_cli_options;
 mod ai_model_output;
 mod ai_models;
@@ -22,6 +23,7 @@ mod chat_external_agents;
 mod chat_interactions;
 mod chat_messages;
 mod chat_reminders;
+mod client_info;
 mod cluster_leases;
 mod cluster_members;
 mod collaboration_goals;
@@ -58,6 +60,7 @@ mod platform_storage;
 mod preview_ingress;
 mod relay_summaries;
 mod resource_policy;
+mod result_reviews;
 pub(crate) mod room_agent_sponsors;
 pub(crate) mod room_threads;
 mod runner_timezones;
@@ -304,6 +307,9 @@ impl MigratorTrait for Migrator {
             Box::new(login_records::Migration),
             Box::new(notification_service::Migration),
             Box::new(conversation_worktrees::Migration),
+            Box::new(result_reviews::Migration),
+            Box::new(client_info::Migration),
+            Box::new(ai_chat_queue::Migration),
             Box::new(cluster_members::Migration),
             Box::new(cluster_leases::Migration),
         ]
@@ -1947,6 +1953,7 @@ mod schema_tests {
         .flat_map(|schema| schema(DbBackend::MySql))
         .chain(std::iter::once(host_jump()))
         .chain(std::iter::once(pipeline_ownership()))
+        .chain(client_info::statements(DbBackend::MySql))
         .collect()
     }
 
@@ -1965,7 +1972,7 @@ mod schema_tests {
         Migrator::up(&db, None).await.unwrap();
         let inventory = [
             ("users", "id"),
-            ("sessions", "id user_id workspace_id"),
+            ("sessions", "id user_id workspace_id client_changed_by"),
             ("workspaces", "id owner_id"),
             ("workspace_roles", "id workspace_id"),
             ("workspace_members", "id workspace_id user_id role_id"),
@@ -2076,7 +2083,7 @@ mod schema_tests {
                 "{table}"
             );
         }
-        assert_eq!(count, 107);
+        assert_eq!(count, 108);
     }
 
     #[test]

@@ -177,15 +177,22 @@ function extraCli(input, readFileSync) {
   });
 }
 
-async function install(fake, plans) {
+async function install(fake, plans, codexFixture) {
   const target = windows ? join(fake, 'node_modules/@openai/codex') : fake;
   await mkdir(target, { recursive: true });
-  await copyFile(join(repo, 'e2e/lib/fixtures/streaming-codex.mjs'), join(target, 'streaming-codex.mjs'));
-  await writeFile(join(target, 'cli.mjs'), `import './streaming-codex.mjs';
+  if (codexFixture) {
+    const source = join(repo, 'e2e/lib/fixtures', codexFixture.file);
+    const destination = join(target, 'cli.mjs');
+    if (codexFixture.extend) await writeFile(destination, codexFixture.extend(await readFile(source, 'utf8')));
+    else await copyFile(source, destination);
+  } else {
+    await copyFile(join(repo, 'e2e/lib/fixtures/streaming-codex.mjs'), join(target, 'streaming-codex.mjs'));
+    await writeFile(join(target, 'cli.mjs'), `import './streaming-codex.mjs';
 import { createInterface } from 'node:readline';
 import { readFileSync } from 'node:fs';
 (${extraCli})(createInterface({ input: process.stdin }), readFileSync);
 `);
+  }
   if (windows) await writeFile(join(target, 'package.json'), JSON.stringify({ name: '@openai/codex', version: '0.0.0', bin: { codex: 'cli.mjs' } }));
   else {
     await writeFile(join(target, 'codex'), '#!/usr/bin/env node\nimport("./cli.mjs");\n');
@@ -208,7 +215,10 @@ async function freeBind() {
   return bind;
 }
 
-export async function acceptance(run, plans = {}, { legacyServer, runnerBinary, shared, baseline = false, timeout = 150000, captureLogs = false } = {}) {
+export async function acceptance(run, plans = {}, {
+  legacyServer, runnerBinary, shared, baseline = false, timeout = 150000, captureLogs = false,
+  codexFixture, registrationEnabled, agentPermissions = ['conversations.read'],
+} = {}) {
   const work = await mkdtemp(join(tmpdir(), 'conversation-stream-'));
   const fake = join(work, 'bin'), data = join(work, 'server'), home = join(work, 'home');
   const children = [], clients = [];
@@ -220,15 +230,19 @@ export async function acceptance(run, plans = {}, { legacyServer, runnerBinary, 
     db?.close();
     await browser?.then(b => b.close()).catch(() => {});
     await Promise.allSettled(clients.map(c => c.dispose()));
+    const failures = [];
     for (const child of children.reverse()) {
       if (child.exitCode !== null || child.signalCode !== null) continue;
-      const exited = once(child, 'exit');
+      const exited = once(child, 'exit', { signal: AbortSignal.timeout(6000) });
       child.kill();
       const force = setTimeout(() => child.kill('SIGKILL'), 2000);
-      await exited;
-      clearTimeout(force);
+      try { await exited; }
+      catch (error) { failures.push(new Error(`Could not stop ${child.spawnfile} (PID ${child.pid})`, { cause: error })); }
+      finally { clearTimeout(force); }
     }
-    await rm(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    try { await rm(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); }
+    catch (error) { failures.push(new Error(`Could not remove test directory ${work}`, { cause: error })); }
+    if (failures.length) throw new AggregateError(failures, failures.map(error => error.message).join('\n'));
   })();
   const stop = () => void close().finally(() => process.exit(130));
   const deadline = setTimeout(() => { console.error('Conversation acceptance timed out after ' + timeout + ' ms'); stop(); }, timeout);
@@ -257,14 +271,17 @@ export async function acceptance(run, plans = {}, { legacyServer, runnerBinary, 
   try {
     const bind = await freeBind(), origin = 'http://' + bind;
     for (const dir of [data, home, join(home, 'AppData/Roaming'), join(home, 'AppData/Local')]) await mkdir(dir, { recursive: true });
-    const save = await install(fake, plans);
-    const common = shared ? { FERRY_MASTER_KEY: randomBytes(32).toString('hex') } : {};
+    const save = await install(fake, plans, codexFixture);
+    // An empty PostgreSQL or MySQL database for the server; `db` is then not available.
+    const external = process.env.FERRY_TEST_DATABASE_URL;
+    const common = { ...(shared || external ? { FERRY_MASTER_KEY: randomBytes(32).toString('hex') } : {}), ...(external ? { FERRY_DATABASE_URL: external } : {}) };
     async function startServer(address, directory, binary, extra = {}) {
       const child = await start('ferry-server', [], { FERRY_BIND: address, FERRY_DATA_DIR: directory, ...common, ...extra }, binary);
       await wait('server startup', async () => {
         assert.equal(child.exitCode, null, 'server exited');
         return (await fetch('http://' + address + '/api/status', { signal: AbortSignal.timeout(2000) }).catch(() => null))?.ok;
-      }, 30000);
+      // Creating every table takes about half a minute on an idle MySQL.
+      }, external ? 180000 : 30000);
       return child;
     }
     const server = await startServer(bind, data, legacyServer);
@@ -276,7 +293,7 @@ export async function acceptance(run, plans = {}, { legacyServer, runnerBinary, 
       });
       return 'http://' + address;
     }
-    db = new DatabaseSync(join(data, 'ferry.sqlite'), { timeout: 5000 });
+    if (!external) db = new DatabaseSync(join(data, 'ferry.sqlite'), { timeout: 5000 });
     const { request } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
     async function client() {
       const ctx = await request.newContext({ baseURL: origin, extraHTTPHeaders: { 'X-Ferry-Request': '1' }, timeout: 10000 });
@@ -296,7 +313,9 @@ export async function acceptance(run, plans = {}, { legacyServer, runnerBinary, 
     await api('/setup', { ...credentials, name: 'Owner', token: (await readFile(join(data, 'setup-token'), 'utf8')).trim() });
     // A new conversation would first introduce its Agent: busy, and with events of its own.
     const { version, registration_enabled } = await api('/platform/settings/1');
-    await api('/platform/settings/1', { version, registration_enabled, conversation_introduction_enabled: false }, 'PATCH');
+    await api('/platform/settings/1', {
+      version, registration_enabled: registrationEnabled ?? registration_enabled, conversation_introduction_enabled: false,
+    }, 'PATCH');
     const workspace = await api('/workspaces', { name: 'Stream acceptance', slug: 'stream-acceptance' });
     const root = '/workspaces/' + workspace.id;
     const host = await api(root + '/nodes', { name: 'Stream Runner', connection: 'runner', runner_auto_update: 'off' });
@@ -310,13 +329,14 @@ export async function acceptance(run, plans = {}, { legacyServer, runnerBinary, 
       assert.equal(runner.exitCode, null, 'Runner exited');
       return (await api(root + '/nodes/' + host.id)).state === 'online';
     }, 30000);
-    const role = await api(root + '/roles', { name: 'Stream reader', permissions: ['conversations.read'] });
+    const role = await api(root + '/roles', { name: codexFixture ? 'Stand-in Agent' : 'Stream reader', permissions: agentPermissions });
     const model = await api(root + '/ai-models', { name: 'Stand-in CLI', kind: 'cli', runtime: 'codex', models: ['stand-in'], default_model: 'stand-in', hosts: [host.id], state: 'enabled' });
     const addAgent = async name => api(root + '/ai-agents', { name, model_profile_id: model.id, runtime: 'codex', model: '', host_id: host.id,
       platform_role_id: role.id, owner_id: (await api('/me')).user.id, cwd: '', permission: 'on_request', visibility: 'workspace', state: 'enabled' });
     const agent = await addAgent('Stand-in');
     const probe = await api(root + '/ai-agents/' + agent.id + '/probes', {});
-    assert(!probe.status.error && probe.status.version === 'codex-cli 0.0.0-latency-probe', 'stand-in CLI not found');
+    const cliVersion = codexFixture?.version ?? 'codex-cli 0.0.0-latency-probe';
+    assert(!probe.status.error && probe.status.version === cliVersion, 'stand-in CLI not found');
     async function room(members, agents) {
       const c = await api(root + '/conversations', { title: 'Stream ' + crypto.randomUUID(), agent_id: agent.id,
         ...(members ? { kind: 'group', member_ids: members, agent_ids: agents } : {}) });
@@ -342,18 +362,18 @@ export async function acceptance(run, plans = {}, { legacyServer, runnerBinary, 
       await user.api('/sessions', credentials);
       return { api: user.api, headers: await user.headers() };
     }
-    async function member(name) {
+    async function member(name, roleId = role.id) {
       const user = await client(), email = name + '@example.invalid', password = crypto.randomUUID();
       await user.api('/users', { name, email, password });
       await user.api('/workspace-memberships', { code: (await api(root + '/members/invitation')).code });
       const row = (await api(root + '/members')).items.find(m => m.email === email);
-      await api(root + '/members/' + row.id, { role_id: role.id, version: row.version }, 'PATCH');
-      return { id: row.user_id, memberId: row.id, roleId: role.id, headers: await user.headers(),
+      await api(root + '/members/' + row.id, { role_id: roleId, version: row.version }, 'PATCH');
+      return { id: row.user_id, memberId: row.id, roleId, headers: await user.headers(),
         login: async () => { await user.api('/sessions', { email, password }); return user.headers(); } };
     }
-    async function pageFor({ multiPage = false } = {}) {
+    async function pageFor({ multiPage = false, width = 1440, height = 900 } = {}) {
       const b = await (browser ??= launchBrowser());
-      const options = { storageState: await owner.ctx.storageState(), locale: 'en-US', viewport: { width: 1440, height: 900 } };
+      const options = { storageState: await owner.ctx.storageState(), locale: 'en-US', viewport: { width, height } };
       return multiPage ? (await b.newContext(options)).newPage() : b.newPage(options);
     }
     let number = Object.keys(plans).length;
@@ -368,7 +388,8 @@ export async function acceptance(run, plans = {}, { legacyServer, runnerBinary, 
       catch (error) { if (error.code !== 'ENOENT') throw error; }
     }
     await run({ api, db, root, origin, agent, server, room, stream, status, login, member, pageFor, send,
-      auth, startPeer, work, start, freeBind, record, addAgent, checkLogs });
+      auth, startPeer, work, start, freeBind, record, addAgent, checkLogs,
+      restartServer: () => startServer(bind, data, legacyServer) });
   } finally {
     clearTimeout(deadline);
     for (const name of ['SIGINT', 'SIGTERM']) process.off(name, stop);

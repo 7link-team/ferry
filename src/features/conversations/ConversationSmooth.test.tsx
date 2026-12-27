@@ -48,6 +48,7 @@ beforeEach(async () => {
   historyPages = new Map();
   mocked = vi.spyOn(apiModule, "api").mockImplementation(async (path, options) => {
     const url = String(path);
+    if (url.endsWith("/queue")) return { enabled: false, items: [], limit: 20, paused: false, reason: null, pause_version: 1 } as never;
     const before = url.match(/\/earlier\?before=(\d+)$/)?.[1];
     if (before) return structuredClone(historyPages.get(before)) as never;
     // Every poll reports a change, so details are re-read on each poll.

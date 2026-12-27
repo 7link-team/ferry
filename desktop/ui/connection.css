@@ -36,3 +36,13 @@ progress { width: 100%; accent-color: var(--primary); }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; font: inherit; }
 @media (max-width: 767px) { .connection-shell { margin-top: 20px; } }
 @media (prefers-reduced-motion: reduce) { .connection-shell button { transition: none; } }
+
+.notice-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.updates select { min-height: 44px; max-width: 100%; padding: 8px; background: var(--card); color: var(--card-foreground); border: 1px solid var(--border); border-radius: var(--radius); }
+.updates select:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
+.updates { overflow-wrap: anywhere; }
+.updates #notice-action { background: var(--primary); color: var(--primary-foreground); }
+@media (max-width: 767px) {
+  .notice-controls { align-items: stretch; flex-direction: column; }
+  .updates button { width: 100%; margin-inline: 0; }
+}

@@ -268,3 +268,42 @@ mod tests {
         server.abort();
     }
 }
+
+#[cfg(test)]
+#[test]
+fn client_meta_requires_both_values() {
+    let build = "f".repeat(64);
+    let version = r#"<meta name="client-version" content="1.2.3-beta">"#;
+    assert!(parse_client_build(version).is_none());
+    let html = format!(r#"{version}<meta name="client-build" content="{build}" />"#);
+    let (v, b) = parse_client_build(&html).unwrap();
+    assert_eq!(v.to_string(), "1.2.3-beta");
+    assert_eq!(b, build);
+    assert!(parse_client_build(&format!("{html}{version}")).is_none());
+}
+
+pub(crate) fn client_build() -> Option<(crate::client_updates::Version, String)> {
+    let file = Web::get("index.html")?;
+    parse_client_build(std::str::from_utf8(&file.data).ok()?)
+}
+
+fn parse_client_build(html: &str) -> Option<(crate::client_updates::Version, String)> {
+    let meta = |name: &str| {
+        let expected = format!("name=\"{name}\"");
+        let mut tags = html
+            .split("<meta ")
+            .skip(1)
+            .filter_map(|tag| tag.split_once('>').map(|(attrs, _)| attrs))
+            .filter(|attrs| {
+                attrs
+                    .split_ascii_whitespace()
+                    .any(|field| field == expected)
+            });
+        let value = tags.next()?.split_once("content=\"")?.1.split_once('"')?.0;
+        tags.next().is_none().then_some(value)
+    };
+    let version = crate::client_updates::Version::parse(meta("client-version")?)?;
+    let build = meta("client-build")?;
+    (build.len() == 64 && build.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| (version, build.to_owned()))
+}

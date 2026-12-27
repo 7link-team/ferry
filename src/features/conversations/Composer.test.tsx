@@ -388,3 +388,38 @@ it("keeps typing while files upload, adds each as it lands and sends only when a
   await key(input, "Enter");
   expect(send).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+  ["enter", "queue", {}, { metaKey: true }, ["queue", "steer"]],
+  ["ctrl-enter", "steer", { ctrlKey: true }, { ctrlKey: true, altKey: true }, ["steer", "queue"]],
+] as const)("routes working shortcuts for %s with %s selected and ignores composition", async (
+  sendKey, workingKey, primary, secondary, expected,
+) => {
+  localStorage.setItem("ui.chat.sendKey", sendKey);
+  localStorage.setItem("ui.chat.workingSendKey", workingKey);
+  const onAction = vi.fn(), onHead = vi.fn(), onSend = vi.fn();
+  const render = (prompt: string) => act(async () => root.render(
+    <Composer endpoint="/workspaces/1/conversations/2" group={false} agents={[]}
+      draft={{ prompt, attachments: [] }} onChange={() => {}} onSend={onSend}
+      serverQueue={{ canSteer: true, canSteerHead: true, onAction, onHead }}
+      current={{ state: "running" }} busy={false} disabled={false} onStop={() => {}} />,
+  ));
+  await render("Keep this text");
+  const input = host.querySelector("textarea")!;
+  const enter = (modifiers: KeyboardEventInit) => act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Enter", bubbles: true, cancelable: true, ...modifiers,
+    }));
+  });
+  await enter({ ...primary, isComposing: true });
+  expect(onAction).not.toHaveBeenCalled();
+  await enter(primary);
+  await enter(secondary);
+  expect(onAction.mock.calls.map(([action]) => action)).toEqual(expected);
+  expect(onSend).not.toHaveBeenCalled();
+  await render("");
+  await enter(primary);
+  expect(onHead).not.toHaveBeenCalled();
+  await enter(secondary);
+  expect(onHead).toHaveBeenCalledOnce();
+});

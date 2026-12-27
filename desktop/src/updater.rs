@@ -11,7 +11,7 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 
 #[derive(Default)]
 pub struct UpdateState {
-    pending: tokio::sync::Mutex<Option<Update>>,
+    pending: tokio::sync::Mutex<Option<(u64, Update)>>,
     busy: AtomicBool,
     installing: AtomicBool,
 }
@@ -48,6 +48,7 @@ fn launcher(label: &str) -> Result<(), String> {
 #[tauri::command]
 pub fn release_page(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<String, String> {
     launcher(window.label())?;
+    crate::release::require_launcher(&window)?;
     Ok(format!(
         "https://github.com/{}/releases",
         channel(&app)?.repository
@@ -79,6 +80,74 @@ pub fn open_release_page(
         .map_err(|_| "无法打开浏览器，请复制发布页地址。".to_string())?;
     Ok(())
 }
+
+#[tauri::command]
+pub async fn show_update(window: tauri::WebviewWindow) -> Result<(), String> {
+    crate::release::require_launcher(&window)?;
+    window.show().map_err(|e| e.to_string())?;
+    window.unminimize().map_err(|e| e.to_string())?;
+    window.set_focus().map_err(|e| e.to_string())
+}
+
+fn matches_package(
+    url: &url::Url,
+    repository: &str,
+    version: &Version,
+    target: &serde_json::Value,
+) -> bool {
+    let Some(file) = url
+        .path()
+        .strip_prefix(&format!("/{repository}/releases/download/v{version}/"))
+    else {
+        return false;
+    };
+    if url.scheme() != "https"
+        || url.host_str() != Some("github.com")
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || file.contains('/')
+    {
+        return false;
+    }
+    matches_filename(file, target)
+}
+
+fn matches_filename(file: &str, target: &serde_json::Value) -> bool {
+    match target["package"].as_str() {
+        Some("nsis") => file.ends_with("_x64-setup.exe"),
+        Some("deb") => file.ends_with("_amd64.deb"),
+        Some("appimage") => file.ends_with("_amd64.AppImage"),
+        Some("app") => {
+            file == format!(
+                "updater-{}-apple-darwin.app.tar.gz",
+                target["arch"].as_str().unwrap_or_default()
+            )
+        }
+        _ => false,
+    }
+}
+
+fn has_signed_package(release: &Release, target: &serde_json::Value) -> bool {
+    let mut packages = release
+        .assets
+        .iter()
+        .filter(|asset| matches_filename(&asset.name, target));
+    let Some(package) = packages.next() else {
+        return false;
+    };
+    if packages.next().is_some() || package.size == 0 {
+        return false;
+    }
+    let signature = format!("{}.sig", package.name);
+    ["latest.json", signature.as_str()].iter().all(|name| {
+        let mut assets = release.assets.iter().filter(|a| a.name == *name);
+        assets.next().is_some_and(|a| a.size > 0) && assets.next().is_none()
+    })
+}
+
 fn select_release<'a>(
     releases: &'a [Release],
     current: &Version,
@@ -102,30 +171,72 @@ pub async fn check_update(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     state: tauri::State<'_, UpdateState>,
+    selected: Option<String>,
+    expected: Option<String>,
 ) -> Result<UpdateInfo, String> {
     launcher(window.label())?;
+    crate::release::require_launcher(&window)?;
     let _busy = state.begin()?;
     *state.pending.lock().await = None;
     let current = app.package_info().version.clone();
+    let checks = app.state::<crate::release::Checks>();
+    let generation = checks.invalidate();
     let channel = channel(&app)?.for_version(&current);
-    let releases: Vec<Release> = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|e| e.to_string())?
-        .get(format!(
-            "https://api.github.com/repos/{}/releases?per_page=100",
-            channel.repository
-        ))
-        .header("User-Agent", format!("desktop-updater/{current}"))
-        .send()
-        .await
-        .map_err(|_| "无法连接更新服务，请检查网络。")?
-        .error_for_status()
-        .map_err(|e| format!("更新服务返回错误：{e}"))?
-        .json()
-        .await
-        .map_err(|_| "更新服务返回格式无效。")?;
-    let Some((asset, version)) = select_release(&releases, &current, channel.include_prereleases)
+    let exact = crate::release::canonical(&current.to_string()).is_some();
+    if exact {
+        let version = expected.as_deref().ok_or("update_missing")?;
+        if !crate::release::matches_channel(
+            &format!("v{version}"),
+            selected.as_deref() != Some("stable"),
+            selected.as_deref().ok_or("update_missing")?,
+        ) {
+            return Err("update_missing".into());
+        }
+    } else if !current.pre.as_str().starts_with("alpha.") {
+        return Err("update_missing".into());
+    }
+    let mut releases = Vec::new();
+    for page in 1..=4 {
+        let batch: Vec<Release> = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|e| e.to_string())?
+            .get(format!(
+                "https://api.github.com/repos/{}/releases?per_page=100&page={page}",
+                channel.repository
+            ))
+            .header("User-Agent", format!("desktop-updater/{current}"))
+            .send()
+            .await
+            .map_err(|_| "无法连接更新服务，请检查网络。")?
+            .error_for_status()
+            .map_err(|e| format!("更新服务返回错误：{e}"))?
+            .json()
+            .await
+            .map_err(|_| "更新服务返回格式无效。")?;
+
+        let finished = batch.len() < 100;
+        releases.extend(batch);
+        if finished {
+            break;
+        }
+        if page == 4 {
+            return Err("update_unavailable".into());
+        }
+    }
+    if exact {
+        let target = crate::release::target();
+        releases.retain(|r| {
+            has_signed_package(r, &target)
+                && crate::release::matches_channel(
+                    &r.tag_name,
+                    r.prerelease,
+                    selected.as_deref().unwrap(),
+                )
+        });
+    }
+    let Some((asset, version)) =
+        select_release(&releases, &current, exact || channel.include_prereleases)
     else {
         return Ok(UpdateInfo {
             current_version: current.to_string(),
@@ -133,6 +244,16 @@ pub async fn check_update(
             notes: None,
         });
     };
+    if exact
+        && (expected.as_deref() != Some(version.to_string().as_str())
+            || asset.browser_download_url
+                != format!(
+                    "https://github.com/{}/releases/download/v{version}/latest.json",
+                    channel.repository
+                ))
+    {
+        return Err("update_missing".into());
+    }
     let endpoint = url::Url::parse(&asset.browser_download_url).map_err(|_| "更新地址无效。")?;
     if endpoint.scheme() != "https"
         || endpoint.host_str() != Some("github.com")
@@ -153,6 +274,17 @@ pub async fn check_update(
         .await
         .map_err(|e| format!("检查签名更新失败：{e}"))?
         .ok_or("该版本没有适用本平台的更新。")?;
+    if checks.current() != generation
+        || (exact
+            && !matches_package(
+                &update.download_url,
+                &channel.repository,
+                &version,
+                &crate::release::target(),
+            ))
+    {
+        return Err("update_missing".into());
+    }
     if update.version != version.to_string() {
         return Err("更新清单与版本标签不一致。".into());
     }
@@ -161,7 +293,7 @@ pub async fn check_update(
         version: Some(update.version.clone()),
         notes: update.body.clone(),
     };
-    *state.pending.lock().await = Some(update);
+    *state.pending.lock().await = Some((generation, update));
     Ok(info)
 }
 #[derive(Clone, Serialize)]
@@ -176,10 +308,20 @@ pub async fn install_update(
     state: tauri::State<'_, UpdateState>,
 ) -> Result<(), String> {
     launcher(window.label())?;
+    crate::release::require_launcher(&window)?;
     let _busy = state.begin()?;
+    let runtime = app.state::<crate::server::Runtime>();
+    let _opening = runtime.opening.lock().await;
     state.installing.store(true, Ordering::Release);
     let installing = Busy(&state.installing);
-    let update = state.pending.lock().await.take().ok_or("请先检查更新。")?;
+    let update = state
+        .pending
+        .lock()
+        .await
+        .take()
+        .filter(|(generation, _)| *generation == app.state::<crate::release::Checks>().current())
+        .map(|(_, update)| update)
+        .ok_or("请先检查更新。")?;
     let mut downloaded = 0;
     let bytes = update
         .download(
@@ -191,15 +333,13 @@ pub async fn install_update(
         )
         .await
         .map_err(|e| format!("更新未安装：{e}。请重新检查更新后再试。"))?;
-    let runtime = app.state::<crate::server::Runtime>();
-    let _opening = runtime.opening.lock().await;
     let _ = window.emit("update-stage", "正在等待本地任务完成并安全关闭服务…");
     let resume = app
         .path()
         .app_local_data_dir()
         .map_err(|e| e.to_string())?
         .join("update-resume.json");
-    if let Some(workspace) = app.get_webview_window("workspace") {
+    if let Some(workspace) = runtime.workspace(&app) {
         std::fs::create_dir_all(resume.parent().ok_or("更新恢复路径无效。")?)
             .map_err(|e| e.to_string())?;
         let target = workspace
@@ -253,6 +393,50 @@ mod tests {
             } else {
                 vec![]
             },
+        }
+    }
+    #[test]
+    fn missing_or_ambiguous_companions_are_excluded() {
+        let target = serde_json::json!({"package":"deb"});
+        let mut r = release("v1.0.0", false, false, true);
+        r.assets[0].size = 1;
+        for name in [
+            "client_amd64.deb",
+            "client_amd64.deb.sig",
+            "another_amd64.deb",
+        ] {
+            r.assets.push(Asset {
+                name: name.into(),
+                browser_download_url: format!("https://example.invalid/{name}"),
+                size: 1,
+                digest: None,
+            });
+            assert_eq!(has_signed_package(&r, &target), name.ends_with(".sig"));
+        }
+    }
+    #[test]
+    fn native_package_exactly_matches_notice_target_and_tag() {
+        let version = Version::parse("1.0.0-beta").unwrap();
+        let target = serde_json::json!({"package":"deb","arch":"x86_64"});
+        let matches = |file: &str| {
+            matches_package(
+                &url::Url::parse(&format!(
+                    "https://github.com/example/client/releases/download/{file}"
+                ))
+                .unwrap(),
+                "example/client",
+                &version,
+                &target,
+            )
+        };
+        assert!(matches("v1.0.0-beta/client_amd64.deb"));
+        for bad in [
+            "v1.0.0/client_amd64.deb",
+            "v1.0.0-beta/client_amd64.AppImage",
+            "v1.0.0-beta/client_arm64.deb",
+            "v1.0.0-beta/client_amd64.deb?q=1",
+        ] {
+            assert!(!matches(bad));
         }
     }
     #[test]

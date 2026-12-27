@@ -1653,50 +1653,68 @@ fn scrub(v: &mut Value, secrets: &[&str]) {
         _ => (),
     }
 }
-fn with_secrets<T>(
-    t: &trees::Model,
-    row: &turns::Model,
-    f: impl FnOnce(&[&str]) -> T,
-) -> Result<T> {
-    let src = source(t)?;
-    let b = binding(t)?;
-    let cwd = field(&b["binding"], "canonical_directory")?;
-    let relative = field(&src, "relative_dir")?;
+/// The real directories of a tree and what identifies its host, as they may appear in text.
+/// A tree that is not bound yet has only the directory it was created from.
+fn tree_secrets(t: &trees::Model, src: &Value, b: &Value) -> Result<Vec<String>> {
+    let origin = field(src, "cwd")?;
+    // Tools on Windows also print these with forward slashes.
+    let mut secrets = vec![
+        field(src, "registration")?.to_owned(),
+        t.installation_id.clone(),
+        origin.to_owned(),
+        origin.replace('\\', "/"),
+    ];
+    let Some(cwd) = b["binding"]["canonical_directory"].as_str() else {
+        return Ok(secrets);
+    };
+    let relative = field(src, "relative_dir")?;
     let root = cwd
         .strip_suffix(relative)
         .unwrap_or(cwd)
         .trim_end_matches(['/', '\\']);
     let normalized = root.replace('\\', "/");
-    let origin = field(&src, "cwd")?;
-    // Tools on Windows also print these with forward slashes.
-    let cwd_slashes = cwd.replace('\\', "/");
-    let origin_slashes = origin.replace('\\', "/");
     // Match the reserved names only for redaction. These strings are never
     // used as an execution location or sent to the Runner.
     let suffix = format!("/worktrees/{}/{}", t.workspace_id, t.id);
-    let recycled = normalized
-        .strip_suffix(&suffix)
-        .map(|prefix| format!("{prefix}/worktree-recycle/{}/{}", t.workspace_id, t.id))
-        .unwrap_or_default();
-    let recycled_cwd = if recycled.is_empty() || relative.is_empty() {
-        String::new()
-    } else {
-        format!("{recycled}/{relative}")
-    };
-    Ok(f(&[
-        &recycled_cwd,
-        &recycled,
-        cwd,
-        &cwd_slashes,
-        root,
-        &normalized,
-        field(&src, "registration")?,
-        &t.installation_id,
-        &row.native_session_id,
-        &row.candidate_session,
-        origin,
-        &origin_slashes,
-    ]))
+    if let Some(prefix) = normalized.strip_suffix(&suffix) {
+        let recycled = format!("{prefix}/worktree-recycle/{}/{}", t.workspace_id, t.id);
+        if !relative.is_empty() {
+            secrets.push(format!("{recycled}/{relative}"));
+        }
+        secrets.push(recycled);
+    }
+    secrets.extend([
+        cwd.to_owned(),
+        cwd.replace('\\', "/"),
+        root.to_owned(),
+        normalized,
+    ]);
+    Ok(secrets)
+}
+fn with_secrets<T>(
+    t: &trees::Model,
+    row: &turns::Model,
+    f: impl FnOnce(&[&str]) -> T,
+) -> Result<T> {
+    let b = binding(t)?;
+    field(&b["binding"], "canonical_directory")?;
+    let secrets = tree_secrets(t, &source(t)?, &b)?;
+    let mut secrets: Vec<&str> = secrets.iter().map(String::as_str).collect();
+    secrets.extend([row.native_session_id.as_str(), &row.candidate_session]);
+    Ok(f(&secrets))
+}
+/// The same replacements as in events, for one complete text. Lines stay where they are.
+pub(super) fn public_text(
+    t: &trees::Model,
+    row: Option<&turns::Model>,
+    text: &str,
+) -> Result<String> {
+    let secrets = tree_secrets(t, &source(t)?, &binding(t)?)?;
+    let mut secrets: Vec<&str> = secrets.iter().map(String::as_str).collect();
+    if let Some(row) = row {
+        secrets.extend([row.native_session_id.as_str(), &row.candidate_session]);
+    }
+    Ok(redact_text(text, &secrets, Boundary::End).0)
 }
 pub(super) fn public_event(v: &mut Value, t: &trees::Model, row: &turns::Model) -> Result<()> {
     with_secrets(t, row, |secrets| scrub(v, secrets))

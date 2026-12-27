@@ -32,9 +32,12 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-function serve(current: () => unknown, live: () => { items?: unknown[]; nodes?: unknown[]; revision?: string } = () => ({})) {
+function serve(current: () => unknown, live: () => { items?: unknown[]; nodes?: unknown[]; revision?: string } = () => ({}),
+  queue = () => ({ enabled: false, items: [] as unknown[], limit: 20, paused: false, reason: null, pause_version: 1 }),
+) {
   return vi.spyOn(apiModule, "api").mockImplementation(async path => {
     const url = String(path);
+    if (url.endsWith("/queue")) return queue() as never;
     if (/\/(events|live)\?|\/runs$/.test(url)) {
       const extra = live();
       const items = extra.items ?? events;
@@ -366,4 +369,31 @@ it("opens a node from the status bar and goes back on close", async () => {
   await act(async () => close.click());
   expect(document.querySelector("[data-run-thread]")).toBeNull();
   await vi.waitFor(() => expect(location.search).toBe(""));
+});
+
+it("reads the owner queue on load and on a changed conversation revision", async () => {
+  let stream!: EventTarget;
+  let revision = 1;
+  vi.stubGlobal("EventSource", class extends EventTarget {
+    constructor() { super(); stream = this; }
+    close() {}
+  });
+  const fetch = serve(() => row("running"), () => ({ revision: String(revision) }), () => ({
+    enabled: true, limit: 20, paused: false, reason: null, pause_version: revision,
+    items: [{
+      id: "21", client_id: "first", position: 1, version: revision, state: "queued",
+      reason: "", options_changed: false, editing: false, approval_mode: "assisted",
+      prompt: "Queue revision " + revision, attachments: [],
+    }],
+  }));
+  const reads = () => fetch.mock.calls.filter(([path]) => String(path).endsWith("/queue"));
+  await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
+  expect(host.querySelector("[data-queue-item]")?.textContent).toContain("Queue revision 1");
+  expect(reads()).toHaveLength(1);
+  revision++;
+  await act(async () => { stream.dispatchEvent(new MessageEvent("changed", { data: "2" })); });
+  expect(host.querySelector("[data-queue-item]")?.textContent).toContain("Queue revision 2");
+  expect(reads()).toHaveLength(2);
+  await act(async () => { stream.dispatchEvent(new MessageEvent("changed", { data: "2" })); });
+  expect(reads()).toHaveLength(2);
 });

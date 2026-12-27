@@ -22,6 +22,12 @@ async fn fixture() -> (tempfile::TempDir, AppState) {
         .unwrap();
     for (id, user) in [(10, 1), (11, 1), (20, 2), (21, 2)] {
         sessions::Entity::insert(sessions::ActiveModel {
+            client_kind: Set(None),
+            client_version: Set(None),
+            client_build: Set(None),
+            client_info: Set(None),
+            client_changed_at: Set(0),
+            client_changed_by: Set(0),
             id: Set(id),
             token_hash: Set(format!("session-{id}")),
             user_id: Set(user),

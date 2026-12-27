@@ -628,24 +628,44 @@ pub(super) async fn send_from(
     body.mentions.sort();
     body.mentions.dedup();
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
-    let mut c = find(&tx, &scope, id).await?;
-    super::interactions::parent(&tx, id, body.reply_to).await?;
+    let sent = send_in(&s, &tx, &scope, id, body, origin).await?;
+    let status = if sent.created {
+        tx.commit().await?;
+        s.wake_conversation(id.into(), WakeKind::State).await;
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(json!({"id":sent.message}))))
+}
+
+/// Caller owns the workspace transaction and wakes the conversation after commit.
+pub(super) async fn send_in(
+    s: &AppState,
+    tx: &sea_orm::DatabaseTransaction,
+    scope: &Scope,
+    id: Id,
+    mut body: MessageBody,
+    origin: Option<(i64, i64)>,
+) -> Result<Sent> {
+    let mut c = find(tx, scope, id).await?;
+    super::interactions::parent(tx, id, body.reply_to).await?;
     if body.mentions.len() > 100 {
         return Err(invalid());
     }
-    validate_mentions(&tx, &c, &body.mentions).await?;
-    files::validate_refs(&tx, &scope, id, &body.attachments).await?;
-    if !is_group(&tx, id).await? {
+    validate_mentions(tx, &c, &body.mentions).await?;
+    files::validate_refs(tx, scope, id, &body.attachments).await?;
+    if !is_group(tx, id).await? {
         return Err(invalid());
     }
     if let Some((turn, tree)) = origin {
         let row = turns::Entity::find_by_id(turn)
             .filter(turns::Column::ConversationId.eq(id))
             .filter(turns::Column::WorkspaceId.eq(scope.workspace_id))
-            .one(&tx)
+            .one(tx)
             .await?
             .ok_or_else(conflict)?;
-        let t = Box::pin(admission::dispatch(&tx, &row))
+        let t = Box::pin(admission::dispatch(tx, &row))
             .await?
             .ok_or_else(conflict)?;
         if t.id != tree || t.chat_agent_id == 0 || t.sponsor_id != i64::from(scope.user.id) {
@@ -655,7 +675,7 @@ pub(super) async fn send_from(
         body.agents = vec![t.chat_agent_id.into()];
     }
     let attachments = serde_json::to_string(&body.attachments).unwrap();
-    let candidates = super::room_agents::resolve(&tx, id, &body.agents, &body.targets).await?;
+    let candidates = super::room_agents::resolve(tx, id, &body.agents, &body.targets).await?;
     // Stored for display: the Agent definitions addressed (rows are in turn links).
     let mut addressed: Vec<Id> = candidates.iter().map(|a| Id::from(a.agent_id)).collect();
     addressed.sort();
@@ -666,7 +686,7 @@ pub(super) async fn send_from(
         .filter(messages::Column::Role.eq("user"))
         .filter(messages::Column::OwnerId.eq(scope.user.id))
         .filter(messages::Column::ClientId.eq(&body.client_id))
-        .one(&tx)
+        .one(tx)
         .await?
     {
         if old.prompt != body.prompt
@@ -677,26 +697,30 @@ pub(super) async fn send_from(
         {
             return Err(conflict());
         }
-        return Ok((StatusCode::OK, Json(json!({"id":Id::from(old.id)}))));
+        return Ok(Sent {
+            created: false,
+            message: Id::from(old.id),
+            turns: vec![],
+        });
     }
     if c.state != "active" {
         return Err(error(StatusCode::CONFLICT, "conversations.archived"));
     }
-    if Box::pin(admission::managed(&tx, c.id)).await? {
+    if Box::pin(admission::managed(tx, c.id)).await? {
         Box::pin(admission::sender(
-            &tx,
+            tx,
             c.workspace_id,
             c.id,
             scope.user.id.into(),
         ))
         .await?;
-        Box::pin(admission::message(&tx, &c)).await?;
+        Box::pin(admission::message(tx, &c)).await?;
     }
     let mut selected = vec![];
     for a in candidates {
         // The sponsor's use of the Agent is checked when the turn starts.
         if a.added_by == i64::from(scope.user.id) {
-            available(&tx, &scope, a.agent_id.into()).await?;
+            available(tx, scope, a.agent_id.into()).await?;
         }
         if a.state != "active" {
             return Err(error(StatusCode::CONFLICT, "conversations.interrupted"));
@@ -741,44 +765,49 @@ pub(super) async fn send_from(
         }
         .into_active_model(),
     )
-    .exec(&tx)
+    .exec(tx)
     .await?;
     if let Some(thread) = body.thread_id {
-        super::threads::file_message(&tx, id, thread, message.into()).await?;
+        super::threads::file_message(tx, id, thread, message.into()).await?;
     }
+    let mut turns = Vec::with_capacity(selected.len());
     for a in selected {
-        queue_turn(
-            &s,
-            &tx,
-            &a,
-            Queued {
-                message: message.into(),
-                prompt: &body.prompt,
-                attachments: &attachments,
-                state: "queued",
-                hop: 0,
-                caller: 0,
-                caller_turn: 0,
-            },
-        )
-        .await?;
+        turns.push(
+            queue_turn(
+                s,
+                tx,
+                &a,
+                Queued {
+                    message: message.into(),
+                    prompt: &body.prompt,
+                    attachments: &attachments,
+                    state: "queued",
+                    hop: 0,
+                    caller: 0,
+                    caller_turn: 0,
+                },
+            )
+            .await?,
+        );
     }
     c.updated_at = now;
     c.version += 1;
-    c.into_active_model().reset_all().update(&tx).await?;
+    c.into_active_model().reset_all().update(tx).await?;
     crate::hosts::activity_in(
-        &s,
-        &tx,
-        &scope,
+        s,
+        tx,
+        scope,
         "send",
         "conversations",
         &id,
         json!({"message_id":message,"target_count":body.targets.len()}),
     )
     .await?;
-    tx.commit().await?;
-    s.wake_conversation(id.into(), WakeKind::State).await;
-    Ok((StatusCode::ACCEPTED, Json(json!({"id":message}))))
+    Ok(Sent {
+        created: true,
+        message,
+        turns,
+    })
 }
 /// Sends `prompt` to one Agent of a group room, naming it through the room
 /// Agent row (`agents`), exactly like a member posting from the room.

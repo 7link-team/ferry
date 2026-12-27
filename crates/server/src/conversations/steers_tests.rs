@@ -110,11 +110,11 @@ async fn steer_is_delivered_only_after_handover() {
     steerable_host();
     let (_dir, s, id) = seeded().await;
     let turn = sent(&s, id, "deliver").await;
-    run::claim(&s, turn).await.unwrap().unwrap();
+    let (_, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
     let created = steer(&s, admin(1), id, turn, "also check the tests")
         .await
         .unwrap();
-    let taken = steers::take(&s, i64::from(turn)).await.unwrap();
+    let taken = steers::take(&s, i64::from(turn), &owner).await.unwrap();
     assert_eq!(taken.len(), 1);
     assert_eq!(taken[0].1, "also check the tests");
     let row = |s: AppState| async move {
@@ -131,7 +131,10 @@ async fn steer_is_delivered_only_after_handover() {
         "not delivered before handover"
     );
     assert!(
-        steers::take(&s, i64::from(turn)).await.unwrap().is_empty(),
+        steers::take(&s, i64::from(turn), &owner)
+            .await
+            .unwrap()
+            .is_empty(),
         "taken once"
     );
     steers::delivered(&s, taken[0].0).await.unwrap();
@@ -144,19 +147,31 @@ async fn steer_is_delivered_only_after_handover() {
 }
 
 #[tokio::test]
-async fn steer_not_handed_over_is_queued_after_turn_ends() {
+async fn q8_released_legacy_steer_falls_back() {
+    ended_legacy_steer(true).await;
+}
+
+#[tokio::test]
+async fn q8_unconfirmed_legacy_steer_is_never_retried() {
+    ended_legacy_steer(false).await;
+}
+
+async fn ended_legacy_steer(released: bool) {
     steerable_host();
-    for released in [true, false] {
+    {
         let (_dir, s, id) = seeded().await;
         let turn = sent(&s, id, "ending").await;
-        run::claim(&s, turn).await.unwrap().unwrap();
+        let (_, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
         steer(&s, admin(1), id, turn, "one more thing")
             .await
             .unwrap();
-        assert_eq!(steers::take(&s, i64::from(turn)).await.unwrap().len(), 1);
+        let taken = steers::take(&s, i64::from(turn), &owner).await.unwrap();
+        assert_eq!(taken.len(), 1);
         // The loop ends before sending it; a crash skips the release.
         if released {
-            steers::release(&s, i64::from(turn)).await.unwrap();
+            steers::release(&s, i64::from(turn), &owner, &[taken[0].0])
+                .await
+                .unwrap();
         }
         turns::Entity::update_many()
             .col_expr(
@@ -174,10 +189,19 @@ async fn steer_not_handed_over_is_queued_after_turn_ends() {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(stored.state, "queued", "released={released}");
+        let expected = if released { "queued" } else { "unconfirmed" };
+        assert_eq!(stored.state, expected);
+        assert_eq!(
+            turns::Entity::find()
+                .filter(turns::Column::ConversationId.eq(id))
+                .count(&s.db)
+                .await
+                .unwrap(),
+            if released { 2 } else { 1 }
+        );
         let events = steer_events(&s, id).await;
         assert_eq!(events.len(), 1, "{events:?}");
-        assert_eq!(events[0]["state"], "queued");
+        assert_eq!(events[0]["state"], expected);
     }
 }
 
@@ -358,4 +382,118 @@ async fn room_steer_after_turn_ends_goes_to_the_same_agent() {
     }
     assert!(found);
     assert_eq!(steer_events(&s, id).await[0]["state"], "queued");
+}
+
+#[tokio::test]
+async fn q15_group_unconfirmed_steer_is_never_retried() {
+    steerable_host();
+    let (_dir, s, id, owner, _member, running, _target) =
+        super::tests::running_caller_and_target().await;
+    steer(&s, owner, id, running.id.into(), "possible duplicate")
+        .await
+        .unwrap();
+    let taken = steers::take(&s, running.id, &running.lease_owner)
+        .await
+        .unwrap();
+    assert_eq!(taken.len(), 1);
+    let before = turns::Entity::find()
+        .filter(turns::Column::ConversationId.eq(id))
+        .count(&s.db)
+        .await
+        .unwrap();
+    let mut ended = running.into_active_model();
+    ended.state = sea_orm::Set("failed".into());
+    ended.update(&s.db).await.unwrap();
+    steers::settle(&s).await.unwrap();
+    assert_eq!(
+        turns::Entity::find()
+            .filter(turns::Column::ConversationId.eq(id))
+            .count(&s.db)
+            .await
+            .unwrap(),
+        before
+    );
+    let events = steer_events(&s, id).await;
+    assert_eq!(events[0]["state"], "unconfirmed");
+    steers::delivered(&s, taken[0].0).await.unwrap();
+    let events = steer_events(&s, id).await;
+    assert_eq!(events[1]["state"], "delivered");
+    assert_eq!(events[1]["late"], true);
+}
+
+#[tokio::test]
+async fn q8_lost_lease_cannot_take_release_or_handover() {
+    steerable_host();
+    let (_dir, s, id) = seeded().await;
+    let turn = sent(&s, id, "lease").await;
+    let (running, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
+    steer(&s, admin(1), id, turn, "already claimed")
+        .await
+        .unwrap();
+    let taken = steers::take(&s, running.id, &owner).await.unwrap();
+    let first = taken[0].0;
+    steer(&s, admin(1), id, turn, "still pending")
+        .await
+        .unwrap();
+    let mut current = running.into_active_model();
+    current.expires_at = sea_orm::Set(0);
+    let running = current.update(&s.db).await.unwrap();
+    assert!(
+        steers::take(&s, running.id, &owner)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        steers::handover(&s, running.id, &owner, first)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    steers::release(&s, running.id, &owner, &[first])
+        .await
+        .unwrap();
+    assert_eq!(
+        steers_rows::Entity::find_by_id(first)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        "sending"
+    );
+}
+
+#[tokio::test]
+async fn q8_stop_between_renewal_and_take_does_not_claim_pending_input() {
+    steerable_host();
+    let (_dir, s, id) = seeded().await;
+    let turn = sent(&s, id, "turn").await;
+    let (row, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
+    steer(&s, admin(1), id, turn, "waiting").await.unwrap();
+    for _ in 0..200 {
+        s.ids.heartbeat(std::time::Instant::now());
+        let (cancelled, _) = run::heartbeat(&s, &row, &owner).await.unwrap();
+        assert!(!cancelled);
+        super::cancel(State(s.clone()), admin(1), Path(("w1".into(), id, turn)))
+            .await
+            .unwrap();
+        assert!(steers::take(&s, row.id, &owner).await.unwrap().is_empty());
+        // Reuse this fixture to exercise the interleaving without a Runner.
+        turns::Entity::update_many()
+            .col_expr(
+                turns::Column::State,
+                sea_orm::sea_query::Expr::value("running"),
+            )
+            .filter(turns::Column::Id.eq(turn))
+            .exec(&s.db)
+            .await
+            .unwrap();
+    }
+    let stored = steers_rows::Entity::find()
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.state, "pending");
 }

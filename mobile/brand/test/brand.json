@@ -1,0 +1,8 @@
+{
+  "applicationId": "org.example.canvas",
+  "displayName": "Canvas",
+  "deepLinkScheme": "canvas",
+  "updateUrl": "https://example.org/releases",
+  "icon": "icon.png",
+  "splash": "splash.png"
+}

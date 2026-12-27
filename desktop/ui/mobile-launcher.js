@@ -5,7 +5,7 @@ const byId = (id) => document.getElementById(id);
 const { core } = window.__TAURI__;
 document.documentElement.dataset.nativeClient = 'mobile';
 const preferred = navigator.languages?.[0] || navigator.language || 'en-US';
-let locale = preferred.startsWith('zh') ? 'zh-CN' : preferred.startsWith('ms') ? 'ms-MY' : 'en-US';
+let locale = Object.keys(copy).find(code => code === preferred) || Object.keys(copy).find(code => code.startsWith(preferred.split('-')[0])) || 'en-US';
 try { locale = localStorage.getItem('connection-language') || locale; } catch { /* OS storage may be unavailable. */ }
 if (byId('connection-controls')?.dataset.ready) locale = byId('connection-language').value;
 let busy = false;
@@ -41,21 +41,25 @@ async function openWorkspace() {
     errorKey = 'invalid_url'; render(); byId('url').focus(); return;
   }
   busy = true; byId('open').disabled = true; byId('url').disabled = true; render();
-  try { await core.invoke('open_workspace', { serverUrl }); }
+  try {
+    const notice = renderUpdates.notices?.startup(serverUrl);
+    await core.invoke('open_workspace', notice ? { serverUrl, notice } : { serverUrl });
+  }
   catch (error) { errorKey = String(error); }
   finally { busy = false; byId('open').disabled = false; byId('url').disabled = false; render(); }
 }
 byId('open').addEventListener('click', openWorkspace);
 byId('url').addEventListener('keydown', (event) => { if (event.key === 'Enter') void openWorkspace(); });
 render();
+renderUpdates = await setupUpdates(() => locale);
 try {
   const settings = await core.invoke('connection_settings');
   if (settings) {
     byId('url').value = settings.server_url;
+    renderUpdates.notices?.select(settings.server_url);
     if (settings.auto_connect === false && !location.hash.startsWith('#connection-settings')) {
       history.replaceState(null, '', '#connection-settings');
     }
     if (!location.hash.startsWith('#connection-settings')) await openWorkspace();
   }
 } catch (error) { errorKey = String(error); render(); }
-renderUpdates = await setupUpdates(() => locale);

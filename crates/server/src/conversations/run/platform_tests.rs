@@ -410,8 +410,7 @@ async fn failed_question_continuation_keeps_one_answer_and_retries_without_dupli
         .await
         .unwrap();
     assert_eq!(paused["status"], 200);
-    // Fail normal turn admission after the answer transaction commits, without
-    // test hooks in production: an archived room cannot admit a new turn.
+    // An archived room cannot admit a new turn: the answer is refused with it.
     conversations::Entity::update_many()
         .col_expr(conversations::Column::State, Expr::value("archived"))
         .filter(conversations::Column::Id.eq(row.conversation_id))
@@ -428,14 +427,6 @@ async fn failed_question_continuation_keeps_one_answer_and_retries_without_dupli
         .exec(&s.db)
         .await
         .unwrap();
-    let replaced =
-        crate::platform_tools::dispatch(&s, admin(1), call("continue", "Conflicting answer"))
-            .await
-            .unwrap();
-    assert_eq!(
-        replaced["status"], 409,
-        "a committed continuation must not be replaced: {replaced}"
-    );
     let (first, again) = tokio::join!(
         crate::platform_tools::dispatch(&s, admin(1), call("continue", "First answer")),
         crate::platform_tools::dispatch(&s, admin(1), call("continue", "First answer")),
@@ -443,6 +434,14 @@ async fn failed_question_continuation_keeps_one_answer_and_retries_without_dupli
     let (first, again) = (first.unwrap(), again.unwrap());
     assert_eq!(first["status"], 200, "{first}");
     assert_eq!(first["data"]["id"], again["data"]["id"], "{again}");
+    let replaced =
+        crate::platform_tools::dispatch(&s, admin(1), call("continue", "Conflicting answer"))
+            .await
+            .unwrap();
+    assert_eq!(
+        replaced["status"], 409,
+        "a saved answer must not be replaced: {replaced}"
+    );
     assert_eq!(turns::Entity::find().count(&s.db).await.unwrap(), 2);
 }
 
