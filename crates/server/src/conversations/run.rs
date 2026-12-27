@@ -2684,6 +2684,8 @@ mod write_tests {
             return;
         };
         let (_dir, mut writer, id) = seeded().await;
+        // Test IDs have no heartbeat: take them before the slow connections.
+        let turn = sent(&writer, id, "e3-broker").await;
         let (_reader_dir, mut reader) = crate::agents::tests::setup().await;
         let prefix = format!("e3_{}", uuid::Uuid::new_v4().simple());
         let shared = writer.db.clone();
@@ -2695,10 +2697,7 @@ mod write_tests {
             node.db = shared.clone();
             node.cluster = Some(cluster);
         }
-        let (row, _, owner) = claim(&writer, sent(&writer, id, "e3-broker").await)
-            .await
-            .unwrap()
-            .unwrap();
+        let (row, _, owner) = claim(&writer, turn).await.unwrap().unwrap();
         let (stop, stopped) = watch::channel(false);
         let broker = reader.cluster.as_ref().unwrap().clone();
         let mut wakes = reader.subscribe_conversation(id.into());
