@@ -1,6 +1,6 @@
 /**
  * Linux/root/Docker acceptance of a signed two-version maintenance upgrade,
- * interrupted schema and container changes, and automatic backup rollback.
+ * interrupted schema and container changes, and backup rollback after a protected switch.
  * Needs the debug binaries, web assets, Rust toolchain and an empty cluster host.
  */
 import assert from 'node:assert/strict';
@@ -13,6 +13,7 @@ import { networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { builtBinary, freePort, repo } from '../lib/env.mjs';
+import { joinTokenFile, machineLab, primaryDatabase, readDatabase, replicaName, waitForReplicas } from '../lib/machines.mjs';
 import { verifySignature } from '../../.github/scripts/runner-manifest.mjs';
 
 assert.equal(process.platform, 'linux');
@@ -91,6 +92,9 @@ impl MigrationName for Migration {
 #[async_trait::async_trait]
 impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager.get_connection().execute_unprepared(
+            "DO $$ BEGIN IF current_setting('synchronous_commit') <> 'on' THEN RAISE EXCEPTION 'migration requires synchronous commit'; END IF; END $$"
+        ).await?;
         manager.get_connection().execute_unprepared("CREATE TABLE upgrade_fixture (id BIGINT PRIMARY KEY)").await?;
         Ok(())
     }
@@ -510,6 +514,148 @@ async function mixedRaft(registryPort, next, oldImage, targetImage, targetNode) 
   }
 }
 
+async function protectedUpgrade(next, targetImage, unreadyImage, targetNode) {
+  const lab = await machineLab('protected-upgrade');
+  const { Machine, at, id, person, setCa } = lab;
+  const machines = [11, 12, 13].map(n => new Machine(n, ['private', 'public']));
+  const [first, primary, third] = machines;
+  const state = '/var/lib/ferry-cluster';
+  const cluster = async (machine, ...args) => {
+    const result = await machine.cluster(args);
+    assert.equal(result.status, 0, `${machine.name} ${args.join(' ')}: ${result.stderr}\n${result.stdout}`);
+    return result.stdout.trim();
+  };
+  const memberId = machine => machine.status().node.id;
+  const record = () => first.status().node.failover?.record;
+  const protectedRecord = (machine, after = 0) => until(() => {
+    const current = record();
+    return current?.protected && current.phase === 'active' && current.epoch > after &&
+      current.listed[memberId(machine)]?.replica_id === current.primary.replica_id &&
+      Object.keys(current.listed).length === 3 && current;
+  }, `${machine.name} is primary with three protected copies`, 300);
+  const primaryContainer = () => {
+    const names = primary.must('docker', 'ps', '--format', '{{.Names}}').split('\n');
+    return names.find(name => (name === primaryDatabase || replicaName.test(name)) &&
+      readDatabase(primary, name, 'select pg_is_in_recovery()') === 'f');
+  };
+  const mountedVolume = name => primary.must('docker', 'container', 'inspect', '--format',
+    '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}', name);
+  const migration = `select count(*) from seaql_migrations where version = '${schema}'`;
+  const upgrade = (machine, offline) => launch(realDocker, ['exec', machine.name,
+    'ferry', 'cluster', 'upgrade', version, '--offline', offline, '--confirm-local-backup']);
+  const outcome = () => primary.status().upgrade?.outcome;
+  let operation;
+  let failed = false;
+  try {
+    await lab.prepare();
+    const port = docker('port', `registry-${id}`, '5000/tcp').split(':').at(-1);
+    async function publish(image) {
+      const name = image.split('/').at(-1).split('@')[0];
+      const repository = `127.0.0.1:${port}/${name}`;
+      const tag = `${repository}:test`;
+      docker('tag', image, tag);
+      await until(() => run(realDocker, ['push', tag]).status === 0, `publish ${name} to the machine lab`);
+      const digest = JSON.parse(docker('image', 'inspect', tag))[0].RepoDigests
+        .find(ref => ref.startsWith(`${repository}@`));
+      assert(digest, `${name} has a registry digest`);
+      return digest.replace(repository, `registry:5000/${name}`);
+    }
+    const goodImage = await publish(targetImage);
+    const badImage = await publish(unreadyImage);
+    const nodeImage = await publish(targetNode);
+    const good = await bundle('protected-continue', next, goodImage, nodeImage);
+    const bad = await bundle('protected-restore', next, badImage, nodeImage);
+    for (const machine of machines) {
+      machine.create([`FERRY_CLUSTER_UPDATE_PUBLIC_KEY=${testPublicKey}`,
+        ...(machine === first ? ['FERRY_SERVER_IMAGE=registry:5000/server:test'] : [])]);
+      await until(() => machine.exec('docker', 'version').status === 0, `Docker runs on ${machine.name}`, 90);
+      const args = ['--private-ip', at('private', machine.n), '--public-ip', at('public', machine.n)];
+      if (machine === first) {
+        machine.start(args);
+        await machine.ready(400);
+        setCa(machine.state().certificates.ca);
+        const token = machine.must('cat', `${state}/setup-link`).split('#setup=')[1];
+        await machine.ok('POST', '/api/setup', { ...person, token });
+      } else {
+        machine.writeJoinToken(await cluster(first, 'token'));
+        machine.start([...args, '--join', at('public', first.n), '--token', joinTokenFile]);
+        await machine.ready(400);
+        machine.start(args);
+      }
+      for (const image of [goodImage, badImage, nodeImage]) machine.must('docker', 'pull', image);
+      for (const [source, into] of [[good, '/tmp/protected-continue'], [bad, '/tmp/protected-restore']]) {
+        docker('cp', source, `${machine.name}:${into}`);
+      }
+    }
+    await Promise.all(machines.map(machine => machine.working()));
+    await waitForReplicas(first, [primary, third], 180);
+    const voters = await until(() => {
+      const status = first.status().node.failover;
+      return status?.reachable && status.voters.length === 3 && status.voters;
+    }, 'three voters before enabling protection');
+    await cluster(first, 'protect');
+    const beforeSwitch = await protectedRecord(first);
+    await cluster(third, 'failover', String(memberId(primary)));
+    const before = await protectedRecord(primary, beforeSwitch.epoch);
+    const slug = `before-fence-${id}`;
+    const beforeCookies = await until(() => lab.login(third), 'login through the switched primary');
+    await third.ok('POST', '/api/workspaces', { name: slug, slug }, beforeCookies);
+    const originalVolume = mountedVolume(primaryContainer());
+    assert(originalVolume, 'the switched primary uses an identifiable volume');
+
+    const wrongHost = await first.cluster(['upgrade', version, '--offline', '/tmp/protected-restore', '--confirm-local-backup']);
+    assert(wrongHost.status > 0 && wrongHost.status !== 124, 'the original database host cannot drive the upgrade');
+    operation = upgrade(primary, '/tmp/protected-restore');
+    await until(() => {
+      const name = primaryContainer();
+      if (readDatabase(primary, name, migration) !== '1') return false;
+      assert.equal(readDatabase(primary, name, 'show synchronous_commit'), 'on');
+      assert.match(readDatabase(primary, name, 'show synchronous_standby_names'), /^ANY 1\s*\(/i);
+      return true;
+    }, 'the admin migration runs with synchronous protection');
+    assert.equal((await third.send('POST', '/api/workspaces', { name: 'Fenced', slug: `fenced-${id}` }, beforeCookies)).status, 503);
+    const blockedSwitch = await third.cluster(['failover', String(memberId(first))]);
+    assert(blockedSwitch.status > 0 && blockedSwitch.status !== 124,
+      'manual switch is refused while maintenance owns the fence');
+    for (const args of [['backup'], ['pause'], ['remove', memberId(third)]]) {
+      const blocked = await primary.cluster(args.map(String));
+      assert(blocked.status > 0 && blocked.status !== 124, `${args[0]} is refused during maintenance`);
+    }
+    assert.equal(record().epoch, before.epoch);
+    await until(() => outcome() === 'back', 'the unhealthy target rolls back by restoring its backup', 540);
+    await operation.done;
+    const restored = await protectedRecord(primary, before.epoch);
+    assert.notEqual(mountedVolume(primaryContainer()), originalVolume, 'the restore mounts a fresh database volume');
+    assert.equal(readDatabase(primary, primaryContainer(), migration), '0');
+    const oldCopies = new Set(Object.values(before.listed).map(copy => copy.replica_id));
+    for (const copy of Object.values(restored.listed)) assert(!oldCopies.has(copy.replica_id), 'every restored-history copy has a fresh identity');
+    for (const machine of machines) {
+      const copy = restored.listed[memberId(machine)];
+      const name = machine === primary ? primaryContainer() : `ferry-cluster-replica-${copy.replica_id}`;
+      assert.equal(readDatabase(machine, name, `select slug from workspaces where slug = '${slug}'`), slug);
+    }
+
+    operation = upgrade(primary, '/tmp/protected-continue');
+    await until(() => outcome() === 'continued', 'the healthy target completes the protected upgrade', 540);
+    const result = await operation.done;
+    assert.equal(result.code, 0, result.output);
+    assert.deepEqual(first.status().node.failover.voters, voters);
+    assert.equal((await protectedRecord(primary)).epoch, restored.epoch);
+    assert.equal(readDatabase(primary, primaryContainer(), migration), '1');
+    for (const machine of machines) assert.equal(await cluster(machine, 'version'), version);
+    const cookies = await until(() => lab.login(first), 'login after the protected upgrade');
+    await first.ok('POST', '/api/workspaces', { name: 'Writes reopened', slug: `after-upgrade-${id}` }, cookies);
+    lab.passed('a switched primary restores and upgrades with three protected machines');
+  } catch (error) {
+    failed = true;
+    lab.logs();
+    throw error;
+  } finally {
+    operation?.child.kill('SIGKILL');
+    await lab.close(failed);
+  }
+}
+
 try {
   for (const name of clusterContainers) assert.notEqual(run(realDocker, ['container', 'inspect', name]).status, 0, name);
   for (const name of baseVolumes) assert.notEqual(run(realDocker, ['volume', 'inspect', name]).status, 0, name);
@@ -537,6 +683,7 @@ ENTRYPOINT ["/usr/local/bin/unready"]
   await scenario({ label: 'interrupted upgrade', oldNode, oldImage, targetImage: newImage, offline: good, interrupted: true });
   await scenario({ label: 'unready server rolls back', oldNode, oldImage, targetImage: unreadyImage, offline: bad, rollback: true });
   await mixedRaft(registryPort, next('ferry-runner'), oldImage, newImage, newNode);
+  await protectedUpgrade(next('ferry-runner'), newImage, unreadyImage, newNode);
 } finally {
   run(realDocker, ['rm', '-f', '--volumes', registry]);
   await rm(work, { recursive: true, force: true });

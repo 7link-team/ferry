@@ -14,6 +14,8 @@ pub(crate) struct Decision {
     generation: Option<String>,
     #[serde(default)]
     pub(crate) retired: Option<String>,
+    #[serde(default)]
+    maintenance: bool,
 }
 
 #[derive(Default)]
@@ -66,6 +68,10 @@ impl DatabaseRoute {
         self.observe(|decision, _| decision.filter(|value| value.generation.is_some()))
     }
 
+    pub(crate) fn maintenance(&self) -> bool {
+        self.observe(|decision, _| decision.is_some_and(|value| value.maintenance))
+    }
+
     pub(crate) fn protected_or_unavailable(&self) -> bool {
         self.decision().is_none_or(|decision| decision.protected)
     }
@@ -90,6 +96,7 @@ mod tests {
             primary: Some("2".into()),
             generation: generation.map(str::to_owned),
             retired: None,
+            maintenance: false,
         }
     }
 
@@ -137,5 +144,18 @@ mod tests {
         assert_eq!(route.decision().unwrap().primary.as_deref(), Some("2"));
         assert!(!route.protected_or_unavailable());
         assert!(!route.may_reclaim());
+    }
+
+    #[test]
+    fn maintenance_fences_membership_even_when_the_database_route_is_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let route = DatabaseRoute::new(dir.path());
+        std::fs::write(
+            &route.path,
+            br#"{"protected":true,"primary":"2","generation":null,"maintenance":true}"#,
+        )
+        .unwrap();
+        assert!(route.maintenance());
+        assert!(route.decision().is_none());
     }
 }

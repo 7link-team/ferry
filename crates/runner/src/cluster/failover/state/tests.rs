@@ -55,6 +55,255 @@ fn barrier(primary: &CopyId, standby: &CopyId, epoch: u64, lineage: &[Fork]) -> 
     }
 }
 
+fn maintenance_fixture() -> (Record, CopyId, MaintenanceFence) {
+    let [a, primary, c] = fixture();
+    let mut record = protected(&[primary.clone(), a, c]);
+    record.protected = true;
+    let fence = MaintenanceFence {
+        operation: "upgrade".into(),
+        generation: 1,
+    };
+    record
+        .apply(Command::BeginMaintenance {
+            epoch: 1,
+            primary: primary.clone(),
+            fence: fence.clone(),
+            checkpoint: "initial".into(),
+        })
+        .unwrap();
+    (record, primary, fence)
+}
+
+#[test]
+fn maintenance_serializes_switches_and_replacement_and_fences_the_controller() {
+    let (mut record, primary, fence) = maintenance_fixture();
+    let replacement = copy(4, "replacement");
+    assert_eq!(
+        record.apply(Command::Switch {
+            epoch: 1,
+            target: Some(1)
+        }),
+        Err(Refusal::MaintenanceHeld)
+    );
+    assert_eq!(
+        record.apply(Command::StageReplacement {
+            epoch: 1,
+            barrier: barrier(&primary, &replacement, 1, &[]),
+        }),
+        Err(Refusal::MaintenanceHeld)
+    );
+    assert_eq!(
+        record.apply(Command::Disable { epoch: 1 }),
+        Err(Refusal::MaintenanceHeld)
+    );
+    let next = MaintenanceFence {
+        generation: 2,
+        ..fence.clone()
+    };
+    record
+        .apply(Command::BeginMaintenance {
+            epoch: 1,
+            primary: primary.clone(),
+            fence: next.clone(),
+            checkpoint: "takeover".into(),
+        })
+        .unwrap();
+    assert_eq!(
+        record.apply(Command::CheckpointMaintenance {
+            epoch: 1,
+            fence: fence.clone(),
+            checkpoint: "stale".into(),
+        }),
+        Err(Refusal::WrongMaintenanceFence)
+    );
+    assert_eq!(
+        record.maintenance.as_ref().unwrap().checkpoint.as_deref(),
+        Some("takeover")
+    );
+    record
+        .apply(Command::EmergencySwitch {
+            epoch: 1,
+            fence: next.clone(),
+            target: Some(1),
+        })
+        .unwrap();
+    assert_eq!(record.phase, Phase::Disabled);
+    assert_eq!(record.maintenance.as_ref().unwrap().fence, next);
+    assert_eq!(
+        record.apply(Command::BeginMaintenance {
+            epoch: 1,
+            primary,
+            fence,
+            checkpoint: "stale start".into(),
+        }),
+        Err(Refusal::WrongPhase)
+    );
+    let [new_primary, _, standby] = fixture();
+    report(&mut record, &new_primary, 10).unwrap();
+    report(&mut record, &standby, 10).unwrap();
+    record
+        .apply(Command::Select {
+            epoch: 1,
+            round: record.round,
+            candidate: progress(&new_primary, 10, &[]),
+        })
+        .unwrap();
+    record
+        .apply(Command::Activate {
+            epoch: 2,
+            barrier: barrier(&new_primary, &standby, 2, &record.replication_lineage()),
+        })
+        .unwrap();
+    assert_eq!(
+        record.apply(Command::CheckpointMaintenance {
+            epoch: 2,
+            fence: next.clone(),
+            checkpoint: "old primary".into(),
+        }),
+        Err(Refusal::WrongPhase)
+    );
+    let adopted = MaintenanceFence {
+        generation: 3,
+        ..next
+    };
+    record
+        .apply(Command::BeginMaintenance {
+            epoch: 2,
+            primary: new_primary.clone(),
+            fence: adopted.clone(),
+            checkpoint: "new primary".into(),
+        })
+        .unwrap();
+    let held = record.maintenance.as_ref().unwrap();
+    assert_eq!(held.fence, adopted);
+    assert_eq!(held.primary, new_primary);
+    assert!(!held.writes_allowed);
+}
+
+#[test]
+fn restore_requires_the_current_fence_and_creates_one_new_history() {
+    let (mut record, primary, fence) = maintenance_fixture();
+    let restored = copy(2, "restored");
+    let restore = |fence, restored| Command::Restore {
+        epoch: 1,
+        fence,
+        restored,
+    };
+    assert_eq!(
+        record.apply(restore(
+            MaintenanceFence {
+                generation: 2,
+                ..fence.clone()
+            },
+            restored.clone(),
+        )),
+        Err(Refusal::WrongMaintenanceFence)
+    );
+    assert_eq!(
+        record.apply(restore(fence.clone(), primary)),
+        Err(Refusal::InvalidCopy)
+    );
+    record
+        .apply(restore(fence.clone(), restored.clone()))
+        .unwrap();
+    assert_eq!(record.epoch, 2);
+    assert_eq!(record.active_copy(), Some(&restored));
+    assert_eq!(record.listed, BTreeMap::from([(2, restored.clone())]));
+    assert!(!record.protected);
+    assert!(record.requires_lease());
+    assert!(!Position::default().can_follow(&Position {
+        lsn: 10,
+        lineage: record.replication_lineage(),
+    }));
+    let snapshot = record.clone();
+    record
+        .apply(restore(fence.clone(), restored.clone()))
+        .unwrap();
+    assert_eq!(record, snapshot);
+    assert_eq!(
+        record.apply(Command::AllowMaintenanceWrites {
+            epoch: 2,
+            fence: fence.clone()
+        }),
+        Err(Refusal::WrongPhase)
+    );
+    let [a, c] = [copy(1, "new-a"), copy(3, "new-c")];
+    let lineage = record.replication_lineage();
+    assert_eq!(
+        record.apply(Command::Protect {
+            epoch: 2,
+            barriers: [
+                barrier(&restored, &copy(1, "a"), 2, &lineage),
+                barrier(&restored, &c, 2, &lineage),
+            ],
+        }),
+        Err(Refusal::Uncovered)
+    );
+    assert_eq!(
+        record.apply(Command::Protect {
+            epoch: 2,
+            barriers: [
+                barrier(&restored, &a, 2, &[]),
+                barrier(&restored, &c, 2, &[]),
+            ],
+        }),
+        Err(Refusal::Uncovered)
+    );
+    record
+        .apply(Command::Protect {
+            epoch: 2,
+            barriers: [
+                barrier(&restored, &a, 2, &lineage),
+                barrier(&restored, &c, 2, &lineage),
+            ],
+        })
+        .unwrap();
+    record
+        .apply(Command::AllowMaintenanceWrites {
+            epoch: 2,
+            fence: fence.clone(),
+        })
+        .unwrap();
+    assert_eq!(
+        record.apply(restore(fence, restored)),
+        Err(Refusal::MaintenanceWritesAllowed)
+    );
+}
+
+#[test]
+fn acknowledging_writes_disallows_the_first_restore() {
+    let (mut record, primary, fence) = maintenance_fixture();
+    let end = Command::EndMaintenance {
+        epoch: 1,
+        fence: fence.clone(),
+    };
+    assert_eq!(record.apply(end.clone()), Err(Refusal::WrongPhase));
+    record
+        .apply(Command::AllowMaintenanceWrites {
+            epoch: 1,
+            fence: fence.clone(),
+        })
+        .unwrap();
+    assert_eq!(
+        record.apply(Command::Restore {
+            epoch: 1,
+            fence: fence.clone(),
+            restored: copy(primary.member_id, "new"),
+        }),
+        Err(Refusal::MaintenanceWritesAllowed)
+    );
+    record.apply(end).unwrap();
+    assert_eq!(
+        record.apply(Command::BeginMaintenance {
+            epoch: 1,
+            primary,
+            fence,
+            checkpoint: "delayed retry".into(),
+        }),
+        Err(Refusal::WrongMaintenanceFence)
+    );
+}
+
 #[test]
 fn retiring_a_copy_requires_a_covered_replacement_and_cannot_relist_the_departing_copy() {
     let [primary, departing, standby] = fixture();

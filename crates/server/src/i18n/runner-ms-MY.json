@@ -1,4 +1,6 @@
 {
+  "runner.upgradePrimaryLost": "Pangkalan data utama tidak tersedia. Jika gagal, tukar secara manual dan sambung pada pangkalan data utama yang baharu.",
+  "runner.upgradePrimaryLabel": "Hos pangkalan data utama",
   "runner.upgradeStep_prepare": "Semak hos dan simpan rekod pemulihan",
   "runner.upgradeOutcome_continued": "Naik taraf selesai.",
   "runner.upgradeOutcome_back": "Versi sebelumnya dipulihkan.",

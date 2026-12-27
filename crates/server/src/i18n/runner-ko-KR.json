@@ -1,4 +1,6 @@
 {
+  "runner.upgradePrimaryLost": "기본 데이터베이스를 사용할 수 없습니다. 장애가 발생했다면 수동으로 전환한 후 새 기본 데이터베이스에서 계속하세요.",
+  "runner.upgradePrimaryLabel": "기본 데이터베이스 호스트",
   "runner.upgradeStep_prepare": "호스트 확인 및 복구 기록 저장",
   "runner.upgradeOutcome_continued": "업그레이드가 완료되었습니다.",
   "runner.upgradeOutcome_back": "이전 버전으로 복원했습니다.",

@@ -1,4 +1,6 @@
 {
+  "runner.upgradePrimaryLost": "主库不可用。故障时请手动切换，再到新主库继续。",
+  "runner.upgradePrimaryLabel": "主库机器",
   "runner.upgradeStep_prepare": "检查机器并保存恢复记录",
   "runner.upgradeOutcome_continued": "升级完成。",
   "runner.upgradeOutcome_back": "已退回原版本。",

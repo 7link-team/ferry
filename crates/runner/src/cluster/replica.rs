@@ -36,7 +36,7 @@ const CONTROL: Duration = Duration::from_secs(15);
 fn picked(store: &Store) -> Vec<Member> {
     let node = store.get();
     let record = store.record();
-    if !record.protected {
+    if !record.requires_lease() {
         return chosen(&node.members).into_iter().cloned().collect();
     }
     let Some(primary) = record.replication_source() else {
@@ -53,6 +53,7 @@ fn picked(store: &Store) -> Vec<Member> {
             let listed = record.listed.contains_key(&id);
             if id == primary.member_id
                 || (!listed && retirement.is_some_and(|retiring| retiring.member_id == id))
+                || (!record.protected && !voters.contains(&member.id))
             {
                 return None;
             }
@@ -410,14 +411,14 @@ async fn listen(listener: UnixListener, store: Arc<Store>, peers: Arc<Peers>) {
                     .split(|byte| *byte == 0)
                     .any(|field| field == format!("backup_{role}").as_bytes());
                 ensure!(
-                    !record.protected || epoch > copies.refused_through,
+                    !record.requires_lease() || epoch > copies.refused_through,
                     "Replication epoch refused"
                 );
                 ensure!(
                     [&copies.installed, &copies.staging]
                         .iter()
                         .filter_map(|copy| copy.as_ref())
-                        .any(|c| c.id == id && (!record.protected || c.epoch == epoch)),
+                        .any(|c| c.id == id && (!record.requires_lease() || c.epoch == epoch)),
                     "本机没有该副本"
                 );
                 let mut remote = peers.dial(Purpose::Replica).await?;
@@ -496,7 +497,10 @@ impl<H: Host, R: Remote> Follower<H, R> {
         let mut delay = EVERY;
         loop {
             let serial = super::upgrade::mutation(&self.store.dir);
-            if serial.is_err() || super::upgrade::replicas_frozen(&self.store.dir) {
+            if serial.is_err()
+                || (super::upgrade::replicas_frozen(&self.store.dir)
+                    && !self.follows_selected_copy())
+            {
                 tokio::time::sleep(EVERY).await;
                 continue;
             }
@@ -517,6 +521,15 @@ impl<H: Host, R: Remote> Follower<H, R> {
         }
     }
 
+    fn follows_selected_copy(&self) -> bool {
+        let node = self.store.get();
+        node.replicas.installed.is_some_and(|copy| {
+            node.id
+                .parse()
+                .is_ok_and(|member| self.store.record().can_reuse_copy(member, &copy.id))
+        })
+    }
+
     async fn step(&self) -> anyhow::Result<()> {
         let node = self.store.get();
         let cluster = &node.cluster_id;
@@ -524,12 +537,15 @@ impl<H: Host, R: Remote> Follower<H, R> {
         let listed = record
             .listed
             .get(&node.id.parse::<u64>().unwrap_or_default());
-        if record.protected
+        if record.requires_lease()
             && (self.store.is_primary(true) || record.replication_source().is_none())
         {
             return Ok(());
         }
         if !self.eligible() {
+            if record.requires_lease() && !record.protected {
+                return Ok(());
+            }
             let copies = [
                 node.replicas.staging,
                 node.replicas.installed,
@@ -545,7 +561,9 @@ impl<H: Host, R: Remote> Follower<H, R> {
             return Ok(());
         }
         if let Some(copy) = node.replicas.retiring {
-            if listed.is_none_or(|listed| listed.replica_id != copy.id) {
+            if (!record.requires_lease() || record.protected)
+                && listed.is_none_or(|listed| listed.replica_id != copy.id)
+            {
                 self.remove_copy(cluster, &copy).await?;
                 self.store.update(|n| n.replicas.retiring = None)?;
             }
@@ -723,7 +741,7 @@ impl<H: Host, R: Remote> Follower<H, R> {
 
     async fn resume(&self, cluster: &str, copy: &Copy) -> anyhow::Result<Option<Info>> {
         let record = self.store.record();
-        if record.protected && copy.epoch != record.epoch {
+        if record.requires_lease() && copy.epoch != record.epoch {
             return Ok(None);
         }
         if !self.check_volume(cluster, copy).await? {

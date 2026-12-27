@@ -522,6 +522,7 @@ async fn join(
     _: NodeProgram,
     Json(body): Json<SignedJoin>,
 ) -> Result<Json<JoinAnswer>> {
+    ensure_membership_open(&s)?;
     Ok(Json(match decide(&s, &body, db::now()).await? {
         Ok(identity) => JoinAnswer::Accepted(identity),
         Err(refused) => {
@@ -539,6 +540,20 @@ async fn join(
             JoinAnswer::Refused(refused)
         }
     }))
+}
+
+fn ensure_membership_open(s: &AppState) -> Result<()> {
+    if s.cluster
+        .as_ref()
+        .and_then(|cluster| cluster.database_route())
+        .is_some_and(DatabaseRoute::maintenance)
+    {
+        return Err(ApiError::localized(
+            StatusCode::SERVICE_UNAVAILABLE,
+            crate::i18n::message("server.clusterMaintenance"),
+        ));
+    }
+    Ok(())
 }
 
 /// Binds the token to the key and lists the host, both or neither. The key
@@ -1098,6 +1113,7 @@ async fn remove_machine(
     confirm_name: Option<&str>,
     prepare_only: bool,
 ) -> Result<Json<serde_json::Value>> {
+    ensure_membership_open(s)?;
     let id = i64::from(body.id.parse::<Id>().map_err(|_| ApiError::missing())?);
     if body.confirm_lost.is_none()
         && let Some(files) = s

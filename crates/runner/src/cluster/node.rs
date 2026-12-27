@@ -632,6 +632,15 @@ impl Node {
                 ("FERRY_CLUSTER_MEMBER", self.id.clone()),
                 ("FERRY_ARTIFACT_STORE", "cluster".into()),
             ]);
+            #[cfg(target_os = "linux")]
+            env.push((
+                "FERRY_CLUSTER_MAINTENANCE_DATABASE_URL",
+                format!(
+                    "postgres://ferry:{}@localhost/ferry?host={SOCKETS}/{}",
+                    self.database_password,
+                    super::upgrade::CHECK_SOCKET
+                ),
+            ));
         }
         let first = self.role == MemberRole::Database;
         let mut files = if first {
@@ -784,10 +793,13 @@ impl Running {
     pub(super) async fn status(&self) -> anyhow::Result<NodeStatus> {
         let node = self.store.get();
         let failover = self.failover.borrow().clone();
-        let (setup_required, failover) = tokio::join!(
+        let (setup_required, mut failover) = tokio::join!(
             tokio::time::timeout(Duration::from_millis(500), self.setup_required()),
             failover.for_node(&node, &self.peers),
         );
+        if let Some(maintenance) = &mut failover.record.maintenance {
+            maintenance.checkpoint = None;
+        }
         let (setup_required, restoring) = setup_required
             .ok()
             .and_then(Result::ok)
@@ -819,8 +831,12 @@ impl Running {
             restoring,
             activation: activation.health,
             files: activation.files,
-            replica_notice: (!failover.record.protected && !replicas.is_empty())
-                .then(|| "备用副本目前不能接管数据库".into()),
+            replica_notice: if failover.record.requires_lease() && !failover.record.protected {
+                Some(super::i18n::text("runner.switchUnprotected").into())
+            } else {
+                (!failover.record.protected && !replicas.is_empty())
+                    .then(|| "备用副本目前不能接管数据库".into())
+            },
             replicas,
             failover: Some(failover),
         })
@@ -917,12 +933,23 @@ pub(super) fn start(
     #[cfg(unix)]
     {
         database::listen(sockets, source)?;
+        #[cfg(target_os = "linux")]
+        {
+            let admin = sockets.join(super::upgrade::ADMIN_SOCKET);
+            std::fs::create_dir_all(&admin)?;
+            database::listen(&admin, Source::Admin(open.clone(), peers.clone()))?;
+            let check = sockets.join(super::upgrade::CHECK_SOCKET);
+            std::fs::create_dir_all(&check)?;
+            database::listen(&check, Source::Maintenance(open.clone(), peers.clone()))?;
+        }
         link::listen(sockets, links.clone(), peers.clone())?;
+        let record = store.record();
         failover::route::publish(
             &store,
             sockets,
             failover::route::Route {
-                protected: node.protection_intent || store.record().protected,
+                protected: record.protected || (node.protection_intent && !record.requires_lease()),
+                maintenance: record.maintenance.is_some(),
                 ..Default::default()
             },
         )?;

@@ -8,6 +8,8 @@ use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub(in crate::cluster) struct Route {
     pub(in crate::cluster) protected: bool,
+    #[serde(default)]
+    pub(in crate::cluster) maintenance: bool,
     pub(in crate::cluster) primary: Option<String>,
     pub(in crate::cluster) generation: Option<String>,
     pub(in crate::cluster) listed: BTreeSet<String>,
@@ -25,6 +27,7 @@ impl Route {
         let record = &status.record;
         Self {
             protected: record.protected,
+            maintenance: record.maintenance.is_some(),
             primary: record.active_copy().map(|copy| copy.member_id.to_string()),
             generation,
             listed: record.listed.keys().map(u64::to_string).collect(),
@@ -47,10 +50,15 @@ impl Route {
 
 impl Store {
     pub(in crate::cluster) fn record(&self) -> Record {
+        let confirmed = self.decision.borrow().clone();
         self.consensus()
             .and_then(|raft| raft.record().ok())
-            .filter(|record| record.protected)
-            .unwrap_or_else(|| self.decision.borrow().clone())
+            .filter(|record| {
+                record.requires_lease()
+                    && record.epoch >= confirmed.epoch
+                    && (record.epoch > confirmed.epoch || record.protected || !confirmed.protected)
+            })
+            .unwrap_or(confirmed)
     }
 
     pub(in crate::cluster) fn primary_id(&self, replication: bool) -> Option<String> {
@@ -59,7 +67,7 @@ impl Store {
         if node.removed {
             return None;
         }
-        if record.protected {
+        if record.requires_lease() {
             let copy = if replication {
                 record.replication_source()
             } else {
@@ -118,10 +126,10 @@ pub(in crate::cluster) async fn follow(peers: Arc<Peers>, sockets: std::path::Pa
             return;
         }
         if let Ok(status) = super::confirmed(&peers).await {
-            let protected = status.record.protected;
-            if protected || !store.record().protected {
+            let leased = status.record.requires_lease();
+            if leased || !store.record().requires_lease() {
                 if *store.decision.borrow() != status.record {
-                    if protected
+                    if leased
                         && let Err(error) = store.update(|node| {
                             node.protected_record = Some(status.record.clone());
                         })
@@ -132,7 +140,7 @@ pub(in crate::cluster) async fn follow(peers: Arc<Peers>, sockets: std::path::Pa
                     }
                 }
             }
-            if protected
+            if leased
                 && status
                     .record
                     .active_copy()
@@ -143,25 +151,25 @@ pub(in crate::cluster) async fn follow(peers: Arc<Peers>, sockets: std::path::Pa
                     if let Ok(Reply::Routing(open)) = Network::member(&peers)
                         .send(copy.member_id, Request::Routing)
                         .await
-                        && open.protected
+                        && open.protected == route.protected
                         && open.primary == route.primary
                         && open.listed == route.listed
                         && open.voters == route.voters
                         && open.retired == route.retired
                     {
-                        route = open;
+                        route.generation = open.generation;
                     }
                 }
                 if let Err(error) = publish(store, &sockets, route) {
                     tracing::error!(%error, "Could not publish database route");
                 }
             }
-        } else if store.record().protected && !store.is_primary(false) {
+        } else if store.record().requires_lease() && !store.is_primary(false) {
             let mut closed = store.route.borrow().clone();
             closed.generation = None;
             let _ = publish(store, &sockets, closed);
         }
-        if !store.record().protected && !store.is_primary(false) {
+        if !store.record().requires_lease() && !store.is_primary(false) {
             let legacy = if let Some(primary) = store.primary_id(false)
                 && let Ok(id) = primary.parse()
                 && let Ok(Reply::Routing(route)) =
@@ -180,12 +188,20 @@ pub(in crate::cluster) async fn follow(peers: Arc<Peers>, sockets: std::path::Pa
 }
 
 pub(in crate::cluster) fn ready(store: &Store) -> anyhow::Result<()> {
-    let record = store.record();
     ensure!(
-        !store.get().protection_intent || record.protected,
+        !store.record().requires_lease() || store.record().protected,
         "Database gate closed"
     );
-    if record.protected {
+    ready_admin(store)
+}
+
+pub(in crate::cluster) fn ready_admin(store: &Store) -> anyhow::Result<()> {
+    let record = store.record();
+    ensure!(
+        !store.get().protection_intent || record.requires_lease(),
+        "Database gate closed"
+    );
+    if record.requires_lease() {
         let route = store.route.borrow();
         let primary = record
             .active_copy()
@@ -193,13 +209,15 @@ pub(in crate::cluster) fn ready(store: &Store) -> anyhow::Result<()> {
         #[cfg(target_os = "linux")]
         if primary.member_id.to_string() == store.get().id {
             ensure!(
-                super::postgres::live_grant(store, record.epoch),
+                !crate::cluster::upgrade::database_held(&store.dir)
+                    && super::postgres::live_grant(store, record.epoch),
                 "Database lease expired"
             );
         }
         ensure!(
             route.primary.as_deref() == Some(primary.member_id.to_string().as_str())
-                && route.generation.is_some(),
+                && route.generation.is_some()
+                && route.protected == record.protected,
             "Database gate closed"
         );
     }

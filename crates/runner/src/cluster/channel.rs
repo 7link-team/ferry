@@ -12,7 +12,7 @@ use super::{
 use anyhow::{Context, anyhow, bail, ensure};
 use ferry_protocol::cluster::{
     certificates::{matches_public_key, node_name, serial},
-    members::{Member, MemberRole, Members, Path},
+    members::{Member, Members, Path},
 };
 use std::{
     collections::HashMap,
@@ -217,16 +217,7 @@ async fn answer(
     let member = member?;
     #[cfg(target_os = "linux")]
     if purpose == Purpose::Upgrade {
-        ensure!(
-            members
-                .borrow()
-                .active
-                .iter()
-                .any(|node| node.id == member && node.role == MemberRole::Database),
-            "{}",
-            super::upgrade::message("upgradeDatabaseHost")
-        );
-        return super::upgrade::peer(stream, &offer.store).await;
+        return super::upgrade::peer(stream, &offer.store, &member).await;
     }
     if purpose == Purpose::Consensus {
         return tokio::select! {
@@ -267,18 +258,20 @@ async fn answer(
                 Ok(())
             }
             Purpose::Database => {
-                super::failover::route::ready(&offer.store)?;
-                let generation: Option<String> =
+                let request: database::RouteRequest =
                     tokio::time::timeout(REACH, super::join::read(&mut stream)).await??;
+                database::ready(&offer.store, request.maintenance)?;
                 let mut route = offer.store.route.subscribe();
                 ensure!(
-                    route.borrow_and_update().admits(generation.as_deref()),
+                    route
+                        .borrow_and_update()
+                        .admits(request.generation.as_deref()),
                     "Database route generation changed"
                 );
                 tokio::select! {
                     biased;
-                    _ = route.wait_for(|route| !route.admits(generation.as_deref())) => Ok(()),
-                    result = database::relay(stream, offer.database.clone(), &offer.store) => result,
+                    _ = route.wait_for(|route| !route.admits(request.generation.as_deref())) => Ok(()),
+                    result = database::relay(stream, offer.database.clone(), &offer.store, request.maintenance) => result,
                 }
             }
             #[cfg(target_os = "linux")]

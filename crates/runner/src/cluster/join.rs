@@ -107,6 +107,8 @@ pub(super) async fn answer(
     mut stream: impl AsyncRead + AsyncWrite + Unpin,
     offer: &Offer,
 ) -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    let _maintenance = super::upgrade::ordinary(&offer.store.dir)?;
     let talking = async {
         let nonce = secret()?;
         let challenge = Challenge {

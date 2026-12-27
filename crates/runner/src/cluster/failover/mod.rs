@@ -25,8 +25,8 @@ use openraft::{
     async_runtime::watch::WatchReceiver, raft::Precondition,
 };
 use serde::{Deserialize, Serialize};
-use state::{Command, Phase, Position, Refusal};
-pub(super) use state::{CopyId, Fork, Record};
+pub(super) use state::{Command, CopyId, Fork, MaintenanceFence, Record};
+use state::{Phase, Position, Refusal};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -58,7 +58,7 @@ pub(super) struct Consensus {
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub(super) struct Status {
-    voters: BTreeSet<u64>,
+    pub(super) voters: BTreeSet<u64>,
     leader: Option<u64>,
     term: u64,
     reachable: bool,
@@ -70,6 +70,20 @@ pub(super) struct Status {
 }
 
 impl Consensus {
+    #[cfg(target_os = "linux")]
+    pub(super) fn live_voter(&self) -> bool {
+        let metrics = self.raft.metrics();
+        let metrics = metrics.borrow_watched();
+        metrics.running_state.is_ok()
+            && metrics.state != openraft::ServerState::Shutdown
+            && self.disk.applied().is_ok_and(|applied| {
+                applied
+                    .membership
+                    .voter_ids()
+                    .any(|id| id == *self.raft.node_id())
+            })
+    }
+
     fn verify_protection_voters(&self, command: &Command) -> anyhow::Result<()> {
         if let Command::Protect { barriers, .. } = command {
             let applied = self.disk.applied()?;
@@ -139,7 +153,7 @@ impl Consensus {
     }
 }
 
-async fn confirmed(peers: &Arc<Peers>) -> anyhow::Result<Status> {
+pub(super) async fn confirmed(peers: &Arc<Peers>) -> anyhow::Result<Status> {
     let network = Network::member(peers);
     let node = peers.store().get();
     let mut probes = futures_util::stream::FuturesUnordered::new();
@@ -169,13 +183,7 @@ async fn submit(peers: &Arc<Peers>, status: &Status, command: Command) -> anyhow
     if let Some(consensus) = peers.store().consensus()
         && *consensus.raft.node_id() == leader
     {
-        let _membership = if matches!(&command, Command::Protect { .. }) {
-            Some(peers.store().raft_membership.lock().await)
-        } else {
-            None
-        };
-        consensus.verify_protection_voters(&command)?;
-        return consensus.submit(command).await;
+        return decide(peers, &consensus, peers.store().get().id.parse()?, command).await;
     }
     match Network::member(peers)
         .send(leader, Request::Decide(command))
@@ -185,6 +193,83 @@ async fn submit(peers: &Arc<Peers>, status: &Status, command: Command) -> anyhow
         Reply::Decision(Some(error)) => anyhow::bail!("{error}"),
         _ => anyhow::bail!("Invalid Raft decision reply"),
     }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn maintenance_submit(peers: &Arc<Peers>, command: Command) -> anyhow::Result<()> {
+    ensure!(
+        matches!(
+            &command,
+            Command::BeginMaintenance { .. }
+                | Command::CheckpointMaintenance { .. }
+                | Command::AllowMaintenanceWrites { .. }
+                | Command::EndMaintenance { .. }
+                | Command::Restore { .. }
+        ),
+        "Invalid maintenance decision"
+    );
+    let status = confirmed(peers).await?;
+    submit(peers, &status, command).await
+}
+
+async fn decide(
+    peers: &Arc<Peers>,
+    consensus: &Consensus,
+    id: u64,
+    command: Command,
+) -> anyhow::Result<()> {
+    let store = peers.store();
+    let _membership = if matches!(
+        &command,
+        Command::Protect { .. } | Command::BeginMaintenance { .. }
+    ) {
+        Some(store.raft_membership.lock().await)
+    } else {
+        None
+    };
+    let status = consensus.describe().await?;
+    let record = &status.record;
+    let source = record.replication_source().map(|copy| copy.member_id);
+    let allowed = match &command {
+        Command::Switch { .. } | Command::EmergencySwitch { .. } => true,
+        Command::Report { report, .. } => report.progress.copy.member_id == id,
+        Command::Protect { .. }
+        | Command::Activate { .. }
+        | Command::List { .. }
+        | Command::ConfirmWaitSet { .. }
+        | Command::FinishLeaving { .. }
+        | Command::StageReplacement { .. }
+        | Command::Retire { .. }
+        | Command::BeginLeaving { .. }
+        | Command::CancelLeaving { .. }
+        | Command::FinishRetirement { .. } => source == Some(id),
+        Command::BeginMaintenance { .. }
+        | Command::CheckpointMaintenance { .. }
+        | Command::AllowMaintenanceWrites { .. }
+        | Command::EndMaintenance { .. }
+        | Command::Restore { .. } => record
+            .active_copy()
+            .is_some_and(|copy| copy.member_id == id),
+        Command::Disable { .. } => matches!(record.phase, Phase::Selected(_)) && source == Some(id),
+        _ => false,
+    };
+    ensure!(allowed, "Raft decision refused for this member");
+    if matches!(&command, Command::BeginMaintenance { .. }) {
+        let applied = consensus.disk.applied()?;
+        ensure!(
+            applied.membership.membership().get_joint_config().len() == 1,
+            "{}",
+            super::i18n::text("runner.upgradeBusy")
+        );
+    }
+    #[cfg(target_os = "linux")]
+    if matches!(&command, Command::EmergencySwitch { .. })
+        && let Some(primary) = record.active_copy()
+    {
+        postgres::wait_primary_lost(peers, primary, record.epoch).await?;
+    }
+    consensus.verify_protection_voters(&command)?;
+    consensus.submit(command).await
 }
 
 fn database_id(members: &Members) -> Option<u64> {
@@ -264,7 +349,7 @@ async fn run(
             if genesis
                 || node.raft_member.is_some()
                 || copies(&node.members).contains(&id)
-                || store.record().protected
+                || store.record().requires_lease()
             {
                 ensure!(
                     id != 0 && node.raft_member.is_none_or(|prior| prior == id),
@@ -363,6 +448,10 @@ async fn run(
                 let Ok(_maintenance) = super::upgrade::ordinary(&store.dir) else {
                     return Ok(());
                 };
+                let applied = disk.applied()?;
+                if applied.record.maintenance.is_some() {
+                    return Ok(());
+                }
                 let node = store.get();
                 if genesis
                     && node.database == Some(Volume::Established)
@@ -442,6 +531,14 @@ async fn advance_switch(
     if observed.as_ref().is_none_or(|(prior, _)| *prior != key) {
         *observed = Some((key, tokio::time::Instant::now()));
     }
+    #[cfg(target_os = "linux")]
+    if record.maintenance.is_some()
+        && observed
+            .as_ref()
+            .is_some_and(|(_, since)| since.elapsed() < postgres::LEASE)
+    {
+        return Ok(());
+    }
     let candidate = (record.reports.len() >= record.listed.len().saturating_sub(1))
         .then(|| {
             record.reports.values().find(|candidate| {
@@ -486,6 +583,10 @@ async fn advance_switch(
 }
 
 pub(super) async fn switch(peers: &Arc<Peers>, target: Option<u64>) -> anyhow::Result<()> {
+    switch_inner(peers, target, true).await
+}
+
+async fn switch_inner(peers: &Arc<Peers>, target: Option<u64>, manual: bool) -> anyhow::Result<()> {
     let status = confirmed(peers).await?;
     let record = &status.record;
     ensure!(
@@ -500,6 +601,19 @@ pub(super) async fn switch(peers: &Arc<Peers>, target: Option<u64>) -> anyhow::R
             super::i18n::text("runner.switchInProgress")
         );
         return Ok(());
+    }
+    if let Some(held) = &record.maintenance {
+        ensure!(manual, "{}", super::i18n::text("runner.upgradeBusy"));
+        return submit(
+            peers,
+            &status,
+            Command::EmergencySwitch {
+                epoch: record.epoch,
+                fence: held.fence.clone(),
+                target,
+            },
+        )
+        .await;
     }
     #[cfg(target_os = "linux")]
     if let (Some(target), Some(primary)) = (target, record.active_copy()) {
@@ -611,6 +725,9 @@ async fn change_membership(
     streaming: &BTreeSet<u64>,
     retiring: Option<u64>,
 ) -> anyhow::Result<()> {
+    if applied.record.maintenance.is_some() {
+        return Ok(());
+    }
     let membership = applied.membership.membership();
     let configs = membership.get_joint_config();
     let Some(current) = configs.last() else {
@@ -640,7 +757,7 @@ async fn change_membership(
                 .and_then(Option::as_ref)
                 .is_some_and(|matched| Some(matched) >= applied.membership.log_id().as_ref())
         };
-        if applied.record.protected {
+        if applied.record.requires_lease() {
             let Some((retired, replacement)) =
                 protected_voter_swap(&applied.record, current, &active)
             else {
@@ -735,7 +852,7 @@ pub(super) async fn remove(
     body: RemoveRequest,
 ) -> anyhow::Result<()> {
     let node = store.get();
-    if store.record().protected {
+    if store.record().requires_lease() {
         return remove_protected(store, peers, upstream, &body).await;
     }
     ensure!(
@@ -759,6 +876,11 @@ async fn remove_protected(
     let status = confirmed(peers).await?;
     let record = &status.record;
     ensure!(
+        record.maintenance.is_none(),
+        "{}",
+        text("runner.upgradeBusy")
+    );
+    ensure!(
         record
             .active_copy()
             .is_some_and(|copy| copy.member_id == own_id)
@@ -776,6 +898,8 @@ async fn remove_protected(
         text("clusterRetirementPending")
     );
     if record.retiring.is_none() {
+        #[cfg(target_os = "linux")]
+        let _maintenance = super::upgrade::ordinary(&store.dir)?;
         let replacement =
             if status.voters.contains(&member_id) || record.listed.contains_key(&member_id) {
                 Some(

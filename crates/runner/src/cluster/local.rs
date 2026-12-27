@@ -185,6 +185,8 @@ enum RecoveryCommand {
 enum Action {
     #[cfg(target_os = "linux")]
     UpgradeHost(super::upgrade::Request),
+    #[cfg(target_os = "linux")]
+    UpgradeConsensus(super::upgrade::ConsensusAction),
     Probe,
     Status,
     Resume,
@@ -611,10 +613,22 @@ async fn follow(dir: &Path, store: &Store, logged: bool) -> anyhow::Result<()> {
 /// Every way between two members, from both ends as far as they are known.
 fn show_paths(node: &NodeStatus) {
     println!("成员与互连：");
+    let authority = node.failover.as_ref().map(|status| &status.record);
+    let primary = authority
+        .and_then(|record| record.active_copy())
+        .map(|copy| copy.member_id.to_string());
     for member in &node.members {
-        let role = match member.role {
-            MemberRole::Database => "数据库与服务端",
-            MemberRole::Server => "服务端",
+        let role = if authority.is_some_and(|record| record.requires_lease()) {
+            if primary.as_deref() == Some(member.id.as_str()) {
+                recovery::message("runner.upgradePrimaryLabel")
+            } else {
+                "服务端"
+            }
+        } else {
+            match member.role {
+                MemberRole::Database => "数据库与服务端",
+                MemberRole::Server => "服务端",
+            }
         };
         let online = if member.online { "在线" } else { "离线" };
         println!("  {}（{}，{role}，{online}）", member.name, member.id);
@@ -680,6 +694,14 @@ pub(super) async fn upgrade_host(
     ask_raw(dir, &Action::UpgradeHost(request)).await
 }
 
+#[cfg(target_os = "linux")]
+pub(super) async fn upgrade_consensus(
+    dir: &Path,
+    action: super::upgrade::ConsensusAction,
+) -> anyhow::Result<super::upgrade::Reply> {
+    ask_raw(dir, &Action::UpgradeConsensus(action)).await
+}
+
 #[cfg(unix)]
 async fn ask_raw<T: serde::de::DeserializeOwned>(dir: &Path, action: &Action) -> anyhow::Result<T> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -735,7 +757,7 @@ async fn manage(cluster: &super::Cluster, action: Action) -> anyhow::Result<Opti
     let running = cluster.running.get().context("此主机不是集群节点")?;
     match action {
         #[cfg(target_os = "linux")]
-        Action::UpgradeHost(_) => unreachable!(),
+        Action::UpgradeHost(_) | Action::UpgradeConsensus(_) => unreachable!(),
         Action::Token { minutes } => return running.token(minutes).await.map(Some),
         Action::Remove { id, confirm_lost } => running.remove(&id, confirm_lost).await?,
         Action::Renew { recovery } => running.renew(recovery.as_ref()).await?,
@@ -766,6 +788,20 @@ async fn answer(
     let action = serde_json::from_slice(&request)?;
     #[cfg(target_os = "linux")]
     let action = match action {
+        Action::UpgradeConsensus(action) => {
+            ensure!(
+                stream.peer_cred()?.uid() == 0,
+                "{}",
+                super::upgrade::message("upgradeRoot")
+            );
+            let running = cluster
+                .running
+                .get()
+                .context(super::upgrade::message("upgradeNotReady"))?;
+            let reply = super::upgrade::consensus_action(&running.store, action).await;
+            stream.write_all(&serde_json::to_vec(&reply)?).await?;
+            return Ok(());
+        }
         Action::UpgradeHost(request) => {
             ensure!(
                 stream.peer_cred()?.uid() == 0,
@@ -776,7 +812,8 @@ async fn answer(
                 .running
                 .get()
                 .context(super::upgrade::message("upgradeNotReady"))?;
-            let reply = super::upgrade::receive(&running.store, request).await;
+            let sender = running.store.get().id;
+            let reply = super::upgrade::receive(&running.store, request, &sender).await;
             stream.write_all(&serde_json::to_vec(&reply)?).await?;
             return Ok(());
         }

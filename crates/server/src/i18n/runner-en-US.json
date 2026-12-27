@@ -1,4 +1,6 @@
 {
+  "runner.upgradePrimaryLost": "The primary database is unavailable. If it has failed, switch manually, then resume on the new primary.",
+  "runner.upgradePrimaryLabel": "Primary database host",
   "runner.upgradeStep_prepare": "Check hosts and store the recovery record",
   "runner.upgradeOutcome_continued": "Upgrade complete.",
   "runner.upgradeOutcome_back": "Previous version restored.",
