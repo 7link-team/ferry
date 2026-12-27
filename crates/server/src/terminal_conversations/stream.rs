@@ -122,7 +122,11 @@ async fn cluster_slot(s: &AppState, slot: ViewerSlot, change: LeaseChange) -> Re
         ConnectionTrait,
         sea_query::{Alias, Query},
     };
-    let kv = &s.cluster.as_ref().ok_or_else(unavailable)?.coordination;
+    let kv = s
+        .cluster
+        .as_ref()
+        .ok_or_else(unavailable)?
+        .nats_coordination()?;
     let key = format!("terminal-viewers.{}", slot.host);
     let now = Query::select()
         .expr_as(

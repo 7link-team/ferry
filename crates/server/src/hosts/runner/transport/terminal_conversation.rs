@@ -1214,7 +1214,10 @@ async fn sweep(
     }
 }
 async fn dial(s: &AppState, host: Id, peer: &Live) -> Result<super::Socket> {
-    let session = crate::tokens::secret();
+    let session = match &s.cluster {
+        Some(cluster) => cluster.session_id(crate::tokens::secret),
+        None => crate::tokens::secret(),
+    };
     let open = ferry_protocol::Control::OpenSession {
         session: session.clone(),
         kind: ferry_protocol::SessionKind::TerminalConversation,
@@ -1225,13 +1228,11 @@ async fn dial(s: &AppState, host: Id, peer: &Live) -> Result<super::Socket> {
             host: host.to_string(),
             owner: peer.owner.clone().ok_or_else(cluster::unavailable)?,
         };
-        let socket = cluster.socket(&session, false, &route).await?;
-        cluster.new_session(&session, &route).await?;
+        let pending = cluster.new_session(&session, &route, None).await?;
         peer.control
             .try_send(open)
             .map_err(|_| cluster::unavailable())?;
-        cluster.wait_session(&session).await?;
-        return Ok(socket);
+        return cluster.wait_session(&session, pending).await;
     }
     let (answer, socket) = oneshot::channel();
     super::pending().insert(
@@ -1675,6 +1676,8 @@ mod tests {
             .unwrap();
         };
         let (wire, mut frames) = mpsc::channel(1);
+        let mut request_read = None;
+        let mut terminal_signal = None;
         let (inbox, _messages) = mpsc::channel(1);
         let disconnect = async {
             started.await.unwrap();
@@ -1683,7 +1686,14 @@ mod tests {
         let control = with_terminal_task(
             &peer,
             Some(terminal),
-            read_control(cluster::SocketReader::Forwarded(&mut frames), inbox),
+            read_control(
+                cluster::SocketReader::Forwarded {
+                    receive: &mut frames,
+                    request_read: &mut request_read,
+                    terminal: &mut terminal_signal,
+                },
+                inbox,
+            ),
         );
         let (release_lease, ()) = timeout(Duration::from_secs(5), async {
             tokio::join!(control, disconnect)
@@ -2001,9 +2011,8 @@ mod tests {
             };
             assert_eq!(kind, ferry_protocol::SessionKind::TerminalConversation);
             assert!(b.claim_session(&session, "wrong-host").await.is_err());
-            let route = b.claim_session(&session, &host).await.unwrap();
+            let mut socket = b.claim_session(&session, &host).await.unwrap();
             assert!(a.claim_session(&session, &host).await.is_err());
-            let mut socket = b.socket(&session, true, &route).await.unwrap();
             socket
                 .send(Message::Text("runner-ready".into()))
                 .await
@@ -2479,7 +2488,10 @@ mod tests {
             "supports_agent_worktree": true, "ready": true, "managed": false, "version": "fixture",
             "terminal_v1": true, "installation_id": "install", "registration": "registration"
         })).unwrap());
-        let revision = next.renew(&host, &owner, revision).await.unwrap();
+        let revision = next
+            .renew_owner(&owner_state, &host, &owner, revision)
+            .await
+            .unwrap();
         hosts::Entity::update_many()
             .col_expr(hosts::Column::TerminalFence, Expr::value(11_i64))
             .filter(hosts::Column::Id.eq(row.host_id))
@@ -2501,19 +2513,15 @@ mod tests {
         *terminal.channel.lock().unwrap() = Some(channel.clone());
         let peer = test_peer(terminal, control, Some(owner.clone()));
         live().insert(host.clone(), peer);
-        next.coordination
-            .delete(format!("node.{}", next.node))
-            .await
-            .unwrap();
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let serving = tokio::spawn(next.clone().serve(owner_state, stopped));
         timeout(Duration::from_secs(5), async {
-            while !next.node_alive(&next.node).await.unwrap() {
-                tokio::task::yield_now().await;
+            while !next.confirmed_within(Duration::from_secs(15)) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
         .await
-        .unwrap();
+        .expect("the RPC server has acknowledged its heartbeat");
         let fake_runner = async {
             while let Some((text, _)) = viewer_rx.recv().await {
                 let Outgoing::Conversation { frame, .. } = decode_page(&text).unwrap() else {

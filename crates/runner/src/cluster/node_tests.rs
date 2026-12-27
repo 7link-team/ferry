@@ -528,10 +528,21 @@ async fn a_joined_host_takes_files_before_it_takes_work() {
     assert_eq!(role.env["FERRY_CLUSTER_LINK"].0, "/run/ferry-database");
     assert_eq!(role.env["FERRY_CLUSTER_MEMBER"].0, "2");
     assert_eq!(role.env["FERRY_ARTIFACT_STORE"].0, "cluster");
-    // The master key and nothing the first host keeps to itself.
-    let files: Vec<_> = role.files.iter().map(|file| file.path.as_str()).collect();
-    assert_eq!(files, ["/etc/ferry/master.key"]);
+    let files: Vec<_> = role
+        .files
+        .iter()
+        .map(|file| (file.path.as_str(), file.mode))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            ("/etc/ferry/master.key", 0o600),
+            ("/etc/ferry/local-operator-token", 0o400)
+        ]
+    );
+    assert_eq!(role.env["FERRY_LOCAL_OPERATOR_TOKEN_FILE"].0, files[1].0);
     assert!(!role.env.contains_key("FERRY_SETUP_TOKEN_FILE"));
+    assert!(!role.env.contains_key("FERRY_HOST_TOKEN_FILE"));
     assert!(
         role.env["FERRY_DATABASE_URL"]
             .0
@@ -544,7 +555,16 @@ async fn a_joined_host_takes_files_before_it_takes_work() {
     assert_eq!(role.env["FERRY_CLUSTER_LINK"].0, "/run/ferry-database");
     assert_eq!(role.env["FERRY_CLUSTER_MEMBER"].0, "2");
     assert_eq!(role.env["FERRY_ARTIFACT_STORE"].0, "cluster");
-    assert!(role.files.is_empty() && !role.env.contains_key("FERRY_HOST_TOKEN_FILE"));
+    assert_eq!(
+        role.files
+            .iter()
+            .map(|file| (file.path.as_str(), file.mode))
+            .collect::<Vec<_>>(),
+        files
+    );
+    assert_eq!(role.env["FERRY_LOCAL_OPERATOR_TOKEN_FILE"].0, files[1].0);
+    assert!(!role.env.contains_key("FERRY_SETUP_TOKEN_FILE"));
+    assert!(!role.env.contains_key("FERRY_HOST_TOKEN_FILE"));
     assert!(matches!(&role.ready, Ready::Http { path, .. } if path == "/api/ready"));
 }
 

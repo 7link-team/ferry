@@ -81,17 +81,20 @@ fn default_service_resolution_preserves_legacy_identity_and_prefers_new_installa
 #[test]
 fn cluster_commands_need_the_running_service_but_status_reads_without_it() {
     let state = tempfile::tempdir().unwrap();
-    let run = |action: &str| {
+    let run = |action: &str, flags: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_ferry-runner"))
             .args(["cluster", action, "--state-dir"])
             .arg(state.path())
+            .args(flags)
             .output()
             .unwrap()
     };
-    let status = run("status");
+    assert!(run("status", &[]).status.success());
+    let status = run("status", &["--json"]);
     assert!(status.status.success());
-    assert!(String::from_utf8_lossy(&status.stdout).contains(r#""generation": 0"#));
+    let status: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["generation"].as_u64(), Some(0));
     for action in ["resume", "rollback"] {
-        assert!(!run(action).status.success(), "{action}");
+        assert!(!run(action, &[]).status.success(), "{action}");
     }
 }

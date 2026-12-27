@@ -1497,14 +1497,22 @@
   {
     "path": "/conversations",
     "method": "GET",
-    "handler": "list",
+    "handler": "list_route",
     "source": "crates/server/src/conversations.rs",
-    "signature": "async fn list(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(raw): Query<HashMap<String, String>>,\n) -> Result<Json<Value>>",
+    "signature": "async fn list_route(\n    State(s): State<AppState>,\n    scope: Scope,\n    Query(mut raw): Query<HashMap<String, String>>,\n    request: axum::extract::Request,\n) -> Result<axum::response::Response>",
     "definitions": [],
     "permission_checks": [
-      "conversations.read"
+      "conversations.read",
+      "conversations.update"
     ],
-    "permission": "conversations.read"
+    "documentation": "The list as every caller gets it; with `terminal_v=1` an entitled browser\nsession also sees its own terminal conversations.",
+    "permission": "conversations.read",
+    "query": [
+      {
+        "name": "terminal_v",
+        "kind": "param"
+      }
+    ]
   },
   {
     "path": "/conversations",
@@ -1891,17 +1899,21 @@
   {
     "path": "/conversations/{id}/live",
     "method": "GET",
-    "handler": "runs::live",
+    "handler": "runs::live_route",
     "source": "crates/server/src/conversations.rs",
-    "signature": "async fn live(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Query(query): Query<LiveQuery>,\n) -> Result<Json<Value>>",
+    "signature": "async fn live_route(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path(path): Path<(String, Id)>,\n    Query(query): Query<LiveQuery>,\n    Query(output): Query<OutputQuery>,\n    headers: HeaderMap,\n    credential: Option<Extension<StreamCredential>>,\n) -> Result<Response>",
     "definitions": [
-      "struct LiveQuery {\n    #[serde(default)]\n    pub(super) after: i64,\n}"
+      "struct LiveQuery {\n    #[serde(default)]\n    pub(super) after: i64,\n}",
+      "struct OutputQuery {\n    output: Option<String>,\n}"
     ],
     "permission_checks": [],
-    "documentation": "Active nodes and their ancestors, the newest events and a revision.",
     "query": [
       {
         "name": "after",
+        "kind": "param"
+      },
+      {
+        "name": "output",
         "kind": "param"
       }
     ]
@@ -1950,7 +1962,7 @@
     "source": "crates/server/src/conversations/groups.rs",
     "signature": "async fn send_message(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<MessageBody>,\n) -> Result<(StatusCode, Json<Value>)>",
     "definitions": [
-      "struct MessageBody {\n    prompt: String,\n    client_id: String,\n    #[serde(default)]\n    attachments: Vec<Attachment>,\n    #[serde(default)]\n    targets: Vec<Id>,\n    #[serde(default)]\n    reply_to: Option<Id>,\n    #[serde(default)]\n    mentions: Vec<Id>,\n    /// Room Agent row ids; preferred over `targets` (Agent definition ids).\n    #[serde(default)]\n    agents: Vec<Id>,\n    /// Posts the message into one of the room's threads.\n    #[serde(default)]\n    thread_id: Option<Id>,\n}"
+      "struct MessageBody {\n    #[serde(default)]\n    draft_version: Option<i64>,\n    prompt: String,\n    client_id: String,\n    #[serde(default)]\n    attachments: Vec<Attachment>,\n    #[serde(default)]\n    targets: Vec<Id>,\n    #[serde(default)]\n    reply_to: Option<Id>,\n    #[serde(default)]\n    mentions: Vec<Id>,\n    /// Room Agent row ids; preferred over `targets` (Agent definition ids).\n    #[serde(default)]\n    agents: Vec<Id>,\n    /// Posts the message into one of the room's threads.\n    #[serde(default)]\n    thread_id: Option<Id>,\n}"
     ],
     "permission_checks": [
       "conversations.run"
@@ -2119,7 +2131,7 @@
     "source": "crates/server/src/conversations.rs",
     "signature": "async fn send_human(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<Send>,\n) -> Result<(StatusCode, Json<Value>)>",
     "definitions": [
-      "struct Send {\n    prompt: String,\n    client_id: String,\n    #[serde(default)]\n    attachments: Vec<Attachment>,\n    #[serde(default)]\n    reply_to: Option<Id>,\n}",
+      "struct Send {\n    #[serde(default)]\n    draft_version: Option<i64>,\n    prompt: String,\n    client_id: String,\n    #[serde(default)]\n    attachments: Vec<Attachment>,\n    #[serde(default)]\n    reply_to: Option<Id>,\n}",
       "struct Attachment {\n    name: String,\n    #[serde(default)]\n    text: String,\n    #[serde(default, skip_serializing_if = \"Option::is_none\")]\n    pub(crate) file_id: Option<Id>,\n    #[serde(default, skip_serializing_if = \"String::is_empty\")]\n    mime: String,\n    #[serde(default, skip_serializing_if = \"is_zero\")]\n    size: u64,\n}"
     ],
     "permission_checks": [
@@ -2228,7 +2240,7 @@
     "source": "crates/server/src/conversations.rs",
     "signature": "async fn create(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id, turn)): Path<(String, Id, Id)>,\n    Json(body): Json<Body>,\n) -> Result<(StatusCode, Json<Value>)>",
     "definitions": [
-      "struct Body {\n    text: String,\n}"
+      "struct Body {\n    text: String,\n    #[serde(default)]\n    client_id: Option<String>,\n    #[serde(default)]\n    draft_version: Option<i64>,\n}"
     ],
     "permission_checks": [
       "conversations.run"
@@ -4865,7 +4877,7 @@
     "method": "POST",
     "handler": "hosts::remote::execute_command",
     "source": "crates/server/src/main.rs",
-    "signature": "async fn execute_command(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<CommandRequest>,\n) -> Result<Json<Value>>",
+    "signature": "async fn execute_command(\n    State(s): State<AppState>,\n    scope: Scope,\n    credential: Option<axum::Extension<crate::accounts::workspace::StreamCredential>>,\n    Path((_, id)): Path<(String, Id)>,\n    Json(body): Json<CommandRequest>,\n) -> Result<Json<Value>>",
     "definitions": [
       "struct CommandRequest {\n    command: String,\n    timeout_seconds: u64,\n}"
     ],
@@ -4999,7 +5011,7 @@
     "method": "GET",
     "handler": "hosts::remote::download",
     "source": "crates/server/src/main.rs",
-    "signature": "async fn download(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, String)>,\n    Query(query): Query<PathQuery>,\n) -> Result<Response>",
+    "signature": "async fn download(\n    State(s): State<AppState>,\n    scope: Scope,\n    credential: Option<axum::Extension<crate::accounts::workspace::StreamCredential>>,\n    Path((_, id)): Path<(String, String)>,\n    Query(query): Query<PathQuery>,\n) -> Result<Response>",
     "definitions": [
       "struct PathQuery {\n    path: String,\n    #[serde(default)]\n    show_hidden: bool,\n}"
     ],
@@ -5022,7 +5034,7 @@
     "method": "PUT",
     "handler": "hosts::remote::upload",
     "source": "crates/server/src/main.rs",
-    "signature": "async fn upload(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, String)>,\n    Query(query): Query<PathQuery>,\n    body: Body,\n) -> Result<StatusCode>",
+    "signature": "async fn upload(\n    State(s): State<AppState>,\n    scope: Scope,\n    credential: Option<axum::Extension<crate::accounts::workspace::StreamCredential>>,\n    Path((_, id)): Path<(String, String)>,\n    Query(query): Query<PathQuery>,\n    body: Body,\n) -> Result<StatusCode>",
     "definitions": [
       "struct PathQuery {\n    path: String,\n    #[serde(default)]\n    show_hidden: bool,\n}"
     ],
@@ -5122,7 +5134,7 @@
     "method": "GET",
     "handler": "hosts::remote::terminal",
     "source": "crates/server/src/main.rs",
-    "signature": "async fn terminal(\n    State(s): State<AppState>,\n    scope: Scope,\n    Path((_, id)): Path<(String, String)>,\n    Query(raw): Query<HashMap<String, String>>,\n    upgrade: WebSocketUpgrade,\n) -> Result<Response>",
+    "signature": "async fn terminal(\n    State(s): State<AppState>,\n    scope: Scope,\n    credential: Option<axum::Extension<crate::accounts::workspace::StreamCredential>>,\n    Path((_, id)): Path<(String, String)>,\n    Query(raw): Query<HashMap<String, String>>,\n    upgrade: WebSocketUpgrade,\n) -> Result<Response>",
     "definitions": [],
     "permission_checks": [
       "hosts.terminal"

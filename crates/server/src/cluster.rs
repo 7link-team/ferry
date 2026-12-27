@@ -185,7 +185,7 @@ pub struct RunnerInfo {
     pub supports_claude_background: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_agent_live_output: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub terminal_v1: bool,
     #[serde(default)]
     pub supports_agent_reconnect: bool,
@@ -282,6 +282,13 @@ impl Cluster {
         settings: nats::Settings<'_>,
     ) -> anyhow::Result<Arc<Self>> {
         broker::Broker::connect(url, prefix, replicas, db, settings).await
+    }
+
+    pub(crate) fn nats_coordination(&self) -> Result<&async_nats::jetstream::kv::Store> {
+        match &self.transport {
+            Transport::Nats(broker) => Ok(&broker.coordination),
+            Transport::Direct(_) => Err(unavailable()),
+        }
     }
 
     #[cfg(test)]

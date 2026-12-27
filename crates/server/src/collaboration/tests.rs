@@ -998,7 +998,8 @@ async fn read(s: &AppState, id: Id) -> Value {
 
 #[tokio::test]
 async fn unsharing_stops_a_work_item_agent_turn() {
-    use sea_orm::TransactionTrait;
+    use crate::entities::{ai_chat_agents, ai_chat_turns};
+    use sea_orm::{ActiveModelTrait, IntoActiveModel, Set, TransactionTrait};
     let (dir, s) = setup().await;
     let agent = test_agent(&s, dir.path()).await;
     let item = create_item(&s, admin(1), json!({
@@ -1008,6 +1009,23 @@ async fn unsharing_stops_a_work_item_agent_turn() {
     let started = execute_as(&s, admin(1), id, "").await.unwrap();
     let room: Id = serde_json::from_value(started["conversation_id"].clone()).unwrap();
     let turn = turns_of(&s, room.into()).await.pop().unwrap();
+    // Claiming only takes the turn lease. Record the placement a Runner launch would save.
+    let link = ai_chat_turns::Entity::find_by_id(turn.id)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let placed = ai_chat_agents::Entity::find_by_id(link.chat_agent_id)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut config: crate::conversations::Configuration =
+        serde_json::from_str(&placed.config).unwrap();
+    config.host_id = 1.into();
+    let mut placed = placed.into_active_model();
+    placed.config = Set(serde_json::to_string(&config).unwrap());
+    placed.update(&s.db).await.unwrap();
     let (running, _, _) = crate::conversations::run::claim(&s, turn.id.into())
         .await
         .unwrap()

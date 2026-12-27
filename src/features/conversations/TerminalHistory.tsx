@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { api, ApiError } from "../../shared/api/api";
 import { queryString } from "../../shared/api/resource";
+import { AutoForm } from "../../shared/forms/auto-form";
 import { currentLocale } from "../../shared/i18n/locale";
 import { formatDate, useWorkspaceTimezone } from "../../shared/timezone";
 import { IdentityAvatar } from "../../shared/ui/identity-avatar";
@@ -217,7 +218,7 @@ export function TerminalHistory({ endpoint, active, revision, waiting, agentId, 
                     {formatDate(date, timezone, "time", currentLocale(), { hour: "2-digit", minute: "2-digit" })}
                   </time>}
                 </div>}
-                {editing === block.key && block.send?.status === "queued" ? <form onSubmit={event => {
+                {editing === block.key && block.send?.status === "queued" ? <AutoForm onSubmit={event => {
                   event.preventDefault();
                   const body = new FormData(event.currentTarget).get("message");
                   if (typeof body !== "string" || !body.trim() || body.trimStart().startsWith("/")) return;
@@ -227,7 +228,7 @@ export function TerminalHistory({ endpoint, active, revision, waiting, agentId, 
                   <textarea name="message" aria-label={t("terminalChatEdit")} defaultValue={block.body} />
                   <Button type="submit" className="min-h-11">{t("terminalChatSave")}</Button>
                   <Button type="button" className="min-h-11" onClick={() => setEditing(undefined)}>{t("terminalChatCancel")}</Button>
-                </form> : own ? <CollapsibleMessage><p className="whitespace-pre-wrap break-words text-sm leading-relaxed">{block.body}</p></CollapsibleMessage>
+                </AutoForm> : own ? <CollapsibleMessage><p className="whitespace-pre-wrap break-words text-sm leading-relaxed">{block.body}</p></CollapsibleMessage>
                   : <ConversationMessage endpoint={endpoint} streaming={false}>{block.body}</ConversationMessage>}
                 {block.send && <span className="mt-1 text-end text-xs text-muted-foreground" role="status">
                   {t(block.send.status === "sending" ? "terminalChatSending" : block.send.status === "sent"

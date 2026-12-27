@@ -912,6 +912,7 @@ async fn list_route(
     Query(mut raw): Query<HashMap<String, String>>,
     request: axum::extract::Request,
 ) -> Result<axum::response::Response> {
+    scope.require("conversations.read")?;
     use crate::terminal_conversations::{self, api::Caller};
     use axum::extract::FromRequestParts;
     use axum::response::IntoResponse;
@@ -984,7 +985,6 @@ async fn list_rows(
     caller: Option<&crate::terminal_conversations::api::Caller>,
 ) -> Result<Json<Value>> {
     use crate::terminal_conversations;
-    scope.require("conversations.read")?;
     let spec = crate::resources::resource::Spec {
         search: &["title"],
         filters: &["state", "agent_id"],
@@ -1091,6 +1091,7 @@ async fn list(
     scope: Scope,
     Query(raw): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>> {
+    scope.require("conversations.read")?;
     list_rows(&s.db, &scope, &raw, None).await
 }
 /// Each conversation's latest message for list previews, like messaging apps:

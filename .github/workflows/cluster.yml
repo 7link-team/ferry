@@ -156,7 +156,7 @@ jobs:
         run: >-
           python3 .github/scripts/annotate-failures.py --run
           sudo env "PATH=$PATH" "CARGO_HOME=$HOME/.cargo" "RUSTUP_HOME=$HOME/.rustup"
-          node e2e/cluster/test-upgrade.mjs
+          node e2e/cluster/test-cluster-upgrade.mjs
 
   compose-import:
     name: Import a production Compose deployment

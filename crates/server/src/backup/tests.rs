@@ -195,14 +195,16 @@ fn space_budget_cannot_double_count_one_filesystem() {
     let path = tempfile::tempdir().unwrap();
     let available = fs2::available_space(path.path()).unwrap();
     assert!(available > 0);
+    // Leave room for unrelated writes and deletions between the free-space queries.
+    let request = available - available / 4;
+    assert!(space(&[(path.path(), request)]).is_ok());
     assert!(
         space(&[
-            (path.path(), available / 2 + 1),
-            (&path.path().join("second"), available / 2 + 1)
+            (path.path(), request),
+            (&path.path().join("second"), request)
         ])
         .is_err()
     );
-    assert!(space(&[(path.path(), 1)]).is_ok());
 }
 
 #[tokio::test]

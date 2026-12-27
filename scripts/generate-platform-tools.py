@@ -170,6 +170,10 @@ for file in source.rglob('*.rs'):
             operations[(route,method)]={'path':route,'method':method.upper(),'handler':handler,'source':str(file.relative_to(root)).replace('\\','/'),**contract(handler,file)}
 # Only a person may vouch for a host's identity; the handler refuses Agents too.
 operations.pop(('/nodes/{id}/host-key','put'),None)
+# Drafts and send receipts belong to the conversation composer.
+operations.pop(('/conversations/{id}/draft','get'),None)
+operations.pop(('/conversations/{id}/draft','put'),None)
+operations.pop(('/conversations/{id}/send-receipts/{client}','get'),None)
 # Server-sent event streams stay open for minutes; they are for browsers, not Agent calls.
 operations={key:value for key,value in operations.items() if 'Sse<' not in value.get('signature','')}
 # These handlers require a real account session and refuse DelegatedScope.

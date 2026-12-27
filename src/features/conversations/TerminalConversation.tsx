@@ -3,6 +3,7 @@ import { AlertDialog } from "radix-ui";
 import { Ellipsis } from "lucide-react";
 import { api, ApiError, errorText } from "../../shared/api/api";
 import { base, listResource, queryString } from "../../shared/api/resource";
+import { AutoForm } from "../../shared/forms/auto-form";
 import { Button } from "../../shared/ui/button";
 import { Input } from "../../shared/ui/input";
 import { InlineAlert } from "../../shared/ui/inline-alert";
@@ -296,7 +297,7 @@ export function NewTerminalConversation({ workspace, saved, cancel }: {
     candidate?.suitable ? "terminalHostSuitable" : "terminalUnavailable");
   const targetDescription = target && [target.name, agent && agentModel(agent), hostStatus(target),
     t(target.suitable ? "terminalHostSuitable" : "terminalUnavailable")].filter(Boolean).join(" · ");
-  return <form className="grid gap-3 pb-4" onSubmit={event => void submit(event)}>
+  return <AutoForm className="grid gap-3 pb-4" onSubmit={submit}>
     {error && <InlineAlert>{error}</InlineAlert>}
     <label htmlFor="terminal-agent">{t("terminalAgent")}</label>
     <Input id="terminal-agent" list="terminal-agents" className="min-h-11" autoComplete="off" disabled={busy}
@@ -336,7 +337,7 @@ export function NewTerminalConversation({ workspace, saved, cancel }: {
       <Button type="button" variant="outline" className="min-h-11" onClick={cancel}>{t("terminalCancel")}</Button>
       <Button type="submit" className="min-h-11" disabled={!allowed || busy || !directory.trim() || !title.trim()}>{t("terminalCreate")}</Button>
     </div>
-  </form>;
+  </AutoForm>;
 }
 
 async function checkedHost(workspace: string, agent: string, signal: AbortSignal) {

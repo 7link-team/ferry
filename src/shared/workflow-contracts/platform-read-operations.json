@@ -646,7 +646,13 @@
   },
   {
     "path": "/conversations",
-    "permission": "conversations.read"
+    "permission": "conversations.read",
+    "query": [
+      {
+        "name": "terminal_v",
+        "kind": "param"
+      }
+    ]
   },
   {
     "path": "/conversations/{id}"
@@ -698,6 +704,10 @@
     "query": [
       {
         "name": "after",
+        "kind": "param"
+      },
+      {
+        "name": "output",
         "kind": "param"
       }
     ]

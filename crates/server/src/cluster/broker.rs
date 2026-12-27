@@ -1,7 +1,7 @@
 //! JetStream ownership and Core NATS inter-server messaging.
 use super::{
-    Cluster, Forwarded, Owner, OwnershipRevision, Request, SessionRoute, Socket, Transport,
-    diagnostic, nats, replicas, unavailable,
+    Cluster, Forwarded, Owner, OwnershipRevision, Request, SessionRoute, Socket, SocketSend,
+    Transport, diagnostic, nats, replicas, unavailable,
 };
 use crate::{
     error::{ApiError, Result},
@@ -1607,6 +1607,8 @@ mod tests {
             effort: None,
             native_questions: false,
             claude_background: None,
+            live_output: false,
+            live_output_secrets: Default::default(),
         };
         let payload=r#"{"resource_policy":POLICY,"binding":null,"runtime":"codex","cwd":"/project","prompt":"hello","model":null,"native_session_id":null,"permission":"on_request","timeout_seconds":60,"platform_tools":false}"#.replace("POLICY",policy);
         assert_eq!(
