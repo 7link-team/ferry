@@ -10,7 +10,7 @@ use super::{
     entry::{self, Upstream},
     host::{Docker, Host},
     journal::{self, Volume},
-    members,
+    link, members,
 };
 use anyhow::{Context, bail, ensure};
 use clap::Args;
@@ -683,8 +683,12 @@ pub(super) fn start(
         (upstream, Source::Elsewhere(peers.clone()))
     };
     let upstream = Arc::new(upstream);
+    let links = Arc::new(link::Links::default());
     #[cfg(unix)]
-    database::listen(sockets, source)?;
+    {
+        database::listen(sockets, source)?;
+        link::listen(sockets, links.clone(), peers.clone())?;
+    }
     #[cfg(not(unix))]
     drop(source);
     let looking = if own {
@@ -712,6 +716,7 @@ pub(super) fn start(
         store: store.clone(),
         server: upstream.clone(),
         database: open,
+        links,
     });
     let port = node.arguments.cluster_port;
     tokio::spawn(listen(node.binds, port, channel_health, move |listener| {

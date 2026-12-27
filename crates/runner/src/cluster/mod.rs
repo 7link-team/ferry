@@ -11,6 +11,7 @@ mod executor;
 mod host;
 mod join;
 mod journal;
+mod link;
 pub(crate) mod local;
 mod members;
 mod node;

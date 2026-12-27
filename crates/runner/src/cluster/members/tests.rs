@@ -1,6 +1,7 @@
 use super::*;
 use crate::cluster::{
     channel::{self, Offer, Purpose},
+    link::Links,
     node_tests::node,
 };
 use axum::{Json, Router, routing::post};
@@ -18,22 +19,23 @@ const TICK: Duration = Duration::from_millis(1);
 
 /// Several hosts on this one, each with its cluster port, and a database
 /// that sends everything back.
-struct Lab {
+pub(in crate::cluster) struct Lab {
     authority: Authority,
-    members: Members,
-    hosts: Vec<Host>,
+    pub(in crate::cluster) members: Members,
+    pub(in crate::cluster) hosts: Vec<Host>,
 }
 
-struct Host {
+pub(in crate::cluster) struct Host {
     _dir: tempfile::TempDir,
-    store: Arc<Store>,
-    peers: Arc<Peers>,
+    pub(in crate::cluster) store: Arc<Store>,
+    pub(in crate::cluster) peers: Arc<Peers>,
+    pub(in crate::cluster) links: Arc<Links>,
     listener: Option<TcpListener>,
     serving: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Lab {
-    async fn new(count: usize) -> Self {
+    pub(in crate::cluster) async fn new(count: usize) -> Self {
         let authority = create_authority("c-1").unwrap();
         let mut lab = Self {
             authority,
@@ -75,6 +77,7 @@ impl Lab {
         self.hosts.push(Host {
             _dir: dir,
             peers: Peers::new(store.clone()),
+            links: Arc::default(),
             store,
             listener: Some(listener),
             serving: None,
@@ -97,6 +100,7 @@ impl Host {
             store: self.store.clone(),
             server: Arc::new(Upstream::fixed(database, &self.store)),
             database: open,
+            links: self.links.clone(),
         };
         let listener = self.listener.take().unwrap();
         self.serving = Some(tokio::spawn(async move {

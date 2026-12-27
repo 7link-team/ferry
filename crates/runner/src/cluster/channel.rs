@@ -6,7 +6,7 @@
 use super::{
     database::{self, Gate},
     entry::Upstream,
-    join,
+    join, link,
     node::Store,
 };
 use anyhow::{Context, anyhow, bail, ensure};
@@ -63,18 +63,21 @@ pub(super) enum Purpose {
     /// To the server that does the work.
     Server,
     Database,
+    /// Between two servers, also of hosts without a database.
+    Link,
     /// Whether this way works at all.
     Check,
 }
 
 impl Purpose {
-    pub(super) const MEMBERS: [Self; 3] = [Self::Server, Self::Database, Self::Check];
+    pub(super) const MEMBERS: [Self; 4] = [Self::Server, Self::Database, Self::Check, Self::Link];
 
     pub(super) fn name(self) -> &'static [u8] {
         match self {
             Self::Enroll => b"ferry-enroll",
             Self::Server => b"ferry-server",
             Self::Database => b"ferry-database",
+            Self::Link => b"ferry-link",
             Self::Check => b"ferry-check",
         }
     }
@@ -87,6 +90,7 @@ pub(super) struct Offer {
     pub(super) server: Arc<Upstream>,
     /// This host's own database; never opens if there is none.
     pub(super) database: Gate,
+    pub(super) links: Arc<link::Links>,
 }
 
 pub(super) async fn serve(listener: TcpListener, offer: Arc<Offer>) -> anyhow::Result<Infallible> {
@@ -150,6 +154,20 @@ async fn answer(
         stream.shutdown().await?;
         return Ok(());
     }
+    if purpose == Purpose::Link {
+        let member = match member {
+            Ok(member) if member != offer.store.get().id => member,
+            Ok(_) => return link::refuse(&mut stream, "不能连接本机").await,
+            Err(error) => return link::refuse(&mut stream, &error.to_string()).await,
+        };
+        return tokio::select! {
+            biased;
+            () = removed(&mut members, &member, Some(&shown)) => {
+                bail!("成员 {member} 已被移出集群或证书已被停用，连接断开")
+            }
+            result = offer.links.answer(stream, &member) => result,
+        };
+    }
     let member = member?;
     let own = offer.store.get().role == MemberRole::Database;
     let working = async {
@@ -167,7 +185,7 @@ async fn answer(
                 Ok(())
             }
             Purpose::Database => database::relay(stream, offer.database.clone()).await,
-            Purpose::Enroll => unreachable!("answered above"),
+            Purpose::Enroll | Purpose::Link => unreachable!("answered above"),
         }
     };
     let removed = async {
@@ -194,6 +212,26 @@ fn denied(shown: &CertificateDer<'_>, members: &Members) -> bool {
     serial(shown).is_none_or(|number| members.denied.contains(&number))
 }
 
+pub(super) async fn removed(
+    members: &mut watch::Receiver<Arc<Members>>,
+    id: &str,
+    shown: Option<&CertificateDer<'_>>,
+) {
+    loop {
+        let listed = {
+            let members = members.borrow_and_update();
+            members.active.iter().any(|member| member.id == id)
+                && shown.is_none_or(|cert| !denied(cert, &members))
+        };
+        if !listed {
+            return;
+        }
+        if members.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
 /// Which member this is. The certificate is known to be the cluster's; that
 /// alone does not make anybody a member still.
 fn identify(shown: &CertificateDer<'_>, members: &Members) -> anyhow::Result<String> {
@@ -216,7 +254,7 @@ pub(super) struct Peers {
     removed: AtomicBool,
 }
 
-type Stream = client::TlsStream<TcpStream>;
+pub(super) type Stream = client::TlsStream<TcpStream>;
 
 impl Peers {
     pub(super) fn new(store: Arc<Store>) -> Arc<Self> {
@@ -230,6 +268,10 @@ impl Peers {
 
     pub(super) fn paths(&self) -> watch::Receiver<Vec<Path>> {
         self.found.subscribe()
+    }
+
+    pub(super) fn store(&self) -> &Store {
+        &self.store
     }
 
     /// Whether another member has said that this host is none any more.

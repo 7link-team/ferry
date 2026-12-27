@@ -203,4 +203,4 @@ fn reach_database(store: &Store, peers: &Peers) -> Health {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

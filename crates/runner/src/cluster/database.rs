@@ -323,20 +323,7 @@ impl Source {
 /// rather than a port: no other container and no firewall comes in between.
 #[cfg(unix)]
 pub(super) fn listen(directory: &std::path::Path, source: Source) -> anyhow::Result<()> {
-    use std::os::unix::fs::{PermissionsExt, chown};
-    let own = |path: &std::path::Path, mode| -> anyhow::Result<()> {
-        chown(path, Some(0), Some(super::node::FERRY_USER))?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
-        Ok(())
-    };
-    own(directory, 0o750)?;
-    let path = directory.join(SOCKET);
-    match std::fs::remove_file(&path) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
-        _ => {}
-    }
-    let listener = tokio::net::UnixListener::bind(&path).context("无法创建数据库套接字")?;
-    own(&path, 0o660)?;
+    let listener = bind_socket(directory, SOCKET).context("无法创建数据库套接字")?;
     tokio::spawn(async move {
         loop {
             match listener.accept().await {
@@ -356,4 +343,26 @@ pub(super) fn listen(directory: &std::path::Path, source: Source) -> anyhow::Res
         }
     });
     Ok(())
+}
+
+#[cfg(unix)]
+pub(super) fn bind_socket(
+    directory: &std::path::Path,
+    name: &str,
+) -> anyhow::Result<tokio::net::UnixListener> {
+    use std::os::unix::fs::{PermissionsExt, chown};
+    let own = |path: &std::path::Path, mode| -> anyhow::Result<()> {
+        chown(path, Some(0), Some(super::node::FERRY_USER))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+        Ok(())
+    };
+    own(directory, 0o750)?;
+    let path = directory.join(name);
+    match std::fs::remove_file(&path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
+    let listener = tokio::net::UnixListener::bind(&path)?;
+    own(&path, 0o660)?;
+    Ok(listener)
 }
