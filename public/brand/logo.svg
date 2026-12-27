@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Master artwork: a ship whose sail is half brain, half circuit. See README.md for the exports. -->
+  <defs><clipPath id="tile"><rect width="1024" height="1024" rx="232"/></clipPath></defs>
+  <g clip-path="url(#tile)">
+    <rect width="1024" height="1024" fill="#ffd440"/>
+    <rect id="frame" width="1024" height="1024" rx="232" fill="none" stroke="#141210" stroke-width="52"/>
+    <g transform="translate(512 512) scale(.86) translate(-530 -504)" stroke="#141210" stroke-width="30" stroke-linejoin="round" stroke-linecap="round" paint-order="stroke">
+      <g transform="translate(24 26)" fill="#141210"><path d="M492 172V638C492 648 484 656 474 656H318C258 656 212 612 216 556C218 532 226 512 242 496C220 442 248 380 304 362C300 306 340 252 396 244C412 210 444 178 476 160C485 155 492 161 492 172Z"/><path d="M528 154C528 142 540 136 550 143C692 242 794 406 818 610C821 638 804 656 778 656H546C536 656 528 648 528 638Z"/><path d="M150 700C300 742 640 752 884 640C892 636 897 645 891 652C808 762 716 822 590 822H420C316 822 226 780 144 710C138 704 142 698 150 700Z"/></g>
+      <path d="M492 172V638C492 648 484 656 474 656H318C258 656 212 612 216 556C218 532 226 512 242 496C220 442 248 380 304 362C300 306 340 252 396 244C412 210 444 178 476 160C485 155 492 161 492 172Z" fill="#fff1cf"/>
+      <path d="M528 154C528 142 540 136 550 143C692 242 794 406 818 610C821 638 804 656 778 656H546C536 656 528 648 528 638Z" fill="#ff8fc7"/>
+      <path d="M150 700C300 742 640 752 884 640C892 636 897 645 891 652C808 762 716 822 590 822H420C316 822 226 780 144 710C138 704 142 698 150 700Z" fill="#54d6c9"/>
+      <path d="M500 470C440 408 352 428 334 504M520 466H646" fill="none" stroke-width="26"/>
+      <circle cx="664" cy="466" r="33" fill="#141210" stroke="none"/>
+    </g>
+  </g>
+</svg>

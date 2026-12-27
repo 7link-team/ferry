@@ -45,7 +45,7 @@ if (args[0] === '--sync') {
   const temporary = mkdtempSync(join(tmpdir(), 'native-brand-icons-'));
   try {
     const result = spawnSync(process.execPath, [require.resolve('@tauri-apps/cli/tauri.js'), 'icon',
-      join(root, 'public/brand/logo.png'), '--output', temporary, '--ios-color', '#ffffff'],
+      join(root, 'public/brand/logo.png'), '--output', temporary, '--ios-color', '#ffd440'],
     { cwd: root, windowsHide: true, encoding: 'utf8' });
     if (result.status !== 0) throw new Error(result.stderr || result.stdout || result.error?.message);
     normalizeNativeIconImages(temporary, readFileSync(join(root, 'public/brand/logo.png')));
