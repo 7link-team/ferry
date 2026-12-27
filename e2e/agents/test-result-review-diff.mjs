@@ -309,7 +309,7 @@ async function run(source, base) {
       assert.equal(offline.error, 'The worktree host is offline. Reconnect it to load a new review version.');
     });
     await verify('Delete the conversation and its review', async () => {
-      // The work is protected: the worktree goes first, and its branch only by the person's own hand.
+      // The work is protected: the worktree goes first, by the person's own hand, and its branch stays.
       await request(conversation, 'DELETE', undefined, 409);
       await startRunner();
       await wait('Runner back online', async () => (await read(`${root}/nodes/${host.id}`)).state === 'online', 15000);
@@ -331,10 +331,10 @@ async function run(source, base) {
       const kept = gitAt(source)('worktree', 'list', '--porcelain', '-z').split('\0\0')
         .find(field => field.split('\0').includes(`branch refs/heads/${tree.branch}`)).split('\0')[0].slice('worktree '.length);
       gitAt(source)('worktree', 'remove', '--force', kept);
-      gitAt(source)('branch', '-qD', tree.branch);
       await change('', 'DELETE', undefined, { recheck_only: true });
       await settled('worktree to be removed', 'removed');
       await request(conversation, 'DELETE');
+      assert.equal(gitAt(source)('rev-parse', tree.branch), recycled.head_oid);
       await read(review, 'GET', undefined, 404);
       await read(`${review}/revisions/1`, 'GET', undefined, 404);
       assert.equal(Number(db.prepare('SELECT count(*) AS n FROM result_reviews WHERE id = CAST(? AS INTEGER)')
