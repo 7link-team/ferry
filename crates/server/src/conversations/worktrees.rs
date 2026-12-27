@@ -272,6 +272,7 @@ async fn settings(
     if h.runner_key_hash.is_empty() {
         return Err(unsupported());
     }
+    guard_terminal_directory(db, host, &p.cwd).await?;
     let mut agents = serde_json::Map::new();
     for text in &p.agent_ids {
         let a = available(db, scope, id(text)?).await?;
@@ -624,6 +625,7 @@ impl Batch {
         room: Id,
         mut targets: Vec<(i64, i64)>,
     ) -> Result<()> {
+        guard_terminal_directory(tx, id(&self.probe.host_id)?, &self.probe.cwd).await?;
         targets.sort();
         for (index, (member, agent)) in targets.into_iter().enumerate() {
             let id = i64::from(s.next_id()?);
@@ -674,6 +676,51 @@ impl Batch {
         }
         Ok(())
     }
+}
+
+async fn guard_terminal_directory(db: &impl ConnectionTrait, host: Id, cwd: &str) -> Result<()> {
+    use crate::entities::terminal_conversations as t;
+    let occupied = t::Entity::find()
+        .filter(t::Column::HostId.eq(host))
+        .filter(crate::terminal_conversations::store::protected())
+        .all(db)
+        .await?;
+    if occupied.iter().any(|row| overlaps_directory(&row.cwd, cwd)) {
+        return Err(conflict());
+    }
+    Ok(())
+}
+
+pub(super) fn overlaps_directory(left: &str, right: &str) -> bool {
+    fn key(path: &str) -> String {
+        let path = path.replace('\\', "/");
+        let path = path.strip_prefix("//?/").unwrap_or(&path);
+        let key = path.trim_end_matches('/');
+        if key.as_bytes().get(1) == Some(&b':') {
+            key.to_lowercase()
+        } else {
+            key.to_owned()
+        }
+    }
+    if left.is_empty() || right.is_empty() {
+        return false;
+    }
+    let (left, right) = (key(left), key(right));
+    left == right
+        || left
+            .strip_prefix(&right)
+            .is_some_and(|tail| tail.starts_with('/'))
+        || right
+            .strip_prefix(&left)
+            .is_some_and(|tail| tail.starts_with('/'))
+}
+
+#[cfg(test)]
+#[test]
+fn terminal_worktree_path_ancestors() {
+    assert!(overlaps_directory(r"\\?\C:\Code\Repo", "c:/code/repo/sub"));
+    assert!(overlaps_directory("/code/repo/sub", "/code/repo/"));
+    assert!(!overlaps_directory("/code/repo", "/code/repo2"));
 }
 
 async fn insert_op(

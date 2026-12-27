@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use std::{
     ffi::{OsStr, OsString, c_void},
     fs::File,
-    io::{self, Read},
+    io::{self, Read, Write},
     mem::{size_of, size_of_val},
     os::windows::{
         ffi::OsStrExt,
@@ -14,6 +14,11 @@ use std::{
     },
     path::Path,
     ptr::{null, null_mut},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -21,7 +26,7 @@ use windows_sys::Win32::{
     Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
     Security::SECURITY_ATTRIBUTES,
     System::{
-        Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON},
+        Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole},
         JobObjects::*,
         Threading::*,
     },
@@ -155,15 +160,44 @@ impl Drop for PseudoConsole {
 }
 
 struct Pty {
-    input: Option<File>,
+    input: Option<Arc<Mutex<File>>>,
     console: Option<PseudoConsole>,
     drain: Option<thread::JoinHandle<io::Result<()>>>,
+    replies: Option<thread::JoinHandle<()>>,
+    stopping: Arc<AtomicBool>,
+    reply_failed: Arc<AtomicBool>,
 }
 
 impl Pty {
-    fn open(mut on_output: impl FnMut(&[u8]) + Send + 'static) -> Result<(Self, [OwnedHandle; 2])> {
+    fn open(
+        mut on_output: impl FnMut(&[u8]) -> Vec<Vec<u8>> + Send + 'static,
+    ) -> Result<(Self, [OwnedHandle; 2])> {
         let (read_input, write_input) = pipe()?;
         let (read_output, write_output) = pipe()?;
+        let input = Arc::new(Mutex::new(File::from(write_input)));
+        let stopping = Arc::new(AtomicBool::new(false));
+        let reply_failed = Arc::new(AtomicBool::new(false));
+        let (send, receive) = mpsc::sync_channel::<Vec<u8>>(16);
+        let writer = Arc::clone(&input);
+        let writer_stop = Arc::clone(&stopping);
+        let writer_failed = Arc::clone(&reply_failed);
+        let replies = thread::Builder::new()
+            .name("terminal-replies".into())
+            .spawn(move || {
+                while let Ok(reply) = receive.recv() {
+                    if writer_stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if !writer.lock().is_ok_and(|mut input| {
+                        writer_stop.load(Ordering::Acquire) || input.write_all(&reply).is_ok()
+                    }) {
+                        writer_failed.store(true, Ordering::Release);
+                        break;
+                    }
+                }
+            })?;
+        let reader_stop = Arc::clone(&stopping);
+        let reader_failed = Arc::clone(&reply_failed);
         // Keep reading even during ClosePseudoConsole, which may flush output before it returns.
         let drain = thread::Builder::new()
             .name("terminal-output".into())
@@ -173,7 +207,15 @@ impl Pty {
                 loop {
                     match output.read(&mut buffer) {
                         Ok(0) => return Ok(()),
-                        Ok(bytes) => on_output(&buffer[..bytes]),
+                        Ok(bytes) => {
+                            let replies = on_output(&buffer[..bytes]);
+                            if !replies.is_empty()
+                                && !reader_stop.load(Ordering::Acquire)
+                                && send.try_send(replies.concat()).is_err()
+                            {
+                                reader_failed.store(true, Ordering::Release);
+                            }
+                        }
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
                         Err(error) => return Err(error),
@@ -196,9 +238,12 @@ impl Pty {
         );
         Ok((
             Self {
-                input: Some(File::from(write_input)),
+                input: Some(input),
                 console: Some(PseudoConsole(handle)),
                 drain: Some(drain),
+                replies: Some(replies),
+                stopping,
+                reply_failed,
             },
             [read_input, write_output],
         ))
@@ -211,6 +256,11 @@ impl Pty {
             drain
                 .join()
                 .map_err(|_| anyhow::anyhow!("terminal output reader panicked"))??;
+        }
+        if let Some(replies) = self.replies.take() {
+            replies
+                .join()
+                .map_err(|_| anyhow::anyhow!("terminal reply writer panicked"))?;
         }
         Ok(())
     }
@@ -251,7 +301,20 @@ impl JobProcess {
         executable: &Path,
         args: &[OsString],
         cwd: &Path,
-        on_output: impl FnMut(&[u8]) + Send + 'static,
+        mut on_output: impl FnMut(&[u8]) + Send + 'static,
+    ) -> Result<Self> {
+        Self::spawn_with_replies(key, executable, args, cwd, move |bytes| {
+            on_output(bytes);
+            Vec::new()
+        })
+    }
+
+    pub(crate) fn spawn_with_replies(
+        key: Key,
+        executable: &Path,
+        args: &[OsString],
+        cwd: &Path,
+        on_output: impl FnMut(&[u8]) -> Vec<Vec<u8>> + Send + 'static,
     ) -> Result<Self> {
         ensure!(
             executable.is_absolute() && cwd.is_absolute(),
@@ -333,8 +396,38 @@ impl JobProcess {
         self.pid
     }
 
-    pub(crate) fn input(&self) -> Option<&File> {
+    pub(crate) fn input(&self) -> Option<&Arc<Mutex<File>>> {
         self.pty.input.as_ref()
+    }
+
+    pub(crate) fn reply_failed(&self) -> bool {
+        self.pty.reply_failed.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn resize(&self, cols: u16, rows: u16) -> Result<()> {
+        ensure!(
+            (20..=300).contains(&cols) && (5..=120).contains(&rows),
+            "invalid terminal size"
+        );
+        let console = self
+            .pty
+            .console
+            .as_ref()
+            .context("terminal console is closed")?;
+        let result = unsafe {
+            ResizePseudoConsole(
+                console.0,
+                COORD {
+                    X: cols as i16,
+                    Y: rows as i16,
+                },
+            )
+        };
+        ensure!(
+            result == 0,
+            "ResizePseudoConsole failed (HRESULT {result:#x})"
+        );
+        Ok(())
     }
 
     pub(crate) fn contains_process(&self, process: &OwnedHandle) -> Result<bool> {
@@ -375,6 +468,7 @@ impl JobProcess {
 
     /// The owner has already sealed writes and persisted stop intent.
     pub(crate) fn stop_and_drain(&mut self, timeout: Duration) -> Result<JobEmpty<'_>> {
+        self.pty.stopping.store(true, Ordering::Release);
         drop(self.pty.input.take());
         if self.active_processes()? != 0 {
             checked(unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) })
@@ -509,6 +603,80 @@ mod tests {
 
     const DETACHED: &str = "session::terminal::windows::tests::detached_fixture";
     const SLEEP: &str = "session::terminal::windows::tests::sleep_fixture";
+    const CONPTY: &str = "session::terminal::windows::tests::conpty_fixture";
+
+    #[test]
+    #[ignore = "spawned by the terminal resize/reply test"]
+    fn conpty_fixture() {
+        use windows_sys::Win32::System::Console::{
+            CONSOLE_SCREEN_BUFFER_INFO, ENABLE_VIRTUAL_TERMINAL_INPUT, GetConsoleScreenBufferInfo,
+            GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode,
+        };
+        let input = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+        let output = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+        checked(unsafe { SetConsoleMode(input, ENABLE_VIRTUAL_TERMINAL_INPUT) }).unwrap();
+        let start = Instant::now();
+        loop {
+            let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
+            checked(unsafe { GetConsoleScreenBufferInfo(output, &mut info) }).unwrap();
+            let window = info.srWindow;
+            if window.Right - window.Left + 1 == 80 && window.Bottom - window.Top + 1 == 20 {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(4));
+            thread::sleep(Duration::from_millis(20));
+        }
+        println!("terminal-resized-fixture");
+        std::io::stdout().flush().unwrap();
+        let mut reply = [0; 7];
+        std::io::stdin().read_exact(&mut reply).unwrap();
+        assert_eq!(&reply, b"\x1b[?1;2c");
+    }
+
+    #[test]
+    fn terminal_conpty_resize_and_reply_reach_child() {
+        use crate::session::terminal::output::{TerminalState, Vt};
+        let executable = std::env::current_exe().unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        let key = super::super::journal::tests::binding().key;
+        let mut vt = Vt::new();
+        let mut output = Vec::new();
+        let mut sent = false;
+        let mut job = JobProcess::spawn_with_replies(
+            key,
+            &executable,
+            &[
+                "--ignored".into(),
+                "--exact".into(),
+                CONPTY.into(),
+                "--nocapture".into(),
+            ],
+            &cwd,
+            move |chunk| {
+                let mut replies = vt.advance(chunk);
+                let marker = b"terminal-resized-fixture";
+                if !sent {
+                    output.extend_from_slice(chunk);
+                    if output.windows(marker.len()).any(|window| window == marker) {
+                        sent = true;
+                        assert!(vt.advance(b"\x1b[").is_empty());
+                        replies.extend(vt.advance(b"c"));
+                    }
+                }
+                replies
+            },
+        )
+        .unwrap();
+        job.resize(80, 20).unwrap();
+        assert!(job.root_exited(Duration::from_secs(8)).unwrap());
+        assert!(!job.reply_failed());
+        assert_eq!(
+            job.stop_and_drain(Duration::from_secs(5))
+                .unwrap()
+                .exit_code(),
+            0
+        );
+    }
 
     #[test]
     #[ignore = "spawned by the terminal Job test"]

@@ -9,6 +9,9 @@ pub(super) mod probe;
 mod protocol;
 mod provider;
 pub(super) mod provision;
+pub(crate) mod terminal_hook;
+pub(crate) mod terminal_native_gate;
+pub(crate) mod terminal_record;
 #[cfg(test)]
 mod tests;
 pub(crate) mod worktree;
@@ -108,14 +111,19 @@ fn validate(request: &Request) -> Result<()> {
         .into_iter()
         .flatten()
     {
-        ensure!(
-            !value.is_empty()
-                && value.len() <= 256
-                && !value.starts_with('-')
-                && !value.chars().any(char::is_control),
-            "invalid native model or session id"
-        );
+        validate_native_argument(value)?;
     }
+    Ok(())
+}
+
+pub(crate) fn validate_native_argument(value: &str) -> Result<()> {
+    ensure!(
+        !value.is_empty()
+            && value.len() <= 256
+            && !value.starts_with('-')
+            && !value.chars().any(char::is_control),
+        "invalid native model or session id"
+    );
     Ok(())
 }
 

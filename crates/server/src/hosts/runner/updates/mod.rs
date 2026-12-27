@@ -115,6 +115,7 @@ mod tests {
         let scratch = scratch_db().await;
         let dir = tempfile::tempdir().unwrap();
         let id = Id::from(9107);
+        crate::hosts::runner::test_support::insert_workspace(&scratch.db, 1).await;
         hosts::Entity::insert(hosts::ActiveModel {
             id: Set(id.into()),
             workspace_id: Set(1),
@@ -267,6 +268,7 @@ mod tests {
         let scratch = scratch_db().await;
         let dir = tempfile::tempdir().unwrap();
         let id = Id::from(9108);
+        crate::hosts::runner::test_support::insert_workspace(&scratch.db, 1).await;
         hosts::Entity::insert(hosts::ActiveModel {
             id: Set(id.into()),
             workspace_id: Set(1),
@@ -439,6 +441,7 @@ mod tests {
         let sa = state(a.clone());
         let sb = state(b.clone());
         let id = Id::from(9119);
+        crate::hosts::runner::test_support::insert_workspace(&scratch.db, 1).await;
         hosts::Entity::insert(hosts::ActiveModel {
             id: Set(id.into()),
             workspace_id: Set(1),

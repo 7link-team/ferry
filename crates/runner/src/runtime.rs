@@ -13,8 +13,7 @@ use futures_util::StreamExt;
 use std::{sync::Arc, time::Duration};
 use tokio_tungstenite::tungstenite::Message;
 
-#[path = "session/terminal/owner.rs"]
-pub(crate) mod terminal_owner;
+use crate::session::terminal::owner as terminal_owner;
 
 /// A refusal the server will give again on the next attempt. Retrying a wrong
 /// version or a dead key forever only hides the problem from the operator.
@@ -145,19 +144,23 @@ pub(super) async fn run_with_shutdown(
     let terminal_monitor = Arc::clone(&terminals);
     terminal_sweep.spawn(async move {
         terminal_monitor.wait_for_lanes().await;
+        let mut failed = false;
+        let mut rescan = tokio::time::interval(Duration::from_millis(250));
+        rescan.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            rescan.tick().await;
             if !terminal_monitor.supervises_jobs() {
                 continue;
             }
             let owners = Arc::clone(&terminal_monitor);
-            if !matches!(
+            let unresolved = !matches!(
                 tokio::task::spawn_blocking(move || owners.sweep()).await,
                 Ok(Ok(()))
-            ) {
+            );
+            if unresolved && !failed {
                 tracing::warn!("terminal exit evidence remains unresolved");
-                tokio::time::sleep(Duration::from_secs(5)).await;
             }
+            failed = unresolved;
         }
     });
     let mut rejected = None;

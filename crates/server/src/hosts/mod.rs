@@ -787,6 +787,7 @@ pub async fn update_host(
         .await?
         .ok_or_else(ApiError::missing)?;
     Box::pin(crate::conversations::admission::host_update(&tx, &existing)).await?;
+    crate::terminal_conversations::store::guard_host(&tx, scope.workspace_id, id).await?;
     let jump = validate_jump(
         &tx,
         scope.workspace_id,
@@ -913,6 +914,7 @@ async fn host_is_free(
     workspace_id: &Id,
     id: &Id,
 ) -> Result<()> {
+    crate::terminal_conversations::store::guard_host(conn, *workspace_id, *id).await?;
     Box::pin(crate::conversations::admission::host_free(
         conn,
         *workspace_id,

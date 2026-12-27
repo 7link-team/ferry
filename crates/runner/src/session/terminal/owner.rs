@@ -1,10 +1,4 @@
 //! Runner-lifetime terminal ownership. Control reconnects do not own Jobs.
-#[path = "../../agent/terminal_hook.rs"]
-pub(crate) mod hook;
-#[path = "input.rs"]
-pub(crate) mod input;
-#[path = "output.rs"]
-pub(crate) mod output;
 use anyhow::{Result, ensure};
 use std::{
     path::{Path, PathBuf},
@@ -14,11 +8,15 @@ use tokio::sync::{OwnedRwLockWriteGuard, RwLock};
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 use {
+    super::{input, output},
+    crate::agent::terminal_hook as hook,
     crate::session::terminal::{
         journal::{Binding, BootId, Journal, Proof, Recovery, Stage},
         windows::JobProcess,
     },
-    ferry_protocol::terminal_conversation::{Identity, StartPermit},
+    ferry_protocol::terminal_conversation::{
+        Frame, FromRunner, Identity, RightsVerdict, StartPermit,
+    },
     std::{
         collections::HashMap,
         fs::{File, OpenOptions},
@@ -135,7 +133,7 @@ impl Owners {
         for lane in self.lanes()? {
             let mut state = lock(&lane.state)?;
             state.pending = None;
-            state.writer.revoke();
+            state.suspend_rights();
         }
         Ok(())
     }
@@ -175,8 +173,11 @@ struct State {
     fence: u64,
     attempted: bool,
     pending: Option<Challenge>,
+    rights_check: Option<Challenge>,
+    rights_until: Option<Instant>,
     job: Option<JobProcess>,
     writer: input::Writer,
+    output: Arc<Mutex<output::Output<output::Vt>>>,
     record: Option<hook::RecordSource>,
 }
 
@@ -214,16 +215,37 @@ fn matches_identity(binding: &Binding, id: &Identity) -> bool {
 #[cfg(all(windows, target_arch = "x86_64"))]
 impl State {
     fn sweep(&mut self) -> Result<()> {
+        if !self.rights_current() {
+            self.writer.revoke();
+        }
         if let Some(job) = &self.job {
             if matches!(
                 self.journal.stage(),
                 Stage::Reserved | Stage::Stopping { .. }
-            ) || job.root_exited(Duration::ZERO)?
+            ) || job.reply_failed()
+                || job.root_exited(Duration::ZERO)?
             {
                 self.stop()?;
             }
         }
+        if matches!(self.journal.stage(), Stage::Created { .. })
+            && let Some(source) = &self.record
+            && let Some((_, key)) = source.open()?
+        {
+            self.journal.bound(key)?;
+        }
         Ok(())
+    }
+
+    fn rights_current(&self) -> bool {
+        self.rights_until
+            .is_some_and(|deadline| Instant::now() < deadline)
+    }
+
+    fn suspend_rights(&mut self) {
+        self.rights_until = None;
+        self.rights_check = None;
+        self.writer.revoke();
     }
 
     fn accept(&mut self, id: &Identity) -> bool {
@@ -233,7 +255,7 @@ impl State {
         if id.fence > self.fence {
             self.fence = id.fence;
             self.pending = None;
-            self.writer.revoke();
+            self.suspend_rights();
         }
         true
     }
@@ -252,7 +274,7 @@ impl State {
             return Ok(self.status());
         }
         self.pending = None;
-        self.writer.revoke();
+        self.suspend_rights();
         let stop_intent = self.journal.stopping();
         if let Some(job) = &mut self.job {
             let proof = job.stop_and_drain(STOP)?;
@@ -330,8 +352,11 @@ impl Owners {
                 fence: 0,
                 attempted: existed,
                 pending: None,
+                rights_check: None,
+                rights_until: None,
                 job: None,
                 writer: input::Writer::default(),
+                output: Arc::new(Mutex::new(output::Output::new(output::Vt::new()))),
                 record: None,
             }),
         });
@@ -428,7 +453,10 @@ impl Owners {
             || permit.login_id != b.login_id
             || permit.agent_id != b.agent_id
             || permit.revision_id != b.revision_id
-            || permit.model != "haiku"
+            || permit
+                .model
+                .as_deref()
+                .is_some_and(|model| crate::agent::validate_native_argument(model).is_err())
         {
             return Ok(Status::Unknown);
         }
@@ -446,6 +474,7 @@ impl Owners {
         let job = launch(state.journal.binding())?;
         let pid = job.pid();
         state.job = Some(job);
+        state.rights_until = Some(pending.sent + Duration::from_millis(900));
         if let Err(error) = state.journal.created(pid) {
             // Keep the hold on the Job without publishing absence when the
             // durable creation receipt is unavailable.
@@ -456,20 +485,150 @@ impl Owners {
     }
 
     pub(crate) fn start_claude(
-        &self,
+        self: &Arc<Self>,
         id: &Identity,
         challenge: &str,
         permit: &StartPermit,
-        launch: &hook::Launch,
-        output: impl FnMut(&[u8]) + Send + 'static,
+        launch: Arc<hook::Launch>,
+        listener: hook::Listener,
     ) -> Result<Status> {
-        self.start(
+        let runtime = tokio::runtime::Handle::try_current()?;
+        let Some(lane) = self.find(id)? else {
+            return Ok(Status::Unknown);
+        };
+        let output = Arc::clone(&lock(&lane.state)?.output);
+        let mut created = false;
+        let status = self.start(
             id,
             challenge,
             permit,
-            || launch.check_unclaimed(),
-            |binding| launch.spawn(binding, output),
-        )
+            || {
+                ensure!(
+                    launch.model() == permit.model.as_deref(),
+                    "terminal launch model changed"
+                );
+                launch.check_unclaimed()
+            },
+            |binding| {
+                let job = launch.spawn(binding, move |bytes| {
+                    output
+                        .lock()
+                        .ok()
+                        .and_then(|mut output| output.advance(bytes).ok())
+                        .unwrap_or_default()
+                })?;
+                created = true;
+                Ok(job)
+            },
+        )?;
+        if created {
+            let owner = Arc::clone(self);
+            let identity = id.clone();
+            runtime.spawn(async move {
+                if owner
+                    .complete_hook(identity, launch, listener)
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!("terminal record hook was not verified");
+                }
+            });
+        }
+        Ok(status)
+    }
+
+    pub(crate) fn output<T>(
+        &self,
+        id: &Identity,
+        receive: impl FnOnce(&mut output::Output<output::Vt>) -> T,
+    ) -> Result<Option<T>> {
+        let Some(lane) = self.find(id)? else {
+            return Ok(None);
+        };
+        let mut state = lock(&lane.state)?;
+        if !state.accept(id) || state.status() != Status::Attached || !state.rights_current() {
+            return Ok(None);
+        }
+        let mut output = lock(&state.output)?;
+        Ok(Some(receive(&mut output)))
+    }
+
+    /// Called by the relay for all live lanes, including those with no viewer.
+    pub(crate) fn rights_due(&self) -> Result<Vec<Frame<FromRunner>>> {
+        let mut due = Vec::new();
+        for lane in self.lanes()? {
+            let mut state = lock(&lane.state)?;
+            if state.status() != Status::Attached
+                || state.fence == 0
+                || state
+                    .rights_check
+                    .as_ref()
+                    .is_some_and(|check| check.sent.elapsed() < Duration::from_millis(500))
+            {
+                continue;
+            }
+            let binding = state.journal.binding();
+            let id = Identity {
+                installation_id: binding.key.installation_id.clone(),
+                conversation_id: binding.key.conversation_id,
+                generation: binding.key.generation,
+                fence: state.fence,
+                request_id: binding.request_id.clone(),
+            };
+            let check = Challenge {
+                nonce: uuid::Uuid::new_v4().to_string(),
+                sent: Instant::now(),
+            };
+            due.push(Frame {
+                identity: id,
+                message: FromRunner::RightsCheck {
+                    challenge: check.nonce.clone(),
+                },
+            });
+            state.rights_check = Some(check);
+        }
+        Ok(due)
+    }
+
+    /// An authoritative denial stops the Job. A timeout only suspends access.
+    pub(crate) fn finish_rights(
+        &self,
+        id: &Identity,
+        nonce: &str,
+        verdict: RightsVerdict,
+    ) -> Result<Option<Status>> {
+        let _gate = self.gate.try_read()?;
+        let Some(lane) = self.find(id)? else {
+            return Ok(None);
+        };
+        let mut state = lock(&lane.state)?;
+        if state.fence != id.fence || !state.accept(id) || state.status() != Status::Attached {
+            return Ok(None);
+        }
+        let Some(check) = state
+            .rights_check
+            .as_ref()
+            .filter(|check| !nonce.is_empty() && check.nonce == nonce)
+        else {
+            return Ok(None);
+        };
+        let until = check.sent + Duration::from_millis(900);
+        // Keep the issue timestamp for scheduling, but consume the nonce.
+        state
+            .rights_check
+            .as_mut()
+            .expect("matching rights check")
+            .nonce
+            .clear();
+        match verdict {
+            RightsVerdict::Allowed if Instant::now() < until => state.rights_until = Some(until),
+            RightsVerdict::Revoked if Instant::now() < until => return state.stop().map(Some),
+            _ => {
+                state.rights_until = None;
+                state.writer.revoke();
+            }
+        }
+        Ok(Some(state.status()))
     }
 
     /// The caller sends the hook ACK only after accepting the verified source.
@@ -485,7 +644,9 @@ impl Owners {
             .ok_or_else(|| anyhow::anyhow!("terminal Job unavailable"))?;
         let mut state = lock(&lane.state)?;
         ensure!(
-            state.accept(id) && state.status() == Status::Attached && state.record.is_none(),
+            matches_identity(state.journal.binding(), id)
+                && state.status() == Status::Attached
+                && state.record.is_none(),
             "terminal hook cannot bind this generation"
         );
         let source = request.verify(launch, state.job.as_ref().expect("attached Job"))?;
@@ -494,6 +655,111 @@ impl Owners {
         }
         state.record = Some(source);
         Ok(())
+    }
+
+    pub(crate) async fn complete_hook(
+        self: &Arc<Self>,
+        id: Identity,
+        launch: Arc<hook::Launch>,
+        listener: hook::Listener,
+    ) -> Result<()> {
+        let request = listener.receive().await?;
+        let owner = Arc::clone(self);
+        let request = tokio::task::spawn_blocking(move || {
+            owner.bind_hook(&id, &launch, &request)?;
+            Ok::<_, anyhow::Error>(request)
+        })
+        .await??;
+        request.acknowledge().await
+    }
+
+    /// One pass on a notification or 250 ms relay tick. A new connection
+    /// supplies the primary database cursor and starts with an empty reader.
+    pub(crate) fn record_tick(
+        &self,
+        id: &Identity,
+        authoritative: &ferry_protocol::terminal_conversation::Cursor,
+        reader: &mut Option<crate::agent::terminal_record::Record>,
+    ) -> Result<Option<ferry_protocol::terminal_conversation::FromRunner>> {
+        let result = self.read_record_tick(id, authoritative, reader)?;
+        let Some(lane) = self.find(id)? else {
+            return Ok(None);
+        };
+        let state = lock(&lane.state)?;
+        if state.fence != id.fence
+            || !(matches!(state.status(), Status::Absent(_))
+                || (state.status() == Status::Attached && state.rights_current()))
+        {
+            *reader = None;
+            return Ok(None);
+        }
+        Ok(result)
+    }
+
+    fn read_record_tick(
+        &self,
+        id: &Identity,
+        authoritative: &ferry_protocol::terminal_conversation::Cursor,
+        reader: &mut Option<crate::agent::terminal_record::Record>,
+    ) -> Result<Option<ferry_protocol::terminal_conversation::FromRunner>> {
+        use crate::agent::terminal_record::{Fault, Record};
+        use ferry_protocol::terminal_conversation::FromRunner;
+        let Some(lane) = self.find(id)? else {
+            return Ok(None);
+        };
+        let (binding, exited) = {
+            let mut state = lock(&lane.state)?;
+            if !state.accept(id) {
+                return Ok(None);
+            }
+            let exited = matches!(state.status(), Status::Absent(_));
+            if !exited && (state.status() != Status::Attached || !state.rights_current()) {
+                return Ok(None);
+            }
+            (state.journal.binding().clone(), exited)
+        };
+        let fault = |reason: Fault| {
+            Some(if exited {
+                FromRunner::RecordSeal {
+                    cursor: authoritative.clone(),
+                    blocked_reason: Some(reason.code().into()),
+                }
+            } else {
+                FromRunner::RecordFault {
+                    cursor: authoritative.clone(),
+                    reason: reason.code().into(),
+                }
+            })
+        };
+        let (file, file_key, source) = match self.record_file(id) {
+            Ok(Some(record)) => record,
+            Ok(None) if exited => return self.seal_without_file(id, authoritative.clone()),
+            Ok(None) => return Ok(None),
+            Err(_) => return Ok(fault(Fault::ReplacedFile)),
+        };
+        if authoritative.file_key.is_none() {
+            return Ok(Some(FromRunner::Bound { file_key }));
+        }
+        if authoritative.file_key.as_deref() != Some(&file_key) {
+            return Ok(fault(Fault::ReplacedFile));
+        }
+        let mut file = std::io::BufReader::new(file);
+        let update = || Record::new(binding.native_id, file_key.clone(), binding.cwd);
+        if reader.is_none() {
+            match update() {
+                Ok(record) => *reader = Some(record),
+                Err(reason) => return Ok(fault(reason)),
+            }
+        }
+        let reader = reader.as_mut().expect("terminal record reader");
+        if reader.cursor() != *authoritative
+            && reader.ack(authoritative).is_err()
+            && let Err(reason) =
+                reader.resume(&mut file, authoritative, |cwd| source.matches_cwd(cwd))
+        {
+            return Ok(fault(reason));
+        }
+        Ok(reader.next_frame(&mut file, &file_key, exited, |cwd| source.matches_cwd(cwd)))
     }
 
     /// The file may first appear after the hook was acknowledged. Open it by
@@ -622,20 +888,20 @@ impl Owners {
             return Ok(None);
         };
         let mut state = lock(&lane.state)?;
-        if !state.accept(id) || state.status() != Status::Attached {
+        if !state.accept(id) || state.status() != Status::Attached || !state.rights_current() {
             return Ok(None);
         }
         Ok(Some(f(&mut state.writer)))
     }
 
-    /// Give the I/O worker one checked operation and a handle for a text write.
-    /// It never holds the owner lane while calling into the PTY.
+    /// Complete one authorized resize or write. The worker calls this off the
+    /// async runtime, and text writes do not hold the owner lane.
     pub(crate) fn authorize_input(
         &self,
         id: &Identity,
         check: &input::Check,
         allowed: bool,
-    ) -> Result<Option<(input::Authorization, Option<File>)>> {
+    ) -> Result<Option<ferry_protocol::terminal_conversation::InputStatus>> {
         let _gate = self.gate.try_read()?;
         let Some(lane) = self.find(id)? else {
             return Ok(None);
@@ -644,19 +910,43 @@ impl Owners {
         if check.identity.fence != id.fence
             || !state.accept(id)
             || state.status() != Status::Attached
+            || !state.rights_current()
         {
             return Ok(None);
         }
-        let stdin = state
-            .job
-            .as_ref()
-            .and_then(JobProcess::input)
-            .map(File::try_clone)
-            .transpose()?;
-        Ok(state
-            .writer
-            .authorize(check, allowed && stdin.is_some(), Instant::now())
-            .map(|authorization| (authorization, stdin)))
+        let stdin = state.job.as_ref().and_then(JobProcess::input).cloned();
+        let Some(authorization) =
+            state
+                .writer
+                .authorize(check, allowed && stdin.is_some(), Instant::now())
+        else {
+            return Ok(None);
+        };
+        match authorization {
+            input::Authorization::Result(status) => Ok(Some(status)),
+            input::Authorization::Apply(input::Operation::Resize { cols, rows }) => {
+                let job = state.job.as_ref().expect("attached terminal Job");
+                let result = (|| {
+                    let mut output = lock(&state.output)?;
+                    job.resize(cols, rows)?;
+                    output.resize(cols, rows)
+                })();
+                let result = result
+                    .map(|()| 0)
+                    .map_err(|error| std::io::Error::other(error.to_string()));
+                Ok(state.writer.complete(check, result, Instant::now()))
+            }
+            input::Authorization::Apply(input::Operation::Write(bytes)) => {
+                use std::io::Write;
+                drop(state);
+                let stdin = stdin.expect("authorized terminal input");
+                let result = stdin
+                    .try_lock()
+                    .map_err(|_| std::io::Error::other("terminal input is busy"))
+                    .and_then(|mut input| input.write(&bytes));
+                self.settle_input(id, check, result)
+            }
+        }
     }
 
     pub(crate) fn settle_input(
@@ -772,7 +1062,7 @@ mod tests {
             login_id: binding.login_id,
             agent_id: binding.agent_id,
             revision_id: binding.revision_id,
-            model: "haiku".into(),
+            model: Some("haiku".into()),
             sql_now_ms: 1000,
             deadline_ms: 2000,
         }
@@ -899,5 +1189,64 @@ mod tests {
         ));
         assert_eq!(owners.attach(&id).unwrap(), Status::Unknown);
         assert!(owners.reserve(&reconnect, b).unwrap().is_none());
+    }
+
+    #[test]
+    fn terminal_owner_rechecks_rights_without_subscribers() {
+        let dir = tempfile::tempdir().unwrap();
+        let owners = Owners::new(dir.path());
+        let binding = binding();
+        let id = identity(&binding);
+        let challenge = owners.reserve(&id, binding.clone()).unwrap().unwrap();
+        assert_eq!(
+            owners
+                .start(
+                    &id,
+                    &challenge.nonce,
+                    &permit(&binding),
+                    || Ok(()),
+                    |binding| {
+                        let (cmd, cwd) = super::super::windows::test_cmd();
+                        JobProcess::spawn(
+                            binding.key.clone(),
+                            &cmd,
+                            &["/D".into(), "/K".into()],
+                            &cwd,
+                            |_| {},
+                        )
+                    }
+                )
+                .unwrap(),
+            Status::Attached,
+        );
+        let poll = || {
+            let mut frames = owners.rights_due().unwrap();
+            assert_eq!(frames.len(), 1);
+            let frame = frames.pop().unwrap();
+            let FromRunner::RightsCheck { challenge } = frame.message else {
+                panic!("unexpected message")
+            };
+            (frame.identity, challenge)
+        };
+        let (old, challenge) = poll();
+        owners.disconnect().unwrap();
+        assert!(
+            owners
+                .finish_rights(&old, &challenge, RightsVerdict::Revoked)
+                .unwrap()
+                .is_none()
+        );
+        let mut reconnect = id;
+        reconnect.fence += 1;
+        assert_eq!(owners.attach(&reconnect).unwrap(), Status::Attached);
+        assert!(owners.output(&reconnect, |_| ()).unwrap().is_none());
+        let (fresh, challenge) = poll();
+        assert_eq!(fresh, reconnect);
+        assert!(matches!(
+            owners
+                .finish_rights(&fresh, &challenge, RightsVerdict::Revoked)
+                .unwrap(),
+            Some(Status::Absent(Proof::JobEmpty { .. })),
+        ));
     }
 }

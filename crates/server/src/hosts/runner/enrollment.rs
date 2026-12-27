@@ -123,6 +123,7 @@ pub async fn reset_connection_command(
     let token = secret();
     let sealed = s.vault.seal(&token, &command_aad(scope.workspace_id, id))?;
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    crate::terminal_conversations::store::guard_host(&tx, scope.workspace_id, id).await?;
     Box::pin(crate::conversations::admission::host_free(
         &tx,
         scope.workspace_id,
@@ -413,6 +414,7 @@ pub(super) async fn enrol(
         id
     } else {
         let tx = crate::variables::transaction(s, workspace_id).await?;
+        crate::terminal_conversations::store::guard_host(&tx, workspace_id, bound_host).await?;
         Box::pin(crate::conversations::admission::host_free(
             &tx,
             workspace_id,

@@ -5,6 +5,7 @@ use anyhow::{Result, ensure};
 use ferry_protocol::terminal_conversation::{MAX_CHUNK_BYTES, MAX_SNAPSHOT_BYTES};
 use std::{
     collections::VecDeque,
+    num::NonZeroU16,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -23,6 +24,111 @@ pub(crate) trait TerminalState {
     fn resize(&mut self, cols: u16, rows: u16);
     /// The same parser supplies both screens, cursor and mode state.
     fn snapshot(&self) -> Vec<u8>;
+}
+
+pub(crate) struct Vt {
+    parser: vt100::Parser<Queries>,
+    tail: [u8; 3],
+}
+
+#[derive(Default)]
+struct Queries {
+    exact: Option<char>,
+    replies: Vec<Vec<u8>>,
+}
+
+impl vt100::Callbacks for Queries {
+    fn unhandled_csi(
+        &mut self,
+        screen: &mut vt100::Screen,
+        first: Option<u8>,
+        second: Option<u8>,
+        params: &[&[u16]],
+        final_byte: char,
+    ) {
+        if self.exact != Some(final_byte) || first.is_some() || second.is_some() {
+            return;
+        }
+        match (final_byte, params) {
+            ('n', [param]) if *param == [6] => {
+                let (row, col) = screen.cursor_position();
+                let (_, cols) = screen.size();
+                self.replies.push(
+                    format!("\x1b[{};{}R", row + 1, col.min(cols.get() - 1) + 1).into_bytes(),
+                );
+            }
+            ('c', _) => self.replies.push(b"\x1b[?1;2c".to_vec()),
+            _ => {}
+        }
+    }
+}
+
+impl Vt {
+    pub(crate) fn new() -> Self {
+        Self {
+            parser: vt100::Parser::new_with_callbacks(
+                NonZeroU16::new(30).unwrap(),
+                NonZeroU16::new(120).unwrap(),
+                0,
+                Queries::default(),
+            ),
+            tail: [0; 3],
+        }
+    }
+}
+
+impl TerminalState for Vt {
+    fn advance(&mut self, bytes: &[u8]) -> Vec<Vec<u8>> {
+        let mut start = 0;
+        for (index, byte) in bytes.iter().copied().enumerate() {
+            let exact = match (self.tail, byte) {
+                ([0x1b, b'[', b'6'], b'n') => Some('n'),
+                ([_, 0x1b, b'['], b'c') => Some('c'),
+                _ => None,
+            };
+            self.tail = [self.tail[1], self.tail[2], byte];
+            if let Some(exact) = exact {
+                self.parser.process(&bytes[start..index]);
+                self.parser.callbacks_mut().exact = Some(exact);
+                self.parser.process(&bytes[index..=index]);
+                self.parser.callbacks_mut().exact = None;
+                start = index + 1;
+            }
+        }
+        self.parser.process(&bytes[start..]);
+        std::mem::take(&mut self.parser.callbacks_mut().replies)
+    }
+
+    fn resize(&mut self, cols: u16, rows: u16) {
+        self.parser.set_size(
+            NonZeroU16::new(rows).unwrap(),
+            NonZeroU16::new(cols).unwrap(),
+        );
+    }
+
+    fn snapshot(&self) -> Vec<u8> {
+        let screen = self.parser.screen();
+        let (rows, cols) = screen.size();
+        let mut other = vt100::Parser::new(rows, cols, 0);
+        *other.screen_mut() = screen.clone();
+        // Switch the clone so each buffer is rendered by the same screen model.
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&cols.get().to_le_bytes());
+        bytes.extend_from_slice(&rows.get().to_le_bytes());
+        bytes.extend_from_slice(b"\x1bc");
+        if screen.alternate_screen() {
+            other.process(b"\x1b[?47l");
+            bytes.extend_from_slice(other.screen().state_formatted().as_bytes());
+            bytes.extend_from_slice(b"\x1b[?1049h");
+        } else {
+            other.process(b"\x1b[?47h");
+            bytes.extend_from_slice(b"\x1b[?47h");
+            bytes.extend_from_slice(other.screen().state_formatted().as_bytes());
+            bytes.extend_from_slice(b"\x1b[?47l");
+        }
+        bytes.extend_from_slice(screen.state_formatted().as_bytes());
+        bytes
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -240,6 +346,27 @@ fn size(data: &Data) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_vt_exact_queries_and_alternate_snapshot() {
+        let mut vt = Vt::new();
+        vt.resize(100, 25);
+        assert!(vt.advance(b"main\x1b[3;4H\x1b[").is_empty());
+        assert_eq!(
+            vt.advance(b"6n\x1b[0c\x1b[c"),
+            [b"\x1b[3;4R".to_vec(), b"\x1b[?1;2c".to_vec()]
+        );
+        assert!(vt.advance(b"\x1b[?1049h\x1b[1;1Halternate").is_empty());
+        let snapshot = vt.snapshot();
+        assert_eq!(snapshot[..4], [100, 0, 25, 0]);
+        let mut replay = Vt::new();
+        replay.resize(100, 25);
+        assert!(replay.advance(&snapshot[4..]).is_empty());
+        assert!(replay.parser.screen().alternate_screen());
+        assert!(replay.parser.screen().contents().contains("alternate"));
+        assert!(replay.advance(b"\x1b[?1049l").is_empty());
+        assert!(replay.parser.screen().contents().contains("main"));
+    }
 
     struct TestScreen {
         snapshot_size: usize,

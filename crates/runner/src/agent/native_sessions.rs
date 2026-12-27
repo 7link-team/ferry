@@ -1,15 +1,17 @@
 //! Read-only listing and reading of the CLIs' own sessions on this host, so the
 //! platform can import them as conversations. Only Claude Code and Codex keep
 //! transcripts in a documented, line-oriented place. Nothing here writes.
+use super::terminal_native_gate;
 use anyhow::{Result, bail, ensure};
 use ferry_protocol::agent::{NativeMessage, NativeSession, NativeTranscript, Runtime};
 use serde_json::Value;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     io::BufRead,
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
+use uuid::Uuid;
 
 const MAX_LIST: usize = 200;
 const MAX_MESSAGES: usize = 200;
@@ -30,7 +32,36 @@ pub(crate) async fn list(state: &Path, runtime: Runtime, limit: u32) -> Result<V
     let (format, root) = locate(state, runtime)?;
     let limit = (limit as usize).clamp(1, MAX_LIST);
     let state = state.to_owned();
-    tokio::task::spawn_blocking(move || filtered_list(&state, &root, format, limit)).await?
+    if format != Format::Claude || !terminal_native_gate::enabled() {
+        return tokio::task::spawn_blocking(move || filtered_list(&state, &root, format, limit))
+            .await?;
+    }
+    let scan = root.clone();
+    let mut paths = tokio::task::spawn_blocking(move || candidates(Format::Claude, &scan)).await?;
+    let ids = paths
+        .iter()
+        .filter_map(|(_, path)| path.file_stem()?.to_str()?.parse::<Uuid>().ok())
+        .collect::<Vec<_>>();
+    let excluded = terminal_native_gate::claimed(ids).await?;
+    paths.retain(|(_, path)| {
+        !path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .is_some_and(|id| excluded_id(&excluded, id))
+    });
+    let mut sessions = tokio::task::spawn_blocking(move || {
+        filtered_list_candidates(&state, &root, format, limit, paths)
+    })
+    .await??;
+    let current = terminal_native_gate::claimed(
+        sessions
+            .iter()
+            .filter_map(|item| item.id.parse::<Uuid>().ok())
+            .collect::<Vec<_>>(),
+    )
+    .await?;
+    sessions.retain(|item| !excluded_id(&current, &item.id));
+    Ok(sessions)
 }
 
 pub(super) fn filtered_list(
@@ -39,11 +70,25 @@ pub(super) fn filtered_list(
     format: Format,
     limit: usize,
 ) -> Result<Vec<NativeSession>> {
+    filtered_list_candidates(state, root, format, limit, candidates(format, root))
+}
+
+fn excluded_id(excluded: &HashSet<Uuid>, id: &str) -> bool {
+    id.parse::<Uuid>().is_ok_and(|id| excluded.contains(&id))
+}
+
+fn filtered_list_candidates(
+    state: &Path,
+    root: &Path,
+    format: Format,
+    limit: usize,
+    paths: Vec<(i64, PathBuf)>,
+) -> Result<Vec<NativeSession>> {
     if !super::worktree::released(state) {
-        return list_in(format, root, limit);
+        return list_in(format, root, limit, paths);
     }
     let Some(guard) = super::worktree::protection(state, Some(root), None)? else {
-        let sessions = list_in(format, root, limit)?;
+        let sessions = list_in(format, root, limit, paths)?;
         // The first protected writer may register while the legacy scan runs.
         ensure!(
             super::worktree::protection(state, Some(root), None)?.is_none(),
@@ -51,7 +96,7 @@ pub(super) fn filtered_list(
         );
         return Ok(sessions);
     };
-    let records = protected_records(&guard, root, format)?;
+    let records = protected_records(&guard, format, paths)?;
     let titles = if format == Format::Codex {
         codex_titles(root)
     } else {
@@ -79,9 +124,18 @@ pub(crate) async fn transcript(
     id: &str,
 ) -> Result<NativeTranscript> {
     let (format, root) = locate(state, runtime)?;
+    if format == Format::Claude {
+        terminal_native_gate::check_native_id(id).await?;
+    }
     let id = id.to_owned();
     let state = state.to_owned();
-    tokio::task::spawn_blocking(move || filtered_transcript(&state, &root, format, &id)).await?
+    let answer =
+        tokio::task::spawn_blocking(move || filtered_transcript(&state, &root, format, &id))
+            .await??;
+    if format == Format::Claude {
+        terminal_native_gate::check_native_id(&answer.session.id).await?;
+    }
+    Ok(answer)
 }
 pub(super) fn filtered_transcript(
     state: &Path,
@@ -101,7 +155,10 @@ pub(super) fn filtered_transcript(
         return Ok(transcript);
     };
     ensure!(valid_id(id) && guard.unclaimed(id), MISSING);
-    let (_, path) = protected_records(&guard, root, format)?
+    let paths = candidates(format, root).into_iter().filter(|(_, path)| {
+        format != Format::Claude || path.file_stem().and_then(|name| name.to_str()) == Some(id)
+    });
+    let (_, path) = protected_records(&guard, format, paths)?
         .into_iter()
         .find(|(key, _)| key == id)
         .ok_or_else(|| anyhow::anyhow!(MISSING))?;
@@ -166,13 +223,13 @@ fn locator(format: Format, path: &Path) -> Option<(String, PathBuf)> {
 /// Ambiguous ids and files without an identifiable working directory cannot be imported.
 fn protected_records(
     guard: &super::worktree::Protection,
-    root: &Path,
     format: Format,
+    paths: impl IntoIterator<Item = (i64, PathBuf)>,
 ) -> Result<Vec<(String, PathBuf)>> {
     let mut seen = std::collections::HashSet::new();
     let mut duplicates = std::collections::HashSet::new();
     let mut records = Vec::new();
-    for (_, path) in candidates(format, root) {
+    for (_, path) in paths {
         if !guard.allowed(&path)
             || std::fs::canonicalize(&path).ok().as_deref() != Some(path.as_path())
         {
@@ -223,13 +280,18 @@ pub(super) fn locate(state: &Path, runtime: Runtime) -> Result<(Format, PathBuf)
     Ok((format, root))
 }
 
-fn list_in(format: Format, root: &Path, limit: usize) -> Result<Vec<NativeSession>> {
+fn list_in(
+    format: Format,
+    root: &Path,
+    limit: usize,
+    paths: Vec<(i64, PathBuf)>,
+) -> Result<Vec<NativeSession>> {
     let titles = match format {
         Format::Codex => codex_titles(root),
         Format::Claude => HashMap::new(),
     };
     let mut sessions = Vec::new();
-    for (updated_at, path) in candidates(format, root) {
+    for (updated_at, path) in paths {
         if sessions.len() >= limit {
             break;
         }

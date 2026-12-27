@@ -2,6 +2,16 @@
 use super::*;
 
 pub(super) async fn persist_update(s: &AppState, id: Id, job: &UpdateJob) -> Result<()> {
+    persist_update_on(s, &s.db, id, job).await
+}
+
+/// Same write on a connection of the caller, so it can share a transaction.
+pub(super) async fn persist_update_on(
+    s: &AppState,
+    db: &impl sea_orm::ConnectionTrait,
+    id: Id,
+    job: &UpdateJob,
+) -> Result<()> {
     let value = serde_json::to_string(job).map_err(|_| {
         ApiError::localized(
             StatusCode::BAD_REQUEST,
@@ -13,7 +23,7 @@ pub(super) async fn persist_update(s: &AppState, id: Id, job: &UpdateJob) -> Res
         .filter(hosts::Column::Id.eq(id));
     {
         let row = hosts::Entity::find_by_id(i64::from(id))
-            .one(&s.db)
+            .one(db)
             .await?
             .ok_or_else(ApiError::missing)?;
         if let Some(previous) = row.agent_update {
@@ -39,7 +49,7 @@ pub(super) async fn persist_update(s: &AppState, id: Id, job: &UpdateJob) -> Res
             update = update.filter(hosts::Column::AgentUpdate.is_null());
         }
     }
-    if update.exec(&s.db).await?.rows_affected != 1 {
+    if update.exec(db).await?.rows_affected != 1 {
         return Err(ApiError::localized(
             StatusCode::CONFLICT,
             crate::i18n::Message::new("runner.ownershipChanged"),

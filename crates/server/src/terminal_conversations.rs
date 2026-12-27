@@ -1,8 +1,11 @@
 //! Storage contract for the terminal lifecycle and record mirror.
 #![allow(dead_code)] // The HTTP entry points are intentionally disabled.
 
+pub(crate) mod store;
+
 use crate::entities::terminal_conversations::{Column, Entity};
-use sea_orm::{ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter, QuerySelect};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,11 +52,33 @@ pub(crate) async fn native_id_claimed(
     db: &impl ConnectionTrait,
     native_id: Uuid,
 ) -> Result<bool, DbErr> {
-    Ok(Entity::find()
-        .filter(Column::NativeId.eq(native_id.hyphenated().to_string()))
-        .one(db)
+    Ok(native_ids_claimed(db, vec![native_id])
         .await?
-        .is_some())
+        .contains(&native_id))
+}
+
+pub(crate) async fn native_ids_claimed(
+    db: &impl ConnectionTrait,
+    ids: Vec<Uuid>,
+) -> Result<HashSet<Uuid>, DbErr> {
+    let mut claimed = HashSet::new();
+    for batch in ids.chunks(200) {
+        let values = Entity::find()
+            .filter(Column::NativeId.is_in(batch.iter().map(Uuid::to_string)))
+            .select_only()
+            .column(Column::NativeId)
+            .into_tuple::<Option<String>>()
+            .all(db)
+            .await?;
+        for value in values {
+            let id = value
+                .as_deref()
+                .and_then(canonical_uuid)
+                .ok_or_else(|| DbErr::Custom("invalid terminal native claim".into()))?;
+            claimed.insert(id);
+        }
+    }
+    Ok(claimed)
 }
 
 pub(crate) fn canonical_uuid(text: &str) -> Option<Uuid> {

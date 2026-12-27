@@ -1,14 +1,10 @@
 //! Claude launch arguments and the one-shot, local SessionStart handshake.
 #![allow(dead_code)] // The terminal entry point and relay are disabled.
 
-#[path = "terminal_record.rs"]
-pub(crate) mod record;
-
 use anyhow::{Result, ensure};
 use std::ffi::OsString;
 
-fn claude_args(model: &str, native_id: &str, fixed_command: &str) -> Result<Vec<OsString>> {
-    ensure!(model == "haiku", "unsupported terminal model");
+fn claude_args(model: Option<&str>, native_id: &str, fixed_command: &str) -> Result<Vec<OsString>> {
     let id = uuid::Uuid::parse_str(native_id)?;
     ensure!(
         id.hyphenated().to_string() == native_id,
@@ -20,19 +16,24 @@ fn claude_args(model: &str, native_id: &str, fixed_command: &str) -> Result<Vec<
         ]}]}
     })
     .to_string();
-    Ok([
-        "--model",
-        model,
-        "--permission-mode",
-        "default",
-        "--session-id",
-        native_id,
-        "--settings",
-        &settings,
-    ]
-    .into_iter()
-    .map(OsString::from)
-    .collect())
+    let mut args = Vec::new();
+    if let Some(model) = model {
+        super::validate_native_argument(model)?;
+        args.extend(["--model".into(), OsString::from(model)]);
+    }
+    args.extend(
+        [
+            "--permission-mode",
+            "default",
+            "--session-id",
+            native_id,
+            "--settings",
+            &settings,
+        ]
+        .into_iter()
+        .map(OsString::from),
+    );
+    Ok(args)
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -107,6 +108,7 @@ mod windows {
         root: PathBuf,
         native: String,
         binding: Option<Binding>,
+        model: Option<String>,
     }
 
     pub(crate) struct Listener {
@@ -129,7 +131,7 @@ mod windows {
     }
 
     impl Launch {
-        pub(crate) fn prepare(binding: &Binding, model: &str) -> Result<(Self, Listener)> {
+        pub(crate) fn prepare(binding: &Binding, model: Option<&str>) -> Result<(Self, Listener)> {
             let userprofile = std::env::var_os("USERPROFILE")
                 .map(PathBuf::from)
                 .context("terminal Windows user profile unavailable")?;
@@ -167,9 +169,14 @@ mod windows {
                     root,
                     native: binding.native_id.clone(),
                     binding: Some(binding.clone()),
+                    model: model.map(str::to_owned),
                 },
                 Listener { pipe, nonce },
             ))
+        }
+
+        pub(crate) fn model(&self) -> Option<&str> {
+            self.model.as_deref()
         }
 
         pub(crate) fn check_unclaimed(&self) -> Result<()> {
@@ -183,13 +190,13 @@ mod windows {
         pub(crate) fn spawn(
             &self,
             binding: &Binding,
-            output: impl FnMut(&[u8]) + Send + 'static,
+            output: impl FnMut(&[u8]) -> Vec<Vec<u8>> + Send + 'static,
         ) -> Result<JobProcess> {
             ensure!(
                 self.binding.as_ref() == Some(binding),
                 "terminal launch binding changed"
             );
-            JobProcess::spawn(
+            JobProcess::spawn_with_replies(
                 binding.key.clone(),
                 &self.executable,
                 &self.args,
@@ -608,6 +615,7 @@ mod windows {
                 root,
                 native: native.into(),
                 binding: None,
+                model: None,
             };
             let key = crate::session::terminal::journal::Key {
                 deployment_id: "fixture".into(),
@@ -719,6 +727,7 @@ mod windows {
                 root,
                 native: native.into(),
                 binding: None,
+                model: None,
             };
             let key = crate::session::terminal::journal::Key {
                 deployment_id: "fixture".into(),
@@ -772,7 +781,7 @@ mod tests {
     #[test]
     fn terminal_claude_argv_only_contains_the_measured_product_options() {
         let argv = claude_args(
-            "haiku",
+            Some("claude-sonnet-4-6"),
             "00000000-0000-4000-8000-000000000001",
             "fixed-hook",
         )
@@ -781,7 +790,7 @@ mod tests {
             &argv[..7],
             [
                 "--model",
-                "haiku",
+                "claude-sonnet-4-6",
                 "--permission-mode",
                 "default",
                 "--session-id",
@@ -798,11 +807,14 @@ mod tests {
         );
         assert!(
             claude_args(
-                "other",
+                Some("--unsafe"),
                 "00000000-0000-4000-8000-000000000001",
                 "fixed-hook"
             )
             .is_err()
         );
+        let default =
+            claude_args(None, "00000000-0000-4000-8000-000000000001", "fixed-hook").unwrap();
+        assert_eq!(default, argv[2..]);
     }
 }

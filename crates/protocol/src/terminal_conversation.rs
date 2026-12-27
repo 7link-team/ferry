@@ -45,6 +45,14 @@ pub enum Presence {
     Unknown,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RightsVerdict {
+    Allowed,
+    Revoked,
+    Unknown,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Cursor {
@@ -83,6 +91,10 @@ pub enum ToRunner {
     Admission {
         challenge: String,
         permit: Option<StartPermit>,
+    },
+    Rights {
+        challenge: String,
+        verdict: RightsVerdict,
     },
     Attach {
         connection_id: String,
@@ -146,7 +158,8 @@ pub struct StartPermit {
     pub login_id: i64,
     pub agent_id: i64,
     pub revision_id: i64,
-    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub sql_now_ms: i64,
     pub deadline_ms: i64,
 }
@@ -155,6 +168,9 @@ pub struct StartPermit {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FromRunner {
     AdmissionCheck {
+        challenge: String,
+    },
+    RightsCheck {
         challenge: String,
     },
     Presence {
@@ -477,6 +493,17 @@ mod tests {
         assert_eq!(
             Frame::<ToRunner>::decode(&start.encode().unwrap()).unwrap(),
             start
+        );
+        let rights = Frame {
+            identity: identity(),
+            message: ToRunner::Rights {
+                challenge: "check".into(),
+                verdict: RightsVerdict::Unknown,
+            },
+        };
+        assert_eq!(
+            Frame::<ToRunner>::decode(&rights.encode().unwrap()).unwrap(),
+            rights
         );
         let line = Frame {
             identity: identity(),

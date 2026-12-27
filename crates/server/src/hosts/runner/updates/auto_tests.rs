@@ -146,6 +146,7 @@ impl Fixture {
             vault: crate::vault::Vault::open(dir.path(), true).unwrap(),
         });
         let id = Id::from(i64::from(rand::random::<u32>()) + 100);
+        crate::hosts::runner::test_support::insert_workspace(&s.db, 1).await;
         hosts::Entity::insert(hosts::ActiveModel {
             id: Set(id.into()),
             workspace_id: Set(1),

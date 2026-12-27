@@ -568,6 +568,7 @@ pub async fn update(
     scope.require("ai-agents.update")?;
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
     let old = find(&tx, &scope, id).await?;
+    crate::terminal_conversations::store::guard_agent(&tx, scope.workspace_id, id).await?;
     if old.version != body.version {
         return Err(changed());
     }
@@ -616,6 +617,7 @@ pub async fn remove(
     let scope =
         crate::accounts::workspace_admin::authorize(&tx, &scope, "ai-agents.delete").await?;
     let row = find(&tx, &scope, id).await?;
+    crate::terminal_conversations::store::guard_agent(&tx, scope.workspace_id, id).await?;
     Box::pin(crate::conversations::admission::agent_free(
         &tx,
         scope.workspace_id,
