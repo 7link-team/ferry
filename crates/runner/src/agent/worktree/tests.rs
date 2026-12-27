@@ -3189,6 +3189,69 @@ fn result_diff_lists_binary_large_and_non_utf8_files_and_caps_the_file_count() {
 }
 
 #[test]
+fn result_diff_names_a_large_file_without_copying_it() {
+    fn size(directory: &Path) -> u64 {
+        fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let meta = fs::symlink_metadata(&path).unwrap();
+                if meta.is_dir() {
+                    size(&path)
+                } else {
+                    meta.len()
+                }
+            })
+            .sum()
+    }
+    let mut f = Fixture::new();
+    f.create();
+    let target = &f.tree.target;
+    // Bytes that do not compress, so that a copy would be seen.
+    let mut seed = 7_u64;
+    let noise: Vec<u8> = (0..8 * 1024 * 1024)
+        .map(|_| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 56) as u8
+        })
+        .collect();
+    fs::write(target.join("large"), &noise).unwrap();
+    fs::write(target.join("small"), "text\n").unwrap();
+    let before = size(&f.state);
+    let read = || {
+        diff::result_preview(&f.tree, || {
+            assert!(
+                size(&f.state) < before + 1024 * 1024,
+                "the large file was copied"
+            );
+        })
+        .unwrap()
+        .result_diff
+        .unwrap()
+    };
+    let result = read();
+    let large = result
+        .files
+        .iter()
+        .find(|file| file.path == "large")
+        .unwrap();
+    assert!(large.binary && large.patch.is_none());
+    assert_eq!(large.omitted, Some(w::ResultOmission::FileLimit));
+    assert!(
+        result
+            .files
+            .iter()
+            .any(|file| file.path == "small" && file.patch.is_some())
+    );
+    // Once committed, the object exists and everything else stays the same.
+    raw(target, &["add", "-A"]);
+    raw(target, &["commit", "-qm", "large"]);
+    assert_eq!(json!(read()), json!(result));
+}
+
+#[test]
 fn result_diff_bounds_the_response_and_keeps_later_paths() {
     let mut f = Fixture::new();
     f.create();

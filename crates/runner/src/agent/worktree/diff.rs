@@ -329,15 +329,15 @@ pub(super) fn result_preview(r: &Record, before_recheck: impl FnOnce()) -> Resul
     let mut index = Vec::new();
     file.read_to_end(&mut index)?;
     let git = git::ResultGit::new(r, &head)?;
-    let result_oid = result_tree(r, &git, &index, modified, "first")?;
-    let result = result_files(r, &git, &result_oid)?;
+    let (result_oid, large) = result_tree(r, &git, &index, modified, "first")?;
+    let result = result_files(r, &git, &result_oid, &large)?;
     before_recheck();
 
     let unchanged = || -> Result<bool> {
         if r.verify()? != head || identity::read(&real_index)? != index {
             return Ok(false);
         }
-        let rechecked = result_tree(r, &git, &index, modified, "recheck")?;
+        let (rechecked, _) = result_tree(r, &git, &index, modified, "recheck")?;
         Ok(rechecked == result_oid && identity::read(&real_index)? == index && r.verify()? == head)
     };
     ensure!(unchanged().unwrap_or(false), w::STALE_PREVIEW);
@@ -354,7 +354,7 @@ fn result_tree(
     real_index: &[u8],
     modified: std::time::SystemTime,
     name: &str,
-) -> Result<String> {
+) -> Result<(String, LargeFiles)> {
     use std::{collections::HashSet, io::Write};
 
     identity::scan(&r.target, &r.target, true)?;
@@ -409,41 +409,68 @@ fn result_tree(
         identity::valid_name(path)?;
         candidates.push((path, "100644"));
     }
+    let mut large = LargeFiles::new();
     // Limit simultaneous open handles even when the whole tree changed.
     for batch in candidates.chunks(32) {
-        let mut files = Vec::new();
+        let (mut shown, mut too_large) = (Vec::new(), Vec::new());
         for &(path, mode) in batch {
-            if let Some(file) = open_result_file(r, path, mode, trust_executable_bit)? {
-                files.push((path, file));
+            if let Some(input) = open_result_file(r, path, mode, trust_executable_bit)? {
+                if input.stat.len() > FILE_LIMIT as u64 {
+                    too_large.push((path, input));
+                } else {
+                    shown.push((path, input));
+                }
             }
         }
-        if files.is_empty() {
-            continue;
+        // A file without a patch only gives its id: copying it could fill the disk.
+        for (files, store) in [(shown, true), (too_large, false)] {
+            if files.is_empty() {
+                continue;
+            }
+            // Changed files can show their raw content, including line endings or
+            // content normally cleaned by Git. No repository filter is run.
+            let output =
+                git.hash_files(&index, files.iter().map(|(_, input)| &input.file), store)?;
+            let mut oids = output.lines();
+            for (path, ResultInput { file, stat, mode }) in files {
+                let oid = oids
+                    .next()
+                    .filter(|oid| hex(oid, r.repo.oid.len()))
+                    .context("unsafe")?;
+                if !store {
+                    use std::io::Read;
+                    let mut start = Vec::new();
+                    (&file).take(FILE_LIMIT as u64).read_to_end(&mut start)?;
+                    let (binary, non_utf8) = not_text(&start, true);
+                    large.insert(oid.into(), binary || non_utf8);
+                }
+                let after = file.metadata()?;
+                ensure!(
+                    after.modified()? == stat.modified()? && after.len() == stat.len(),
+                    w::STALE_PREVIEW
+                );
+                write!(entries, "{mode} {oid}\t{path}\0")?;
+            }
+            ensure!(oids.next().is_none(), "unsafe");
         }
-        // Changed files can show their raw content, including line endings or
-        // content normally cleaned by Git. No repository filter is run.
-        let output = git.hash_files(&index, files.iter().map(|(_, input)| &input.file))?;
-        let mut oids = output.lines();
-        for (path, ResultInput { file, stat, mode }) in files {
-            let oid = oids
-                .next()
-                .filter(|oid| hex(oid, r.repo.oid.len()))
-                .context("unsafe")?;
-            let after = file.metadata()?;
-            ensure!(
-                after.modified()? == stat.modified()? && after.len() == stat.len(),
-                w::STALE_PREVIEW
-            );
-            write!(entries, "{mode} {oid}\t{path}\0")?;
-        }
-        ensure!(oids.next().is_none(), "unsafe");
     }
     git.update_index(&index, &entries)?;
-    let oid = git::text(git.read(&index, &["write-tree"], None)?.0)?;
+    let oid = git::text(git.read(&index, &["write-tree", "--missing-ok"], None)?.0)?;
     ensure!(hex(&oid, r.repo.oid.len()), "unsafe");
     let (manifest, _) = git.read(&index, &["ls-tree", "-rz", "--full-tree", &oid], None)?;
     git::parse_manifest(&manifest)?;
-    Ok(oid)
+    Ok((oid, large))
+}
+
+/// Object ids of files over the limit that were not stored, and whether they are binary.
+type LargeFiles = std::collections::HashMap<String, bool>;
+
+/// Whether the bytes hold a NUL near the start, and whether they are not UTF-8.
+fn not_text(bytes: &[u8], clipped: bool) -> (bool, bool) {
+    (
+        bytes.iter().take(8000).any(|b| *b == 0),
+        std::str::from_utf8(bytes).is_err_and(|e| !clipped || e.error_len().is_some()),
+    )
 }
 
 struct ResultInput<'a> {
@@ -490,7 +517,12 @@ fn open_result_file<'a>(
     Ok(Some(ResultInput { file, stat, mode }))
 }
 
-fn result_files(r: &Record, git: &git::ResultGit<'_>, oid: &str) -> Result<w::ResultDiff> {
+fn result_files(
+    r: &Record,
+    git: &git::ResultGit<'_>,
+    oid: &str,
+    large: &LargeFiles,
+) -> Result<w::ResultDiff> {
     let index = git.path().join("first");
     let base = &r.repo.oid;
     let args = diff_args(&[base, oid]);
@@ -549,11 +581,14 @@ fn result_files(r: &Record, git: &git::ResultGit<'_>, oid: &str) -> Result<w::Re
         let file = &mut result.files[i];
         let mut omission = None;
         for blob in sides.into_iter().filter(|id| id.bytes().any(|b| b != b'0')) {
+            if let Some(&binary) = large.get(blob) {
+                file.binary |= binary;
+                omission = Some(w::ResultOmission::FileLimit);
+                continue;
+            }
             let (bytes, clipped) =
                 git.read(&index, &["cat-file", "blob", blob], Some(FILE_LIMIT))?;
-            let binary = bytes.iter().take(8000).any(|b| *b == 0);
-            let non_utf8 =
-                std::str::from_utf8(&bytes).is_err_and(|e| !clipped || e.error_len().is_some());
+            let (binary, non_utf8) = not_text(&bytes, clipped);
             file.binary |= binary || non_utf8;
             if clipped {
                 omission = Some(w::ResultOmission::FileLimit);

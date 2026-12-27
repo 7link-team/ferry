@@ -497,8 +497,14 @@ impl<'a> Comparison<'a> {
         let Position::At(state, start, end) = from else {
             return from;
         };
-        let found = if self.frozen && self.same_coordinates(start, end) {
-            Ok((State::Exact, start, end))
+        let found = if self.frozen {
+            // Nothing moves in a base that stays the same. When the lines are no longer shown,
+            // equal lines elsewhere are another place.
+            if self.same_coordinates(start, end) {
+                Ok((State::Exact, start, end))
+            } else {
+                Err(Lost::Outside)
+            }
         } else {
             self.find_using_context(start, end)
         };
