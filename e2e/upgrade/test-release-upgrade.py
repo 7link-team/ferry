@@ -69,7 +69,7 @@ with tempfile.TemporaryDirectory(prefix='release-upgrade-') as directory:
         def launch(binary):
             process = subprocess.Popen([binary], env=env, stdout=log, stderr=log,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
-            for _ in range(600):
+            for _ in range(1800):
                 if process.poll() is not None:
                     log.flush()
                     raise AssertionError((data / 'server.log').read_text(encoding='utf8', errors='replace')[-6000:])

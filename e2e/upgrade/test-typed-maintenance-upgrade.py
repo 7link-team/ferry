@@ -57,7 +57,8 @@ with tempfile.TemporaryDirectory(prefix='typed-maintenance-upgrade-') as directo
         def launch(binary):
             process = subprocess.Popen([binary], env=env, stdout=log, stderr=log,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
-            for _ in range(200):
+            # An upgrade creates dozens of tables; MySQL needs well over twenty seconds for them.
+            for _ in range(1800):
                 if process.poll() is not None:
                     raise AssertionError((data/'server.log').read_text(encoding='utf8',errors='replace'))
                 try:

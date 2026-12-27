@@ -226,7 +226,7 @@ def main():
         proc = subprocess.Popen([binary, "--desktop-control"], env=env, stdout=log, stderr=log, stdin=subprocess.PIPE,
                                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         try:
-            for _ in range(300):
+            for _ in range(1800):
                 assert proc.poll() is None, (data / "server.log").read_text(encoding="utf-8")
                 try:
                     if request("/status")["ok"]:
