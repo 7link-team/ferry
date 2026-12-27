@@ -221,6 +221,14 @@ CREATE INDEX idx_ai_chat_drafts_updated ON ai_chat_drafts (updated_at);
 ```
 无条件唯一索引，三库写法相同；`updated_at` 索引用于到期清理。
 
+### 10.1 复审后的修正（2026-12-27，与上文冲突时以此为准）
+- **先保刷新**：草稿先存本机（按账号、工作区、会话），刷新立即恢复；服务端同步在其上，失败或旧节点只影响跨设备，并显示“未同步”。
+- **空草稿也是版本**：清空不删行，写空内容并加一；迟到的旧保存因版本不符被拒，不会复活。行随会话、用户硬删除；停用只拒绝访问。空草稿 7 天、其他 90 天未改即清理，清理后首次保存按“版本 0”创建。
+- **发送即清空**：普通发送、入队、插话都带所发草稿的版本，服务端在接收消息的同一事务里按版本清空；版本已变（发送期间又输入）则保留新内容。插话只写入待送达时算已接收。重复提交同一 `client_id` 返回同一结果，不再清一次。
+- **冲突**：比较版本写入；被拒时本机编辑不丢，提示并由用户选择用哪一份。没有本机改动的页面收到通知后直接更新。通知复用会话现有唤醒，只带“草稿变了”和版本，且只发给本人。
+- **权限**：每次读写重查登录、成员和会话；撤权、退出后清除本机草稿，不重放离线保存。附件只存引用，按现有规则校验。
+
+
 ## 11. 冲突文件
 `feat/web-inbox`、`feat/notification-stage2` 当前与基线同一提交，无额外改动；前者之后可能改网页轮询，开工前再查。
 - **基线已改，本设计也要改**：`S/run.rs`、`S/steers.rs`、`S/api.rs`、`S/questions.rs`、`S/groups.rs`、`S/tests.rs`、`S/worktrees/worker.rs`、`crates/server/src/{conversations,cluster,main,entities,migration}.rs`、`crates/server/migration.lock`、`crates/server/src/accounts/auth.rs`、`crates/protocol/src/{agent,lib}.rs`、`R/agent/{mod,tests}.rs`、`R/session.rs`、`W/Conversation.tsx`。
