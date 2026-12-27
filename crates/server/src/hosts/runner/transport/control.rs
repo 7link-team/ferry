@@ -129,7 +129,7 @@ async fn control(s: AppState, mut socket: Socket) {
             }
         }
     } else {
-        (None, 0)
+        (None, Default::default())
     };
     if !enrolling
         && send_frame(
@@ -194,7 +194,7 @@ async fn control(s: AppState, mut socket: Socket) {
     let (disconnect, disconnect_rx) = watch::channel(false);
     let registration = Arc::new(Live {
         owner,
-        owner_revision: std::sync::atomic::AtomicU64::new(owner_revision),
+        owner_revision: owner_revision.into(),
         key_hash: row.runner_key_hash,
         control,
         disconnect,
@@ -312,12 +312,7 @@ async fn control(s: AppState, mut socket: Socket) {
         let _ = update.exec(&s.db).await;
         if let (Some(cluster), Some(owner)) = (&s.cluster, &registration.owner) {
             cluster
-                .release(
-                    &host_id,
-                    registration
-                        .owner_revision
-                        .load(std::sync::atomic::Ordering::Acquire),
-                )
+                .release(&host_id, registration.owner_revision.load())
                 .await;
             let _ =
                 crate::lock::release(&s.db, &format!("runner-owner:{host_id}"), &owner.fence).await;
@@ -427,13 +422,9 @@ async fn renew_control(s: &AppState, host_id: &str, row_id: Id, registration: &L
 
     let mut owner = registration.owner.as_ref().unwrap().clone();
     owner.info = Some(registration.cluster_info());
-    let revision = registration
-        .owner_revision
-        .load(std::sync::atomic::Ordering::Acquire);
+    let revision = registration.owner_revision.load();
     match cluster.renew_owner(s, host_id, &owner, revision).await {
-        Ok(revision) => registration
-            .owner_revision
-            .store(revision, std::sync::atomic::Ordering::Release),
+        Ok(revision) => registration.owner_revision.store(revision),
         Err(_) => return false,
     }
 
@@ -516,7 +507,7 @@ async fn pump_control(
     };
     loop {
         tokio::select! {
-            _ = async { match &mut revoked {Some(revoked)=>{loop {let notice=revoked.next().await;if notice.is_none_or(|notice|registration.owner.as_ref().is_some_and(|owner|notice.payload.as_ref()==owner.fence.as_bytes())) {break;}}},None=>std::future::pending().await} } => break,
+            _ = async { match &mut revoked {Some(revoked)=>{loop {let notice=revoked.next().await;if notice.is_none_or(|notice|registration.owner.as_ref().is_some_and(|owner|notice.as_ref()==owner.fence.as_bytes())) {break;}}},None=>std::future::pending().await} } => break,
             _ = renew.tick(), if s.cluster.is_some() => {
                 if !renew_control(s, host_id, row_id, &registration).await { break; }
             },

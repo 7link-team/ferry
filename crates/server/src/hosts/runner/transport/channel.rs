@@ -1041,7 +1041,7 @@ mod tests {
             host.clone(),
             Arc::new(Live {
                 owner: None,
-                owner_revision: std::sync::atomic::AtomicU64::new(0),
+                owner_revision: Default::default(),
                 key_hash: String::new(),
                 control,
                 disconnect,
@@ -1167,7 +1167,7 @@ mod tests {
         let (disconnect, _rx) = watch::channel(false);
         let mut reg = Live {
             owner: None,
-            owner_revision: 0.into(),
+            owner_revision: Default::default(),
             key_hash: secret(),
             control,
             disconnect,
@@ -1300,7 +1300,7 @@ mod tests {
             host_id.into(),
             Arc::new(Live {
                 owner: None,
-                owner_revision: std::sync::atomic::AtomicU64::new(0),
+                owner_revision: Default::default(),
                 key_hash: String::new(),
                 control,
                 disconnect,

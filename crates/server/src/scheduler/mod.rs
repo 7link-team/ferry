@@ -43,18 +43,15 @@ pub async fn run(s: AppState, mut drain: watch::Receiver<bool>) {
     };
     let forward = match &s.cluster {
         Some(cluster) => match cluster
-            .client
-            .subscribe(cluster.scheduler_subject(handle.worker_id()))
+            .subscribe_scheduler_dispatches(handle.worker_id())
             .await
         {
             Ok(mut subscriber) => {
                 let sender = handle.sender();
                 Some(tokio::spawn(async move {
                     use futures::StreamExt;
-                    while let Some(message) = subscriber.next().await {
-                        if let Ok(dispatch) = serde_json::from_slice::<Dispatch>(&message.payload) {
-                            let _ = sender.send(dispatch);
-                        }
+                    while let Some(dispatch) = subscriber.next().await {
+                        let _ = sender.send(dispatch);
                     }
                 }))
             }

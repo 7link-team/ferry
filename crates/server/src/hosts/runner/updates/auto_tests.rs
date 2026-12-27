@@ -176,7 +176,7 @@ impl Fixture {
         let (disconnect, _) = watch::channel(false);
         let peer = Arc::new(Live {
             owner: None,
-            owner_revision: std::sync::atomic::AtomicU64::new(0),
+            owner_revision: Default::default(),
             key_hash: String::new(),
             control,
             disconnect,
@@ -527,7 +527,7 @@ async fn automatic_drain_holds_new_work_until_healthy_target_reconnects() {
     );
     let healthy = Arc::new(Live {
         owner: None,
-        owner_revision: std::sync::atomic::AtomicU64::new(0),
+        owner_revision: Default::default(),
         key_hash: String::new(),
         control: f.peer.control.clone(),
         disconnect: f.peer.disconnect.clone(),

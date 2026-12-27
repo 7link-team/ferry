@@ -167,7 +167,7 @@ mod tests {
             id.to_string(),
             Arc::new(Live {
                 owner: None,
-                owner_revision: std::sync::atomic::AtomicU64::new(0),
+                owner_revision: Default::default(),
                 key_hash: String::new(),
                 control,
                 disconnect,
@@ -332,7 +332,7 @@ mod tests {
         let (disconnect, _) = watch::channel(false);
         let peer = Arc::new(Live {
             owner: None,
-            owner_revision: std::sync::atomic::AtomicU64::new(0),
+            owner_revision: Default::default(),
             key_hash: String::new(),
             control,
             disconnect,

@@ -155,7 +155,7 @@ pub(super) async fn connect(url: &str, settings: Settings<'_>) -> Result<Client>
         _ => ConnectOptions::new(),
     };
     let mut options = options
-        .request_timeout(Some(super::IO_TIMEOUT))
+        .request_timeout(Some(super::broker::IO_TIMEOUT))
         .retain_servers_order()
         .require_tls(require_tls);
     if settings.configured_only {

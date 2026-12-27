@@ -224,15 +224,7 @@ pub fn send(
     if node == handle.worker_id() {
         let _ = handle.sender().send(dispatch);
     } else if let Some(cluster) = cluster {
-        let client = cluster.client.clone();
-        let subject = cluster.scheduler_subject(node);
-        tokio::spawn(async move {
-            if let Ok(body) = serde_json::to_vec(&dispatch)
-                && let Err(error) = client.publish(subject, body.into()).await
-            {
-                tracing::warn!(%error, "scheduler dispatch could not be sent");
-            }
-        });
+        cluster.send_scheduler_dispatch(node, dispatch);
     }
 }
 

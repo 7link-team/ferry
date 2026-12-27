@@ -84,7 +84,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 /// which is how an evicted connection's own loop learns it was replaced.
 struct Live {
     owner: Option<crate::cluster::Owner>,
-    owner_revision: std::sync::atomic::AtomicU64,
+    owner_revision: crate::cluster::AtomicOwnershipRevision,
     key_hash: String,
     control: mpsc::Sender<wire::Control>,
     disconnect: watch::Sender<bool>,

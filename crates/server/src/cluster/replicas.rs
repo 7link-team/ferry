@@ -1,7 +1,10 @@
 //! How many copies the cluster's KV buckets have. A server never changes that
 //! by starting; an operator raises it with `admin nats-replicas`, and running
 //! servers report a bucket that has fewer copies than they were configured for.
-use super::{Cluster, IO_TIMEOUT, nats};
+use super::{
+    broker::{Broker, IO_TIMEOUT},
+    nats,
+};
 use crate::{lock, schema::TakeOver};
 use anyhow::{Context, anyhow, bail, ensure};
 use async_nats::jetstream::{
@@ -231,7 +234,7 @@ fn in_sync(info: &Info, replicas: usize) -> bool {
         })
 }
 
-impl Cluster {
+impl Broker {
     /// False while a bucket is known to have fewer copies than configured.
     pub fn replicated(&self) -> bool {
         !self.short.load(Ordering::Relaxed)
@@ -276,6 +279,7 @@ impl Cluster {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cluster::Cluster;
 
     #[tokio::test]
     #[ignore = "requires NATS_TEST_URL pointing at an isolated JetStream server"]
@@ -305,19 +309,17 @@ mod tests {
             "{error}"
         );
 
-        let js = jetstream::new(cluster.client.clone());
-        cluster.check_replicas(&js).await;
+        let js = jetstream::new(cluster.broker().client.clone());
+        cluster.broker().check_replicas(&js).await;
         assert!(cluster.replicated());
-        let demanding = Cluster {
-            replicas: 3,
-            short: Default::default(),
-            ..(*cluster).clone()
-        };
+        let mut demanding = cluster.broker().clone();
+        demanding.replicas = 3;
+        demanding.short = Default::default();
         demanding.check_replicas(&js).await;
         assert!(!demanding.replicated());
 
         // While someone else holds the lock nothing may be written.
-        let stream = cluster.owners.stream_name.clone();
+        let stream = cluster.broker().owners.stream_name.clone();
         let mut legacy = info(&js, &stream).await.unwrap().config;
         legacy.max_message_size = LEGACY_VALUE_LIMIT;
         update(&js, legacy).await.unwrap();
