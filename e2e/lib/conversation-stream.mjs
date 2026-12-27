@@ -216,7 +216,7 @@ async function freeBind() {
 }
 
 export async function acceptance(run, plans = {}, {
-  legacyServer, runnerBinary, shared, baseline = false, timeout = 150000, captureLogs = false,
+  legacyServer, runnerBinary, shared, nats, baseline = false, timeout = 150000, captureLogs = false,
   codexFixture, registrationEnabled, agentPermissions = ['conversations.read'],
 } = {}) {
   const work = await mkdtemp(join(tmpdir(), 'conversation-stream-'));
@@ -274,7 +274,8 @@ export async function acceptance(run, plans = {}, {
     const save = await install(fake, plans, codexFixture);
     // An empty PostgreSQL or MySQL database for the server; `db` is then not available.
     const external = process.env.FERRY_TEST_DATABASE_URL;
-    const common = { ...(shared || external ? { FERRY_MASTER_KEY: randomBytes(32).toString('hex') } : {}), ...(external ? { FERRY_DATABASE_URL: external } : {}) };
+    const common = { ...(shared || external ? { FERRY_MASTER_KEY: randomBytes(32).toString('hex') } : {}), ...(external ? { FERRY_DATABASE_URL: external } : {}),
+      ...(nats ? { FERRY_DATABASE_URL: external ?? 'sqlite://' + join(data, 'ferry.sqlite').replaceAll('\\', '/') + '?mode=rwc', FERRY_NATS_URL: nats, FERRY_CLUSTER_NAMESPACE: 'acceptance_' + randomBytes(4).toString('hex') } : {}) };
     async function startServer(address, directory, binary, extra = {}) {
       const child = await start('ferry-server', [], { FERRY_BIND: address, FERRY_DATA_DIR: directory, ...common, ...extra }, binary);
       await wait('server startup', async () => {
@@ -285,10 +286,11 @@ export async function acceptance(run, plans = {}, {
       return child;
     }
     const server = await startServer(bind, data, legacyServer);
+    let peers = 0;
     async function startPeer() {
       assert(shared, 'peer requires shared SQLite');
       const address = await freeBind();
-      await startServer(address, join(work, 'peer'), undefined, {
+      await startServer(address, join(work, 'peer' + ++peers), undefined, {
         FERRY_DATABASE_URL: 'sqlite://' + join(data, 'ferry.sqlite').replaceAll('\\', '/') + '?mode=rw',
       });
       return 'http://' + address;

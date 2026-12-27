@@ -1,14 +1,15 @@
 /** The message queue with a real server and Runner: waiting messages are sent one after another without any
  * page, a stop pauses them, and killing the server at random moments neither loses nor repeats one.
- * --part flow|kill; --rounds N for the kills. */
+ * --part flow|kill|nodes|mixed; --rounds N for the kills. nodes: three servers on one database queue and send at
+ * once (NATS_TEST_URL names an isolated JetStream server). mixed: closed while a server without the queue is alive (--old-server FILE). */
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { acceptance, percentile, wait } from '../lib/conversation-stream.mjs';
 
-const { values } = parseArgs({ options: { part: { type: 'string' }, rounds: { type: 'string', default: '15' } } });
-const parts = ['flow', 'kill'];
+const { values } = parseArgs({ options: { part: { type: 'string' }, 'old-server': { type: 'string' }, rounds: { type: 'string', default: '15' } } });
+const parts = ['flow', 'kill', 'nodes', 'mixed'];
 assert(!values.part || parts.includes(values.part), '--part accepts ' + parts.join(', '));
 const plans = Object.fromEntries([1, 2].map(n => [n, { lead_ms: n === 1 ? 400 : 8000, tail_ms: 100, fragments: [{ marker: 0, text: 'done' }], interval_ms: 0 }]));
 const message = (n, client_id = crypto.randomUUID()) => ({ prompt: 'probe-turn-' + n, client_id, attachments: [] });
@@ -84,6 +85,47 @@ async function kill({ api, room, server, restartServer }) {
   console.log(`PASS ${rounds} kills: ${total} queued messages, each sent exactly once`);
 }
 
+/** The API of another server that shares the database, with the same signed-in owner. */
+const at = (origin, auth) => async (path, body, method = body ? 'POST' : 'GET') => {
+  const response = await fetch(origin + '/api' + path, { method, headers: { ...auth, 'X-Ferry-Request': '1', 'Content-Type': 'application/json' },
+    ...(body ? { body: JSON.stringify(body) } : {}) });
+  assert(response.ok, method + ' ' + path + ' HTTP ' + response.status);
+  return response.json();
+};
+
+async function nodes({ api, auth, room, startPeer }) {
+  const all = [api, at(await startPeer(), auth), at(await startPeer(), auth)];
+  const path = await room();
+  await wait('queue open on every node', async () => (await Promise.all(all.map(call => call(path + '/queue')))).every(view => view.enabled), 45000);
+  await api(path + '/turns', message(1));
+  const bodies = Array.from({ length: 12 }, () => message(1));
+  await Promise.all(bodies.map((body, i) => all[i % 3](path + '/queue', body)));
+  // Repeats on other nodes return the same message.
+  await Promise.all(bodies.map((body, i) => all[(i + 1) % 3](path + '/queue', body)));
+  const turns = await settled(api, path, 13, 120000);
+  assert.equal(turns.length, 13, 'a message was lost or sent twice');
+  const sent = turns.sort((a, b) => a.created_at - b.created_at);
+  assert(sent.slice(1).every((turn, i) => turn.created_at >= sent[i].updated_at - 50), 'two turns ran together');
+  assert.equal((await all[1](path + '/queue')).items.length, 0);
+  console.log('PASS three servers: 12 messages queued twice each, sent once and one at a time');
+}
+
+async function mixed({ auth, room, server, startPeer }) {
+  const path = await room(), current = at(await startPeer(), auth);
+  const queue = () => current(path + '/queue');
+  await delay(6000);
+  assert.equal((await queue()).enabled, false, 'open beside a server that does not know the queue');
+  await assert.rejects(current(path + '/queue', message(1)), /409/);
+  const gone = once(server, 'exit'), start = Date.now();
+  server.kill();
+  await gone;
+  await wait('queue open', async () => (await queue()).enabled, 45000);
+  console.log('PASS closed beside an old server, open', Math.round((Date.now() - start) / 1000), 's after it stopped');
+}
+
+const setups = { flow: {}, kill: {}, nodes: { shared: true, nats: process.env.NATS_TEST_URL }, mixed: { shared: true, legacyServer: values['old-server'] } };
 for (const part of values.part ? [values.part] : parts) {
-  await acceptance({ flow, kill }[part], structuredClone(plans), { timeout: 600000 });
+  if (part === 'mixed' && !values['old-server']) { console.log('mixed not run: --old-server FILE is missing'); continue; }
+  if (part === 'nodes' && !process.env.NATS_TEST_URL) { console.log('nodes not run: NATS_TEST_URL is missing'); continue; }
+  await acceptance({ flow, kill, nodes, mixed }[part], structuredClone(plans), { timeout: 600000, ...setups[part] });
 }
