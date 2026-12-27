@@ -585,3 +585,45 @@ async fn shared_records_survive_lease_apis_even_with_a_wrong_expiry() {
     );
     assert!(a.record(key).await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn sweep_preserves_records_for_existing_hosts_and_active_nodes() {
+    let (_dir, fixture) = crate::agents::tests::setup().await;
+    let db = &fixture.db;
+    let watcher = Node::start(db.clone(), "watcher").await.unwrap();
+    let leaving = Node::start(db.clone(), "leaving").await.unwrap();
+    leaving
+        .acquire_owner("1", 1.into(), "existing".into())
+        .await
+        .unwrap();
+    leaving
+        .acquire_owner("7", 1.into(), "missing".into())
+        .await
+        .unwrap();
+    let reservation = leaving.reserve("7", false).await.unwrap();
+    watcher.sweep().await.unwrap();
+    assert!(watcher.leases.record("owner.7").await.unwrap().is_some());
+    assert!(
+        watcher
+            .leases
+            .record("reservation.7")
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    leaving.finish().await.unwrap();
+    assert!(!reservation.valid());
+    assert!(!watcher.node_alive(leaving.id()).await.unwrap());
+    watcher.sweep().await.unwrap();
+    assert!(watcher.leases.record("owner.1").await.unwrap().is_some());
+    assert!(watcher.leases.record("owner.7").await.unwrap().is_none());
+    assert!(
+        watcher
+            .leases
+            .record("reservation.7")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

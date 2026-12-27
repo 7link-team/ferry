@@ -33,7 +33,7 @@ use tracing::Instrument;
 const TTL: Duration = Duration::from_secs(30);
 pub(super) const IO_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long accepted requests of other nodes may still run at shutdown.
-const RPC_DRAIN: Duration = Duration::from_secs(10);
+pub(super) const RPC_DRAIN: Duration = Duration::from_secs(10);
 const MAX_FRAME: usize = 256 * 1024;
 
 fn failed(_: impl std::fmt::Display) -> ApiError {
@@ -77,16 +77,16 @@ pub(super) struct Broker {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Reply {
-    value: Option<Value>,
-    status: u16,
-    error: Option<String>,
+pub(super) struct Reply {
+    pub(super) value: Option<Value>,
+    pub(super) status: u16,
+    pub(super) error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    message: Option<crate::i18n::Message>,
+    pub(super) message: Option<crate::i18n::Message>,
 }
 
 impl Reply {
-    fn into_value(self) -> Result<Value> {
+    pub(super) fn into_value(self) -> Result<Value> {
         if let Some(error) = self.error {
             return Err(ApiError(
                 StatusCode::from_u16(self.status).unwrap_or(StatusCode::BAD_GATEWAY),
@@ -98,11 +98,11 @@ impl Reply {
     }
 }
 #[derive(Serialize, Deserialize)]
-struct Envelope<T> {
-    expires_at: i64,
+pub(super) struct Envelope<T> {
+    pub(super) expires_at: i64,
     #[serde(default)]
-    reply_acknowledgements: bool,
-    request: T,
+    pub(super) reply_acknowledgements: bool,
+    pub(super) request: T,
 }
 
 struct RpcAssembly {
@@ -1309,10 +1309,7 @@ fn append_packet(output: &mut Vec<u8>, bytes: &[u8], limit: Option<u64>) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cluster::{
-        fence_condition,
-        tests::{Capture, capture_logs_in_child},
-    };
+    use crate::cluster::tests::{Capture, capture_logs_in_child};
     use crate::state::WakeKind::{Event, State};
 
     #[tokio::test]
@@ -1842,13 +1839,25 @@ mod tests {
             host: "7".into(),
             owner,
         };
-        let mut left = a.socket("slow-consumer", false, &route).await.unwrap();
-        let mut right = b.socket("slow-consumer", true, &route).await.unwrap();
+        let mut left = a
+            .broker()
+            .socket(&a, "slow-consumer", false, &route)
+            .await
+            .unwrap();
+        let mut right = b
+            .broker()
+            .socket(&b, "slow-consumer", true, &route)
+            .await
+            .unwrap();
         // Existing sockets retain their unlimited snapshot when platform limits change.
         db.execute_unprepared("UPDATE platform_state SET resource_config='{\"cluster_message_bytes\":1024}' WHERE id=1").await.unwrap();
         let error = a.rpc::<Value>(&b.node, &request).await.unwrap_err();
         assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
-        let mut limited = a.socket("limited", false, &route).await.unwrap();
+        let mut limited = a
+            .broker()
+            .socket(&a, "limited", false, &route)
+            .await
+            .unwrap();
         assert!(
             limited
                 .send(Message::Binary(vec![0; 1024].into()))
@@ -2016,7 +2025,8 @@ mod tests {
             .finish();
         let _logs = tracing::subscriber::set_default(subscriber);
         let url = std::env::var("NATS_TEST_URL").expect("isolated NATS URL");
-        let (dir, db) = crate::lock::tests::database().await;
+        let (dir, fixture) = crate::agents::tests::setup().await;
+        let db = fixture.db.clone();
         let prefix = format!("test_{}", uuid::Uuid::new_v4().simple());
         let a = Cluster::connect(&url, &prefix, 1, db.clone())
             .await
@@ -2075,7 +2085,7 @@ mod tests {
                 crate::entities::locks::Column::AcquiredAt,
                 Expr::value(123i64),
             )
-            .filter(fence_condition("7", &old.fence))
+            .filter(a.fence_condition("7", &old.fence))
             .exec(&db)
             .await
             .unwrap();
@@ -2085,55 +2095,38 @@ mod tests {
                 crate::entities::locks::Column::AcquiredAt,
                 Expr::value(456i64),
             )
-            .filter(fence_condition("7", &new.fence))
+            .filter(b.fence_condition("7", &new.fence))
             .exec(&db)
             .await
             .unwrap();
         assert_eq!(valid.rows_affected, 1);
+        let (old_host, old_revision) = a
+            .acquire_owner(&sa, "1", 1.into(), "old-status".into())
+            .await
+            .unwrap();
+        a.revoke(&sa, "1", Some(&old_host)).await.unwrap();
+        let (new_host, _) = b
+            .acquire_owner(&sb, "1", 1.into(), "new-status".into())
+            .await
+            .unwrap();
+        a.release("1", old_revision).await;
+        crate::cluster::tests::status_write_fences_old_owner(&db, &a, &b, &old_host, &new_host)
+            .await;
         let route = SessionRoute {
             host: "7".into(),
             owner: new.clone(),
         };
-        b.new_session("once", &route).await.unwrap();
-        assert!(a.claim_session("once", "8").await.is_err());
-        a.claim_session("once", "7").await.unwrap();
-        assert!(b.claim_session("once", "7").await.is_err());
-        let read_a = a.reserve("7", false).await.unwrap();
-        let read_b = b.reserve("7", false).await.unwrap();
-        let cluster = b.clone();
-        let mut writer = tokio::spawn(async move { cluster.reserve("7", true).await.unwrap() });
-        assert!(
-            tokio::time::timeout(Duration::from_millis(300), &mut writer)
-                .await
-                .is_err()
-        );
-        let cluster = a.clone();
-        let mut later = tokio::spawn(async move { cluster.reserve("7", false).await.unwrap() });
-        assert!(
-            tokio::time::timeout(Duration::from_millis(300), &mut later)
-                .await
-                .is_err()
-        );
-        drop(read_a);
-        drop(read_b);
-        let write = tokio::time::timeout(Duration::from_secs(3), writer)
+        b.broker().new_session("once", &route).await.unwrap();
+        assert!(a.broker().claim_session("once", "8").await.is_err());
+        a.broker().claim_session("once", "7").await.unwrap();
+        assert!(b.broker().claim_session("once", "7").await.is_err());
+        crate::cluster::tests::reader_writer_reservations(&a, &b, "7").await;
+        let mut left = a
+            .broker()
+            .socket(&a, "duplex", false, &route)
             .await
-            .unwrap()
             .unwrap();
-        assert!(
-            tokio::time::timeout(Duration::from_millis(300), &mut later)
-                .await
-                .is_err()
-        );
-        drop(write);
-        let read = tokio::time::timeout(Duration::from_secs(3), later)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(read.valid());
-        drop(read);
-        let mut left = a.socket("duplex", false, &route).await.unwrap();
-        let mut right = b.socket("duplex", true, &route).await.unwrap();
+        let mut right = b.broker().socket(&b, "duplex", true, &route).await.unwrap();
         let data = "metadata".repeat(100_000);
         left.send(Message::Text(data.clone().into())).await.unwrap();
         let Message::Text(received) = right.recv().await.unwrap().unwrap() else {
@@ -2150,21 +2143,41 @@ mod tests {
         capture.0.lock().unwrap().clear();
         // Both an acknowledged Close and a Close after the peer has already
         // completed its operation are normal teardown, not transport warnings.
-        let mut closing = a.socket("normal-close", false, &route).await.unwrap();
-        let mut peer = b.socket("normal-close", true, &route).await.unwrap();
+        let mut closing = a
+            .broker()
+            .socket(&a, "normal-close", false, &route)
+            .await
+            .unwrap();
+        let mut peer = b
+            .broker()
+            .socket(&b, "normal-close", true, &route)
+            .await
+            .unwrap();
         closing.send(Message::Close(None)).await.unwrap();
         assert!(matches!(peer.recv().await, Some(Ok(Message::Close(_)))));
         drop(closing);
         drop(peer);
-        let mut closing = a.socket("peer-completed", false, &route).await.unwrap();
-        let peer = b.socket("peer-completed", true, &route).await.unwrap();
+        let mut closing = a
+            .broker()
+            .socket(&a, "peer-completed", false, &route)
+            .await
+            .unwrap();
+        let peer = b
+            .broker()
+            .socket(&b, "peer-completed", true, &route)
+            .await
+            .unwrap();
         drop(peer);
         tokio::task::yield_now().await;
         b.broker().client.flush().await.unwrap();
         let _ = closing.send(Message::Close(None)).await;
         drop(closing);
         tokio::task::yield_now().await;
-        let mut closing = a.socket("writer-completed", false, &route).await.unwrap();
+        let mut closing = a
+            .broker()
+            .socket(&a, "writer-completed", false, &route)
+            .await
+            .unwrap();
         if let Socket::Forwarded(socket) = &closing {
             socket.tasks[0].abort();
         }
@@ -2173,7 +2186,11 @@ mod tests {
         drop(closing);
         // A writer that ends after consuming Close drops its acknowledgement.
         // Exercise that separate outer send branch with a real broker request.
-        let mut closing = a.socket("writer-ack-dropped", false, &route).await.unwrap();
+        let mut closing = a
+            .broker()
+            .socket(&a, "writer-ack-dropped", false, &route)
+            .await
+            .unwrap();
         let Socket::Forwarded(socket) = &closing else {
             unreachable!()
         };

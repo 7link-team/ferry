@@ -731,10 +731,12 @@ pub async fn test_connection(
             .filter(hosts::Column::WorkspaceId.eq(scope.workspace_id))
             .filter(hosts::Column::Id.eq(id));
         if let Some(owner) = owner {
-            update = update.filter(crate::cluster::fence_condition(
-                &id.to_string(),
-                &owner.fence,
-            ));
+            update = update.filter(
+                s.cluster
+                    .as_ref()
+                    .ok_or_else(crate::cluster::unavailable)?
+                    .fence_condition(&id.to_string(), &owner.fence),
+            );
         }
         update.exec(&s.db).await?;
     }

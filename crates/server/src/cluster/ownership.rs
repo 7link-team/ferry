@@ -4,8 +4,12 @@ use super::{
     leases::{GIVE_UP, Leases, Record, RecordChange, new_revision},
     unavailable,
 };
+use crate::entities::{cluster_leases as rows, hosts};
 use crate::{error::Result, snowflake::Id};
-use sea_orm::DatabaseConnection;
+use sea_orm::{
+    ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
+    sea_query::{Expr, ExprTrait, Query},
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::{BTreeSet, HashMap, HashSet, VecDeque},
@@ -66,6 +70,7 @@ pub(crate) struct Node {
     runtime: tokio::runtime::Handle,
     reservations: Mutex<HashMap<String, Weak<Slot>>>,
     owner_cleanup: Mutex<HashSet<(String, i64)>>,
+    pending_owner_updates: Mutex<HashMap<(String, i64), i64>>,
 }
 
 impl Node {
@@ -90,6 +95,7 @@ impl Node {
             runtime: tokio::runtime::Handle::current(),
             reservations: Mutex::default(),
             owner_cleanup: Mutex::default(),
+            pending_owner_updates: Mutex::default(),
         });
         anyhow::ensure!(
             node.held(),
@@ -119,6 +125,111 @@ impl Node {
             .await?
             .ok_or_else(|| anyhow::anyhow!("cluster node ID already exists"))?;
         Ok((id, started, revision))
+    }
+
+    pub(crate) async fn finish(&self) -> anyhow::Result<()> {
+        self.check_grant(None, true);
+        self.leases.end_boot(&self.lease).await?;
+        Ok(())
+    }
+
+    pub(super) fn start_sweeping(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let hour = Duration::from_secs(3600);
+            loop {
+                tokio::time::sleep(hour).await;
+                let Some(node) = weak.upgrade() else { return };
+                let mut lost = node.lost();
+                tokio::select! {
+                    _ = lost.wait_for(|lost| *lost) => return,
+                    result = node.sweep() => if result.is_err() {
+                        super::diagnostic("direct", "sweep", "cleanup_failed");
+                    },
+                }
+            }
+        });
+    }
+
+    async fn sweep(&self) -> Result<()> {
+        self.verify().await?;
+        self.leases.sweep(Duration::ZERO).await?;
+        let mut after = String::new();
+        loop {
+            let batch = rows::Entity::find()
+                .filter(rows::Column::Name.gt(&after))
+                .filter(
+                    rows::Column::Name
+                        .like("owner.%")
+                        .or(rows::Column::Name.like("reservation.%")),
+                )
+                .filter(rows::Column::Member.eq(""))
+                .order_by_asc(rows::Column::Name)
+                .limit(256)
+                .all(self.leases.database())
+                .await?;
+            if batch.is_empty() {
+                return Ok(());
+            }
+            for row in batch {
+                self.require_held()?;
+                after = row.name;
+                let Some((kind, host)) = after.split_once('.') else {
+                    continue;
+                };
+                let Ok(host) = host.parse::<i64>() else {
+                    continue;
+                };
+                if hosts::Entity::find_by_id(host)
+                    .one(self.leases.database())
+                    .await?
+                    .is_some()
+                {
+                    continue;
+                }
+                let holders = if kind == "owner" {
+                    let owner: Owner = decode(&row.value)?;
+                    BTreeSet::from([owner.node])
+                } else {
+                    decode::<Reservations>(&row.value)?.holders()
+                };
+                let mut gone = true;
+                for id in holders {
+                    if self.live(&id).await? {
+                        gone = false;
+                        break;
+                    }
+                }
+                if gone {
+                    self.require_held()?;
+                    let host_exists = Expr::exists(
+                        Query::select()
+                            .expr(Expr::val(1))
+                            .from(hosts::Entity)
+                            .and_where(hosts::Column::Id.eq(host))
+                            .to_owned(),
+                    );
+                    rows::Entity::delete_many()
+                        .filter(rows::Column::Name.eq(&after))
+                        .filter(rows::Column::Revision.eq(row.revision))
+                        .filter(host_exists.not())
+                        .exec(self.leases.database())
+                        .await?;
+                }
+            }
+        }
+    }
+
+    pub(super) async fn owner_snapshot(&self, host: &str) -> Result<Option<(i64, bool)>> {
+        self.verify().await?;
+        let Some(record) = self.leases.record(&format!("owner.{host}")).await? else {
+            self.require_held()?;
+            return Ok(None);
+        };
+        let owner: Owner = decode(&record.value)?;
+        let alive = self.live(&owner.node).await?;
+        self.require_held()?;
+        Ok(Some((record.revision, alive)))
     }
 
     pub(crate) fn id(&self) -> &str {
@@ -276,22 +387,57 @@ impl Node {
     ) -> Result<OwnershipRevision> {
         self.verify().await?;
         let key = format!("owner.{host}");
+        let pending = (key.clone(), revision.0 as i64);
+        let attempted = locked(&self.pending_owner_updates).get(&pending).copied();
+        if attempted.is_some() {
+            // An unanswered edit may still commit. Serialize with it before
+            // deciding which revision the runner still owns.
+            self.settle().await?;
+        }
         let record = self.leases.record(&key).await?.ok_or_else(unavailable)?;
         let mut current: Owner = decode(&record.value)?;
         if current.node != self.id
             || owner.node != self.id
             || record.fence != owner.fence
-            || record.revision as u64 != revision.0
+            || (record.revision != pending.1 && Some(record.revision) != attempted)
         {
+            locked(&self.pending_owner_updates).remove(&pending);
             return Err(unavailable());
         }
+        self.require_held()?;
         current.info = owner.info.clone();
-        if encode(&current)? == record.value {
-            self.verify().await?;
-            return Ok(revision);
+        let value = encode(&current)?;
+        if value == record.value {
+            locked(&self.pending_owner_updates).remove(&pending);
+            return Ok(OwnershipRevision(record.revision as u64));
         }
-        self.write_owner(&key, &current, Some(record.revision))
-            .await?
+        let next = if record.revision == pending.1 {
+            new_revision()
+        } else {
+            // First return the recovered revision. The next refresh can
+            // publish any changes made while the database was unavailable.
+            locked(&self.pending_owner_updates).remove(&pending);
+            return Ok(OwnershipRevision(record.revision as u64));
+        };
+        locked(&self.pending_owner_updates).insert(pending.clone(), next);
+        self.require_held()?;
+        let written = self
+            .leases
+            .edit_record_at(
+                Some(&self.lease),
+                &key,
+                RecordChange::Replace {
+                    old: record.revision,
+                    value: &value,
+                    fence: &owner.fence,
+                },
+                next,
+            )
+            .await?;
+        self.require_held()?;
+        locked(&self.pending_owner_updates).remove(&pending);
+        written
+            .map(|revision| OwnershipRevision(revision as u64))
             .ok_or_else(unavailable)
     }
 
@@ -375,12 +521,29 @@ impl Node {
         revision: OwnershipRevision,
     ) -> Result<bool> {
         self.require_held()?;
+        let key = format!("owner.{host}");
+        let old = revision.0 as i64;
+        let attempted = locked(&self.pending_owner_updates).remove(&(key.clone(), old));
         let cleanup = OwnerCleanup {
             node: self.clone(),
-            key: format!("owner.{host}"),
-            revision: revision.0 as i64,
+            key: key.clone(),
+            revision: old,
         };
-        let deleted = self.release_owner(&cleanup.key, cleanup.revision).await?;
+        let replacement = attempted.map(|revision| OwnerCleanup {
+            node: self.clone(),
+            key,
+            revision,
+        });
+        if replacement.is_some() {
+            self.settle().await?;
+        }
+        let mut deleted = self.release_owner(&cleanup.key, cleanup.revision).await?;
+        if let Some(replacement) = replacement {
+            deleted |= self
+                .release_owner(&replacement.key, replacement.revision)
+                .await?;
+            replacement.disarm();
+        }
         self.verify().await?;
         cleanup.disarm();
         Ok(deleted)

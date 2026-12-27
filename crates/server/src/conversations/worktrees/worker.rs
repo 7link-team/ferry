@@ -307,10 +307,12 @@ async fn authorize(
     }
     if let Some(fence) = fence {
         hosts::Entity::find_by_id(t.host_id)
-            .filter(crate::cluster::fence_condition(
-                &t.host_id.to_string(),
-                fence,
-            ))
+            .filter(
+                s.cluster
+                    .as_ref()
+                    .ok_or_else(conflict)?
+                    .fence_condition(&t.host_id.to_string(), fence),
+            )
             .one(&tx)
             .await?
             .ok_or_else(conflict)?;

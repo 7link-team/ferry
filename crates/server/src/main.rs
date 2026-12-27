@@ -78,6 +78,12 @@ struct Config {
     /// Optional shared NATS JetStream cluster transport.
     #[arg(long, env = "FERRY_NATS_URL", hide_env_values = true)]
     nats_url: Option<String>,
+    /// Directory containing the local node program's peers.sock and link.sock.
+    #[arg(long, env = "FERRY_CLUSTER_LINK")]
+    cluster_link: Option<PathBuf>,
+    /// Member id assigned by the cluster to this server.
+    #[arg(long, env = "FERRY_CLUSTER_MEMBER")]
+    cluster_member: Option<String>,
     /// PEM bundle of additional NATS root certificates. Requires TLS.
     #[arg(long, env = "FERRY_NATS_CA_FILE")]
     nats_ca_file: Option<PathBuf>,
@@ -145,6 +151,28 @@ struct Config {
 }
 
 impl Config {
+    fn validate_cluster_options(&self, master_key: bool) -> anyhow::Result<()> {
+        let nats = self.nats_url.as_deref().is_some_and(|url| !url.is_empty());
+        if self.cluster_link.is_some() {
+            anyhow::ensure!(
+                !nats,
+                "FERRY_CLUSTER_LINK and FERRY_NATS_URL cannot be used together"
+            );
+            anyhow::ensure!(cfg!(unix), "FERRY_CLUSTER_LINK requires Unix sockets");
+            anyhow::ensure!(
+                self.cluster_member
+                    .as_deref()
+                    .is_some_and(|id| !id.is_empty()),
+                "FERRY_CLUSTER_LINK requires FERRY_CLUSTER_MEMBER"
+            );
+            anyhow::ensure!(
+                master_key,
+                "cluster mode requires a shared FERRY_MASTER_KEY"
+            );
+        }
+        Ok(())
+    }
+
     fn nats_settings(&self) -> cluster::nats::Settings<'_> {
         cluster::nats::Settings {
             ca: self.nats_ca_file.as_deref(),
@@ -219,6 +247,9 @@ async fn main() -> anyhow::Result<()> {
     if let Some(Command::Admin(command)) = cfg.command.take() {
         return admin(&cfg, command).await;
     }
+    cfg.validate_cluster_options(
+        std::env::var("FERRY_MASTER_KEY").is_ok_and(|key| !key.is_empty()),
+    )?;
     node::configure(
         cfg.setup_token_file.take(),
         cfg.host_token_file.as_deref(),
@@ -242,7 +273,7 @@ async fn main() -> anyhow::Result<()> {
 
     workflows::extensions::initialize(
         &cfg.data_dir,
-        cfg.nats_url.as_deref().is_some_and(|url| !url.is_empty()),
+        cfg.nats_url.as_deref().is_some_and(|url| !url.is_empty()) || cfg.cluster_link.is_some(),
     )?;
     let vault = vault::Vault::open(&cfg.data_dir, cfg.server_mode)?;
     let listener = tokio::net::TcpListener::bind(cfg.bind).await?;
@@ -269,8 +300,26 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
-    let cluster = match cfg.nats_url.as_deref().filter(|url| !url.is_empty()) {
-        Some(url) => {
+    let cluster = match (
+        cfg.nats_url.as_deref().filter(|url| !url.is_empty()),
+        &cfg.cluster_link,
+    ) {
+        (_, Some(directory)) if !cfg.standby => {
+            let member = cfg
+                .cluster_member
+                .as_deref()
+                .expect("validated cluster member");
+            match cluster::direct::start(db.clone(), directory, member).await {
+                Ok(cluster) => Some(cluster),
+                Err(error) => {
+                    let _ = heartbeat_stop.send(true);
+                    heartbeat_task.await?;
+                    worker.release(&db).await?;
+                    return Err(error);
+                }
+            }
+        }
+        (Some(url), _) => {
             anyhow::ensure!(
                 cfg.database_url.is_some(),
                 "cluster mode requires a shared database URL"
@@ -290,7 +339,7 @@ async fn main() -> anyhow::Result<()> {
                 .await?,
             )
         }
-        None => None,
+        _ => None,
     };
     let s: state::AppState = Arc::new(state::State {
         monitor,
@@ -399,7 +448,7 @@ async fn main() -> anyhow::Result<()> {
         })
     });
     let (pipeline_stop, pipeline_rx) = tokio::sync::watch::channel(false);
-    let pipeline_task = tokio::spawn(pipelines::runs::scheduler(
+    let mut pipeline_task = tokio::spawn(pipelines::runs::scheduler(
         s.clone(),
         pipeline_rx,
         drain_rx.clone(),
@@ -679,7 +728,13 @@ async fn main() -> anyhow::Result<()> {
     // Take no new work and tell the load balancer and the other nodes so.
     s.scheduler.stop_claiming();
     worker.report();
-    if requested && cfg.drain_seconds > 0 {
+    if requested
+        && cfg.drain_seconds > 0
+        && !s
+            .cluster
+            .as_ref()
+            .is_some_and(|cluster| cluster.direct_lost())
+    {
         tracing::info!(
             seconds = cfg.drain_seconds,
             "正在等待流量移走，期间照常提供服务"
@@ -697,29 +752,65 @@ async fn main() -> anyhow::Result<()> {
         let _ = workflow_stop.send(true);
     }
     let _ = drain.send(true);
-    alerts_task.await?;
-    push_task.await?;
-    geoip_task.await?;
-    knowledge_task.await?;
-    host_monitor_task.await?;
-    health_monitor_task.await?;
-    scheduler_task.await?;
-    hole_monitor_task.await?;
-    runner_auto_update_task.await?;
-    repository_monitor_task.await?;
-    repository_analysis_task.await?;
-    recovery_task.await?;
-    cron_task.await?;
-    marketplace_task.await?;
-    workflow_task.await?;
-    conversation_task.await?;
-    deployment_task.await?;
-    deployment_reconciler.await?;
-    pipeline_task.await?;
+    let background = async {
+        alerts_task.await?;
+        push_task.await?;
+        geoip_task.await?;
+        knowledge_task.await?;
+        host_monitor_task.await?;
+        health_monitor_task.await?;
+        scheduler_task.await?;
+        hole_monitor_task.await?;
+        runner_auto_update_task.await?;
+        repository_monitor_task.await?;
+        repository_analysis_task.await?;
+        recovery_task.await?;
+        cron_task.await?;
+        marketplace_task.await?;
+        workflow_task.await?;
+        conversation_task.await?;
+        deployment_task.await?;
+        deployment_reconciler.await?;
+        (&mut pipeline_task).await?;
+        Ok::<_, tokio::task::JoinError>(())
+    };
+    let lost_cluster = || async {
+        if let Some(cluster) = &s.cluster {
+            cluster.wait_for_direct_loss().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    let drained = tokio::select! {
+        biased;
+        _ = lost_cluster() => false,
+        result = background => { result?; true }
+    };
+    if !drained {
+        // Abort local work and close the streams without waiting for an
+        // unreachable database or for another node to take over.
+        let _ = cron_stop.send(true);
+        let _ = deployment_stop.send(true);
+        let _ = pipeline_stop.send(true);
+        let _ = workflow_stop.send(true);
+        let _ = http_close.send(true);
+        let _ = http_stop.send(());
+        pipeline_task.abort();
+        let _ = pipeline_task.await;
+        return Err(anyhow::anyhow!("direct cluster node lease lost"));
+    }
     let _ = http_stop.send(());
     let served = match early_result {
         Some(result) => result?,
-        None => match tokio::time::timeout(HTTP_DRAIN, &mut http_task).await {
+        None => match tokio::select! {
+            biased;
+            _ = lost_cluster() => {
+                let _ = http_close.send(true);
+                http_task.abort();
+                return Err(anyhow::anyhow!("direct cluster node lease lost"));
+            }
+            result = tokio::time::timeout(HTTP_DRAIN, &mut http_task) => result,
+        } {
             Ok(result) => result?,
             Err(_) => {
                 tracing::warn!("仍有客户端连接未结束，强制关闭");
@@ -754,12 +845,17 @@ async fn main() -> anyhow::Result<()> {
     let _ = heartbeat_stop.send(true);
     let heartbeat_result = heartbeat_task.await;
     let released = worker.release(&s.db).await;
+    let cluster_released = match &s.cluster {
+        Some(cluster) => cluster.finish().await,
+        None => Ok(()),
+    };
     let closed = s.db.clone().close().await;
     served?;
     coordinated?;
     anyhow::ensure!(!cluster_lost, "集群通信循环意外结束");
     heartbeat_result?;
     released?;
+    cluster_released?;
     closed?;
     tracing::info!("服务已安全关闭");
     drop(lock);
@@ -1802,4 +1898,23 @@ fn workspace_routes() -> Router<state::AppState> {
         .merge(collaboration::routes())
         .fallback(|| async { error::ApiError::missing() });
     workspace_api
+}
+
+#[cfg(test)]
+mod cluster_option_tests {
+    use super::*;
+
+    #[test]
+    fn refuses_mixed_cluster_transports() {
+        let mut cfg = Config::parse_from(["server"]);
+        cfg.nats_url = Some("nats://localhost".to_owned());
+        cfg.cluster_link = Some(PathBuf::from("links"));
+        cfg.cluster_member = Some("1".to_owned());
+        let error = cfg.validate_cluster_options(true).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("FERRY_CLUSTER_LINK and FERRY_NATS_URL")
+        );
+    }
 }

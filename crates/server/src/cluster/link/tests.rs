@@ -108,7 +108,7 @@ impl AsyncWrite for MemoryStream {
 type Calls = mpsc::Sender<(String, Stream)>;
 
 #[derive(Default)]
-struct Network {
+pub(in crate::cluster) struct Network {
     endpoints: Mutex<HashMap<String, (String, Calls)>>,
     wires: Mutex<Vec<(String, String, Arc<Wire>)>>,
     paused: AtomicBool,
@@ -176,12 +176,27 @@ fn identity(id: &str) -> (Identity, watch::Sender<bool>) {
             held: Box::new(|| true),
             lost: watch,
             clock: millis,
+            node: None,
         },
         lost,
     )
 }
 
 impl Network {
+    pub(in crate::cluster) fn connector(
+        self: &Arc<Self>,
+        member: &str,
+        id: &str,
+    ) -> Arc<dyn Connector> {
+        let (incoming, receive) = mpsc::channel(512);
+        lock(&self.endpoints).insert(member.into(), (id.into(), incoming));
+        Arc::new(InMemory {
+            member: member.into(),
+            network: self.clone(),
+            incoming: tokio::sync::Mutex::new(receive),
+        })
+    }
+
     fn server(self: &Arc<Self>, this: &str, others: &[&str], timing: Timing) -> Server {
         self.server_with_clock(this, others, timing, millis)
     }
@@ -193,14 +208,8 @@ impl Network {
         timing: Timing,
         clock: fn() -> i64,
     ) -> Server {
-        let (incoming, receive) = mpsc::channel(512);
         let id = format!("{this}.boot");
-        lock(&self.endpoints).insert(this.into(), (id.clone(), incoming));
-        let connector = Arc::new(InMemory {
-            member: this.into(),
-            network: self.clone(),
-            incoming: tokio::sync::Mutex::new(receive),
-        });
+        let connector = self.connector(this, &id);
         let (mut identity, lost) = identity(&id);
         identity.clock = clock;
         let (members, watch) = watch::channel(others.iter().map(|id| (*id).into()).collect());
@@ -880,12 +889,15 @@ async fn session_revocation_node_loss_and_local_connections() {
 #[tokio::test]
 async fn two_hundred_simultaneous_sessions_leave_no_live_streams_or_operations() {
     let mut timing = timing();
-    timing.session = Duration::from_millis(750);
+    // About what is left behind, not about speed: a busy computer may take long.
+    timing.hello = Duration::from_secs(10);
+    timing.session = Duration::from_secs(10);
+    timing.idle = Duration::from_secs(5);
     let (network, a, b) = Network::pair(timing).await;
     let weak_a = Arc::downgrade(&a.link.state);
     let weak_b = Arc::downgrade(&b.link.state);
     let sockets = timeout(
-        TEST,
+        Duration::from_secs(20),
         try_join_all((0..200).map(|n| {
             let (a, b) = (&a, &b);
             async move {
@@ -902,7 +914,7 @@ async fn two_hundred_simultaneous_sessions_leave_no_live_streams_or_operations()
     .unwrap();
     assert_eq!(sockets.len(), 200);
     timeout(
-        TEST,
+        Duration::from_secs(20),
         try_join_all(
             sockets
                 .into_iter()
@@ -943,13 +955,15 @@ async fn two_hundred_simultaneous_sessions_leave_no_live_streams_or_operations()
         .unwrap();
     let mut call = Box::pin(a.link.rpc(&b.id, Bytes::new()));
     tokio::select! {
-        result = timeout(TEST, started.notified()) => result.unwrap(),
+        result = timeout(Duration::from_secs(20), started.notified()) => result.unwrap(),
         _ = &mut call => panic!("RPC stopped before the shutdown test"),
     }
     drop(call);
     drop(a);
     drop(b);
-    timeout(TEST, dropped.notified()).await.unwrap();
+    timeout(Duration::from_secs(20), dropped.notified())
+        .await
+        .unwrap();
     until(|| {
         weak_a.upgrade().is_none()
             && weak_b.upgrade().is_none()

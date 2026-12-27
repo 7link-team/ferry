@@ -475,7 +475,7 @@ async fn decide(
     }))
 }
 
-async fn active(conn: &impl ConnectionTrait) -> Result<Vec<nodes::Model>> {
+pub(crate) async fn active(conn: &impl ConnectionTrait) -> Result<Vec<nodes::Model>> {
     Ok(nodes::Entity::find()
         .filter(nodes::Column::State.eq("active"))
         .order_by_asc(nodes::Column::Id)

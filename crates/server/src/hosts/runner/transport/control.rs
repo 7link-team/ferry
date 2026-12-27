@@ -145,9 +145,9 @@ async fn control(s: AppState, mut socket: Socket) {
         .is_err()
     {
         if let (Some(cluster), Some(owner)) = (&s.cluster, &owner) {
-            cluster.release(&host_id, owner_revision).await;
-            let _ =
-                crate::lock::release(&s.db, &format!("runner-owner:{host_id}"), &owner.fence).await;
+            cluster
+                .release_runner_owner(&host_id, owner, owner_revision)
+                .await;
         }
         return;
     }
@@ -160,13 +160,9 @@ async fn control(s: AppState, mut socket: Socket) {
                 tracing::warn!(%host_id, %error, "resource policy unavailable during handshake");
                 let _ = socket.send(Message::Close(None)).await;
                 if let (Some(cluster), Some(owner)) = (&s.cluster, &owner) {
-                    cluster.release(&host_id, owner_revision).await;
-                    let _ = crate::lock::release(
-                        &s.db,
-                        &format!("runner-owner:{host_id}"),
-                        &owner.fence,
-                    )
-                    .await;
+                    cluster
+                        .release_runner_owner(&host_id, owner, owner_revision)
+                        .await;
                 }
                 return;
             }
@@ -182,10 +178,9 @@ async fn control(s: AppState, mut socket: Socket) {
         .is_err()
         {
             if let (Some(cluster), Some(owner)) = (&s.cluster, &owner) {
-                cluster.release(&host_id, owner_revision).await;
-                let _ =
-                    crate::lock::release(&s.db, &format!("runner-owner:{host_id}"), &owner.fence)
-                        .await;
+                cluster
+                    .release_runner_owner(&host_id, owner, owner_revision)
+                    .await;
             }
             return;
         }
@@ -246,7 +241,12 @@ async fn control(s: AppState, mut socket: Socket) {
             update = update.col_expr(hosts::Column::Address, Expr::value(address));
         }
         if let Some(owner) = &registration.owner {
-            update = update.filter(crate::cluster::fence_condition(&host_id, &owner.fence));
+            update = update.filter(
+                s.cluster
+                    .as_ref()
+                    .expect("cluster owner requires a cluster")
+                    .fence_condition(&host_id, &owner.fence),
+            );
         }
         let _ = update
             .filter(hosts::Column::RunnerKeyHash.eq(&registration.key_hash))
@@ -269,7 +269,12 @@ async fn control(s: AppState, mut socket: Socket) {
                 Expr::value(i64::from(hello.supports_timezone)),
             );
         if let Some(owner) = &registration.owner {
-            update = update.filter(crate::cluster::fence_condition(&host_id, &owner.fence));
+            update = update.filter(
+                s.cluster
+                    .as_ref()
+                    .expect("cluster owner requires a cluster")
+                    .fence_condition(&host_id, &owner.fence),
+            );
         }
         let _ = update
             .filter(hosts::Column::RunnerKeyHash.eq(&registration.key_hash))
@@ -307,15 +312,18 @@ async fn control(s: AppState, mut socket: Socket) {
             .filter(hosts::Column::Id.eq(row_id))
             .filter(hosts::Column::RunnerKeyHash.eq(&registration.key_hash));
         if let Some(owner) = &registration.owner {
-            update = update.filter(crate::cluster::fence_condition(&host_id, &owner.fence));
+            update = update.filter(
+                s.cluster
+                    .as_ref()
+                    .expect("cluster owner requires a cluster")
+                    .fence_condition(&host_id, &owner.fence),
+            );
         }
         let _ = update.exec(&s.db).await;
         if let (Some(cluster), Some(owner)) = (&s.cluster, &registration.owner) {
             cluster
-                .release(&host_id, registration.owner_revision.load())
+                .release_runner_owner(&host_id, owner, registration.owner_revision.load())
                 .await;
-            let _ =
-                crate::lock::release(&s.db, &format!("runner-owner:{host_id}"), &owner.fence).await;
         }
         tracing::info!(%host_id, "runner 控制连接已断开");
     }
@@ -410,14 +418,14 @@ async fn renew_control(s: &AppState, host_id: &str, row_id: Id, registration: &L
         return true;
     };
 
-    if !matches!(
-        hosts::Entity::find_by_id(i64::from(row_id))
-            .filter(hosts::Column::RunnerKeyHash.eq(&registration.key_hash))
-            .one(&s.db)
-            .await,
-        Ok(Some(_))
-    ) {
-        return false;
+    match hosts::Entity::find_by_id(i64::from(row_id))
+        .filter(hosts::Column::RunnerKeyHash.eq(&registration.key_hash))
+        .one(&s.db)
+        .await
+    {
+        Ok(Some(_)) => {}
+        Err(_) if cluster.direct_held() => return true,
+        _ => return false,
     }
 
     let mut owner = registration.owner.as_ref().unwrap().clone();
@@ -425,6 +433,7 @@ async fn renew_control(s: &AppState, host_id: &str, row_id: Id, registration: &L
     let revision = registration.owner_revision.load();
     match cluster.renew_owner(s, host_id, &owner, revision).await {
         Ok(revision) => registration.owner_revision.store(revision),
+        Err(error) if cluster.direct_held() && crate::cluster::database_unavailable(&error) => {}
         Err(_) => return false,
     }
 
@@ -566,7 +575,7 @@ async fn pump_control(
                                 .col_expr(hosts::Column::Metrics, Expr::value(metrics_json(load1, cpu_percent, memory_used, memory_total, disk_used, disk_total)))
                                 .filter(hosts::Column::Id.eq(row_id))
                                 .filter(hosts::Column::RunnerKeyHash.eq(&registration.key_hash));
-                            if let Some(owner)=&registration.owner {update=update.filter(crate::cluster::fence_condition(host_id,&owner.fence));}
+                            if let Some(owner)=&registration.owner {update=update.filter(s.cluster.as_ref().expect("cluster owner requires a cluster").fence_condition(host_id,&owner.fence));}
                             let _=update.exec(&s.db).await;
                         }
                         Ok(wire::Report::SessionFailed { session, error, message }) => {
@@ -605,14 +614,18 @@ async fn pump_control(
                         let wanted = crate::hosts::runner::timezone_setting(&row.timezone);
                         let policy = if registration.supports_resource_policy {
                             match crate::accounts::resource_policy::load(&s.db).await {
-                                Ok(policy) => Some(policy),
+                                Ok(policy) => Some(Some(policy)),
+                                Err(error) if s.cluster.as_ref().is_some_and(|cluster| cluster.direct_held())
+                                    && crate::cluster::database_unavailable(&error) => None,
                                 Err(error) => {
                                     tracing::warn!(%host_id, %error, "resource policy unavailable; closing connection for retry");
                                     break;
                                 }
                             }
-                        } else { None };
-                        if timezone_sent.as_ref() != Some(&wanted) || policy.as_ref() != policy_sent.as_ref() {
+                        } else { Some(None) };
+                        if let Some(policy) = policy
+                            && (timezone_sent.as_ref() != Some(&wanted) || policy.as_ref() != policy_sent.as_ref())
+                        {
                             if let Err(error) = send_frame(&mut socket, &wire::Control::Settings {
                                 timezone: wanted.clone(), resource_policy: policy.clone(),
                             }).await {

@@ -11,7 +11,7 @@ use crate::{
 use axum::{extract::State, http::StatusCode};
 use ferry_protocol::HostMonitor;
 use futures::StreamExt;
-use sea_orm::{ColumnTrait, EntityTrait, ExprTrait, QueryFilter, sea_query::Expr};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, sea_query::Expr};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -264,23 +264,16 @@ pub async fn collect(s: AppState, mut drain: tokio::sync::watch::Receiver<bool>)
                         Ok(None) => {
                             // Crash expiry must not leave a permanently online DB summary.
                             if row.connection == "runner" && row.state == "online" {
-                                use crate::entities::locks;
-                                use sea_orm::sea_query::Query;
-                                let active = Expr::exists(
-                                    Query::select()
-                                        .expr(Expr::val(1))
-                                        .from(locks::Entity)
-                                        .and_where(
-                                            locks::Column::Name.eq(format!("runner-owner:{id}")),
-                                        )
-                                        .and_where(locks::Column::ExpiresAt.gt(db::now()))
-                                        .to_owned(),
-                                );
+                                let Ok(Some(offline)) =
+                                    cluster.runner_offline_condition(&id.to_string()).await
+                                else {
+                                    return;
+                                };
                                 let _ = hosts::Entity::update_many()
                                     .col_expr(hosts::Column::State, Expr::value("offline"))
                                     .filter(hosts::Column::Id.eq(id))
                                     .filter(hosts::Column::State.eq("online"))
-                                    .filter(active.not())
+                                    .filter(offline)
                                     .exec(&s.db)
                                     .await;
                             }
@@ -336,11 +329,9 @@ pub async fn collect(s: AppState, mut drain: tokio::sync::watch::Receiver<bool>)
                                 update =
                                     update.col_expr(hosts::Column::State, Expr::value("online"));
                             }
-                            if let Some(owner) = &owner {
-                                update = update.filter(crate::cluster::fence_condition(
-                                    &id.to_string(),
-                                    &owner.fence,
-                                ));
+                            if let (Some(cluster), Some(owner)) = (&s.cluster, &owner) {
+                                update = update
+                                    .filter(cluster.fence_condition(&id.to_string(), &owner.fence));
                             }
                             let _ = update
                                 .filter(hosts::Column::WorkspaceId.eq(workspace))
@@ -364,11 +355,9 @@ pub async fn collect(s: AppState, mut drain: tokio::sync::watch::Receiver<bool>)
                                 .col_expr(hosts::Column::State, Expr::value("offline"))
                                 .filter(hosts::Column::WorkspaceId.eq(workspace))
                                 .filter(hosts::Column::Id.eq(id));
-                            if let Some(owner) = &owner {
-                                update = update.filter(crate::cluster::fence_condition(
-                                    &id.to_string(),
-                                    &owner.fence,
-                                ));
+                            if let (Some(cluster), Some(owner)) = (&s.cluster, &owner) {
+                                update = update
+                                    .filter(cluster.fence_condition(&id.to_string(), &owner.fence));
                             }
                             let _ = update.exec(&s.db).await;
                         }

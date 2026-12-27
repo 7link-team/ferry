@@ -728,7 +728,12 @@ pub(crate) async fn reconnect(
             .filter(hosts::Column::WorkspaceId.eq(workspace))
             .filter(hosts::Column::RunnerKeyHash.eq(registration));
         if let Some(fence) = fence {
-            query = query.filter(crate::cluster::fence_condition(&id.to_string(), fence));
+            query = query.filter(
+                s.cluster
+                    .as_ref()
+                    .ok_or_else(conflict)?
+                    .fence_condition(&id.to_string(), fence),
+            );
         }
         query.one(&tx).await?.ok_or_else(conflict)?;
         let page = trees::Entity::find()

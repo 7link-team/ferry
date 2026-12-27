@@ -226,7 +226,12 @@ impl RunnerChannel {
                 .filter(hosts::Column::Connection.eq("runner"))
                 .filter(hosts::Column::RunnerKeyHash.eq(registration));
         if let Some(fence) = fence {
-            query = query.filter(crate::cluster::fence_condition(&self.host_id, fence));
+            query = query.filter(
+                self.cluster
+                    .as_ref()
+                    .ok_or_else(unsupported)?
+                    .fence_condition(&self.host_id, fence),
+            );
         }
         if registration.is_empty() || !self._lease.valid() || query.one(&self.db).await?.is_none() {
             return Err(unsupported());
@@ -291,10 +296,14 @@ impl RunnerChannel {
                 .owner(&self.host_id)
                 .await
                 .inspect_err(|_| {
-                    crate::cluster::diagnostic("nats", "open", "ownership_lookup_failed");
+                    crate::cluster::diagnostic(
+                        cluster.transport_name(),
+                        "open",
+                        "ownership_lookup_failed",
+                    );
                 })?
                 .ok_or_else(|| {
-                    crate::cluster::diagnostic("nats", "open", "owner_missing");
+                    crate::cluster::diagnostic(cluster.transport_name(), "open", "owner_missing");
                     offline(&self.name)
                 })?;
             if installation.is_some() || kind == wire::SessionKind::AgentWorktree {
@@ -307,7 +316,7 @@ impl RunnerChannel {
                     .as_ref()
                     .is_some_and(|info| info.supports_process_timezone),
             );
-            let id = secret();
+            let id = cluster.session_id(secret);
             require_resource_policy(
                 kind,
                 owner
@@ -319,17 +328,9 @@ impl RunnerChannel {
                 host: self.host_id.clone(),
                 owner: owner.clone(),
             };
-            let mut socket = cluster.socket(&id, false, &route).await.inspect_err(|_| {
-                crate::cluster::diagnostic("nats", "open", "stream_setup_failed");
-            })?;
-            // A preview connection can stay open for hours; holding the lease
-            // for its lifetime would keep the runner from ever upgrading.
-            if kind != wire::SessionKind::Forward {
-                socket.hold(self._lease.clone());
-            }
-            cluster.new_session(&id, &route).await.inspect_err(|_| {
-                crate::cluster::diagnostic("nats", "open", "route_registration_failed");
-            })?;
+            // A preview connection can stay open for hours.
+            let lease = (kind != wire::SessionKind::Forward).then(|| self._lease.clone());
+            let pending = cluster.new_session(&id, &route, lease).await?;
             let _: Value = cluster
                 .rpc(
                     &owner.node,
@@ -346,10 +347,14 @@ impl RunnerChannel {
                 )
                 .await
                 .inspect_err(|_| {
-                    crate::cluster::diagnostic("nats", "open", "owner_rpc_failed");
+                    crate::cluster::diagnostic(
+                        cluster.transport_name(),
+                        "open",
+                        "owner_rpc_failed",
+                    );
                 })?;
-            cluster.wait_session(&id).await.inspect_err(|_| {
-                crate::cluster::diagnostic("nats", "wait", "session_not_ready");
+            let socket = cluster.wait_session(&id, pending).await.inspect_err(|_| {
+                crate::cluster::diagnostic(cluster.transport_name(), "wait", "session_not_ready");
             })?;
             if installation.is_some() {
                 let current = cluster

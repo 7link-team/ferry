@@ -312,7 +312,7 @@ mod tests {
         let js = jetstream::new(cluster.broker().client.clone());
         cluster.broker().check_replicas(&js).await;
         assert!(cluster.replicated());
-        let mut demanding = cluster.broker().clone();
+        let mut demanding = cluster.broker().as_ref().clone();
         demanding.replicas = 3;
         demanding.short = Default::default();
         demanding.check_replicas(&js).await;

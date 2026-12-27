@@ -196,11 +196,7 @@ async fn hand_over(s: AppState, session: String, mut socket: Socket) {
         return reject(&mut socket, &error).await;
     }
     if let Some(cluster) = &s.cluster {
-        let route = match cluster.claim_session(&session, &hello.host_id).await {
-            Ok(route) => route,
-            Err(error) => return reject(&mut socket, &error).await,
-        };
-        match cluster.socket(&session, true, &route).await {
+        match cluster.claim_session(&session, &hello.host_id).await {
             Ok(forwarded) => crate::cluster::bridge(socket, forwarded).await,
             Err(error) => reject(&mut socket, &error).await,
         }

@@ -9,7 +9,7 @@ use axum::{
     extract::ws::{Message, WebSocket},
     http::StatusCode,
 };
-use futures::Stream;
+use futures::{Stream, StreamExt, stream::BoxStream};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
@@ -22,13 +22,10 @@ use std::{
 use tokio::sync::{mpsc, oneshot};
 
 mod broker;
-#[allow(dead_code)]
-pub(crate) mod link;
-// Used once the servers talk to each other directly.
-#[allow(dead_code)]
+pub(crate) mod direct;
 pub(crate) mod leases;
+pub(crate) mod link;
 pub(crate) mod nats;
-#[allow(dead_code)]
 pub(crate) mod ownership;
 pub(crate) mod replicas;
 
@@ -40,6 +37,13 @@ pub fn unavailable() -> ApiError {
         StatusCode::SERVICE_UNAVAILABLE,
         crate::i18n::Message::new("runner.clusterUnavailable"),
     )
+}
+
+pub(crate) fn database_unavailable(error: &ApiError) -> bool {
+    error
+        .2
+        .as_ref()
+        .is_some_and(|message| message.key == "error.database")
 }
 
 async fn reader_may_reserve(db: &sea_orm::DatabaseConnection, host: &str) -> Result<bool> {
@@ -85,6 +89,7 @@ fn local_failed(phase: Option<&'static str>, _: axum::Error) -> ApiError {
 #[derive(Clone)]
 enum Transport {
     Nats(Arc<broker::Broker>),
+    Direct(Arc<direct::Direct>),
 }
 
 #[derive(Clone)]
@@ -212,16 +217,26 @@ pub enum Request {
     },
 }
 
+pub(crate) enum PendingSession {
+    Nats(Socket),
+    Direct(
+        link::ExpectedSession,
+        Option<crate::hosts::runner::reservations::Lease>,
+    ),
+}
+
 pub struct Reservation(ReservationTransport);
 
 enum ReservationTransport {
     Nats(broker::Reservation),
+    Direct(ownership::Reservation),
 }
 
 impl Reservation {
     pub fn valid(&self) -> bool {
         match &self.0 {
             ReservationTransport::Nats(reservation) => reservation.valid(),
+            ReservationTransport::Direct(reservation) => reservation.valid(),
         }
     }
 }
@@ -248,9 +263,10 @@ impl Cluster {
     }
 
     #[cfg(test)]
-    fn broker(&self) -> &broker::Broker {
+    fn broker(&self) -> &Arc<broker::Broker> {
         match &self.transport {
             Transport::Nats(broker) => broker,
+            Transport::Direct(_) => panic!("expected NATS transport"),
         }
     }
 
@@ -260,6 +276,11 @@ impl Cluster {
                 .reserve(&self.db, host, write)
                 .await
                 .map(|reservation| Reservation(ReservationTransport::Nats(reservation))),
+            Transport::Direct(direct) => direct
+                .node
+                .reserve(host, write)
+                .await
+                .map(|reservation| Reservation(ReservationTransport::Direct(reservation))),
         }
     }
 
@@ -276,6 +297,7 @@ impl Cluster {
                     .acquire_owner(s, &self.node, host, workspace, fence)
                     .await
             }
+            Transport::Direct(direct) => direct.node.acquire_owner(host, workspace, fence).await,
         }
     }
 
@@ -288,30 +310,37 @@ impl Cluster {
     ) -> Result<OwnershipRevision> {
         match &self.transport {
             Transport::Nats(broker) => broker.renew_owner(s, host, owner, revision).await,
+            Transport::Direct(direct) => direct.node.update_owner(host, owner, revision).await,
         }
     }
 
     pub async fn owner(&self, host: &str) -> Result<Option<Owner>> {
         match &self.transport {
             Transport::Nats(broker) => broker.owner(host).await,
+            Transport::Direct(direct) => direct.node.owner(host).await,
         }
     }
 
     async fn owner_with_revision(&self, host: &str) -> Result<Option<(Owner, OwnershipRevision)>> {
         match &self.transport {
             Transport::Nats(broker) => broker.owner_with_revision(host).await,
+            Transport::Direct(direct) => direct.node.owner_with_revision(host).await,
         }
     }
 
     pub async fn release(&self, host: &str, revision: OwnershipRevision) {
         match &self.transport {
             Transport::Nats(broker) => broker.release(host, revision).await,
+            Transport::Direct(direct) => {
+                let _ = direct.node.release(host, revision).await;
+            }
         }
     }
 
     pub async fn rpc<T: DeserializeOwned>(&self, node: &str, request: &Request) -> Result<T> {
         match &self.transport {
             Transport::Nats(broker) => broker.rpc(&self.db, node, request).await,
+            Transport::Direct(direct) => direct.rpc(node, request).await,
         }
     }
 
@@ -319,12 +348,14 @@ impl Cluster {
     pub fn id(&self) -> &str {
         match &self.transport {
             Transport::Nats(broker) => broker.id(),
+            Transport::Direct(direct) => &direct.id,
         }
     }
 
     pub(crate) fn publish_conversation(&self, id: i64, kind: WakeKind) {
         match &self.transport {
             Transport::Nats(broker) => broker.publish_conversation(id, kind),
+            Transport::Direct(direct) => direct.link.wake(id, kind),
         }
     }
 
@@ -335,6 +366,7 @@ impl Cluster {
     ) {
         match &self.transport {
             Transport::Nats(broker) => broker.serve_conversations(s, stop).await,
+            Transport::Direct(direct) => direct.serve_conversations(s, stop).await,
         }
     }
 
@@ -348,56 +380,124 @@ impl Cluster {
     ) -> Result<()> {
         match &self.transport {
             Transport::Nats(broker) => broker.serve(self.clone(), s, stop).await,
+            Transport::Direct(direct) => direct.serve(self.clone(), s, stop).await,
         }
     }
 
     pub async fn node_alive(&self, node: &str) -> Result<bool> {
         match &self.transport {
             Transport::Nats(broker) => broker.node_alive(node).await,
+            Transport::Direct(direct) => direct.node.node_alive(node).await,
         }
     }
 
-    pub async fn new_session(&self, session: &str, route: &SessionRoute) -> Result<()> {
+    pub(crate) fn session_id(&self, nats_id: impl FnOnce() -> String) -> String {
         match &self.transport {
-            Transport::Nats(broker) => broker.new_session(session, route).await,
+            Transport::Nats(_) => nats_id(),
+            Transport::Direct(direct) => direct.link.session_id(),
         }
     }
 
-    pub async fn wait_session(&self, session: &str) -> Result<()> {
+    pub(crate) async fn new_session(
+        self: &Arc<Self>,
+        session: &str,
+        route: &SessionRoute,
+        lease: Option<crate::hosts::runner::reservations::Lease>,
+    ) -> Result<PendingSession> {
         match &self.transport {
-            Transport::Nats(broker) => broker.wait_session(session).await,
+            Transport::Nats(broker) => {
+                let mut socket = broker
+                    .socket(self, session, false, route)
+                    .await
+                    .inspect_err(|_| {
+                        diagnostic("nats", "open", "stream_setup_failed");
+                    })?;
+                if let Some(lease) = lease {
+                    socket.hold(lease);
+                }
+                broker.new_session(session, route).await.inspect_err(|_| {
+                    diagnostic("nats", "open", "route_registration_failed");
+                })?;
+                Ok(PendingSession::Nats(socket))
+            }
+            Transport::Direct(direct) => {
+                let expected = direct
+                    .link
+                    .expect(session, &route.host, &route.owner.fence)
+                    .map_err(|_| {
+                        diagnostic("direct", "open", "route_registration_failed");
+                        unavailable()
+                    })?;
+                Ok(PendingSession::Direct(expected, lease))
+            }
         }
     }
 
-    pub async fn claim_session(&self, session: &str, host: &str) -> Result<SessionRoute> {
+    pub(crate) async fn wait_session(
+        &self,
+        session: &str,
+        pending: PendingSession,
+    ) -> Result<Socket> {
+        match (&self.transport, pending) {
+            (Transport::Nats(broker), PendingSession::Nats(socket)) => {
+                broker.wait_session(session).await?;
+                Ok(socket)
+            }
+            (Transport::Direct(_), PendingSession::Direct(expected, lease)) => {
+                let mut socket = expected.wait().await.map_err(direct::failed)?;
+                if let Some(lease) = lease {
+                    socket.hold(lease);
+                }
+                Ok(socket)
+            }
+            _ => Err(unavailable()),
+        }
+    }
+
+    pub(crate) async fn claim_session(
+        self: &Arc<Self>,
+        session: &str,
+        host: &str,
+    ) -> Result<Socket> {
         match &self.transport {
-            Transport::Nats(broker) => broker.claim_session(session, host).await,
+            Transport::Nats(broker) => {
+                let route = broker.claim_session(session, host).await?;
+                broker.socket(self, session, true, &route).await
+            }
+            Transport::Direct(direct) => {
+                let owner = direct
+                    .node
+                    .owner(host)
+                    .await?
+                    .filter(|owner| owner.node == self.node)
+                    .ok_or_else(unavailable)?;
+                direct
+                    .link
+                    .connect(session, host, &owner.fence)
+                    .await
+                    .map_err(direct::failed)
+            }
         }
     }
 
     pub async fn revoke(&self, s: &AppState, host: &str, owner: Option<&Owner>) -> Result<()> {
         match &self.transport {
             Transport::Nats(broker) => broker.revoke(s, host, owner).await,
+            Transport::Direct(direct) => direct.revoke(host, owner).await,
         }
     }
 
-    pub async fn subscribe_revoke(
-        &self,
-        host: &str,
-    ) -> Result<impl Stream<Item = bytes::Bytes> + Unpin + use<>> {
+    pub async fn subscribe_revoke(&self, host: &str) -> Result<BoxStream<'static, bytes::Bytes>> {
         match &self.transport {
-            Transport::Nats(broker) => broker.subscribe_revoke(host).await,
-        }
-    }
-
-    pub async fn socket(
-        self: &Arc<Self>,
-        session: &str,
-        side: bool,
-        route: &SessionRoute,
-    ) -> Result<Socket> {
-        match &self.transport {
-            Transport::Nats(broker) => broker.socket(self, session, side, route).await,
+            Transport::Nats(broker) => Ok(broker.subscribe_revoke(host).await?.boxed()),
+            Transport::Direct(direct) => Ok(futures::stream::unfold(
+                direct.link.subscribe_revocations(host),
+                |mut notices| async move {
+                    let notice = notices.recv().await?;
+                    Some((bytes::Bytes::from(notice.fence), notices))
+                },
+            )
+            .boxed()),
         }
     }
 
@@ -405,27 +505,33 @@ impl Cluster {
     pub fn replicated(&self) -> bool {
         match &self.transport {
             Transport::Nats(broker) => broker.replicated(),
+            Transport::Direct(direct) => direct.node.held(),
         }
     }
 
     pub(crate) fn send_scheduler_dispatch(&self, worker: i64, dispatch: Dispatch) {
         match &self.transport {
             Transport::Nats(broker) => broker.send_scheduler_dispatch(worker, dispatch),
+            Transport::Direct(direct) => direct.send_dispatch(worker, dispatch),
         }
     }
 
     pub(crate) async fn subscribe_scheduler_dispatches(
         &self,
         worker: i64,
-    ) -> anyhow::Result<impl Stream<Item = Dispatch> + Unpin + use<>> {
+    ) -> anyhow::Result<BoxStream<'static, Dispatch>> {
         match &self.transport {
-            Transport::Nats(broker) => broker.subscribe_scheduler_dispatches(worker).await,
+            Transport::Nats(broker) => {
+                Ok(broker.subscribe_scheduler_dispatches(worker).await?.boxed())
+            }
+            Transport::Direct(direct) => Ok(direct.subscribe_dispatches(worker)),
         }
     }
 
     pub(crate) async fn transport_overview(&self, instance_id: &str) -> Value {
         match &self.transport {
             Transport::Nats(broker) => broker.overview(instance_id).await,
+            Transport::Direct(direct) => direct.overview(instance_id),
         }
     }
 
@@ -472,10 +578,90 @@ impl Cluster {
 
     /// Whether the last acknowledged heartbeat write is at most `limit` old.
     pub fn confirmed_within(&self, limit: Duration) -> bool {
+        if let Transport::Direct(direct) = &self.transport {
+            return direct.node.held();
+        }
         self.confirmed
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .is_some_and(|started| started.elapsed() <= limit)
+    }
+
+    pub(crate) fn transport_name(&self) -> &'static str {
+        match self.transport {
+            Transport::Nats(_) => "nats",
+            Transport::Direct(_) => "direct",
+        }
+    }
+
+    pub(crate) fn publishes_local_wakes(&self) -> bool {
+        matches!(&self.transport, Transport::Direct(_))
+    }
+
+    pub(crate) fn direct_held(&self) -> bool {
+        matches!(&self.transport, Transport::Direct(direct) if direct.node.held())
+    }
+
+    pub(crate) async fn wait_for_direct_loss(&self) {
+        if let Transport::Direct(direct) = &self.transport {
+            let _ = direct.node.lost().wait_for(|lost| *lost).await;
+        } else {
+            std::future::pending().await
+        }
+    }
+
+    pub(crate) fn direct_lost(&self) -> bool {
+        matches!(&self.transport, Transport::Direct(direct) if !direct.node.held())
+    }
+
+    pub(crate) async fn finish(&self) -> anyhow::Result<()> {
+        if let Transport::Direct(direct) = &self.transport {
+            direct.node.finish().await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn release_runner_owner(
+        &self,
+        host: &str,
+        owner: &Owner,
+        revision: OwnershipRevision,
+    ) {
+        match &self.transport {
+            Transport::Nats(_) => {
+                self.release(host, revision).await;
+                let _ =
+                    crate::lock::release(&self.db, &format!("runner-owner:{host}"), &owner.fence)
+                        .await;
+            }
+            Transport::Direct(direct) => {
+                if direct.node.release(host, revision).await.unwrap_or(false) {
+                    let _ = direct.link.revoke(host, &owner.fence);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn fence_condition(
+        &self,
+        host: &str,
+        fence: &str,
+    ) -> sea_orm::sea_query::SimpleExpr {
+        match &self.transport {
+            Transport::Nats(_) => nats_owner_condition(host, Some(fence)),
+            Transport::Direct(direct) => direct.fence_condition(host, fence),
+        }
+    }
+
+    pub(crate) async fn runner_offline_condition(
+        &self,
+        host: &str,
+    ) -> Result<Option<sea_orm::sea_query::SimpleExpr>> {
+        use sea_orm::sea_query::ExprTrait;
+        match &self.transport {
+            Transport::Nats(_) => Ok(Some(nats_owner_condition(host, None).not())),
+            Transport::Direct(direct) => direct.runner_offline_condition(host).await,
+        }
     }
 
     async fn dispatch(
@@ -558,18 +744,22 @@ impl Cluster {
 
 /// Put the ownership check in the same SQL statement as a status write. An old
 /// server can never mark a newly owned connection offline after checking a lease.
-pub fn fence_condition(host: &str, fence: &str) -> sea_orm::sea_query::SimpleExpr {
+fn nats_owner_condition(host: &str, fence: Option<&str>) -> sea_orm::sea_query::SimpleExpr {
     use crate::entities::locks;
     use sea_orm::{
         ColumnTrait,
         sea_query::{Expr, Query},
     };
+    let mut query = Query::select();
+    query
+        .expr(Expr::val(1))
+        .from(locks::Entity)
+        .and_where(locks::Column::Name.eq(format!("runner-owner:{host}")));
+    if let Some(fence) = fence {
+        query.and_where(locks::Column::Owner.eq(fence));
+    }
     Expr::exists(
-        Query::select()
-            .expr(Expr::val(1))
-            .from(locks::Entity)
-            .and_where(locks::Column::Name.eq(format!("runner-owner:{host}")))
-            .and_where(locks::Column::Owner.eq(fence))
+        query
             .and_where(locks::Column::ExpiresAt.gt(crate::db::now()))
             .to_owned(),
     )
@@ -715,6 +905,107 @@ mod tests {
         assert_eq!(slow.recv().await, Some(State));
         drop(s);
         assert_eq!(slow.recv().await, None);
+    }
+
+    pub(super) async fn reader_writer_reservations(
+        a: &Arc<Cluster>,
+        b: &Arc<Cluster>,
+        host: &'static str,
+    ) {
+        let read_a = a.reserve(host, false).await.unwrap();
+        let read_b = b.reserve(host, false).await.unwrap();
+        let cluster = b.clone();
+        let mut writer = tokio::spawn(async move { cluster.reserve(host, true).await.unwrap() });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), &mut writer)
+                .await
+                .is_err()
+        );
+        let cluster = a.clone();
+        let mut later = tokio::spawn(async move { cluster.reserve(host, false).await.unwrap() });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), &mut later)
+                .await
+                .is_err()
+        );
+        drop(read_a);
+        drop(read_b);
+        let write = tokio::time::timeout(Duration::from_secs(3), writer)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), &mut later)
+                .await
+                .is_err()
+        );
+        drop(write);
+        let read = tokio::time::timeout(Duration::from_secs(3), later)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(read.valid());
+        drop(read);
+    }
+
+    pub(super) async fn status_write_fences_old_owner(
+        db: &sea_orm::DatabaseConnection,
+        a: &Cluster,
+        b: &Cluster,
+        old: &Owner,
+        new: &Owner,
+    ) {
+        use crate::entities::hosts;
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, sea_query::Expr};
+        let update = |state| {
+            hosts::Entity::update_many()
+                .col_expr(hosts::Column::State, Expr::value(state))
+                .filter(hosts::Column::Id.eq(1))
+        };
+        let valid = update("online")
+            .filter(b.fence_condition("1", &new.fence))
+            .exec(db)
+            .await
+            .unwrap();
+        assert_eq!(valid.rows_affected, 1);
+        let stale = update("offline")
+            .filter(a.fence_condition("1", &old.fence))
+            .exec(db)
+            .await
+            .unwrap();
+        assert_eq!(stale.rows_affected, 0);
+        assert_eq!(
+            hosts::Entity::find_by_id(1)
+                .one(db)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            "online"
+        );
+    }
+
+    pub(super) fn fixture_state(
+        dir: &std::path::Path,
+        db: &sea_orm::DatabaseConnection,
+        cluster: Arc<Cluster>,
+    ) -> AppState {
+        Arc::new(crate::state::State {
+            ids: Arc::new(crate::snowflake::Generator::new(1, std::time::Instant::now()).unwrap()),
+            db: db.clone(),
+            data_dir: dir.into(),
+            instance_id: uuid::Uuid::new_v4().to_string(),
+            server_mode: false,
+            secure_cookie: false,
+            bind: "127.0.0.1:0".parse().unwrap(),
+            vault: crate::vault::Vault::open(dir, false).unwrap(),
+            conversation_changed: Default::default(),
+            host_monitor: Default::default(),
+            geoip: Default::default(),
+            scheduler: Default::default(),
+            monitor: Default::default(),
+            cluster: Some(cluster),
+        })
     }
 
     #[derive(Clone, Default)]

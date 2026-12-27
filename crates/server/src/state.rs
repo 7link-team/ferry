@@ -70,7 +70,13 @@ impl State {
 
     /// Only after the outer transaction commits. No listeners is normal.
     pub async fn wake_conversation(&self, id: i64, kind: WakeKind) {
-        self.wake_conversation_local(id, kind);
+        if !self
+            .cluster
+            .as_ref()
+            .is_some_and(|cluster| cluster.publishes_local_wakes())
+        {
+            self.wake_conversation_local(id, kind);
+        }
         if let Some(cluster) = &self.cluster {
             cluster.publish_conversation(id, kind);
         }

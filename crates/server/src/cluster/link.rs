@@ -26,7 +26,6 @@ use transport::{Hello, Purpose};
 
 pub(crate) use session::ExpectedSession;
 #[cfg(unix)]
-#[allow(unused_imports)]
 pub(crate) use transport::UnixConnector;
 pub(crate) use transport::{Connector, Stream};
 
@@ -61,6 +60,7 @@ struct Identity {
     held: Box<dyn Fn() -> bool + Send + Sync>,
     lost: watch::Receiver<bool>,
     clock: fn() -> i64,
+    node: Option<std::sync::Weak<Node>>,
 }
 
 impl Identity {
@@ -188,13 +188,40 @@ impl Drop for Connected {
 }
 
 type RpcFuture = Pin<Box<dyn Future<Output = Result<Bytes>> + Send>>;
-type Handler = Arc<dyn Fn(Bytes) -> RpcFuture + Send + Sync>;
+struct Handler {
+    call: Box<dyn Fn(Bytes) -> RpcFuture + Send + Sync>,
+    _drain: mpsc::Sender<()>,
+    cancelled: watch::Receiver<bool>,
+}
 
-pub(crate) struct Serve(Arc<Mutex<Option<Handler>>>);
+pub(crate) struct Serve {
+    handler: Arc<Mutex<Option<Arc<Handler>>>>,
+    registration: std::sync::Weak<Handler>,
+    drain: mpsc::Receiver<()>,
+    cancel: watch::Sender<bool>,
+}
+
+impl Serve {
+    pub(crate) async fn drain(&mut self) {
+        self.unsubscribe();
+        let _ = self.drain.recv().await;
+    }
+
+    fn unsubscribe(&self) {
+        let mut handler = lock(&self.handler);
+        if handler
+            .as_ref()
+            .is_some_and(|current| Arc::as_ptr(current) == self.registration.as_ptr())
+        {
+            handler.take();
+        }
+    }
+}
 
 impl Drop for Serve {
     fn drop(&mut self) {
-        lock(&self.0).take();
+        self.unsubscribe();
+        self.cancel.send_replace(true);
     }
 }
 
@@ -204,7 +231,7 @@ enum ReplyTo {
 }
 
 struct Job {
-    handler: Handler,
+    handler: Arc<Handler>,
     body: Bytes,
     sent_ms: i64,
     clock_difference_ms: i64,
@@ -280,7 +307,7 @@ struct State {
     stop: watch::Receiver<bool>,
     connector: std::sync::Weak<dyn Connector>,
     peers: Mutex<HashMap<String, Arc<Peer>>>,
-    handler: Arc<Mutex<Option<Handler>>>,
+    handler: Arc<Mutex<Option<Arc<Handler>>>>,
     jobs: mpsc::Sender<Job>,
     sessions: Arc<Sessions>,
     revocations: Subscribers<String, Revocation>,
@@ -385,6 +412,7 @@ impl Link {
         let weak = Arc::downgrade(node);
         let identity = Identity {
             id: node.id().to_owned(),
+            node: Some(weak.clone()),
             held: Box::new(move || weak.upgrade().is_some_and(|node| node.held())),
             lost: node.lost(),
             clock: millis,
@@ -444,8 +472,21 @@ impl Link {
         self.state.check()?;
         let mut entry = lock(&self.state.handler);
         ensure!(entry.is_none(), "RPC service is already subscribed");
-        *entry = Some(Arc::new(move |bytes| Box::pin(handler(bytes))));
-        Ok(Serve(self.state.handler.clone()))
+        let (draining, drain) = mpsc::channel(1);
+        let (cancel, cancelled) = watch::channel(false);
+        let handler = Arc::new(Handler {
+            call: Box::new(move |bytes| Box::pin(handler(bytes))),
+            _drain: draining,
+            cancelled,
+        });
+        let registration = Arc::downgrade(&handler);
+        *entry = Some(handler);
+        Ok(Serve {
+            handler: self.state.handler.clone(),
+            registration,
+            drain,
+            cancel,
+        })
     }
 
     pub(crate) async fn rpc(&self, node: &str, body: Bytes) -> Result<Bytes> {
@@ -553,6 +594,18 @@ impl Link {
 
     pub(crate) fn subscribe_wakes(&self) -> Subscription<(), (i64, WakeKind)> {
         self.state.wakes.subscribe((), &self.state.stop)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn accepting(&self) -> bool {
+        lock(&self.state.handler).is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_accepted_request(&self) -> bool {
+        lock(&self.state.handler)
+            .as_ref()
+            .is_some_and(|handler| Arc::strong_count(handler) > 1)
     }
 
     pub(crate) fn status(&self) -> HashMap<String, PeerStatus> {
@@ -751,21 +804,29 @@ async fn serve_job(state: Arc<State>, job: Job) {
         );
         Ok(())
     });
-    match job.reply {
-        ReplyTo::Remote(remote) => {
-            if let Err(error) = ready {
-                send_reply(&state, remote, Err(error)).await;
-            } else {
-                serve_remote_job(&state, remote, (job.handler)(job.body)).await;
+    let cancelled = stopped(job.handler.cancelled.clone());
+    let answer = async {
+        match job.reply {
+            ReplyTo::Remote(remote) => {
+                if let Err(error) = ready {
+                    send_reply(&state, remote, Err(error)).await;
+                } else {
+                    serve_remote_job(&state, remote, (job.handler.call)(job.body)).await;
+                }
+            }
+            ReplyTo::Local(send) => {
+                let result = match ready {
+                    Ok(()) => serve_local_job(&state, &send, (job.handler.call)(job.body)).await,
+                    Err(error) => Err(error),
+                };
+                let _ = send.result.send(check_reply(&state, result));
             }
         }
-        ReplyTo::Local(send) => {
-            let result = match ready {
-                Ok(()) => serve_local_job(&state, &send, (job.handler)(job.body)).await,
-                Err(error) => Err(error),
-            };
-            let _ = send.result.send(check_reply(&state, result));
-        }
+    };
+    tokio::select! {
+        biased;
+        () = cancelled => {}
+        () = answer => {}
     }
 }
 
@@ -827,10 +888,7 @@ async fn send_reply(state: &State, remote: Serving, result: Result<Bytes>) {
         return;
     };
     let result = match check_reply(state, result) {
-        Ok(bytes) => {
-            pipe.send_in_turn(Kind::Reply { call: remote.call }, bytes, state.limit())
-                .await
-        }
+        Ok(bytes) => pipe.send_reply(remote.call, bytes, state.limit()).await,
         Err(error) => Err(error),
     };
     if let Err(error) = result {
@@ -843,4 +901,4 @@ async fn send_reply(state: &State, remote: Serving, result: Result<Bytes>) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

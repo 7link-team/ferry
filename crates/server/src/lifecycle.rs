@@ -69,13 +69,17 @@ fn direct(headers: &HeaderMap) -> bool {
 pub async fn ready(State(s): State<AppState>) -> Response {
     let database = s.ids.renewed_within(DATABASE_STALE);
     let worker = s.ids.renewed_within(snowflake::TTL);
-    // Shown only: pages and sign-in keep working without NATS. Null when this
-    // server is not part of a cluster.
+    // The NATS check is informational. Direct servers stop taking traffic
+    // when they lose their own node lease.
     let cluster = s
         .cluster
         .as_ref()
         .map(|cluster| cluster.confirmed_within(CLUSTER_STALE) && cluster.replicated());
-    let ready = database && worker && s.scheduler.claiming();
+    let direct_lost = s
+        .cluster
+        .as_ref()
+        .is_some_and(|cluster| cluster.direct_lost());
+    let ready = database && worker && s.scheduler.claiming() && !direct_lost;
     let status = if ready {
         StatusCode::OK
     } else {

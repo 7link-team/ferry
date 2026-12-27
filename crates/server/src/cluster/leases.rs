@@ -13,7 +13,7 @@
 //! lost; `None` and `false` mean that somebody else has it.
 use crate::{db::now_expr, entities::cluster_leases as leases, lock};
 use sea_orm::{
-    ConnectionTrait, DatabaseConnection, DbErr, QuerySelect, TransactionTrait,
+    ConnectionTrait, DatabaseConnection, DbErr, QueryOrder, QuerySelect, TransactionTrait,
     entity::prelude::*,
     sea_query::{ExprTrait, OnConflict, Query, SimpleExpr},
 };
@@ -226,6 +226,18 @@ impl Leases {
         Ok(self.answered(done)?.rows_affected == 1)
     }
 
+    /// Boot names are never reused. An in-flight renewal either finishes
+    /// before this delete or finds the row gone.
+    pub(super) async fn end_boot(&self, name: &str) -> Result<(), DbErr> {
+        checked(name)?;
+        let removal = leases::Entity::delete_many()
+            .filter(leases::Column::Name.eq(name))
+            .filter(leases::Column::Member.eq(&self.member));
+        self.answered(retry(|| removal.clone().exec(&self.db)).await)?;
+        self.forget(name);
+        Ok(())
+    }
+
     pub async fn remove_abandoned(&self, name: &str, revision: i64) -> Result<bool, DbErr> {
         checked(name)?;
         let watched = self
@@ -406,7 +418,9 @@ impl Leases {
         let age = i64::try_from(age.as_millis()).unwrap_or(i64::MAX / 2);
         let left = leases::Entity::find()
             .filter(leases::Column::Member.ne(""))
+            .filter(leases::Column::Name.like("node.%"))
             .filter(Expr::col(leases::Column::ExpiresAt).lt(self.now().sub(age)))
+            .order_by_asc(leases::Column::ExpiresAt)
             .limit(1000)
             .all(&self.db)
             .await;

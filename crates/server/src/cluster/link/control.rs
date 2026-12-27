@@ -50,7 +50,7 @@ struct Outgoing {
     header: Vec<u8>,
     body: Bytes,
     offset: usize,
-    reply: bool,
+    acknowledged: Option<oneshot::Sender<()>>,
     _slot: OwnedSemaphorePermit,
 }
 
@@ -144,13 +144,26 @@ impl Pipe {
             .clone()
             .try_acquire_owned()
             .context("link data queue is full or closed")?;
-        self.enqueue(slot, kind, body, limit)
+        self.enqueue(slot, kind, body, limit, None)
     }
 
     /// For what somebody waits for: takes its turn instead of failing.
     pub async fn send_in_turn(&self, kind: Kind, body: Bytes, limit: Option<u64>) -> Result<()> {
         let slot = self.slots.clone().acquire_owned().await;
-        self.enqueue(slot.context("control link ended")?, kind, body, limit)
+        self.enqueue(slot.context("control link ended")?, kind, body, limit, None)
+    }
+
+    /// The last frame acknowledgement also bounds RPC draining at shutdown.
+    pub async fn send_reply(&self, call: u64, body: Bytes, limit: Option<u64>) -> Result<()> {
+        let slot = self
+            .slots
+            .clone()
+            .acquire_owned()
+            .await
+            .context("control link ended")?;
+        let (send, received) = oneshot::channel();
+        self.enqueue(slot, Kind::Reply { call }, body, limit, Some(send))?;
+        received.await.context("reply was not acknowledged")
     }
 
     /// For what may get lost: leaves room for everything else.
@@ -168,10 +181,10 @@ impl Pipe {
         kind: Kind,
         body: Bytes,
         limit: Option<u64>,
+        acknowledged: Option<oneshot::Sender<()>>,
     ) -> Result<()> {
         ensure!(allows(limit, body.len()), "link message exceeds size limit");
         let header = metadata(&kind)?;
-        let reply = matches!(kind, Kind::Reply { .. });
         let transfer = self.next.fetch_add(1, Ordering::Relaxed);
         self.data
             .try_send(Outgoing {
@@ -179,7 +192,7 @@ impl Pipe {
                 header,
                 body,
                 offset: 0,
-                reply,
+                acknowledged,
                 _slot: slot,
             })
             .map_err(|_| anyhow::anyhow!("link data queue is full or closed"))
@@ -438,10 +451,12 @@ async fn writer(
             }
             Next::Priority(Priority::Send(kind)) => kind,
             Next::Priority(Priority::Acknowledged(transfer)) => {
-                if let Some((message, _)) = unacknowledged.remove(&transfer)
-                    && message.offset < message.body.len()
-                {
-                    ready.push_back(message);
+                if let Some((mut message, _)) = unacknowledged.remove(&transfer) {
+                    if message.offset < message.body.len() {
+                        ready.push_back(message);
+                    } else if let Some(acknowledged) = message.acknowledged.take() {
+                        let _ = acknowledged.send(());
+                    }
                 }
                 continue;
             }
@@ -473,7 +488,7 @@ async fn writer(
                 )
                 .await?;
                 message.offset = end;
-                if message.reply {
+                if message.acknowledged.is_some() {
                     // Keep the queue permit until the last acknowledgement too.
                     unacknowledged.insert(message.transfer, (message, Instant::now()));
                 } else if !last {

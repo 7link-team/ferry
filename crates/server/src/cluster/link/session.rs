@@ -381,6 +381,21 @@ async fn run_socket(
                 std::future::pending::<()>().await;
             }
         };
+        let ownership = async {
+            let Some(node) = state.identity.node.as_ref() else {
+                return std::future::pending().await;
+            };
+            let mut pulse = interval_at(started + state.timing.heartbeat, state.timing.heartbeat);
+            loop {
+                pulse.tick().await;
+                let Some(node) = node.upgrade() else { return };
+                match node.owner(&route.key.0).await {
+                    Ok(Some(owner)) if owner.fence == route.key.1 => {}
+                    Err(error) if node.held() && super::super::database_unavailable(&error) => {}
+                    _ => return,
+                }
+            }
+        };
         let valid = async {
             let mut pulse = interval_at(started, state.timing.heartbeat);
             loop {
@@ -399,6 +414,7 @@ async fn run_socket(
             () = stopped(route.revoked.clone()) => Err(anyhow::anyhow!("session ownership was revoked")),
             () = monitor => Err(anyhow::anyhow!("session control link is disconnected")),
             () = valid => Err(anyhow::anyhow!("session lease is no longer held")),
+            () = ownership => Err(anyhow::anyhow!("session ownership is no longer held")),
             result = receive_messages(read, &state, &incoming, demand) => result,
             result = send_messages(write, &state, outgoing) => result,
         }
