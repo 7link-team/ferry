@@ -293,6 +293,8 @@ fn settle(
         host_token: pending.host_token.clone(),
         certificates,
         database: None,
+        raft_member: None,
+        raft_retiring: None,
         #[cfg(target_os = "linux")]
         replicas: Default::default(),
         // Version 0: whatever the server has is newer.

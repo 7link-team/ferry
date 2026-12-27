@@ -11,12 +11,13 @@ use super::{
     database,
     host::Host,
     join,
+    members::chosen,
     node::Store,
 };
 use anyhow::{Context, bail, ensure};
 use ferry_protocol::cluster::{
     File, Mount, Ready, Role, Secret,
-    members::{Member, MemberRole, Members},
+    members::Member,
     replica::{Primary as Info, Progress, Reply, Request, Status},
 };
 use serde::{Deserialize, Serialize};
@@ -151,36 +152,10 @@ fn valid_id(id: &str) -> bool {
     uuid::Uuid::try_parse(id).is_ok_and(|uuid| uuid.simple().to_string() == id)
 }
 
-fn chosen(members: &Members) -> Vec<&Member> {
-    if members.active.len() < 3
-        || !members
-            .active
-            .iter()
-            .any(|m| m.role == MemberRole::Database)
-    {
-        return vec![];
-    }
-    let mut candidates: Vec<_> = members
-        .active
-        .iter()
-        .filter_map(|member| {
-            if member.role == MemberRole::Database {
-                return None;
-            }
-            Some((member.id.parse::<u64>().ok()?, member))
-        })
-        .collect();
-    candidates.sort_unstable_by_key(|(number, _)| *number);
-    candidates
-        .into_iter()
-        .take(2)
-        .map(|(_, member)| member)
-        .collect()
-}
-
 #[derive(Clone)]
 struct Report {
     progress: Progress,
+    streaming: bool,
     lag_bytes: Option<u64>,
     lag_seconds: Option<f64>,
 }
@@ -189,6 +164,7 @@ impl Report {
     fn progress(progress: Progress) -> Self {
         Self {
             progress,
+            streaming: false,
             lag_bytes: None,
             lag_seconds: None,
         }
@@ -208,6 +184,7 @@ impl Report {
         };
         Self {
             progress,
+            streaming: info.streaming,
             lag_bytes: info.lag_bytes,
             lag_seconds: info.lag_seconds,
         }
@@ -279,6 +256,7 @@ async fn send_reports(
         if !node.removed && picked.iter().any(|m| m.id == node.id) {
             let update = Request::Report {
                 progress: own.progress.clone(),
+                streaming: own.streaming,
                 lag_bytes: own.lag_bytes,
                 lag_seconds: own.lag_seconds,
             };

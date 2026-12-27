@@ -8,6 +8,7 @@ use super::{
     container,
     database::{self, Database, Source},
     entry::{self, Upstream},
+    failover::{self, Consensus},
     host::{Docker, Host},
     journal::{self, Volume},
     link, members,
@@ -210,6 +211,10 @@ pub(super) struct Node {
     pub(super) certificates: Certificates,
     /// Of the volume, once its creation has begun.
     pub(super) database: Option<Volume>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) raft_member: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) raft_retiring: Option<u64>,
     #[cfg(target_os = "linux")]
     #[serde(default)]
     pub(super) replicas: super::replica::Copies,
@@ -235,6 +240,8 @@ pub(super) struct Store {
     tls: watch::Sender<Arc<Tls>>,
     members: watch::Sender<Arc<Members>>,
     pub(super) member_id: watch::Sender<String>,
+    consensus: Mutex<Option<Consensus>>,
+    pub(super) raft_membership: tokio::sync::Mutex<()>,
 }
 
 impl Store {
@@ -260,6 +267,8 @@ impl Store {
             tls: watch::Sender::new(Arc::new(node.certificates.tls()?)),
             members: watch::Sender::new(Arc::new(node.members.clone())),
             member_id: watch::Sender::new(node.id.clone()),
+            consensus: Mutex::new(None),
+            raft_membership: tokio::sync::Mutex::new(()),
             node: Mutex::new(node),
         })
     }
@@ -278,6 +287,17 @@ impl Store {
 
     pub(super) fn members(&self) -> watch::Receiver<Arc<Members>> {
         self.members.subscribe()
+    }
+
+    pub(super) fn consensus(&self) -> Option<Consensus> {
+        self.consensus
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub(super) fn set_consensus(&self, consensus: Option<Consensus>) {
+        *self.consensus.lock().unwrap_or_else(|e| e.into_inner()) = consensus;
     }
 
     pub(super) fn update(&self, change: impl FnOnce(&mut Node)) -> anyhow::Result<()> {
@@ -426,6 +446,8 @@ pub(super) async fn prepare(
         setup_token: secret()?,
         host_token: secret()?,
         database: None,
+        raft_member: None,
+        raft_retiring: None,
         #[cfg(target_os = "linux")]
         replicas: Default::default(),
         members: Members::default(),
@@ -619,6 +641,8 @@ pub(super) struct NodeStatus {
     pub(super) replicas: Vec<ferry_protocol::cluster::replica::Status>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) replica_notice: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) failover: Option<failover::Status>,
 }
 
 #[derive(Clone)]
@@ -641,13 +665,19 @@ pub(super) struct Running {
     activation: watch::Receiver<ActivationStatus>,
     #[cfg(target_os = "linux")]
     replicas: watch::Receiver<Vec<ferry_protocol::cluster::replica::Status>>,
+    failover: watch::Receiver<failover::Status>,
     redeploy: Arc<tokio::sync::Notify>,
 }
 
 impl Running {
     pub(super) async fn status(&self) -> anyhow::Result<NodeStatus> {
         let node = self.store.get();
-        let setup_required = self.setup_required().await.ok();
+        let failover = self.failover.borrow().clone();
+        let (setup_required, failover) = tokio::join!(
+            tokio::time::timeout(Duration::from_millis(500), self.setup_required()),
+            failover.for_node(&node, &self.peers),
+        );
+        let setup_required = setup_required.ok().and_then(Result::ok);
         let activation = self.activation.borrow().clone();
         #[cfg(target_os = "linux")]
         let replicas = self.replicas.borrow().clone();
@@ -674,6 +704,7 @@ impl Running {
             files: activation.files,
             replica_notice: (!replicas.is_empty()).then(|| "备用副本目前不能接管数据库".into()),
             replicas,
+            failover: Some(failover),
         })
     }
 
@@ -692,8 +723,7 @@ impl Running {
             id: id.into(),
             confirm_lost,
         };
-        let _: serde_json::Value = self.upstream.call("/remove", &body).await?;
-        Ok(())
+        failover::remove(&self.store, &self.peers, &self.upstream, body).await
     }
 
     /// By the server, or by the operator's file if there is one.
@@ -777,6 +807,18 @@ pub(super) fn start(
         }
         None
     };
+    let streaming = {
+        #[cfg(target_os = "linux")]
+        let primary = primary.clone();
+        move || {
+            #[cfg(target_os = "linux")]
+            if let Some(primary) = &primary {
+                return primary.streaming();
+            }
+            Default::default()
+        }
+    };
+    let failover_seen = failover::start(dir.to_owned(), store.clone(), peers.clone(), streaming);
     let looking = if own {
         // Its files are kept apart from those the plan executor tidies up.
         let docker = Docker::new(&dir.join("database"), sockets)?;
@@ -839,6 +881,7 @@ pub(super) fn start(
         activation: activation_seen,
         #[cfg(target_os = "linux")]
         replicas: replicas_seen,
+        failover: failover_seen,
         redeploy: Arc::new(tokio::sync::Notify::new()),
     };
     tokio::spawn(deploy(running.clone(), docker, cluster, activation));

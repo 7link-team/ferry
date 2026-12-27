@@ -8,6 +8,7 @@ mod container;
 mod database;
 mod entry;
 mod executor;
+mod failover;
 mod host;
 mod join;
 mod journal;

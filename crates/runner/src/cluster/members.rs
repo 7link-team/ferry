@@ -9,7 +9,7 @@ use super::{
 };
 use ferry_protocol::cluster::{
     Secret,
-    members::{Identity, Issued, MemberRole, Register, Renew, Sync, Synced},
+    members::{Identity, Issued, Member, MemberRole, Members, Register, Renew, Sync, Synced},
 };
 use std::{
     sync::Arc,
@@ -21,6 +21,33 @@ use tokio::sync::watch;
 /// months, and for a server that refuses for weeks.
 const RENEW_BEFORE_MS: i64 = 120 * 24 * 3_600_000;
 const CHECK_EVERY: Duration = Duration::from_secs(30);
+
+pub(super) fn chosen(members: &Members) -> Vec<&Member> {
+    if members.active.len() < 3
+        || !members
+            .active
+            .iter()
+            .any(|m| m.role == MemberRole::Database)
+    {
+        return vec![];
+    }
+    let mut candidates: Vec<_> = members
+        .active
+        .iter()
+        .filter_map(|member| {
+            if member.role == MemberRole::Database {
+                return None;
+            }
+            Some((member.id.parse::<u64>().ok()?, member))
+        })
+        .collect();
+    candidates.sort_unstable_by_key(|(number, _)| *number);
+    candidates
+        .into_iter()
+        .take(2)
+        .map(|(_, member)| member)
+        .collect()
+}
 
 fn now() -> i64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);

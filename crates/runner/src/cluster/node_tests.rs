@@ -139,6 +139,8 @@ pub(super) fn node(authority: &Authority, id: &str, role: MemberRole, at: Socket
         host_token: "01".repeat(32),
         certificates,
         database: None,
+        raft_member: None,
+        raft_retiring: None,
         #[cfg(target_os = "linux")]
         replicas: Default::default(),
         members: Members::default(),

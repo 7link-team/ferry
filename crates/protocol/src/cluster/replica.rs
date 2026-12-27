@@ -19,6 +19,8 @@ pub enum Request {
     },
     Report {
         progress: Progress,
+        #[serde(default)]
+        streaming: bool,
         lag_bytes: Option<u64>,
         lag_seconds: Option<f64>,
     },

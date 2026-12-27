@@ -233,7 +233,8 @@ ENTRYPOINT ["/start.sh"]
   passed('four empty machines');
 
   await until(() => one.exec('docker', 'version').status === 0, 'Docker runs in the first', 60);
-  one.start(['--private-ip', at('private', 11), '--public-ip', at('public', 11)]);
+  one.args = ['--private-ip', at('private', 11), '--public-ip', at('public', 11)];
+  one.start(one.args);
   await one.ready(400);
   // The foreground process writes the recovery file after reporting ready.
   const recovery = await until(
@@ -376,6 +377,27 @@ ENTRYPOINT ["/start.sh"]
   rejectsOrdinarySql(one, two, secondReplica);
   rejectsOrdinarySql(one, three, thirdReplica);
 
+  const votingHosts = [one, two, three];
+  const voterIds = votingHosts.map(machine => Number(machine.status().node.id)).sort((a, b) => a - b);
+  const shadow = await until(() => {
+    const { failover } = one.status().node;
+    return failover?.voters.length === 3 && failover.reachable && failover;
+  }, 'Raft commits three voters after both copies stream', 8);
+  assert.deepEqual(shadow.voters, voterIds);
+  assert.equal(shadow.record.primary.member_id, Number(one.status().node.id));
+  assert.deepEqual(Object.values(shadow.record.listed), [shadow.record.primary]);
+  const stoppedLeader = votingHosts.find(machine => Number(machine.status().node.id) === shadow.leader);
+  assert(stoppedLeader, 'leader belongs to the three voters');
+  stoppedLeader.stop();
+  try {
+    await until(() => votingHosts.filter(machine => machine !== stoppedLeader).some(machine => {
+      const { failover } = machine.status().node;
+      return failover?.reachable && failover.leader !== shadow.leader && failover.term >= shadow.term;
+    }), 'the remaining Raft voters elect a leader without the previous leader', 15);
+  } finally {
+    stoppedLeader.start(stoppedLeader.args);
+  }
+
   // Pause the runner so its reconciler leaves the copy stopped during the next write.
   two.stop();
   two.must('docker', 'stop', '--time', '5', secondReplica.name);
@@ -444,6 +466,10 @@ ENTRYPOINT ["/start.sh"]
   await until(() => login(two), 'the second is back', 60);
   const gone = one.status().node.members.find(member => member.name === two.name).id;
   assert.equal(one.ferry('remove', gone).status, 0);
+  await until(() => {
+    const { id, failover } = one.status().node;
+    return failover?.reachable && failover.voters.length === 1 && failover.voters[0] === Number(id);
+  }, 'Raft returns to the database host as its sole voter', 10);
   await until(async () => (await two.send('GET', '/api/ready')).status === 502, 'its way in is closed', 10);
   await until(() => two.status().node.membership.state === 'refused', 'it is told', 60);
   assert.equal(three.status().node.members.length, 2);

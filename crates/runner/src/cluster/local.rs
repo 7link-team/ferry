@@ -604,6 +604,7 @@ mod tests {
                 files: None,
                 replicas: vec![],
                 replica_notice: None,
+                failover: None,
             }),
             problem: None,
             token: None,

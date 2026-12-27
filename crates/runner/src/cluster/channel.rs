@@ -65,6 +65,7 @@ pub(super) enum Purpose {
     /// Fallback web traffic to a ready server on this host.
     Web,
     Database,
+    Consensus,
     #[cfg(target_os = "linux")]
     Replica,
     /// Between two servers, also of hosts without a database.
@@ -77,6 +78,7 @@ impl Purpose {
     pub(super) const MEMBERS: &'static [Self] = &[
         Self::Server,
         Self::Database,
+        Self::Consensus,
         Self::Check,
         Self::Link,
         Self::Web,
@@ -90,6 +92,7 @@ impl Purpose {
             Self::Server => b"ferry-server",
             Self::Web => b"ferry-web",
             Self::Database => b"ferry-database",
+            Self::Consensus => b"ferry-consensus",
             #[cfg(target_os = "linux")]
             Self::Replica => b"ferry-replica",
             Self::Link => b"ferry-link",
@@ -188,6 +191,13 @@ async fn answer(
         };
     }
     let member = member?;
+    if purpose == Purpose::Consensus {
+        return tokio::select! {
+            biased;
+            () = removed(&mut members, &member, Some(&shown)) => bail!("成员已被移除，Raft 连接断开"),
+            result = super::failover::network::answer(stream, &offer.store, &offer.server, &member) => result,
+        };
+    }
     let own = offer.store.get().role == MemberRole::Database;
     #[cfg(target_os = "linux")]
     if purpose == Purpose::Replica {
@@ -221,7 +231,7 @@ async fn answer(
             Purpose::Database => database::relay(stream, offer.database.clone()).await,
             #[cfg(target_os = "linux")]
             Purpose::Replica => unreachable!("answered above"),
-            Purpose::Enroll | Purpose::Link => unreachable!("answered above"),
+            Purpose::Enroll | Purpose::Link | Purpose::Consensus => unreachable!("answered above"),
         }
     };
     let removed = async {
@@ -390,7 +400,12 @@ impl Peers {
             }
             anyhow::Ok(stream)
         };
-        tokio::time::timeout(REACH, connecting)
+        let reach = if purpose == Purpose::Consensus {
+            Duration::from_millis(500)
+        } else {
+            REACH
+        };
+        tokio::time::timeout(reach, connecting)
             .await
             .map_err(|_| anyhow!("没有回应"))?
     }

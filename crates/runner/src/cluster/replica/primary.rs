@@ -1,5 +1,6 @@
 use super::*;
 use crate::cluster::{certificates, channel, database::Gate, host::Docker};
+use ferry_protocol::cluster::members::Members;
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::SocketAddr,
@@ -112,6 +113,7 @@ impl Primary {
     ) -> anyhow::Result<Reply> {
         if let Request::Report {
             progress,
+            streaming,
             lag_bytes,
             lag_seconds,
         } = request
@@ -125,6 +127,7 @@ impl Primary {
                     (
                         Instant::now(),
                         Report {
+                            streaming: streaming || matches!(progress, Progress::Streaming),
                             progress,
                             lag_bytes,
                             lag_seconds,
@@ -315,6 +318,19 @@ impl Primary {
         ).await?;
         ensure!(valid.trim() == "t", "主库未能重新加载复制权限");
         Ok(())
+    }
+
+    pub(in crate::cluster) fn streaming(&self) -> BTreeSet<u64> {
+        if self.gate.borrow().is_none() {
+            return BTreeSet::new();
+        }
+        self.reports
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, (at, report))| report.streaming && at.elapsed() <= 5 * EVERY)
+            .filter_map(|(id, _)| id.parse().ok())
+            .collect()
     }
 
     fn status(&self) -> Vec<Status> {

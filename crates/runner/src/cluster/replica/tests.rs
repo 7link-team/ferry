@@ -1,6 +1,9 @@
 use super::*;
 use crate::cluster::{fixture::Fake, host::Container, node_tests};
-use ferry_protocol::cluster::{certificates::create_authority, members::Place};
+use ferry_protocol::cluster::{
+    certificates::create_authority,
+    members::{MemberRole, Members, Place},
+};
 use std::sync::Mutex;
 
 pub(super) fn members(ids: &[&str]) -> Members {
