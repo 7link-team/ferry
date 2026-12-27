@@ -57,7 +57,9 @@ with tempfile.TemporaryDirectory(prefix='typed-maintenance-upgrade-') as directo
         def launch(binary):
             process = subprocess.Popen([binary], env=env, stdout=log, stderr=log,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
-            for _ in range(200):
+            # Every migration since then runs here; on MySQL that alone takes most of 20 s.
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline:
                 if process.poll() is not None:
                     raise AssertionError((data/'server.log').read_text(encoding='utf8',errors='replace'))
                 try:
@@ -68,6 +70,8 @@ with tempfile.TemporaryDirectory(prefix='typed-maintenance-upgrade-') as directo
                 time.sleep(.1)
             process.terminate()
             process.wait(timeout=20)
+            log.flush()
+            print((data/'server.log').read_text(encoding='utf8', errors='replace')[-6000:], flush=True)
             raise AssertionError('server startup timed out')
 
         process = launch(old)
