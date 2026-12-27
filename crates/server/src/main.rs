@@ -1089,6 +1089,7 @@ fn workspace_routes() -> Router<state::AppState> {
         .merge(monitoring::routes())
         .merge(models::routes())
         .merge(conversations::routes())
+        .merge(terminal_conversations::api::routes())
         .route("/{workspace}/preferences", get(maintenance::preferences))
         .route(
             "/{workspace}/workspace-settings/{id}",

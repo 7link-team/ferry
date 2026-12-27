@@ -129,6 +129,7 @@ mod tests {
             description: Set(String::new()),
             host_key: Set(String::new()),
             runner_key_hash: Set(String::new()),
+            terminal_fence: Set(0),
             os: Set(String::new()),
             arch: Set(String::new()),
             agent_version: Set("1.0.0".into()),
@@ -167,6 +168,7 @@ mod tests {
         live().insert(
             id.to_string(),
             Arc::new(Live {
+                terminal: Default::default(),
                 owner: None,
                 owner_revision: std::sync::atomic::AtomicU64::new(0),
                 key_hash: String::new(),
@@ -282,6 +284,7 @@ mod tests {
             description: Set(String::new()),
             host_key: Set(String::new()),
             runner_key_hash: Set(String::new()),
+            terminal_fence: Set(0),
             os: Set(String::new()),
             arch: Set(String::new()),
             agent_version: Set("1.0.0".into()),
@@ -334,6 +337,7 @@ mod tests {
         let (control, _receiver) = mpsc::channel(1);
         let (disconnect, _) = watch::channel(false);
         let peer = Arc::new(Live {
+            terminal: Default::default(),
             owner: None,
             owner_revision: std::sync::atomic::AtomicU64::new(0),
             key_hash: String::new(),
@@ -455,6 +459,7 @@ mod tests {
             description: Set(String::new()),
             host_key: Set(String::new()),
             runner_key_hash: Set(String::new()),
+            terminal_fence: Set(0),
             os: Set(String::new()),
             arch: Set(String::new()),
             agent_version: Set("1.0.0".into()),

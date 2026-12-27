@@ -58,6 +58,12 @@ pub struct Migration;
 impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         let db = manager.get_connection();
+        if !manager.has_column("hosts", "terminal_fence").await? {
+            db.execute_unprepared(
+                "ALTER TABLE hosts ADD COLUMN terminal_fence BIGINT NOT NULL DEFAULT 0",
+            )
+            .await?;
+        }
         let suffix = if manager.get_database_backend() == DbBackend::MySql {
             " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
         } else {
@@ -106,6 +112,10 @@ impl MigrationTrait for Migration {
             db.execute_unprepared(&format!("DROP TABLE IF EXISTS {table}"))
                 .await?;
         }
+        if manager.has_column("hosts", "terminal_fence").await? {
+            db.execute_unprepared("ALTER TABLE hosts DROP COLUMN terminal_fence")
+                .await?;
+        }
         Ok(())
     }
 }
@@ -125,11 +135,36 @@ mod tests {
     async fn contract(db: &DatabaseConnection) {
         use crate::terminal_conversations::native_id_claimed;
 
+        db.execute_unprepared("CREATE TABLE hosts (id BIGINT NOT NULL PRIMARY KEY)")
+            .await
+            .unwrap();
+        db.execute_unprepared("INSERT INTO hosts (id) VALUES (1)")
+            .await
+            .unwrap();
         let manager = SchemaManager::new(db);
         assert!(!manager.has_table(CONVERSATIONS).await.unwrap());
         assert!(!manager.has_table(MESSAGES).await.unwrap());
         Migration.up(&manager).await.unwrap();
         Migration.up(&manager).await.unwrap();
+        db.execute_unprepared("INSERT INTO hosts (id) VALUES (2)")
+            .await
+            .unwrap();
+        let fence_rows = db
+            .query_all_raw(Statement::from_string(
+                db.get_database_backend(),
+                "SELECT terminal_fence FROM hosts ORDER BY id",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(fence_rows.len(), 2);
+        for row in fence_rows {
+            assert_eq!(row.try_get::<i64>("", "terminal_fence").unwrap(), 0);
+        }
+        assert!(
+            db.execute_unprepared("UPDATE hosts SET terminal_fence=NULL")
+                .await
+                .is_err()
+        );
         db.execute_unprepared(INSERT).await.unwrap();
         let native_id = uuid::Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap();
         assert!(native_id_claimed(db, native_id).await.unwrap());
@@ -281,8 +316,15 @@ mod tests {
             .is_none()
         );
         Migration.down(&manager).await.unwrap();
+        assert!(!manager.has_column("hosts", "terminal_fence").await.unwrap());
+        let rows = db
+            .query_all_raw(Statement::from_string(backend, "SELECT id FROM hosts"))
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
         assert!(!manager.has_table(MESSAGES).await.unwrap());
         assert!(!manager.has_table(CONVERSATIONS).await.unwrap());
+        db.execute_unprepared("DROP TABLE hosts").await.unwrap();
     }
 
     #[tokio::test]

@@ -22,6 +22,7 @@ async fn add_host(s: &AppState, id: i64, key: &str, timezone: &str) {
         description: Set(String::new()),
         host_key: Set(String::new()),
         runner_key_hash: Set(fingerprint(key)),
+        terminal_fence: Set(0),
         enroll_token: Set(String::new()),
         enroll_token_hash: Set(String::new()),
         seen_at: Set(0),

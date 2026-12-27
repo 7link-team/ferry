@@ -14,7 +14,10 @@ use axum::{
     http::StatusCode,
 };
 use bytes::Bytes;
-use futures::{FutureExt, StreamExt};
+use futures::{
+    FutureExt, SinkExt, StreamExt,
+    stream::{SplitSink, SplitStream},
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
@@ -150,6 +153,8 @@ pub struct RunnerInfo {
     pub supports_native_questions: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_claude_background: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub terminal_v1: bool,
     #[serde(default)]
     pub supports_agent_reconnect: bool,
     pub managed: bool,
@@ -193,6 +198,12 @@ pub enum Request {
         actor: Id,
         host: Id,
         body: crate::hosts::runner::UpdateBody,
+    },
+    Terminal {
+        workspace: Id,
+        host: Id,
+        owner_fence: String,
+        operation: crate::hosts::runner::TerminalOperation,
     },
 }
 
@@ -994,6 +1005,31 @@ impl Cluster {
 
     async fn dispatch(&self, s: &AppState, request: Request) -> Result<Value> {
         match request {
+            Request::Terminal {
+                workspace,
+                host,
+                owner_fence,
+                operation,
+            } => {
+                if !crate::terminal_conversations::TERMINAL_V1
+                    || !servers_advertise_terminal(s).await?
+                    || !self.owner(&host.to_string()).await?.is_some_and(|owner| {
+                        owner.node == self.node
+                            && owner.workspace == workspace
+                            && owner.fence == owner_fence
+                    })
+                {
+                    return Err(unavailable());
+                }
+                crate::hosts::runner::terminal_operation(
+                    s,
+                    workspace,
+                    host,
+                    Some(&owner_fence),
+                    operation,
+                )
+                .await
+            }
             Request::Open {
                 host,
                 fence,
@@ -1221,7 +1257,7 @@ impl Cluster {
         let mut subscriber = self.client.subscribe(incoming).await.map_err(failed)?;
         let mut revoked = self.subscribe_revoke(&route.host).await?;
         self.client.flush().await.map_err(failed)?;
-        let (send, mut outgoing_rx) = mpsc::channel::<(Message, oneshot::Sender<Result<()>>)>(2);
+        let (send, mut outgoing_rx) = mpsc::channel::<SocketSend>(2);
         let (incoming_tx, receive) = mpsc::channel(2);
         let (stop, mut stopped) = tokio::sync::watch::channel(false);
         let active = Arc::new(AtomicBool::new(false));
@@ -1243,7 +1279,17 @@ impl Cluster {
                 let (bytes, ack) = tokio::select! {
                     _ = stopped.changed() => break,
                     value = outgoing_rx.recv() => match value {
-                        Some((message, ack)) => match encode(message, limit) { Ok(bytes) => (bytes, Some(ack)), Err(error) => {let _=ack.send(Err(error)); break;} },
+                        Some(SocketSend { message, ack, deadline }) => {
+                            let bytes = match encode(message, limit) {
+                                Ok(bytes) => bytes,
+                                Err(error) => { let _ = ack.send(Err(error)); break; }
+                            };
+                            if deadline.is_some_and(|at| tokio::time::Instant::now() >= at) {
+                                let _ = ack.send(Ok(()));
+                                continue;
+                            }
+                            (bytes, Some(ack))
+                        },
                         None => break,
                     },
                     _ = pulse.tick() => {
@@ -1368,6 +1414,134 @@ impl Cluster {
     }
 }
 
+/// Every fresh worker record must affirm support, including our own.
+pub(crate) async fn servers_advertise_terminal(s: &AppState) -> Result<bool> {
+    use crate::entities::worker_ids;
+    use sea_orm::{
+        ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter,
+        sea_query::{Expr, ExprTrait},
+    };
+    let freshness = crate::db::now_expr(s.db.get_database_backend())
+        .sub(crate::snowflake::TTL.as_millis() as i64);
+    let live = worker_ids::Entity::find()
+        .filter(Expr::col(worker_ids::Column::HeartbeatAt).gt(freshness))
+        .all(&s.db)
+        .await?;
+    Ok(live
+        .iter()
+        .any(|worker| worker.instance_id == s.instance_id)
+        && live.iter().all(|worker| {
+            worker
+                .info
+                .as_deref()
+                .and_then(|info| serde_json::from_str::<Value>(info).ok())
+                .is_some_and(|info| info["terminal_v1"].as_bool() == Some(true))
+        }))
+}
+
+pub(crate) async fn target_advertises_terminal(
+    s: &AppState,
+    workspace: Id,
+    host: Id,
+) -> Result<bool> {
+    use crate::entities::hosts;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    if !servers_advertise_terminal(s).await? {
+        return Ok(false);
+    }
+    let Some(cluster) = &s.cluster else {
+        return crate::hosts::runner::local_target(s, workspace, host).await;
+    };
+    let Some(owner) = cluster.owner(&host.to_string()).await? else {
+        return Ok(false);
+    };
+    let Some(info) = owner.info.as_ref() else {
+        return Ok(false);
+    };
+    if owner.workspace != workspace
+        || !info.terminal_v1
+        || !info.ready
+        || info
+            .worktree
+            .installation_id
+            .as_deref()
+            .is_none_or(str::is_empty)
+        || info.worktree.registration.is_empty()
+        || !cluster.node_alive(&owner.node).await?
+    {
+        return Ok(false);
+    }
+    Ok(hosts::Entity::find_by_id(i64::from(host))
+        .filter(hosts::Column::WorkspaceId.eq(workspace))
+        .filter(hosts::Column::RunnerKeyHash.eq(&info.worktree.registration))
+        .filter(hosts::Column::Connection.eq("runner"))
+        .filter(fence_condition(&host.to_string(), &owner.fence))
+        .one(&s.db)
+        .await?
+        .is_some())
+}
+
+pub(crate) async fn terminal_operation(
+    s: &AppState,
+    workspace: Id,
+    host: Id,
+    operation: crate::hosts::runner::TerminalOperation,
+) -> Result<Value> {
+    if !crate::terminal_conversations::TERMINAL_V1
+        || !target_advertises_terminal(s, workspace, host).await?
+    {
+        return Err(unavailable());
+    }
+    let Some(cluster) = &s.cluster else {
+        return crate::hosts::runner::terminal_operation(s, workspace, host, None, operation).await;
+    };
+    let owner = cluster
+        .owner(&host.to_string())
+        .await?
+        .ok_or_else(unavailable)?;
+    if owner.workspace != workspace || !owner.info.as_ref().is_some_and(|info| info.terminal_v1) {
+        return Err(unavailable());
+    }
+    cluster
+        .rpc(
+            &owner.node,
+            &Request::Terminal {
+                workspace,
+                host,
+                owner_fence: owner.fence,
+                operation,
+            },
+        )
+        .await
+}
+
+/// Hold the current Runner ownership row through a terminal transaction.
+pub(crate) async fn lock_runner_owner(
+    tx: &sea_orm::DatabaseTransaction,
+    host: Id,
+    owner: &str,
+) -> Result<()> {
+    use crate::entities::locks;
+    use sea_orm::{
+        ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QuerySelect,
+        sea_query::{Expr, ExprTrait},
+    };
+    // The caller has already written the workspace lock (also on SQLite).
+    // Hold the ownership row against release or takeover through commit.
+    let lease = locks::Entity::find_by_id(format!("runner-owner:{host}"))
+        .filter(locks::Column::Owner.eq(owner))
+        .filter(
+            Expr::col(locks::Column::ExpiresAt).gt(crate::db::now_expr(tx.get_database_backend())),
+        )
+        .lock_exclusive()
+        .one(tx)
+        .await?;
+    if owner.is_empty() || lease.is_none() {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+
 /// Put the ownership check in the same SQL statement as a status write. An old
 /// server can never mark a newly owned connection offline after checking a lease.
 pub fn fence_condition(host: &str, fence: &str) -> sea_orm::sea_query::SimpleExpr {
@@ -1391,8 +1565,14 @@ pub enum Socket {
     Local(WebSocket),
     Forwarded(Forwarded),
 }
+struct SocketSend {
+    message: Message,
+    ack: oneshot::Sender<Result<()>>,
+    deadline: Option<tokio::time::Instant>,
+}
+
 pub struct Forwarded {
-    send: mpsc::Sender<(Message, oneshot::Sender<Result<()>>)>,
+    send: mpsc::Sender<SocketSend>,
     receive: mpsc::Receiver<Result<Message>>,
     _stop: tokio::sync::watch::Sender<bool>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
@@ -1419,6 +1599,21 @@ impl Socket {
                 .unwrap_or_else(|error| error.into_inner()) = Some(lease);
         }
     }
+    pub(crate) fn split(&mut self) -> (SocketWriter<'_>, SocketReader<'_>) {
+        match self {
+            Self::Local(socket) => {
+                let (send, receive) = socket.split();
+                (
+                    SocketWriter(WriteHalf::Local(send)),
+                    SocketReader::Local(receive),
+                )
+            }
+            Self::Forwarded(socket) => (
+                SocketWriter(WriteHalf::Forwarded(&socket.send)),
+                SocketReader::Forwarded(&mut socket.receive),
+            ),
+        }
+    }
     pub async fn send(&mut self, message: Message) -> Result<()> {
         match self {
             Self::Local(socket) => {
@@ -1429,22 +1624,7 @@ impl Socket {
                     .await
                     .map_err(|error| local_failed(phase, error))
             }
-            Self::Forwarded(socket) => {
-                let closing = matches!(message, Message::Close(_));
-                let (tx, rx) = oneshot::channel();
-                socket.send.send((message, tx)).await.map_err(|_| {
-                    if !closing {
-                        diagnostic("nats", "stream_send", "writer_closed");
-                    }
-                    unavailable()
-                })?;
-                rx.await.map_err(|_| {
-                    if !closing {
-                        diagnostic("nats", "stream_send", "writer_acknowledgement_dropped");
-                    }
-                    unavailable()
-                })?
-            }
+            Self::Forwarded(socket) => forward_send(&socket.send, message, None).await,
         }
     }
     pub async fn recv(&mut self) -> Option<Result<Message>> {
@@ -1458,6 +1638,72 @@ impl Socket {
     }
 }
 
+pub(crate) struct SocketWriter<'a>(WriteHalf<'a>);
+
+enum WriteHalf<'a> {
+    Local(SplitSink<&'a mut WebSocket, Message>),
+    Forwarded(&'a mpsc::Sender<SocketSend>),
+}
+
+pub(crate) enum SocketReader<'a> {
+    Local(SplitStream<&'a mut WebSocket>),
+    Forwarded(&'a mut mpsc::Receiver<Result<Message>>),
+}
+
+impl SocketWriter<'_> {
+    pub(crate) async fn send(
+        &mut self,
+        message: Message,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<()> {
+        match &mut self.0 {
+            WriteHalf::Local(socket) => socket
+                .send(message)
+                .await
+                .map_err(|error| local_failed(Some("stream_send"), error)),
+            WriteHalf::Forwarded(socket) => forward_send(socket, message, deadline).await,
+        }
+    }
+}
+
+impl SocketReader<'_> {
+    pub(crate) async fn recv(&mut self) -> Option<Result<Message>> {
+        match self {
+            Self::Local(socket) => socket
+                .next()
+                .await
+                .map(|value| value.map_err(|error| local_failed(Some("stream_recv"), error))),
+            Self::Forwarded(socket) => socket.recv().await,
+        }
+    }
+}
+
+async fn forward_send(
+    send: &mpsc::Sender<SocketSend>,
+    message: Message,
+    deadline: Option<tokio::time::Instant>,
+) -> Result<()> {
+    let closing = matches!(message, Message::Close(_));
+    let (tx, rx) = oneshot::channel();
+    send.send(SocketSend {
+        message,
+        ack: tx,
+        deadline,
+    })
+    .await
+    .map_err(|_| {
+        if !closing {
+            diagnostic("nats", "stream_send", "writer_closed");
+        }
+        unavailable()
+    })?;
+    rx.await.map_err(|_| {
+        if !closing {
+            diagnostic("nats", "stream_send", "writer_acknowledgement_dropped");
+        }
+        unavailable()
+    })?
+}
 pub async fn bridge(mut left: Socket, mut right: Socket) {
     loop {
         tokio::select! {

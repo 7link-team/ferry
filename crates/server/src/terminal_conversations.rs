@@ -1,7 +1,28 @@
 //! Storage contract for the terminal lifecycle and record mirror.
 #![allow(dead_code)] // The HTTP entry points are intentionally disabled.
 
+pub(crate) mod api;
 pub(crate) mod store;
+pub(crate) mod stream;
+
+// Keep closed until the negotiated Runner relay and the record-root cutover land.
+pub(crate) const TERMINAL_V1: bool = false;
+
+pub(crate) async fn require_membership(
+    db: &impl ConnectionTrait,
+    workspace: crate::snowflake::Id,
+    actor: crate::snowflake::Id,
+) -> crate::error::Result<()> {
+    use crate::entities::workspace_members;
+    workspace_members::Entity::find()
+        .filter(workspace_members::Column::WorkspaceId.eq(workspace))
+        .filter(workspace_members::Column::UserId.eq(actor))
+        .filter(workspace_members::Column::State.eq("active"))
+        .one(db)
+        .await?
+        .ok_or_else(crate::error::ApiError::missing)?;
+    Ok(())
+}
 
 use crate::entities::terminal_conversations::{Column, Entity};
 use sea_orm::{ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter, QuerySelect};

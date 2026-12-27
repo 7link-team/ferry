@@ -432,6 +432,7 @@ mod jump_tests {
                 description: Set(String::new()),
                 host_key: Set(String::new()),
                 runner_key_hash: Set(String::new()),
+                terminal_fence: Set(0),
                 jump_host_id: Set(jump),
                 seen_at: Set(0),
                 created_at: Set(0),

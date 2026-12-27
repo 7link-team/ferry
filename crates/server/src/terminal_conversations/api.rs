@@ -1,0 +1,608 @@
+//! Owner-only HTTP operations for the terminal conversation resource.
+use super::store;
+use crate::{
+    accounts::{
+        auth::{self, Account},
+        workspace::Scope,
+    },
+    entities::terminal_conversations as tc,
+    error::{ApiError, Json, Query, Result},
+    snowflake::Id,
+    state::{AppState, WakeKind},
+};
+use axum::{
+    Router,
+    extract::{FromRequestParts, Path, State},
+    http::{StatusCode, request::Parts},
+    middleware,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, TransactionTrait};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+const ROOT: &str = "/{workspace}/terminal-conversations";
+
+pub(crate) fn routes() -> Router<AppState> {
+    resource_routes()
+        .route_layer(middleware::from_fn(require_feature))
+        .route(&format!("{ROOT}/capability"), get(capability))
+}
+
+fn resource_routes() -> Router<AppState> {
+    Router::new()
+        .route(ROOT, post(create))
+        .route(&format!("{ROOT}/{{id}}"), get(detail).delete(remove))
+        .route(&format!("{ROOT}/{{id}}/messages"), get(messages))
+        .route(&format!("{ROOT}/{{id}}/stops"), post(stop))
+        .route(
+            &format!("{ROOT}/{{id}}/exit-confirmations"),
+            post(confirm_exit),
+        )
+}
+
+async fn require_feature(
+    request: axum::extract::Request,
+    next: middleware::Next,
+) -> Result<axum::response::Response> {
+    if !super::TERMINAL_V1 {
+        return Err(ApiError::missing());
+    }
+    Ok(next.run(request).await)
+}
+
+pub(super) struct Caller {
+    pub(super) scope: Scope,
+    pub(super) login: Id,
+}
+
+impl FromRequestParts<AppState> for Caller {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, s: &AppState) -> Result<Self> {
+        if parts
+            .extensions
+            .get::<crate::platform_tools::DelegatedScope>()
+            .is_some()
+            || crate::platform_tools::current_agent().is_some()
+        {
+            return Err(ApiError::forbidden());
+        }
+        // Only the browser session credential is eligible, including for GETs.
+        if auth::cookie(&parts.headers, auth::COOKIE).is_none() {
+            return Err(ApiError::unauthorized());
+        }
+        let account = Account::from_request_parts(parts, s).await?;
+        let Path(params) =
+            Path::<std::collections::HashMap<String, String>>::from_request_parts(parts, s)
+                .await
+                .map_err(|_| ApiError::missing())?;
+        let workspace = params
+            .get("workspace")
+            .and_then(|id| id.parse::<Id>().ok())
+            .filter(|id| i64::from(*id) > 0)
+            .ok_or_else(ApiError::missing)?;
+        let scope = Scope::for_actor(s, workspace, account.user.id).await?;
+        super::require_membership(&s.db, scope.workspace_id, scope.user.id).await?;
+        Ok(Self {
+            scope,
+            login: account.session_id,
+        })
+    }
+}
+
+impl Caller {
+    pub(super) fn read(&self) -> Result<()> {
+        self.scope.require("conversations.read")?;
+        self.scope.require("hosts.terminal")
+    }
+
+    fn run(&self) -> Result<()> {
+        self.read()?;
+        for permission in ["conversations.run", "ai-agents.read", "ai-agents.use"] {
+            self.scope.require(permission)?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn owned(&self, db: &impl ConnectionTrait, id: Id) -> Result<tc::Model> {
+        tc::Entity::find_by_id(i64::from(id))
+            .filter(tc::Column::WorkspaceId.eq(self.scope.workspace_id))
+            .filter(tc::Column::OwnerId.eq(self.scope.user.id))
+            .filter(tc::Column::Phase.ne("deleted"))
+            .one(db)
+            .await?
+            .ok_or_else(ApiError::missing)
+    }
+}
+
+#[derive(Deserialize)]
+struct Target {
+    host_id: Option<Id>,
+}
+
+async fn capability(
+    State(s): State<AppState>,
+    caller: Caller,
+    Query(target): Query<Target>,
+) -> Result<Json<Value>> {
+    caller.read()?;
+    let allowed = match target.host_id {
+        Some(host) if super::TERMINAL_V1 => {
+            crate::cluster::target_advertises_terminal(&s, caller.scope.workspace_id, host)
+                .await
+                .unwrap_or(false)
+        }
+        _ => false,
+    };
+    Ok(Json(json!({"terminal_v1": allowed})))
+}
+
+fn view(row: &tc::Model) -> Value {
+    json!({
+        "id": Id::from(row.id),
+        "host_id": Id::from(row.host_id),
+        "agent_id": Id::from(row.agent_id),
+        "generation": row.generation,
+        "title": row.title,
+        "cwd": row.cwd,
+        "phase": row.phase,
+        "exit_proof": row.exit_proof,
+        "record_state": row.record_state,
+        "record_error": row.record_error,
+        "created_at": row.created_at,
+        "updated_at": row.updated_at,
+        "ended_at": row.ended_at,
+    })
+}
+
+async fn detail(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path((_, id)): Path<(Id, Id)>,
+) -> Result<Response> {
+    let started = tokio::time::Instant::now();
+    let row = caller.owned(&s.db, id).await?;
+    caller.read()?;
+    let response = Json(view(&row)).into_response();
+    super::stream::finish_read(&s, &caller, id, started, response).await
+}
+
+#[derive(Deserialize)]
+struct History {
+    line_offset: Option<i64>,
+    block_no: Option<i32>,
+    limit: Option<u64>,
+}
+
+async fn messages(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path((_, id)): Path<(Id, Id)>,
+    Query(query): Query<History>,
+) -> Result<axum::response::Response> {
+    let started = tokio::time::Instant::now();
+    let tx = s.db.begin().await?;
+    let row = caller.owned(&tx, id).await?;
+    caller.read()?;
+    let after = match (query.line_offset, query.block_no) {
+        (None, None) => None,
+        (Some(offset), Some(block)) => Some((offset, block)),
+        _ => {
+            return Err(ApiError::localized(
+                StatusCode::BAD_REQUEST,
+                crate::i18n::Message::new("request.query"),
+            ));
+        }
+    };
+    let page = store::history(&tx, &row, after, query.limit.unwrap_or(100)).await?;
+    tx.commit().await?;
+    let items: Vec<_> = page
+        .into_iter()
+        .map(|item| {
+            json!({
+                "line_offset": item.line_offset,
+                "block_no": item.block_no,
+                "role": item.role,
+                "body": item.body,
+            })
+        })
+        .collect();
+    let response = Json(json!({"items": items})).into_response();
+    super::stream::finish_read(&s, &caller, id, started, response).await
+}
+
+async fn remove(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path((_, id)): Path<(Id, Id)>,
+) -> Result<StatusCode> {
+    caller.owned(&s.db, id).await?;
+    caller.read()?;
+    caller.scope.require("conversations.update")?;
+    store::delete(
+        &s,
+        caller.scope.workspace_id,
+        caller.scope.user.id,
+        caller.login,
+        id,
+    )
+    .await?;
+    s.wake_conversation(id.into(), WakeKind::State).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Generation {
+    generation: i64,
+    confirmed: bool,
+}
+
+async fn stop(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path((_, id)): Path<(Id, Id)>,
+    Json(body): Json<Generation>,
+) -> Result<StatusCode> {
+    let row = caller.owned(&s.db, id).await?;
+    caller.run()?;
+    if !body.confirmed {
+        return Err(ApiError::forbidden());
+    }
+    store::stop(
+        &s,
+        caller.scope.workspace_id,
+        caller.scope.user.id,
+        caller.login,
+        id,
+        body.generation,
+    )
+    .await?;
+    s.wake_conversation(id.into(), WakeKind::State).await;
+    // The durable stop is the acceptance point. The owner sweep redelivers
+    // when this node cannot reach the current channel.
+    let _ = crate::cluster::terminal_operation(
+        &s,
+        caller.scope.workspace_id,
+        row.host_id.into(),
+        crate::hosts::runner::TerminalOperation::Stop { id },
+    )
+    .await;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn confirm_exit(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path((_, id)): Path<(Id, Id)>,
+    Json(body): Json<Generation>,
+) -> Result<StatusCode> {
+    let row = caller.owned(&s.db, id).await?;
+    caller.run()?;
+    caller.scope.require("hosts.update")?;
+    if !body.confirmed || body.generation != row.generation {
+        return Err(ApiError::forbidden());
+    }
+    crate::cluster::terminal_operation(
+        &s,
+        caller.scope.workspace_id,
+        row.host_id.into(),
+        crate::hosts::runner::TerminalOperation::Confirm {
+            id,
+            generation: body.generation,
+            actor: caller.scope.user.id,
+            login: caller.login,
+        },
+    )
+    .await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Create {
+    host_id: Id,
+    agent_id: Id,
+    revision_id: i64,
+    request_id: String,
+    title: String,
+    cwd: String,
+}
+
+async fn create(
+    State(s): State<AppState>,
+    caller: Caller,
+    Json(body): Json<Create>,
+) -> Result<(StatusCode, Json<Value>)> {
+    caller.read()?;
+    caller.scope.require("conversations.create")?;
+    let response = crate::cluster::terminal_operation(
+        &s,
+        caller.scope.workspace_id,
+        body.host_id,
+        crate::hosts::runner::TerminalOperation::Create {
+            actor: caller.scope.user.id,
+            login: caller.login,
+            agent: body.agent_id,
+            revision: body.revision_id,
+            request: body.request_id,
+            title: body.title,
+            cwd: body.cwd,
+        },
+    )
+    .await?;
+    Ok((StatusCode::ACCEPTED, Json(response)))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::entities::{sessions, users, worker_ids, workspace_members};
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use sea_orm::{IntoActiveModel, sea_query::Expr};
+    use tower_service::Service;
+
+    const PATH: &str = "/1/terminal-conversations/900";
+
+    pub(crate) async fn fixture() -> (tempfile::TempDir, AppState, tc::Model) {
+        let (dir, s) = crate::agents::tests::setup().await;
+        for id in [1_i64, 2] {
+            users::Entity::update_many()
+                .col_expr(users::Column::IsSuperadmin, Expr::value(1))
+                .filter(users::Column::Id.eq(id))
+                .exec(&s.db)
+                .await
+                .unwrap();
+            sessions::Entity::insert(
+                sessions::Model {
+                    id,
+                    token_hash: crate::tokens::fingerprint(&format!("terminal-test-{id}")),
+                    user_id: id,
+                    workspace_id: id,
+                    created_at: 0,
+                    seen_at: 0,
+                    expires_at: crate::db::now() + 120_000,
+                    ip: String::new(),
+                    client_kind: None,
+                    client_version: None,
+                    client_build: None,
+                    client_info: None,
+                    client_changed_at: 0,
+                    client_changed_by: 0,
+                    user_agent: String::new(),
+                }
+                .into_active_model(),
+            )
+            .exec(&s.db)
+            .await
+            .unwrap();
+        }
+        // Both callers have access to both workspaces. Only the row filters
+        // can hide the other workspace's row and the other user's row.
+        for (user, workspace) in [(1_i64, 2_i64), (2, 1)] {
+            let mut membership = workspace_members::Entity::find_by_id(user)
+                .one(&s.db)
+                .await
+                .unwrap()
+                .unwrap();
+            membership.id = 900 + user;
+            membership.workspace_id = workspace;
+            membership.role_id = workspace;
+            workspace_members::Entity::insert(membership.into_active_model())
+                .exec(&s.db)
+                .await
+                .unwrap();
+        }
+        let row = tc::Model {
+            id: 900,
+            workspace_id: 1,
+            owner_id: 1,
+            login_id: 1,
+            host_id: 1,
+            agent_id: 1,
+            revision_id: 1,
+            installation_id: "install".into(),
+            title: "Terminal".into(),
+            cwd: "/cwd".into(),
+            request_id: "00000000-0000-7000-8000-000000000001".into(),
+            native_id: Some("00000000-0000-4000-8000-000000000001".into()),
+            request_hash: "a".repeat(64),
+            generation: 1,
+            phase: "starting".into(),
+            start_deadline: crate::db::now() + 120_000,
+            exit_proof: None,
+            record_state: "waiting".into(),
+            record_error: None,
+            file_key: None,
+            next_offset: 0,
+            prefix_hash: None,
+            chain_head: None,
+            created_at: 0,
+            updated_at: 0,
+            ended_at: None,
+            created_by: 1,
+            updated_by: 0,
+            ended_by: 0,
+        };
+        tc::Entity::insert(row.clone().into_active_model())
+            .exec(&s.db)
+            .await
+            .unwrap();
+        (dir, s, row)
+    }
+
+    async fn request(
+        app: &mut Router,
+        method: &str,
+        path: &str,
+        user: i64,
+        body: &str,
+    ) -> (StatusCode, Vec<u8>) {
+        let response = app
+            .call(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("cookie", format!("{}=terminal-test-{user}", auth::COOKIE))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_owned()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        (
+            response.status(),
+            to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+    }
+
+    #[tokio::test]
+    async fn terminal_http_hides_foreign_users_and_workspaces() {
+        let (_dir, s, _) = fixture().await;
+        let mut app = resource_routes().with_state(s);
+        for (method, suffix, body, own_status) in [
+            ("GET", "", "", StatusCode::OK),
+            ("GET", "/messages", "", StatusCode::OK),
+            ("DELETE", "", "", StatusCode::CONFLICT),
+            (
+                "POST",
+                "/stops",
+                r#"{"generation":1,"confirmed":true}"#,
+                StatusCode::ACCEPTED,
+            ),
+        ] {
+            let unknown = request(
+                &mut app,
+                method,
+                &format!("/1/terminal-conversations/901{suffix}"),
+                1,
+                body,
+            )
+            .await;
+            assert_eq!(unknown.0, StatusCode::NOT_FOUND);
+            assert_eq!(
+                request(&mut app, method, &format!("{PATH}{suffix}"), 2, body).await,
+                unknown
+            );
+            assert_eq!(
+                request(
+                    &mut app,
+                    method,
+                    &format!("/2/terminal-conversations/900{suffix}"),
+                    1,
+                    body
+                )
+                .await,
+                unknown
+            );
+            assert_eq!(
+                request(&mut app, method, &format!("{PATH}{suffix}"), 1, body)
+                    .await
+                    .0,
+                own_status
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn terminal_http_production_routes_remain_off() {
+        let (_dir, s, _) = fixture().await;
+        let mut app = routes().with_state(s);
+        assert_eq!(
+            request(&mut app, "GET", PATH, 1, "").await.0,
+            StatusCode::NOT_FOUND
+        );
+        let (status, body) = request(
+            &mut app,
+            "GET",
+            "/1/terminal-conversations/capability",
+            1,
+            "",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({"terminal_v1": false})
+        );
+    }
+
+    #[tokio::test]
+    async fn terminal_http_tombstone_has_the_same_response_as_unknown() {
+        let (_dir, s, row) = fixture().await;
+        tc::Entity::update_many()
+            .col_expr(tc::Column::Phase, Expr::value("ended"))
+            .col_expr(tc::Column::ExitProof, Expr::value("never_started"))
+            .col_expr(tc::Column::RecordState, Expr::value("complete"))
+            .col_expr(tc::Column::EndedAt, Expr::value(1_i64))
+            .filter(tc::Column::Id.eq(row.id))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        let mut app = resource_routes().with_state(s);
+        assert_eq!(
+            request(&mut app, "DELETE", PATH, 1, "").await.0,
+            StatusCode::NO_CONTENT
+        );
+        let unknown = request(&mut app, "GET", "/1/terminal-conversations/901", 1, "").await;
+        assert_eq!(unknown.0, StatusCode::NOT_FOUND);
+        assert_eq!(request(&mut app, "GET", PATH, 1, "").await, unknown);
+    }
+
+    #[tokio::test]
+    async fn terminal_capability_an_old_live_node_closes_consensus() {
+        let (_dir, s, _) = fixture().await;
+        let now = crate::db::now();
+        assert!(
+            !crate::cluster::servers_advertise_terminal(&s)
+                .await
+                .unwrap()
+        );
+        for (worker_id, instance_id, info) in [
+            (
+                1,
+                s.instance_id.as_str(),
+                Some(r#"{"terminal_v1":true}"#.to_owned()),
+            ),
+            (2, "old-node", None),
+        ] {
+            worker_ids::Entity::insert(
+                worker_ids::Model {
+                    worker_id,
+                    instance_id: instance_id.to_owned(),
+                    heartbeat_at: now,
+                    info,
+                }
+                .into_active_model(),
+            )
+            .exec(&s.db)
+            .await
+            .unwrap();
+            assert_eq!(
+                crate::cluster::servers_advertise_terminal(&s)
+                    .await
+                    .unwrap(),
+                worker_id == 1
+            );
+        }
+        worker_ids::Entity::update_many()
+            .col_expr(worker_ids::Column::HeartbeatAt, Expr::value(0))
+            .filter(worker_ids::Column::WorkerId.eq(2))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        assert!(
+            crate::cluster::servers_advertise_terminal(&s)
+                .await
+                .unwrap()
+        );
+    }
+}

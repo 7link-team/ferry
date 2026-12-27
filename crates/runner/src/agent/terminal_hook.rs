@@ -131,6 +131,21 @@ mod windows {
     }
 
     impl Launch {
+        pub(crate) fn preflight(path: &Path) -> Result<(PathBuf, PathBuf)> {
+            let userprofile = std::env::var_os("USERPROFILE")
+                .map(PathBuf::from)
+                .context("terminal Windows user profile unavailable")?;
+            let cwd = std::fs::canonicalize(path)?;
+            ensure!(cwd.is_dir(), "terminal cwd is not a directory");
+            record_root(&userprofile, &cwd)?;
+            let executable = userprofile.join(".local/bin/claude.exe");
+            ensure!(
+                executable.is_absolute() && executable.is_file(),
+                "terminal Claude executable unavailable"
+            );
+            Ok((cwd, executable))
+        }
+
         pub(crate) fn prepare(binding: &Binding, model: Option<&str>) -> Result<(Self, Listener)> {
             let userprofile = std::env::var_os("USERPROFILE")
                 .map(PathBuf::from)

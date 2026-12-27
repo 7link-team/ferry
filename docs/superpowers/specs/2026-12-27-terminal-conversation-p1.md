@@ -173,11 +173,22 @@ claude.exe [--model <智能体配置的模型>] --permission-mode default --sess
 
 【假设】VT 快照含尺寸、主备屏、光标、模式。环 2 MiB/4096 帧，快照 ≤2 MiB，以 ≤64 KiB 分片在 256 KiB 订阅预算内反压发送。快照固定同一 seq；页面收齐并应用才 ACK 水位并追下一帧；水位已脱环则发新快照。仅内存。跨帧 DSR/DA 仅由 Runner 向活代答一次；重放/查看端零答。初始 120×30，可调 20–300 列、5–120 行。
 
-【假设】本人、工作区和绑定须匹配。读 conversations.read + hosts.terminal，创建加 conversations.create，启动/写/停加 conversations.run、ai-agents.read/use，删加 conversations.delete。拒委托/令牌/访客。输出复用【代码】S/conversations/runs.rs:455–459,540–565,638–650：700 ms 后重查，从检查发起算 900 ms 硬截止，编码和等待后最后验，过期丢帧断流；HTTP 列表和正文同理。
+【假设】本人、工作区和绑定须匹配。读 conversations.read + hosts.terminal，创建加 conversations.create，启动/写/停加 conversations.run、ai-agents.read/use，删加 conversations.update（与普通会话相同；原稿的 conversations.delete 在系统中不存在，会使任何人都不能删除）。拒委托/令牌/访客。输出复用【代码】S/conversations/runs.rs:455–459,540–565,638–650：700 ms 后重查，从检查发起算 900 ms 硬截止，编码和等待后最后验，过期丢帧断流；HTTP 列表和正文同理。
 
 【假设】Runner 单连接 epoch，追平才取；租约 3 s，页面每 1 s 续，超时或释放且在途结清才换端。每块交 PTY 前验安装/fence/连接/epoch/序号及主库登录/权限，绑定 Runner 单次挑战，自发起 <900 ms。UTF-8 块候选 ≤60 B，按键单独，单笔 ≤4 KiB，队列 ≤16 KiB/32 笔，超额整笔拒绝。本人 Enter 可用，无补键。已交块不可召回；单块在途，简单时才接 Windows 取消。applied 仅指 I/O 完成。
 
 【假设】即使无人附着，活动会话每 ≤700 ms 触发创建登录及权限复查。确知撤权/退登即断流、废 epoch、清未交块，系统记录并执行持久 Stop，不依赖已失效登录；仍验安装/代/fence，重连先停。本人 Stop 仍验 §5 权限。断线/DB 超时只封读写。元数据审计（【代码】S/hosts/mod.rs:1430–1492）记人/会话/主机/代/动作结果，启停/人工确认同事务；附着披露回放可见秘密。
+
+### 5.1 通道与归属编号（2026-12-27 补定）
+
+第 9 包实施时发现原稿缺三处契约，定为：
+
+- **fence**：`hosts.terminal_fence BIGINT NOT NULL DEFAULT 0`，随本期未发布的迁移一起加。Server 每次打开 Runner 终端通道，在工作区锁内验归属租约后加一，取得的数即本通道 fence；之后每次提交在同一事务验它仍等于该列。随机租约串照旧，只证明归属；不用雪花号或时钟，节点时钟倒退也不会重号。Runner 拒绝小于已见最大值的 fence。
+- **单节点**：未配置集群时没有归属租约，以本机注册表中的当前连接代替租约检查，fence 照验。能力判断同样支持单节点；不得因没有集群而永远关闭。
+- **通道**：每条 Runner 控制连接一条 `TerminalConversation` 会话，承载该主机全部终端会话。首帧由 Server 发 `Open{fence, installation}`，Runner 验安装后答 `Opened{native_gate}`；没有答复视为不支持。换链或归属变化即关闭，新通道先盘点再动作。
+- **通道级帧**（不带会话身份，带单次 request_id）：R→S `NativeClaims{ids≤200}`，S→R `NativeClaimed{ids}`；S→R `Prepare{cwd}`，R→S `Prepared{cwd, cli_version}` 或 `Refused{reason}`。创建接口先 Prepare 取得规范目录，再进入创建事务；事务内不等 Runner。
+- **封启动**：S→R `Seal`（带会话身份）由该会话执行通道裁决。未预约或只预约未创建：先落禁止启动墓碑，答 `Sealed{alive:false}`；有活体证据答 `Sealed{alive:true}`，人工确认被拒绝；证据不足但本机找不到该 Job 时答 `alive:false`，并同样落墓碑。人工确认只在本次 `Sealed{alive:false}` 后、同一 fence 内写入。
+- **冲突不等于撤权**：权限复查只有 401、403、404 及登录失效算“确知撤权”；409、超时、数据库错误为 unknown，只封读写。
 
 ## 6. 实施包
 
@@ -193,7 +204,7 @@ claude.exe [--model <智能体配置的模型>] --permission-mode default --sess
 |6 · 3|R/agent/{terminal_hook,terminal_record}.rs。精确参数、绑定、半行及逐行归属|
 |7 · 2,6|S/conversations/{imports,admission,worktrees}.rs、R/agent/{native_sessions,terminal_native_gate,worktree/journal}.rs。部署 N 检查，枚举、读、导入、续接、清理竞态|
 |8 · 1,7|S/terminal_conversations/store.rs、S/agents.rs、S/hosts/{mod.rs,runner/enrollment.rs,runner/updates/jobs.rs}。锁、过期、停机、守卫与删除|
-|9 · 5,7,8|S/terminal_conversations/{api,stream}.rs、S/conversations/runs.rs、S/cluster.rs、S/hosts/runner/transport/{control,terminal_conversation}.rs。能力屏障、fence、900 ms|
+|9a–9c · 5,7,8|S/terminal_conversations/{api,stream}.rs、S/conversations/runs.rs、S/cluster.rs、S/hosts/runner/transport/{control,terminal_conversation}.rs。能力屏障、fence、900 ms|
 |10 · 9|S/conversations.rs、S/terminal_conversations/list.rs、W/conversations/{TerminalConversation,TerminalView,TerminalHistory}.tsx、src/app/{App.tsx,pages/ConversationsWorkspace.tsx}、src/shared/i18n/locales/conversations.json。列表、直链、双视图、三语|
 |11 · 4–10|无独占文件；集成验收，默认关；workspace check/test、typecheck/build。入口【代码】R/main.rs:8,16、S/main.rs:5|
 |12 · 11|e2e/terminal-conversation/，`npm run e2e -- terminal-conversation`。确保只拦 find、删后能重播、分页跳尾块三种错误实现均失败|

@@ -36,6 +36,8 @@ pub(crate) struct Owners {
     gate: Arc<RwLock<()>>,
     first_lane: tokio::sync::Notify,
     #[cfg(all(windows, target_arch = "x86_64"))]
+    channel_fence: Mutex<(u64, bool)>,
+    #[cfg(all(windows, target_arch = "x86_64"))]
     registry: Mutex<Registry>,
 }
 
@@ -45,6 +47,8 @@ impl Owners {
             root: state_dir.join("terminal-conversations"),
             gate: Arc::new(RwLock::new(())),
             first_lane: tokio::sync::Notify::new(),
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            channel_fence: Mutex::new((0, false)),
             #[cfg(all(windows, target_arch = "x86_64"))]
             registry: Mutex::new(Registry::default()),
         }
@@ -111,23 +115,65 @@ impl Owners {
         }
     }
 
-    pub(crate) fn sweep(&self) -> Result<()> {
-        let Ok(_gate) = self.gate.try_read() else {
-            return Ok(());
-        };
+    pub(crate) fn schedule_sweep(
+        self: &Arc<Self>,
+        jobs: &mut tokio::task::JoinSet<()>,
+        next: &mut usize,
+    ) {
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        let _ = (jobs, next);
         #[cfg(all(windows, target_arch = "x86_64"))]
         {
-            let mut failed = false;
-            for lane in self.lanes()? {
-                failed |= lock(&lane.state)
-                    .and_then(|mut state| state.sweep())
-                    .is_err();
+            let Ok(registry) = self.registry.try_lock() else {
+                return;
+            };
+            let lanes: Vec<_> = registry.lanes.values().cloned().collect();
+            drop(registry);
+            for _ in 0..lanes.len() {
+                if jobs.len() >= 16 {
+                    break;
+                }
+                let lane = &lanes[*next % lanes.len()];
+                *next = next.wrapping_add(1);
+                let Ok(permit) = Arc::clone(&lane.sweeping).try_acquire_owned() else {
+                    continue;
+                };
+                let Ok(state) = lane.state.try_lock() else {
+                    continue;
+                };
+                if matches!(state.status(), Status::Absent(_))
+                    || state.sweep_retry.is_some_and(|(at, _)| Instant::now() < at)
+                {
+                    continue;
+                }
+                drop(state);
+                let lane = Arc::clone(lane);
+                let owners = Arc::clone(self);
+                jobs.spawn_blocking(move || {
+                    let _permit = permit;
+                    let Ok(_gate) = owners.gate.try_read() else {
+                        return;
+                    };
+                    let Ok(mut state) = lane.state.try_lock() else {
+                        return;
+                    };
+                    if state.sweep().is_ok() {
+                        state.sweep_retry = None;
+                    } else {
+                        let delay = state
+                            .sweep_retry
+                            .map_or(Duration::from_millis(500), |(_, delay)| {
+                                (delay * 2).min(Duration::from_secs(8))
+                            });
+                        if state.sweep_retry.is_none() {
+                            tracing::warn!("terminal exit evidence remains unresolved");
+                        }
+                        state.sweep_retry = Some((Instant::now() + delay, delay));
+                    }
+                });
             }
-            ensure!(!failed, "terminal exit sweep has unresolved evidence");
         }
-        Ok(())
     }
-
     pub(crate) fn disconnect(&self) -> Result<()> {
         #[cfg(all(windows, target_arch = "x86_64"))]
         for lane in self.lanes()? {
@@ -165,6 +211,7 @@ struct Registry {
 struct Lane {
     path: PathBuf,
     state: Mutex<State>,
+    sweeping: Arc<tokio::sync::Semaphore>,
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -174,7 +221,9 @@ struct State {
     attempted: bool,
     pending: Option<Challenge>,
     rights_check: Option<Challenge>,
+    rights_delay: Duration,
     rights_until: Option<Instant>,
+    sweep_retry: Option<(Instant, Duration)>,
     job: Option<JobProcess>,
     writer: input::Writer,
     output: Arc<Mutex<output::Output<output::Vt>>>,
@@ -245,6 +294,7 @@ impl State {
     fn suspend_rights(&mut self) {
         self.rights_until = None;
         self.rights_check = None;
+        self.rights_delay = Duration::from_millis(500);
         self.writer.revoke();
     }
 
@@ -294,6 +344,29 @@ impl State {
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[allow(dead_code)] // The relay consumes these methods in package 9.
 impl Owners {
+    pub(crate) fn open_channel(&self, fence: u64) -> bool {
+        let Ok(mut current) = lock(&self.channel_fence) else {
+            return false;
+        };
+        if fence <= current.0 {
+            return false;
+        }
+        *current = (fence, true);
+        true
+    }
+
+    pub(crate) fn current_channel(&self, fence: u64) -> bool {
+        fence > 0 && lock(&self.channel_fence).is_ok_and(|current| *current == (fence, true))
+    }
+
+    pub(crate) fn close_channel(&self, fence: u64) {
+        if let Ok(mut current) = lock(&self.channel_fence)
+            && current.0 == fence
+        {
+            current.1 = false;
+        }
+    }
+
     fn lanes(&self) -> Result<Vec<Arc<Lane>>> {
         Ok(lock(&self.registry)?.lanes.values().cloned().collect())
     }
@@ -347,13 +420,16 @@ impl Owners {
         };
         let lane = Arc::new(Lane {
             path,
+            sweeping: Arc::new(tokio::sync::Semaphore::new(1)),
             state: Mutex::new(State {
                 journal,
                 fence: 0,
                 attempted: existed,
                 pending: None,
                 rights_check: None,
+                rights_delay: Duration::from_millis(500),
                 rights_until: None,
+                sweep_retry: None,
                 job: None,
                 writer: input::Writer::default(),
                 output: Arc::new(Mutex::new(output::Output::new(output::Vt::new()))),
@@ -371,6 +447,14 @@ impl Owners {
 
     /// Attach/Stop can rehydrate a known durable generation with its authoritative binding.
     pub(crate) fn reconcile(&self, id: &Identity, binding: &Binding) -> Result<Status> {
+        self.inspect(id, binding, true)
+    }
+
+    pub(crate) fn inventory(&self, id: &Identity, binding: &Binding) -> Result<Status> {
+        self.inspect(id, binding, false)
+    }
+
+    fn inspect(&self, id: &Identity, binding: &Binding, settle_stop: bool) -> Result<Status> {
         let _gate = self.gate.try_read()?;
         ensure!(
             matches_identity(binding, id),
@@ -383,7 +467,7 @@ impl Owners {
         if state.journal.binding() != binding || !state.accept(id) {
             return Ok(Status::Unknown);
         }
-        if matches!(state.journal.stage(), Stage::Stopping { .. }) {
+        if settle_stop && matches!(state.journal.stage(), Stage::Stopping { .. }) {
             return state.stop();
         }
         Ok(state.status())
@@ -467,11 +551,17 @@ impl Owners {
             return Ok(Status::Unknown);
         }
         preflight()?;
+        let current = lock(&self.channel_fence)?;
+        if *current != (id.fence, true) && !(cfg!(test) && current.0 == 0) {
+            return Ok(Status::Unknown);
+        }
         if pending.sent.elapsed() >= ADMISSION {
             return Ok(Status::Unknown);
         }
         state.attempted = true;
-        let job = launch(state.journal.binding())?;
+        let job = launch(state.journal.binding());
+        drop(current);
+        let job = job?;
         let pid = job.pid();
         state.job = Some(job);
         state.rights_until = Some(pending.sent + Duration::from_millis(900));
@@ -556,16 +646,34 @@ impl Owners {
     /// Called by the relay for all live lanes, including those with no viewer.
     pub(crate) fn rights_due(&self) -> Result<Vec<Frame<FromRunner>>> {
         let mut due = Vec::new();
-        for lane in self.lanes()? {
-            let mut state = lock(&lane.state)?;
+        let Ok(registry) = self.registry.try_lock() else {
+            return Ok(due);
+        };
+        let lanes: Vec<_> = registry.lanes.values().cloned().collect();
+        drop(registry);
+        for lane in lanes {
+            let Ok(mut state) = lane.state.try_lock() else {
+                continue;
+            };
             if state.status() != Status::Attached
                 || state.fence == 0
-                || state
-                    .rights_check
-                    .as_ref()
-                    .is_some_and(|check| check.sent.elapsed() < Duration::from_millis(500))
+                || state.rights_check.as_ref().is_some_and(|check| {
+                    let delay = if check.nonce.is_empty() {
+                        state.rights_delay
+                    } else {
+                        state.rights_delay.max(Duration::from_millis(900))
+                    };
+                    check.sent.elapsed() < delay
+                })
             {
                 continue;
+            }
+            if state
+                .rights_check
+                .as_ref()
+                .is_some_and(|check| !check.nonce.is_empty())
+            {
+                state.rights_delay = (state.rights_delay * 2).min(Duration::from_secs(8));
             }
             let binding = state.journal.binding();
             let id = Identity {
@@ -621,9 +729,13 @@ impl Owners {
             .nonce
             .clear();
         match verdict {
-            RightsVerdict::Allowed if Instant::now() < until => state.rights_until = Some(until),
+            RightsVerdict::Allowed if Instant::now() < until => {
+                state.rights_until = Some(until);
+                state.rights_delay = Duration::from_millis(500);
+            }
             RightsVerdict::Revoked if Instant::now() < until => return state.stop().map(Some),
             _ => {
+                state.rights_delay = (state.rights_delay * 2).min(Duration::from_secs(8));
                 state.rights_until = None;
                 state.writer.revoke();
             }
@@ -680,14 +792,18 @@ impl Owners {
         id: &Identity,
         authoritative: &ferry_protocol::terminal_conversation::Cursor,
         reader: &mut Option<crate::agent::terminal_record::Record>,
+        confirmed: bool,
     ) -> Result<Option<ferry_protocol::terminal_conversation::FromRunner>> {
-        let result = self.read_record_tick(id, authoritative, reader)?;
+        let result = self.read_record_tick(id, authoritative, reader, confirmed)?;
         let Some(lane) = self.find(id)? else {
-            return Ok(None);
+            return Ok(result);
         };
         let state = lock(&lane.state)?;
         if state.fence != id.fence
             || !(matches!(state.status(), Status::Absent(_))
+                || (confirmed
+                    && state.job.is_none()
+                    && matches!(state.journal.stage(), Stage::Stopping { .. }))
                 || (state.status() == Status::Attached && state.rights_current()))
         {
             *reader = None;
@@ -701,18 +817,28 @@ impl Owners {
         id: &Identity,
         authoritative: &ferry_protocol::terminal_conversation::Cursor,
         reader: &mut Option<crate::agent::terminal_record::Record>,
+        confirmed: bool,
     ) -> Result<Option<ferry_protocol::terminal_conversation::FromRunner>> {
         use crate::agent::terminal_record::{Fault, Record};
         use ferry_protocol::terminal_conversation::FromRunner;
+        let unverified = || {
+            Some(FromRunner::RecordSeal {
+                cursor: authoritative.clone(),
+                blocked_reason: Some("record_unverified".into()),
+            })
+        };
         let Some(lane) = self.find(id)? else {
-            return Ok(None);
+            return Ok(if confirmed { unverified() } else { None });
         };
         let (binding, exited) = {
             let mut state = lock(&lane.state)?;
             if !state.accept(id) {
                 return Ok(None);
             }
-            let exited = matches!(state.status(), Status::Absent(_));
+            let exited = matches!(state.status(), Status::Absent(_))
+                || (confirmed
+                    && state.job.is_none()
+                    && matches!(state.journal.stage(), Stage::Stopping { .. }));
             if !exited && (state.status() != Status::Attached || !state.rights_current()) {
                 return Ok(None);
             }
@@ -733,6 +859,11 @@ impl Owners {
         };
         let (file, file_key, source) = match self.record_file(id) {
             Ok(Some(record)) => record,
+            Ok(None) if confirmed && exited => {
+                return Ok(self
+                    .seal_without_file(id, authoritative.clone())?
+                    .or_else(unverified));
+            }
             Ok(None) if exited => return self.seal_without_file(id, authoritative.clone()),
             Ok(None) => return Ok(None),
             Err(_) => return Ok(fault(Fault::ReplacedFile)),
@@ -772,30 +903,40 @@ impl Owners {
         let Some(lane) = self.find(id)? else {
             return Ok(None);
         };
+        let (source, recovery) = {
+            let mut state = lock(&lane.state)?;
+            if !state.accept(id) {
+                return Ok(None);
+            }
+            if let Some(source) = state.record.clone() {
+                (Some(source), None)
+            } else {
+                let key = match state.journal.stage() {
+                    Stage::Bound { file_key, .. }
+                    | Stage::Stopping {
+                        file_key: Some(file_key),
+                        ..
+                    }
+                    | Stage::Proven {
+                        file_key: Some(file_key),
+                        ..
+                    } => file_key,
+                    _ => return Ok(None),
+                };
+                (None, Some((state.journal.binding().clone(), key.clone())))
+            }
+        };
+        let source = match (source, recovery) {
+            (Some(source), _) => source,
+            (_, Some((binding, key))) => hook::RecordSource::recover(&binding, &key)?,
+            _ => unreachable!(),
+        };
+        let opened = source.open()?;
         let mut state = lock(&lane.state)?;
-        if !state.accept(id) {
+        if state.fence != id.fence {
             return Ok(None);
         }
-        let source = if let Some(source) = state.record.clone() {
-            source
-        } else {
-            let key = match state.journal.stage() {
-                Stage::Bound { file_key, .. }
-                | Stage::Stopping {
-                    file_key: Some(file_key),
-                    ..
-                }
-                | Stage::Proven {
-                    file_key: Some(file_key),
-                    ..
-                } => file_key,
-                _ => return Ok(None),
-            };
-            let source = hook::RecordSource::recover(state.journal.binding(), key)?;
-            state.record = Some(source.clone());
-            source
-        };
-        let Some((file, key)) = source.open()? else {
+        let Some((file, key)) = opened else {
             ensure!(
                 !matches!(
                     state.journal.stage(),
@@ -826,6 +967,9 @@ impl Owners {
             } => ensure!(file_key == &key, "terminal record file identity changed"),
             _ => anyhow::bail!("terminal record binding is unproven"),
         }
+        if state.record.is_none() {
+            state.record = Some(source.clone());
+        }
         Ok(Some((file, key, source)))
     }
 
@@ -842,24 +986,32 @@ impl Owners {
         let Some(lane) = self.find(id)? else {
             return Ok(None);
         };
-        let mut state = lock(&lane.state)?;
-        if !state.accept(id) {
-            return Ok(None);
-        }
-        let Stage::Proven {
-            proof, file_key, ..
-        } = state.journal.stage()
-        else {
-            return Ok(None);
+        let (proof, file_key, source, binding) = {
+            let mut state = lock(&lane.state)?;
+            if !state.accept(id) {
+                return Ok(None);
+            }
+            let Stage::Proven {
+                proof, file_key, ..
+            } = state.journal.stage()
+            else {
+                return Ok(None);
+            };
+            (
+                *proof,
+                file_key.clone(),
+                state.record.clone(),
+                state.journal.binding().clone(),
+            )
         };
-        let recovered = if state.record.is_none() {
+        let recovered = if source.is_none() {
             file_key
                 .as_deref()
-                .and_then(|key| hook::RecordSource::recover(state.journal.binding(), key).ok())
+                .and_then(|key| hook::RecordSource::recover(&binding, key).ok())
         } else {
             None
         };
-        let source = state.record.as_ref().or(recovered.as_ref());
+        let source = source.as_ref().or(recovered.as_ref());
         let missing = match source.map(hook::RecordSource::open) {
             Some(Ok(Some((_, observed)))) if file_key.as_ref() == Some(&observed) => {
                 return Ok(None);
@@ -871,7 +1023,7 @@ impl Owners {
             && cursor.file_key.is_none()
             && cursor.offset == 0
             && cursor.prefix_hash.is_none()
-            && (*proof == Proof::NeverStarted || missing);
+            && (proof == Proof::NeverStarted || missing);
         Ok(Some(FromRunner::RecordSeal {
             cursor,
             blocked_reason: (!empty).then(|| "record_unverified".into()),
@@ -967,6 +1119,20 @@ impl Owners {
         Ok(state.writer.complete(check, result, Instant::now()))
     }
 
+    pub(crate) fn try_exit(&self, id: &Identity) -> Option<Proof> {
+        let registry = self.registry.try_lock().ok()?;
+        let lane = Arc::clone(registry.lanes.get(&id.conversation_id)?);
+        drop(registry);
+        let state = lane.state.try_lock().ok()?;
+        if state.fence == id.fence
+            && matches_identity(state.journal.binding(), id)
+            && let Status::Absent(proof) = state.status()
+        {
+            return Some(proof);
+        }
+        None
+    }
+
     pub(crate) fn attach(&self, id: &Identity) -> Result<Status> {
         let _gate = self.gate.try_read()?;
         let Some(lane) = self.find(id)? else {
@@ -1011,11 +1177,50 @@ impl Owners {
         }
         state.stop()
     }
+
+    /// Seal future starts without terminating a Job seen on this installation.
+    pub(crate) fn seal_start(&self, id: &Identity, binding: &Binding) -> Result<bool> {
+        let _gate = self.gate.try_read()?;
+        ensure!(
+            matches_identity(binding, id),
+            "wrong terminal reservation identity"
+        );
+        let lane = self
+            .load_lane(binding, true)?
+            .expect("reservation requested");
+        let mut state = lock(&lane.state)?;
+        let current = lock(&self.channel_fence)?;
+        ensure!(
+            *current == (id.fence, true) && state.journal.binding() == binding && state.accept(id),
+            "terminal channel replaced"
+        );
+        state.sweep()?;
+        if state.job.is_some() {
+            return Ok(true);
+        }
+        state.stop()?;
+        Ok(false)
+    }
 }
 
 #[cfg(all(test, windows, target_arch = "x86_64"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_owner_channel_fence_survives_disconnect_and_old_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = Owners::new(dir.path());
+        assert!(!owner.open_channel(0));
+        assert!(owner.open_channel(10));
+        assert!(!owner.open_channel(9));
+        owner.close_channel(10);
+        assert!(!owner.current_channel(10));
+        assert!(!owner.open_channel(10));
+        assert!(owner.open_channel(11));
+        owner.close_channel(10);
+        assert!(owner.current_channel(11));
+    }
     use std::sync::mpsc;
 
     fn binding() -> Binding {
@@ -1066,6 +1271,40 @@ mod tests {
             sql_now_ms: 1000,
             deadline_ms: 2000,
         }
+    }
+
+    #[test]
+    fn terminal_owner_manual_confirmation_can_settle_unverifiable_archive_without_exit_proof() {
+        use ferry_protocol::terminal_conversation::Cursor;
+        let dir = tempfile::tempdir().unwrap();
+        let binding = binding();
+        let mut id = identity(&binding);
+        {
+            let owner = Owners::new(dir.path());
+            assert!(owner.reserve(&id, binding.clone()).unwrap().is_some());
+        }
+        id.fence += 1;
+        let owner = Owners::new(dir.path());
+        assert!(owner.open_channel(id.fence));
+        assert!(!owner.seal_start(&id, &binding).unwrap());
+        assert_eq!(owner.inventory(&id, &binding).unwrap(), Status::Unknown);
+        let cursor = Cursor {
+            offset: 0,
+            file_key: None,
+            prefix_hash: None,
+        };
+        assert_eq!(
+            owner.record_tick(&id, &cursor, &mut None, false).unwrap(),
+            None
+        );
+        assert_eq!(
+            owner.record_tick(&id, &cursor, &mut None, true).unwrap(),
+            Some(FromRunner::RecordSeal {
+                cursor,
+                blocked_reason: Some("record_unverified".into())
+            })
+        );
+        assert_eq!(owner.inventory(&id, &binding).unwrap(), Status::Unknown);
     }
 
     #[test]

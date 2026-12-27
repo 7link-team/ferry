@@ -327,6 +327,7 @@ async fn authorization(
         .one(tx)
         .await?
         .ok_or_else(ApiError::unauthorized)?;
+    super::require_membership(tx, workspace, actor).await?;
     let scope = Scope::for_actor_in(tx, workspace, actor).await?;
     for permission in permissions {
         scope.require(permission)?;
@@ -349,12 +350,22 @@ const RUN: &[&str] = &[
 ];
 
 pub(crate) async fn create(s: &AppState, input: Create<'_>) -> Result<tc::Model> {
+    let tx = crate::variables::transaction(s, input.workspace).await?;
+    let row = create_in(s, &tx, input).await?;
+    tx.commit().await?;
+    Ok(row)
+}
+
+pub(crate) async fn create_in(
+    s: &AppState,
+    tx: &DatabaseTransaction,
+    input: Create<'_>,
+) -> Result<tc::Model> {
     let key = request_id(input.request).ok_or_else(invalid)?;
     if !valid_start_text(input.installation, input.title, input.cwd) {
         return Err(invalid());
     }
-    let tx = crate::variables::transaction(s, input.workspace).await?;
-    let scope = authorization(&tx, input.workspace, input.actor, input.login, CREATE).await?;
+    let scope = authorization(tx, input.workspace, input.actor, input.login, CREATE).await?;
     let fingerprint = format!(
         "{:x}",
         Sha256::digest(json!([input.host, input.agent, input.title, input.cwd]).to_string())
@@ -363,7 +374,7 @@ pub(crate) async fn create(s: &AppState, input: Create<'_>) -> Result<tc::Model>
         .filter(tc::Column::WorkspaceId.eq(input.workspace))
         .filter(tc::Column::OwnerId.eq(input.actor))
         .filter(tc::Column::RequestId.eq(input.request))
-        .one(&tx)
+        .one(tx)
         .await?
     {
         if previous.phase == "deleted" {
@@ -372,21 +383,20 @@ pub(crate) async fn create(s: &AppState, input: Create<'_>) -> Result<tc::Model>
         if previous.login_id != i64::from(input.login) {
             return Err(ApiError::missing());
         }
-        if previous.request_hash != fingerprint {
+        if previous.request_hash != fingerprint || previous.installation_id != input.installation {
             return Err(conflict());
         }
-        tx.commit().await?;
         return Ok(previous);
     }
-    let agent = crate::conversations::available(&tx, &scope, input.agent).await?;
-    let model = crate::agents::resolve_model(&tx, &agent).await?;
+    let agent = crate::conversations::available(tx, &scope, input.agent).await?;
+    let model = crate::agents::resolve_model(tx, &agent).await?;
     let config = crate::conversations::Configuration::from_agent(&model)?;
-    let fixed = crate::models::fixed_host(&tx, input.workspace, &agent)
+    let fixed = crate::models::fixed_host(tx, input.workspace, &agent)
         .await?
         .ok_or_else(conflict)?;
     let host = hosts::Entity::find_by_id(input.host)
         .filter(hosts::Column::WorkspaceId.eq(input.workspace))
-        .one(&tx)
+        .one(tx)
         .await?
         .ok_or_else(ApiError::missing)?;
     if input.revision <= 0
@@ -402,11 +412,11 @@ pub(crate) async fn create(s: &AppState, input: Create<'_>) -> Result<tc::Model>
         || host.runner_key_hash != input.host_registration
         || !crate::models::runner_connections().contains(&host.connection.as_str())
         || update_reserved(host.agent_update.as_deref())
-        || crate::conversations::admission::terminal_worktree_overlap(&tx, &host, input.cwd).await?
+        || crate::conversations::admission::terminal_worktree_overlap(tx, &host, input.cwd).await?
     {
         return Err(conflict());
     }
-    let now = sql_now(&tx).await?;
+    let now = sql_now(tx).await?;
     if !fresh_request(key, now) {
         return Err(gone());
     }
@@ -442,18 +452,17 @@ pub(crate) async fn create(s: &AppState, input: Create<'_>) -> Result<tc::Model>
         ended_by: 0,
     };
     tc::Entity::insert(row.clone().into_active_model())
-        .exec(&tx)
+        .exec(tx)
         .await?;
     audit(
         s,
-        &tx,
+        tx,
         &row,
         input.actor,
         &scope.user.name,
         "terminal-create",
     )
     .await?;
-    tx.commit().await?;
     Ok(row)
 }
 
@@ -787,7 +796,7 @@ pub(crate) async fn delete(
 ) -> Result<()> {
     let tx = crate::variables::transaction(s, workspace).await?;
     let scope = authorization(&tx, workspace, actor, login, READ).await?;
-    scope.require("conversations.delete")?;
+    scope.require("conversations.update")?;
     let row = owned(&tx, workspace, actor, id).await?;
     erase(&tx, &row, actor).await?;
     audit(s, &tx, &row, actor, &scope.user.name, "terminal-delete").await?;

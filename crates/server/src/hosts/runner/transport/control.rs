@@ -193,6 +193,7 @@ async fn control(s: AppState, mut socket: Socket) {
     let (control, inbox) = mpsc::channel(16);
     let (disconnect, disconnect_rx) = watch::channel(false);
     let registration = Arc::new(Live {
+        terminal: TerminalPeer::new(hello.terminal_v1),
         owner,
         owner_revision: std::sync::atomic::AtomicU64::new(owner_revision),
         key_hash: row.runner_key_hash,
@@ -229,7 +230,7 @@ async fn control(s: AppState, mut socket: Socket) {
     });
     // A replaced connection's own loop ends when its sender is dropped here,
     // so a half-dead socket cannot keep a host looking online.
-    if let Some(old) = live().insert(host_id.clone(), registration.clone()) {
+    if let Some(old) = replace_registration(&host_id, &registration, s.cluster.is_none()).await {
         let _ = old.disconnect.send(true);
     }
     // Enrolment already wrote the facts; a reconnect refreshes them.
@@ -287,11 +288,17 @@ async fn control(s: AppState, mut socket: Socket) {
         disconnect_rx,
         row.workspace_id.into(),
         registration.clone(),
+        hello.terminal_v1,
     )
     .await;
 
     // Only tear down the registration if it is still ours: a reconnect that
     // replaced us must not be marked offline by our own exit.
+    let _terminal_guard = if s.cluster.is_none() && crate::terminal_conversations::TERMINAL_V1 {
+        Some(registration.terminal.lifetime.write().await)
+    } else {
+        None
+    };
     let still_ours = {
         let mut map = live();
         let ours = map
@@ -324,6 +331,35 @@ async fn control(s: AppState, mut socket: Socket) {
                 crate::lock::release(&s.db, &format!("runner-owner:{host_id}"), &owner.fence).await;
         }
         tracing::info!(%host_id, "runner 控制连接已断开");
+    }
+}
+
+async fn replace_registration(
+    host: &str,
+    registration: &Arc<Live>,
+    standalone: bool,
+) -> Option<Arc<Live>> {
+    if !standalone || !crate::terminal_conversations::TERMINAL_V1 {
+        return live().insert(host.to_owned(), registration.clone());
+    }
+    loop {
+        let previous = {
+            let mut map = live();
+            let Some(previous) = map.get(host).cloned() else {
+                return map.insert(host.to_owned(), registration.clone());
+            };
+            previous
+        };
+        let _ = previous.disconnect.send(true);
+        previous.terminal.close().await;
+        let _guard = previous.terminal.lifetime.write().await;
+        let mut map = live();
+        if map
+            .get(host)
+            .is_some_and(|current| Arc::ptr_eq(current, &previous))
+        {
+            return map.insert(host.to_owned(), registration.clone());
+        }
     }
 }
 
@@ -369,6 +405,7 @@ impl Live {
             supports_agent_steer: self.supports_agent_steer,
             supports_native_questions: self.supports_native_questions,
             supports_claude_background: self.supports_claude_background,
+            terminal_v1: false,
             supports_agent_reconnect: self.supports_agent_reconnect,
             supports_process_timezone: self.supports_process_timezone,
             managed: self.managed,
@@ -412,7 +449,13 @@ async fn start_recovery(
     Some(tasks)
 }
 
-async fn renew_control(s: &AppState, host_id: &str, row_id: Id, registration: &Live) -> bool {
+async fn renew_control(
+    s: &AppState,
+    host_id: &str,
+    row_id: Id,
+    registration: &Live,
+    terminal_v1: bool,
+) -> bool {
     let Some(cluster) = &s.cluster else {
         return true;
     };
@@ -428,7 +471,10 @@ async fn renew_control(s: &AppState, host_id: &str, row_id: Id, registration: &L
     }
 
     let mut owner = registration.owner.as_ref().unwrap().clone();
-    owner.info = Some(registration.cluster_info());
+    let mut info = registration.cluster_info();
+    info.terminal_v1 =
+        terminal_v1 && crate::terminal_conversations::TERMINAL_V1 && registration.terminal.opened();
+    owner.info = Some(info);
     let revision = registration
         .owner_revision
         .load(std::sync::atomic::Ordering::Acquire);
@@ -442,6 +488,42 @@ async fn renew_control(s: &AppState, host_id: &str, row_id: Id, registration: &L
     true
 }
 
+pub(super) async fn with_terminal_task(
+    peer: &TerminalPeer,
+    terminal: Option<impl Future<Output = ()> + Send + 'static>,
+    control: impl Future<Output = ()>,
+) {
+    let mut tasks = tokio::task::JoinSet::new();
+    if let Some(terminal) = terminal {
+        tasks.spawn(terminal);
+    }
+    control.await;
+    peer.stop();
+    tasks.shutdown().await;
+    peer.close().await;
+}
+
+pub(super) async fn write_metrics(
+    db: &sea_orm::DatabaseConnection,
+    host_id: &str,
+    row_id: Id,
+    key_hash: &str,
+    owner: Option<&str>,
+    metrics: String,
+) -> Result<()> {
+    // Heartbeats leave the version used by open operator forms intact.
+    let mut update = hosts::Entity::update_many()
+        .col_expr(hosts::Column::State, Expr::value("online"))
+        .col_expr(hosts::Column::SeenAt, Expr::value(db::now()))
+        .col_expr(hosts::Column::Metrics, Expr::value(metrics))
+        .filter(hosts::Column::Id.eq(row_id))
+        .filter(hosts::Column::RunnerKeyHash.eq(key_hash));
+    if let Some(owner) = owner {
+        update = update.filter(crate::cluster::fence_condition(host_id, owner));
+    }
+    update.exec(db).await?;
+    Ok(())
+}
 async fn pump_control(
     s: &AppState,
     host_id: &str,
@@ -450,6 +532,7 @@ async fn pump_control(
     mut disconnect: watch::Receiver<bool>,
     workspace_id: Id,
     registration: Arc<Live>,
+    terminal_v1: bool,
 ) {
     let Ok(row_id) = host_id.parse::<Id>() else {
         return;
@@ -508,7 +591,7 @@ async fn pump_control(
     };
     let Some(recovery_tasks) = start_recovery(
         &mut renew,
-        renew_control(s, host_id, row_id, &registration),
+        renew_control(s, host_id, row_id, &registration, terminal_v1),
         disconnect.clone(),
         recovery,
     )
@@ -516,11 +599,29 @@ async fn pump_control(
     else {
         return;
     };
+    let terminal = (crate::terminal_conversations::TERMINAL_V1 && terminal_v1).then(|| {
+        let s = s.clone();
+        let registration = registration.clone();
+        let mut disconnect = disconnect.clone();
+        async move {
+            tokio::select! {
+                biased;
+                _ = disconnect.wait_for(|stop| *stop) => registration.terminal.stop(),
+                _ = async {
+                    loop {
+                        let _ = super::terminal_conversation::serve(&s, workspace_id, row_id, &registration).await;
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                } => {},
+            }
+        }
+    });
+    with_terminal_task(&registration.terminal, terminal, async {
     loop {
         tokio::select! {
             _ = async { match &mut revoked {Some(revoked)=>{loop {let notice=revoked.next().await;if notice.is_none_or(|notice|registration.owner.as_ref().is_some_and(|owner|notice.payload.as_ref()==owner.fence.as_bytes())) {break;}}},None=>std::future::pending().await} } => break,
             _ = renew.tick(), if s.cluster.is_some() => {
-                if !renew_control(s, host_id, row_id, &registration).await { break; }
+                if !renew_control(s, host_id, row_id, &registration, terminal_v1).await { break; }
             },
             _ = disconnect.changed() => {
                 tracing::info!(%host_id, "runner 控制连接收到重置通知");
@@ -568,17 +669,10 @@ async fn pump_control(
                             *registration.update_error.lock().unwrap_or_else(|e|e.into_inner()) = Some((request, stored));
                         }
                         Ok(wire::Report::Metrics { load1, cpu_percent, memory_used, memory_total, disk_used, disk_total }) => {
-                            // No version bump: a heartbeat is not an edit, and
-                            // bumping it would invalidate an operator's open form
-                            // every thirty seconds.
-                            let mut update = hosts::Entity::update_many()
-                                .col_expr(hosts::Column::State, Expr::value("online"))
-                                .col_expr(hosts::Column::SeenAt, Expr::value(db::now()))
-                                .col_expr(hosts::Column::Metrics, Expr::value(metrics_json(load1, cpu_percent, memory_used, memory_total, disk_used, disk_total)))
-                                .filter(hosts::Column::Id.eq(row_id))
-                                .filter(hosts::Column::RunnerKeyHash.eq(&registration.key_hash));
-                            if let Some(owner)=&registration.owner {update=update.filter(crate::cluster::fence_condition(host_id,&owner.fence));}
-                            let _=update.exec(&s.db).await;
+                            let _ = write_metrics(&s.db, host_id, row_id, &registration.key_hash,
+                                registration.owner.as_ref().map(|owner| owner.fence.as_str()),
+                                metrics_json(load1, cpu_percent, memory_used, memory_total, disk_used, disk_total),
+                            ).await;
                         }
                         Ok(wire::Report::SessionFailed { session, error, message }) => {
                             if let Some(waiting) = claim_pending(&session, host_id) {
@@ -640,6 +734,7 @@ async fn pump_control(
             }
         }
     }
+    }).await;
     drop(recovery_tasks);
     let _ = socket.send(Message::Close(None)).await;
 }

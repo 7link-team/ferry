@@ -9,6 +9,7 @@ pub const MAX_RECORD_BLOCK_BYTES: usize = 32 * 1024;
 pub const MAX_RECORD_BLOCKS: usize = 128;
 // A full line can contain 128 blocks; JSON may escape each body byte as six bytes.
 pub const MAX_FRAME_BYTES: usize = 6 * MAX_RECORD_BLOCK_BYTES * MAX_RECORD_BLOCKS + 64 * 1024;
+pub const MAX_CHANNEL_FRAME_BYTES: usize = 7 * MAX_CHUNK_BYTES;
 pub const MAX_INPUT_BYTES: usize = 4 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +27,71 @@ pub struct Identity {
 pub struct Frame<M> {
     pub identity: Identity,
     pub message: M,
+}
+
+/// The immutable start reservation, required even for a Stop that races Start.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reservation {
+    pub native_id: String,
+    pub cwd: String,
+    pub request_hash: String,
+    pub workspace_id: i64,
+    pub owner_id: i64,
+    pub login_id: i64,
+    pub agent_id: i64,
+    pub revision_id: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ChannelToRunner {
+    Open {
+        fence: u64,
+        installation: String,
+    },
+    NativeClaimed {
+        request_id: String,
+        ids: Vec<String>,
+    },
+    Prepare {
+        request_id: String,
+        cwd: String,
+    },
+    Conversation {
+        frame: Frame<ToRunner>,
+        reservation: Option<Reservation>,
+        record_cursor: Option<Cursor>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ChannelFromRunner {
+    Opened {
+        native_gate: bool,
+    },
+    NativeClaims {
+        request_id: String,
+        ids: Vec<String>,
+    },
+    Prepared {
+        request_id: String,
+        cwd: String,
+        cli_version: String,
+    },
+    Refused {
+        request_id: String,
+        reason: String,
+    },
+    RecordPart {
+        first: bool,
+        last: bool,
+        text: String,
+    },
+    Conversation {
+        frame: Frame<FromRunner>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,10 +167,20 @@ pub enum ToRunner {
         after: Option<u64>,
     },
     Stop,
+    Seal {
+        request_id: String,
+    },
     Inventory,
+    InventoryCheck {
+        request_id: String,
+    },
     ExitAck,
     RecordAck {
         cursor: Cursor,
+    },
+    RecordDone,
+    Archive {
+        confirmed: bool,
     },
     Ack {
         connection_id: String,
@@ -184,6 +260,20 @@ pub enum FromRunner {
     Inventory {
         state: Presence,
         proof: Option<ExitProof>,
+    },
+    InventoryResult {
+        request_id: String,
+        state: Presence,
+        proof: Option<ExitProof>,
+    },
+    AttachResult {
+        connection_id: String,
+        state: Presence,
+        proof: Option<ExitProof>,
+    },
+    Sealed {
+        request_id: String,
+        alive: bool,
     },
     Bound {
         file_key: String,
@@ -376,6 +466,9 @@ fn snapshot(part: u16, parts: u16, bytes: &[u8]) -> Result<()> {
 impl Message for ToRunner {
     fn validate(&self) -> Result<()> {
         match self {
+            Self::Seal { request_id } | Self::InventoryCheck { request_id } => {
+                channel_request(request_id)
+            }
             Self::Input { text, .. } => input(text),
             Self::Resize { cols, rows, .. } => dimensions(*cols, *rows),
             _ => Ok(()),
@@ -386,6 +479,10 @@ impl Message for ToRunner {
 impl Message for FromRunner {
     fn validate(&self) -> Result<()> {
         match self {
+            Self::Sealed { request_id, .. } | Self::InventoryResult { request_id, .. } => {
+                channel_request(request_id)
+            }
+            Self::AttachResult { connection_id, .. } => channel_request(connection_id),
             Self::RecordLine { blocks, .. } => {
                 ensure!(
                     blocks.len() <= MAX_RECORD_BLOCKS
@@ -406,6 +503,90 @@ impl Message for FromRunner {
     }
 }
 
+fn channel_request(request_id: &str) -> Result<()> {
+    ensure!(
+        !request_id.is_empty() && request_id.len() <= 64 && request_id.is_ascii(),
+        "invalid terminal channel request id"
+    );
+    Ok(())
+}
+
+fn native_batch(request_id: &str, ids: &[String]) -> Result<()> {
+    channel_request(request_id)?;
+    ensure!(
+        ids.len() <= 200 && ids.iter().all(|id| id.len() == 36 && id.is_ascii()),
+        "invalid terminal native claim batch"
+    );
+    Ok(())
+}
+
+impl Message for ChannelToRunner {
+    fn validate(&self) -> Result<()> {
+        match self {
+            Self::Open {
+                fence,
+                installation,
+            } => {
+                ensure!(
+                    *fence > 0
+                        && !installation.is_empty()
+                        && installation.len() <= 128
+                        && installation.is_ascii(),
+                    "invalid terminal channel identity"
+                );
+                Ok(())
+            }
+            Self::NativeClaimed { request_id, ids } => native_batch(request_id, ids),
+            Self::Prepare { request_id, cwd } => {
+                channel_request(request_id)?;
+                ensure!(
+                    !cwd.is_empty() && cwd.len() <= 4096 && !cwd.contains('\0'),
+                    "invalid terminal directory"
+                );
+                Ok(())
+            }
+            Self::Conversation { frame, .. } => frame.message.validate(),
+        }
+    }
+}
+
+impl Message for ChannelFromRunner {
+    fn validate(&self) -> Result<()> {
+        match self {
+            Self::Opened { .. } => Ok(()),
+            Self::NativeClaims { request_id, ids } => native_batch(request_id, ids),
+            Self::Prepared {
+                request_id,
+                cwd,
+                cli_version,
+            } => {
+                channel_request(request_id)?;
+                ensure!(
+                    !cwd.is_empty()
+                        && cwd.len() <= 4096
+                        && !cwd.contains('\0')
+                        && !cli_version.is_empty()
+                        && cli_version.len() <= 256,
+                    "invalid terminal preflight"
+                );
+                Ok(())
+            }
+            Self::Refused { request_id, reason } => {
+                channel_request(request_id)?;
+                ensure!(reason.len() <= 64, "invalid terminal refusal");
+                Ok(())
+            }
+            Self::RecordPart { text, .. } => {
+                ensure!(
+                    (1..=MAX_CHUNK_BYTES).contains(&text.len()),
+                    "invalid terminal record fragment"
+                );
+                Ok(())
+            }
+            Self::Conversation { frame } => frame.message.validate(),
+        }
+    }
+}
 impl Message for ClientMessage {
     fn validate(&self) -> Result<()> {
         match self {
@@ -473,6 +654,41 @@ pub fn decode_page<M: Message>(text: &str) -> Result<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_channel_bounds_record_fragments_and_correlates_seal() {
+        let frame = ChannelFromRunner::RecordPart {
+            first: true,
+            last: false,
+            text: "x".repeat(MAX_CHUNK_BYTES),
+        };
+        assert_eq!(
+            decode_page::<ChannelFromRunner>(&encode_page(&frame).unwrap()).unwrap(),
+            frame
+        );
+        let oversized = ChannelFromRunner::RecordPart {
+            first: true,
+            last: true,
+            text: "x".repeat(MAX_CHUNK_BYTES + 1),
+        };
+        assert!(encode_page(&oversized).is_err());
+        assert!(
+            decode_page::<ChannelFromRunner>(&serde_json::to_string(&oversized).unwrap()).is_err()
+        );
+        assert!(
+            encode_page(&ChannelToRunner::Conversation {
+                frame: Frame {
+                    identity: identity(),
+                    message: ToRunner::Seal {
+                        request_id: String::new()
+                    }
+                },
+                reservation: None,
+                record_cursor: None,
+            })
+            .is_err()
+        );
+    }
 
     fn identity() -> Identity {
         Identity {

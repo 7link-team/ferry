@@ -1164,6 +1164,7 @@ pub mod hosts {
         pub description: String,
         pub host_key: String,
         pub runner_key_hash: String,
+        pub terminal_fence: i64,
         pub enroll_token: String,
         pub enroll_token_hash: String,
         pub jump_host_id: i64,
