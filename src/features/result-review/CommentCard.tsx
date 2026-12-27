@@ -7,7 +7,7 @@ import { Badge } from "../../shared/ui/badge";
 import { Button } from "../../shared/ui/button";
 import { InlineAlert } from "../../shared/ui/inline-alert";
 import { isActive, isPlaced, rt, type Review, type ReviewComment } from "./api";
-import { Composer, lineLabel, PlainText, problem, Quote, touch } from "./parts";
+import { Composer, positionLabel, PlainText, problem, Quote, touch } from "./parts";
 import { everSent, newestRound } from "./selection";
 
 /** Text typed on a card. `base` is the comment's text when typing began. */
@@ -26,14 +26,14 @@ const POSITIONS = ["moved", "changed", "manual", "lost"];
 const OUTCOMES: Record<string, string> = { fixed: "fixed", not_fixed: "notFixed", question: "question" };
 const LOST_REASONS = ["removed", "repeated", "neighbors", "headings", "size", "outside"];
 
-export function CommentCard({ review, comment, me, writable, active, draft, onDraft, actions, conversationHref }: {
+export function CommentCard({ review, comment, me, writable, active, draft, onDraft, actions, conversationHref, latest: currentVersion }: {
   review: Review; comment: ReviewComment; me: string;
   /** The newest revision of an open review, with the right to change it. */
   writable: boolean;
   /** Changes each time this comment is opened; 0 when it is not the open one. */
   active: number;
   draft: CardDraft | undefined; onDraft: (draft: CardDraft | undefined) => void;
-  actions: CardActions; conversationHref: (id: string) => string;
+  actions: CardActions; conversationHref: (id: string) => string; latest: boolean;
 }) {
   const timezone = useWorkspaceTimezone();
   const root = useRef<HTMLElement>(null);
@@ -53,8 +53,10 @@ export function CommentCard({ review, comment, me, writable, active, draft, onDr
   const running = isActive(review.turn_state) && !!latest?.items.some(item => item.comment_id === comment.id);
   const can = writable && known && !running;
   const lines = comment.anchor_kind === "lines";
-  const lost = comment.position_state === "lost";
-  const position = isPlaced(comment.position) ? comment.position : null;
+  const historicalDiff = review.subject_kind === "worktree" && !currentVersion;
+  const positionState = historicalDiff ? "exact" : comment.position_state;
+  const lost = positionState === "lost";
+  const position = historicalDiff ? comment.anchor : isPlaced(comment.position) ? comment.position : null;
   const reason = comment.position && !isPlaced(comment.position) ? comment.position.reason : undefined;
   const needsText = comment.state === "replied" || (comment.state === "resolved" && sent);
   const history = review.rounds.flatMap(round => round.items.filter(item => item.comment_id === comment.id).map(item => ({ round, item }))).sort((a, b) => b.round.number - a.round.number);
@@ -78,20 +80,22 @@ export function CommentCard({ review, comment, me, writable, active, draft, onDr
     <header className="flex min-w-0 flex-wrap items-center gap-1.5">
       <span className="font-semibold tabular-nums">#{comment.number}</span>
       <Badge variant={comment.state === "replied" ? "default" : comment.state === "open" ? "outline" : "secondary"}>{known ? rt(comment.state) : rt("unknownState")}</Badge>
-      {lines && POSITIONS.includes(comment.position_state) && <Badge variant="outline" className={cn((lost || comment.position_state === "changed") && "border-warning")}>{rt(comment.position_state)}</Badge>}
+      {lines && POSITIONS.includes(positionState) && <Badge variant="outline" className={cn((lost || positionState === "changed") && "border-warning")}>{rt(positionState)}</Badge>}
       <span className="ml-auto min-w-0 truncate text-xs text-muted-foreground">{comment.created_by_name ?? ""} {formatDate(comment.created_at, timezone)}</span>
       {comment.body_by && comment.body_by !== comment.created_by && <span data-review-text-by className="basis-full text-xs text-muted-foreground">{rt("textBy", { name: comment.body_by_name ?? "" })}</span>}
     </header>
 
     {!comment.anchor ? <p className="text-xs text-muted-foreground">{rt("quoteHidden")}</p> : <>
-      <Quote {...(position && (position.start !== comment.anchor.start || position.quote !== comment.anchor.quote) ? { label: rt("originalQuote", { lines: lineLabel(comment.anchor) }) } : {})}>{comment.anchor.quote}</Quote>
-      {position && position.quote !== comment.anchor.quote && <Quote label={rt("currentQuote", { lines: lineLabel(position) })}>{position.quote}</Quote>}
+      <Quote label={lost && comment.anchor.path ? positionLabel(comment.anchor)
+        : position && (position.start !== comment.anchor.start || position.path !== comment.anchor.path || position.side !== comment.anchor.side || position.quote !== comment.anchor.quote)
+          ? rt("originalQuote", { lines: positionLabel(comment.anchor) }) : undefined}>{comment.anchor.quote}</Quote>
+      {position && position.quote !== comment.anchor.quote && <Quote label={rt("currentQuote", { lines: positionLabel(position) })}>{position.quote}</Quote>}
     </>}
     {!lines && <p className="text-xs text-muted-foreground">{rt("needsUpdate")}</p>}
     {lines && lost && <p className="text-xs text-muted-foreground">{rt(LOST_REASONS.includes(reason ?? "") ? `lost.${reason}` : "lost.other")}</p>}
     {lines && <div className="-my-1 flex flex-wrap gap-x-3">
-      {position && <Button variant="link" size="sm" className={cn("h-7 px-0 text-xs has-[>svg]:px-0", touch)} onClick={() => actions.locate(comment, false)}><MapPin aria-hidden />{lineLabel(position)}</Button>}
-      {(lost || comment.position_state === "changed") && comment.anchor && <Button variant="link" size="sm" className={cn("h-7 px-0 text-xs has-[>svg]:px-0", touch)} onClick={() => actions.locate(comment, true)}>{rt("viewOriginal")}</Button>}
+      {position && <Button variant="link" size="sm" className={cn("h-auto min-h-7 min-w-0 max-w-full px-0 text-left text-xs whitespace-normal has-[>svg]:px-0", touch)} onClick={() => actions.locate(comment, false)}><MapPin aria-hidden /><span className="min-w-0 [overflow-wrap:anywhere]">{positionLabel(position)}</span></Button>}
+      {(lost || positionState === "changed") && comment.anchor && <Button variant="link" size="sm" className={cn("h-7 px-0 text-xs has-[>svg]:px-0", touch)} onClick={() => actions.locate(comment, true)}>{rt("viewOriginal")}</Button>}
     </div>}
 
     {draft ? <Composer label={rt(draft.mode === "edit" ? "editComment" : needsText ? "reopenNote" : "reopenOptional")} value={draft.text} busy={busy} error={error}

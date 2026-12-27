@@ -4,7 +4,7 @@ import { ApiError, errorText } from "../../shared/api/api";
 import { commonText } from "../../shared/i18n/i18n";
 import { Button } from "../../shared/ui/button";
 import { InlineAlert } from "../../shared/ui/inline-alert";
-import { LIMITS, rt } from "./api";
+import { LIMITS, rt, type AnchorRange } from "./api";
 
 /** 44px targets on tablets, phones and any touch screen. */
 export const touch = "max-[1199px]:min-h-11 pointer-coarse:min-h-11";
@@ -15,6 +15,9 @@ export const field = `w-full min-w-0 rounded-md border bg-background px-2 text-b
 /** A conflict reloads the page's data but never what the person typed. */
 export const problem = (cause: unknown) => cause instanceof ApiError && cause.status === 409 ? `${errorText(cause)} ${rt("conflict")}` : errorText(cause);
 export const lineLabel = ({ start, end }: { start: number; end: number }) => start === end ? rt("line", { start }) : rt("lines", { start, end });
+export const positionLabel = (place: AnchorRange) => place.path
+  ? `${place.path} · ${rt(place.side === "old" ? "diffOldSide" : "diffNewSide")} · ${lineLabel(place)}`
+  : lineLabel(place);
 
 /** Untrusted text, shown as written and folded when long. */
 export function PlainText({ children, rows, className }: { children: string; rows: number; className?: string }) {
@@ -27,7 +30,7 @@ export function PlainText({ children, rows, className }: { children: string; row
   </div>;
 }
 
-export function Quote({ children, label, rows = 3 }: { children: string; label?: string; rows?: number }) {
+export function Quote({ children, label, rows = 3 }: { children: string; label?: string | undefined; rows?: number }) {
   return <figure className="min-w-0 border-l-2 border-border pl-2 text-xs text-muted-foreground">
     {label && <figcaption className="font-medium">{label}</figcaption>}
     <PlainText rows={rows}>{children}</PlainText>

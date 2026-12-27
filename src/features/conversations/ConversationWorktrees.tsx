@@ -4,8 +4,10 @@ import { api, ApiError, errorText } from "../../shared/api/api";
 import { listResource } from "../../shared/api/resource";
 import { watchPageResume } from "../../shared/api/use-auto-refresh";
 import { commonText } from "../../shared/i18n/i18n";
+import { currentLocale, localizedPath } from "../../shared/i18n/locale";
 import { Button } from "../../shared/ui/button";
 import { AutoField } from "../../shared/forms/auto-form";
+import { reviewApi, rt, type DiffSnapshot } from "../result-review/api";
 import { canCommit, canManageTree, canMutate, kinds, managementRequest, orphanEvidenceText, reasonText, send, treeStatus, writeRequest, wt,
   type Diff, type ManagementAction, type Operation, type OrphanEvidence, type Tree } from "./worktrees";
 
@@ -31,6 +33,80 @@ type Action = "commit" | ManagementAction | "retry";
 const button = "min-h-11 min-w-11 max-w-full h-auto whitespace-normal [overflow-wrap:anywhere]";
 const retryLabel = () => commonText("common.retry");
 const label = (action: Action) => action === "retry" ? retryLabel() : wt(action === "recycle" ? "remove" : action);
+
+const reviewRefused = (cause: unknown) => cause instanceof ApiError && [401, 403, 404].includes(cause.status);
+
+function WorktreeReviewAction({ workspace, id, path, canCreate, disabled }: {
+  workspace: string; id: string; path: string; canCreate: boolean; disabled: boolean;
+}) {
+  const [existing, setExisting] = useState<string>();
+  const [canOpen, setCanOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const link = useRef<HTMLAnchorElement>(null);
+  const creating = useRef<AbortController | null>(null);
+  const href = (review: string) => localizedPath(`/workspaces/${encodeURIComponent(workspace)}/result-reviews/${encodeURIComponent(review)}`, currentLocale());
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    setExisting(undefined);
+    setCanOpen(false);
+    setError("");
+    void (async () => {
+      try {
+        const reviews = await reviewApi.forWorktree(workspace, id, signal);
+        if (signal.aborted || !Array.isArray(reviews)) return;
+        const review = reviews.find(item => item.state === "open") ?? reviews[0];
+        if (review) { setExisting(review.id); return; }
+        if (!canCreate) return;
+        const result = await api<DiffSnapshot>(`${path}/diff?view=result`, { signal });
+        // Older servers can return the layered diff even when asked for a result.
+        if (!signal.aborted && result.base_oid && result.result_oid && Array.isArray(result.files))
+          setCanOpen(result.files.length > 0 || result.truncated === true);
+      } catch (cause) {
+        if (!signal.aborted && !reviewRefused(cause)) setError(errorText(cause));
+      }
+    })();
+    return () => controller.abort();
+  }, [workspace, id, path, canCreate]);
+
+  useEffect(() => () => creating.current?.abort(), []);
+
+  async function start() {
+    if (creating.current || disabled || !canCreate || !canOpen) return;
+    const controller = new AbortController();
+    creating.current = controller;
+    setBusy(true);
+    setError("");
+    try {
+      const review = await reviewApi.create(workspace, { subject_kind: "worktree", subject_id: id }, controller.signal);
+      if (!controller.signal.aborted && link.current) {
+        link.current.href = href(review.id);
+        link.current.click();
+      }
+    } catch (cause) {
+      if (controller.signal.aborted) return;
+      if (reviewRefused(cause)) setCanOpen(false);
+      else setError(errorText(cause));
+    } finally {
+      creating.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
+  if (existing) return <Button asChild variant="outline" className={button}>
+    <a data-worktree-review href={href(existing)}>{rt("title")}</a>
+  </Button>;
+  return <>
+    {canOpen && canCreate && <>
+      <a ref={link} hidden aria-hidden />
+      <Button data-worktree-review variant="outline" className={button} disabled={disabled || busy}
+        onClick={() => void start()}>{rt("title")}</Button>
+    </>}
+    {error && <p role="alert" className="basis-full text-destructive">{error}</p>}
+  </>;
+}
 
 export function ConversationWorktrees({ workspace, endpoint, permissions, data, connected, detaching, trees, setTrees, setTreesReady, reload }: Props) {
   const url = endpoint + "/worktrees";
@@ -155,6 +231,8 @@ export function ConversationWorktrees({ workspace, endpoint, permissions, data, 
   const stale = needsHead.has(tree.id) || (reason === "stale_preview" && checkedVersions.get(tree.id) !== tree.version);
   const frozen = removing(tree) || (tree.current && detaching === tree.chat_agent_id);
   const blocked = frozen || offline || busy || loading || !!listError || !!retry || !canMutate(tree);
+  // Historical group rows do not include the original sponsor. The review list checks it.
+  const reviewable = tree.state === "ready" && hostAccess && (sponsor || (!tree.current && data.kind === "group"));
   const allowed = (action:Action) => {
     if (blocked) return false;
     switch (action) {
@@ -288,6 +366,8 @@ export function ConversationWorktrees({ workspace, endpoint, permissions, data, 
         </AutoField>}
         <div className="flex max-h-[30dvh] shrink-0 flex-wrap gap-2 overflow-y-auto">
           {tree.state === "ready" && sponsor && hostAccess && <Button data-worktree-diff className={button} variant="outline" disabled={blocked} onClick={() => void changes()}>{wt("diff")}</Button>}
+          {open && reviewable && <WorktreeReviewAction key={path + "/" + tree.version} workspace={workspace} id={tree.id} path={path}
+            canCreate={!frozen && !offline && canMutate(tree) && permissions.has("conversations.run")} disabled={blocked} />}
           {diff && run && <Button data-worktree-commit className={button} disabled={!allowed("commit")} onClick={() => ask("commit")}>{wt("commit")}</Button>}
           {tree.current && tree.state === "failed" && run && <Button data-worktree-retry className={button} disabled={!allowed("retry")} onClick={() => void submit("retry")}>{retryLabel()}</Button>}
           {cleanup && tree.recycle_supported === true && ["ready","recycled"].includes(tree.state) && <>
