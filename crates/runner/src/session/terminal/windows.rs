@@ -162,6 +162,7 @@ impl Drop for PseudoConsole {
 struct Pty {
     input: Option<Arc<Mutex<File>>>,
     console: Option<PseudoConsole>,
+    closing: Option<thread::JoinHandle<()>>,
     drain: Option<thread::JoinHandle<io::Result<()>>>,
     replies: Option<thread::JoinHandle<()>>,
     stopping: Arc<AtomicBool>,
@@ -240,6 +241,7 @@ impl Pty {
             Self {
                 input: Some(input),
                 console: Some(PseudoConsole(handle)),
+                closing: None,
                 drain: Some(drain),
                 replies: Some(replies),
                 stopping,
@@ -249,9 +251,40 @@ impl Pty {
         ))
     }
 
-    fn finish(&mut self) -> Result<()> {
+    fn finish(&mut self, deadline: Instant) -> Result<()> {
         drop(self.input.take());
-        drop(self.console.take());
+        if let Some(console) = &self.console {
+            let handle = console.0;
+            self.closing = Some(
+                thread::Builder::new()
+                    .name("terminal-close".into())
+                    .spawn(move || drop(PseudoConsole(handle)))?,
+            );
+            // The worker owns closing the handle after a successful spawn.
+            std::mem::forget(self.console.take().expect("terminal console"));
+        }
+        while [
+            self.closing
+                .as_ref()
+                .is_none_or(thread::JoinHandle::is_finished),
+            self.drain
+                .as_ref()
+                .is_none_or(thread::JoinHandle::is_finished),
+            self.replies
+                .as_ref()
+                .is_none_or(thread::JoinHandle::is_finished),
+        ]
+        .contains(&false)
+        {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            ensure!(!remaining.is_zero(), "terminal drain timed out");
+            thread::sleep(remaining.min(Duration::from_millis(5)));
+        }
+        if let Some(closing) = self.closing.take() {
+            closing
+                .join()
+                .map_err(|_| anyhow::anyhow!("terminal console closer panicked"))?;
+        }
         if let Some(drain) = self.drain.take() {
             drain
                 .join()
@@ -415,6 +448,10 @@ impl JobProcess {
         self.pty.input.as_ref()
     }
 
+    pub(super) fn stopping(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.pty.stopping)
+    }
+
     pub(crate) fn reply_failed(&self) -> bool {
         self.pty.reply_failed.load(Ordering::Acquire)
     }
@@ -504,7 +541,7 @@ impl JobProcess {
         let exit_code = self.root_exit_code()?;
         // Each finish attempt joins only handles it still owns. An output
         // failure can delay the receipt without invalidating later Job proof.
-        self.pty.finish()?;
+        self.pty.finish(start + timeout)?;
         Ok(JobEmpty {
             owner: self,
             exit_code,
@@ -667,14 +704,14 @@ mod tests {
             ],
             &cwd,
             move |chunk| {
-                let mut replies = vt.advance(chunk);
+                let mut replies = vt.advance(chunk, &mut Vec::new());
                 let marker = b"terminal-resized-fixture";
                 if !sent {
                     output.extend_from_slice(chunk);
                     if output.windows(marker.len()).any(|window| window == marker) {
                         sent = true;
-                        assert!(vt.advance(b"\x1b[").is_empty());
-                        replies.extend(vt.advance(b"c"));
+                        assert!(vt.advance(b"\x1b[", &mut Vec::new()).is_empty());
+                        replies.extend(vt.advance(b"c", &mut Vec::new()));
                     }
                 }
                 replies
@@ -763,6 +800,36 @@ mod tests {
             panic!("the injected drain failure must delay the first receipt");
         };
         assert_eq!(error.to_string(), "synthetic drain failure");
+        assert_eq!(
+            job.stop_and_drain(Duration::from_secs(5))
+                .unwrap()
+                .exit_code(),
+            0
+        );
+    }
+
+    #[test]
+    fn terminal_review_blocked_drain_times_out_and_can_be_joined_later() {
+        let key = super::super::journal::tests::binding().key;
+        let (exe, cwd) = test_cmd();
+        let mut job = JobProcess::spawn(
+            key,
+            &exe,
+            &["/D".into(), "/C".into(), "exit 0".into()],
+            &cwd,
+            |_| {},
+        )
+        .unwrap();
+        let drain = job.pty.drain.take().unwrap();
+        let (release, blocked) = mpsc::channel();
+        job.pty.drain = Some(thread::spawn(move || {
+            blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+            drain.join().unwrap()
+        }));
+        assert!(job.root_exited(Duration::from_secs(5)).unwrap());
+        let result = job.stop_and_drain(Duration::from_millis(50));
+        release.send(()).unwrap();
+        assert!(matches!(result, Err(error) if error.to_string() == "terminal drain timed out"));
         assert_eq!(
             job.stop_and_drain(Duration::from_secs(5))
                 .unwrap()

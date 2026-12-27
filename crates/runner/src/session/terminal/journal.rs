@@ -248,10 +248,30 @@ impl Journal {
     }
 
     pub(crate) fn bound(&mut self, file_key: String) -> Result<()> {
-        let Stage::Created { pid } = *self.stage() else {
-            anyhow::bail!("terminal binding requires a created Job");
+        let next = match self.stage() {
+            Stage::Created { pid } => Stage::Bound {
+                pid: *pid,
+                file_key,
+            },
+            Stage::Stopping {
+                pid: Some(pid),
+                file_key: None,
+            } => Stage::Stopping {
+                pid: Some(*pid),
+                file_key: Some(file_key),
+            },
+            Stage::Proven {
+                proof,
+                pid: Some(pid),
+                file_key: None,
+            } => Stage::Proven {
+                proof: *proof,
+                pid: Some(*pid),
+                file_key: Some(file_key),
+            },
+            _ => anyhow::bail!("terminal binding requires a created Job and a first file key"),
         };
-        self.transition(Stage::Bound { pid, file_key })
+        self.transition(next)
     }
 
     pub(crate) fn stopping(&mut self) -> Result<()> {
@@ -402,7 +422,7 @@ fn persist(path: &Path, receipt: &Receipt, replace: bool) -> Result<Receipt> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn binding() -> Binding {

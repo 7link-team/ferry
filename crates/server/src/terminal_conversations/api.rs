@@ -35,6 +35,10 @@ fn resource_routes() -> Router<AppState> {
         .route(ROOT, post(create))
         .route(&format!("{ROOT}/{{id}}"), get(detail).delete(remove))
         .route(&format!("{ROOT}/{{id}}/messages"), get(messages))
+        .route(
+            &format!("{ROOT}/{{id}}/stream"),
+            get(super::stream::upgrade),
+        )
         .route(&format!("{ROOT}/{{id}}/stops"), post(stop))
         .route(
             &format!("{ROOT}/{{id}}/exit-confirmations"),
@@ -98,7 +102,7 @@ impl Caller {
         self.scope.require("hosts.terminal")
     }
 
-    fn run(&self) -> Result<()> {
+    pub(super) fn run(&self) -> Result<()> {
         self.read()?;
         for permission in ["conversations.run", "ai-agents.read", "ai-agents.use"] {
             self.scope.require(permission)?;
@@ -465,6 +469,75 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn terminal_stream_requires_origin_and_hides_other_users() {
+        use ferry_protocol::terminal_conversation::{Phase, ServerMessage, decode_page};
+        use futures::StreamExt;
+        use tokio_tungstenite::{
+            connect_async,
+            tungstenite::{Error, client::IntoClientRequest},
+        };
+
+        let (_dir, s, row) = fixture().await;
+        let app = resource_routes().with_state(s.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let request = |user, origin: Option<&str>| {
+            let mut request = format!("ws://{address}{PATH}/stream")
+                .into_client_request()
+                .unwrap();
+            request.headers_mut().insert(
+                "cookie",
+                format!("{}=terminal-test-{user}", auth::COOKIE)
+                    .parse()
+                    .unwrap(),
+            );
+            if let Some(origin) = origin {
+                request
+                    .headers_mut()
+                    .insert("origin", origin.parse().unwrap());
+            }
+            request
+        };
+        let origin = format!("http://{address}");
+        let other_scheme = format!("https://{address}");
+        let same = Some(origin.as_str());
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            for (user, origin, expected) in [
+                (2, same, StatusCode::NOT_FOUND),
+                (1, None, StatusCode::FORBIDDEN),
+                (1, Some(other_scheme.as_str()), StatusCode::FORBIDDEN),
+                (1, Some("http://other.test"), StatusCode::FORBIDDEN),
+            ] {
+                let Err(Error::Http(response)) = connect_async(request(user, origin)).await else {
+                    panic!("forbidden viewer upgraded");
+                };
+                assert_eq!(response.status(), expected);
+            }
+            let (mut socket, _) = connect_async(request(1, same)).await.unwrap();
+            let state = socket.next().await.unwrap().unwrap().into_text().unwrap();
+            assert_eq!(
+                decode_page::<ServerMessage>(&state).unwrap(),
+                ServerMessage::State {
+                    generation: row.generation as u64,
+                    phase: Phase::Starting,
+                }
+            );
+            s.wake_conversation_local(row.id, WakeKind::Event);
+            let changed = socket.next().await.unwrap().unwrap().into_text().unwrap();
+            assert_eq!(
+                decode_page::<ServerMessage>(&changed).unwrap(),
+                ServerMessage::HistoryChanged {
+                    generation: row.generation as u64,
+                }
+            );
+        })
+        .await
+        .unwrap();
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn terminal_http_hides_foreign_users_and_workspaces() {
         let (_dir, s, _) = fixture().await;
         let mut app = resource_routes().with_state(s);
@@ -518,6 +591,12 @@ pub(crate) mod tests {
         let mut app = routes().with_state(s);
         assert_eq!(
             request(&mut app, "GET", PATH, 1, "").await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            request(&mut app, "GET", &format!("{PATH}/stream"), 1, "")
+                .await
+                .0,
             StatusCode::NOT_FOUND
         );
         let (status, body) = request(

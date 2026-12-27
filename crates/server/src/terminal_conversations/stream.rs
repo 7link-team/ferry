@@ -1,13 +1,454 @@
-//! Final permission check for a prepared terminal response.
+//! Owner-only terminal WebSockets and final checks for terminal responses.
 use super::api::Caller;
 use crate::{
-    accounts::workspace::StreamCredential, cluster::unavailable, error::Result, snowflake::Id,
+    accounts::workspace::StreamCredential,
+    cluster::{terminal_operation, unavailable},
+    entities::{hosts, terminal_conversations as tc},
+    error::{ApiError, Result},
+    hosts::runner::TerminalOperation,
+    snowflake::Id,
     state::AppState,
 };
-use std::time::Duration;
+use axum::{
+    extract::{
+        Path, State, WebSocketUpgrade,
+        ws::{Message, WebSocket, rejection::WebSocketUpgradeRejection},
+    },
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use ferry_protocol::terminal_conversation::{
+    ClientMessage, InputStatus, MAX_INPUT_BYTES, Phase, ServerMessage, ViewerAction, ViewerEvent,
+    encode_page,
+};
+use futures::{Sink, SinkExt, StreamExt};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
+use serde::Deserialize;
+use std::{collections::BTreeSet, future::poll_fn, pin::Pin, time::Duration};
 use tokio::time::{Instant, timeout_at};
 
 pub(crate) const CHECK_LIFE: Duration = Duration::from_millis(900);
+const VIEWER_BYTES: usize = 256 * 1024;
+const CLIENT_BYTES: usize = 6 * MAX_INPUT_BYTES + 1024;
+
+pub(crate) async fn authorize(
+    s: &AppState,
+    workspace: Id,
+    actor: Id,
+    login: Id,
+    id: Id,
+    write: bool,
+) -> Result<tc::Model> {
+    let scope = StreamCredential::Session(login)
+        .recheck(s, workspace, actor)
+        .await?;
+    super::require_membership(&s.db, workspace, actor).await?;
+    let caller = Caller { scope, login };
+    let row = caller.owned(&s.db, id).await?;
+    if write {
+        caller.run()?;
+        let agent =
+            crate::conversations::available(&s.db, &caller.scope, row.agent_id.into()).await?;
+        if agent.revision_id != row.revision_id || row.phase != "running" {
+            return Err(unavailable());
+        }
+    } else {
+        caller.read()?;
+    }
+    Ok(row)
+}
+
+pub(crate) async fn current_fence(s: &AppState, row: &tc::Model) -> Result<u64> {
+    hosts::Entity::find_by_id(row.host_id)
+        .filter(hosts::Column::WorkspaceId.eq(row.workspace_id))
+        .filter(hosts::Column::Connection.eq("runner"))
+        .select_only()
+        .column(hosts::Column::TerminalFence)
+        .into_tuple::<i64>()
+        .one(&s.db)
+        .await?
+        .filter(|fence| *fence > 0)
+        .map(|fence| fence as u64)
+        .ok_or_else(unavailable)
+}
+
+pub(super) async fn upgrade(
+    State(s): State<AppState>,
+    caller: Caller,
+    Path((_, id)): Path<(Id, Id)>,
+    headers: HeaderMap,
+    upgrade: std::result::Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+) -> Result<Response> {
+    let origin = headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok());
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok());
+    let scheme = if s.secure_cookie { "https" } else { "http" };
+    if headers.get_all(header::ORIGIN).iter().count() != 1
+        || !host.zip(origin).is_some_and(|(host, origin)| {
+            host.parse::<axum::http::uri::Authority>().is_ok()
+                && origin == format!("{scheme}://{host}")
+        })
+    {
+        return Err(ApiError::forbidden());
+    }
+    let row = caller.owned(&s.db, id).await?;
+    caller.read()?;
+    let ws = match upgrade {
+        Ok(ws) => ws,
+        Err(error) => return Ok(error.into_response()),
+    };
+    Ok(ws
+        .max_message_size(CLIENT_BYTES)
+        .max_frame_size(CLIENT_BYTES)
+        .write_buffer_size(0)
+        .max_write_buffer_size(VIEWER_BYTES)
+        .on_upgrade(move |socket| async move {
+            let (mut sink, mut source) = socket.split();
+            let mut view = View {
+                s: &s,
+                caller: &caller,
+                id,
+                connection_id: uuid::Uuid::new_v4().to_string(),
+                generation: row.generation as u64,
+                fence: None,
+                pending: BTreeSet::new(),
+            };
+            let result = view.bridge(&mut sink, &mut source).await;
+            view.finish(&mut sink, result.err()).await;
+        }))
+}
+
+#[derive(Deserialize)]
+struct Reply {
+    fence: u64,
+    event: ViewerEvent,
+}
+
+struct View<'a> {
+    s: &'a AppState,
+    caller: &'a Caller,
+    id: Id,
+    connection_id: String,
+    generation: u64,
+    fence: Option<u64>,
+    pending: BTreeSet<(u64, u64)>,
+}
+
+impl View<'_> {
+    async fn row(&self) -> Result<tc::Model> {
+        self.check(false).await
+    }
+
+    async fn check(&self, write: bool) -> Result<tc::Model> {
+        let row = authorize(
+            self.s,
+            self.caller.scope.workspace_id,
+            self.caller.scope.user.id,
+            self.caller.login,
+            self.id,
+            write,
+        )
+        .await?;
+        if row.generation as u64 != self.generation {
+            return Err(unavailable());
+        }
+        Ok(row)
+    }
+
+    async fn exchange(&self, row: &tc::Model, action: ViewerAction) -> Result<Reply> {
+        let value = terminal_operation(
+            self.s,
+            row.workspace_id.into(),
+            row.host_id.into(),
+            TerminalOperation::View {
+                actor: self.caller.scope.user.id,
+                login: self.caller.login,
+                id: self.id,
+                generation: row.generation as u64,
+                fence: self.fence,
+                connection_id: self.connection_id.clone(),
+                action,
+            },
+        )
+        .await?;
+        let reply: Reply = serde_json::from_value(value).map_err(|_| unavailable())?;
+        if reply.fence == 0 || self.fence.is_some_and(|fence| fence != reply.fence) {
+            return Err(unavailable());
+        }
+        Ok(reply)
+    }
+
+    async fn bridge(
+        &mut self,
+        sink: &mut futures::stream::SplitSink<WebSocket, Message>,
+        source: &mut futures::stream::SplitStream<WebSocket>,
+    ) -> Result<()> {
+        let mut changes = self.s.subscribe_conversation(self.id.into());
+        let started = Instant::now();
+        let mut row = timeout_at(started + CHECK_LIFE, self.row())
+            .await
+            .map_err(|_| unavailable())??;
+        self.state(sink, &row, started).await?;
+        let mut poll = Instant::now();
+        loop {
+            let action = tokio::select! {
+                frame = source.next() => {
+                    let Some(Ok(frame)) = frame else { return Ok(()); };
+                    match frame {
+                        Message::Text(text) => {
+                            // The socket caps the wire frame. The writer validates the decoded
+                            // submission and consumes its sequence even when rejecting the size.
+                            let message: ClientMessage = serde_json::from_str(&text)
+                                .map_err(|_| ApiError::bad("Invalid terminal viewer frame"))?;
+                            if message.generation() != row.generation as u64 {
+                                return Err(unavailable());
+                            }
+                            if !matches!(message, ClientMessage::Subscribe { .. }) && self.fence.is_none() {
+                                return Err(unavailable());
+                            }
+                            ViewerAction::Client { message }
+                        }
+                        Message::Close(_) => return Ok(()),
+                        Message::Ping(_) | Message::Pong(_) => continue,
+                        Message::Binary(_) => return Err(ApiError::bad("Invalid terminal viewer frame")),
+                    }
+                }
+                Some(kind) = changes.recv() => {
+                    let started = Instant::now();
+                    row = timeout_at(started + CHECK_LIFE, self.row()).await.map_err(|_| unavailable())??;
+                    if row.phase != "running" {
+                        self.finish_writer(sink, row.generation as u64, None).await?;
+                        self.fence = None;
+                    }
+                    if kind == crate::state::WakeKind::State {
+                        self.state(sink, &row, started).await?;
+                    }
+                    self.send(sink, started, None, ServerMessage::HistoryChanged {
+                        generation: row.generation as u64,
+                    }).await?;
+                    continue;
+                }
+                _ = tokio::time::sleep_until(poll), if self.fence.is_some() => ViewerAction::Poll,
+                _ = tokio::time::sleep(Duration::from_millis(700)), if self.fence.is_none() => {
+                    let started = Instant::now();
+                    row = timeout_at(started + CHECK_LIFE, self.row()).await.map_err(|_| unavailable())??;
+                    continue;
+                }
+            };
+            let started = Instant::now();
+            let polling = matches!(action, ViewerAction::Poll);
+            let input = match &action {
+                ViewerAction::Client {
+                    message:
+                        ClientMessage::Input { epoch, seq, .. }
+                        | ClientMessage::Resize { epoch, seq, .. },
+                } => Some((*epoch, *seq)),
+                _ => None,
+            };
+            let writes = matches!(&action, ViewerAction::Client { message } if message.writes());
+            if row.phase != "running" && !writes && self.fence.is_none() {
+                continue;
+            }
+            row = timeout_at(started + CHECK_LIFE, self.check(writes))
+                .await
+                .map_err(|_| unavailable())??;
+            let answer = timeout_at(started + CHECK_LIFE, self.exchange(&row, action))
+                .await
+                .map_err(|_| unavailable())
+                .and_then(|answer| answer);
+            let Reply { fence, mut event } = match answer {
+                Ok(answer) => answer,
+                Err(error) => {
+                    if let Some((epoch, seq)) = input {
+                        self.pending.insert((epoch, seq));
+                    }
+                    return Err(error);
+                }
+            };
+            self.fence = Some(fence);
+            let mut checked = started;
+            if let ViewerEvent::Check {
+                epoch,
+                seq,
+                challenge,
+            } = event
+            {
+                checked = Instant::now();
+                let permit = ViewerAction::Permit {
+                    epoch,
+                    seq,
+                    challenge,
+                };
+                event = timeout_at(checked + CHECK_LIFE, self.exchange(&row, permit))
+                    .await
+                    .map_err(|_| unavailable())??
+                    .event;
+            }
+            if matches!(event, ViewerEvent::Idle)
+                && let Some((epoch, seq)) = input
+            {
+                self.pending.insert((epoch, seq));
+            }
+            poll = match event {
+                ViewerEvent::Idle if polling && checked == started => {
+                    Instant::now() + Duration::from_millis(40)
+                }
+                ViewerEvent::Idle => Instant::now(),
+                ViewerEvent::Page { message } => {
+                    let resolved = match message {
+                        ServerMessage::InputResult { epoch, seq, .. } => Some((epoch, seq)),
+                        _ => None,
+                    };
+                    if let ServerMessage::WriterState { epoch, .. } = message {
+                        self.finish_writer(sink, row.generation as u64, epoch)
+                            .await?;
+                    }
+                    self.send(sink, checked, Some(fence), message).await?;
+                    if let Some(resolved) = resolved {
+                        self.pending.remove(&resolved);
+                    }
+                    Instant::now()
+                }
+                ViewerEvent::Closed | ViewerEvent::Check { .. } => {
+                    if let Some((epoch, seq)) = input {
+                        self.pending.insert((epoch, seq));
+                    }
+                    return Err(unavailable());
+                }
+            };
+        }
+    }
+
+    async fn state(
+        &self,
+        sink: &mut (impl Sink<Message> + Unpin),
+        row: &tc::Model,
+        started: Instant,
+    ) -> Result<()> {
+        let phase = match row.phase.as_str() {
+            "starting" => Phase::Starting,
+            "running" => Phase::Running,
+            "stopping" => Phase::Stopping,
+            "unknown" => Phase::Unknown,
+            "ended" => Phase::Ended,
+            _ => return Err(ApiError::missing()),
+        };
+        self.send(
+            sink,
+            started,
+            None,
+            ServerMessage::State {
+                generation: row.generation as u64,
+                phase,
+            },
+        )
+        .await
+    }
+
+    async fn send(
+        &self,
+        sink: &mut (impl Sink<Message> + Unpin),
+        started: Instant,
+        fence: Option<u64>,
+        message: ServerMessage,
+    ) -> Result<()> {
+        let text = encode_page(&message).map_err(|_| unavailable())?;
+        if text.len() + 14 > VIEWER_BYTES {
+            return Err(unavailable());
+        }
+        let deadline = started + CHECK_LIFE;
+        timeout_at(deadline, poll_fn(|cx| Pin::new(&mut *sink).poll_ready(cx)))
+            .await
+            .map_err(|_| unavailable())?
+            .map_err(|_| unavailable())?;
+        timeout_at(deadline, async {
+            if let Some(fence) = fence {
+                let row = self.caller.owned(&self.s.db, self.id).await?;
+                if current_fence(self.s, &row).await? != fence {
+                    return Err(unavailable());
+                }
+            }
+            let row = self.row().await?;
+            if fence.is_some() && row.phase != "running" {
+                return Err(unavailable());
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| unavailable())??;
+        if Instant::now() >= deadline {
+            return Err(unavailable());
+        }
+        Pin::new(&mut *sink)
+            .start_send(Message::Text(text.into()))
+            .map_err(|_| unavailable())?;
+        timeout_at(deadline, sink.flush())
+            .await
+            .map_err(|_| unavailable())?
+            .map_err(|_| unavailable())
+    }
+
+    async fn finish_writer(
+        &mut self,
+        sink: &mut (impl Sink<Message> + Unpin),
+        generation: u64,
+        keep: Option<u64>,
+    ) -> Result<()> {
+        let started = Instant::now();
+        for (epoch, seq) in std::mem::take(&mut self.pending) {
+            if keep == Some(epoch) {
+                self.pending.insert((epoch, seq));
+                continue;
+            }
+            self.send(
+                sink,
+                started,
+                None,
+                ServerMessage::InputResult {
+                    generation,
+                    epoch,
+                    seq,
+                    status: InputStatus::Unknown,
+                },
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn finish(&mut self, sink: &mut (impl Sink<Message> + Unpin), error: Option<ApiError>) {
+        // Revoked carries no data and tells the page to clear what it already has.
+        if error.is_some_and(|error| {
+            matches!(
+                error.0,
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+            )
+        }) {
+            let message = ServerMessage::Revoked {
+                generation: self.generation,
+            };
+            if let Ok(text) = encode_page(&message) {
+                let _ =
+                    tokio::time::timeout(CHECK_LIFE, sink.send(Message::Text(text.into()))).await;
+            }
+            return;
+        }
+        let started = Instant::now();
+        if let Ok(Ok(row)) = timeout_at(started + CHECK_LIFE, self.row()).await {
+            if self.fence.is_some() {
+                let _ = timeout_at(
+                    started + CHECK_LIFE,
+                    self.exchange(&row, ViewerAction::Detach),
+                )
+                .await;
+            }
+            let _ = self.finish_writer(sink, row.generation as u64, None).await;
+        }
+    }
+}
 
 pub(super) async fn finish_read<T>(
     s: &AppState,
@@ -20,18 +461,17 @@ pub(super) async fn finish_read<T>(
     if Instant::now() >= deadline {
         return Err(unavailable());
     }
-    timeout_at(deadline, async {
-        let scope = StreamCredential::Session(caller.login)
-            .recheck(s, caller.scope.workspace_id, caller.scope.user.id)
-            .await?;
-        let current = Caller {
-            scope,
-            login: caller.login,
-        };
-        super::require_membership(&s.db, current.scope.workspace_id, current.scope.user.id).await?;
-        current.owned(&s.db, id).await?;
-        current.read()
-    })
+    timeout_at(
+        deadline,
+        authorize(
+            s,
+            caller.scope.workspace_id,
+            caller.scope.user.id,
+            caller.login,
+            id,
+            false,
+        ),
+    )
     .await
     .map_err(|_| unavailable())??;
     if Instant::now() >= deadline {
@@ -43,9 +483,111 @@ pub(super) async fn finish_read<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{accounts::workspace::Scope, entities::sessions};
+    use crate::{
+        accounts::workspace::Scope,
+        entities::{sessions, workspace_members},
+    };
     use axum::http::StatusCode;
     use sea_orm::EntityTrait;
+    use std::{
+        future::Future,
+        task::{Context, Poll},
+    };
+    use tokio::sync::oneshot;
+
+    struct WaitingSink {
+        entered: Option<oneshot::Sender<()>>,
+        ready: oneshot::Receiver<()>,
+        sent: bool,
+    }
+
+    impl Sink<Message> for WaitingSink {
+        type Error = oneshot::error::RecvError;
+
+        fn poll_ready(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<std::result::Result<(), Self::Error>> {
+            if let Some(entered) = self.entered.take() {
+                entered.send(()).unwrap();
+            }
+            Pin::new(&mut self.ready).poll(cx)
+        }
+
+        fn start_send(
+            mut self: Pin<&mut Self>,
+            _: Message,
+        ) -> std::result::Result<(), Self::Error> {
+            self.sent = true;
+            Ok(())
+        }
+
+        fn poll_flush(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<std::result::Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_close(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<std::result::Result<(), Self::Error>> {
+            self.poll_flush(cx)
+        }
+    }
+
+    #[tokio::test]
+    async fn terminal_stream_revocation_while_sink_waits_discards_encoded_frame() {
+        let (_dir, s, row) = super::super::api::tests::fixture().await;
+        let caller = Caller {
+            scope: Scope::for_actor(&s, row.workspace_id.into(), row.owner_id.into())
+                .await
+                .unwrap(),
+            login: row.login_id.into(),
+        };
+        let view = View {
+            s: &s,
+            caller: &caller,
+            id: row.id.into(),
+            generation: row.generation as u64,
+            connection_id: uuid::Uuid::new_v4().to_string(),
+            fence: None,
+            pending: BTreeSet::new(),
+        };
+        let (entered, waiting) = oneshot::channel();
+        let (unblock, ready) = oneshot::channel();
+        let mut sink = WaitingSink {
+            entered: Some(entered),
+            ready,
+            sent: false,
+        };
+        let revoke = async {
+            waiting.await.unwrap();
+            workspace_members::Entity::delete_many()
+                .filter(workspace_members::Column::UserId.eq(row.owner_id))
+                .filter(workspace_members::Column::WorkspaceId.eq(row.workspace_id))
+                .exec(&s.db)
+                .await
+                .unwrap();
+            unblock.send(()).unwrap();
+        };
+        let (result, _) = tokio::join!(
+            view.send(
+                &mut sink,
+                Instant::now(),
+                None,
+                ServerMessage::Output {
+                    generation: row.generation as u64,
+                    seq: 1,
+                    bytes: b"hidden".to_vec(),
+                }
+            ),
+            revoke,
+        );
+        assert_eq!(result.unwrap_err().0, StatusCode::NOT_FOUND);
+        assert!(!sink.sent);
+    }
 
     #[tokio::test]
     async fn terminal_read_rechecks_login_after_encoding() {

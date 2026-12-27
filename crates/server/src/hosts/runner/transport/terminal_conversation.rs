@@ -11,7 +11,7 @@ use axum::extract::ws::Message;
 use ferry_protocol::terminal_conversation::{
     ChannelFromRunner as Incoming, ChannelToRunner as Outgoing, ExitProof, Frame, FromRunner,
     Identity, MAX_CHANNEL_FRAME_BYTES, MAX_FRAME_BYTES, Presence, Reservation, RightsVerdict,
-    ToRunner, decode_page, encode_page,
+    ToRunner, ViewerAction, decode_page, encode_page,
 };
 use futures::{StreamExt, TryStreamExt, stream::FuturesUnordered};
 use sea_orm::{
@@ -503,6 +503,15 @@ pub(crate) enum Operation {
         actor: Id,
         login: Id,
     },
+    View {
+        actor: Id,
+        login: Id,
+        id: Id,
+        generation: u64,
+        fence: Option<u64>,
+        connection_id: String,
+        action: ViewerAction,
+    },
 }
 
 type Waiters = Mutex<HashMap<String, oneshot::Sender<Incoming>>>;
@@ -545,6 +554,7 @@ struct Channel {
     urgent: mpsc::Sender<(Outgoing, Option<Instant>)>,
     waiters: Waiters,
     stops: PendingStops,
+    viewers: Option<(mpsc::Sender<(String, Instant)>, Waiters)>,
 }
 
 impl Channel {
@@ -575,30 +585,47 @@ impl Channel {
     }
 
     async fn ask(&self, key: String, message: Outgoing) -> Result<Incoming> {
+        self.ask_on(&self.waiters, key, Instant::now() + ANSWER_TIME, || {
+            self.send(message)
+        })
+        .await
+    }
+
+    async fn ask_on(
+        &self,
+        entries: &Waiters,
+        key: String,
+        deadline: Instant,
+        send: impl FnOnce() -> Result<()>,
+    ) -> Result<Incoming> {
         let (answer, reply) = oneshot::channel();
         {
-            let mut waiters = self.waiters.lock().map_err(|_| cluster::unavailable())?;
+            let mut waiters = entries.lock().map_err(|_| cluster::unavailable())?;
             waiters.retain(|_, waiter| !waiter.is_closed());
             if waiters.len() >= 32 || waiters.contains_key(&key) {
                 return Err(cluster::unavailable());
             }
             waiters.insert(key.clone(), answer);
         }
-        let result = match self.send(message) {
-            Ok(()) => timeout(ANSWER_TIME, reply)
+        let result = match send() {
+            Ok(()) => timeout_at(deadline, reply)
                 .await
                 .map_err(|_| cluster::unavailable())
                 .and_then(|result| result.map_err(|_| cluster::unavailable())),
             Err(error) => Err(error),
         };
-        if let Ok(mut waiters) = self.waiters.lock() {
+        if let Ok(mut waiters) = entries.lock() {
             waiters.remove(&key);
         }
         result
     }
 
     fn answer(&self, key: &str, message: Incoming) {
-        if let Ok(mut waiters) = self.waiters.lock()
+        Self::answer_on(&self.waiters, key, message);
+    }
+
+    fn answer_on(entries: &Waiters, key: &str, message: Incoming) {
+        if let Ok(mut waiters) = entries.lock()
             && let Some(waiter) = waiters.remove(key)
         {
             let _ = waiter.send(message);
@@ -716,7 +743,7 @@ pub(crate) async fn local_operation(
     owner_fence: Option<&str>,
     operation: Operation,
 ) -> Result<serde_json::Value> {
-    if !crate::terminal_conversations::TERMINAL_V1 {
+    if !cluster::terminal_enabled(s) {
         return Err(cluster::unavailable());
     }
     let peer = live()
@@ -748,6 +775,110 @@ async fn execute(
         workspace, host, ..
     } = *binding;
     match operation {
+        Operation::View {
+            actor,
+            login,
+            id,
+            generation,
+            fence,
+            connection_id,
+            action,
+        } => {
+            use crate::terminal_conversations::stream::{CHECK_LIFE, authorize, current_fence};
+
+            let deadline = Instant::now() + CHECK_LIFE;
+            let writes = matches!(action, ViewerAction::Permit { .. })
+                || matches!(&action, ViewerAction::Client { message } if message.writes());
+            let row = timeout_at(deadline, authorize(s, workspace, actor, login, id, writes))
+                .await
+                .map_err(|_| cluster::unavailable())??;
+            if row.generation as u64 != generation
+                || row.host_id != i64::from(host)
+                || row.installation_id != binding.installation
+                || fence.is_some_and(|fence| fence != binding.fence)
+            {
+                return Err(cluster::unavailable());
+            }
+            let (send, waiters) = channel.viewers.as_ref().ok_or_else(cluster::unavailable)?;
+            let key = uuid::Uuid::new_v4().to_string();
+            let expected = identity(binding, &row);
+            let frame = Outgoing::Conversation {
+                frame: Frame {
+                    identity: expected.clone(),
+                    message: ToRunner::View {
+                        request_id: key.clone(),
+                        connection_id,
+                        action,
+                    },
+                },
+                reservation: None,
+                record_cursor: None,
+            };
+            let text = encode_page(&frame).map_err(|_| cluster::unavailable())?;
+            let slot = send.try_reserve().map_err(|_| cluster::unavailable())?;
+            timeout_at(deadline, async {
+                if current_fence(s, &row).await? != binding.fence
+                    || binding
+                        .peer
+                        .is_some_and(|peer| peer.closed.load(std::sync::atomic::Ordering::Acquire))
+                {
+                    return Err(cluster::unavailable());
+                }
+                match binding.authority {
+                    Authority::Local(peer) if !current_local(host, peer) => {
+                        return Err(cluster::unavailable());
+                    }
+                    Authority::Cluster(lease) => {
+                        let cluster = s.cluster.as_ref().ok_or_else(cluster::unavailable)?;
+                        if !cluster
+                            .owner(&host.to_string())
+                            .await?
+                            .is_some_and(|owner| {
+                                owner.node == cluster.node
+                                    && owner.workspace == workspace
+                                    && owner.fence == lease
+                            })
+                        {
+                            return Err(cluster::unavailable());
+                        }
+                    }
+                    _ => {}
+                }
+                let current = authorize(s, workspace, actor, login, id, writes).await?;
+                if identity(binding, &current) != expected
+                    || current.host_id != row.host_id
+                    || current.installation_id != row.installation_id
+                {
+                    return Err(cluster::unavailable());
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|_| cluster::unavailable())??;
+            let reply = channel
+                .ask_on(waiters, key, deadline, || {
+                    if Instant::now() >= deadline {
+                        return Err(cluster::unavailable());
+                    }
+                    slot.send((text, deadline));
+                    Ok(())
+                })
+                .await?;
+            let Incoming::Conversation {
+                frame:
+                    Frame {
+                        identity,
+                        message: FromRunner::Viewed { event, .. },
+                    },
+            } = reply
+            else {
+                return Err(cluster::unavailable());
+            };
+            if identity != expected || Instant::now() >= deadline {
+                return Err(cluster::unavailable());
+            }
+            Ok(json!({ "fence": binding.fence, "event": event }))
+        }
         Operation::Create {
             actor,
             login,
@@ -1101,6 +1232,14 @@ async fn transmit(
     limit: Option<Instant>,
 ) -> Result<()> {
     let text = encode_page(&frame).map_err(|_| cluster::unavailable())?;
+    transmit_text(socket, text, limit).await
+}
+
+async fn transmit_text(
+    socket: &mut cluster::SocketWriter<'_>,
+    text: String,
+    limit: Option<Instant>,
+) -> Result<()> {
     if limit.is_some_and(|deadline| Instant::now() >= deadline) {
         return Ok(());
     }
@@ -1146,12 +1285,14 @@ pub(super) async fn serve(s: &AppState, workspace: Id, host: Id, peer: &Live) ->
     }
     let (send, mut outgoing) = mpsc::channel(32);
     let (urgent, mut urgent_frames) = mpsc::channel(16);
+    let (viewer, mut viewer_frames) = mpsc::channel(4);
     let channel = Arc::new(Channel {
         fence: binding.fence,
         send,
         urgent,
         waiters: Mutex::new(HashMap::new()),
         stops: PendingStops::default(),
+        viewers: Some((viewer, Mutex::default())),
     });
     let (records, mut record_queue) = mpsc::channel::<String>(1);
     let (controls, control_queue) = mpsc::channel(32);
@@ -1164,6 +1305,10 @@ pub(super) async fn serve(s: &AppState, workspace: Id, host: Id, peer: &Live) ->
                 Some(frame) = urgent_frames.recv() => frame,
                 Some(frame) = outgoing.recv() => frame,
                 Some(frame) = record_replies.recv() => (frame, None),
+                Some((text, deadline)) = viewer_frames.recv() => {
+                    transmit_text(&mut sink, text, Some(deadline)).await?;
+                    continue;
+                }
                 else => return Err(cluster::unavailable()),
             };
             transmit(&mut sink, frame, deadline).await?;
@@ -1195,6 +1340,33 @@ pub(super) async fn serve(s: &AppState, workspace: Id, host: Id, peer: &Live) ->
                     if let Some(complete) = record_part(&mut partial, first, last, &text)? {
                         // No ACK on overload. The Runner retries from the committed cursor.
                         let _ = records.try_send(complete);
+                    }
+                }
+                Incoming::Conversation { frame }
+                    if matches!(frame.message, FromRunner::Viewed { .. }) =>
+                {
+                    if frame.identity.fence != binding.fence
+                        || frame.identity.installation_id != binding.installation
+                    {
+                        return Err(cluster::unavailable());
+                    }
+                    let FromRunner::Viewed { request_id, event } = frame.message else {
+                        unreachable!();
+                    };
+                    if let Some((_, waiters)) = &channel.viewers {
+                        Channel::answer_on(
+                            waiters,
+                            &request_id,
+                            Incoming::Conversation {
+                                frame: Frame {
+                                    identity: frame.identity,
+                                    message: FromRunner::Viewed {
+                                        request_id: request_id.clone(),
+                                        event,
+                                    },
+                                },
+                            },
+                        );
                     }
                 }
                 frame => {
@@ -1567,6 +1739,7 @@ mod tests {
             urgent,
             waiters: Default::default(),
             stops: Default::default(),
+            viewers: None,
         };
         channel
             .send(command(&binding, &row, ToRunner::ExitAck).unwrap())
@@ -1846,6 +2019,7 @@ mod tests {
             urgent,
             waiters: Default::default(),
             stops: PendingStops::default(),
+            viewers: None,
         });
         let runner = async {
             for _ in 0..2 {
@@ -1943,6 +2117,7 @@ mod tests {
             send,
             waiters: Default::default(),
             stops: PendingStops::default(),
+            viewers: None,
         };
         let runner = async {
             let (
@@ -2086,6 +2261,279 @@ mod tests {
         ));
     }
 
+    async fn viewer_agent(db: &sea_orm::DatabaseConnection, row: &tc::Model, revision_id: i64) {
+        use crate::entities::ai_agents;
+        use sea_orm::IntoActiveModel;
+
+        ai_agents::Entity::insert(
+            ai_agents::Model {
+                id: row.agent_id,
+                model_profile_id: crate::agents::tests::test_cli_model(row.workspace_id, "claude"),
+                workspace_id: row.workspace_id,
+                name: "Agent".into(),
+                avatar: None,
+                role: String::new(),
+                description: String::new(),
+                runtime: "claude".into(),
+                model: String::new(),
+                host_id: row.host_id,
+                owner_id: row.owner_id,
+                cwd: row.cwd.clone(),
+                system_prompt: String::new(),
+                permission: "on_request".into(),
+                visibility: "owner".into(),
+                state: "enabled".into(),
+                revision_id,
+                version: 1,
+                created_at: 0,
+                updated_at: 0,
+            }
+            .into_active_model(),
+        )
+        .exec(db)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn terminal_stream_expired_creator_login_stops_without_a_viewer() {
+        let (_dir, s, row, binding, identity) = setup().await;
+        viewer_agent(&s.db, &row, row.revision_id).await;
+        tc::Entity::update_many()
+            .col_expr(tc::Column::Phase, Expr::value("running"))
+            .filter(tc::Column::Id.eq(row.id))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        assert!(matches!(
+            report(
+                &s,
+                &binding,
+                &identity,
+                FromRunner::RightsCheck {
+                    challenge: "before-expiry".into(),
+                }
+            )
+            .await
+            .unwrap(),
+            Some(ToRunner::Rights {
+                verdict: RightsVerdict::Allowed,
+                ..
+            })
+        ));
+        sessions::Entity::update_many()
+            .col_expr(sessions::Column::ExpiresAt, Expr::value(1_i64))
+            .filter(sessions::Column::Id.eq(row.login_id))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        assert_eq!(
+            report(
+                &s,
+                &binding,
+                &identity,
+                FromRunner::RightsCheck {
+                    challenge: "check-without-a-viewer".into(),
+                }
+            )
+            .await
+            .unwrap(),
+            Some(ToRunner::Rights {
+                challenge: "check-without-a-viewer".into(),
+                verdict: RightsVerdict::Revoked,
+            }),
+        );
+        let stopped = tc::Entity::find_by_id(row.id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stopped.phase, "stopping");
+    }
+
+    #[tokio::test]
+    async fn terminal_stream_node_change_does_not_forward_old_input() {
+        use crate::entities::worker_ids;
+        use ferry_protocol::terminal_conversation::{ClientMessage, ViewerEvent};
+        use sea_orm::IntoActiveModel;
+
+        let Ok(url) = std::env::var("NATS_TEST_URL") else {
+            eprintln!("SKIP terminal viewer handover: NATS_TEST_URL is unset");
+            return;
+        };
+        let (dir, mut owner_state, row, _, _) = setup().await;
+        let db = owner_state.db.clone();
+        let namespace = format!("test_{}", uuid::Uuid::new_v4().simple());
+        let mut old = cluster::Cluster::connect(&url, &namespace, 1, db.clone())
+            .await
+            .unwrap();
+        let mut next = cluster::Cluster::connect(&url, &namespace, 1, db.clone())
+            .await
+            .unwrap();
+        Arc::get_mut(&mut old).unwrap().test_terminal = true;
+        Arc::get_mut(&mut next).unwrap().test_terminal = true;
+        Arc::get_mut(&mut owner_state).unwrap().cluster = Some(next.clone());
+        let browser = Arc::new(crate::state::State {
+            ids: owner_state.ids.clone(),
+            db: db.clone(),
+            data_dir: dir.path().into(),
+            instance_id: "terminal-browser-node".into(),
+            server_mode: false,
+            secure_cookie: false,
+            bind: "127.0.0.1:0".parse().unwrap(),
+            vault: crate::vault::Vault::open(dir.path(), false).unwrap(),
+            conversation_changed: Default::default(),
+            host_monitor: Default::default(),
+            geoip: Default::default(),
+            scheduler: Default::default(),
+            monitor: Default::default(),
+            cluster: Some(old.clone()),
+        });
+        for (index, instance) in [&browser.instance_id, &owner_state.instance_id]
+            .into_iter()
+            .enumerate()
+        {
+            worker_ids::Entity::insert(
+                worker_ids::Model {
+                    worker_id: (index + 1) as i64,
+                    instance_id: instance.clone(),
+                    heartbeat_at: crate::db::now(),
+                    info: Some(r#"{"terminal_v1":true}"#.into()),
+                }
+                .into_active_model(),
+            )
+            .exec(&db)
+            .await
+            .unwrap();
+        }
+        viewer_agent(&db, &row, row.revision_id).await;
+        tc::Entity::update_many()
+            .col_expr(tc::Column::Phase, Expr::value("running"))
+            .filter(tc::Column::Id.eq(row.id))
+            .exec(&db)
+            .await
+            .unwrap();
+        let host = row.host_id.to_string();
+        let workspace = row.workspace_id.into();
+        crate::lock::release(&db, &format!("runner-owner:{host}"), "owner")
+            .await
+            .unwrap();
+        let (former, revision) = old
+            .acquire_owner(&browser, &host, workspace, "former".into())
+            .await
+            .unwrap();
+        let connection_id = uuid::Uuid::new_v4().to_string();
+        let input = |fence| Operation::View {
+            actor: row.owner_id.into(),
+            login: row.login_id.into(),
+            id: row.id.into(),
+            generation: row.generation as u64,
+            fence: Some(fence),
+            connection_id: connection_id.clone(),
+            action: ViewerAction::Client {
+                message: ClientMessage::Input {
+                    generation: row.generation as u64,
+                    epoch: 1,
+                    seq: 1,
+                    text: "x".into(),
+                },
+            },
+        };
+        let waiting_input = input(10);
+        old.release(&host, revision).await;
+        crate::lock::release(&db, &format!("runner-owner:{host}"), &former.fence)
+            .await
+            .unwrap();
+        let (mut owner, revision) = next
+            .acquire_owner(&owner_state, &host, workspace, "next".into())
+            .await
+            .unwrap();
+        owner.info = Some(serde_json::from_value(serde_json::json!({
+            "supports_agent_worktree": true, "ready": true, "managed": false, "version": "fixture",
+            "terminal_v1": true, "installation_id": "install", "registration": "registration"
+        })).unwrap());
+        let revision = next.renew(&host, &owner, revision).await.unwrap();
+        hosts::Entity::update_many()
+            .col_expr(hosts::Column::TerminalFence, Expr::value(11_i64))
+            .filter(hosts::Column::Id.eq(row.host_id))
+            .exec(&db)
+            .await
+            .unwrap();
+        let (control, _control_frames) = mpsc::channel(1);
+        let (send, _frames) = mpsc::channel(1);
+        let (viewer_tx, mut viewer_rx) = mpsc::channel(1);
+        let channel = Arc::new(Channel {
+            fence: 11,
+            urgent: send.clone(),
+            send,
+            waiters: Mutex::default(),
+            stops: PendingStops::default(),
+            viewers: Some((viewer_tx, Mutex::default())),
+        });
+        let terminal = TerminalPeer::new(true);
+        *terminal.channel.lock().unwrap() = Some(channel.clone());
+        let peer = test_peer(terminal, control, Some(owner.clone()));
+        live().insert(host.clone(), peer);
+        next.coordination
+            .delete(format!("node.{}", next.node))
+            .await
+            .unwrap();
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let serving = tokio::spawn(next.clone().serve(owner_state, stopped));
+        timeout(Duration::from_secs(5), async {
+            while !next.node_alive(&next.node).await.unwrap() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let fake_runner = async {
+            while let Some((text, _)) = viewer_rx.recv().await {
+                let Outgoing::Conversation { frame, .. } = decode_page(&text).unwrap() else {
+                    panic!("missing viewer input");
+                };
+                let ToRunner::View { request_id, .. } = frame.message else {
+                    panic!("missing view");
+                };
+                Channel::answer_on(
+                    &channel.viewers.as_ref().unwrap().1,
+                    &request_id,
+                    Incoming::Conversation {
+                        frame: Frame {
+                            identity: frame.identity,
+                            message: FromRunner::Viewed {
+                                request_id: request_id.clone(),
+                                event: ViewerEvent::Idle,
+                            },
+                        },
+                    },
+                );
+            }
+        };
+        let requests = async {
+            let host = row.host_id.into();
+            let allowed = cluster::terminal_operation(&browser, workspace, host, input(11))
+                .await
+                .unwrap();
+            assert_eq!(
+                allowed.get("fence").and_then(serde_json::Value::as_u64),
+                Some(11)
+            );
+            let stale = cluster::terminal_operation(&browser, workspace, host, waiting_input)
+                .await
+                .unwrap_err();
+            assert_eq!(stale.0, axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        };
+        tokio::select! {
+            _ = fake_runner => panic!("viewer channel closed"),
+            _ = requests => {}
+        }
+        live().remove(&host);
+        stop.send(true).unwrap();
+        serving.await.unwrap().unwrap();
+        next.release(&host, revision).await;
+    }
+
     #[tokio::test]
     async fn terminal_relay_conflict_is_unavailable_for_rights() {
         use crate::entities::ai_agents;
@@ -2199,6 +2647,7 @@ mod tests {
             send,
             waiters: Default::default(),
             stops: PendingStops::default(),
+            viewers: None,
         }));
         let peer = test_peer(terminal, control, None);
         live().insert(host.to_string(), Arc::clone(&peer));
@@ -2283,7 +2732,35 @@ mod tests {
 
     #[tokio::test]
     async fn terminal_relay_retries_record_and_exit_after_lost_ack() {
+        terminal_relay_record_and_exit(false).await;
+    }
+
+    #[tokio::test]
+    async fn terminal_review_late_first_binding_stores_the_line_and_seal_after_exit() {
+        terminal_relay_record_and_exit(true).await;
+    }
+
+    async fn terminal_relay_record_and_exit(exit_first: bool) {
         let (_dir, s, row, binding, identity) = setup().await;
+        let exit = FromRunner::Exit {
+            proof: ExitProof::JobEmpty,
+            exit_code: Some(0),
+        };
+        if exit_first {
+            assert_eq!(
+                report(&s, &binding, &identity, exit.clone()).await.unwrap(),
+                Some(ToRunner::ExitAck)
+            );
+            let waiting = tc::Entity::find_by_id(row.id)
+                .one(&s.db)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                (waiting.phase.as_str(), waiting.record_state.as_str()),
+                ("ended", "waiting")
+            );
+        }
         let Some(ToRunner::RecordAck { cursor: before }) = report(
             &s,
             &binding,
@@ -2321,7 +2798,9 @@ mod tests {
         assert_eq!(store::cursor(&saved), after);
         assert_eq!(
             report(&s, &binding, &identity, line).await.unwrap(),
-            Some(ToRunner::RecordAck { cursor: after })
+            Some(ToRunner::RecordAck {
+                cursor: after.clone()
+            })
         );
         assert_eq!(
             lines::Entity::find()
@@ -2332,10 +2811,6 @@ mod tests {
             1
         );
 
-        let exit = FromRunner::Exit {
-            proof: ExitProof::JobEmpty,
-            exit_code: Some(0),
-        };
         report(&s, &binding, &identity, exit.clone()).await.unwrap();
         let ended = tc::Entity::find_by_id(row.id)
             .one(&s.db)
@@ -2347,6 +2822,29 @@ mod tests {
         assert_eq!(
             report(&s, &binding, &identity, exit).await.unwrap(),
             Some(ToRunner::ExitAck)
+        );
+        assert_eq!(
+            report(
+                &s,
+                &binding,
+                &identity,
+                FromRunner::RecordSeal {
+                    cursor: after.clone(),
+                    blocked_reason: None,
+                }
+            )
+            .await
+            .unwrap(),
+            Some(ToRunner::RecordAck { cursor: after })
+        );
+        let complete = tc::Entity::find_by_id(row.id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (complete.phase.as_str(), complete.record_state.as_str()),
+            ("ended", "complete")
         );
     }
 

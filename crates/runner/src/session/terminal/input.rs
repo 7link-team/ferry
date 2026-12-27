@@ -29,6 +29,12 @@ pub(crate) struct Check {
     sent: Instant,
 }
 
+impl Check {
+    pub(crate) fn current(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.sent) < AUTH_WINDOW
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Submit {
     Queued,
@@ -103,6 +109,41 @@ pub(crate) struct Writer {
 }
 
 impl Writer {
+    pub(crate) fn epoch(&mut self, identity: &WriterIdentity, now: Instant) -> Option<u64> {
+        self.expire(now);
+        self.lease
+            .as_ref()
+            .filter(|lease| &lease.identity == identity)
+            .map(|_| self.epoch)
+    }
+
+    pub(crate) fn disconnect(&mut self, identity: &WriterIdentity) {
+        self.release(identity, self.epoch);
+    }
+
+    pub(crate) fn prepare_for(&mut self, identity: &WriterIdentity, now: Instant) -> Option<Check> {
+        self.epoch(identity, now)?;
+        self.prepare(now)
+    }
+
+    pub(crate) fn matching_check(
+        &self,
+        identity: &WriterIdentity,
+        epoch: u64,
+        seq: u64,
+        challenge: &str,
+    ) -> Option<Check> {
+        self.check
+            .as_ref()
+            .filter(|check| {
+                &check.identity == identity
+                    && check.epoch == epoch
+                    && check.seq == seq
+                    && check.challenge == challenge
+            })
+            .cloned()
+    }
+
     pub(crate) fn acquire(
         &mut self,
         identity: WriterIdentity,
@@ -110,11 +151,11 @@ impl Writer {
         now: Instant,
     ) -> Option<u64> {
         self.expire(now);
-        if !caught_up || identity.fence == 0 || self.in_flight.is_some() {
-            return None;
-        }
         if let Some(lease) = &self.lease {
             return (lease.identity == identity).then_some(self.epoch);
+        }
+        if !caught_up || identity.fence == 0 || self.in_flight.is_some() {
+            return None;
         }
         self.epoch = self.epoch.checked_add(1)?;
         self.lease = Some(Lease {
@@ -276,10 +317,7 @@ impl Writer {
         }
         self.check = None;
         let item = self.pending.pop_front()?;
-        if !allowed
-            || !self.valid_lease(check, now)
-            || now.saturating_duration_since(check.sent) >= AUTH_WINDOW
-        {
+        if !allowed || !self.valid_lease(check, now) || !check.current(now) {
             let status = if item.written == 0 {
                 InputStatus::Rejected
             } else {

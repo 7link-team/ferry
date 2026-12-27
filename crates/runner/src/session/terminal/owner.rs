@@ -15,7 +15,8 @@ use {
         windows::JobProcess,
     },
     ferry_protocol::terminal_conversation::{
-        Frame, FromRunner, Identity, RightsVerdict, StartPermit,
+        ClientMessage, Frame, FromRunner, Identity, InputStatus, RightsVerdict, ServerMessage,
+        StartPermit, ViewerAction, ViewerEvent,
     },
     std::{
         collections::HashMap,
@@ -33,6 +34,9 @@ const ADMISSION: Duration = Duration::from_millis(500);
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 const STOP: Duration = Duration::from_secs(5);
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+const RIGHTS_REFRESH: Duration = Duration::from_millis(450);
 
 pub(crate) struct Owners {
     root: PathBuf,
@@ -249,8 +253,16 @@ struct State {
     sweep_retry: Option<(Instant, Duration)>,
     job: Option<JobProcess>,
     writer: input::Writer,
+    viewers: HashMap<String, Viewer>,
     output: Arc<Mutex<output::Output<output::Vt>>>,
     record: Option<hook::RecordSource>,
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+struct Viewer {
+    subscriber: output::Subscriber,
+    last_seen: Instant,
+    epoch: Option<u64>,
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -266,6 +278,14 @@ pub(crate) enum Status {
     Attached,
     Absent(Proof),
     Unknown,
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+enum RecordFile {
+    NoSource,
+    Pending,
+    Replaced,
+    Open(File, String, hook::RecordSource),
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -331,6 +351,7 @@ impl State {
         if id.fence > self.fence {
             self.fence = id.fence;
             self.pending = None;
+            self.viewers.clear();
             self.suspend_rights();
         }
         true
@@ -469,11 +490,12 @@ impl Owners {
                 stop_requested: false,
                 pending: None,
                 rights_check: None,
-                rights_delay: Duration::from_millis(500),
+                rights_delay: RIGHTS_REFRESH,
                 rights_until: None,
                 sweep_retry: None,
                 job: None,
                 writer: input::Writer::default(),
+                viewers: HashMap::new(),
                 output: Arc::new(Mutex::new(output::Output::new(output::Vt::new()))),
                 record: None,
             }),
@@ -546,7 +568,7 @@ impl Owners {
     }
 
     #[cfg(test)]
-    fn start(
+    pub(crate) fn start(
         &self,
         id: &Identity,
         challenge: &str,
@@ -825,7 +847,7 @@ impl Owners {
         match verdict {
             RightsVerdict::Allowed if Instant::now() < until => {
                 state.rights_until = Some(until);
-                state.rights_delay = Duration::from_millis(500);
+                state.rights_delay = RIGHTS_REFRESH;
             }
             RightsVerdict::Revoked if Instant::now() < until => return state.stop().map(Some),
             _ => {
@@ -933,6 +955,20 @@ impl Owners {
                     && state.job.is_none()
                     && matches!(state.journal.stage(), Stage::Stopping { .. }));
             if !exited && (state.status() != Status::Attached || !state.rights_current()) {
+                let needs_binding = state.record.is_some()
+                    && matches!(
+                        state.journal.stage(),
+                        Stage::Stopping {
+                            pid: Some(_),
+                            file_key: None
+                        }
+                    );
+                drop(state);
+                if needs_binding {
+                    // Pin the verified identity while exit proof is pending.
+                    // Publishing the record still waits for rights or proof.
+                    self.record_file(id)?;
+                }
                 return Ok(None);
             }
             (state.journal.binding().clone(), exited, confirmed)
@@ -950,16 +986,18 @@ impl Owners {
                 }
             })
         };
-        let (file, file_key, source) = match self.record_file(id) {
-            Ok(Some(record)) => record,
-            Ok(None) if confirmed && exited => {
+        let (file, file_key, source) = match self.record_file(id)? {
+            RecordFile::Open(file, key, source) => (file, key, source),
+            RecordFile::NoSource if confirmed && exited => {
                 return Ok(self
                     .seal_without_file(id, authoritative.clone())?
                     .or_else(unverified));
             }
-            Ok(None) if exited => return self.seal_without_file(id, authoritative.clone()),
-            Ok(None) => return Ok(None),
-            Err(_) => return Ok(fault(Fault::ReplacedFile)),
+            RecordFile::NoSource if exited => {
+                return self.seal_without_file(id, authoritative.clone());
+            }
+            RecordFile::Pending | RecordFile::NoSource => return Ok(None),
+            RecordFile::Replaced => return Ok(fault(Fault::ReplacedFile)),
         };
         if authoritative.file_key.is_none() {
             return Ok(Some(FromRunner::Bound { file_key }));
@@ -988,18 +1026,15 @@ impl Owners {
 
     /// The file may first appear after the hook was acknowledged. Open it by
     /// its verified handle and bind its identity before returning it.
-    pub(crate) fn record_file(
-        &self,
-        id: &Identity,
-    ) -> Result<Option<(File, String, hook::RecordSource)>> {
+    fn record_file(&self, id: &Identity) -> Result<RecordFile> {
         let _gate = self.gate.try_read()?;
         let Some(lane) = self.find(id)? else {
-            return Ok(None);
+            return Ok(RecordFile::Pending);
         };
         let (source, recovery) = {
             let mut state = lock(&lane.state)?;
             if !state.accept(id) {
-                return Ok(None);
+                return Ok(RecordFile::Pending);
             }
             if let Some(source) = state.record.clone() {
                 (Some(source), None)
@@ -1014,24 +1049,30 @@ impl Owners {
                         file_key: Some(file_key),
                         ..
                     } => file_key,
-                    _ => return Ok(None),
+                    _ => return Ok(RecordFile::NoSource),
                 };
                 (None, Some((state.journal.binding().clone(), key.clone())))
             }
         };
         let source = match (source, recovery) {
             (Some(source), _) => source,
-            (_, Some((binding, key))) => hook::RecordSource::recover(&binding, &key)?,
+            (_, Some((binding, key))) => match hook::RecordSource::recover(&binding, &key) {
+                Ok(source) => source,
+                Err(_) => return Ok(RecordFile::Replaced),
+            },
             _ => unreachable!(),
         };
-        let opened = source.open()?;
+        let opened = match source.open() {
+            Ok(opened) => opened,
+            Err(_) => return Ok(RecordFile::Replaced),
+        };
         let mut state = lock(&lane.state)?;
         if state.fence != id.fence {
-            return Ok(None);
+            return Ok(RecordFile::Pending);
         }
         let Some((file, key)) = opened else {
-            ensure!(
-                !matches!(
+            return Ok(
+                if matches!(
                     state.journal.stage(),
                     Stage::Bound { .. }
                         | Stage::Stopping {
@@ -1042,13 +1083,14 @@ impl Owners {
                             file_key: Some(_),
                             ..
                         }
-                ),
-                "terminal record disappeared"
+                ) {
+                    RecordFile::Replaced
+                } else {
+                    RecordFile::Pending
+                },
             );
-            return Ok(None);
         };
         match state.journal.stage() {
-            Stage::Created { .. } => state.journal.bound(key.clone())?,
             Stage::Bound { file_key, .. }
             | Stage::Stopping {
                 file_key: Some(file_key),
@@ -1057,13 +1099,17 @@ impl Owners {
             | Stage::Proven {
                 file_key: Some(file_key),
                 ..
-            } => ensure!(file_key == &key, "terminal record file identity changed"),
-            _ => anyhow::bail!("terminal record binding is unproven"),
+            } => {
+                if file_key != &key {
+                    return Ok(RecordFile::Replaced);
+                }
+            }
+            _ => state.journal.bound(key.clone())?,
         }
         if state.record.is_none() {
             state.record = Some(source.clone());
         }
-        Ok(Some((file, key, source)))
+        Ok(RecordFile::Open(file, key, source))
     }
 
     /// Seal an absent or unverifiable archive only after durable exit evidence.
@@ -1123,6 +1169,215 @@ impl Owners {
         }))
     }
 
+    pub(super) fn view(
+        &self,
+        id: &Identity,
+        connection: String,
+        action: ViewerAction,
+    ) -> Result<ViewerEvent> {
+        let _gate = self.gate.try_read()?;
+        let Some(lane) = self.find(id)? else {
+            return Ok(ViewerEvent::Closed);
+        };
+        let Ok(mut state) = lane.state.try_lock() else {
+            return Ok(ViewerEvent::Closed);
+        };
+        if !self.current_channel(id.fence) || !state.accept(id) {
+            return Ok(ViewerEvent::Closed);
+        }
+        let writer_id = input::WriterIdentity {
+            connection: connection.clone(),
+            fence: id.fence,
+        };
+        if matches!(action, ViewerAction::Detach) {
+            state.viewers.remove(&connection);
+            state.writer.disconnect(&writer_id);
+            return Ok(ViewerEvent::Idle);
+        }
+        if state.status() != Status::Attached || !state.rights_current() {
+            return Ok(ViewerEvent::Closed);
+        }
+        let now = Instant::now();
+        let generation = id.generation;
+        let page = |message| ViewerEvent::Page { message };
+        let input_result = |epoch, seq, status| {
+            page(ServerMessage::InputResult {
+                generation,
+                epoch,
+                seq,
+                status,
+            })
+        };
+        let State {
+            viewers,
+            writer,
+            output,
+            ..
+        } = &mut *state;
+        viewers.retain(|_, viewer| now.duration_since(viewer.last_seen) < Duration::from_secs(5));
+        if let ViewerAction::Client {
+            message:
+                ClientMessage::Subscribe {
+                    generation: requested,
+                    after,
+                },
+        } = action
+        {
+            if generation != requested
+                || (!viewers.contains_key(&connection) && viewers.len() >= 32)
+            {
+                return Ok(ViewerEvent::Closed);
+            }
+            writer.disconnect(&writer_id);
+            viewers.insert(
+                connection,
+                Viewer {
+                    subscriber: output::Subscriber::new(after, now),
+                    last_seen: now,
+                    epoch: None,
+                },
+            );
+            return Ok(page(ServerMessage::WriterState {
+                generation,
+                epoch: None,
+            }));
+        }
+        let Some(viewer) = viewers.get_mut(&connection) else {
+            return Ok(ViewerEvent::Closed);
+        };
+        viewer.last_seen = now;
+        match action {
+            ViewerAction::Client { message } if message.generation() == generation => {
+                let result = match message {
+                    ClientMessage::Ack { seq, .. } => {
+                        viewer.subscriber.ack(seq, now);
+                        ViewerEvent::Idle
+                    }
+                    ClientMessage::Acquire { .. } => {
+                        let Ok(out) = output.try_lock() else {
+                            return Ok(ViewerEvent::Idle);
+                        };
+                        viewer.epoch = writer.acquire(
+                            writer_id,
+                            viewer.subscriber.caught_up(out.sequence()),
+                            now,
+                        );
+                        page(ServerMessage::WriterState {
+                            generation,
+                            epoch: viewer.epoch,
+                        })
+                    }
+                    ClientMessage::Renew { epoch, .. } => {
+                        viewer.epoch = writer.renew(&writer_id, epoch, now).then_some(epoch);
+                        page(ServerMessage::WriterState {
+                            generation,
+                            epoch: viewer.epoch,
+                        })
+                    }
+                    ClientMessage::Release { epoch, .. } => {
+                        writer.release(&writer_id, epoch);
+                        viewer.epoch = writer.epoch(&writer_id, now);
+                        page(ServerMessage::WriterState {
+                            generation,
+                            epoch: viewer.epoch,
+                        })
+                    }
+                    ClientMessage::Input {
+                        epoch, seq, text, ..
+                    } => match writer.enqueue(&writer_id, epoch, seq, &text, now) {
+                        input::Submit::Queued => ViewerEvent::Idle,
+                        input::Submit::Result(status) => input_result(epoch, seq, status),
+                    },
+                    ClientMessage::Resize {
+                        epoch,
+                        seq,
+                        cols,
+                        rows,
+                        ..
+                    } => match writer.enqueue_resize(&writer_id, epoch, seq, cols, rows, now) {
+                        input::Submit::Queued => ViewerEvent::Idle,
+                        input::Submit::Result(status) => input_result(epoch, seq, status),
+                    },
+                    ClientMessage::Subscribe { .. } => unreachable!(),
+                };
+                Ok(result)
+            }
+            ViewerAction::Permit {
+                epoch,
+                seq,
+                challenge,
+            } => {
+                let Some(check) = writer.matching_check(&writer_id, epoch, seq, &challenge) else {
+                    return Ok(input_result(epoch, seq, InputStatus::Unknown));
+                };
+                drop(state);
+                Ok(self
+                    .authorize_input(id, &check, true)?
+                    .map_or(ViewerEvent::Idle, |status| input_result(epoch, seq, status)))
+            }
+            ViewerAction::Poll => {
+                let epoch = writer.epoch(&writer_id, now);
+                if epoch != viewer.epoch {
+                    viewer.epoch = epoch;
+                    return Ok(page(ServerMessage::WriterState { generation, epoch }));
+                }
+                if let Some(check) = writer.prepare_for(&writer_id, now) {
+                    return Ok(ViewerEvent::Check {
+                        epoch: check.epoch,
+                        seq: check.seq,
+                        challenge: check.challenge,
+                    });
+                }
+                let Ok(mut output) = output.try_lock() else {
+                    return Ok(ViewerEvent::Idle);
+                };
+                let delivery = output.next(&mut viewer.subscriber, now);
+                let event = match delivery {
+                    Ok(None) => ViewerEvent::Idle,
+                    Ok(Some(output::Delivery::Gap { seq })) => {
+                        page(ServerMessage::Gap { generation, seq })
+                    }
+                    Ok(Some(output::Delivery::Snapshot {
+                        seq,
+                        part,
+                        parts,
+                        bytes,
+                    })) => page(ServerMessage::Snapshot {
+                        generation,
+                        seq,
+                        part,
+                        parts,
+                        bytes,
+                    }),
+                    Ok(Some(output::Delivery::Frame {
+                        seq,
+                        data: output::Data::Bytes(bytes),
+                    })) => page(ServerMessage::Output {
+                        generation,
+                        seq,
+                        bytes: bytes.to_vec(),
+                    }),
+                    Ok(Some(output::Delivery::Frame {
+                        seq,
+                        data: output::Data::Resize { cols, rows },
+                    })) => page(ServerMessage::Resize {
+                        generation,
+                        seq,
+                        cols,
+                        rows,
+                    }),
+                    Err(_) => {
+                        viewers.remove(&connection);
+                        writer.disconnect(&writer_id);
+                        ViewerEvent::Closed
+                    }
+                };
+                Ok(event)
+            }
+            _ => Ok(ViewerEvent::Closed),
+        }
+    }
+
     pub(crate) fn with_writer<T>(
         &self,
         id: &Identity,
@@ -1152,14 +1407,17 @@ impl Owners {
             return Ok(None);
         };
         let mut state = lock(&lane.state)?;
-        if check.identity.fence != id.fence
+        if !self.current_channel(id.fence)
+            || check.identity.fence != id.fence
             || !state.accept(id)
             || state.status() != Status::Attached
             || !state.rights_current()
         {
             return Ok(None);
         }
-        let stdin = state.job.as_ref().and_then(JobProcess::input).cloned();
+        let job = state.job.as_ref().expect("attached terminal Job");
+        let stdin = job.input().cloned();
+        let stopping = job.stopping();
         let Some(authorization) =
             state
                 .writer
@@ -1172,7 +1430,14 @@ impl Owners {
             input::Authorization::Apply(input::Operation::Resize { cols, rows }) => {
                 let job = state.job.as_ref().expect("attached terminal Job");
                 let result = (|| {
-                    let mut output = lock(&state.output)?;
+                    let mut output = state
+                        .output
+                        .try_lock()
+                        .map_err(|_| anyhow::anyhow!("terminal output is busy"))?;
+                    ensure!(
+                        self.current_channel(id.fence) && check.current(Instant::now()),
+                        "terminal input authorization expired"
+                    );
                     job.resize(cols, rows)?;
                     output.resize(cols, rows)
                 })();
@@ -1188,7 +1453,17 @@ impl Owners {
                 let result = stdin
                     .try_lock()
                     .map_err(|_| std::io::Error::other("terminal input is busy"))
-                    .and_then(|mut input| input.write(&bytes));
+                    .and_then(|mut input| {
+                        if stopping.load(Ordering::Acquire)
+                            || !self.current_channel(id.fence)
+                            || !check.current(Instant::now())
+                        {
+                            return Err(std::io::Error::other(
+                                "terminal input authorization expired",
+                            ));
+                        }
+                        input.write(&bytes)
+                    });
                 self.settle_input(id, check, result)
             }
         }
@@ -1830,6 +2105,222 @@ mod tests {
             owners.inventory(&id, &binding).unwrap(),
             Status::Absent(Proof::NeverStarted)
         );
+    }
+
+    #[test]
+    fn terminal_stream_viewer_ack_gap_snapshot_writer_and_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = Owners::new(dir.path());
+        let binding = binding();
+        let id = identity(&binding);
+        let generation = id.generation;
+        assert!(owner.open_channel(id.fence));
+        let challenge = owner.reserve(&id, binding.clone()).unwrap().unwrap();
+        let (cmd, cwd) = super::super::windows::test_cmd();
+        assert_eq!(
+            owner
+                .start(
+                    &id,
+                    &challenge.nonce,
+                    &permit(&binding),
+                    || Ok(()),
+                    |binding| {
+                        JobProcess::spawn(
+                            binding.key.clone(),
+                            &cmd,
+                            &["/D".into(), "/K".into()],
+                            &cwd,
+                            |_| {},
+                        )
+                    }
+                )
+                .unwrap(),
+            Status::Attached
+        );
+
+        let lane = owner.find(&id).unwrap().unwrap();
+        lane.state.lock().unwrap().rights_until = Some(Instant::now() + Duration::from_secs(30));
+        assert!(owner.reserve(&id, binding.clone()).unwrap().is_none());
+        assert_eq!(
+            owner
+                .start(
+                    &id,
+                    &challenge.nonce,
+                    &permit(&binding),
+                    || Ok(()),
+                    |_| {
+                        panic!("duplicate Start reached process creation");
+                    }
+                )
+                .unwrap(),
+            Status::Attached
+        );
+        let fast = "fast";
+        let slow = "slow";
+        let action = |viewer: &str, action| owner.view(&id, viewer.into(), action).unwrap();
+        let client = |viewer, message| action(viewer, ViewerAction::Client { message });
+        let page = |message| ViewerEvent::Page { message };
+        for viewer in [fast, slow] {
+            assert_eq!(
+                client(
+                    viewer,
+                    ClientMessage::Subscribe {
+                        generation,
+                        after: Some(0)
+                    }
+                ),
+                page(ServerMessage::WriterState {
+                    generation,
+                    epoch: None
+                })
+            );
+        }
+        let output = Arc::clone(&lane.state.lock().unwrap().output);
+        for seq in 1..=2 {
+            output.lock().unwrap().advance(b"x").unwrap();
+            assert!(matches!(action(fast, ViewerAction::Poll),
+                ViewerEvent::Page { message: ServerMessage::Output { seq: seen, .. } } if seen == seq));
+            client(fast, ClientMessage::Ack { generation, seq });
+            if seq == 1 {
+                assert!(matches!(
+                    action(slow, ViewerAction::Poll),
+                    ViewerEvent::Page {
+                        message: ServerMessage::Output { seq: 1, .. }
+                    }
+                ));
+            }
+        }
+        // A lost application ACK does not let a poll or an ACK for a later
+        // sequence advance this viewer, and does not block the fast viewer.
+        client(slow, ClientMessage::Ack { generation, seq: 2 });
+        assert_eq!(action(slow, ViewerAction::Poll), ViewerEvent::Idle);
+        let ViewerEvent::Page {
+            message:
+                ServerMessage::WriterState {
+                    epoch: Some(first), ..
+                },
+        } = client(fast, ClientMessage::Acquire { generation })
+        else {
+            panic!("caught-up viewer must be able to write");
+        };
+        assert_eq!(
+            client(slow, ClientMessage::Acquire { generation }),
+            page(ServerMessage::WriterState {
+                generation,
+                epoch: None
+            })
+        );
+        assert_eq!(
+            client(
+                fast,
+                ClientMessage::Input {
+                    generation,
+                    epoch: first,
+                    seq: 1,
+                    text: "x".repeat(4097)
+                }
+            ),
+            page(ServerMessage::InputResult {
+                generation,
+                epoch: first,
+                seq: 1,
+                status: InputStatus::Rejected
+            })
+        );
+        assert_eq!(action(fast, ViewerAction::Poll), ViewerEvent::Idle);
+        assert_eq!(action(fast, ViewerAction::Detach), ViewerEvent::Idle);
+        client(slow, ClientMessage::Ack { generation, seq: 1 });
+        assert!(matches!(
+            action(slow, ViewerAction::Poll),
+            ViewerEvent::Page {
+                message: ServerMessage::Output { seq: 2, .. }
+            }
+        ));
+        client(slow, ClientMessage::Ack { generation, seq: 2 });
+        let ViewerEvent::Page {
+            message:
+                ServerMessage::WriterState {
+                    epoch: Some(second),
+                    ..
+                },
+        } = client(slow, ClientMessage::Acquire { generation })
+        else {
+            panic!("disconnect must allow the other viewer to take over");
+        };
+        assert!(second > first);
+        assert_eq!(
+            client(
+                slow,
+                ClientMessage::Input {
+                    generation,
+                    epoch: first,
+                    seq: 2,
+                    text: "x".into()
+                }
+            ),
+            page(ServerMessage::InputResult {
+                generation,
+                epoch: first,
+                seq: 2,
+                status: InputStatus::Unknown
+            })
+        );
+
+        // Build a real VT snapshot larger than a viewer's wire budget.
+        let seq = {
+            let mut out = output.lock().unwrap();
+            for _ in 0..4097 {
+                out.advance(b"x").unwrap();
+            }
+            out.resize(300, 120).unwrap();
+            out.advance(b"\x1b[H").unwrap();
+            let cells = "\x1b[38;2;255;0;0mX\x1b[38;2;0;255;0mY".repeat(17_850);
+            out.advance(cells.as_bytes()).unwrap();
+            out.sequence()
+        };
+        assert_eq!(
+            action(slow, ViewerAction::Poll),
+            page(ServerMessage::Gap { generation, seq })
+        );
+        let mut received = 0;
+        for expected in 0.. {
+            let ViewerEvent::Page { message } = action(slow, ViewerAction::Poll) else {
+                panic!("expected snapshot part")
+            };
+            assert!(
+                ferry_protocol::terminal_conversation::encode_page(&message)
+                    .unwrap()
+                    .len()
+                    <= 256 * 1024
+            );
+            let ServerMessage::Snapshot {
+                seq: seen,
+                part,
+                parts,
+                bytes,
+                ..
+            } = message
+            else {
+                panic!("expected snapshot part")
+            };
+            assert_eq!((seen, part), (seq, expected));
+            received += bytes.len();
+            if part + 1 == parts {
+                break;
+            }
+        }
+        assert!(received > 256 * 1024);
+        client(slow, ClientMessage::Ack { generation, seq });
+        assert_eq!(action(slow, ViewerAction::Poll), ViewerEvent::Idle);
+
+        let mut old = id.clone();
+        old.generation -= 1;
+        assert_eq!(owner.stop(&old).unwrap(), Status::Unknown);
+        assert_eq!(owner.attach(&id).unwrap(), Status::Attached);
+        assert!(matches!(
+            owner.stop(&id).unwrap(),
+            Status::Absent(Proof::JobEmpty { .. })
+        ));
     }
 
     #[test]

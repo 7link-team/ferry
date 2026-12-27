@@ -328,6 +328,7 @@ pub(crate) async fn run(
     let (control, mut controls) = mpsc::channel::<Out>(32);
     let (priority, mut priorities) = mpsc::channel::<Out>(16);
     let (record, mut records) = mpsc::channel::<String>(1);
+    let (viewer, mut viewer_frames) = mpsc::channel::<Out>(4);
     let writer = async move {
         let mut pending: Option<(String, usize)> = None;
         loop {
@@ -335,7 +336,10 @@ pub(crate) async fn run(
                 biased;
                 Some(frame) = priorities.recv() => encode_page(&frame)?,
                 Some(frame) = controls.recv() => encode_page(&frame)?,
-                _ = std::future::ready(()), if pending.is_some() => {
+                text = async {
+                    tokio::select! {
+                        Some(frame) = viewer_frames.recv() => encode_page(&frame).map(Some),
+                        _ = std::future::ready(()), if pending.is_some() => {
                     let (record, offset) = pending.as_mut().expect("record in progress");
                     let mut end = (*offset + MAX_CHUNK_BYTES).min(record.len());
                     while !record.is_char_boundary(end) {
@@ -347,13 +351,18 @@ pub(crate) async fn run(
                     })?;
                     *offset = end;
                     if last { pending = None; }
-                    text
-                }
-                Some(text) = records.recv(), if pending.is_none() => {
-                    pending = Some((text, 0));
-                    continue;
-                }
-                else => return Ok::<_, anyhow::Error>(()),
+                            Ok(Some(text))
+                        }
+                        Some(text) = records.recv(), if pending.is_none() => {
+                            pending = Some((text, 0));
+                            Ok(None)
+                        }
+                        else => Ok(None),
+                    }
+                } => match text? {
+                    Some(text) => text,
+                    None => continue,
+                },
             };
             timeout(REQUEST_TIME, sink.send(Message::Text(text.into()))).await??;
         }
@@ -362,6 +371,7 @@ pub(crate) async fn run(
     let mut lanes = HashMap::<i64, Lane>::new();
     let mut claims = HashMap::<String, ClaimReply>::new();
     let mut jobs = tokio::task::JoinSet::<Result<()>>::new();
+    let mut viewers = tokio::task::JoinSet::new();
     let mut record_jobs = tokio::task::JoinSet::new();
     let mut stops = tokio::task::JoinSet::<(i64, Retry, bool)>::new();
     let mut stop_after = 0;
@@ -374,6 +384,7 @@ pub(crate) async fn run(
         tokio::select! {
             result = &mut writer => return result,
             Some(_) = jobs.join_next(), if !jobs.is_empty() => {}
+            Some(_) = viewers.join_next(), if !viewers.is_empty() => {}
             Some(done) = stops.join_next(), if !stops.is_empty() => {
                 if let Ok((id, mut retry, initiated)) = done
                     && let Some(lane) = lanes.get_mut(&id)
@@ -431,6 +442,20 @@ pub(crate) async fn run(
                     }
                     In::Conversation { frame: Frame { identity: id, message }, reservation: r, record_cursor } => {
                         ensure!(id.fence == fence && id.installation_id == installation, "wrong terminal channel identity");
+                        if let ToRunner::View { request_id, connection_id, action } = message {
+                            ensure!(r.is_none() && record_cursor.is_none()
+                                && Uuid::parse_str(&request_id).is_ok()
+                                && Uuid::parse_str(&connection_id).is_ok(), "invalid terminal viewer request");
+                            if viewers.len() < 8 && let Ok(reply) = viewer.clone().try_reserve_owned() {
+                                let owners = Arc::clone(&owners);
+                                viewers.spawn_blocking(move || {
+                                    let event = owners.view(&id, connection_id, action)
+                                        .unwrap_or(ferry_protocol::terminal_conversation::ViewerEvent::Closed);
+                                    reply.send(conversation(id, FromRunner::Viewed { request_id, event }));
+                                });
+                            }
+                            continue;
+                        }
                         let mut binding = None;
                         if let Some(r) = r {
                             let next = reservation(r, &id, &deployment, host);

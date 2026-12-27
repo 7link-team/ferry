@@ -602,7 +602,15 @@ mod windows {
         }
 
         #[tokio::test]
-        async fn terminal_hook_job_peer_sends_payload_and_receives_ack() {
+        async fn terminal_review_verified_hook_record_appears_after_job_exit() {
+            use crate::session::terminal::{
+                journal::{Journal, Proof, Stage, tests::binding},
+                owner::{Owners, Status},
+            };
+            use ferry_protocol::terminal_conversation::{
+                Cursor, FromRunner, Identity, StartPermit,
+            };
+
             let dir = tempfile::tempdir().unwrap();
             let cwd = std::fs::canonicalize(dir.path()).unwrap();
             let root = cwd.join("projects");
@@ -634,46 +642,126 @@ mod windows {
                 binding: None,
                 model: None,
             };
-            let key = crate::session::terminal::journal::Key {
-                deployment_id: "fixture".into(),
-                installation_id: "fixture".into(),
-                host_id: 1,
-                conversation_id: 1,
-                generation: 1,
+            let mut binding = binding();
+            binding.cwd = cwd.to_str().unwrap().into();
+            let id = Identity {
+                installation_id: binding.key.installation_id.clone(),
+                conversation_id: binding.key.conversation_id,
+                generation: binding.key.generation,
+                request_id: binding.request_id.clone(),
+                fence: 1,
             };
-            let mut job = JobProcess::spawn(
-                key,
-                &launch.executable,
-                &[
-                    "--ignored".into(),
-                    "--exact".into(),
-                    format!(
-                        "{}::session_start_fixture",
-                        module_path!().split_once("::").unwrap().1
-                    )
-                    .into(),
-                ],
-                &cwd,
-                |_| {},
-            )
-            .unwrap();
-            let request = Listener { pipe, nonce }.receive().await.unwrap();
-            assert!(
-                request
-                    .verify(&launch, &job)
-                    .unwrap()
-                    .open()
-                    .unwrap()
-                    .is_none()
-            );
-            request.acknowledge().await.unwrap();
-            assert!(job.root_exited(Duration::from_secs(5)).unwrap());
-            assert!(cwd.join("hook-ack").is_file());
+            let owner = Owners::new(dir.path());
+            assert!(owner.open_channel(id.fence));
+            let challenge = owner.reserve(&id, binding.clone()).unwrap().unwrap();
+            let permit = StartPermit {
+                native_id: binding.native_id.clone(),
+                cwd: binding.cwd.clone(),
+                request_hash: binding.request_hash.clone(),
+                workspace_id: binding.workspace_id,
+                owner_id: binding.owner_id,
+                login_id: binding.login_id,
+                agent_id: binding.agent_id,
+                revision_id: binding.revision_id,
+                model: None,
+                sql_now_ms: 1000,
+                deadline_ms: 2000,
+            };
+            let args = [
+                "--ignored".into(),
+                "--exact".into(),
+                format!(
+                    "{}::session_start_fixture",
+                    module_path!().split_once("::").unwrap().1
+                )
+                .into(),
+            ];
             assert_eq!(
-                job.stop_and_drain(Duration::from_secs(5))
-                    .unwrap()
-                    .exit_code(),
-                0
+                owner
+                    .start(
+                        &id,
+                        &challenge.nonce,
+                        &permit,
+                        || Ok(()),
+                        |binding| {
+                            JobProcess::spawn(
+                                binding.key.clone(),
+                                &launch.executable,
+                                &args,
+                                &cwd,
+                                |_| {},
+                            )
+                        }
+                    )
+                    .unwrap(),
+                Status::Attached,
+            );
+            let path = &fixture.payload.transcript_path;
+            assert!(!path.exists());
+            let request = Listener { pipe, nonce }.receive().await.unwrap();
+            owner.bind_hook(&id, &launch, &request).unwrap();
+            request.acknowledge().await.unwrap();
+            let until = std::time::Instant::now() + Duration::from_secs(5);
+            while !cwd.join("hook-ack").is_file() && std::time::Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(cwd.join("hook-ack").is_file());
+            let Status::Absent(proof) = owner.stop(&id).unwrap() else {
+                panic!("expected durable exit proof");
+            };
+            assert!(matches!(proof, Proof::JobEmpty { .. }));
+            let mut cursor = Cursor {
+                file_key: None,
+                offset: 0,
+                prefix_hash: None,
+            };
+            let mut reader = None;
+            assert_eq!(owner.record_tick(&id, &cursor, &mut reader).unwrap(), None);
+            let line = format!(
+                "{}\n",
+                serde_json::json!({
+                    "type": "user", "sessionId": native,
+                    "uuid": "00000000-0000-4000-8000-000000000002", "parentUuid": null,
+                    "cwd": binding.cwd, "message": { "role": "user", "content": "late record" }
+                })
+            );
+            std::fs::write(path, &line).unwrap();
+            let receipt_path = dir
+                .path()
+                .join("terminal-conversations")
+                .join(format!("{}.json", id.conversation_id));
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+            let existing = OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .open(&receipt_path)
+                .unwrap();
+            assert!(owner.record_tick(&id, &cursor, &mut reader).is_err());
+            drop(existing);
+            let Some(FromRunner::Bound { file_key }) =
+                owner.record_tick(&id, &cursor, &mut reader).unwrap()
+            else {
+                panic!("expected first binding after exit");
+            };
+            let receipt = Journal::open(&receipt_path, &binding.key).unwrap();
+            assert!(matches!(receipt.stage(), Stage::Proven {
+                proof: stored, file_key: Some(key), ..
+            } if stored == &proof && key == &file_key));
+            cursor.file_key = Some(file_key);
+            let Some(FromRunner::RecordLine { after, blocks, .. }) =
+                owner.record_tick(&id, &cursor, &mut reader).unwrap()
+            else {
+                panic!("expected the late line");
+            };
+            assert_eq!(after.offset, line.len() as u64);
+            assert_eq!(blocks[0].body, "late record");
+            assert_eq!(
+                owner.record_tick(&id, &after, &mut reader).unwrap(),
+                Some(FromRunner::RecordSeal {
+                    cursor: after,
+                    blocked_reason: None
+                }),
             );
         }
 

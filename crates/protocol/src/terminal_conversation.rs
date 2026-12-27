@@ -221,6 +221,11 @@ pub enum ToRunner {
         challenge: String,
         allowed: bool,
     },
+    View {
+        request_id: String,
+        connection_id: String,
+        action: ViewerAction,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -330,6 +335,10 @@ pub enum FromRunner {
         seq: u64,
         status: InputStatus,
     },
+    Viewed {
+        request_id: String,
+        event: ViewerEvent,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -366,6 +375,57 @@ pub enum ClientMessage {
         seq: u64,
         cols: u16,
         rows: u16,
+    },
+}
+
+impl ClientMessage {
+    pub fn generation(&self) -> u64 {
+        match *self {
+            Self::Subscribe { generation, .. }
+            | Self::Ack { generation, .. }
+            | Self::Acquire { generation }
+            | Self::Renew { generation, .. }
+            | Self::Release { generation, .. }
+            | Self::Input { generation, .. }
+            | Self::Resize { generation, .. } => generation,
+        }
+    }
+
+    pub fn writes(&self) -> bool {
+        matches!(
+            self,
+            Self::Acquire { .. } | Self::Renew { .. } | Self::Input { .. } | Self::Resize { .. }
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ViewerAction {
+    Client {
+        message: ClientMessage,
+    },
+    Poll,
+    Detach,
+    Permit {
+        epoch: u64,
+        seq: u64,
+        challenge: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ViewerEvent {
+    Idle,
+    Closed,
+    Page {
+        message: ServerMessage,
+    },
+    Check {
+        epoch: u64,
+        seq: u64,
+        challenge: String,
     },
 }
 
@@ -471,6 +531,18 @@ impl Message for ToRunner {
             }
             Self::Input { text, .. } => input(text),
             Self::Resize { cols, rows, .. } => dimensions(*cols, *rows),
+            Self::View {
+                request_id,
+                connection_id,
+                action,
+            } => {
+                channel_request(request_id)?;
+                channel_request(connection_id)?;
+                if let ViewerAction::Permit { challenge, .. } = action {
+                    channel_request(challenge)?;
+                }
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
@@ -483,6 +555,14 @@ impl Message for FromRunner {
                 channel_request(request_id)
             }
             Self::AttachResult { connection_id, .. } => channel_request(connection_id),
+            Self::Viewed { request_id, event } => {
+                channel_request(request_id)?;
+                match event {
+                    ViewerEvent::Page { message } => message.validate(),
+                    ViewerEvent::Check { challenge, .. } => channel_request(challenge),
+                    _ => Ok(()),
+                }
+            }
             Self::RecordLine { blocks, .. } => {
                 ensure!(
                     blocks.len() <= MAX_RECORD_BLOCKS

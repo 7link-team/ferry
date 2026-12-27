@@ -105,6 +105,8 @@ pub struct Cluster {
     db: sea_orm::DatabaseConnection,
     /// When this node last renewed each collected host's ownership.
     renewed: Arc<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>>,
+    #[cfg(test)]
+    pub(crate) test_terminal: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -590,6 +592,8 @@ impl Cluster {
             node: uuid::Uuid::new_v4().simple().to_string(),
             db,
             renewed: Default::default(),
+            #[cfg(test)]
+            test_terminal: false,
         });
         cluster
             .coordination
@@ -1011,7 +1015,7 @@ impl Cluster {
                 owner_fence,
                 operation,
             } => {
-                if !crate::terminal_conversations::TERMINAL_V1
+                if !terminal_enabled(s)
                     || !servers_advertise_terminal(s).await?
                     || !self.owner(&host.to_string()).await?.is_some_and(|owner| {
                         owner.node == self.node
@@ -1487,9 +1491,7 @@ pub(crate) async fn terminal_operation(
     host: Id,
     operation: crate::hosts::runner::TerminalOperation,
 ) -> Result<Value> {
-    if !crate::terminal_conversations::TERMINAL_V1
-        || !target_advertises_terminal(s, workspace, host).await?
-    {
+    if !terminal_enabled(s) || !target_advertises_terminal(s, workspace, host).await? {
         return Err(unavailable());
     }
     let Some(cluster) = &s.cluster else {
@@ -1513,6 +1515,18 @@ pub(crate) async fn terminal_operation(
             },
         )
         .await
+}
+
+pub(crate) fn terminal_enabled(_s: &AppState) -> bool {
+    #[cfg(test)]
+    if _s
+        .cluster
+        .as_ref()
+        .is_some_and(|cluster| cluster.test_terminal)
+    {
+        return true;
+    }
+    crate::terminal_conversations::TERMINAL_V1
 }
 
 /// Hold the current Runner ownership row through a terminal transaction.

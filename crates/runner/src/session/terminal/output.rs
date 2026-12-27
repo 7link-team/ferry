@@ -20,7 +20,7 @@ const WIRE_CHUNK: usize = (SUBSCRIBER_BYTES - FRAME_OVERHEAD) / 4;
 
 pub(crate) trait TerminalState {
     /// Only the live ingestion path calls this method. Its replies go to the PTY.
-    fn advance(&mut self, bytes: &[u8]) -> Vec<Vec<u8>>;
+    fn advance(&mut self, bytes: &[u8], visible: &mut Vec<u8>) -> Vec<Vec<u8>>;
     fn resize(&mut self, cols: u16, rows: u16);
     /// The same parser supplies both screens, cursor and mode state.
     fn snapshot(&self) -> Vec<u8>;
@@ -28,7 +28,7 @@ pub(crate) trait TerminalState {
 
 pub(crate) struct Vt {
     parser: vt100::Parser<Queries>,
-    tail: [u8; 3],
+    pending: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -72,27 +72,43 @@ impl Vt {
                 0,
                 Queries::default(),
             ),
-            tail: [0; 3],
+            pending: Vec::with_capacity(3),
         }
     }
 }
 
 impl TerminalState for Vt {
-    fn advance(&mut self, bytes: &[u8]) -> Vec<Vec<u8>> {
+    fn advance(&mut self, bytes: &[u8], visible: &mut Vec<u8>) -> Vec<Vec<u8>> {
         let mut start = 0;
         for (index, byte) in bytes.iter().copied().enumerate() {
-            let exact = match (self.tail, byte) {
-                ([0x1b, b'[', b'6'], b'n') => Some('n'),
-                ([_, 0x1b, b'['], b'c') => Some('c'),
+            let exact = match (self.pending.as_slice(), byte) {
+                (b"\x1b[6", b'n') => Some('n'),
+                (b"\x1b[", b'c') => Some('c'),
                 _ => None,
             };
-            self.tail = [self.tail[1], self.tail[2], byte];
             if let Some(exact) = exact {
                 self.parser.process(&bytes[start..index]);
+                let replies_before = self.parser.callbacks_mut().replies.len();
                 self.parser.callbacks_mut().exact = Some(exact);
                 self.parser.process(&bytes[index..=index]);
                 self.parser.callbacks_mut().exact = None;
                 start = index + 1;
+                if self.parser.callbacks_mut().replies.len() != replies_before {
+                    self.pending.clear();
+                    continue;
+                }
+            }
+            match (self.pending.as_slice(), byte) {
+                (b"\x1b", b'[') | (b"\x1b[", b'6') => self.pending.push(byte),
+                _ => {
+                    visible.extend_from_slice(&self.pending);
+                    self.pending.clear();
+                    if byte == 0x1b {
+                        self.pending.push(byte);
+                    } else {
+                        visible.push(byte);
+                    }
+                }
             }
         }
         self.parser.process(&bytes[start..]);
@@ -219,8 +235,9 @@ impl<V: TerminalState> Output<V> {
     }
 
     pub(crate) fn advance(&mut self, bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
-        let replies = self.screen.advance(bytes);
-        for chunk in bytes.chunks(WIRE_CHUNK.min(MAX_CHUNK_BYTES)) {
+        let mut visible = Vec::with_capacity(bytes.len());
+        let replies = self.screen.advance(bytes, &mut visible);
+        for chunk in visible.chunks(WIRE_CHUNK.min(MAX_CHUNK_BYTES)) {
             self.publish(Data::Bytes(Arc::from(chunk)))?;
         }
         Ok(replies)
@@ -351,20 +368,25 @@ mod tests {
     fn terminal_vt_exact_queries_and_alternate_snapshot() {
         let mut vt = Vt::new();
         vt.resize(100, 25);
-        assert!(vt.advance(b"main\x1b[3;4H\x1b[").is_empty());
+        let mut visible = Vec::new();
+        assert!(vt.advance(b"main\x1b[3;4H\x1b[", &mut visible).is_empty());
         assert_eq!(
-            vt.advance(b"6n\x1b[0c\x1b[c"),
+            vt.advance(b"6n\x1b[0c\x1b[c", &mut visible),
             [b"\x1b[3;4R".to_vec(), b"\x1b[?1;2c".to_vec()]
         );
-        assert!(vt.advance(b"\x1b[?1049h\x1b[1;1Halternate").is_empty());
+        assert_eq!(visible, b"main\x1b[3;4H\x1b[0c");
+        assert!(
+            vt.advance(b"\x1b[?1049h\x1b[1;1Halternate", &mut visible)
+                .is_empty()
+        );
         let snapshot = vt.snapshot();
         assert_eq!(snapshot[..4], [100, 0, 25, 0]);
         let mut replay = Vt::new();
         replay.resize(100, 25);
-        assert!(replay.advance(&snapshot[4..]).is_empty());
+        assert!(replay.advance(&snapshot[4..], &mut visible).is_empty());
         assert!(replay.parser.screen().alternate_screen());
         assert!(replay.parser.screen().contents().contains("alternate"));
-        assert!(replay.advance(b"\x1b[?1049l").is_empty());
+        assert!(replay.advance(b"\x1b[?1049l", &mut visible).is_empty());
         assert!(replay.parser.screen().contents().contains("main"));
     }
 
@@ -374,7 +396,8 @@ mod tests {
     }
 
     impl TerminalState for TestScreen {
-        fn advance(&mut self, bytes: &[u8]) -> Vec<Vec<u8>> {
+        fn advance(&mut self, bytes: &[u8], visible: &mut Vec<u8>) -> Vec<Vec<u8>> {
+            visible.extend_from_slice(bytes);
             self.carry.extend_from_slice(bytes);
             if self.carry.ends_with(b"\x1b[6n") {
                 self.carry.clear();
@@ -444,21 +467,31 @@ mod tests {
 
     #[test]
     fn terminal_output_split_query_and_resize_use_one_sequence() {
-        let mut output = Output::new(TestScreen {
-            snapshot_size: 1,
-            carry: Vec::new(),
-        });
-        assert!(output.advance(b"\x1b[").unwrap().is_empty());
-        assert_eq!(output.advance(b"6n").unwrap(), [b"\x1b[1;1R".to_vec()]);
+        let mut output = Output::new(Vt::new());
+        assert!(output.advance(b"a\x1b[").unwrap().is_empty());
+        assert_eq!(output.advance(b"6nb").unwrap(), [b"\x1b[1;2R".to_vec()]);
         let now = Instant::now();
-        let mut view = Subscriber::new(Some(0), now);
         output.resize(100, 25).unwrap();
-        for sequence in 1..=3 {
-            assert!(
-                matches!(output.next(&mut view, now).unwrap(), Some(Delivery::Frame { seq, .. }) if seq == sequence)
-            );
-            assert!(view.ack(sequence, now));
+        for _ in 0..2 {
+            let mut view = Subscriber::new(Some(0), now);
+            for (seq, expected) in [(1, b'a'), (2, b'b')] {
+                assert!(matches!(output.next(&mut view, now).unwrap(),
+                        Some(Delivery::Frame { seq: seen, data: Data::Bytes(bytes) })
+                        if seen == seq && bytes.as_ref() == [expected]));
+                assert!(view.ack(seq, now));
+            }
+            assert!(matches!(
+                output.next(&mut view, now).unwrap(),
+                Some(Delivery::Frame {
+                    seq: 3,
+                    data: Data::Resize {
+                        cols: 100,
+                        rows: 25
+                    }
+                })
+            ));
+            assert!(view.ack(3, now));
+            assert!(view.caught_up(output.sequence()));
         }
-        assert!(view.caught_up(output.sequence()));
     }
 }
