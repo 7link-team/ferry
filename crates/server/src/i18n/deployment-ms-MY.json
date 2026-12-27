@@ -1,4 +1,6 @@
 {
+  "deployment.upgradeCatalog": "Gagal mengesahkan keluaran kluster.",
+  "deployment.upgradeCatalogSize": "Respons keluaran kluster terlalu besar.",
   "deployment.error.001": "Nama mestilah 1–60 aksara.",
   "deployment.error.002": "Pilih mod pelaksanaan dan sasaran hos yang disokong.",
   "deployment.error.003": "Direktori kerja native tidak boleh mengandungi aksara kawalan, garis sendeng terbalik atau kad bebas glob.",

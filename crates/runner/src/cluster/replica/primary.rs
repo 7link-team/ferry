@@ -136,6 +136,12 @@ impl Primary {
                 );
             return Ok(Reply::Status(self.status()));
         }
+        let _upgrade = crate::cluster::upgrade::mutation(&self.store.dir)?;
+        ensure!(
+            !crate::cluster::upgrade::replicas_frozen(&self.store.dir),
+            "{}",
+            crate::cluster::upgrade::message("upgradeBusy")
+        );
         let _serial = self.control.lock().await;
         self.check_member(member, certificate)?;
         match request {
@@ -362,7 +368,11 @@ impl Primary {
         let mut members = self.store.members();
         loop {
             status.send_replace(self.status());
-            if self.gate.borrow().is_some() {
+            let database_online = self.gate.borrow().is_some();
+            if database_online
+                && let Ok(_upgrade) = crate::cluster::upgrade::mutation(&self.store.dir)
+                && !crate::cluster::upgrade::replicas_frozen(&self.store.dir)
+            {
                 let _serial = self.control.lock().await;
                 let node = self.store.get();
                 let chosen = chosen(&node.members);

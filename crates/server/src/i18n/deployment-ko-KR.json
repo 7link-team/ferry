@@ -1,4 +1,6 @@
 {
+  "deployment.upgradeCatalog": "클러스터 릴리스를 확인할 수 없습니다.",
+  "deployment.upgradeCatalogSize": "클러스터 릴리스 응답이 너무 큽니다.",
   "deployment.error.001": "이름은 1~60자여야 합니다.",
   "deployment.error.002": "지원되는 배포 방식과 호스트 대상을 선택하세요.",
   "deployment.error.003": "네이티브 작업 디렉터리에는 제어 문자, 역슬래시 또는 glob 와일드카드를 사용할 수 없습니다.",

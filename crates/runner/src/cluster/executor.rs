@@ -81,12 +81,16 @@ impl<H: Host> Executor<H> {
         loop {
             if unusable.is_none() {
                 self.publish();
-                while let Err(error) = self.settle().await {
+                while let Err(error) = self.settle_ordinary().await {
                     tracing::error!(error = %format!("{error:#}"), "集群日志无法写入，稍后重试");
                     tokio::time::sleep(5 * self.second).await;
                 }
             }
-            let Some(command) = commands.recv().await else {
+            let next = tokio::select! {
+                command = commands.recv() => command,
+                _ = tokio::time::sleep(self.second), if self.shared.view.borrow().busy() => continue,
+            };
+            let Some(command) = next else {
                 return;
             };
             let (reply, result, asked) = match command {
@@ -96,14 +100,33 @@ impl<H: Host> Executor<H> {
                 }
                 Command::Plan(plan, reply) => {
                     let asked = (plan.cluster_id.clone(), plan.generation);
-                    (reply, self.accept(*plan).await, Some(asked))
+                    let result = async {
+                        let _guard = self.ordinary()?;
+                        self.refresh()?;
+                        self.accept(*plan).await
+                    }
+                    .await;
+                    (reply, result, Some(asked))
                 }
                 Command::Status(reply) => {
-                    self.probe().await;
-                    (reply, Ok(()), None)
+                    let result = self.refresh();
+                    if result.is_ok() {
+                        self.probe().await;
+                    }
+                    (reply, result, None)
                 }
-                Command::Resume(reply) => (reply, self.resume(), None),
-                Command::Rollback(reply) => (reply, self.roll_back(), None),
+                Command::Resume(reply) => {
+                    let result = self
+                        .ordinary()
+                        .and_then(|_guard| self.refresh().and_then(|()| self.resume()));
+                    (reply, result, None)
+                }
+                Command::Rollback(reply) => {
+                    let result = self
+                        .ordinary()
+                        .and_then(|_guard| self.refresh().and_then(|()| self.roll_back()));
+                    (reply, result, None)
+                }
             };
             let mut status = self.shared.status();
             let result = result.map_err(|error| format!("{error:#}"));
@@ -117,6 +140,35 @@ impl<H: Host> Executor<H> {
             }
             let _ = reply.send((status, result));
         }
+    }
+
+    fn ordinary(&self) -> anyhow::Result<Option<std::fs::File>> {
+        #[cfg(target_os = "linux")]
+        {
+            super::upgrade::ordinary(&self.dir).map(Some)
+        }
+        #[cfg(not(target_os = "linux"))]
+        Ok(None)
+    }
+
+    fn refresh(&mut self) -> anyhow::Result<()> {
+        let disk = Journal::load(&self.dir)?;
+        if disk.as_ref().map(|journal| &journal.current)
+            != self.journal.as_ref().map(|journal| &journal.current)
+        {
+            self.ready.clear();
+            self.journal = disk;
+            self.publish();
+        }
+        Ok(())
+    }
+
+    async fn settle_ordinary(&mut self) -> anyhow::Result<()> {
+        let Ok(_guard) = self.ordinary() else {
+            return Ok(());
+        };
+        self.refresh()?;
+        self.settle().await
     }
 
     fn publish(&self) {

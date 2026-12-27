@@ -111,7 +111,22 @@ impl<H: Host> Database<H> {
         health: watch::Sender<Health>,
     ) {
         loop {
-            match self.start().await {
+            #[cfg(target_os = "linux")]
+            if super::upgrade::database_held(&self.store.dir) {
+                tokio::time::sleep(self.second).await;
+                continue;
+            }
+            #[cfg(target_os = "linux")]
+            let start = match super::upgrade::database_mutation(&self.store.dir) {
+                Ok(_guard) => self.start().await,
+                Err(_) => {
+                    tokio::time::sleep(self.second).await;
+                    continue;
+                }
+            };
+            #[cfg(not(target_os = "linux"))]
+            let start = self.start().await;
+            match start {
                 Ok(address) => {
                     health.send_replace(Health::Ready);
                     gate.send_replace(Some(address));
@@ -139,6 +154,10 @@ impl<H: Host> Database<H> {
     async fn watch(&self) {
         loop {
             tokio::time::sleep(2 * self.second).await;
+            #[cfg(target_os = "linux")]
+            if super::upgrade::database_held(&self.store.dir) {
+                return;
+            }
             // Docker not answering says nothing about the container.
             match self.host.container(&container::name(ROLE)).await {
                 Ok(Some(found)) if found.running => {}
@@ -151,7 +170,12 @@ impl<H: Host> Database<H> {
     /// Creates what is missing, starts the container and waits for answers.
     pub(super) async fn start(&self) -> Result<SocketAddr, Halt> {
         let node = self.store.get();
-        let role = role(&node.superuser_password, &node.database_password);
+        let mut role = role(&node.superuser_password, &node.database_password);
+        #[cfg(target_os = "linux")]
+        {
+            role.volumes[0].volume = super::upgrade::volumes(&self.store.dir)?.database;
+        }
+        let volume = &role.volumes[0].volume;
         let spec = Spec {
             role: &role,
             cluster_id: &node.cluster_id,
@@ -160,7 +184,7 @@ impl<H: Host> Database<H> {
             isolated: false,
         };
         let name = container::name(ROLE);
-        let fresh = self.check_volume(&node.cluster_id).await?;
+        let fresh = self.check_volume(&node.cluster_id, volume).await?;
         let found = self.host.container(&name).await?;
         if let Some(found) = &found
             && found.cluster_id.as_ref() != Some(&node.cluster_id)
@@ -179,7 +203,7 @@ impl<H: Host> Database<H> {
                 found = None;
             }
             if fresh {
-                self.create_volume(&node.cluster_id).await?;
+                self.create_volume(&node.cluster_id, volume).await?;
             }
         }
         if found.is_none() {
@@ -205,9 +229,9 @@ impl<H: Host> Database<H> {
     /// Whether the database still has to be created. Until it has answered
     /// once, nothing has stored data in it, and an interrupted creation cannot
     /// be continued by PostgreSQL's image: it starts over on an empty volume.
-    async fn check_volume(&self, cluster_id: &str) -> Result<bool, Halt> {
+    async fn check_volume(&self, cluster_id: &str, volume: &str) -> Result<bool, Halt> {
         let state = self.store.get().database;
-        let found = self.host.volume(VOLUME).await?;
+        let found = self.host.volume(volume).await?;
         if let Some(owner) = &found
             && owner.as_deref() != Some(cluster_id)
         {
@@ -228,12 +252,12 @@ impl<H: Host> Database<H> {
         }
     }
 
-    async fn create_volume(&self, cluster_id: &str) -> anyhow::Result<()> {
-        if self.host.volume(VOLUME).await?.is_some() {
-            self.host.remove_volume(VOLUME).await?;
+    async fn create_volume(&self, cluster_id: &str, volume: &str) -> anyhow::Result<()> {
+        if self.host.volume(volume).await?.is_some() {
+            self.host.remove_volume(volume).await?;
         }
-        self.host.create_volume(VOLUME, cluster_id).await?;
-        let created = self.host.volume(VOLUME).await?.flatten();
+        self.host.create_volume(volume, cluster_id).await?;
+        let created = self.host.volume(volume).await?.flatten();
         ensure!(
             created.as_deref() == Some(cluster_id),
             "数据卷 {VOLUME} 创建后核对不符"

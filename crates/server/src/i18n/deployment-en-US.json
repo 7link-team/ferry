@@ -1,4 +1,6 @@
 {
+  "deployment.upgradeCatalog": "Could not verify the cluster release.",
+  "deployment.upgradeCatalogSize": "The cluster release response is too large.",
   "deployment.error.001": "Name must contain 1–60 characters.",
   "deployment.error.002": "Select a supported deployment mode and host target.",
   "deployment.error.003": "The native working directory cannot contain control characters, backslashes, or glob wildcards.",

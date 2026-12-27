@@ -222,7 +222,9 @@ pub(super) async fn serve(
     listener: TcpListener,
     tls: watch::Receiver<Arc<Tls>>,
     upstream: Arc<Upstream>,
+    state: std::path::PathBuf,
 ) -> anyhow::Result<Infallible> {
+    let state = Arc::new(state);
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(accepted) => accepted,
@@ -236,6 +238,7 @@ pub(super) async fn serve(
         // Of this moment: a renewed certificate needs no restart.
         let acceptor = TlsAcceptor::from(tls.borrow().web.clone());
         let upstream = upstream.clone();
+        let state = state.clone();
         tokio::spawn(async move {
             let _ = stream.set_nodelay(true);
             let Ok(Ok(stream)) = tokio::time::timeout(HANDSHAKE, acceptor.accept(stream)).await
@@ -245,7 +248,26 @@ pub(super) async fn serve(
             let client = peer.ip().to_canonical();
             let service = service_fn(|request| {
                 let upstream = upstream.clone();
-                async move { Ok::<_, Infallible>(answer(request, client, &upstream).await) }
+                #[cfg(target_os = "linux")]
+                let state = state.clone();
+                async move {
+                    #[cfg(target_os = "linux")]
+                    if super::upgrade::entry_closed(&state) {
+                        let text = super::upgrade::message("upgradeMaintenance");
+                        let body = Full::new(Bytes::from_static(text.as_bytes()));
+                        let mut response =
+                            Response::new(body.map_err(|never| match never {}).boxed());
+                        *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+                        response
+                            .headers_mut()
+                            .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+                        response
+                            .headers_mut()
+                            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                        return Ok::<_, Infallible>(response);
+                    }
+                    Ok::<_, Infallible>(answer(request, client, &upstream).await)
+                }
             });
             let result = hyper::server::conn::http1::Builder::new()
                 .timer(TokioTimer::new())

@@ -1,4 +1,6 @@
 {
+  "deployment.upgradeCatalog": "無法驗證叢集版本。",
+  "deployment.upgradeCatalogSize": "叢集版本檔案過大。",
   "deployment.error.001": "名稱必須為 1 到 60 字。",
   "deployment.error.002": "請選擇支援的部署模式及主機目標。",
   "deployment.error.003": "原生工作目錄不能包含控制字元、反斜線或 glob 萬用字元。",

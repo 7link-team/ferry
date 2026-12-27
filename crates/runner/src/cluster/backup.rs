@@ -39,6 +39,7 @@ const ADMIN: &str = "ferry-cluster-backup-admin";
 const DUMP: &str = "ferry-cluster-backup-dump";
 const RESTORE_DB: &str = "ferry-cluster-restore-postgres";
 const DRILL_DB: &str = "ferry-cluster-drill-postgres";
+const UPGRADE_DB: &str = "ferry-cluster-upgrade-postgres";
 const SOCKET: &str = "/run/ferry-db";
 
 #[derive(Clone, Deserialize, Eq, PartialEq)]
@@ -200,6 +201,15 @@ impl Repository {
         }
         Ok(())
     }
+
+    fn outside_machine(&self, credentials: Option<&[u8]>, node: &Node) -> bool {
+        credentials.is_some_and(|bytes| remote_s3(bytes, node))
+            || self.host.as_deref().is_some_and(|host| {
+                existing_ancestor(host)
+                    .and_then(disk)
+                    .is_ok_and(|disk| disk.remote)
+            })
+    }
 }
 
 fn local_path(given: &str) -> anyhow::Result<PathBuf> {
@@ -354,7 +364,7 @@ fn admin(
     repository: &Repository,
     operation: &str,
     sockets: Option<&Path>,
-    data: Option<bool>,
+    data: Option<(&str, bool)>,
     limit: bool,
 ) -> anyhow::Result<Vec<String>> {
     let network = if repository.remote { "bridge" } else { "none" };
@@ -363,12 +373,13 @@ fn admin(
         restricted(&mut args, "256m");
     }
     bind(&mut args, control, "/control", false)?;
-    repository.attach(&mut args, operation != "backup")?;
+    let writes_repository = matches!(operation, "backup" | "backup-record");
+    repository.attach(&mut args, !writes_repository)?;
     if let Some(sockets) = sockets {
         bind(&mut args, sockets, SOCKET, true)?;
     }
-    if let Some(readonly) = data {
-        volume(&mut args, node::DATA_VOLUME, "/data", readonly);
+    if let Some((files, readonly)) = data {
+        volume(&mut args, files, "/data", readonly);
     } else {
         args.extend(command(&["--tmpfs", "/data:rw,size=8m"]));
     }
@@ -380,7 +391,7 @@ fn admin(
         ". /control/env; exec /usr/local/bin/ferry-server admin \"$@\"",
         "admin",
         operation,
-        if operation == "backup" {
+        if writes_repository {
             "--target"
         } else {
             "--source"
@@ -485,6 +496,16 @@ fn require_free(disks: &[(Disk, u64)]) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(super) async fn verify_upgrade_space(
+    state: &Path,
+    artifact: u64,
+    offline: bool,
+) -> anyhow::Result<()> {
+    // Online staging briefly keeps both the downloaded and installed binary.
+    let staged = artifact.saturating_mul(if offline { 1 } else { 2 });
+    require_free(&[(disk(state)?, staged), (docker_disk().await?, 0)])
+}
+
 fn existing_ancestor(mut path: &Path) -> anyhow::Result<&Path> {
     while !path.try_exists()? {
         path = path.parent().context("备份路径没有可用的父目录")?;
@@ -525,6 +546,10 @@ pub(super) async fn backup(
 ) -> anyhow::Result<String> {
     let store = Store::load(dir)?.context("此主机不是集群节点")?;
     let _lock = acquire(dir)?;
+    ensure!(
+        !super::upgrade::locked(dir),
+        recovery::message("runner.upgradeBackupBusy")
+    );
     let mut state = State::load(dir)?;
     let repository = Repository::target(to.unwrap_or(&state.target))?;
     let replacement = supplied.map(credentials).transpose()?;
@@ -538,7 +563,8 @@ pub(super) async fn backup(
         ensure!(supplied.is_none(), "只有 S3 备份需要凭据文件");
         None
     };
-    let manifest = make_backup(dir, &store, &repository, creds.as_deref()).await?;
+    let files = super::upgrade::volumes(dir)?.files;
+    let manifest = make_backup(dir, &store, &repository, creds.as_deref(), &files, None).await?;
     if let Some(bytes) = replacement {
         private_file(dir, CREDENTIALS, &bytes)?;
     }
@@ -549,13 +575,7 @@ pub(super) async fn backup(
     state.target = target;
     state.last_backup = Some(now());
     state.last_id = Some(manifest.id.clone());
-    state.outside_machine = creds
-        .as_ref()
-        .is_some_and(|credentials| remote_s3(credentials, &store.get()))
-        || repository
-            .host
-            .as_deref()
-            .is_some_and(|host| disk(host).is_ok_and(|disk| disk.remote));
+    state.outside_machine = repository.outside_machine(creds.as_deref(), &store.get());
     state.save(dir)?;
     Ok(format!(
         "{}/{}",
@@ -564,11 +584,186 @@ pub(super) async fn backup(
     ))
 }
 
+#[derive(Clone, Deserialize, Serialize)]
+pub(super) struct UpgradeBackup {
+    id: String,
+    target: String,
+    cluster_id: String,
+    image: String,
+    files: String,
+    confirm_local: bool,
+}
+
+impl UpgradeBackup {
+    pub(super) fn location(&self) -> String {
+        format!("{}/{}", self.target.trim_end_matches('/'), self.id)
+    }
+
+    fn verify(&self, manifest: &Manifest) -> anyhow::Result<()> {
+        ensure!(
+            manifest.id == self.id && manifest.cluster_id == self.cluster_id,
+            recovery::message("runner.upgradeBackupIdentity")
+        );
+        Ok(())
+    }
+}
+
+fn saved_credentials(dir: &Path, repository: &Repository) -> anyhow::Result<Option<Vec<u8>>> {
+    repository
+        .remote
+        .then(|| credentials(&dir.join(CREDENTIALS)))
+        .transpose()
+}
+
+pub(super) async fn prepare_upgrade(
+    dir: &Path,
+    operation_id: &str,
+    confirm_local: bool,
+) -> anyhow::Result<UpgradeBackup> {
+    let store = Store::load(dir)?.context(recovery::message("runner.recoveryNode"))?;
+    let _lock = acquire(dir)?;
+    let node = store.get();
+    let repository = Repository::target(&State::load(dir)?.target)?;
+    let creds = saved_credentials(dir, &repository)?;
+    ensure!(
+        repository.outside_machine(creds.as_deref(), &node) || confirm_local,
+        recovery::message("runner.upgradeBackupLocal")
+    );
+    if let Some(target) = &repository.host {
+        let ancestor = existing_ancestor(target)?;
+        let resolved = ancestor
+            .canonicalize()?
+            .join(target.strip_prefix(ancestor)?);
+        ensure!(
+            !resolved.starts_with(dir.canonicalize()?.join("backup-work")),
+            recovery::message("runner.upgradeBackupTarget")
+        );
+        fs::create_dir_all(target)?;
+    }
+    let id = uuid::Uuid::parse_str(operation_id)?.simple().to_string();
+    let backup = UpgradeBackup {
+        id,
+        target: repository.location(),
+        cluster_id: node.cluster_id,
+        image: store.image()?.pinned,
+        files: super::upgrade::volumes(dir)?.files,
+        confirm_local,
+    };
+    let host = Docker::new(dir, &dir.join("sockets"))?;
+    let size = backup_database_size(&host).await?;
+    let mut checks = vec![(disk(dir)?, size), (docker_disk().await?, 0)];
+    if let Some(target) = &repository.host {
+        checks.push((disk(target)?, size));
+    }
+    require_free(&checks)?;
+    Ok(backup)
+}
+
+pub(super) async fn publish_upgrade_record(
+    dir: &Path,
+    backup: &UpgradeBackup,
+    record: &[u8],
+) -> anyhow::Result<()> {
+    let _lock = acquire(dir)?;
+    let repository = Repository::target(&backup.target)?;
+    let creds = saved_credentials(dir, &repository)?;
+    let host = Docker::new(dir, &dir.join("sockets"))?;
+    remove(&host, ADMIN).await?;
+    let scratch = workspace(dir)?;
+    let control = scratch.path();
+    admin_env(control, None, None)?;
+    if let Some(creds) = creds {
+        private_file(control, "credentials.json", &creds)?;
+    }
+    private_file(control, "record.json", record)?;
+    let mut args = admin(
+        &backup.image,
+        control,
+        &repository,
+        "backup-record",
+        None,
+        None,
+        false,
+    )?;
+    args.extend(command(&[
+        "--id",
+        &backup.id,
+        "--record",
+        "/control/record.json",
+    ]));
+    docker(&args, QUICK).await?;
+    Ok(())
+}
+
+pub(super) async fn make_upgrade(dir: &Path, backup: &UpgradeBackup) -> anyhow::Result<()> {
+    let store = Store::load(dir)?.context(recovery::message("runner.recoveryNode"))?;
+    let _lock = acquire(dir)?;
+    let repository = Repository::target(&backup.target)?;
+    let creds = saved_credentials(dir, &repository)?;
+    let node = store.get();
+    let outside_machine = repository.outside_machine(creds.as_deref(), &node);
+    ensure!(
+        outside_machine || backup.confirm_local,
+        recovery::message("runner.upgradeBackupLocal")
+    );
+    let manifest = make_backup(
+        dir,
+        &store,
+        &repository,
+        creds.as_deref(),
+        &backup.files,
+        Some(backup),
+    )
+    .await?;
+    backup.verify(&manifest)?;
+    let scratch = workspace(dir)?;
+    let control = scratch.path();
+    admin_env(
+        control,
+        Some((&node.master_key, &node.previous_master_keys)),
+        None,
+    )?;
+    if let Some(creds) = creds {
+        private_file(control, "credentials.json", &creds)?;
+    }
+    let source = Repository::source(&backup.location())?;
+    let verified = verify(
+        &backup.image,
+        control,
+        &source,
+        &["--check-keys"],
+        None,
+        false,
+    )
+    .await?;
+    ensure!(
+        verified == manifest,
+        recovery::message("runner.upgradeBackupIdentity")
+    );
+    let mut state = State::load(dir)?;
+    state.last_backup = Some(now());
+    state.last_id = Some(manifest.id);
+    state.outside_machine = outside_machine;
+    state.target = backup.target.clone();
+    state.save(dir)?;
+    Ok(())
+}
+
+async fn backup_database_size(host: &Docker) -> anyhow::Result<u64> {
+    Ok(host
+        .primary_sql("SELECT pg_database_size('ferry');")
+        .await?
+        .trim()
+        .parse()?)
+}
+
 async fn make_backup(
     dir: &Path,
     store: &Store,
     repository: &Repository,
     credentials: Option<&[u8]>,
+    files: &str,
+    upgrade: Option<&UpgradeBackup>,
 ) -> anyhow::Result<Manifest> {
     let node = store.get();
     ensure!(
@@ -579,15 +774,10 @@ async fn make_backup(
     let sockets = dir.join("sockets");
     let host = Docker::new(dir, &sockets)?;
     ensure!(
-        host.volume(node::DATA_VOLUME).await?.flatten().as_deref()
-            == Some(node.cluster_id.as_str()),
+        host.volume(files).await?.flatten().as_deref() == Some(node.cluster_id.as_str()),
         "缺少本集群的文件卷"
     );
-    let size: u64 = host
-        .primary_sql("SELECT pg_database_size('ferry');")
-        .await?
-        .trim()
-        .parse()?;
+    let size = backup_database_size(&host).await?;
     let mut checks = vec![(disk(dir)?, size)];
     if let Some(target) = &repository.host {
         let ancestor = existing_ancestor(target)?;
@@ -616,17 +806,23 @@ async fn make_backup(
     if let Some(credentials) = credentials {
         private_file(control, "credentials.json", credentials)?;
     }
-    let image = store.image()?;
+    let image = match upgrade {
+        Some(upgrade) => upgrade.image.clone(),
+        None => store.image()?.pinned,
+    };
     let mut args = admin(
-        &image.pinned,
+        &image,
         control,
         repository,
         "backup",
         Some(&sockets),
-        Some(true),
+        Some((files, true)),
         false,
     )?;
     args.extend(command(&["--control", "/control"]));
+    if let Some(upgrade) = upgrade {
+        args.extend(command(&["--id", &upgrade.id]));
+    }
     let result = async {
         let mut server = std::pin::pin!(docker(&args, LONG));
         let snapshot = loop {
@@ -635,7 +831,10 @@ async fn make_backup(
             }
             tokio::select! {
                 result = &mut server => {
-                    result?;
+                    let output = result?;
+                    if upgrade.is_some() {
+                        return serde_json::from_str(&output).context("backup did not return a manifest");
+                    }
                     bail!("备份未提供数据库快照");
                 }
                 _ = tokio::time::sleep(Duration::from_millis(200)) => {}
@@ -758,11 +957,16 @@ async fn stage(
     Ok(source)
 }
 
+enum PostgresStorage<'a> {
+    Temporary(u64),
+    Volume(&'a str),
+}
+
 async fn postgres(
     control: &Path,
     name: &str,
     node: &Node,
-    temporary_bytes: Option<u64>,
+    storage: PostgresStorage<'_>,
 ) -> anyhow::Result<PathBuf> {
     let sockets = control.join("pg-socket");
     fs::create_dir(&sockets)?;
@@ -791,19 +995,17 @@ async fn postgres(
         "--security-opt",
         "no-new-privileges:true",
     ]);
-    if let Some(bytes) = temporary_bytes {
-        restricted(&mut args, "1g");
-        args.extend([
-            "--tmpfs".into(),
-            format!("/var/lib/postgresql/data:rw,size={bytes}"),
-        ]);
-    } else {
-        volume(
-            &mut args,
-            database::VOLUME,
-            "/var/lib/postgresql/data",
-            false,
-        );
+    match storage {
+        PostgresStorage::Temporary(bytes) => {
+            restricted(&mut args, "1g");
+            args.extend([
+                "--tmpfs".into(),
+                format!("/var/lib/postgresql/data:rw,size={bytes}"),
+            ]);
+        }
+        PostgresStorage::Volume(name) => {
+            volume(&mut args, name, "/var/lib/postgresql/data", false);
+        }
     }
     bind(&mut args, &sockets, SOCKET, false)?;
     bind(
@@ -865,6 +1067,171 @@ fn database_budget(size: u64) -> u64 {
     size.saturating_mul(2).saturating_add(128 * MIB)
 }
 
+pub(super) async fn restore_upgrade(
+    dir: &Path,
+    backup: &UpgradeBackup,
+) -> anyhow::Result<super::upgrade::Volumes> {
+    let _lock = acquire(dir)?;
+    let store = Store::load(dir)?.context(recovery::message("runner.recoveryNode"))?;
+    let node = store.get();
+    ensure!(
+        node.cluster_id == backup.cluster_id,
+        recovery::message("runner.upgradeBackupIdentity")
+    );
+    let host = Docker::new(dir, &dir.join("sockets"))?;
+    let volumes = super::upgrade::Volumes {
+        database: format!("{}-{}", database::VOLUME, backup.id),
+        files: format!("{}-{}", node::DATA_VOLUME, backup.id),
+    };
+    let names = [&volumes.database, &volumes.files];
+    let mut existing = Vec::new();
+    for name in names {
+        if let Some(label) = host.volume(name).await? {
+            ensure!(
+                label.as_deref() == Some(&node.cluster_id),
+                recovery::message("runner.upgradeBackupIdentity")
+            );
+            existing.push(name);
+        }
+    }
+    remove(&host, ADMIN).await?;
+    remove(&host, DUMP).await?;
+    remove(&host, UPGRADE_DB).await?;
+    if existing.len() == names.len() && upgrade_restore_marker(backup, &volumes, false).await? {
+        return Ok(volumes);
+    }
+    let active = super::upgrade::volumes(dir)?;
+    ensure!(
+        volumes.database != active.database && volumes.files != active.files,
+        recovery::message("runner.upgradeBackupIdentity")
+    );
+
+    let source = Repository::source(&backup.location())?;
+    let creds = saved_credentials(dir, &source)?;
+    let scratch = workspace(dir)?;
+    let control = scratch.path();
+    admin_env(
+        control,
+        Some((&node.master_key, &node.previous_master_keys)),
+        Some(&node.database_password),
+    )?;
+    if let Some(creds) = creds {
+        private_file(control, "credentials.json", &creds)?;
+    }
+    let manifest = verify(
+        &backup.image,
+        control,
+        &source,
+        &["--check-keys"],
+        None,
+        false,
+    )
+    .await?;
+    backup.verify(&manifest)?;
+    let staging = manifest.database_bytes.saturating_add(if source.remote {
+        manifest.objects_bytes
+    } else {
+        0
+    });
+    let materialized =
+        database_budget(manifest.database_disk_bytes).saturating_add(manifest.objects_bytes);
+    require_free(&[(disk(dir)?, staging), (docker_disk().await?, materialized)])?;
+    let source = stage(&backup.image, control, source, &manifest).await?;
+    for name in existing {
+        host.remove_volume(name).await?;
+    }
+    for name in names {
+        host.create_volume(name, &node.cluster_id).await?;
+        ensure!(
+            host.volume(name).await?.flatten().as_deref() == Some(&node.cluster_id),
+            recovery::message("runner.upgradeBackupIdentity")
+        );
+    }
+    ensure!(
+        host.volume(&backup.files).await?.flatten().as_deref() == Some(&node.cluster_id),
+        recovery::message("runner.upgradeBackupIdentity")
+    );
+    let result = async {
+        let sockets = postgres(
+            control,
+            UPGRADE_DB,
+            &node,
+            PostgresStorage::Volume(&volumes.database),
+        )
+        .await?;
+        load_dump(control, &sockets, false).await?;
+        let mut args = admin(
+            &backup.image,
+            control,
+            &source,
+            "restore",
+            Some(&sockets),
+            Some((&volumes.files, false)),
+            false,
+        )?;
+        let image = args
+            .iter()
+            .position(|arg| arg == "--entrypoint")
+            .context("backup entrypoint")?;
+        let mut old_files = Vec::new();
+        volume(&mut old_files, &backup.files, "/old-data", true);
+        args.splice(image..image, old_files);
+        args.extend(command(&["--preserve-cluster", "--node-id", &node.id]));
+        let restored: Manifest = serde_json::from_str(&docker(&args, LONG).await?)?;
+        ensure!(
+            restored == manifest,
+            recovery::message("runner.upgradeBackupIdentity")
+        );
+        docker(&["stop", UPGRADE_DB], Duration::from_secs(150)).await?;
+        ensure!(
+            upgrade_restore_marker(backup, &volumes, true).await?,
+            recovery::message("runner.upgradeBackupIdentity")
+        );
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    for name in [UPGRADE_DB, DUMP, ADMIN] {
+        remove(&host, name).await?;
+    }
+    result?;
+    Ok(volumes)
+}
+
+async fn upgrade_restore_marker(
+    backup: &UpgradeBackup,
+    volumes: &super::upgrade::Volumes,
+    publish: bool,
+) -> anyhow::Result<bool> {
+    let mut args = one_shot(ADMIN, "none");
+    volume(&mut args, &volumes.database, "/database", !publish);
+    volume(&mut args, &volumes.files, "/data", !publish);
+    args.extend(command(&[
+        "--entrypoint",
+        "/bin/sh",
+        &backup.image,
+        "-ec",
+        r#"
+if [ "$1" = write ]; then
+  chown -R 10001:10001 /data
+  sync -f /data
+  printf '%s\n' "$2" > /data/.ferry-upgrade
+  sync -f /data
+  printf '%s\n' "$2" > /database/.ferry-upgrade
+  sync -f /database
+fi
+if [ -f /database/PG_VERSION ] &&
+   [ "$(cat /data/.ferry-upgrade 2>/dev/null)" = "$2" ] &&
+   [ "$(cat /database/.ferry-upgrade 2>/dev/null)" = "$2" ]; then
+  printf 'restored'
+fi
+"#,
+        "upgrade-restore",
+        if publish { "write" } else { "check" },
+        &backup.id,
+    ]));
+    Ok(docker(&args, LONG).await? == "restored")
+}
+
 async fn drill(dir: &Path, store: &Store) -> anyhow::Result<()> {
     let _lock = acquire(dir)?;
     let mut state = State::load(dir)?;
@@ -913,7 +1280,13 @@ async fn drill(dir: &Path, store: &Store) -> anyhow::Result<()> {
     require_free(&[(disk(dir)?, staging), (docker_disk().await?, 64 * MIB)])?;
     let result = async {
         let source = stage(&image.pinned, control, source, &manifest).await?;
-        let sockets = postgres(control, DRILL_DB, &node, Some(pg_space)).await?;
+        let sockets = postgres(
+            control,
+            DRILL_DB,
+            &node,
+            PostgresStorage::Temporary(pg_space),
+        )
+        .await?;
         load_dump(control, &sockets, true).await?;
         verify(
             &image.pinned,
@@ -938,6 +1311,9 @@ async fn drill(dir: &Path, store: &Store) -> anyhow::Result<()> {
 pub(super) async fn schedule(dir: PathBuf, store: Arc<Store>) {
     loop {
         tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+        if super::upgrade::locked(&dir) {
+            continue;
+        }
         let daily = async {
             if store.get().id.is_empty() || isolating(&dir)? {
                 return Ok::<_, anyhow::Error>(());
@@ -1141,7 +1517,13 @@ pub(super) async fn restore(
         );
     }
     let result = async {
-        let sockets = postgres(control, RESTORE_DB, &node, None).await?;
+        let sockets = postgres(
+            control,
+            RESTORE_DB,
+            &node,
+            PostgresStorage::Volume(database::VOLUME),
+        )
+        .await?;
         load_dump(control, &sockets, false).await?;
         let mut args = admin(
             &node.pinned,
@@ -1149,7 +1531,7 @@ pub(super) async fn restore(
             &source,
             "restore",
             Some(&sockets),
-            Some(false),
+            Some((node::DATA_VOLUME, false)),
             false,
         )?;
         args.extend(command(&[
@@ -1283,5 +1665,35 @@ mod tests {
         assert_eq!(Path::new(&state.target), dir.path().join("backups"));
         assert!(!state.outside_machine);
         assert!(state.last_test_restore.is_none());
+    }
+
+    #[test]
+    fn upgrade_backup_reconciliation_checks_the_operation_and_cluster() {
+        let backup = UpgradeBackup {
+            id: "c755ed769ce24d329c6c2fef9e9d445f".into(),
+            target: "s3://backup-bucket/".into(),
+            cluster_id: "abc".into(),
+            image: "test-image".into(),
+            files: node::DATA_VOLUME.into(),
+            confirm_local: false,
+        };
+        let mut manifest = Manifest {
+            id: backup.id.clone(),
+            cluster_id: backup.cluster_id.clone(),
+            version: "0.0.1".into(),
+            database_bytes: 1,
+            database_disk_bytes: 1,
+            objects_bytes: 0,
+        };
+        assert_eq!(
+            backup.location(),
+            format!("s3://backup-bucket/{}", backup.id)
+        );
+        assert!(backup.verify(&manifest).is_ok());
+        manifest.id = "wrong".into();
+        assert!(backup.verify(&manifest).is_err());
+        manifest.id.clone_from(&backup.id);
+        manifest.cluster_id = "wrong".into();
+        assert!(backup.verify(&manifest).is_err());
     }
 }

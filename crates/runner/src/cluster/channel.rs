@@ -68,6 +68,8 @@ pub(super) enum Purpose {
     Consensus,
     #[cfg(target_os = "linux")]
     Replica,
+    #[cfg(target_os = "linux")]
+    Upgrade,
     /// Between two servers, also of hosts without a database.
     Link,
     /// Whether this way works at all.
@@ -84,6 +86,8 @@ impl Purpose {
         Self::Web,
         #[cfg(target_os = "linux")]
         Self::Replica,
+        #[cfg(target_os = "linux")]
+        Self::Upgrade,
     ];
 
     pub(super) fn name(self) -> &'static [u8] {
@@ -95,6 +99,8 @@ impl Purpose {
             Self::Consensus => b"ferry-consensus",
             #[cfg(target_os = "linux")]
             Self::Replica => b"ferry-replica",
+            #[cfg(target_os = "linux")]
+            Self::Upgrade => b"ferry-upgrade",
             Self::Link => b"ferry-link",
             Self::Check => b"ferry-check",
         }
@@ -191,6 +197,19 @@ async fn answer(
         };
     }
     let member = member?;
+    #[cfg(target_os = "linux")]
+    if purpose == Purpose::Upgrade {
+        ensure!(
+            members
+                .borrow()
+                .active
+                .iter()
+                .any(|node| node.id == member && node.role == MemberRole::Database),
+            "{}",
+            super::upgrade::message("upgradeDatabaseHost")
+        );
+        return super::upgrade::peer(stream, &offer.store).await;
+    }
     if purpose == Purpose::Consensus {
         return tokio::select! {
             biased;
@@ -231,6 +250,8 @@ async fn answer(
             Purpose::Database => database::relay(stream, offer.database.clone()).await,
             #[cfg(target_os = "linux")]
             Purpose::Replica => unreachable!("answered above"),
+            #[cfg(target_os = "linux")]
+            Purpose::Upgrade => unreachable!("answered above"),
             Purpose::Enroll | Purpose::Link | Purpose::Consensus => unreachable!("answered above"),
         }
     };

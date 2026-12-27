@@ -356,6 +356,11 @@ impl<H: Host, R: Remote> Follower<H, R> {
     async fn keep(self) {
         let mut delay = EVERY;
         loop {
+            let serial = super::upgrade::mutation(&self.store.dir);
+            if serial.is_err() || super::upgrade::replicas_frozen(&self.store.dir) {
+                tokio::time::sleep(EVERY).await;
+                continue;
+            }
             match self.step().await {
                 Ok(()) => delay = EVERY,
                 Err(error) => {
@@ -368,6 +373,7 @@ impl<H: Host, R: Remote> Follower<H, R> {
                     delay = (delay * 2).min(Duration::from_secs(30));
                 }
             }
+            drop(serial);
             tokio::time::sleep(delay).await;
         }
     }

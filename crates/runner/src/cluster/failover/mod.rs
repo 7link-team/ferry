@@ -262,6 +262,10 @@ async fn run(
             let streaming = streaming();
             let result = tokio::time::timeout(PROBE, async {
                 let _membership = store.raft_membership.lock().await;
+                #[cfg(target_os = "linux")]
+                let Ok(_maintenance) = super::upgrade::ordinary(&store.dir) else {
+                    return Ok(());
+                };
                 let node = store.get();
                 if genesis
                     && node.database == Some(Volume::Established)
@@ -303,6 +307,34 @@ async fn has_quorum(raft: &Raft) -> bool {
         tokio::time::timeout(PROBE, raft.ensure_linearizable(ReadPolicy::ReadIndex)).await,
         Ok(Ok(_))
     )
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn maintenance_quorum(store: &Arc<super::node::Store>) -> bool {
+    let Some(consensus) = store.consensus() else {
+        return false;
+    };
+    if !consensus
+        .disk
+        .applied()
+        .is_ok_and(|state| state.membership.voter_ids().count() >= 3)
+    {
+        return false;
+    }
+    let leader = consensus.raft.metrics().borrow_watched().current_leader;
+    match leader {
+        Some(leader) if leader == *consensus.raft.node_id() => has_quorum(&consensus.raft).await,
+        Some(leader) => {
+            let peers = Peers::new(store.clone());
+            matches!(
+                Network::member(&peers)
+                    .send(leader, Request::Reachable)
+                    .await,
+                Ok(Reply::Reachable(true))
+            )
+        }
+        None => false,
+    }
 }
 
 #[cfg(test)]
@@ -447,6 +479,8 @@ async fn remove_on_database(
     network: &Network,
 ) -> anyhow::Result<()> {
     let guardian = store.raft_membership.lock().await;
+    #[cfg(target_os = "linux")]
+    let _maintenance = super::upgrade::ordinary(&store.dir)?;
     let node = store.get();
     ensure!(
         node.role == MemberRole::Database,

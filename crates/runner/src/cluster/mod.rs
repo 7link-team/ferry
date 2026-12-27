@@ -23,6 +23,8 @@ mod preflight;
 mod recovery;
 #[cfg(target_os = "linux")]
 mod replica;
+#[cfg(target_os = "linux")]
+mod upgrade;
 
 use ferry_protocol::cluster::{Phase, Plan, Refusal, Status};
 use std::{

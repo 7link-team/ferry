@@ -16,11 +16,20 @@ test('catalog binds each target to its exact bytes and version', () => {
     assert.equal(catalog.schema, 1);
     assert.equal(catalog.protocol, 1);
     assert.equal(Object.keys(catalog.targets).length, 5);
+    assert.equal(catalog.cluster, undefined);
     for (const [target, file] of Object.entries(targets)) {
       assert.equal(catalog.targets[target].size, Buffer.byteLength(target));
       assert.equal(catalog.targets[target].sha256, createHash('sha256').update(target).digest('hex'));
       assert.equal(catalog.targets[target].url, `https://github.com/owner/project/releases/download/v0.1.0-alpha.12/${file}`);
     }
+    const cluster = {
+      server_image: `ghcr.io/owner/project-server@sha256:${'a'.repeat(64)}`,
+      node_image: `ghcr.io/owner/project-node@sha256:${'b'.repeat(64)}`,
+      schema_format: 'schema_head',
+      state_format: 1,
+      oldest_compatible_version: '0.1.0-alpha.11',
+    };
+    assert.deepEqual(generate(dir, '0.1.0-alpha.12', 'owner/project', 1, cluster), { ...catalog, cluster });
     rmSync(join(dir, targets['x86_64-pc-windows-msvc']));
     assert.throws(() => generate(dir, '0.1.0-alpha.12', 'owner/project', 1));
     writeFileSync(join(dir, targets['x86_64-pc-windows-msvc']), '');

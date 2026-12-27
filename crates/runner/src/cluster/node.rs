@@ -35,13 +35,13 @@ use tokio::{net::TcpListener, sync::watch};
 const FILE: &str = "node.json";
 /// The server image, if another one than at first. Its own file, because the
 /// command that changes it runs beside the program that keeps the other.
-const IMAGE_FILE: &str = "image.json";
+pub(super) const IMAGE_FILE: &str = "image.json";
 pub(super) const SERVER: &str = "ferry";
 pub(super) const DATA_VOLUME: &str = "ferry-cluster-data-1";
 /// Of the server's image, which runs unprivileged.
 pub(super) const FERRY_USER: u32 = 10001;
 const SERVER_PORT: u16 = 4290;
-const SOCKETS: &str = "/run/ferry-database";
+pub(super) const SOCKETS: &str = "/run/ferry-database";
 
 /// What the operator says about this host. Kept, and compared when the same
 /// command is given again.
@@ -235,7 +235,7 @@ pub(super) struct Image {
 /// The node's file, and what is derived from it for those who listen, dial
 /// or decide who is a member. Several parts write to it, hence the lock.
 pub(super) struct Store {
-    dir: PathBuf,
+    pub(super) dir: PathBuf,
     node: Mutex<Node>,
     tls: watch::Sender<Arc<Tls>>,
     members: watch::Sender<Arc<Members>>,
@@ -537,6 +537,7 @@ impl Node {
         );
         let mut env = vec![
             ("FERRY_DATABASE_URL", database),
+            ("FERRY_CLUSTER_MANAGED", "true".into()),
             ("FERRY_MASTER_KEY", self.master_key.clone()),
             ("FERRY_SECURE_COOKIE", "true".into()),
             // The node program is the only one who speaks from this address.
@@ -684,7 +685,7 @@ struct ActivationStatus {
 /// The running parts of this node, as far as others ask about them.
 #[derive(Clone)]
 pub(super) struct Running {
-    store: Arc<Store>,
+    pub(super) store: Arc<Store>,
     upstream: Arc<Upstream>,
     peers: Arc<Peers>,
     database: watch::Receiver<Health>,
@@ -881,12 +882,13 @@ pub(super) fn start(
     let (entry_health, entry_seen) = waiting("网页入口正在启动");
     let serving = Arc::new(Upstream::web(local_server.clone(), peers.clone(), &store));
     let tls = store.watch_tls();
+    let entry_state = store.dir.clone();
     let port = node.arguments.port;
     tokio::spawn(listen(
         node.binds.clone(),
         port,
         entry_health,
-        move |listener| entry::serve(listener, tls.clone(), serving.clone()),
+        move |listener| entry::serve(listener, tls.clone(), serving.clone(), entry_state.clone()),
     ));
     let (channel_health, channel_seen) = waiting("集群端口正在启动");
     let offer = Arc::new(Offer {
@@ -990,12 +992,24 @@ async fn deploy(
     let mut reported_failure = None;
     let mut member_id = store.member_id.subscribe();
     loop {
+        #[cfg(target_os = "linux")]
+        if super::upgrade::locked(&store.dir) {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            continue;
+        }
         cluster.settled().await;
         let (status, _) = cluster.status().await;
         let plans = async {
             let generation = status.generation + 1;
             let node = store.get();
             let image = store.image()?;
+            #[cfg(target_os = "linux")]
+            if node.id.is_empty()
+                && status.committed_generation.is_none()
+                && node.role == MemberRole::Database
+            {
+                super::upgrade::bootstrap_schema(&store.dir, &node, &image.pinned).await?;
+            }
             #[cfg(target_os = "linux")]
             if super::backup::isolating(&store.dir)? {
                 let ready = running.upstream.get("/api/ready").await.ok();
@@ -1012,8 +1026,14 @@ async fn deploy(
                 }
             }
             let gateway = docker.gateway().await?;
-            let active = node.plan(gateway, &image, generation, true);
-            let standby = node.plan(gateway, &image, generation, false);
+            let mut active = node.plan(gateway, &image, generation, true);
+            let mut standby = node.plan(gateway, &image, generation, false);
+            #[cfg(target_os = "linux")]
+            {
+                let volume = super::upgrade::volumes(&store.dir)?.files;
+                active.roles[0].volumes[0].volume = volume.clone();
+                standby.roles[0].volumes[0].volume = volume;
+            }
             anyhow::Ok((node, active, standby))
         };
         let (node, active, standby) = match plans.await {
@@ -1125,6 +1145,8 @@ async fn ask_activation(
     ready: Option<bool>,
     reason: Option<&str>,
 ) -> anyhow::Result<ActivationReply> {
+    #[cfg(target_os = "linux")]
+    let _maintenance = super::upgrade::ordinary(&running.store.dir)?;
     let request = ActivationRequest {
         id: node.id.clone(),
         ready,
