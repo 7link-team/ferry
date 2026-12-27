@@ -3,9 +3,7 @@
   "draftConflict": ["Another device has a newer draft.","其他设备有较新的草稿。","其他裝置有較新的草稿。","他の端末に新しい下書きがあります。","다른 기기에 더 최신 초안이 있습니다.","Peranti lain mempunyai draf yang lebih baharu."],
   "draftKeepLocal": ["Keep this draft","保留本机草稿","保留本機草稿","この下書きを残す","이 초안 유지","Kekalkan draf ini"],
   "draftUseRemote": ["Use the other draft","使用另一份草稿","使用另一份草稿","他の下書きを使う","다른 초안 사용","Guna draf yang satu lagi"],
-  "decisionInstruction": ["Or say what to do instead (optional)","或者告诉它该怎么做（可选）","或者告訴它該怎麼做（可選）","または、どうすればよいかを伝える（任意）","또는 어떻게 할지 알려 주기(선택)","Atau nyatakan apa yang patut dibuat (pilihan)"],
-  "allowAndSend": ["Allow and send","允许并发送说明","允許並傳送說明","許可して送信","허용하고 보내기","Benarkan dan hantar"],
-  "denyAndSend": ["Deny and send","拒绝并发送说明","拒絕並傳送說明","拒否して送信","거부하고 보내기","Tolak dan hantar"],
+  "decisionInstruction": ["Or type your own","或自己输入","或自己輸入","または自分で入力","또는 직접 입력","Atau taip sendiri"],
   "draftCombine": ["Combine and edit","合并后自己改","合併後自己改","両方をまとめて編集","둘을 합쳐서 편집","Gabung dan sunting"],
   "draftOtherReferences": ["No text, only mentions or a reply","没有文字，只有提及或回复","沒有文字，只有提及或回覆","本文なし（メンションまたは返信のみ）","텍스트 없이 멘션 또는 답장만 있음","Tiada teks, hanya sebutan atau balasan"],
   "draftReferencesRemoved": ["Unavailable references were removed from the draft.","已从草稿移除不可用的引用。","已從草稿移除無法使用的參照。","使用できない参照を下書きから削除しました。","사용할 수 없는 참조가 초안에서 제거되었습니다.","Rujukan yang tidak tersedia telah dibuang daripada draf."],
@@ -706,20 +704,20 @@
     "Hentikan"
   ],
   "allow": [
-    "Allow this request",
-    "允许本次请求",
-    "允許本次請求",
-    "このリクエストを許可",
-    "이 요청 허용",
-    "Benarkan permintaan ini"
+    "Allow",
+    "允许",
+    "允許",
+    "許可",
+    "허용",
+    "Benarkan"
   ],
   "deny": [
-    "Deny this request",
-    "拒绝本次请求",
-    "拒絕本次請求",
-    "このリクエストを拒否",
-    "이 요청 거부",
-    "Tolak permintaan ini"
+    "Deny",
+    "拒绝",
+    "拒絕",
+    "拒否",
+    "거부",
+    "Tolak"
   ],
   "decisionQueued": [
     "Decision submitted; waiting for native receipt.",

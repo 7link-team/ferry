@@ -222,7 +222,7 @@ it.each([
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(card.querySelector("textarea"), "Use b.rs instead");
     card.querySelector("textarea")!.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  await act(async () => label("denyAndSend")!.click());
+  await act(async () => label("deny")!.click());
   expect(posts.map(item => item.path)).toEqual(routes);
   expect(JSON.stringify(posts[0]!.body)).toContain("Use b.rs instead");
   if (status === 500) expect(host.querySelector<HTMLTextAreaElement>("[data-pending-decision] textarea")!.value).toBe("Use b.rs instead");

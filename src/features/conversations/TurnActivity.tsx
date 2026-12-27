@@ -380,10 +380,10 @@ export function PendingDecisionCard({
       {canDecide ? (<>
         <div className="flex flex-wrap gap-2 [&>button]:h-auto [&>button]:min-w-0 [&>button]:max-w-full [&>button]:whitespace-normal [&>button]:[overflow-wrap:anywhere]">
           <Button size="sm" className="min-h-11" disabled={disabled} onClick={() => void decide(true)}>
-            {tv(instruction ? "allowAndSend" : "allow")}
+            {tv("allow")}
           </Button>
           <Button size="sm" className="min-h-11" variant="outline" disabled={disabled} onClick={() => void decide(false)}>
-            {tv(instruction ? "denyAndSend" : "deny")}
+            {tv("deny")}
           </Button>
         </div>
         {/* One line that grows: the buttons stay in reach on a phone. */}

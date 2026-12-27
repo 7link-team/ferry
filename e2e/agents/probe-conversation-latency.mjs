@@ -402,7 +402,7 @@ async function measure(name, { origin, context, api, root, agent, records }) {
     const clicked = await page.evaluate(() => window.latencyProbe.clicked);
     if (plan.approvals) for (const marker of markers) {
       await page.waitForFunction(id => id in window.latencyProbe.painted, marker, { timeout: 30_000, polling: 50 }).catch(() => { throw new Error(`approval ${marker} never became visible`); });
-      await page.locator('[data-pending-decision]').filter({ hasText: marker }).getByRole('button', { name: 'Allow this request', exact: true }).click();
+      await page.locator('[data-pending-decision]').filter({ hasText: marker }).getByRole('button', { name: 'Allow', exact: true }).click();
     }
     const budget = 60 + (plan.fragments?.length ?? 0) * (plan.interval_ms ?? 0) / 1000;
     const record = await wait(`turn ${number} finishing in the CLI`, async () => { try { return JSON.parse(await readFile(join(records, `${number}.json`), 'utf8')); } catch { return undefined; } }, budget);

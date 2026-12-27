@@ -102,7 +102,7 @@ async function finishTurn({ api, origin }, page, room, turnId, operation, before
     const card = page.locator(`[data-pending-decision=${JSON.stringify(id)}]`);
     await visible(card);
     await beforeApprove?.();
-    await button(card, 'Allow this request').click();
+    await button(card, 'Allow').click();
   }
   const done = ready.row ?? await wait(`turn ${turnId} to finish after approval`, async () => {
     const row = await turn();

@@ -248,7 +248,7 @@ async function v5(browser) {
     await visible(step(timeline, 't:appended199'));
     assert.equal(await heading.getAttribute('aria-expanded'), 'true');
     const decision = page.locator('.conversation-feed [data-pending-decision]');
-    await decision.getByRole('button', { name: 'Allow this request', exact: true }).click();
+    await decision.getByRole('button', { name: 'Allow', exact: true }).click();
     await decision.waitFor({ state: 'hidden' });
     await page.reload();
     await visible(heading);
