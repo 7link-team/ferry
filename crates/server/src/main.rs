@@ -259,6 +259,15 @@ async fn main() -> anyhow::Result<()> {
         cfg.host_token_file.as_deref(),
         cfg.host_name.take(),
     )?;
+    // Every server of a cluster answers the node programs, not just the first:
+    // the database may be anywhere.
+    if cfg
+        .cluster_member
+        .as_deref()
+        .is_some_and(|id| !id.is_empty())
+    {
+        members::configure();
+    }
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)

@@ -1,0 +1,138 @@
+name: Cluster acceptance
+
+on:
+  # Work on the cluster is checked by itself; the whole build takes an hour.
+  push:
+    branches: [feat/ferry-ha]
+    paths:
+      - crates/**
+      - e2e/cluster/**
+      - e2e/lib/**
+      - Cargo.lock
+      - Dockerfile
+      - .github/workflows/cluster.yml
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cluster-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.workflow == 'Cluster acceptance' }}
+
+jobs:
+  cluster:
+    name: cluster (${{ matrix.part }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      # Each part tells something the others do not.
+      fail-fast: false
+      matrix:
+        part: [nats, direct, install, join]
+    env:
+      FERRY_REQUIRE_ALL: "1"
+      # mirror.gcr.io has no anonymous quota like Docker Hub's.
+      FERRY_TEST_IMAGE: mirror.gcr.io/library/busybox:1.36
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: workers/actions/go.mod
+          cache-dependency-path: workers/actions/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+      # The cache of the other end-to-end jobs, which build the same programs.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: e2e
+          save-if: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - uses: actions/cache@v4
+        id: playwright
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+      - name: Install Chromium and system libraries
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
+          sudo apt-get update
+          npx playwright install-deps chromium
+          if [ "${{ steps.playwright.outputs.cache-hit }}" != true ]; then
+            npx playwright install chromium
+          fi
+      - run: npm run build
+      - run: bash scripts/build-actions-workers.sh
+      - run: cargo build --locked -p ferry-server -p ferry-runner -p ferry-sandbox
+      - name: Configure and verify Linux expression isolation
+        run: |
+          # Ubuntu 24.04 restricts unprivileged user namespaces with AppArmor.
+          # Grant only this executable permission; retain the host policy and
+          # the sandbox's low-privilege identity, seccomp and resource limits.
+          cat > "$RUNNER_TEMP/ferry-sandbox.apparmor" <<EOF
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile ferry-ci-sandbox "${GITHUB_WORKSPACE}/target/debug/ferry-sandbox" flags=(unconfined) {
+            userns,
+          }
+          EOF
+          sudo apparmor_parser -r "$RUNNER_TEMP/ferry-sandbox.apparmor"
+          python3 e2e/workflows/test-workflow-sandbox.py target/debug/ferry-sandbox
+      - name: Cluster fencing and three-instance Runner acceptance
+        if: matrix.part == 'nats'
+        run: |
+          go install github.com/nats-io/nats-server/v2@v2.15.2
+          export NATS_SERVER_BINARY="$(go env GOPATH)/bin/nats-server"
+          export NATS_TEST_URL=nats://127.0.0.1:14229
+          "$NATS_SERVER_BINARY" -js -a 127.0.0.1 -p 14229 -sd "$RUNNER_TEMP/nats-unit" > "$RUNNER_TEMP/nats-unit.log" 2>&1 &
+          broker=$!
+          # Password-protected like the Compose deployment.
+          export NATS_TEST_AUTH_URL=nats://ferry:0123abcd@127.0.0.1:14230
+          "$NATS_SERVER_BINARY" -js -a 127.0.0.1 -p 14230 -sd "$RUNNER_TEMP/nats-auth" --user ferry --pass 0123abcd > "$RUNNER_TEMP/nats-auth.log" 2>&1 &
+          auth_broker=$!
+          trap 'kill "$broker" "$auth_broker" 2>/dev/null || true' EXIT
+          for port in 14229 14230; do
+            for attempt in $(seq 1 50); do
+              if (echo > /dev/tcp/127.0.0.1/$port) 2>/dev/null; then break; fi
+              sleep 0.1
+            done
+          done
+          python3 .github/scripts/annotate-failures.py --run cargo test --locked -p ferry-server cluster:: -- --include-ignored
+          python3 .github/scripts/annotate-failures.py --run cargo test --locked -p ferry-server cluster_update_recovery -- --include-ignored
+          python3 .github/scripts/annotate-failures.py --run node e2e/cluster/test-cluster.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/cluster/test-probes-shutdown.mjs
+          python3 .github/scripts/annotate-failures.py --run node e2e/cluster/test-nats-replicas.mjs
+      - name: Direct cluster links and ownership over PostgreSQL
+        if: matrix.part == 'direct'
+        run: |
+          sudo apt-get install -y postgresql-client
+          docker run --detach --name ferry-direct-postgres --publish 127.0.0.1:15432:5432 \
+            -e POSTGRES_PASSWORD=direct-test -e POSTGRES_DB=ferry_direct postgres:17
+          trap 'docker rm -f ferry-direct-postgres >/dev/null' EXIT
+          export FERRY_TEST_DATABASE_URL=postgres://postgres:direct-test@127.0.0.1:15432/ferry_direct
+          for attempt in $(seq 1 60); do
+            if psql "$FERRY_TEST_DATABASE_URL" -Atc 'select 1'; then break; fi
+            sleep 1
+          done
+          FERRY_TEST_CLUSTER_TRANSPORT=direct python3 .github/scripts/annotate-failures.py --run node e2e/cluster/test-cluster.mjs
+      - name: Cluster node plans on real Docker
+        if: matrix.part == 'install'
+        run: >-
+          python3 .github/scripts/annotate-failures.py --run
+          sudo env "PATH=$PATH" "FERRY_TEST_IMAGE=$FERRY_TEST_IMAGE" FERRY_TEST_RESTART_DOCKER=1
+          node e2e/cluster/test-node-plan.mjs
+      - name: Cluster on one machine, as a service and as a container
+        if: ${{ !cancelled() && matrix.part == 'install' }}
+        run: >-
+          python3 .github/scripts/annotate-failures.py --run
+          sudo env "PATH=$PATH" "PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright"
+          node e2e/cluster/test-cluster-start.mjs
+      - name: Three machines become one cluster
+        if: matrix.part == 'join'
+        run: >-
+          python3 .github/scripts/annotate-failures.py --run
+          sudo env "PATH=$PATH" node e2e/cluster/test-cluster-join.mjs

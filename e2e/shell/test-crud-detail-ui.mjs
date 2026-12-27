@@ -89,7 +89,11 @@ try {
   for(const locale of ['en-US','ms-MY'])for(const width of [1440,900,390])for(const [tab,path] of views){
     await page.setViewportSize({width,height:900});await page.goto(origin+'/'+locale+path);await page.locator('form.resource-detail').waitFor();
     assert.equal(await page.locator('form.resource-detail').locator('input:not([aria-hidden=true]):not([type=hidden]),textarea,select').count(),0);
-    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+    const wide=await page.evaluate(()=>{
+      const width=document.documentElement.scrollWidth;if(width<=innerWidth+1)return null;
+      return {width,inner:innerWidth,elements:[...document.querySelectorAll('body *')].map(e=>[Math.round(e.getBoundingClientRect().right),e]).filter(([right])=>right>innerWidth+1).slice(-6).map(([right,e])=>`${right} ${e.tagName}.${e.getAttribute('class')} ${(e.textContent||'').slice(0,60)}`)};
+    });
+    assert.equal(wide,null,`${locale} ${tab} ${width}px overflows: ${JSON.stringify(wide)}`);
     await page.screenshot({path:join(work,`${locale}-${tab}-${width}.png`),fullPage:true});
   }
   await page.setViewportSize({width:900,height:900});await page.goto(origin+'/zh-CN'+views[0][1]);await page.locator('form.resource-detail').waitFor();
