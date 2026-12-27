@@ -268,6 +268,7 @@ it.each([true, false])("publishes the pending count after allow=%s and ignores a
       (row.turns[0] as ReturnType<typeof turn>).decisions = { a: { ...createWorkflow, decision: allow }, b: createWorkflow };
       return { ok: true } as never;
     }
+    if (String(path).endsWith("/queue")) return { enabled: false, items: [], limit: 20, paused: false, reason: null, pause_version: 1 } as never;
     if (++reads === 2) return new Promise<never>(resolve => { releasePoll = resolve; });
     if (reads === 3) return new Promise<never>(resolve => { releaseRefresh = resolve; });
     return structuredClone(row) as never;
@@ -425,6 +426,7 @@ it("filters to turns needing action and continues an approval left when the repl
   const posts: [string, Record<string, unknown>][] = [];
   vi.spyOn(apiModule, "api").mockImplementation(async (path, options) => {
     if (/\/(events|live)\?|\/runs$/.test(String(path))) return { items: [], next: 0, has_more: false } as never;
+    if (String(path).endsWith("/queue")) return { enabled: false, items: [], limit: 20, paused: false, reason: null, pause_version: 1 } as never;
     if (options?.method === "POST") {
       const body = JSON.parse(String(options.body));
       posts.push([String(path), body]);
@@ -556,6 +558,7 @@ it("keeps an ended approval unresolved when its follow-up fails", async () => {
   const posts: string[] = [];
   vi.spyOn(apiModule, "api").mockImplementation(async (path, options) => {
     if (/\/(events|live)\?|\/runs$/.test(String(path))) return { items: [], next: 0, has_more: false } as never;
+    if (String(path).endsWith("/queue")) return { enabled: false, items: [], limit: 20, paused: false, reason: null, pause_version: 1 } as never;
     if (options?.method === "POST") { posts.push(String(path)); throw Error("Offline"); }
     return structuredClone(row) as never;
   });

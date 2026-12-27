@@ -37,6 +37,7 @@ import {
 } from "../../shared/ui/dropdown-menu";
 import { conversationText as t } from "./resource-config";
 import type { Attachment } from "./AttachmentView";
+import { composerQueueAction, type QueueAction } from "./conversation-queue";
 import {
   mentionAt,
   mentionRanges,
@@ -83,7 +84,17 @@ export function Composer({
   reply,
   onCancelReply,
   queue,
+  serverQueue,
+  queueEditor = false,
 }: {
+  serverQueue?: {
+    canSteer: boolean;
+    canSteerHead: boolean;
+    headSteerReason?: string | undefined;
+    onAction: (action: QueueAction) => void;
+    onHead: () => void;
+  } | undefined;
+  queueEditor?: boolean;
   /** A private message waiting for the running reply to finish. */
   queue?: { state: "waiting" | "paused"; onCancel: () => void; onSendNow: () => void } | undefined;
   reply?: { name: string; text: string } | undefined;
@@ -109,6 +120,15 @@ export function Composer({
   const uploadKey = useRef(0);
   const uploading = uploads.length > 0;
   const [mode, setMode] = useState(() => saved("ui.chat.sendKey", "enter"));
+  const [workingKey, setWorkingKey] = useState<QueueAction>(() =>
+    saved("ui.chat.workingSendKey", "queue") === "steer" ? "steer" : "queue");
+  const [sendMenu, setSendMenu] = useState(false);
+  const longPress = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const touch = useRef<{ x: number; y: number } | undefined>(undefined);
+  const held = useRef(false);
+  const composing = useRef(false);
+  const endPress = () => { clearTimeout(longPress.current); touch.current = undefined; };
+  useEffect(() => () => clearTimeout(longPress.current), []);
   const [height, setHeight] = useState(() =>
     Math.min(
       360,
@@ -171,8 +191,10 @@ export function Composer({
   // Only sending waits for the uploads to finish.
   const locked = disabled || busy;
   const sendLocked = locked || uploading;
-  const queues = !group && !!current && !steers;
-  const sendLabel = steers ? t("steerSend") : queues
+  const workingQueue = !!serverQueue && !!current;
+  const hasInput = !!(draft.prompt.trim() || draft.attachments.length);
+  const queues = workingQueue ? workingKey === "queue" || !serverQueue.canSteer : !group && !!current && !steers;
+  const sendLabel = queueEditor ? t("queueSave") : workingQueue ? t(queues ? "queueAction" : "queueSteer") : steers ? t("steerSend") : queues
     ? t(mode === "enter" ? "queueWithEnter" : "queueWithCtrlEnter")
     : t(mode === "enter" ? "sendWithEnter" : "sendWithCtrlEnter");
   async function attach(files: File[]) {
@@ -210,7 +232,7 @@ export function Composer({
     if (!a) return;
     setError("");
     try {
-      if (a.file_id)
+      if (a.file_id && !queueEditor)
         await api(endpoint + "/files/" + encodeURIComponent(a.file_id), {
           method: "DELETE",
         });
@@ -436,7 +458,18 @@ export function Composer({
     setMention(mentionAt(prompt, start + insert.length));
   }
   function keyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (composing.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (workingQueue && e.key === "Enter" && !e.shiftKey) {
+      const action = composerQueueAction(mode, workingKey, true, e);
+      if (action) {
+        e.preventDefault();
+        if (!sendLocked && !recording) {
+          if (hasInput) serverQueue.onAction(action);
+          else if ((e.ctrlKey || e.metaKey) && (mode === "enter" ? !e.altKey : e.altKey)) serverQueue.onHead();
+        }
+        return;
+      }
+    }
     if (
       group &&
       !locked &&
@@ -522,11 +555,28 @@ export function Composer({
     remember("ui.chat.composerHeight", String(h));
   }
   const changeSendMode = (value: string) => { setMode(value); remember("ui.chat.sendKey", value); };
+  const workingKeyMenu = (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger className="min-h-11">{t("queueWorkingKey")}</DropdownMenuSubTrigger>
+      <DropdownMenuSubContent><DropdownMenuRadioGroup value={workingKey} onValueChange={value => {
+        const next = value === "steer" ? "steer" : "queue";
+        setWorkingKey(next);
+        remember("ui.chat.workingSendKey", next);
+      }}>
+        <DropdownMenuRadioItem className="min-h-11" value="queue">{t("queueAction")}</DropdownMenuRadioItem>
+        <DropdownMenuRadioItem className="min-h-11" value="steer">{t("queueSteer")}</DropdownMenuRadioItem>
+      </DropdownMenuRadioGroup></DropdownMenuSubContent>
+    </DropdownMenuSub>
+  );
   return (
     <AutoForm
       onSubmit={(e) => {
         e.preventDefault();
-        if (!sendLocked && !recording) void onSend();
+        if (composing.current) return;
+        if (!sendLocked && !recording && hasInput) {
+          if (workingQueue) serverQueue.onAction(workingKey);
+          else void onSend();
+        }
       }}
       className="mx-auto w-full max-w-4xl shrink-0 space-y-2"
     >
@@ -549,7 +599,7 @@ export function Composer({
           void attach(Array.from(e.dataTransfer.files));
         }}
       >
-        <div
+        {!queueEditor && <div
           role="slider"
           tabIndex={0}
           aria-label={t("resizeComposer")}
@@ -583,7 +633,7 @@ export function Composer({
           }}
         >
           <Grip className="size-3.5" />
-        </div>
+        </div>}
         {reply && (
           <div data-conversation-reply className="m-2 mr-9 flex min-w-0 items-center gap-2 rounded-lg border-l-2 border-primary bg-muted/70 pl-3">
             <Reply aria-hidden="true" className="size-4 shrink-0 text-primary" />
@@ -605,7 +655,7 @@ export function Composer({
           id={messageId}
           value={draft.prompt}
           disabled={locked || recording}
-          style={{ height }}
+          style={{ height: queueEditor ? 80 : height }}
           // Phones keep the placeholder on one line; the @ hint is for wider screens.
           placeholder={t(group && !phone ? "groupPlaceholder" : "messagePlaceholder")}
           onKeyDown={keyDown}
@@ -621,8 +671,8 @@ export function Composer({
           }
           onSelect={(e) => updateMention(e.currentTarget)}
           onBlur={dismissMention}
-          onCompositionStart={() => setMention(null)}
-          onCompositionEnd={(e) => updateMention(e.currentTarget, true)}
+          onCompositionStart={() => { composing.current = true; setMention(null); }}
+          onCompositionEnd={(e) => { composing.current = false; updateMention(e.currentTarget, true); }}
           onCut={(e) => {
             if (
               group &&
@@ -666,7 +716,7 @@ export function Composer({
                   size="icon"
                   type="button"
                   variant="ghost"
-                  className="size-6"
+                  className={queueEditor ? "size-11" : "size-6"}
                   disabled={locked || recording}
                   aria-label={`${t("remove")} ${a.name}`}
                   onClick={() => void remove(i)}
@@ -736,6 +786,7 @@ export function Composer({
               {group && <DropdownMenuItem disabled={locked || recording} onSelect={() => { focusAfterMenu.current = true; openMentions(); }}><AtSign />{t("mentionAgent")}</DropdownMenuItem>}
               {current && <DropdownMenuItem disabled={busy || current.state === "stopping"} onSelect={onStop}><Square />{t("cancel")}</DropdownMenuItem>}
               <DropdownMenuSeparator />
+              {serverQueue && workingKeyMenu}
               <DropdownMenuSub><DropdownMenuSubTrigger>{t("sendShortcut")}</DropdownMenuSubTrigger><DropdownMenuSubContent><DropdownMenuRadioGroup value={mode} onValueChange={changeSendMode}><DropdownMenuRadioItem value="enter">{t("enterSends")}</DropdownMenuRadioItem><DropdownMenuRadioItem value="ctrl-enter">{t("ctrlEnterSends")}</DropdownMenuRadioItem></DropdownMenuRadioGroup></DropdownMenuSubContent></DropdownMenuSub>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -808,31 +859,65 @@ export function Composer({
               <Button
                 type="submit"
                 size="sm"
-                className={`h-auto min-w-[44px] flex-1 shrink whitespace-normal md:rounded-r-none text-xs disabled:opacity-100 disabled:text-primary-foreground/50 ${recording ? "max-md:hidden" : ""}`}
+                className={`h-auto min-w-[44px] flex-1 shrink whitespace-normal md:rounded-r-none text-xs disabled:opacity-100 disabled:text-primary-foreground/50 ${workingQueue || queueEditor ? "min-h-11 [overflow-wrap:anywhere]" : ""} ${recording ? "max-md:hidden" : ""}`}
                 title={t(mode === "enter" ? "enterSends" : "ctrlEnterSends")}
                 aria-label={sendLabel}
+                onPointerDown={event => {
+                  endPress();
+                  held.current = false;
+                  if (!workingQueue || event.pointerType !== "touch" || composing.current) return;
+                  touch.current = { x: event.clientX, y: event.clientY };
+                  longPress.current = setTimeout(() => {
+                    held.current = true;
+                    setSendMenu(true);
+                  }, 400);
+                }}
+                onClick={event => {
+                  if (held.current && event.detail > 0) event.preventDefault();
+                  held.current = false;
+                }}
+                onPointerMove={event => {
+                  const start = touch.current;
+                  if (start && Math.hypot(start.x - event.clientX, start.y - event.clientY) > 10) endPress();
+                }}
+                onPointerUp={endPress}
+                onPointerCancel={endPress}
+                onPointerLeave={endPress}
+                onContextMenu={event => { if (touch.current || held.current) event.preventDefault(); }}
                 disabled={
                   sendLocked ||
                   recording ||
                   (!draft.prompt.trim() && !draft.attachments.length)
                 }
               >
-                <span className="md:hidden" aria-hidden="true">{queues ? <Clock /> : <Send />}</span>
-                <span className="hidden md:inline">{sendLabel}</span>
+                {!queueEditor && <span className="md:hidden" aria-hidden="true">{queues ? <Clock /> : <Send />}</span>}
+                <span className={queueEditor ? "" : "hidden md:inline"}>{sendLabel}</span>
               </Button>
-              <DropdownMenu>
+              {!queueEditor && <DropdownMenu open={sendMenu} onOpenChange={setSendMenu}>
                 <DropdownMenuTrigger asChild>
                   <Button
                     type="button"
                     size="sm"
-                    className="hidden rounded-l-none border-l border-primary-foreground/25 px-2 md:inline-flex"
+                    className={`rounded-l-none border-l border-primary-foreground/25 px-2 ${workingQueue ? "min-h-11 min-w-11" : "hidden md:inline-flex"}`}
                     aria-label={t("sendShortcut")}
                     title={t("sendShortcut")}
                   >
                     <ChevronDown className="size-3.5" />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent side="top" align="end">
+                <DropdownMenuContent side="top" align="end" className="max-w-[calc(100vw-1rem)]">
+                  {workingQueue && <>
+                    <DropdownMenuItem className="min-h-11" disabled={!hasInput || sendLocked}
+                      onSelect={() => serverQueue.onAction("queue")}>{t("queueAction")}</DropdownMenuItem>
+                    <DropdownMenuItem className="min-h-11" disabled={sendLocked || (hasInput ? !serverQueue.canSteer : !serverQueue.canSteerHead)}
+                      onSelect={() => hasInput ? serverQueue.onAction("steer") : serverQueue.onHead()}>{t("queueSteer")}</DropdownMenuItem>
+                    {hasInput ? !serverQueue.canSteer &&
+                      <p className="max-w-60 px-2 py-1 text-xs text-muted-foreground">{t("queueSteerUnavailable")}</p>
+                      : serverQueue.headSteerReason &&
+                      <p className="max-w-60 px-2 py-1 text-xs text-muted-foreground">{serverQueue.headSteerReason}</p>}
+                    <DropdownMenuSeparator />
+                  </>}
+                  {serverQueue && workingKeyMenu}
                   <DropdownMenuRadioGroup
                     value={mode}
                     onValueChange={changeSendMode}
@@ -845,7 +930,7 @@ export function Composer({
                     </DropdownMenuRadioItem>
                   </DropdownMenuRadioGroup>
                 </DropdownMenuContent>
-              </DropdownMenu>
+              </DropdownMenu>}
             </div>
           </div>
         </div>
@@ -869,7 +954,7 @@ export function Composer({
           className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
         >
           <span className="min-w-0 flex-1">
-            {t(queue.state === "waiting" ? "queuedWaiting" : "queuedPaused")}
+            {t(queue.state === "waiting" ? "queuedWaiting" : "queuedPaused")} {t("queueLocalOnly")}
           </span>
           {queue.state === "paused" && (
             <Button type="button" size="sm" variant="outline" disabled={sendLocked} onClick={queue.onSendNow}>

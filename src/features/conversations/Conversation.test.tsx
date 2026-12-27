@@ -208,6 +208,7 @@ it.each(["retry", "answer"])("recovers an interrupted conversation before %s wit
   const requests: {path:string;method:string;body:Record<string,unknown>}[] = [];
   const mocked = vi.spyOn(apiModule,"api").mockImplementation(async (path, options) => {
     if (/\/(events|live)\?|\/runs$/.test(String(path))) return {items:[],next:0,has_more:false} as never;
+    if (String(path).endsWith("/queue")) return { enabled: false, items: [], limit: 20, paused: false, reason: null, pause_version: 1 } as never;
     if (options?.method) {
       const body=JSON.parse(String(options.body)); requests.push({path:String(path),method:options.method,body});
       if(options.method==="PATCH") row={...row,state:"active",version:3};

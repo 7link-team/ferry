@@ -23,6 +23,8 @@ import { createExecutionViewCache } from "./execution-view";
 import { executionRunNodes, type ExecutionTarget } from "./ExecutionRows";
 import { executionOpenKey, useExecutionOpen } from "./execution-open";
 import { BackgroundStrip, backgroundItems } from "./BackgroundStrip";
+import { ConversationQueue, queueSteerBlock } from "./ConversationQueue";
+import { sendWithQueueFallback, useConversationQueue, type QueueAction } from "./conversation-queue";
 import { RunTreeBlock } from "./RunTreeBlock";
 import { RunStatusBar } from "./RunStatusBar";
 import { RunThreadPanel } from "./RunThreadPanel";
@@ -322,6 +324,8 @@ export function Conversation({
   useCommonTranslation();
   const timezone = useWorkspaceTimezone();
   const endpoint = `${base(workspace, "conversations")}/${encodeURIComponent(id)}`;
+  const serverQueue = useConversationQueue(endpoint);
+  const queueClient = useRef<{ endpoint: string; content: string; id: string }>(undefined);
   const restored = initialSnapshot?.id === id ? initialSnapshot : undefined;
   const [data, setRawData] = useState<ConversationData | undefined>(restored?.data);
   // Older pages the reader loaded; every refresh of the newest page keeps them.
@@ -600,6 +604,9 @@ export function Conversation({
       const revision = decisionRevision.current;
       const row = await fetchConversation(endpoint, { signal });
       if (signal.aborted) return;
+      if (row.kind === "private" && row.owner_id === row.viewer_id && permissions.has("conversations.run")) {
+        void serverQueue.read(signal).catch(() => {});
+      }
       const snapshot = JSON.stringify(row);
       if (revision !== decisionRevision.current || snapshot === applied.current) return;
       // A byte-limited refresh can move wholly past the last displayed page.
@@ -923,14 +930,30 @@ export function Conversation({
     ? data.turns.find(turn => targets.length === 1 && turn.state === "running" &&
       turn.owner_id === data.viewer_id && turn.agent_id === targets[0])
     : current;
-  const canSteerDraft = !attachments.length && !thread && !mentions.length && steerTurn?.state === "running" &&
+  const steerSupported = steerTurn?.state === "running" &&
     liveNodes.some(node => node.turn_id === steerTurn.id && node.steer);
+  const canSteerDraft = !attachments.length && !thread && !mentions.length && steerSupported;
+  const queueOwner = data?.kind === "private" && data.owner_id === data.viewer_id &&
+    permissions.has("conversations.run");
+  const queueView = queueOwner ? serverQueue.view : undefined;
+  const localQueue = queueView?.enabled === false ? queue : undefined;
+  useEffect(() => {
+    if (queueView?.enabled) setQueue(undefined);
+  }, [queueView?.enabled]);
+  const serverEnabled = queueView?.enabled === true;
+  const head = queueView?.items[0];
+  const headSteerReason = head && queueSteerBlock(head, !!steerSupported);
+  const queueWait = queueView?.reason === "conversations.queueWorktreeBusy" ||
+    queueView?.reason === "conversations.queueWorktreeUnavailable";
+  const cannotBypassQueue = !!head && (head.editing || queueWait ||
+    queueView!.items.some(item => item.state === "steering"));
   const recoverable = data?.kind === "private" && data.state === "interrupted" &&
     data.owner_id === data.viewer_id && permissions.has("conversations.update");
   const runnable = permissions.has("conversations.run") &&
     (data?.state === "active" || recoverable);
   useEffect(() => {
-    if (!queue || queue.state !== "waiting" || !data || busy) return;
+    if (!localQueue || localQueue.state !== "waiting" || !data || busy) return;
+    const queue = localQueue;
     if (data.turns.some((turn) => active(turn.state) && turn.owner_id === data.viewer_id)) return;
     const after = data.turns.find((turn) => turn.id === queue.after);
     if ((after && after.state !== "completed") || blockedTargets(targets)) {
@@ -943,7 +966,7 @@ export function Conversation({
     if (draft.trim() || attachments.length) void send();
     // send reads the latest draft and data of this render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queue, data, busy, worktrees, targets, detaching]);
+  }, [localQueue, data, busy, worktrees, targets, detaching]);
   const lastTurn = data?.turns.at(-1);
   const introductionRetryClients = useRef(new Map<string, string>());
   const retryable = lastTurn && ["failed", "interrupted", "timed_out", "cancelled"].includes(lastTurn.state);
@@ -987,15 +1010,85 @@ export function Conversation({
     if (!sent) return;
     await act(`/turns/${turn.id}/decision-resolutions`, { request_id: request, action: "resumed" });
   }
-  async function send(retry?: Turn, followUp?: { prompt: string; targets: string[] }): Promise<boolean> {
+  function clearComposer() {
+    setDraft("");
+    setAttachments([]);
+    setTargets([]);
+    setMentions([]);
+    setThread("");
+  }
+  function recoverQueueDraft(value: ComposerDraft) {
+    if (draft.trim() || attachments.length || thread) return false;
+    setDraft(value.prompt);
+    setAttachments(value.attachments);
+    setThread(value.reply_to ?? "");
+    return true;
+  }
+  async function steerHead() {
+    if (!serverEnabled || !head || sending.current || busy) return;
+    if (headSteerReason) { toast.info(headSteerReason); return; }
+    try { await serverQueue.write("/" + head.id + "/steer", "POST", { version: head.version }); }
+    catch (cause) {
+      setError(errorText(cause));
+      void serverQueue.read().catch(() => {});
+    }
+  }
+  async function send(
+    retry?: Turn,
+    followUp?: { prompt: string; targets: string[] },
+    action?: QueueAction,
+  ): Promise<boolean> {
     const prompt = followUp?.prompt ?? retry?.prompt ?? draft;
     const files = followUp ? [] : retry?.attachments ?? attachments;
     const replyTo = followUp ? undefined : retry ? data?.messages.find(message => message.role === "user" && message.turn_id === retry.id)?.reply_to : thread;
     const sendTargets = followUp ? followUp.targets : targets;
-    if (blockedTargets(sendTargets)) { setError(wt("busy")); return false; }
     const sendMentions = followUp ? [] : mentions;
     if ((!prompt.trim() && !files.length) || !runnable || busy || sending.current) return false;
-    if (!retry && !followUp && canSteerDraft && steerTurn) {
+    const draftSend = !retry && !followUp;
+    if (queueOwner && !queueView) return false;
+    if (serverEnabled) {
+      const steer = action === "steer" && !!canSteerDraft;
+      if (action === "steer" && !steer) toast.info(t("queueKeyboardFallback"));
+      const enqueue = !!current || action !== undefined || (!!head && !queueView?.paused);
+      if ((!current && action === undefined && cannotBypassQueue) || (!enqueue && blockedTargets(sendTargets))) {
+        setError(t(head?.editing ? "queueOtherEditor" : queueWait ? "queueWorktreeWait" :
+          cannotBypassQueue ? "queueDelivering" : "queueWorktreeUnavailable"));
+        return false;
+      }
+      const body = { prompt, attachments: files, reply_to: replyTo || undefined };
+      const content = JSON.stringify(body);
+      const previous = queueClient.current;
+      const client_id = draftSend && previous?.endpoint === endpoint && previous.content === content
+        ? previous.id : randomUUID();
+      if (draftSend) queueClient.current = { endpoint, content, id: client_id };
+      const message = { ...body, client_id };
+      sending.current = true;
+      setBusy(true);
+      setError("");
+      try {
+        if (enqueue || recoverable) {
+          const view = await serverQueue.write("", "POST", { ...message, ...(steer ? { steer } : {}) });
+          if (view.result?.state === "steering") toast.info(t("steerSent"));
+        } else {
+          await sendWithQueueFallback(endpoint, serverQueue.write, message);
+        }
+        if (draftSend) {
+          queueClient.current = undefined;
+          clearComposer();
+        }
+        follow.current = true;
+        return true;
+      } catch (cause) {
+        setError(errorText(cause));
+        if (cause instanceof ApiError && cause.status === 409) void serverQueue.read().catch(() => {});
+        return false;
+      } finally {
+        sending.current = false;
+        setBusy(false);
+      }
+    }
+    if (blockedTargets(sendTargets)) { setError(wt("busy")); return false; }
+    if (draftSend && canSteerDraft && steerTurn) {
       sending.current = true;
       setBusy(true);
       setError("");
@@ -1022,17 +1115,11 @@ export function Conversation({
       }
     }
     if (current && data?.kind !== "group") {
-      if (!retry && !followUp) setQueue({ after: current.id, state: "waiting" });
+      if (draftSend && queueView?.enabled === false) setQueue({ after: current.id, state: "waiting" });
       return false;
     }
     const message = { client_id: randomUUID(), prompt, attachments: files, reply_to: replyTo || undefined, agents: sendTargets, mentions: sendMentions };
-    if (!retry && !followUp) {
-      setDraft("");
-      setAttachments([]);
-      setTargets([]);
-      setMentions([]);
-      setThread("");
-    }
+    if (draftSend) clearComposer();
     follow.current = true;
     return deliver(message);
   }
@@ -1812,7 +1899,11 @@ export function Conversation({
                                 className="flex items-center gap-2 text-xs text-muted-foreground"
                               >
                                 <span className="size-1.5 animate-pulse rounded-full bg-current" />
-                                {turn.state === "waiting" && turn.error ? turn.error : t(turn.state)}
+                                {data.kind === "group" && ["queued", "held"].includes(turn.state)
+                                  ? commonText("conversations:queueGroupWaiting", {
+                                    agent: data.agents.find(agent => (agent.room_agent_id ?? agent.id) === turn.agent_id || agent.id === turn.agent_id)?.name || t("agent"),
+                                  })
+                                  : turn.state === "waiting" && turn.error ? turn.error : t(turn.state)}
                               </p>
                             )}
                             {(["failed", "interrupted", "timed_out", "cancelled"].includes(turn.state) || (turn.error && turn.state !== "waiting")) && (
@@ -2057,8 +2148,8 @@ export function Conversation({
           onClose={closeRun}
           onQueue={async (text, turnId) => {
             if (data.kind === "group") return runMessage(text, turnId);
-            // Private chats queue in the page and send once this reply ends,
-            // never over something the user is already writing.
+            if (serverEnabled) return send(undefined, { prompt: text, targets: [] }, "queue");
+            if (queueView?.enabled !== false) return false;
             if (draft.trim() && draft !== text) return false;
             setDraft(text);
             setQueue({ after: turnId, state: "waiting" });
@@ -2067,14 +2158,29 @@ export function Conversation({
           onMessage={runMessage}
         />
       )}
-      <div className={`shrink-0 px-3 pb-3 pt-2 sm:px-6 sm:pb-5 ${background.length ? "[&_[data-composer-queue]]:max-h-[15dvh] [&_[data-composer-queue]]:overflow-auto" : ""}`}>
+      <div className={`shrink-0 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 sm:px-6 sm:pb-5 ${background.length ? "[&_[data-composer-queue]]:max-h-[15dvh] [&_[data-composer-queue]]:overflow-auto" : ""}`}>
         <ConversationWork workspace={workspace} conversation={id} me={data.viewer_id} permissions={permissions} refreshKey={`${data.turns.length}:${data.turns.at(-1)?.state ?? ""}`} />
         {error && (
           <InlineAlert className="mb-2" onDismiss={() => setError("")}>
             {error}
           </InlineAlert>
         )}
-        <BackgroundStrip key={endpoint} items={background} onOpen={openRun} queued={!!queue && data.kind !== "group"} />
+        <BackgroundStrip key={endpoint} items={background} onOpen={openRun}
+          queued={!!localQueue || !!queueView?.items.length} />
+        {queueOwner && serverQueue.error && <InlineAlert action={
+          <button type="button" className="min-h-11 underline" onClick={() => void serverQueue.read().catch(() => {})}>
+            {t("queueReload")}
+          </button>
+        }>{serverQueue.error}</InlineAlert>}
+        {queueView && (serverEnabled || queueView.items.length > 0) &&
+          <ConversationQueue key={endpoint + ":" + data.viewer_id} endpoint={endpoint} viewer={data.viewer_id}
+            view={queueView} read={serverQueue.read} write={serverQueue.write} apply={serverQueue.apply}
+            canSteer={!!steerSupported} background={!!background.length}
+            disabled={busy || data.state === "archived"} blocked={queueWait}
+            replies={data.messages.filter(message => !message.retracted_at).map(message => ({
+              id: message.id, text: message.prompt || message.attachments?.map(file => file.name).join(", ") || t("attach"),
+            }))}
+            recover={recoverQueueDraft} />}
         {!permissions.has("conversations.run") ? (
           // Like messaging apps: say plainly that this member cannot send, instead of an inert input.
           <p data-read-only-composer role="status" className="rounded-2xl border bg-muted px-4 py-3 text-center text-sm text-muted-foreground">{t("readOnlyComposer")}</p>
@@ -2104,12 +2210,20 @@ export function Conversation({
             })() : undefined}
             onCancelReply={() => setThread("")}
             onSend={async () => { await send(); }}
-            queue={queue && data.kind !== "group" ? {
-              state: queue.state,
+            serverQueue={serverEnabled ? {
+              canSteer: !!canSteerDraft,
+              canSteerHead: !!head && !headSteerReason,
+              headSteerReason,
+              onAction: action => { void send(undefined, undefined, action); },
+              onHead: () => { void steerHead(); },
+            } : undefined}
+            queue={localQueue ? {
+              state: localQueue.state,
               onCancel: () => setQueue(undefined),
               onSendNow: () => { setQueue(undefined); void send(); },
             } : undefined}
-            disabled={!runnable || (data.kind === "private" && blockedTargets([]))}
+            disabled={!runnable || (queueOwner && !queueView) ||
+              (!serverEnabled && data.kind === "private" && blockedTargets([]))}
             busy={busy}
             current={current}
             steers={canSteerDraft}
