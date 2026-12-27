@@ -1,4 +1,9 @@
 fn main() {
+    assert!(
+        std::env::var_os("CARGO_FEATURE_TERMINAL_CONVERSATION_TEST").is_none()
+            || std::env::var("PROFILE").as_deref() == Ok("debug"),
+        "terminal-conversation-test is forbidden in release builds"
+    );
     println!("cargo:rerun-if-env-changed=RUNNER_UPDATE_PUBLIC_KEY");
     println!("cargo:rerun-if-changed=../../desktop/tauri.conf.json");
     let key = std::env::var("RUNNER_UPDATE_PUBLIC_KEY").unwrap_or_else(|_| {

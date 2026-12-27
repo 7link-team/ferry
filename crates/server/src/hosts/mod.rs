@@ -432,6 +432,7 @@ mod jump_tests {
                 description: Set(String::new()),
                 host_key: Set(String::new()),
                 runner_key_hash: Set(String::new()),
+                terminal_fence: Set(0),
                 jump_host_id: Set(jump),
                 seen_at: Set(0),
                 created_at: Set(0),
@@ -787,6 +788,7 @@ pub async fn update_host(
         .await?
         .ok_or_else(ApiError::missing)?;
     Box::pin(crate::conversations::admission::host_update(&tx, &existing)).await?;
+    crate::terminal_conversations::store::guard_host(&tx, scope.workspace_id, id).await?;
     let jump = validate_jump(
         &tx,
         scope.workspace_id,
@@ -913,6 +915,7 @@ async fn host_is_free(
     workspace_id: &Id,
     id: &Id,
 ) -> Result<()> {
+    crate::terminal_conversations::store::guard_host(conn, *workspace_id, *id).await?;
     Box::pin(crate::conversations::admission::host_free(
         conn,
         *workspace_id,

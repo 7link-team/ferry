@@ -7,11 +7,13 @@ license.workspace = true
 [features]
 # Conversation worktrees (T122). Off in releases until their Linux release tests have passed.
 worktrees = []
+terminal-conversation-test = []
 
 [dependencies]
 ferry-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+vt100 = "0.18.1"
 uuid.workspace = true
 tokio = { workspace = true }
 anyhow.workspace = true

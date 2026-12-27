@@ -3,7 +3,7 @@ use super::*;
 
 mod agent_reconnect;
 
-struct PendingSession(String);
+pub(super) struct PendingSession(pub(super) String);
 
 impl Drop for PendingSession {
     fn drop(&mut self) {
@@ -94,6 +94,9 @@ pub(crate) async fn cluster_open(
     fence: Option<&str>,
     require_recycle: bool,
 ) -> Result<()> {
+    if kind == wire::SessionKind::TerminalConversation {
+        return Err(crate::cluster::unavailable());
+    }
     let registration = live().get(host).cloned().ok_or_else(|| {
         crate::cluster::diagnostic("websocket", "open", "registration_missing");
         crate::cluster::unavailable()
@@ -260,6 +263,9 @@ impl RunnerChannel {
         kind: wire::SessionKind,
         installation: Option<&str>,
     ) -> Result<(Socket, bool, bool)> {
+        if kind == wire::SessionKind::TerminalConversation {
+            return Err(crate::cluster::unavailable());
+        }
         if !self._lease.valid() {
             crate::cluster::diagnostic("reservation", "open", "lease_invalid");
             return Err(crate::cluster::unavailable());
@@ -392,6 +398,7 @@ impl RunnerChannel {
         pending().insert(
             id.clone(),
             Pending {
+                terminal: false,
                 host_id: self.host_id.clone(),
                 socket,
             },
@@ -988,6 +995,7 @@ mod tests {
         live().insert(
             host.clone(),
             Arc::new(Live {
+                terminal: Default::default(),
                 owner: None,
                 owner_revision: std::sync::atomic::AtomicU64::new(0),
                 key_hash: String::new(),
@@ -1145,6 +1153,7 @@ mod tests {
         let (control, mut commands) = mpsc::channel(2);
         let (disconnect, _rx) = watch::channel(false);
         let mut reg = Live {
+            terminal: Default::default(),
             owner: None,
             owner_revision: 0.into(),
             key_hash: secret(),
@@ -1281,6 +1290,7 @@ mod tests {
         live().insert(
             host_id.into(),
             Arc::new(Live {
+                terminal: Default::default(),
                 owner: None,
                 owner_revision: std::sync::atomic::AtomicU64::new(0),
                 key_hash: String::new(),

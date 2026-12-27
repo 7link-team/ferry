@@ -75,11 +75,13 @@ export function Composer({
   onChange,
   onSend,
   disabled,
+  sendDisabled = false,
+  textOnly = false,
   busy,
   current,
   steers = false,
   onStop,
-  group,
+  group: groupConversation,
   agents,
   people = [],
   reply,
@@ -108,6 +110,8 @@ export function Composer({
   onChange: (value: ComposerDraft) => void;
   onSend: () => Promise<void>;
   disabled: boolean;
+  sendDisabled?: boolean;
+  textOnly?: boolean;
   busy: boolean;
   current?: { state: string } | undefined;
   steers?: boolean;
@@ -116,6 +120,7 @@ export function Composer({
   agents: { id: string; name: string; state: string }[];
   people?: { id: string; name: string }[];
 }) {
+  const group = groupConversation && !textOnly;
   const phone = usePhone();
   const [error, setError] = useState("");
   /** Files still uploading, by a key per file; each joins the draft as soon as it is in. */
@@ -194,15 +199,15 @@ export function Composer({
   // Only sending waits for the uploads to finish.
   useUpdateGuard(() => !!(busy || current || recording || uploading || draft.prompt || draft.attachments.length || draft.reply_to || draft.targets?.length || draft.mentions?.length));
   const locked = disabled || busy;
-  const sendLocked = locked || uploading;
+  const sendLocked = locked || sendDisabled || uploading;
   const workingQueue = !!serverQueue && !!current;
-  const hasInput = !!(draft.prompt.trim() || draft.attachments.length);
+  const hasInput = !!(draft.prompt.trim() || (!textOnly && draft.attachments.length));
   const queues = workingQueue ? workingKey === "queue" || !serverQueue.canSteer : !group && !!current && !steers;
   const sendLabel = queueEditor ? t("queueSave") : workingQueue ? t(queues ? "queueAction" : "queueSteer") : steers ? t("steerSend") : queues
     ? t(mode === "enter" ? "queueWithEnter" : "queueWithCtrlEnter")
     : t(mode === "enter" ? "sendWithEnter" : "sendWithCtrlEnter");
   async function attach(files: File[]) {
-    if (!files.length || locked || recording) return;
+    if (textOnly || !files.length || locked || recording) return;
     setError("");
     const keys = files.map((file) => track(file.name));
     for (const [index, file] of files.entries()) await upload(file, keys[index]!);
@@ -588,7 +593,7 @@ export function Composer({
         data-conversation-composer
         className={`relative isolate overflow-hidden rounded-xl border bg-background shadow-sm transition-colors focus-within:border-ring focus-within:ring-1 focus-within:ring-ring/20 ${dragging ? "border-primary bg-muted" : "border-input"}`}
         onDragOver={(e) => {
-          if (!locked) {
+          if (!textOnly && !locked) {
             e.preventDefault();
             setDragging(true);
           }
@@ -700,14 +705,14 @@ export function Composer({
           }}
           onPaste={(e) => {
             const files = Array.from(e.clipboardData.files);
-            if (files.length) {
+            if (!textOnly && files.length) {
               e.preventDefault();
               void attach(files);
             }
           }}
           className="block min-h-20 max-h-[45dvh] w-full resize-none border-0 bg-transparent px-3 py-3 pr-9 text-sm leading-6 shadow-none outline-none focus:ring-0 disabled:opacity-50 [@media(max-height:500px)]:min-h-8 [@media(max-height:500px)]:max-h-8 [@media(max-height:500px)]:py-1"
         />
-        {!!draft.attachments.length && (
+        {!textOnly && !!draft.attachments.length && (
           <div data-composer-attachments className="flex max-h-36 flex-wrap gap-2 overflow-auto px-3 pb-3">
             {draft.attachments.map((a, i) => (
               <div
@@ -781,7 +786,7 @@ export function Composer({
           data-composer-toolbar
           className="flex items-center gap-1 border-t border-border/50 bg-muted/20 px-2 py-1.5 [&_button]:min-h-11 [&_button]:min-w-11"
         >
-          <div data-composer-tools className="flex min-w-[44px] flex-1 items-center gap-1 overflow-x-auto [&>button]:size-[44px] [&>button]:shrink-0">
+          {!textOnly && <div data-composer-tools className="flex min-w-[44px] flex-1 items-center gap-1 overflow-x-auto [&>button]:size-[44px] [&>button]:shrink-0">
           <DropdownMenu>
             <DropdownMenuTrigger asChild><Button data-composer-more type="button" size="icon" variant="ghost" className="md:hidden" disabled={locked && !recording} aria-label={t("moreInputTypes")}><Plus /></Button></DropdownMenuTrigger>
             <DropdownMenuContent side="top" align="start" className="max-h-[min(24rem,var(--app-viewport-height,80dvh))] max-w-[calc(100vw-1.5rem)] overflow-y-auto" onCloseAutoFocus={event => { if (focusAfterMenu.current) { event.preventDefault(); textarea.current?.focus(); focusAfterMenu.current = false; } }}>
@@ -843,7 +848,7 @@ export function Composer({
               <AtSign />
             </Button>
           )}
-          </div>
+          </div>}
           <div className="ml-auto flex min-w-0 max-w-full shrink items-center gap-1">
             {current && (
               <Button
@@ -891,7 +896,7 @@ export function Composer({
                 disabled={
                   sendLocked ||
                   recording ||
-                  (!draft.prompt.trim() && !draft.attachments.length)
+                  !hasInput
                 }
               >
                 {!queueEditor && <span className="md:hidden" aria-hidden="true">{queues ? <Clock /> : <Send />}</span>}
@@ -902,7 +907,7 @@ export function Composer({
                   <Button
                     type="button"
                     size="sm"
-                    className={`rounded-l-none border-l border-primary-foreground/25 px-2 ${workingQueue ? "min-h-11 min-w-11" : "hidden md:inline-flex"}`}
+                    className={`rounded-l-none border-l border-primary-foreground/25 px-2 ${workingQueue || textOnly ? "min-h-11 min-w-11" : "hidden md:inline-flex"}`}
                     aria-label={t("sendShortcut")}
                     title={t("sendShortcut")}
                   >

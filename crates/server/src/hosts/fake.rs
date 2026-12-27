@@ -478,6 +478,7 @@ pub(crate) fn host_row(
         description: String::new(),
         host_key: String::new(),
         runner_key_hash: format!("key-{id}"),
+        terminal_fence: 0,
         enroll_token: String::new(),
         enroll_token_hash: String::new(),
         jump_host_id: 0,

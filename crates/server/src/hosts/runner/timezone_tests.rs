@@ -22,6 +22,7 @@ async fn add_host(s: &AppState, id: i64, key: &str, timezone: &str) {
         description: Set(String::new()),
         host_key: Set(String::new()),
         runner_key_hash: Set(fingerprint(key)),
+        terminal_fence: Set(0),
         enroll_token: Set(String::new()),
         enroll_token_hash: Set(String::new()),
         seen_at: Set(0),
@@ -52,6 +53,7 @@ async fn connect_runner(
             .await
             .unwrap();
     let hello = wire::Hello {
+        terminal_v1: false,
         version: wire::VERSION,
         auth: wire::Auth::Key {
             host_id: host.to_string(),

@@ -67,6 +67,7 @@ mod runner_timezones;
 mod scheduler;
 mod session_policy;
 mod shared_channels;
+mod terminal_conversations;
 mod test_management;
 mod work_item_attention;
 mod work_item_automation;
@@ -307,6 +308,7 @@ impl MigratorTrait for Migrator {
             Box::new(ai_chat_queue::Migration),
             Box::new(ai_chat_drafts::Migration),
             Box::new(ai_step_outputs::Migration),
+            Box::new(terminal_conversations::Migration),
         ]
     }
 }

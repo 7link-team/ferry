@@ -40,6 +40,7 @@ async fn add_host(s: &AppState, id: i64, workspace: i64, key: &str) {
         description: Set(String::new()),
         host_key: Set(String::new()),
         runner_key_hash: Set(crate::hosts::runner::fingerprint(key)),
+        terminal_fence: Set(0),
         enroll_token: Set(String::new()),
         enroll_token_hash: Set(String::new()),
         seen_at: Set(0),
@@ -806,6 +807,7 @@ async fn fake_runner(s: &AppState, address: SocketAddr, host: i64, key: &str, fo
     ws_send(
         &mut control,
         &wire::Hello {
+            terminal_v1: false,
             version: wire::VERSION,
             auth: wire::Auth::Key {
                 host_id: host.to_string(),

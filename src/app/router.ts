@@ -44,6 +44,8 @@ function parseRoute(pathname: string, search: string): Route {
   if (segments[0] === "account") return { workspace: "_account", group: "account", item: "profile", id: "1", mode: "edit" };
   if (segments[0] === "workspaces") {
     const [, workspace = "", resource = "dashboard", detail = "", action = ""] = segments;
+    if (resource === "conversations" && detail === "terminal" && /^\d+$/.test(action) && segments.length === 5)
+      return { workspace, group: "conversations", item: resource, mode: "view", terminal: true, id: action };
     if (resource === "result-reviews") return { workspace, group: "collaboration", item: resource,
       ...(detail && !action ? { id: detail, mode: "view" } : { mode: "list" }) };
     if (resource === "workspace-settings" && !detail) return { workspace, group: "ops", item: "workspace-settings", id: "1", mode: "view" };
@@ -104,8 +106,10 @@ export function href(route: Partial<Route>, query?: Record<string, string>) {
   const r = { ...current, ...route };
   const legacyHealth = (r.group === "deploy" || r.group === "monitoring") && r.item === "overview";
   if (legacyHealth) { r.group = "deploy"; r.item = "apps"; r.mode = r.id ? "view" : "list"; }
+  const terminal = r.item === "conversations" && (route.terminal ??
+    (current.terminal && r.workspace === current.workspace && r.id === current.id));
   const tail =
-    r.mode === "new" ? "/new" : r.mode === "view" ? `/${r.id}` : r.mode === "edit" ? `/${r.id}/edit` : r.mode === "workspace" ? `/${r.id}/workspace` : "";
+    r.mode === "new" ? "/new" : r.mode === "view" ? `/${terminal ? "terminal/" : ""}${r.id}` : r.mode === "edit" ? `/${r.id}/edit` : r.mode === "workspace" ? `/${r.id}/workspace` : "";
   const params = new URLSearchParams(query ? "" : location.search);
   for (const [key, value] of Object.entries(query ?? {})) if (value) params.set(key, value);
   if (legacyHealth && r.id) params.set("tab", "health");

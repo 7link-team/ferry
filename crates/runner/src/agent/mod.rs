@@ -10,6 +10,9 @@ pub(super) mod probe;
 mod protocol;
 mod provider;
 pub(super) mod provision;
+pub(crate) mod terminal_hook;
+pub(crate) mod terminal_native_gate;
+pub(crate) mod terminal_record;
 #[cfg(test)]
 mod tests;
 pub(crate) mod worktree;
@@ -115,14 +118,19 @@ fn validate(request: &Request) -> Result<()> {
         .into_iter()
         .flatten()
     {
-        ensure!(
-            !value.is_empty()
-                && value.len() <= 256
-                && !value.starts_with('-')
-                && !value.chars().any(char::is_control),
-            "invalid native model or session id"
-        );
+        validate_native_argument(value)?;
     }
+    Ok(())
+}
+
+pub(crate) fn validate_native_argument(value: &str) -> Result<()> {
+    ensure!(
+        !value.is_empty()
+            && value.len() <= 256
+            && !value.starts_with('-')
+            && !value.chars().any(char::is_control),
+        "invalid native model or session id"
+    );
     Ok(())
 }
 
@@ -955,6 +963,18 @@ async fn run_bound_command(
         // A shared receipt may already be durable, but spawn has not run.
         t.not_spawned()?;
         return Err(error);
+    }
+    if request.runtime == Runtime::Claude
+        && let Some(id) = request.native_session_id.as_deref()
+    {
+        let claim = crate::session::terminal::check_native_id(id).await;
+        if claim.is_err() || *cancel.borrow() || events.is_closed() {
+            if let Some(t) = turn {
+                t.not_spawned()?;
+            }
+            claim?;
+            return Ok(Outcome::Cancelled);
+        }
     }
     #[cfg(target_os = "linux")]
     let (mut child, group, mut stdin, stdout, mut stderr) = if let Some(t) = turn {

@@ -52,6 +52,25 @@ function paletteFrom(element: HTMLElement) {
   };
 }
 
+export function terminalTheme(element: HTMLElement, palette: ReturnType<typeof useTerminalPalette>["palette"]) {
+  return terminalPalettes[palette] ?? paletteFrom(element);
+}
+
+export function openTerminalSurface(element: HTMLElement, theme: ReturnType<typeof terminalTheme>, screenReaderMode = false) {
+  const terminal = new Terminal({
+    fontFamily: 'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace',
+    fontSize: 13,
+    cursorBlink: true,
+    scrollback: 5000,
+    screenReaderMode,
+    theme,
+  });
+  const fit = new FitAddon();
+  terminal.loadAddon(fit);
+  terminal.open(element);
+  return { terminal, fit };
+}
+
 export function HostTerminal({ workspace, hostId, directory }: { workspace: string; hostId: string; directory?: string }) {
   useCommonTranslation();
   const mount = useRef<HTMLDivElement>(null);
@@ -68,18 +87,7 @@ export function HostTerminal({ workspace, hostId, directory }: { workspace: stri
     setStatus("connecting");
     setError("");
 
-    const term = new Terminal({
-      fontFamily: 'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace',
-      fontSize: 13,
-      cursorBlink: true,
-      // Enough history to scroll back through a build log without being able
-      // to exhaust memory on a chatty process.
-      scrollback: 5000,
-      theme: terminalPalettes[palette] ?? paletteFrom(element),
-    });
-    const fit = new FitAddon();
-    term.loadAddon(fit);
-    term.open(element);
+    const { terminal: term, fit } = openTerminalSurface(element, terminalTheme(element, palette));
     fit.fit();
     terminal.current = term;
 
@@ -166,7 +174,7 @@ export function HostTerminal({ workspace, hostId, directory }: { workspace: stri
   // because someone toggled dark mode.
   useEffect(() => {
     if (terminal.current && mount.current) {
-      terminal.current.options.theme = terminalPalettes[palette] ?? paletteFrom(mount.current);
+      terminal.current.options.theme = terminalTheme(mount.current, palette);
     }
   }, [resolved, appPalette, custom, customLight, customDark, palette]);
 

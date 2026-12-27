@@ -146,6 +146,7 @@ impl Fixture {
             vault: crate::vault::Vault::open(dir.path(), true).unwrap(),
         });
         let id = Id::from(i64::from(rand::random::<u32>()) + 100);
+        crate::hosts::runner::test_support::insert_workspace(&s.db, 1).await;
         hosts::Entity::insert(hosts::ActiveModel {
             id: Set(id.into()),
             workspace_id: Set(1),
@@ -159,6 +160,7 @@ impl Fixture {
             description: Set(String::new()),
             host_key: Set(String::new()),
             runner_key_hash: Set(String::new()),
+            terminal_fence: Set(0),
             os: Set("linux".into()),
             arch: Set("x86_64".into()),
             agent_version: Set("0.0.1".into()),
@@ -175,6 +177,7 @@ impl Fixture {
         let (control, receiver) = mpsc::channel(4);
         let (disconnect, _) = watch::channel(false);
         let peer = Arc::new(Live {
+            terminal: Default::default(),
             owner: None,
             owner_revision: std::sync::atomic::AtomicU64::new(0),
             key_hash: String::new(),
@@ -529,6 +532,7 @@ async fn automatic_drain_holds_new_work_until_healthy_target_reconnects() {
             .is_err()
     );
     let healthy = Arc::new(Live {
+        terminal: Default::default(),
         owner: None,
         owner_revision: std::sync::atomic::AtomicU64::new(0),
         key_hash: String::new(),

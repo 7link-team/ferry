@@ -35,6 +35,7 @@ pub use enrollment::{
     connection_command, create_token, fingerprint, reset_connection_command, secret, token_status,
 };
 use enrollment::{enrol, reported_address, verify_key};
+pub(crate) use transport::{TerminalOperation, local_target, terminal_operation};
 pub(crate) use transport::{
     cluster_open, native_channel, recycle_installation, worktree_channel, worktree_installation,
 };
@@ -83,6 +84,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 /// A live control connection. Dropping the last handle closes the sender,
 /// which is how an evicted connection's own loop learns it was replaced.
 struct Live {
+    terminal: transport::TerminalPeer,
     owner: Option<crate::cluster::Owner>,
     owner_revision: std::sync::atomic::AtomicU64,
     key_hash: String,

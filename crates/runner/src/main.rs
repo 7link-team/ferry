@@ -21,6 +21,23 @@ mod update;
 use clap::Parser;
 
 fn main() -> anyhow::Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("terminal-session-start")) {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            let nonce = args
+                .next()
+                .and_then(|value| value.into_string().ok())
+                .ok_or_else(|| anyhow::anyhow!("terminal hook requires a nonce"))?;
+            anyhow::ensure!(args.next().is_none(), "unexpected terminal hook argument");
+            return tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(agent::terminal_hook::hook_main(&nonce));
+        }
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        return session::terminal::refuse();
+    }
     if matches!(
         std::env::args().nth(1).as_deref(),
         Some("ferry-mcp" | "platform-mcp")

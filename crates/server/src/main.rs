@@ -42,6 +42,7 @@ mod scheduler;
 mod snowflake;
 mod state;
 mod templates;
+mod terminal_conversations;
 mod tokens;
 mod upstream;
 mod variables;
@@ -1092,6 +1093,7 @@ fn workspace_routes() -> Router<state::AppState> {
         .merge(monitoring::routes())
         .merge(models::routes())
         .merge(conversations::routes())
+        .merge(terminal_conversations::api::routes())
         .route("/{workspace}/preferences", get(maintenance::preferences))
         .route(
             "/{workspace}/workspace-settings/{id}",

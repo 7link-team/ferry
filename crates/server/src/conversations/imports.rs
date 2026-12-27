@@ -99,9 +99,14 @@ pub(super) async fn list(
     {
         return Err(conflict());
     }
+    let claimed =
+        admission::claimed_terminal_ids(&tx, records.iter().map(|r| r.id.as_str())).await?;
     let mut sessions = vec![];
     for record in records {
-        if !Box::pin(admission::protected_native(
+        if uuid::Uuid::parse_str(&record.id).is_ok_and(|id| claimed.contains(&id)) {
+            continue;
+        }
+        if !Box::pin(admission::protected_worktree_native(
             &tx,
             &source.host,
             &record.id,

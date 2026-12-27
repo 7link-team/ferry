@@ -130,7 +130,7 @@ fn conditions<E: EntityTrait>(
         .add(filters::<E>(spec, query)?))
 }
 
-fn filters<E: EntityTrait>(spec: &Spec, query: &ListQuery) -> Result<Condition> {
+pub(crate) fn filters<E: EntityTrait>(spec: &Spec, query: &ListQuery) -> Result<Condition> {
     let mut condition = Condition::all();
     if let Some(text) = &query.search {
         let mut search = Condition::any();

@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+terminal-conversation-test = []
+
 [dependencies]
 typst = "=0.15.1"
 typst-pdf = "=0.15.1"

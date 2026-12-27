@@ -22,6 +22,7 @@ pub mod contribution;
 pub mod release;
 pub mod resources;
 pub mod sandbox;
+pub mod terminal_conversation;
 pub mod worktree;
 
 use serde::{Deserialize, Serialize};
@@ -62,6 +63,8 @@ pub enum Auth {
 /// Runner -> server, first frame on the control connection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Hello {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub terminal_v1: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_agent_worktree: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -267,6 +270,7 @@ pub enum SessionKind {
     Forward,
     /// Read-only listing and reading of the CLIs' own sessions.
     NativeSessions,
+    TerminalConversation,
 }
 
 /// One directory entry. Mirrors the server's `channel::DirEntry`, which cannot
@@ -590,6 +594,7 @@ mod tests {
     #[test]
     fn frames_survive_a_round_trip() {
         let hello = Hello {
+            terminal_v1: false,
             supports_agent_worktree: false,
             supports_agent_worktree_recycle: true,
             supports_agent_worktree_evidence: true,
@@ -625,7 +630,9 @@ mod tests {
         };
         let text = serde_json::to_string(&hello).unwrap();
         assert!(text.contains(r#""type":"enroll""#), "{text}");
+        assert!(!text.contains("terminal_v1"));
         let back: Hello = serde_json::from_str(&text).unwrap();
+        assert!(!back.terminal_v1);
         assert!(matches!(back.auth, Auth::Enroll { token } if token == "7f3a"));
         assert_eq!(back.ip_address, "192.168.0.10");
         assert!(back.supports_monitor);

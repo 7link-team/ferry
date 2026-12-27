@@ -18,6 +18,7 @@ const CHUNK: usize = 64 * 1024;
 use wire::resources::{ResourcePolicy, allows};
 
 mod agent_reconnect;
+pub(crate) mod terminal;
 
 /// How a session notices that its connection is gone although no close ever
 /// arrived. Without this a terminal, or a command that prints nothing, would
@@ -124,6 +125,9 @@ pub async fn run(
     state_dir: &std::path::Path,
     policy: ResourcePolicy,
 ) -> anyhow::Result<()> {
+    if kind == wire::SessionKind::TerminalConversation {
+        return terminal::refuse();
+    }
     let mut socket = dial_session(url, &policy, SESSION_DIAL_DELAYS).await?;
     crate::transport::send(&mut socket, &hello).await?;
     let request: wire::Session = crate::transport::next_frame(&mut socket).await?;
