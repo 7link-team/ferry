@@ -28,7 +28,7 @@ const launch=async(binary,args,env,name)=>{
   const child=spawn(resolve(binary),args,{env,cwd:work,stdio:['ignore',log.fd,log.fd],windowsHide:true});processes.push(child);
   child.on('error',error=>{child.launchError=error;});return child;
 };
-const stop=async child=>{if(child.exitCode!==null||child.signalCode!==null)return;child.kill();await Promise.race([new Promise(done=>child.once('exit',done)),sleep(5000)]);};
+const stop=async child=>{if(child.exitCode!==null||child.signalCode!==null)return;child.kill();await Promise.race([new Promise(done=>child.once('exit',done)),sleep(45000)]);};
 const api=async(origin,path,body,method=body===undefined?'GET':'POST',expected=200)=>{
   const response=await fetch(origin+'/api'+path,{method,headers:{'content-type':'application/json','X-Ferry-Request':'1',Cookie:cookie},...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(40000)});
   if(response.headers.getSetCookie().length)cookie=response.headers.getSetCookie().map(value=>value.split(';')[0]).join('; ');
