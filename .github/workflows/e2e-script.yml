@@ -15,6 +15,10 @@ on:
         type: choice
         default: ubuntu-24.04
         options: [ubuntu-24.04, windows-2022, macos-15-intel]
+      log:
+        description: "RUST_LOG of the programs; their output is in the artifact"
+        type: string
+        default: "info,sqlx=warn,sea_orm=warn"
       jobs:
         description: "How many at the same time"
         type: choice
@@ -59,7 +63,7 @@ jobs:
           JOBS: ${{ inputs.jobs }}
           FERRY_E2E_OUTPUT: ${{ runner.temp }}/e2e
           FERRY_E2E_LOGS: ${{ runner.temp }}/e2e/programs
-          RUST_LOG: info,sqlx=warn,sea_orm=warn
+          RUST_LOG: ${{ inputs.log }}
           FERRY_REQUIRE_WORKTREES: ${{ runner.os == 'Linux' && '1' || '' }}
         run: |
           mkdir -p "$FERRY_E2E_LOGS"
