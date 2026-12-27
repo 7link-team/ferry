@@ -194,6 +194,7 @@ pub(crate) fn check(
     probe: Probe,
     cli: &str,
     login_usable: impl Fn(&str) -> bool,
+    effort: bool,
 ) -> std::result::Result<Binding, Message> {
     let Some(directory) = probe
         .canonical_directory
@@ -214,6 +215,9 @@ pub(crate) fn check(
         || probe.execution_identity.is_empty()
     {
         return Err(Message::new("models.reasonRunnerOld"));
+    }
+    if effort && !probe.effort {
+        return Err(reason("models.reasonEffort", cli));
     }
     if !login_usable(&probe.authentication) {
         return Err(reason("models.reasonLogin", cli));
@@ -313,6 +317,7 @@ mod tests {
             cli_problem("failed: node: not found", "codex", "SYSTEM"),
             reason("models.reasonCliFailed", "codex").with("detail", "unexpected"),
             reason("models.reasonLogin", "codex"),
+            reason("models.reasonEffort", "claude"),
             Message::new("conversations.bindingChanged"),
         ];
         let mut all = Reasons::default();
@@ -416,20 +421,22 @@ mod tests {
         let mut probe = crate::hosts::fake::probe_answer(Runtime::Codex, "/w");
         probe.executable = None;
         probe.error = Some("codex: not found\n in PATH".into());
-        let message = check(probe, "codex", usable).unwrap_err();
+        let message = check(probe, "codex", usable, false).unwrap_err();
         assert_eq!(message.key, "models.reasonCliFailed");
         assert_eq!(message.params["detail"], "codex: not found in PATH");
         let mut probe = crate::hosts::fake::probe_answer(Runtime::Codex, "/w");
         probe.authentication = "logged_out".into();
         assert_eq!(
-            check(probe, "codex", |state| state == "logged_in")
+            check(probe, "codex", |state| state == "logged_in", false)
                 .unwrap_err()
                 .key,
             "models.reasonLogin"
         );
         let probe = crate::hosts::fake::probe_answer(Runtime::Codex, "/w");
         assert_eq!(
-            check(probe, "codex", usable).unwrap().canonical_directory,
+            check(probe, "codex", usable, false)
+                .unwrap()
+                .canonical_directory,
             "/w"
         );
     }

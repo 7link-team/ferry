@@ -123,6 +123,7 @@ pub(super) fn request(runtime: Runtime) -> Request {
         provider: None,
         timezone: None,
         write_workdir: false,
+        effort: None,
         native_questions: false,
         claude_background: None,
     }
@@ -791,6 +792,7 @@ fn p2_claude_partials_flag_requires_an_unlimited_turn() {
             probe::ClaudeOptions {
                 partial_messages: supported,
                 thinking_display: false,
+                effort: false,
             },
             false,
             &policy,
@@ -2226,6 +2228,7 @@ fn working_directory_writes_are_confined_and_refused_where_they_cannot_be() {
     let mut p = protocol::Protocol::new(
         Request {
             write_workdir: false,
+            effort: None,
             ..files(Runtime::Codex)
         },
         "invocation-read".into(),
@@ -3366,4 +3369,39 @@ fn a_runtime_exit_without_completion_says_how_it_ended_but_not_what_it_printed()
         Some("network interrupted")
     );
     assert_eq!(super::stderr_cause(b"all good"), None);
+}
+
+#[test]
+fn effort_reaches_claude_and_codex_only_when_chosen() {
+    let mut claude = request(Runtime::Claude);
+    let args = |request: &Request| {
+        command(request)
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+    };
+    assert!(!args(&claude).iter().any(|arg| arg == "--effort"));
+    claude.effort = Some("low".into());
+    assert!(
+        args(&claude)
+            .windows(2)
+            .any(|pair| pair == ["--effort", "low"])
+    );
+    claude.effort = Some("minimal".into());
+    assert!(validate(&claude).is_err());
+
+    let start = |effort: Option<&str>| {
+        let mut request = request(Runtime::Codex);
+        request.effort = effort.map(str::to_owned);
+        let mut driver = protocol::Protocol::new(request, "effort".into());
+        driver.receive(json!({"id":0,"result":{}})).unwrap();
+        let step = driver
+            .receive(json!({"id":1,"result":{"thread":{"id":"thread-a"}}}))
+            .unwrap();
+        assert_eq!(step.writes[0]["method"], "turn/start");
+        step.writes[0]["params"].clone()
+    };
+    assert!(start(None).get("effort").is_none());
+    assert_eq!(start(Some("max"))["effort"], "max");
 }

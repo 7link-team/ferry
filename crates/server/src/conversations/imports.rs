@@ -194,16 +194,20 @@ pub(super) async fn prepare(
     crate::hosts::channel::check_path(&cwd)?;
     let probe = channel.agent_probe(source.cli, &cwd, None).await?;
     let cli = crate::agent_hosts::cli_name(source.cli);
-    let binding =
-        crate::agent_hosts::check(probe, &cli, |login| config.authentication_usable(login))
-            .map_err(|reason| {
-                ApiError::localized(
-                    StatusCode::CONFLICT,
-                    Message::new("models.hostReason")
-                        .with("host", source.host.name.clone())
-                        .with_message("reason", reason),
-                )
-            })?;
+    let binding = crate::agent_hosts::check(
+        probe,
+        &cli,
+        |login| config.authentication_usable(login),
+        false,
+    )
+    .map_err(|reason| {
+        ApiError::localized(
+            StatusCode::CONFLICT,
+            Message::new("models.hostReason")
+                .with("host", source.host.name.clone())
+                .with_message("reason", reason),
+        )
+    })?;
     config.host_id = source.host.id.into();
     config.requested_host = Id::from(0);
     config.cwd = binding.canonical_directory.clone();

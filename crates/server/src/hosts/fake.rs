@@ -453,6 +453,8 @@ pub(crate) fn probe_answer(
         file_tools: vec![],
         skills: vec![],
         mcp_servers: vec![],
+        effort: true,
+        model_efforts: vec![],
     }
 }
 

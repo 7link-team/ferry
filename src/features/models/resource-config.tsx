@@ -20,6 +20,7 @@ import {
 } from "../../shared/forms/ai-provider-fields";
 import { matchPreset, ProviderPresetPicker, type ProviderPreset } from "./ProviderPresets";
 import { CLI_TOOLS, CliConnection, cliToolOptions } from "./CliConnection";
+import { CliEffort, effortSource, hasEffort, type ModelEfforts, type NativeEfforts } from "./CliEffort";
 import { ModelHosts } from "./ModelHosts";
 import { CliCheck } from "./CliCheck";
 
@@ -140,7 +141,7 @@ function Catalog({
       const offline = chosen.length ? candidates.filter((h) => h.state !== "online") : [];
       const results = await Promise.allSettled(
         online.map((h) =>
-          api<{ models: string[] }>(`/workspaces/${workspace}/ai-models/model-discoveries`, {
+          api<{ models: string[]; efforts?: ModelEfforts[] }>(`/workspaces/${workspace}/ai-models/model-discoveries`, {
             method: "POST",
             body: JSON.stringify({ runtime, host_id: h.id }),
           }),
@@ -152,14 +153,20 @@ function Catalog({
         return;
       }
       const found: string[] = [];
+      const efforts: ModelEfforts[][] = [];
       const lines = online.map((h, i) => {
         const r = results[i]!;
         if (r.status === "rejected") return tv("nativeCatalogHostFailed", { host: h.name, reason: errorText(r.reason) });
         found.push(...r.value.models);
+        efforts.push(r.value.efforts ?? []);
         return tv("nativeCatalogHostCount", { host: h.name, count: String(r.value.models.length) });
       });
       lines.push(...offline.map((h) => tv("nativeCatalogHostOffline", { host: h.name })));
-      if (found.length) onPatch({ models: [...new Set([...(latest.current.models ?? []), ...found])] });
+      if (found.length)
+        onPatch({
+          models: [...new Set([...(latest.current.models ?? []), ...found])],
+          nativeEfforts: { source: effortSource(latest.current), hosts: efforts } satisfies NativeEfforts,
+        });
       setHostResults(lines);
     } catch (e) {
       if (alive.current) setError(errorText(e));
@@ -621,6 +628,14 @@ export function modelsForms({
               // An API model calls one concrete model; the server rejects an empty one.
               required: (draft) => draft.kind === "api",
               render: (p) => <DefaultModel {...p} />,
+            },
+            {
+              key: "cli_options",
+              label: "Reasoning effort",
+              labelKey: key("opt.reasoning_effort"),
+              type: "custom",
+              when: hasEffort,
+              render: (p) => <CliEffort {...p} />,
             },
             {
               key: "max_output_tokens",

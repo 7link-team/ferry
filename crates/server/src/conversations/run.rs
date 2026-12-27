@@ -1754,7 +1754,7 @@ async fn execute_claimed(
         let scope = actor(&s, &row, &c).await?;
         let agent = available(&s.db, &scope, c.agent_id.into()).await?;
         let stored: Configuration = serde_json::from_str(&c.config).map_err(|_| invalid())?;
-        let provider =
+        let crate::models::CliUpstream { provider, effort } =
             crate::models::cli_provider(&s, scope.workspace_id, c.agent_id, stored.runtime.cli()?)
                 .await?;
         let custom_upstream = provider.is_some();
@@ -1768,7 +1768,7 @@ async fn execute_claimed(
             channel,
             fresh,
             files: capability,
-        } = placement::place(&s, &scope, &row, &c, &agent, login_usable).await?;
+        } = placement::place(&s, &scope, &row, &c, &agent, login_usable, effort.is_some()).await?;
         // Files the user asks for are written to ./output of the Runner-managed
         // directory (never a chosen one) and attached to the reply. A read-only
         // conversation may then write only inside that directory.
@@ -1924,6 +1924,7 @@ async fn execute_claimed(
                 timezone,
                 execution: None,
                 write_workdir: confined,
+                effort,
                 native_questions,
             },
         ))

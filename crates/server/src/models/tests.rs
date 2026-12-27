@@ -373,16 +373,36 @@ async fn cli_custom_api_is_its_own_connection_and_reaches_the_runner_request() {
     // Anthropic format stores an Anthropic connection; the key never comes back.
     assert_eq!(detail["connection"]["protocol"], "anthropic");
     assert!(!detail.to_string().contains("cli-private-key"));
+    agent_using(&s, "claude", id).await;
+    let provider = cli_provider(&s, 1.into(), 777, ferry_protocol::agent::Runtime::Claude)
+        .await
+        .unwrap()
+        .provider
+        .expect("custom provider");
+    assert_eq!(provider.api_key, "cli-private-key");
+    assert_eq!(provider.format, "anthropic");
+    assert_eq!(provider.base_url, "https://gw.example.invalid/anthropic");
+    assert_eq!(provider.options["opus_model"], "big");
+    assert!(!format!("{provider:?}").contains("cli-private-key"));
+    // A conversation whose CLI no longer matches the Agent's model is refused,
+    // never run on the host's own configuration.
+    let error = cli_provider(&s, 1.into(), 777, ferry_protocol::agent::Runtime::Codex)
+        .await
+        .unwrap_err();
+    assert_eq!(error.2.unwrap().key, "agents.modelRequired");
+}
+
+async fn agent_using(s: &AppState, runtime: &str, profile: Id) {
     crate::entities::ai_agents::Entity::insert(
         crate::entities::ai_agents::Model {
             id: 777,
-            model_profile_id: i64::from(id),
+            model_profile_id: i64::from(profile),
             workspace_id: 1,
             name: "a".into(),
             avatar: None,
             role: String::new(),
             description: String::new(),
-            runtime: "claude".into(),
+            runtime: runtime.into(),
             model: "m".into(),
             host_id: 0,
             owner_id: 1,
@@ -401,21 +421,123 @@ async fn cli_custom_api_is_its_own_connection_and_reaches_the_runner_request() {
     .exec(&s.db)
     .await
     .unwrap();
-    let provider = cli_provider(&s, 1.into(), 777, ferry_protocol::agent::Runtime::Claude)
+}
+
+#[tokio::test]
+async fn cli_effort_travels_where_every_runner_understands_it() {
+    use ferry_protocol::agent::Runtime;
+    let codex = json!({"format":"openai_responses"});
+    let claude = json!({"format":"anthropic"});
+    let with = |base: &Value, effort: &str| {
+        let mut options = base.clone();
+        options["reasoning_effort"] = json!(effort);
+        options
+    };
+    // (runtime, options, custom API, request effort, effort left in the provider options)
+    for (runtime, options, custom, sent, kept) in [
+        (
+            "claude",
+            json!({"reasoning_effort":"max"}),
+            false,
+            Some("max"),
+            None,
+        ),
+        (
+            "codex",
+            json!({"reasoning_effort":"low"}),
+            false,
+            Some("low"),
+            None,
+        ),
+        ("claude", with(&claude, "low"), true, Some("low"), None),
+        // Older Runners already apply these levels from the options.
+        (
+            "codex",
+            with(&codex, "minimal"),
+            true,
+            None,
+            Some("minimal"),
+        ),
+        ("codex", with(&codex, "max"), true, Some("max"), None),
+        ("codex", codex.clone(), true, None, None),
+        ("claude", Value::Null, false, None, None),
+    ] {
+        let (_dir, s) = setup().await;
+        manager(&s).await;
+        let protocol = if runtime == "claude" {
+            "anthropic"
+        } else {
+            "openai"
+        };
+        let connection = if custom {
+            json!({"name":"x","api_key":"key","protocol":protocol,
+                "base_url":"https://gw.example.invalid/v1","qps":1,"concurrency":1})
+        } else {
+            Value::Null
+        };
+        let saved = save(
+            &s,
+            &admin(1),
+            None,
+            cli_body(runtime, options.clone(), connection),
+        )
         .await
-        .unwrap()
-        .expect("custom provider");
-    assert_eq!(provider.api_key, "cli-private-key");
-    assert_eq!(provider.format, "anthropic");
-    assert_eq!(provider.base_url, "https://gw.example.invalid/anthropic");
-    assert_eq!(provider.options["opus_model"], "big");
-    assert!(!format!("{provider:?}").contains("cli-private-key"));
-    // A conversation whose CLI no longer matches the Agent's model is refused,
-    // never run on the host's own configuration.
-    let error = cli_provider(&s, 1.into(), 777, ferry_protocol::agent::Runtime::Codex)
+        .unwrap();
+        assert_eq!(saved["cli_options"], options, "{runtime}");
+        let id: Id = serde_json::from_value(saved["id"].clone()).unwrap();
+        agent_using(&s, runtime, id).await;
+        let upstream = cli_provider(&s, 1.into(), 777, Runtime::parse(runtime).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(upstream.effort.as_deref(), sent, "{runtime} {options}");
+        assert_eq!(upstream.provider.is_some(), custom);
+        assert_eq!(
+            upstream
+                .provider
+                .as_ref()
+                .and_then(|provider| provider.options["reasoning_effort"].as_str()),
+            kept,
+            "{runtime} {options}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn cli_effort_is_checked_when_a_model_is_saved() {
+    let (_dir, s) = setup().await;
+    manager(&s).await;
+    let key = |result: Result<Value>| result.unwrap_err().2.unwrap().key;
+    let body = |runtime, effort| {
+        cli_body(
+            runtime,
+            json!({"reasoning_effort":effort,"opus_model":"x"}),
+            Value::Null,
+        )
+    };
+    assert_eq!(
+        key(save(&s, &admin(1), None, body("claude", "minimal")).await),
+        "models.cliOptionInvalid"
+    );
+    assert_eq!(
+        key(save(&s, &admin(1), None, body("codex", "a b")).await),
+        "models.cliOptionInvalid"
+    );
+    // Codex would keep the effort of a thread resumed without a model.
+    let mut unnamed = body("codex", "low");
+    unnamed.default_model.clear();
+    assert_eq!(
+        key(save(&s, &admin(1), None, unnamed).await),
+        "models.effortNeedsModel"
+    );
+    // Without a custom API nothing but the effort is kept, and other CLIs keep nothing.
+    let saved = save(&s, &admin(1), None, body("claude", "high"))
         .await
-        .unwrap_err();
-    assert_eq!(error.2.unwrap().key, "agents.modelRequired");
+        .unwrap();
+    assert_eq!(saved["cli_options"], json!({"reasoning_effort":"high"}));
+    let mut other = body("gemini", "high");
+    other.name = "Other".into();
+    let saved = save(&s, &admin(1), None, other).await.unwrap();
+    assert_eq!(saved["cli_options"], Value::Null);
 }
 
 #[tokio::test]

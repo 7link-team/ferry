@@ -829,6 +829,7 @@ mod tests {
                     provider: None,
                     timezone: None,
                     write_workdir: false,
+                    effort: None,
                     native_questions: false,
                     claude_background: None,
                 },
@@ -938,6 +939,7 @@ mod tests {
             provider: None,
             timezone: None,
             write_workdir: false,
+            effort: None,
             native_questions: false,
             claude_background: None,
         };

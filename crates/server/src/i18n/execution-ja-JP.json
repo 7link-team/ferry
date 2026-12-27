@@ -209,6 +209,7 @@
   "workflow.agentDirectoryMissing": "Runner {host} に {cli} の作業ディレクトリがありません。",
   "workflow.agentCliMissing": "Runner {host} に {cli} がインストールされていないか、起動できません。",
   "workflow.agentRunnerUpgrade": "Runner {host} は {cli} にプラットフォームツールを提供できません。Runner をアップグレードしてください。",
+  "workflow.agentEffortUnsupported": "ホスト {host} は {cli} に選択した推論の強さを設定できません。Runner と CLI をアップグレードするか、モデルで CLI の既定値を選択してください。",
   "workflow.agentLoginRequired": "Runner {host} の {cli} にサインインしていません。ホストでサインインするか、この CLI にカスタム API を設定してください。",
   "workflow.agentToolLimit": "AI エージェントのプラットフォームツール呼び出しが上限 {max} 回を超えたため停止しました。",
   "workflow.agentOutputLimit": "AI エージェントのイベント出力が設定された上限を超えたため停止しました。",
