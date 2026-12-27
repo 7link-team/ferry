@@ -9,7 +9,7 @@ use axum::{
     extract::ws::{Message, WebSocket},
     http::StatusCode,
 };
-use futures::{Stream, StreamExt, stream::BoxStream};
+use futures::{StreamExt, stream::BoxStream};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{

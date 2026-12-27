@@ -418,7 +418,6 @@ impl Leases {
         let age = i64::try_from(age.as_millis()).unwrap_or(i64::MAX / 2);
         let left = leases::Entity::find()
             .filter(leases::Column::Member.ne(""))
-            .filter(leases::Column::Name.like("node.%"))
             .filter(Expr::col(leases::Column::ExpiresAt).lt(self.now().sub(age)))
             .order_by_asc(leases::Column::ExpiresAt)
             .limit(1000)

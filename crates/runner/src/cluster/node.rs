@@ -228,7 +228,7 @@ pub(super) struct Store {
     node: Mutex<Node>,
     tls: watch::Sender<Arc<Tls>>,
     members: watch::Sender<Arc<Members>>,
-    member_id: watch::Sender<String>,
+    pub(super) member_id: watch::Sender<String>,
 }
 
 impl Store {

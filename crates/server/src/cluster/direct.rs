@@ -46,7 +46,7 @@ pub(crate) async fn start(
     member: &str,
 ) -> anyhow::Result<Arc<Cluster>> {
     use anyhow::Context;
-    use sea_orm::{ConnectionTrait, DatabaseBackend, EntityTrait};
+    use sea_orm::{DatabaseBackend, EntityTrait};
     let active = crate::members::active(&db)
         .await
         .map_err(|error| anyhow::anyhow!("{}", error.1))?;
@@ -607,8 +607,8 @@ mod tests {
         let sa = fixture_state(dir.path(), &db, a.clone());
         let sb = fixture_state(dir.path(), &db, b.clone());
         let (stop, stopped) = watch::channel(false);
-        let mut aserve = Box::pin(a.serve_conversations(sa.clone(), stopped.clone()));
-        let mut bserve = Box::pin(b.serve_conversations(sb.clone(), stopped));
+        let mut aserve = Box::pin(a.clone().serve_conversations(sa.clone(), stopped.clone()));
+        let mut bserve = Box::pin(b.clone().serve_conversations(sb.clone(), stopped));
         assert!(futures::poll!(&mut aserve).is_pending());
         assert!(futures::poll!(&mut bserve).is_pending());
         let tasks = [tokio::spawn(aserve), tokio::spawn(bserve)];

@@ -4,7 +4,6 @@ use super::{
 use crate::cluster::{
     Forwarded, Socket,
     broker::{CLOSE_TAG, decode, encode},
-    unavailable,
 };
 use crate::hosts::runner::reservations::Lease;
 use anyhow::{Context, Result, bail, ensure};
