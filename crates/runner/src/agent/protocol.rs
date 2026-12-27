@@ -963,10 +963,16 @@ impl Protocol {
                         let network = self.request.permission != Permission::ReadOnly;
                         json!({"type":"workspaceWrite","writableRoots":[self.request.cwd],"networkAccess":network})
                     };
-                    Ok(Step {
-                        writes: vec![json!({"id":2,"method":"turn/start","params":{
+                    let mut params = json!({
                         "threadId":self.session,"input":[{"type":"text","text":self.request.prompt}],
-                        "sandboxPolicy":sandbox}})],
+                        "sandboxPolicy":sandbox});
+                    // Codex keeps this for later turns of the thread, but a
+                    // resume that names the model starts from the host's own.
+                    if let Some(effort) = &self.request.effort {
+                        params["effort"] = json!(effort);
+                    }
+                    Ok(Step {
+                        writes: vec![json!({"id":2,"method":"turn/start","params":params})],
                         events: vec![event],
                         ..Step::default()
                     })

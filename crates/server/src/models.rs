@@ -138,10 +138,38 @@ fn legacy_format(runtime: &str, protocol: &str) -> &'static str {
         .find(|f| formats.contains(f))
         .unwrap_or(wanted[0])
 }
+const EFFORT: &str = "reasoning_effort";
+/// Levels every Runner accepts for Codex on a custom API.
+const FIRST_EFFORTS: [&str; 5] = ["minimal", "low", "medium", "high", "xhigh"];
+
+fn effort_of(options: &Value) -> Option<&str> {
+    options[EFFORT].as_str().filter(|value| !value.is_empty())
+}
+
 /// Bounded, flat options: strings, numbers, booleans and a string-valued `headers` map.
-fn cli_options(runtime: &str, provider: bool, options: &mut Value) -> Result<()> {
+/// On the CLI's own login only the reasoning effort applies.
+fn cli_options(runtime: &str, provider: bool, model: &str, options: &mut Value) -> Result<()> {
+    if let Some(effort) = effort_of(options).filter(|_| !runtime.is_empty()) {
+        use ferry_protocol::agent::{Runtime, valid_effort};
+        let cli = Runtime::parse(runtime).ok_or_else(|| bad("models.cliToolUnknown"))?;
+        // Other CLIs have no such option; saving one for them had no effect.
+        if matches!(cli, Runtime::Claude | Runtime::Codex) && !valid_effort(cli, effort) {
+            return Err(ApiError::localized(
+                StatusCode::BAD_REQUEST,
+                Message::new("models.cliOptionInvalid").with("option", EFFORT),
+            ));
+        }
+        // Codex lists levels per model, and a thread resumed without naming a
+        // model would keep the effort after it is cleared here.
+        if cli == Runtime::Codex && !provider && model.is_empty() {
+            return Err(bad("models.effortNeedsModel"));
+        }
+    }
     if options.is_null() || !provider {
-        *options = Value::Null;
+        *options = match effort_of(options) {
+            Some(effort) if matches!(runtime, "claude" | "codex") => json!({ EFFORT: effort }),
+            _ => Value::Null,
+        };
         return Ok(());
     }
     let runtime = ferry_protocol::agent::Runtime::parse(runtime)
@@ -337,15 +365,22 @@ impl Body {
                 Message::new("models.cliFormatUnsupported"),
             ));
         }
-        if self.kind == "cli" && i64::from(id) != 0 && self.cli_options.is_null() {
+        if self.kind == "cli" && i64::from(id) != 0 && self.cli_options["format"].is_null() {
             // Profiles saved before formats existed: the connection protocol decides.
             let protocol = provider(conn, scope.workspace_id, id).await?.protocol;
-            self.cli_options = json!({ "format": legacy_format(&self.runtime, &protocol) });
+            let format = legacy_format(&self.runtime, &protocol);
+            if self.cli_options.is_null() {
+                self.cli_options = json!({});
+            }
+            if let Some(options) = self.cli_options.as_object_mut() {
+                options.insert("format".into(), json!(format));
+            }
         }
         let runtime = self.runtime.clone();
         cli_options(
             &runtime,
             self.kind == "cli" && i64::from(id) != 0,
+            &self.default_model,
             &mut self.cli_options,
         )?;
         if self.kind == "cli" && i64::from(id) != 0 {
@@ -655,7 +690,7 @@ async fn discover(
         )
         .await?;
         return Ok(Json(
-            json!({"models":status.models,"has_more":false,"source":"native_catalog","host_id":body.host_id}),
+            json!({"models":status.models,"efforts":status.model_efforts,"has_more":false,"source":"native_catalog","host_id":body.host_id}),
         ));
     }
     scope.require("credentials.use")?;
@@ -877,21 +912,30 @@ pub(crate) fn windows_timezone_caveat(zone: &str, host: &crate::entities::hosts:
     host.os.to_ascii_lowercase().contains("windows") && host.detected_timezone != zone
 }
 
-/// The custom upstream for a CLI execution, or None when the Agent's CLI model
-/// deliberately keeps the CLI's own login/configuration. An Agent without an
+/// How an Agent's CLI model wants the CLI to run.
+#[derive(Debug, Default)]
+pub(crate) struct CliUpstream {
+    /// None keeps the CLI's own login and configuration.
+    pub provider: Option<ferry_protocol::agent::Provider>,
+    /// For `Request::effort`; only a host whose probe reports `effort` may run it.
+    pub effort: Option<String>,
+}
+
+/// The upstream and effort of a CLI execution. Without a custom API the CLI
+/// deliberately keeps its own login/configuration. An Agent without an
 /// enabled, matching CLI model is refused. Resolved from its current profile.
 pub(crate) async fn cli_provider(
     s: &AppState,
     workspace: Id,
     agent_id: i64,
     runtime: ferry_protocol::agent::Runtime,
-) -> Result<Option<ferry_protocol::agent::Provider>> {
+) -> Result<CliUpstream> {
     let Some(agent) = crate::entities::ai_agents::Entity::find_by_id(agent_id)
         .filter(crate::entities::ai_agents::Column::WorkspaceId.eq(workspace))
         .one(&s.db)
         .await?
     else {
-        return Ok(None);
+        return Ok(CliUpstream::default());
     };
     // Re-checked on every run: a conversation created earlier must not keep
     // running once its Agent has no usable model.
@@ -909,27 +953,48 @@ pub(crate) async fn cli_provider(
         return Err(crate::agents::model_required());
     }
     // A CLI model without a custom API uses that CLI's own configuration on the host.
-    if profile.provider_id == 0 {
-        return Ok(None);
-    }
-    let connection = provider(&s.db, workspace, Id::from(profile.provider_id)).await?;
-    let options: Value = profile
+    let stored: Option<Value> = profile
         .cli_options
         .as_deref()
-        .and_then(|v| serde_json::from_str(v).ok())
-        .unwrap_or_else(
-            || json!({"format": legacy_format(&profile.runtime, &connection.protocol)}),
-        );
+        .and_then(|v| serde_json::from_str(v).ok());
+    let mut effort = stored
+        .as_ref()
+        .and_then(effort_of)
+        .filter(|effort| ferry_protocol::agent::valid_effort(runtime, effort))
+        .map(str::to_owned);
+    if profile.provider_id == 0 {
+        return Ok(CliUpstream {
+            provider: None,
+            effort,
+        });
+    }
+    let connection = provider(&s.db, workspace, Id::from(profile.provider_id)).await?;
+    let mut options: Value = stored.unwrap_or_else(
+        || json!({"format": legacy_format(&profile.runtime, &connection.protocol)}),
+    );
+    if runtime == ferry_protocol::agent::Runtime::Codex
+        && effort
+            .as_deref()
+            .is_some_and(|e| FIRST_EFFORTS.contains(&e))
+    {
+        // Every Runner writes these into the CLI's configuration already.
+        effort = None;
+    } else if let Some(map) = options.as_object_mut() {
+        map.remove(EFFORT);
+    }
     let (_, _, api_key) =
         crate::credentials::unseal_ai(s, &workspace, &Id::from(connection.credential_id)).await?;
-    Ok(Some(ferry_protocol::agent::Provider {
-        key: profile.id.to_string(),
-        format: options["format"].as_str().unwrap_or_default().to_owned(),
-        base_url: connection.base_url,
-        api_key,
-        models: serde_json::from_str(&profile.models).unwrap_or_default(),
-        options,
-    }))
+    Ok(CliUpstream {
+        provider: Some(ferry_protocol::agent::Provider {
+            key: profile.id.to_string(),
+            format: options["format"].as_str().unwrap_or_default().to_owned(),
+            base_url: connection.base_url,
+            api_key,
+            models: serde_json::from_str(&profile.models).unwrap_or_default(),
+            options,
+        }),
+        effort,
+    })
 }
 
 /// Loads a connection's model list; every failure names its cause.

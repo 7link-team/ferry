@@ -1,6 +1,6 @@
 //! Non-model CLI inspection; raw login output is never returned or logged.
 use super::*;
-use ferry_protocol::agent::Probe;
+use ferry_protocol::agent::{ModelEfforts, Probe, valid_effort};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -189,6 +189,7 @@ async fn p2_claude_help_is_cached_and_a_replaced_cli_is_reprobed() {
 pub(super) struct ClaudeOptions {
     pub partial_messages: bool,
     pub thinking_display: bool,
+    pub effort: bool,
 }
 
 #[cfg(test)]
@@ -295,6 +296,7 @@ pub(super) async fn claude_options(
             Some(ClaudeOptions {
                 partial_messages: has("--include-partial-messages"),
                 thinking_display: has("--thinking-display"),
+                effort: has("--effort"),
             })
         })
         .await
@@ -465,6 +467,12 @@ pub(crate) async fn probe_with(
         file_tools: super::file_tools::report().await,
         skills,
         mcp_servers,
+        effort: match runtime {
+            Runtime::Codex => true,
+            Runtime::Claude => claude_options(environment, false).await.effort,
+            _ => false,
+        },
+        model_efforts: Vec::new(),
     };
     let Some(path) = environment.executable.as_ref() else {
         // Say where it was looked for, so "installed but not found" is explainable.
@@ -474,7 +482,9 @@ pub(crate) async fn probe_with(
     status.executable = Some(path.to_string_lossy().into_owned());
     // An empty cwd is an explicit catalog inspection, never a turn preflight.
     if cwd.is_empty() && environment.home.is_none() {
-        status.models = native_models(runtime, &path).await;
+        let catalog = native_models(runtime, path).await;
+        status.models = catalog.models;
+        status.model_efforts = catalog.efforts;
     }
     match capture_with(path, &["--version"], environment).await {
         Ok((true, text)) => {
@@ -620,17 +630,69 @@ fn codex_mcp_servers(text: &str) -> Vec<String> {
         .collect()
 }
 
-async fn native_models(runtime: Runtime, executable: &std::path::Path) -> Vec<String> {
+#[derive(Debug, Default)]
+struct Catalog {
+    models: Vec<String>,
+    efforts: Vec<ModelEfforts>,
+}
+
+impl Catalog {
+    fn of(rows: &Value) -> Self {
+        let models = catalog_ids(rows);
+        let mut seen = std::collections::HashSet::new();
+        let efforts = rows["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(model_efforts)
+            .filter(|row| models.binary_search(&row.id).is_ok() && seen.insert(row.id.clone()))
+            .collect();
+        Self { models, efforts }
+    }
+}
+
+/// A Codex catalog row's reasoning levels, from its cache file or `model/list`.
+/// A malformed row loses this detail only, never its model identifier.
+fn model_efforts(row: &Value) -> Option<ModelEfforts> {
+    let level = |value: &Value| {
+        value
+            .as_str()
+            .filter(|level| valid_effort(Runtime::Codex, level))
+            .map(str::to_owned)
+    };
+    let id = row["slug"].as_str().or_else(|| row["id"].as_str())?;
+    let efforts = row
+        .get("supportedReasoningEfforts")
+        .or_else(|| row.get("supported_reasoning_levels"))?
+        .as_array()?
+        .iter()
+        .map(|item| level(item.get("reasoningEffort").or_else(|| item.get("effort"))?))
+        .collect::<Option<Vec<_>>>()?;
+    if efforts.is_empty() || efforts.len() > 16 {
+        return None;
+    }
+    let default = row
+        .get("defaultReasoningEffort")
+        .or_else(|| row.get("default_reasoning_level"))
+        .and_then(level);
+    Some(ModelEfforts {
+        id: id.to_owned(),
+        efforts,
+        default,
+    })
+}
+
+async fn native_models(runtime: Runtime, executable: &std::path::Path) -> Catalog {
     // Codex maintains this non-secret catalog for its own model picker. Never
     // inspect auth.json or return arbitrary native configuration to the server.
     if runtime == Runtime::Pi {
         return rpc_models(runtime, executable).await.unwrap_or_default();
     }
     if runtime != Runtime::Codex {
-        return Vec::new();
+        return Catalog::default();
     }
     let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) else {
-        return Vec::new();
+        return Catalog::default();
     };
     let path = std::path::PathBuf::from(home).join(".codex/models_cache.json");
     let Ok(mut file) = tokio::fs::File::open(path).await else {
@@ -638,15 +700,15 @@ async fn native_models(runtime: Runtime, executable: &std::path::Path) -> Vec<St
     };
     let mut bytes = Vec::new();
     if file.read_to_end(&mut bytes).await.is_err() {
-        return Vec::new();
+        return Catalog::default();
     }
     let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
-        return Vec::new();
+        return Catalog::default();
     };
-    catalog_ids(&value)
+    Catalog::of(&value)
 }
 
-async fn rpc_models(runtime: Runtime, executable: &std::path::Path) -> Result<Vec<String>> {
+async fn rpc_models(runtime: Runtime, executable: &std::path::Path) -> Result<Catalog> {
     let mut command = native_command(executable);
     if runtime == Runtime::Pi {
         command.args([
@@ -681,7 +743,7 @@ async fn rpc_models(runtime: Runtime, executable: &std::path::Path) -> Result<Ve
         write(&mut input, if runtime == Runtime::Pi { serde_json::json!({"id":1,"type":"get_available_models"}) }
             else { serde_json::json!({"id":0,"method":"initialize","params":{"clientInfo":{"name":"model_catalog","version":env!("CARGO_PKG_VERSION")}}}) }).await?;
         let mut buffer = Vec::new();
-        let mut models = Vec::new();
+        let mut rows = Vec::new();
         let mut cursors = std::collections::HashSet::new();
         while let Some(value) = read(&mut output, &mut buffer, None).await? {
             buffer.clear();
@@ -698,18 +760,16 @@ async fn rpc_models(runtime: Runtime, executable: &std::path::Path) -> Result<Ve
                             .map_or_else(|| id.to_owned(), |provider| format!("{provider}/{id}"));
                         serde_json::json!({"id":id})
                     }).collect::<Vec<_>>();
-                    return Ok(catalog_ids(&serde_json::json!({"models":rows})));
+                    return Ok(Catalog::of(&serde_json::json!({"models":rows})));
                 }
                 ensure!(value.get("error").is_none(), "catalog request failed");
-                models.extend(catalog_ids(&serde_json::json!({"models":value["result"]["data"]})));
+                rows.extend(value["result"]["data"].as_array().cloned().unwrap_or_default());
                 if let Some(cursor) = value["result"]["nextCursor"].as_str() {
                     ensure!(cursors.insert(cursor.to_owned()), "catalog repeated a page cursor");
                     write(&mut input, serde_json::json!({"id":1,"method":"model/list","params":{"cursor":cursor}})).await?;
                     continue;
                 }
-                models.sort();
-                models.dedup();
-                return Ok(models);
+                return Ok(Catalog::of(&serde_json::json!({"models":rows})));
             }
         }
         anyhow::bail!("catalog closed")
@@ -762,6 +822,32 @@ mod tests {
     }
 
     #[test]
+    fn catalog_efforts_come_from_both_formats_and_bad_rows_keep_the_model() {
+        let catalog = Catalog::of(&serde_json::json!({"models":[
+            {"id":"rpc","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"max"}],
+             "defaultReasoningEffort":"low"},
+            {"slug":"cache","supported_reasoning_levels":[{"effort":"none"},{"effort":"high"}],
+             "default_reasoning_level":"high"},
+            {"slug":"hidden","visibility":"hide","supported_reasoning_levels":[{"effort":"low"}]},
+            {"id":"bad","supportedReasoningEfforts":[{"reasoningEffort":"a b"}]},
+            {"id":"plain"},
+        ]}));
+        assert_eq!(catalog.models, ["bad", "cache", "plain", "rpc"]);
+        let row = |id: &str, efforts: [&str; 2], default: &str| ModelEfforts {
+            id: id.into(),
+            efforts: efforts.map(str::to_owned).to_vec(),
+            default: Some(default.into()),
+        };
+        assert_eq!(
+            catalog.efforts,
+            [
+                row("rpc", ["low", "max"], "low"),
+                row("cache", ["none", "high"], "high")
+            ]
+        );
+    }
+
+    #[test]
     fn a_failed_version_check_reports_one_bounded_line() {
         assert_eq!(
             first_line("\n  env: node: No such file or directory\nat line 2\n"),
@@ -779,7 +865,8 @@ mod tests {
         let executable = executable(Runtime::Codex).expect("native Codex executable");
         let models = rpc_models(Runtime::Codex, &executable)
             .await
-            .expect("native model/list");
+            .expect("native model/list")
+            .models;
         assert!(
             !models.is_empty(),
             "native model/list returned no identifiers"

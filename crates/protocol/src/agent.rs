@@ -133,6 +133,38 @@ pub struct Probe {
     /// commands, URLs or secrets). Absent on older Runners.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<String>,
+    /// This Runner and CLI apply `Request::effort`. Absent on older Runners.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub effort: bool,
+    /// Reasoning efforts the native catalog lists per model. A model without
+    /// an entry is unknown, not unsupported.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_efforts: Vec<ModelEfforts>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelEfforts {
+    pub id: String,
+    pub efforts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+}
+
+pub const CLAUDE_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// Whether `value` can be a reasoning effort of this CLI. Codex models name
+/// their own levels, so only the form is checked.
+pub fn valid_effort(runtime: Runtime, value: &str) -> bool {
+    match runtime {
+        Runtime::Claude => CLAUDE_EFFORTS.contains(&value),
+        Runtime::Codex => {
+            (1..=32).contains(&value.len())
+                && value
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_-".contains(&c))
+        }
+        _ => false,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -226,6 +258,10 @@ pub struct Request {
     /// reports `write_workdir`; other runtimes are refused.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub write_workdir: bool,
+    /// Reasoning effort of this turn; None keeps the CLI's own. Sent only to
+    /// Runners whose probe reports `effort`: older ones reject unknown fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -675,6 +711,19 @@ mod tests {
         let sent = serde_json::to_value(&parsed).unwrap();
         assert_eq!(sent["skills"], json!(["pptx"]));
         assert_eq!(sent["mcp_servers"], json!(["github"]));
+    }
+
+    #[test]
+    fn effort_is_absent_unless_chosen_and_old_probes_do_not_claim_it() {
+        let probe = json!({"runtime":"claude","execution_user":"u","executable":null,"version":null,
+            "authentication":"unknown","directory_exists":false,"error":null});
+        let probe: Probe = serde_json::from_value(probe).unwrap();
+        assert!(!probe.effort && probe.model_efforts.is_empty());
+        let sent = serde_json::to_value(probe).unwrap();
+        assert!(sent.get("effort").is_none() && sent.get("model_efforts").is_none());
+        assert!(valid_effort(Runtime::Claude, "max") && !valid_effort(Runtime::Claude, "minimal"));
+        assert!(valid_effort(Runtime::Codex, "persistent") && !valid_effort(Runtime::Codex, "A"));
+        assert!(!valid_effort(Runtime::Gemini, "low"));
     }
 }
 

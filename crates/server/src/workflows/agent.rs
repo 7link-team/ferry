@@ -964,6 +964,7 @@ fn unusable_reason(error: &ApiError, cli: &str) -> Message {
         Some("workflow.agentCliMissing") => reason("models.reasonCliMissing", cli),
         Some("workflow.agentRunnerUpgrade") => Message::new("models.reasonRunnerOld"),
         Some("workflow.agentLoginRequired") => reason("models.reasonLogin", cli),
+        Some("workflow.agentEffortUnsupported") => reason("models.reasonEffort", cli),
         Some("workflow.agentFilesRunnerUpgrade") => Message::new("models.reasonRunnerOld"),
         _ => crate::agent_hosts::reason_from(error),
     }
@@ -1052,8 +1053,11 @@ async fn on_runner(
         ),
         None => prompt,
     };
-    let provider =
+    let crate::models::CliUpstream { provider, effort } =
         crate::models::cli_provider(s, Id::from(run.workspace_id), agent.id, runtime).await?;
+    if effort.is_some() && !probe.effort {
+        return unusable("workflow.agentEffortUnsupported");
+    }
     if provider.is_none() && !config.authentication_usable(&probe.authentication) {
         return unusable("workflow.agentLoginRequired");
     }
@@ -1142,6 +1146,7 @@ async fn on_runner(
         timezone: timezone.clone(),
         execution: None,
         write_workdir: files.is_some(),
+        effort: effort.clone(),
         native_questions: false,
     };
     if files.is_some() {

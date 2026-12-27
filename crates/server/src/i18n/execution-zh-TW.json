@@ -209,6 +209,7 @@
   "workflow.agentDirectoryMissing": "Runner {host} 上 {cli} 的工作目錄不存在。",
   "workflow.agentCliMissing": "Runner {host} 上未安裝 {cli} 或無法啟動。",
   "workflow.agentRunnerUpgrade": "Runner {host} 無法為 {cli} 提供平台工具，請升級 Runner。",
+  "workflow.agentEffortUnsupported": "主機 {host} 不能為 {cli} 設定所選推理強度。請升級 Runner 和 CLI，或在模型中改為「CLI 預設」。",
   "workflow.agentLoginRequired": "Runner {host} 上的 {cli} 未登入。請在主機上登入，或為該 CLI 設定自訂 API。",
   "workflow.agentToolLimit": "智能體平台工具呼叫超過 {max} 次上限，已終止。",
   "workflow.agentOutputLimit": "智能體執行事件超過設定的輸出上限，已終止。",
