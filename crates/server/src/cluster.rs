@@ -22,6 +22,8 @@ use std::{
 use tokio::sync::{mpsc, oneshot};
 
 mod broker;
+#[allow(dead_code)]
+pub(crate) mod link;
 // Used once the servers talk to each other directly.
 #[allow(dead_code)]
 pub(crate) mod leases;
@@ -581,6 +583,8 @@ pub struct Forwarded {
     transport: &'static str,
     send: mpsc::Sender<(Message, oneshot::Sender<Result<()>>)>,
     receive: mpsc::Receiver<Result<Message>>,
+    terminal: Option<oneshot::Receiver<()>>,
+    request_read: Option<(mpsc::Sender<()>, bool)>,
     _stop: tokio::sync::watch::Sender<bool>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
     lease: Arc<std::sync::Mutex<Option<crate::hosts::runner::reservations::Lease>>>,
@@ -644,7 +648,22 @@ impl Socket {
                 .recv()
                 .await
                 .map(|value| value.map_err(|error| local_failed(Some("stream_recv"), error))),
-            Self::Forwarded(socket) => socket.receive.recv().await,
+            Self::Forwarded(socket) => {
+                if let Some((request, outstanding)) = &mut socket.request_read
+                    && !*outstanding
+                {
+                    *outstanding = request.try_send(()).is_ok();
+                }
+                let received = socket.receive.recv().await;
+                if let Some((_, outstanding)) = &mut socket.request_read {
+                    *outstanding = false;
+                }
+                received.or_else(|| {
+                    socket.terminal.take().and_then(|mut terminal| {
+                        terminal.try_recv().ok().map(|()| Err(unavailable()))
+                    })
+                })
+            }
         }
     }
 }

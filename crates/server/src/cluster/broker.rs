@@ -1234,6 +1234,8 @@ impl Broker {
             transport: "nats",
             send,
             receive,
+            terminal: None,
+            request_read: None,
             _stop: stop,
             lease,
             tasks: vec![writer, reader],
@@ -1241,11 +1243,13 @@ impl Broker {
     }
 }
 
-fn encode(message: Message, limit: Option<u64>) -> Result<Bytes> {
+pub(super) const CLOSE_TAG: u8 = 2;
+
+pub(super) fn encode(message: Message, limit: Option<u64>) -> Result<Bytes> {
     let (tag, data): (u8, Bytes) = match message {
         Message::Text(value) => (0, Bytes::copy_from_slice(value.as_bytes())),
         Message::Binary(value) => (1, value),
-        Message::Close(_) => (2, Bytes::new()),
+        Message::Close(_) => (CLOSE_TAG, Bytes::new()),
         Message::Ping(value) => (3, value),
         Message::Pong(value) => (4, value),
     };
@@ -1260,7 +1264,7 @@ fn encode(message: Message, limit: Option<u64>) -> Result<Bytes> {
     output.extend_from_slice(&data);
     Ok(output.into())
 }
-fn decode(bytes: &[u8], limit: Option<u64>) -> Result<Message> {
+pub(super) fn decode(bytes: &[u8], limit: Option<u64>) -> Result<Message> {
     if !allows(limit, bytes.len()) {
         return Err(unavailable());
     }
@@ -1268,7 +1272,7 @@ fn decode(bytes: &[u8], limit: Option<u64>) -> Result<Message> {
     Ok(match tag {
         0 => Message::Text(std::str::from_utf8(data).map_err(failed)?.to_owned().into()),
         1 => Message::Binary(Bytes::copy_from_slice(data)),
-        2 => Message::Close(None),
+        CLOSE_TAG => Message::Close(None),
         3 => Message::Ping(Bytes::copy_from_slice(data)),
         4 => Message::Pong(Bytes::copy_from_slice(data)),
         _ => return Err(unavailable()),
