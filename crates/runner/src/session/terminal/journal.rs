@@ -203,6 +203,13 @@ impl Journal {
         })
     }
 
+    pub(super) fn has_exit_proof(path: &Path) -> Result<bool> {
+        let receipt = read(path)?;
+        let filename = format!("{}.json", receipt.binding.key.conversation_id);
+        Ok(path.file_name() == Some(std::ffi::OsStr::new(&filename))
+            && matches!(receipt.stage, Stage::Proven { .. }))
+    }
+
     pub(crate) fn binding(&self) -> &Binding {
         &self.receipt.binding
     }

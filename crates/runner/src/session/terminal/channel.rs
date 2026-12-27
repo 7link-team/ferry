@@ -158,7 +158,7 @@ struct Lane {
     record_retry: Retry,
     record_running: bool,
     exit_retry: Retry,
-    stop: Arc<tokio::sync::Semaphore>,
+    stop: Stop,
 }
 
 #[derive(Default)]
@@ -175,6 +175,50 @@ impl Retry {
             (last * 2).min(Duration::from_secs(8))
         });
         self.0 = Some((tokio::time::Instant::now() + delay, delay));
+    }
+}
+
+#[derive(Default)]
+enum Stop {
+    #[default]
+    Idle,
+    Pending(Retry),
+    Running,
+}
+
+impl Stop {
+    fn request(&mut self) {
+        if matches!(self, Self::Idle) {
+            *self = Self::Pending(Retry::default());
+        }
+    }
+}
+
+fn next_stop(
+    lanes: &mut HashMap<i64, Lane>,
+    after: &mut i64,
+) -> Option<(Identity, Binding, Retry)> {
+    let lane = lanes
+        .values_mut()
+        .filter(|lane| matches!(&lane.stop, Stop::Pending(retry) if retry.ready()))
+        .min_by_key(|lane| {
+            let id = lane.id.conversation_id;
+            (id <= *after, id)
+        })?;
+    let Stop::Pending(retry) = std::mem::replace(&mut lane.stop, Stop::Running) else {
+        unreachable!("selected pending stop");
+    };
+    *after = lane.id.conversation_id;
+    Some((lane.id.clone(), lane.binding.clone(), retry))
+}
+
+pub(super) fn send_rights(owners: &Owners, fence: u64, after: &mut i64, out: &mpsc::Sender<Out>) {
+    while out.capacity() > 8 {
+        let Ok(slot) = out.try_reserve() else { break };
+        let Some(frame) = owners.next_rights(fence, after) else {
+            break;
+        };
+        slot.send(Out::Conversation { frame });
     }
 }
 
@@ -250,11 +294,13 @@ pub(crate) async fn run(
     else {
         anyhow::bail!("missing terminal open");
     };
-    ensure!(
-        target == installation && owners.open_channel(fence),
-        "stale terminal open"
-    );
-    let _lifetime = ChannelLifetime(Arc::clone(&owners), fence);
+    ensure!(target == installation, "wrong terminal installation");
+    let owner = Arc::clone(&owners);
+    let _lifetime = tokio::task::spawn_blocking(move || {
+        ensure!(owner.open_channel(fence), "stale terminal open");
+        Ok::<_, anyhow::Error>(ChannelLifetime(owner, fence))
+    })
+    .await??;
     let deployment = format!("{:x}", Sha256::digest(deployment.as_bytes()));
     install_native_gate()?;
     let (sender, mut lookups) = mpsc::channel(16);
@@ -306,7 +352,9 @@ pub(crate) async fn run(
     let mut claims = HashMap::<String, ClaimReply>::new();
     let mut jobs = tokio::task::JoinSet::<Result<()>>::new();
     let mut record_jobs = tokio::task::JoinSet::new();
-    let mut stops = tokio::task::JoinSet::<Result<()>>::new();
+    let mut stops = tokio::task::JoinSet::<(i64, Retry, bool)>::new();
+    let mut stop_after = 0;
+    let mut rights_after = 0;
     let mut rights = tokio::task::JoinSet::<Result<()>>::new();
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -315,7 +363,18 @@ pub(crate) async fn run(
         tokio::select! {
             result = &mut writer => return result,
             Some(_) = jobs.join_next(), if !jobs.is_empty() => {}
-            Some(_) = stops.join_next(), if !stops.is_empty() => {}
+            Some(done) = stops.join_next(), if !stops.is_empty() => {
+                if let Ok((id, mut retry, initiated)) = done
+                    && let Some(lane) = lanes.get_mut(&id)
+                {
+                    lane.stop = if initiated {
+                        Stop::Idle
+                    } else {
+                        retry.sent();
+                        Stop::Pending(retry)
+                    };
+                }
+            }
             Some(_) = rights.join_next(), if !rights.is_empty() => {}
             Some(completed) = record_jobs.join_next(), if !record_jobs.is_empty() => {
                 if let Ok((id, idle)) = completed
@@ -374,7 +433,7 @@ pub(crate) async fn run(
                                     id: id.clone(), binding: next.clone(), cursor: record_cursor,
                                     exit_ack: false, confirmed_exit: false, reader: Arc::new(Mutex::new(None)),
                                     record_retry: Retry::default(), record_running: false, exit_retry: Retry::default(),
-                                    stop: Arc::new(tokio::sync::Semaphore::new(1)),
+                                    stop: Stop::default(),
                                 });
                             }
                             binding = Some(next);
@@ -390,13 +449,14 @@ pub(crate) async fn run(
                             | ToRunner::Attach { .. } | ToRunner::Inventory | ToRunner::InventoryCheck { .. }
                             | ToRunner::Stop | ToRunner::Rights { .. } | ToRunner::Seal { .. }),
                             "unsupported terminal control frame");
-                        let (workers, limit, stop) = match message {
-                            ToRunner::Stop => {
-                                let Ok(permit) = Arc::clone(&lane.stop).try_acquire_owned() else { continue };
-                                (&mut stops, 8, Some(permit))
-                            }
-                            ToRunner::Rights { .. } => (&mut rights, 8, None),
-                            _ => (&mut jobs, 32, None),
+                        if matches!(message, ToRunner::Stop) {
+                            lane.stop.request();
+                            continue;
+                        }
+                        let (workers, limit) = if matches!(message, ToRunner::Rights { .. }) {
+                            (&mut rights, 8)
+                        } else {
+                            (&mut jobs, 32)
                         };
                         if workers.len() >= limit { continue; }
                         let owners = Arc::clone(&owners);
@@ -404,7 +464,6 @@ pub(crate) async fn run(
                         let priority = priority.clone();
                         let binding = binding.unwrap_or_else(|| lane.binding.clone());
                         workers.spawn_blocking(move || {
-                            let _stop = stop;
                             if owners.current_channel(id.fence) {
                                 for reply in dispatch(&owners, id, binding, message)? {
                                     if matches!(&reply, Out::Conversation { frame, .. }
@@ -423,12 +482,21 @@ pub(crate) async fn run(
                 }
             }
             _ = tick.tick() => {
-                lanes.retain(|_, lane| !lane.exit_ack || lane.cursor.is_some());
-                for frame in owners.rights_due().unwrap_or_default() {
-                    if frame.identity.fence == fence && priority.capacity() > 8 {
-                        let _ = priority.try_send(Out::Conversation { frame });
-                    }
+                ensure!(owners.current_channel(fence), "terminal channel replaced");
+                lanes.retain(|_, lane| {
+                    !lane.exit_ack || lane.cursor.is_some() || lane.record_running
+                        || !matches!(lane.stop, Stop::Idle)
+                        || !owners.forget_finished(&lane.id, lane.confirmed_exit)
+                });
+                while stops.len() < 8 {
+                    let Some((id, binding, retry)) = next_stop(&mut lanes, &mut stop_after) else { break };
+                    let owners = Arc::clone(&owners);
+                    stops.spawn_blocking(move || {
+                        let initiated = owners.try_stop_reserved(&id, &binding).unwrap_or(false);
+                        (id.conversation_id, retry, initiated)
+                    });
                 }
+                send_rights(&owners, fence, &mut rights_after, &priority);
                 for lane in lanes.values_mut().filter(|lane| !lane.exit_ack && lane.exit_retry.ready()) {
                     if let Some(p) = owners.try_exit(&lane.id) {
                         let (_, Some((proof, exit_code))) = proof(Status::Absent(p)) else { unreachable!() };
@@ -457,9 +525,7 @@ pub(crate) async fn run(
                                 if record.capacity() == 0 { return Ok(false); }
                                 if !owners.current_channel(id.fence) { return Ok(true); }
                                 let Ok(mut reader) = reader.try_lock() else { return Ok(false) };
-                                if confirmed {
-                                    owners.inventory(&id, &binding)?;
-                                }
+                                owners.inventory(&id, &binding)?;
                                 if let Some(frame) = owners.record_tick(&id, &cursor, &mut reader, confirmed)? {
                                     let _ = record.try_send(encode_page(&conversation(id, frame))?);
                                     return Ok(false);
@@ -520,7 +586,6 @@ fn dispatch(
         ToRunner::Attach { .. } => owners.reconcile(&id, &binding)?,
         ToRunner::Archive { .. } => return Ok(Vec::new()),
         ToRunner::Inventory | ToRunner::InventoryCheck { .. } => owners.inventory(&id, &binding)?,
-        ToRunner::Stop => owners.stop_reserved(&id, &binding)?,
         ToRunner::Rights { challenge, verdict } => {
             let Some(status) = owners.finish_rights(&id, &challenge, verdict)? else {
                 return Ok(Vec::new());
@@ -567,11 +632,10 @@ fn dispatch(
 mod tests {
     use super::*;
 
-    #[test]
-    fn terminal_review_repeated_record_done_after_lane_reclamation() {
+    fn lane_fixture(conversation_id: i64) -> Lane {
         let id = Identity {
             installation_id: "install".into(),
-            conversation_id: 1,
+            conversation_id,
             generation: 1,
             fence: 1,
             request_id: "00000000-0000-7000-8000-000000000001".into(),
@@ -591,25 +655,58 @@ mod tests {
             "deployment",
             1,
         );
-        let mut lanes = HashMap::from([(
-            id.conversation_id,
-            Lane {
-                id: id.clone(),
-                binding,
-                cursor: Some(Cursor {
-                    offset: 0,
-                    prefix_hash: None,
-                    file_key: None,
-                }),
-                exit_ack: true,
-                confirmed_exit: false,
-                reader: Arc::new(Mutex::new(None)),
-                record_retry: Retry::default(),
-                record_running: false,
-                exit_retry: Retry::default(),
-                stop: Arc::new(tokio::sync::Semaphore::new(1)),
-            },
-        )]);
+        Lane {
+            id,
+            binding,
+            cursor: Some(Cursor {
+                offset: 0,
+                prefix_hash: None,
+                file_key: None,
+            }),
+            exit_ack: true,
+            confirmed_exit: false,
+            reader: Arc::new(Mutex::new(None)),
+            record_retry: Retry::default(),
+            record_running: false,
+            exit_retry: Retry::default(),
+            stop: Stop::default(),
+        }
+    }
+
+    #[test]
+    fn terminal_review_stop_markers_merge_and_serve_in_turn() {
+        let mut lanes: HashMap<_, _> = (1..=9)
+            .map(|id| {
+                let mut lane = lane_fixture(id);
+                lane.stop.request();
+                lane.stop.request();
+                (id, lane)
+            })
+            .collect();
+        let mut after = 0;
+        for expected in 1..=8 {
+            let (id, _, retry) = next_stop(&mut lanes, &mut after).unwrap();
+            assert_eq!(id.conversation_id, expected);
+            let lane = lanes.get_mut(&expected).unwrap();
+            lane.stop.request(); // duplicate while the attempt is running
+            assert!(matches!(lane.stop, Stop::Running));
+            lane.stop = Stop::Pending(retry); // still busy, eligible on its next turn
+        }
+        assert_eq!(
+            next_stop(&mut lanes, &mut after).unwrap().0.conversation_id,
+            9
+        );
+        assert_eq!(
+            next_stop(&mut lanes, &mut after).unwrap().0.conversation_id,
+            1
+        );
+    }
+
+    #[test]
+    fn terminal_review_repeated_record_done_after_lane_reclamation() {
+        let lane = lane_fixture(1);
+        let id = lane.id.clone();
+        let mut lanes = HashMap::from([(id.conversation_id, lane)]);
         let ack = ToRunner::RecordDone;
         let lane = lane_for_frame(&mut lanes, &id, &ack).unwrap().unwrap();
         assert!(acknowledge(lane, ack.clone()).is_none());

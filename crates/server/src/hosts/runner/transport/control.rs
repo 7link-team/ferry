@@ -1,6 +1,7 @@
 //! Long-lived authenticated control connections and heartbeat metrics.
 use super::*;
 use axum::response::IntoResponse;
+use futures::FutureExt;
 
 /// How often the server probes a quiet control connection.
 const HEARTBEAT_SECONDS: u64 = 20;
@@ -8,6 +9,7 @@ const HEARTBEAT_SECONDS: u64 = 20;
 const METRICS_SECONDS: u64 = 30;
 /// Probes allowed to go unanswered before the connection is considered dead.
 const MISSED_PROBES: u32 = 3;
+const TERMINAL_DRAIN: Duration = Duration::from_secs(2);
 
 /// Rejected is terminal for existing agents. Infrastructure failures must close
 /// the socket without that frame so the agent can retry with its stored key.
@@ -280,7 +282,7 @@ async fn control(s: AppState, mut socket: Socket) {
             .await;
     }
     tracing::info!(%host_id, hostname = %hello.hostname, "runner 控制连接已建立");
-    pump_control(
+    let drained = pump_control(
         &s,
         &host_id,
         socket,
@@ -294,11 +296,12 @@ async fn control(s: AppState, mut socket: Socket) {
 
     // Only tear down the registration if it is still ours: a reconnect that
     // replaced us must not be marked offline by our own exit.
-    let _terminal_guard = if s.cluster.is_none() && crate::terminal_conversations::TERMINAL_V1 {
-        Some(registration.terminal.lifetime.write().await)
-    } else {
-        None
-    };
+    let _terminal_guard =
+        if drained && s.cluster.is_none() && crate::terminal_conversations::TERMINAL_V1 {
+            Some(registration.terminal.lifetime.write().await)
+        } else {
+            None
+        };
     let still_ours = {
         let mut map = live();
         let ours = map
@@ -309,7 +312,7 @@ async fn control(s: AppState, mut socket: Socket) {
         }
         ours
     };
-    if still_ours {
+    if still_ours && drained {
         let mut update = hosts::Entity::update_many()
             .col_expr(hosts::Column::State, Expr::value("offline"))
             .filter(hosts::Column::Id.eq(row_id))
@@ -351,7 +354,7 @@ async fn replace_registration(
             previous
         };
         let _ = previous.disconnect.send(true);
-        previous.terminal.close().await;
+        previous.terminal.close(TERMINAL_DRAIN).await;
         let _guard = previous.terminal.lifetime.write().await;
         let mut map = live();
         if map
@@ -488,11 +491,34 @@ async fn renew_control(
     true
 }
 
+async fn supervise_terminal<F, E>(host: Id, mut attempt: impl FnMut() -> F, mut delay: Duration)
+where
+    F: Future<Output = std::result::Result<(), E>>,
+{
+    loop {
+        let started = tokio::time::Instant::now();
+        let outcome = match std::panic::AssertUnwindSafe(async { attempt().await })
+            .catch_unwind()
+            .await
+        {
+            Ok(Ok(())) => "closed",
+            Ok(Err(_)) => "failed",
+            Err(_) => "panicked",
+        };
+        if started.elapsed() >= Duration::from_secs(30) {
+            delay = Duration::from_secs(1);
+        }
+        tracing::warn!(%host, outcome, retry_ms = delay.as_millis() as u64, "terminal channel ended");
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(Duration::from_secs(8));
+    }
+}
+
 pub(super) async fn with_terminal_task(
     peer: &TerminalPeer,
     terminal: Option<impl Future<Output = ()> + Send + 'static>,
     control: impl Future<Output = ()>,
-) {
+) -> bool {
     let mut tasks = tokio::task::JoinSet::new();
     if let Some(terminal) = terminal {
         tasks.spawn(terminal);
@@ -500,11 +526,11 @@ pub(super) async fn with_terminal_task(
     control.await;
     peer.stop();
     tasks.shutdown().await;
-    peer.close().await;
+    peer.close(TERMINAL_DRAIN).await
 }
 
 pub(super) async fn write_metrics(
-    db: &sea_orm::DatabaseConnection,
+    db: &impl sea_orm::ConnectionTrait,
     host_id: &str,
     row_id: Id,
     key_hash: &str,
@@ -524,6 +550,47 @@ pub(super) async fn write_metrics(
     update.exec(db).await?;
     Ok(())
 }
+async fn wait_owner_revocation(revoked: &mut Option<async_nats::Subscriber>, registration: &Live) {
+    let Some(revoked) = revoked else {
+        return std::future::pending().await;
+    };
+    loop {
+        let notice = revoked.next().await;
+        if notice.is_none_or(|notice| {
+            registration
+                .owner
+                .as_ref()
+                .is_some_and(|owner| notice.payload.as_ref() == owner.fence.as_bytes())
+        }) {
+            return;
+        }
+    }
+}
+
+async fn send_control(
+    sender: &mut crate::cluster::SocketWriter<'_>,
+    frame: &wire::Control,
+) -> Result<()> {
+    let text = serde_json::to_string(frame).map_err(|_| garbled())?;
+    sender
+        .send(Message::Text(text.into()), None)
+        .await
+        .map_err(connection_failed)
+}
+
+pub(super) async fn read_control(
+    mut socket: crate::cluster::SocketReader<'_>,
+    inbox: mpsc::Sender<Message>,
+) {
+    while let Some(Ok(message)) = socket.recv().await {
+        if matches!(message, Message::Close(_)) || inbox.try_send(message).is_err() {
+            break;
+        }
+        // Let a ready control loop consume the frame before reading a burst.
+        tokio::task::yield_now().await;
+    }
+}
+
 async fn pump_control(
     s: &AppState,
     host_id: &str,
@@ -533,9 +600,9 @@ async fn pump_control(
     workspace_id: Id,
     registration: Arc<Live>,
     terminal_v1: bool,
-) {
+) -> bool {
     let Ok(row_id) = host_id.parse::<Id>() else {
-        return;
+        return true;
     };
     let mut probe = tokio::time::interval(Duration::from_secs(HEARTBEAT_SECONDS));
     probe.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -553,7 +620,7 @@ async fn pump_control(
     let mut revoked = if let Some(cluster) = &s.cluster {
         match cluster.subscribe_revoke(host_id).await {
             Ok(value) => Some(value),
-            Err(_) => return,
+            Err(_) => return true,
         }
     } else {
         None
@@ -597,7 +664,7 @@ async fn pump_control(
     )
     .await
     else {
-        return;
+        return true;
     };
     let terminal = (crate::terminal_conversations::TERMINAL_V1 && terminal_v1).then(|| {
         let s = s.clone();
@@ -607,141 +674,219 @@ async fn pump_control(
             tokio::select! {
                 biased;
                 _ = disconnect.wait_for(|stop| *stop) => registration.terminal.stop(),
-                _ = async {
-                    loop {
-                        let _ = super::terminal_conversation::serve(&s, workspace_id, row_id, &registration).await;
-                        tokio::time::sleep(Duration::from_secs(1)).await;
-                    }
-                } => {},
+                _ = supervise_terminal(row_id, || {
+                    super::terminal_conversation::serve(&s, workspace_id, row_id, &registration)
+                }, Duration::from_secs(1)) => {},
             }
         }
     });
-    with_terminal_task(&registration.terminal, terminal, async {
-    loop {
-        tokio::select! {
-            _ = async { match &mut revoked {Some(revoked)=>{loop {let notice=revoked.next().await;if notice.is_none_or(|notice|registration.owner.as_ref().is_some_and(|owner|notice.payload.as_ref()==owner.fence.as_bytes())) {break;}}},None=>std::future::pending().await} } => break,
-            _ = renew.tick(), if s.cluster.is_some() => {
-                if !renew_control(s, host_id, row_id, &registration, terminal_v1).await { break; }
-            },
-            _ = disconnect.changed() => {
-                tracing::info!(%host_id, "runner 控制连接收到重置通知");
-                break;
-            },
-            outgoing = inbox.recv() => match outgoing {
-                Some(frame) => {
-                    if let wire::Control::Settings { timezone, resource_policy } = &frame {
-                        if let Some(policy) = resource_policy { policy_sent = Some(policy.clone()); }
-                        timezone_sent = Some(timezone.clone());
-                    }
-                    if let Err(error) = send_frame(&mut socket, &frame).await {
-                        tracing::info!(%host_id, %error, "runner 控制帧发送失败");
-                        break;
-                    }
+    let terminal_enabled = terminal.is_some();
+    let mut terminal_disconnect = disconnect.clone();
+    let mut terminal_revoked = if terminal_enabled {
+        revoked.take()
+    } else {
+        None
+    };
+    let (mut sender, reader) = socket.split();
+    let (mut inline_reader, background_reader) = if terminal_enabled {
+        (None, Some(reader))
+    } else {
+        (Some(reader), None)
+    };
+    // The terminal-enabled connection keeps reading Close even while a
+    // control SQL write waits on a terminal commit.
+    let (incoming, mut messages) = mpsc::channel(8);
+    let control = async {
+        loop {
+            tokio::select! {
+                _ = wait_owner_revocation(&mut revoked, &registration), if !terminal_enabled => break,
+                _ = renew.tick(), if s.cluster.is_some() => {
+                    if !renew_control(s, host_id, row_id, &registration, terminal_v1).await { break; }
                 },
-                // Dropped sender: this connection was replaced.
-                None => {
-                    tracing::info!(%host_id, "runner 控制连接被新连接替换");
+                _ = disconnect.changed() => {
+                    tracing::info!(%host_id, "runner 控制连接收到重置通知");
                     break;
                 },
-            },
-            incoming = socket.recv() => {
-                let Some(message) = incoming else {
-                    tracing::info!(%host_id, "runner 控制连接已到达流末尾");
-                    break;
-                };
-                let Ok(message) = message else {
-                    tracing::info!(%host_id, error = %message.unwrap_err(), "runner 控制连接读取失败");
-                    break;
-                };
-                unanswered = 0;
-                match message {
-                    Message::Text(text) => match serde_json::from_str::<wire::Report>(&text) {
-                        Ok(wire::Report::Pong) => {}
-                        Ok(wire::Report::UpdateHealth { version, failed_version, failed_reason }) => {
-                            if registration.managed && version == registration.version {
-                                *registration.failed_reason.lock().unwrap_or_else(|e|e.into_inner()) = failed_reason.filter(|_| failed_version.is_some());
-                                *registration.failed_version.lock().unwrap_or_else(|e|e.into_inner()) = failed_version;
-                                registration.ready.store(true, std::sync::atomic::Ordering::Release);
-                            }
+                outgoing = inbox.recv() => match outgoing {
+                    Some(frame) => {
+                        if let wire::Control::Settings { timezone, resource_policy } = &frame {
+                            if let Some(policy) = resource_policy { policy_sent = Some(policy.clone()); }
+                            timezone_sent = Some(timezone.clone());
                         }
-                        Ok(wire::Report::UpdateFailed { request, error, message }) => {
-                            let stored = stored_update_failure(&error, message);
-                            *registration.update_error.lock().unwrap_or_else(|e|e.into_inner()) = Some((request, stored));
+                        if let Err(error) = send_control(&mut sender, &frame).await {
+                            tracing::info!(%host_id, %error, "runner 控制帧发送失败");
+                            break;
                         }
-                        Ok(wire::Report::Metrics { load1, cpu_percent, memory_used, memory_total, disk_used, disk_total }) => {
-                            let _ = write_metrics(&s.db, host_id, row_id, &registration.key_hash,
-                                registration.owner.as_ref().map(|owner| owner.fence.as_str()),
-                                metrics_json(load1, cpu_percent, memory_used, memory_total, disk_used, disk_total),
-                            ).await;
-                        }
-                        Ok(wire::Report::SessionFailed { session, error, message }) => {
-                            if let Some(waiting) = claim_pending(&session, host_id) {
-                                let _ = waiting.socket.send(Err(session_failed(error, message)));
-                            }
-                        }
-                        Err(error) => tracing::warn!(%host_id, %error, "无法解析 runner 上报帧"),
                     },
-                    // The control connection carries no bulk data, by design.
-                    Message::Binary(_) => tracing::warn!(%host_id, "控制连接收到二进制帧，已忽略"),
-                    Message::Close(frame) => {
-                        tracing::info!(%host_id, ?frame, "runner 主动关闭控制连接");
+                    // Dropped sender: this connection was replaced.
+                    None => {
+                        tracing::info!(%host_id, "runner 控制连接被新连接替换");
                         break;
                     },
-                    _ => {}
-                }
-            }
-            _ = probe.tick() => {
-                let allowed = if let Some(workspace) = workspace {
-                    crate::maintenance::setting(&s.db,workspace,"heartbeat_timeout_seconds").await.map(|n|(n as u64).div_ceil(HEARTBEAT_SECONDS) as u32).unwrap_or(MISSED_PROBES)
-                } else { MISSED_PROBES };
-                if unanswered >= allowed {
-                    tracing::warn!(%host_id, "runner 连续 {allowed} 次心跳无响应，断开连接");
-                    break;
-                }
-                unanswered += 1;
-                // The first tick fires at once, so a connecting runner gets its
-                // setting right after Welcome; later ticks pick up a change made
-                // through another replica. Never sent to runners that would
-                // reject the frame.
-                if registration.supports_timezone || registration.supports_resource_policy {
-                    if let Ok(Some(row)) = hosts::Entity::find_by_id(i64::from(row_id)).one(&s.db).await {
-                        let wanted = crate::hosts::runner::timezone_setting(&row.timezone);
-                        let policy = if registration.supports_resource_policy {
-                            match crate::accounts::resource_policy::load(&s.db).await {
-                                Ok(policy) => Some(policy),
-                                Err(error) => {
-                                    tracing::warn!(%host_id, %error, "resource policy unavailable; closing connection for retry");
-                                    break;
+                },
+                incoming = async {
+                    if let Some(reader) = &mut inline_reader {
+                        reader.recv().await
+                    } else {
+                        messages.recv().await.map(Ok)
+                    }
+                } => {
+                    let Some(message) = incoming else {
+                        tracing::info!(%host_id, "runner 控制连接已到达流末尾");
+                        break;
+                    };
+                    let Ok(message) = message else {
+                        tracing::info!(%host_id, error = %message.unwrap_err(), "runner 控制连接读取失败");
+                        break;
+                    };
+                    unanswered = 0;
+                    match message {
+                        Message::Text(text) => match serde_json::from_str::<wire::Report>(&text) {
+                            Ok(wire::Report::Pong) => {}
+                            Ok(wire::Report::UpdateHealth { version, failed_version, failed_reason }) => {
+                                if registration.managed && version == registration.version {
+                                    *registration.failed_reason.lock().unwrap_or_else(|e|e.into_inner()) = failed_reason.filter(|_| failed_version.is_some());
+                                    *registration.failed_version.lock().unwrap_or_else(|e|e.into_inner()) = failed_version;
+                                    registration.ready.store(true, std::sync::atomic::Ordering::Release);
                                 }
                             }
-                        } else { None };
-                        if timezone_sent.as_ref() != Some(&wanted) || policy.as_ref() != policy_sent.as_ref() {
-                            if let Err(error) = send_frame(&mut socket, &wire::Control::Settings {
-                                timezone: wanted.clone(), resource_policy: policy.clone(),
-                            }).await {
-                                tracing::info!(%host_id, %error, "runner settings send failed");
-                                break;
+                            Ok(wire::Report::UpdateFailed { request, error, message }) => {
+                                let stored = stored_update_failure(&error, message);
+                                *registration.update_error.lock().unwrap_or_else(|e|e.into_inner()) = Some((request, stored));
                             }
-                            timezone_sent = Some(wanted);
-                            policy_sent = policy;
-                        }
+                            Ok(wire::Report::Metrics { load1, cpu_percent, memory_used, memory_total, disk_used, disk_total }) => {
+                                let _ = write_metrics(&s.db, host_id, row_id, &registration.key_hash,
+                                    registration.owner.as_ref().map(|owner| owner.fence.as_str()),
+                                    metrics_json(load1, cpu_percent, memory_used, memory_total, disk_used, disk_total),
+                                ).await;
+                            }
+                            Ok(wire::Report::SessionFailed { session, error, message }) => {
+                                if let Some(waiting) = claim_pending(&session, host_id) {
+                                    let _ = waiting.socket.send(Err(session_failed(error, message)));
+                                }
+                            }
+                            Err(error) => tracing::warn!(%host_id, %error, "无法解析 runner 上报帧"),
+                        },
+                        // The control connection carries no bulk data, by design.
+                        Message::Binary(_) => tracing::warn!(%host_id, "控制连接收到二进制帧，已忽略"),
+                        Message::Close(frame) => {
+                            tracing::info!(%host_id, ?frame, "runner 主动关闭控制连接");
+                            break;
+                        },
+                        _ => {}
                     }
                 }
-                if let Err(error) = send_frame(&mut socket, &wire::Control::Ping).await {
-                    tracing::info!(%host_id, %error, "runner 心跳发送失败");
-                    break;
+                _ = probe.tick() => {
+                    let allowed = if let Some(workspace) = workspace {
+                        crate::maintenance::setting(&s.db,workspace,"heartbeat_timeout_seconds").await.map(|n|(n as u64).div_ceil(HEARTBEAT_SECONDS) as u32).unwrap_or(MISSED_PROBES)
+                    } else { MISSED_PROBES };
+                    if unanswered >= allowed {
+                        tracing::warn!(%host_id, "runner 连续 {allowed} 次心跳无响应，断开连接");
+                        break;
+                    }
+                    unanswered += 1;
+                    // The first tick fires at once, so a connecting runner gets its
+                    // setting right after Welcome; later ticks pick up a change made
+                    // through another replica. Never sent to runners that would
+                    // reject the frame.
+                    if registration.supports_timezone || registration.supports_resource_policy {
+                        if let Ok(Some(row)) = hosts::Entity::find_by_id(i64::from(row_id)).one(&s.db).await {
+                            let wanted = crate::hosts::runner::timezone_setting(&row.timezone);
+                            let policy = if registration.supports_resource_policy {
+                                match crate::accounts::resource_policy::load(&s.db).await {
+                                    Ok(policy) => Some(policy),
+                                    Err(error) => {
+                                        tracing::warn!(%host_id, %error, "resource policy unavailable; closing connection for retry");
+                                        break;
+                                    }
+                                }
+                            } else { None };
+                            if timezone_sent.as_ref() != Some(&wanted) || policy.as_ref() != policy_sent.as_ref() {
+                                if let Err(error) = send_control(&mut sender, &wire::Control::Settings {
+                                    timezone: wanted.clone(), resource_policy: policy.clone(),
+                                }).await {
+                                    tracing::info!(%host_id, %error, "runner settings send failed");
+                                    break;
+                                }
+                                timezone_sent = Some(wanted);
+                                policy_sent = policy;
+                            }
+                        }
+                    }
+                    if let Err(error) = send_control(&mut sender, &wire::Control::Ping).await {
+                        tracing::info!(%host_id, %error, "runner 心跳发送失败");
+                        break;
+                    }
                 }
             }
         }
-    }
-    }).await;
+    };
+    let drained = with_terminal_task(&registration.terminal, terminal, async {
+        if let Some(reader) = background_reader {
+            tokio::select! {
+                biased;
+                _ = read_control(reader, incoming) => {}
+                _ = terminal_disconnect.wait_for(|stop| *stop) => {}
+                _ = wait_owner_revocation(&mut terminal_revoked, &registration) => {}
+                _ = control => {}
+            }
+        } else {
+            control.await;
+        }
+    })
+    .await;
+    drop(inline_reader);
+    drop(sender);
     drop(recovery_tasks);
-    let _ = socket.send(Message::Close(None)).await;
+    if !drained {
+        tracing::warn!(%host_id, "terminal commit drain timed out; leaving Runner lease to expire");
+    } else if terminal_enabled {
+        let _ = tokio::time::timeout(TERMINAL_DRAIN, socket.send(Message::Close(None))).await;
+    } else {
+        let _ = socket.send(Message::Close(None)).await;
+    }
+    drained
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn terminal_review_supervisor_reopens_after_panic() {
+        let (started, mut attempts) = mpsc::unbounded_channel();
+        let mut attempt = 0;
+        let task = tokio::spawn(supervise_terminal(
+            1.into(),
+            move || {
+                attempt += 1;
+                let n = attempt;
+                let started = started.clone();
+                async move {
+                    started.send((n, tokio::time::Instant::now())).unwrap();
+                    match n {
+                        1 => panic!("synthetic terminal task panic"),
+                        2 => Ok::<_, ()>(()),
+                        _ => std::future::pending().await,
+                    }
+                }
+            },
+            Duration::from_millis(20),
+        ));
+        let (a, b, c) = tokio::time::timeout(Duration::from_secs(2), async {
+            (
+                attempts.recv().await.unwrap(),
+                attempts.recv().await.unwrap(),
+                attempts.recv().await.unwrap(),
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!((a.0, b.0, c.0), (1, 2, 3));
+        assert!(b.1 - a.1 >= Duration::from_millis(20));
+        assert!(c.1 - b.1 >= Duration::from_millis(40));
+        task.abort();
+    }
 
     #[tokio::test]
     async fn worktrees_first_renewal_precedes_locked_recovery_and_replacement_stops_it() {

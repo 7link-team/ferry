@@ -19,12 +19,12 @@ use sea_orm::{
     sea_query::Expr,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{Notify, mpsc, oneshot},
     time::{Instant, timeout, timeout_at},
 };
 
@@ -52,12 +52,12 @@ impl TerminalPeer {
             .store(true, std::sync::atomic::Ordering::Release);
     }
 
-    pub(super) async fn close(&self) {
+    pub(super) async fn close(&self, drain: Duration) -> bool {
         self.stop();
-        let _commits = self.commits.write().await;
         if let Ok(mut slot) = self.channel.lock() {
             *slot = None;
         }
+        timeout(drain, self.commits.write()).await.is_ok()
     }
 
     pub(super) fn opened(&self) -> bool {
@@ -162,12 +162,7 @@ impl Binding<'_> {
             }
             // Keep the guard until the database has answered COMMIT, even if
             // the channel task or HTTP request waiting for it is cancelled.
-            tokio::spawn(async move {
-                let _gate = gate;
-                tx.commit().await
-            })
-            .await
-            .map_err(|_| cluster::unavailable())??;
+            finish_commit(gate, async move { tx.commit().await }).await?;
         } else {
             self.check_owner(&tx).await?;
             tx.commit().await?;
@@ -227,6 +222,19 @@ fn definitely_denied(error: &ApiError) -> bool {
             | axum::http::StatusCode::FORBIDDEN
             | axum::http::StatusCode::NOT_FOUND
     )
+}
+
+async fn finish_commit(
+    gate: tokio::sync::OwnedRwLockReadGuard<()>,
+    commit: impl std::future::Future<Output = std::result::Result<(), sea_orm::DbErr>> + Send + 'static,
+) -> Result<()> {
+    tokio::spawn(async move {
+        let _gate = gate;
+        commit.await
+    })
+    .await
+    .map_err(|_| cluster::unavailable())??;
+    Ok(())
 }
 
 async fn committed(
@@ -495,11 +503,44 @@ pub(crate) enum Operation {
 
 type Waiters = Mutex<HashMap<String, oneshot::Sender<Incoming>>>;
 
+// Pending stops also remain durable in the database. When this window fills,
+// the sweep retries the rows it could not enqueue.
+#[derive(Default)]
+struct PendingStops {
+    frames: Mutex<VecDeque<(i64, Outgoing)>>,
+    ready: Notify,
+}
+
+impl PendingStops {
+    fn push(&self, id: i64, frame: Outgoing) -> Result<()> {
+        let mut frames = self.frames.lock().map_err(|_| cluster::unavailable())?;
+        if frames.iter().any(|(pending, _)| *pending == id) {
+            return Ok(());
+        }
+        if frames.len() >= 32 {
+            return Err(cluster::unavailable());
+        }
+        frames.push_back((id, frame));
+        self.ready.notify_one();
+        Ok(())
+    }
+
+    async fn next(&self) -> Outgoing {
+        loop {
+            if let Some((_, frame)) = self.frames.lock().expect("terminal stops").pop_front() {
+                return frame;
+            }
+            self.ready.notified().await;
+        }
+    }
+}
+
 struct Channel {
     fence: u64,
     send: mpsc::Sender<(Outgoing, Option<Instant>)>,
     urgent: mpsc::Sender<(Outgoing, Option<Instant>)>,
     waiters: Waiters,
+    stops: PendingStops,
 }
 
 impl Channel {
@@ -508,15 +549,17 @@ impl Channel {
     }
 
     fn send_before(&self, message: Outgoing, deadline: Option<Instant>) -> Result<()> {
+        if let Outgoing::Conversation { frame, .. } = &message
+            && matches!(frame.message, ToRunner::Stop)
+        {
+            return self.stops.push(frame.identity.conversation_id, message);
+        }
         if deadline.is_some() && self.urgent.capacity() <= 8 {
             return Err(cluster::unavailable());
         }
         let sender = match &message {
             Outgoing::Conversation { frame, .. }
-                if matches!(
-                    frame.message,
-                    ToRunner::Stop | ToRunner::ExitAck | ToRunner::Rights { .. }
-                ) =>
+                if matches!(frame.message, ToRunner::ExitAck | ToRunner::Rights { .. }) =>
             {
                 &self.urgent
             }
@@ -1104,6 +1147,7 @@ pub(super) async fn serve(s: &AppState, workspace: Id, host: Id, peer: &Live) ->
         send,
         urgent,
         waiters: Mutex::new(HashMap::new()),
+        stops: PendingStops::default(),
     });
     let (records, mut record_queue) = mpsc::channel::<String>(1);
     let (controls, control_queue) = mpsc::channel(32);
@@ -1112,7 +1156,7 @@ pub(super) async fn serve(s: &AppState, workspace: Id, host: Id, peer: &Live) ->
     let write = async {
         loop {
             let (frame, deadline) = tokio::select! {
-                biased;
+                frame = channel.stops.next() => (frame, None),
                 Some(frame) = urgent_frames.recv() => frame,
                 Some(frame) = outgoing.recv() => frame,
                 Some(frame) = record_replies.recv() => (frame, None),
@@ -1330,22 +1374,35 @@ pub(super) async fn serve(s: &AppState, workspace: Id, host: Id, peer: &Live) ->
         }
         Err(cluster::unavailable())
     };
-    let result = tokio::select! {
+    let _published = Publication {
+        peer: &peer.terminal,
+        fence: binding.fence,
+    };
+    tokio::select! {
         result = read => result,
         result = write => result,
         result = control => result.and(Err(cluster::unavailable())),
         result = priority_control => result.and(Err(cluster::unavailable())),
         result = record => result,
         result = sweep(s, &binding, &channel, peer) => result,
-    };
-    if let Ok(mut slot) = peer.terminal.channel.lock()
-        && slot
-            .as_ref()
-            .is_some_and(|channel| channel.fence == binding.fence)
-    {
-        *slot = None;
     }
-    result
+}
+
+struct Publication<'a> {
+    peer: &'a TerminalPeer,
+    fence: u64,
+}
+
+impl Drop for Publication<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.peer.channel.lock()
+            && slot
+                .as_ref()
+                .is_some_and(|channel| channel.fence == self.fence)
+        {
+            *slot = None;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1394,6 +1451,93 @@ mod tests {
             failed_reason: Default::default(),
             update_error: Default::default(),
         })
+    }
+
+    #[tokio::test]
+    async fn terminal_review_disconnect_leaves_blocked_commit_to_finish() {
+        use super::super::control::{read_control, with_terminal_task};
+        let peer = Arc::new(TerminalPeer::new(true));
+        let gate = Arc::clone(&peer.commits).read_owned().await;
+        let (entered, started) = oneshot::channel();
+        let (resume, blocked) = oneshot::channel();
+        let (commit_done, finished) = oneshot::channel();
+        let terminal = async move {
+            finish_commit(gate, async move {
+                entered.send(()).unwrap();
+                blocked.await.unwrap();
+                commit_done.send(()).unwrap();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        };
+        let (wire, mut frames) = mpsc::channel(1);
+        let (inbox, _messages) = mpsc::channel(1);
+        let disconnect = async {
+            started.await.unwrap();
+            wire.send(Ok(Message::Close(None))).await.unwrap();
+        };
+        let control = with_terminal_task(
+            &peer,
+            Some(terminal),
+            read_control(cluster::SocketReader::Forwarded(&mut frames), inbox),
+        );
+        let (release_lease, ()) = timeout(Duration::from_secs(5), async {
+            tokio::join!(control, disconnect)
+        })
+        .await
+        .expect("disconnect did not bound its commit drain");
+        assert!(
+            !release_lease,
+            "disconnect authorized releasing the owner lease"
+        );
+        assert!(
+            peer.commits.try_write().is_err(),
+            "commit guard was dropped"
+        );
+        assert!(peer.closed.load(std::sync::atomic::Ordering::Acquire));
+        resume.send(()).unwrap();
+        finished.await.unwrap();
+        drop(
+            timeout(Duration::from_secs(1), peer.commits.write())
+                .await
+                .unwrap(),
+        );
+    }
+
+    #[tokio::test]
+    async fn terminal_review_stops_have_fifo_room_when_urgent_is_full() {
+        let (_dir, _, row, binding, _) = setup().await;
+        let (send, _normal) = mpsc::channel(1);
+        let (urgent, _priority) = mpsc::channel(1);
+        let channel = Channel {
+            fence: binding.fence,
+            send,
+            urgent,
+            waiters: Default::default(),
+            stops: Default::default(),
+        };
+        channel
+            .send(command(&binding, &row, ToRunner::ExitAck).unwrap())
+            .unwrap();
+        for id in 1..=9 {
+            let mut row = row.clone();
+            row.id = id;
+            for _ in 0..2 {
+                channel
+                    .send(command(&binding, &row, ToRunner::Stop).unwrap())
+                    .unwrap();
+            }
+        }
+        for id in 1..=9 {
+            let frame = timeout(Duration::from_secs(1), channel.stops.next())
+                .await
+                .unwrap();
+            assert!(
+                matches!(frame, Outgoing::Conversation { frame: Frame { identity, message: ToRunner::Stop }, .. } if identity.conversation_id == id)
+            );
+        }
+        assert!(channel.stops.frames.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1462,6 +1606,117 @@ mod tests {
             .unwrap();
         assert_eq!(host.metrics, "{}");
     }
+    #[tokio::test]
+    #[ignore = "requires a fresh dedicated PostgreSQL database (TERMINAL_POSTGRES_TEST_URL)"]
+    async fn terminal_review_postgres_control_writes_wait_for_terminal_commit() {
+        use super::super::control::write_metrics;
+        use sea_orm::{
+            ConnectionTrait, Database, DatabaseBackend, IntoActiveModel, Statement,
+            TransactionTrait,
+        };
+        use sea_orm_migration::MigratorTrait;
+
+        async fn pid(conn: &impl ConnectionTrait) -> i32 {
+            conn.query_one_raw(Statement::from_string(
+                DatabaseBackend::Postgres,
+                "SELECT pg_backend_pid() AS pid",
+            ))
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get("", "pid")
+            .unwrap()
+        }
+
+        let Ok(url) = std::env::var("TERMINAL_POSTGRES_TEST_URL") else {
+            eprintln!(
+                "SKIP terminal PostgreSQL row-lock test: TERMINAL_POSTGRES_TEST_URL is unset"
+            );
+            return;
+        };
+        let db = Database::connect(url)
+            .await
+            .ok()
+            .expect("cannot connect to terminal test database");
+        assert_eq!(db.get_database_backend(), DatabaseBackend::Postgres);
+        let empty: bool = db.query_one_raw(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "SELECT NOT EXISTS (SELECT FROM pg_tables WHERE schemaname = current_schema()) AS empty",
+        )).await.unwrap().unwrap().try_get("", "empty").unwrap();
+        assert!(
+            empty,
+            "TERMINAL_POSTGRES_TEST_URL must select a fresh dedicated database"
+        );
+        crate::migration::Migrator::up(&db, None).await.unwrap();
+
+        let (_dir, mut s, row, binding, _) = setup().await;
+        let workspace = crate::entities::workspaces::Entity::find_by_id(row.workspace_id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        let host = hosts::Entity::find_by_id(row.host_id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        crate::entities::workspaces::Entity::insert(workspace.into_active_model())
+            .exec(&db)
+            .await
+            .unwrap();
+        hosts::Entity::insert(host.into_active_model())
+            .exec(&db)
+            .await
+            .unwrap();
+        assert!(
+            crate::lock::acquire(&db, "runner-owner:1", "owner", crate::db::now(), 120_000)
+                .await
+                .unwrap()
+        );
+        Arc::get_mut(&mut s).unwrap().db = db;
+
+        timeout(Duration::from_secs(12), async {
+            let (terminal, _local) = binding.transaction(&s, Some(binding.fence)).await.unwrap();
+            let terminal_pid = pid(&terminal).await;
+            let renewal = s.db.begin().await.unwrap();
+            let renewal_pid = pid(&renewal).await;
+            let metrics = s.db.begin().await.unwrap();
+            let metrics_pid = pid(&metrics).await;
+            let inspect = s.db.begin().await.unwrap();
+            let renewal = tokio::spawn(async move {
+                assert_eq!(crate::lock::renew_live(&renewal, "runner-owner:1", "owner", 120_000)
+                    .await.unwrap(), 1);
+                renewal.commit().await.unwrap();
+            });
+            let metrics = tokio::spawn(async move {
+                write_metrics(&metrics, "1", row.host_id.into(), "registration", Some("owner"), "{}".into())
+                    .await.unwrap();
+                metrics.commit().await.unwrap();
+            });
+
+            loop {
+                let waits = inspect.query_one_raw(Statement::from_sql_and_values(
+                    DatabaseBackend::Postgres,
+                    "SELECT $1 = ANY(pg_blocking_pids($2)) AND $1 = ANY(pg_blocking_pids($3)) AS blocked",
+                    [terminal_pid.into(), renewal_pid.into(), metrics_pid.into()],
+                )).await.unwrap().unwrap();
+                if waits.try_get::<bool>("", "blocked").unwrap() {
+                    break;
+                }
+                assert!(!renewal.is_finished(), "renewal did not wait on the terminal transaction");
+                assert!(!metrics.is_finished(), "metrics did not wait on the terminal transaction");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            binding.commit(terminal).await.unwrap();
+            renewal.await.unwrap();
+            metrics.await.unwrap();
+            inspect.rollback().await.unwrap();
+            let host = hosts::Entity::find_by_id(i64::from(binding.host))
+                .one(&s.db).await.unwrap().unwrap();
+            assert_eq!(host.metrics, "{}");
+        }).await.expect("PostgreSQL did not report both row-lock waits or the writes did not finish after COMMIT");
+    }
+
     #[tokio::test]
     async fn terminal_review_cluster_dial_back_claimed_on_another_node() {
         let Ok(url) = std::env::var("NATS_TEST_URL") else {
@@ -1533,12 +1788,13 @@ mod tests {
         let (control, _) = mpsc::channel(1);
         let peer = test_peer(TerminalPeer::new(true), control, None);
         let (send, mut normal) = mpsc::channel(16);
-        let (urgent, mut priority) = mpsc::channel(16);
+        let (urgent, _priority) = mpsc::channel(16);
         let channel = Arc::new(Channel {
             fence: binding.fence,
             send,
             urgent,
             waiters: Default::default(),
+            stops: PendingStops::default(),
         });
         let runner = async {
             for _ in 0..2 {
@@ -1594,19 +1850,15 @@ mod tests {
             )
             .await
             .unwrap();
-            let (
-                Outgoing::Conversation {
-                    frame:
-                        Frame {
-                            identity,
-                            message: ToRunner::Stop,
-                        },
-                    ..
-                },
-                _,
-            ) = timeout(Duration::from_secs(3), priority.recv())
+            let Outgoing::Conversation {
+                frame:
+                    Frame {
+                        identity,
+                        message: ToRunner::Stop,
+                    },
+                ..
+            } = timeout(Duration::from_secs(3), channel.stops.next())
                 .await
-                .unwrap()
                 .unwrap()
             else {
                 panic!("missing durable stop")
@@ -1639,6 +1891,7 @@ mod tests {
             urgent: send.clone(),
             send,
             waiters: Default::default(),
+            stops: PendingStops::default(),
         };
         let runner = async {
             let (
@@ -1894,6 +2147,7 @@ mod tests {
             urgent: send.clone(),
             send,
             waiters: Default::default(),
+            stops: PendingStops::default(),
         }));
         let peer = test_peer(terminal, control, None);
         live().insert(host.to_string(), Arc::clone(&peer));

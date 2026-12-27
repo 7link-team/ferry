@@ -467,13 +467,18 @@ impl JobProcess {
     }
 
     /// The owner has already sealed writes and persisted stop intent.
-    pub(crate) fn stop_and_drain(&mut self, timeout: Duration) -> Result<JobEmpty<'_>> {
+    pub(super) fn begin_stop(&mut self) -> Result<()> {
         self.pty.stopping.store(true, Ordering::Release);
         drop(self.pty.input.take());
         if self.active_processes()? != 0 {
             checked(unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) })
                 .context("cannot terminate terminal Job")?;
         }
+        Ok(())
+    }
+
+    pub(crate) fn stop_and_drain(&mut self, timeout: Duration) -> Result<JobEmpty<'_>> {
+        self.begin_stop()?;
         let start = Instant::now();
         ensure!(self.root_exited(timeout)?, "terminal root exit is unproven");
         while self.active_processes()? != 0 {

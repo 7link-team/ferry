@@ -20,7 +20,7 @@ use {
     std::{
         collections::HashMap,
         fs::{File, OpenOptions},
-        sync::{Mutex, MutexGuard},
+        sync::{Mutex, MutexGuard, atomic::Ordering},
         time::{Duration, Instant},
     },
 };
@@ -36,7 +36,9 @@ pub(crate) struct Owners {
     gate: Arc<RwLock<()>>,
     first_lane: tokio::sync::Notify,
     #[cfg(all(windows, target_arch = "x86_64"))]
-    channel_fence: Mutex<(u64, bool)>,
+    channel_fence: Mutex<u64>,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    active_fence: std::sync::atomic::AtomicU64,
     #[cfg(all(windows, target_arch = "x86_64"))]
     registry: Mutex<Registry>,
 }
@@ -48,7 +50,9 @@ impl Owners {
             gate: Arc::new(RwLock::new(())),
             first_lane: tokio::sync::Notify::new(),
             #[cfg(all(windows, target_arch = "x86_64"))]
-            channel_fence: Mutex::new((0, false)),
+            channel_fence: Mutex::new(0),
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            active_fence: std::sync::atomic::AtomicU64::new(0),
             #[cfg(all(windows, target_arch = "x86_64"))]
             registry: Mutex::new(Registry::default()),
         }
@@ -82,14 +86,8 @@ impl Owners {
             }
             #[cfg(all(windows, target_arch = "x86_64"))]
             {
-                let registry = lock(&self.registry)?;
-                let proven = registry.lanes.values().any(|lane| {
-                    lane.path == file.path()
-                        && lock(&lane.state)
-                            .is_ok_and(|state| matches!(state.status(), Status::Absent(_)))
-                });
                 ensure!(
-                    proven,
+                    Journal::has_exit_proof(&file.path())?,
                     "terminal generation must be reconciled before Runner update"
                 );
             }
@@ -124,9 +122,22 @@ impl Owners {
         let _ = (jobs, next);
         #[cfg(all(windows, target_arch = "x86_64"))]
         {
-            let Ok(registry) = self.registry.try_lock() else {
+            let Ok(mut registry) = self.registry.try_lock() else {
                 return;
             };
+            // A disconnect can lose the final ACK. Release stale owners whose
+            // exit and any verified file identity can be reloaded from disk.
+            registry.lanes.retain(|_, lane| {
+                if Arc::strong_count(lane) != 1 {
+                    return true;
+                }
+                !lane.state.try_lock().is_ok_and(|state| {
+                    !self.current_channel(state.fence)
+                        && state.job.is_none()
+                        && matches!(state.journal.stage(), Stage::Proven { file_key, .. }
+                            if state.record.is_none() || file_key.is_some())
+                })
+            });
             let lanes: Vec<_> = registry.lanes.values().cloned().collect();
             drop(registry);
             for _ in 0..lanes.len() {
@@ -209,7 +220,6 @@ struct Registry {
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 struct Lane {
-    path: PathBuf,
     state: Mutex<State>,
     sweeping: Arc<tokio::sync::Semaphore>,
 }
@@ -348,23 +358,24 @@ impl Owners {
         let Ok(mut current) = lock(&self.channel_fence) else {
             return false;
         };
-        if fence <= current.0 {
+        if fence <= *current {
             return false;
         }
-        *current = (fence, true);
+        *current = fence;
+        self.active_fence.store(fence, Ordering::Release);
         true
     }
 
     pub(crate) fn current_channel(&self, fence: u64) -> bool {
-        fence > 0 && lock(&self.channel_fence).is_ok_and(|current| *current == (fence, true))
+        fence > 0 && self.active_fence.load(Ordering::Acquire) == fence
     }
 
     pub(crate) fn close_channel(&self, fence: u64) {
-        if let Ok(mut current) = lock(&self.channel_fence)
-            && current.0 == fence
-        {
-            current.1 = false;
-        }
+        // Closing only invalidates this fence. A replacement still serializes
+        // with the creation already admitted under the old fence.
+        let _ = self
+            .active_fence
+            .compare_exchange(fence, 0, Ordering::AcqRel, Ordering::Acquire);
     }
 
     fn lanes(&self) -> Result<Vec<Arc<Lane>>> {
@@ -379,7 +390,15 @@ impl Owners {
     }
 
     fn load_lane(&self, binding: &Binding, create: bool) -> Result<Option<Arc<Lane>>> {
-        let mut registry = lock(&self.registry)?;
+        self.load_locked(lock(&self.registry)?, binding, create)
+    }
+
+    fn load_locked(
+        &self,
+        mut registry: MutexGuard<'_, Registry>,
+        binding: &Binding,
+        create: bool,
+    ) -> Result<Option<Arc<Lane>>> {
         if let Some(lane) = registry.lanes.get(&binding.key.conversation_id) {
             return Ok(Some(Arc::clone(lane)));
         }
@@ -419,7 +438,6 @@ impl Owners {
             return Ok(None);
         };
         let lane = Arc::new(Lane {
-            path,
             sweeping: Arc::new(tokio::sync::Semaphore::new(1)),
             state: Mutex::new(State {
                 journal,
@@ -552,7 +570,7 @@ impl Owners {
         }
         preflight()?;
         let current = lock(&self.channel_fence)?;
-        if *current != (id.fence, true) && !(cfg!(test) && current.0 == 0) {
+        if !(self.current_channel(id.fence) || cfg!(test) && *current == 0) {
             return Ok(Status::Unknown);
         }
         if pending.sent.elapsed() >= ADMISSION {
@@ -644,19 +662,23 @@ impl Owners {
     }
 
     /// Called by the relay for all live lanes, including those with no viewer.
-    pub(crate) fn rights_due(&self) -> Result<Vec<Frame<FromRunner>>> {
-        let mut due = Vec::new();
+    pub(crate) fn next_rights(&self, fence: u64, after: &mut i64) -> Option<Frame<FromRunner>> {
         let Ok(registry) = self.registry.try_lock() else {
-            return Ok(due);
+            return None;
         };
-        let lanes: Vec<_> = registry.lanes.values().cloned().collect();
+        let mut lanes: Vec<_> = registry
+            .lanes
+            .iter()
+            .map(|(&id, lane)| (id, Arc::clone(lane)))
+            .collect();
         drop(registry);
-        for lane in lanes {
+        lanes.sort_unstable_by_key(|(id, _)| (*id <= *after, *id));
+        for (conversation, lane) in lanes {
             let Ok(mut state) = lane.state.try_lock() else {
                 continue;
             };
             if state.status() != Status::Attached
-                || state.fence == 0
+                || state.fence != fence
                 || state.rights_check.as_ref().is_some_and(|check| {
                     let delay = if check.nonce.is_empty() {
                         state.rights_delay
@@ -687,15 +709,15 @@ impl Owners {
                 nonce: uuid::Uuid::new_v4().to_string(),
                 sent: Instant::now(),
             };
-            due.push(Frame {
-                identity: id,
-                message: FromRunner::RightsCheck {
-                    challenge: check.nonce.clone(),
-                },
-            });
+            let challenge = check.nonce.clone();
             state.rights_check = Some(check);
+            *after = conversation;
+            return Some(Frame {
+                identity: id,
+                message: FromRunner::RightsCheck { challenge },
+            });
         }
-        Ok(due)
+        None
     }
 
     /// An authoritative denial stops the Job. A timeout only suspends access.
@@ -1160,24 +1182,76 @@ impl Owners {
         state.stop()
     }
 
-    /// Stop may win before the initial Start request arrives. Its complete
-    /// authoritative binding lets it durably close that generation first.
-    pub(crate) fn stop_reserved(&self, id: &Identity, binding: &Binding) -> Result<Status> {
-        let _gate = self.gate.try_read()?;
+    /// A busy lane keeps its pending Stop on the channel. No worker waits for
+    /// that lane or waits for Job exit. The local sweep proves exit separately.
+    pub(crate) fn try_stop_reserved(&self, id: &Identity, binding: &Binding) -> Result<bool> {
+        let Ok(_gate) = self.gate.try_read() else {
+            return Ok(false);
+        };
+        let Ok(registry) = self.registry.try_lock() else {
+            return Ok(false);
+        };
         ensure!(
             matches_identity(binding, id),
             "wrong terminal reservation identity"
         );
         let lane = self
-            .load_lane(binding, true)?
+            .load_locked(registry, binding, true)?
             .expect("reservation requested");
-        let mut state = lock(&lane.state)?;
-        if state.journal.binding() != binding || !state.accept(id) {
-            return Ok(Status::Unknown);
+        let Ok(mut state) = lane.state.try_lock() else {
+            return Ok(false);
+        };
+        if !self.current_channel(id.fence)
+            || state.journal.binding() != binding
+            || !state.accept(id)
+        {
+            return Ok(false);
         }
-        state.stop()
+        if state.job.is_none() {
+            state.stop()?;
+        } else {
+            state.pending = None;
+            state.suspend_rights();
+            if !matches!(state.journal.stage(), Stage::Stopping { .. }) {
+                state.journal.stopping()?;
+            }
+            state.job.as_mut().expect("live Job").begin_stop()?;
+        }
+        Ok(true)
     }
 
+    pub(crate) fn forget_finished(&self, id: &Identity, confirmed: bool) -> bool {
+        let Ok(mut registry) = self.registry.try_lock() else {
+            return false;
+        };
+        let Some(lane) = registry.lanes.get(&id.conversation_id) else {
+            return true;
+        };
+        // Another holder may still be completing a record read or a Stop.
+        // Keep one in-memory owner until there are no outstanding references.
+        if Arc::strong_count(lane) != 1 {
+            return false;
+        }
+        let Ok(state) = lane.state.try_lock() else {
+            return false;
+        };
+        if state.fence > id.fence
+            || !self.current_channel(id.fence)
+            || !matches_identity(state.journal.binding(), id)
+        {
+            return false;
+        }
+        if !matches!(state.status(), Status::Absent(_))
+            && !(confirmed
+                && state.job.is_none()
+                && matches!(state.journal.stage(), Stage::Stopping { .. }))
+        {
+            return false;
+        }
+        drop(state);
+        registry.lanes.remove(&id.conversation_id);
+        true
+    }
     /// Seal future starts without terminating a Job seen on this installation.
     pub(crate) fn seal_start(&self, id: &Identity, binding: &Binding) -> Result<bool> {
         let _gate = self.gate.try_read()?;
@@ -1189,9 +1263,11 @@ impl Owners {
             .load_lane(binding, true)?
             .expect("reservation requested");
         let mut state = lock(&lane.state)?;
-        let current = lock(&self.channel_fence)?;
+        let _current = lock(&self.channel_fence)?;
         ensure!(
-            *current == (id.fence, true) && state.journal.binding() == binding && state.accept(id),
+            self.current_channel(id.fence)
+                && state.journal.binding() == binding
+                && state.accept(id),
             "terminal channel replaced"
         );
         state.sweep()?;
@@ -1431,7 +1507,106 @@ mod tests {
     }
 
     #[test]
-    fn terminal_owner_rechecks_rights_without_subscribers() {
+    fn terminal_review_eight_busy_lanes_do_not_occupy_the_stop_workers() {
+        let dir = tempfile::tempdir().unwrap();
+        let owners = Arc::new(Owners::new(dir.path()));
+        assert!(owners.open_channel(1));
+        let bindings: Vec<_> = (1..=9)
+            .map(|id| {
+                let mut reservation = binding();
+                reservation.key.conversation_id = id;
+                reservation
+            })
+            .collect();
+        let busy: Vec<_> = bindings[..8]
+            .iter()
+            .map(|binding| owners.load_lane(binding, true).unwrap().unwrap())
+            .collect();
+        let held: Vec<_> = busy.iter().map(|lane| lane.state.lock().unwrap()).collect();
+        let worker = Arc::clone(&owners);
+        let (send, recv) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let stopped = bindings
+                .iter()
+                .map(|binding| {
+                    worker
+                        .try_stop_reserved(&identity(binding), binding)
+                        .unwrap()
+                })
+                .collect::<Vec<_>>();
+            let _ = send.send(stopped);
+        });
+        let result = recv.recv_timeout(Duration::from_secs(2));
+        drop(held);
+        thread.join().unwrap();
+        assert_eq!(
+            result.unwrap(),
+            [false, false, false, false, false, false, false, false, true]
+        );
+    }
+
+    #[test]
+    fn terminal_review_stop_does_not_wait_for_another_lanes_creation() {
+        let dir = tempfile::tempdir().unwrap();
+        let owners = Arc::new(Owners::new(dir.path()));
+        let slow = binding();
+        let slow_id = identity(&slow);
+        assert!(owners.open_channel(slow_id.fence));
+        let challenge = owners.reserve(&slow_id, slow.clone()).unwrap().unwrap();
+        let (enter, entered) = mpsc::channel();
+        let (resume, release) = mpsc::channel();
+        let starter = Arc::clone(&owners);
+        let create = std::thread::spawn(move || {
+            starter.start(
+                &slow_id,
+                &challenge.nonce,
+                &permit(&slow),
+                || Ok(()),
+                |_| {
+                    enter.send(()).unwrap();
+                    release.recv().unwrap();
+                    anyhow::bail!("synthetic creation failure")
+                },
+            )
+        });
+        entered.recv_timeout(Duration::from_secs(2)).unwrap();
+        let mut stop_binding = binding();
+        stop_binding.key.conversation_id += 1;
+        let stop_id = identity(&stop_binding);
+        let (report, result) = mpsc::channel();
+        let worker = Arc::clone(&owners);
+        let stop = std::thread::spawn(move || {
+            let current = worker.current_channel(stop_id.fence);
+            let stopped = worker.try_stop_reserved(&stop_id, &stop_binding).unwrap();
+            let _ = report.send((current, stopped));
+        });
+        let result = result.recv_timeout(Duration::from_secs(2));
+        resume.send(()).unwrap();
+        assert!(create.join().unwrap().is_err());
+        stop.join().unwrap();
+        assert_eq!(result.unwrap(), (true, true));
+    }
+
+    #[test]
+    fn terminal_review_finished_lane_releases_memory_and_keeps_exit_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let owners = Owners::new(dir.path());
+        let binding = binding();
+        let id = identity(&binding);
+        assert!(owners.open_channel(id.fence));
+        assert!(owners.try_stop_reserved(&id, &binding).unwrap());
+        assert_eq!(owners.try_exit(&id), Some(Proof::NeverStarted));
+        assert!(owners.forget_finished(&id, false));
+        assert!(owners.find(&id).unwrap().is_none());
+        drop(owners.before_update().unwrap());
+        assert_eq!(
+            owners.inventory(&id, &binding).unwrap(),
+            Status::Absent(Proof::NeverStarted)
+        );
+    }
+
+    #[test]
+    fn terminal_review_rights_denial_after_full_queue_without_subscribers() {
         let dir = tempfile::tempdir().unwrap();
         let owners = Owners::new(dir.path());
         let binding = binding();
@@ -1458,16 +1633,27 @@ mod tests {
                 .unwrap(),
             Status::Attached,
         );
-        let poll = || {
-            let mut frames = owners.rights_due().unwrap();
-            assert_eq!(frames.len(), 1);
-            let frame = frames.pop().unwrap();
+        use ferry_protocol::terminal_conversation::ChannelFromRunner as Out;
+        let (send, mut queue) = tokio::sync::mpsc::channel(9);
+        let poll = |fence, queue: &mut tokio::sync::mpsc::Receiver<Out>| {
+            for _ in 0..9 {
+                send.try_send(Out::Opened { native_gate: true }).unwrap();
+            }
+            super::super::channel::send_rights(&owners, fence, &mut 0, &send);
+            while queue.try_recv().is_ok() {}
+            super::super::channel::send_rights(&owners, fence, &mut 0, &send);
+            let Out::Conversation { frame } = queue
+                .try_recv()
+                .expect("full queue must not postpone the next challenge")
+            else {
+                panic!("unexpected channel frame");
+            };
             let FromRunner::RightsCheck { challenge } = frame.message else {
                 panic!("unexpected message")
             };
             (frame.identity, challenge)
         };
-        let (old, challenge) = poll();
+        let (old, challenge) = poll(id.fence, &mut queue);
         owners.disconnect().unwrap();
         assert!(
             owners
@@ -1479,7 +1665,7 @@ mod tests {
         reconnect.fence += 1;
         assert_eq!(owners.attach(&reconnect).unwrap(), Status::Attached);
         assert!(owners.output(&reconnect, |_| ()).unwrap().is_none());
-        let (fresh, challenge) = poll();
+        let (fresh, challenge) = poll(reconnect.fence, &mut queue);
         assert_eq!(fresh, reconnect);
         assert!(matches!(
             owners
