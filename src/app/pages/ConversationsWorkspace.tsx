@@ -66,12 +66,14 @@ export function ConversationsWorkspace({
   permissions,
   form,
   session: storedSession,
+  inboxBadge,
   appActions,
 }: {
   workspace: string;
   permissions: Set<string>;
   form: FormConfig<AnyRow> | undefined;
   session?: ConversationsSession;
+  inboxBadge?: ReactNode;
   appActions?: ReactNode;
 }) {
   useCommonTranslation();
@@ -247,7 +249,8 @@ export function ConversationsWorkspace({
     <>
       <div className="space-y-3 border-b border-sidebar-border p-4">
         <div className="flex items-center justify-between gap-2">
-          <h1 className="text-sm font-semibold">{t("conversationList")}</h1>
+          <h1 className="min-w-0 flex-1 text-sm font-semibold [overflow-wrap:anywhere]">{t("conversationList")}</h1>
+          {readable && inboxBadge}
           {permissions.has("conversations.create") && (
             <Button
               size="icon"
@@ -411,7 +414,7 @@ export function ConversationsWorkspace({
         {sidebar}
       </aside>
       <main className="relative flex min-h-0 min-w-0 flex-col">
-        {((!selected && !sharedId) || !readable) && <div className="flex shrink-0 items-center gap-2 border-b px-2 py-1 pt-[max(.25rem,env(safe-area-inset-top))] md:hidden"><div className="ml-auto flex min-w-0 flex-wrap items-center gap-1">{appActions}</div></div>}
+        {((!selected && !sharedId) || !readable) && <div className="flex shrink-0 items-center gap-2 border-b px-2 py-1 pt-[max(.25rem,env(safe-area-inset-top))] md:hidden"><div data-header-bar data-compact="" className="ml-auto flex min-w-0 flex-nowrap items-center gap-1">{appActions}</div></div>}
         {!readable || denied ? (
           <p role="alert">{error || commonText("shell.forbidden")}</p>
         ) : sharedId ? (

@@ -248,13 +248,7 @@ export function Platform({ identity, reload, headerActions }: { identity: Identi
     return {key,label:commonText(label),href:href(target,{}),onClick:(event:React.MouseEvent<HTMLAnchorElement>)=>{if(event.button||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();navigate(target,{});}};
   });
   return <div className="flex h-full min-h-0 min-w-0 flex-col">
-    <AppHeader navigation={
-      <nav data-menu aria-label={commonText("resource-domain:platform.management")} className="hidden flex-wrap gap-2 md:flex">
-        {Object.entries(labels).map(([key, label]) => <a key={key} href={href({ workspace: "_platform", item: key, mode: key === "settings" ? "edit" : key === "monitor" ? "view" : "list", ...(key === "settings" ? { id: "1" } : key === "monitor" ? { id: "server-nodes" } : {}) }, {})}
-          aria-current={key === item ? "page" : undefined} className={`rounded px-3 py-2 text-sm ${key === item ? "bg-accent" : "text-muted-foreground"}`}
-          onClick={event => { if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; event.preventDefault(); navigate({ workspace: "_platform", item: key, mode: key === "settings" ? "edit" : key === "monitor" ? "view" : "list", ...(key === "settings" ? { id: "1" } : key === "monitor" ? { id: "server-nodes" } : {}) }, {}); }}>{commonText(label)}</a>)}
-      </nav>
-    } actions={headerActions} />
+    <AppHeader menu={{ label: commonText("resource-domain:platform.management"), items: mobileItems.map(({ key, label, ...link }) => ({ key, label, active: key === item, link })) }} actions={headerActions} />
     <div className="flex shrink-0 items-center justify-between gap-3 border-b px-5 py-3">
       <nav aria-label={commonText("common-domain:shell.breadcrumbs")} className="max-sm:hidden"><ol className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
         <li>{commonText("resource-domain:platform.management")}</li><li aria-hidden="true">/</li>
@@ -269,7 +263,7 @@ export function Platform({ identity, reload, headerActions }: { identity: Identi
       {item === "monitor" && <nav data-menu aria-label={commonText("resource-domain:monitor.title")} className="hidden w-48 shrink-0 flex-col gap-1 overflow-auto border-r p-3 md:flex">
         {monitorMenu.map(section => <a key={section} className={`rounded px-3 py-2 text-sm ${(route.id ?? "server-nodes") === section ? "bg-accent font-medium" : "text-muted-foreground hover:bg-accent/50"}`} aria-current={(route.id ?? "server-nodes") === section ? "page" : undefined} href={href({workspace:"_platform",item:"monitor",id:section,mode:"view"},{})} onClick={event=>{if(event.button||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();navigate({workspace:"_platform",item:"monitor",id:section,mode:"view"},{});}}>{commonText(section === "server-nodes" ? "resource-domain:platform.serverNodes" : `resource-domain:monitor.${section}`)}</a>)}
       </nav>}
-    <main className="flex min-h-0 min-w-0 flex-1 flex-col p-5">
+    <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto p-5">
       {item === "monitor" ? serverNodes ? <PlatformServerNodes /> : route.id === "activity" ? <PlatformActivity /> : route.id === "logins" ? <PlatformLogins /> : route.id === "geoip" ? <PlatformGeoip /> : route.id === "scheduler" ? <PlatformScheduler /> : <PlatformMonitor key={route.id ?? "database"} section={route.id ?? "database"} /> : route.mode === "list" && item !== "settings" ? <ResourceTable key={item} config={lists[item]!} workspace="_platform" permissions={permissions} />
         : <div className="min-h-0 min-w-0 space-y-8 overflow-auto"><ResourceForm key={`${item}/${route.id}/${route.mode}/${settingsRevision}`} config={form} workspace="_platform" permissions={permissions} editInPlace={item === "settings"}
           onSaved={() => { if (item === "settings") {setSettingsRevision(value => value + 1); toast.success(commonText("resource-domain:platform.saved")); window.dispatchEvent(new Event(FOOTER_UPDATED));} reload(); }} /></div>}

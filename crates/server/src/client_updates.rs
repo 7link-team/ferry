@@ -192,10 +192,14 @@ struct Asset {
 fn package_name() -> &'static str {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
-        let package: serde_json::Value =
-            serde_json::from_str(include_str!("../../../package.json"))
-                .expect("valid package.json");
-        package["name"].as_str().expect("package name").to_owned()
+        // Every build of the server has this file; some have no package.json.
+        let app: serde_json::Value =
+            serde_json::from_str(include_str!("../../../desktop/tauri.conf.json"))
+                .expect("valid tauri.conf.json");
+        app["productName"]
+            .as_str()
+            .expect("product name")
+            .to_lowercase()
     })
 }
 

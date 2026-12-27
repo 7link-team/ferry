@@ -1,5 +1,7 @@
 import { useUpdateGuard } from "../shared/api/updateSafety";
 import { WorkspaceTimezoneContext } from "../shared/timezone";
+import { useInbox } from "../features/conversations/use-inbox";
+import { InboxBadge, inboxTarget } from "../features/conversations/InboxBadge";
 import { useWaiting } from "../features/collaboration/use-waiting";
 import { ct as collaborationText } from "../features/collaboration/types";
 import { IdentityAvatar } from "../shared/ui/identity-avatar";
@@ -10,7 +12,7 @@ import { cn } from "cn";
 import { AppHeader } from "./AppHeader";
 import { ClientConnection } from "./ClientConnection";
 import { MobileNavigation } from "./MobileNavigation";
-import { ArrowLeft, ChevronDown, ChevronRight, LogOut } from "lucide-react";
+import { ArrowLeft, ChevronDown, ChevronRight, LogOut, ShieldCheck } from "lucide-react";
 import { LoadingSkeleton } from "../shared/ui/loading-skeleton";
 import { lazy,Suspense,useCallback,useEffect,useMemo,useRef,useState } from "react";
 import { toast } from "sonner";
@@ -253,6 +255,11 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
   const permissions = useMemo(() => new Set<string>(JSON.parse(permissionKey)), [permissionKey]);
   // Work items waiting for this user: a badge on Collaboration and a toast as they arrive.
   const waiting = useWaiting(workspaceId, identity.user.id, permissions, item => navigate({ workspace: workspaceId, group: "collaboration", item: "overview", mode: "list" }, { view: "overview", item: item.id }));
+  const inbox = useInbox(workspaceId, identity.user.id, permissions);
+  const inboxBadge = <InboxBadge inbox={inbox} open={item => navigate(
+    { workspace: workspaceId, group: "conversations", item: "conversations", mode: "view", id: item.conversation_id },
+    { inbox: inboxTarget(item) },
+  )} />;
   const lists = useMemo(() => listConfigs(workspaceId, permissions, reload, undefined, preferences?.dictionaries), [workspaceId, permissions, reload, preferences]);
   const forms = useMemo(() => formConfigs(workspaceId, permissions), [workspaceId, permissions, nodeCatalogWorkspace]);
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
@@ -369,7 +376,7 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
   const appActions = <>
         <div className="flex min-w-0 max-w-full items-center gap-1 max-sm:min-w-11 max-sm:flex-1 max-sm:basis-0">
           <WorkspaceSwitcher identity={identity} current={current} onRefresh={reload} onWorkspaces={() => navigate({workspace:"_workspaces"}, {})} />
-          {identity.user.is_superadmin && <Button variant="ghost" className="max-sm:hidden" onClick={() => navigate({ workspace: "_platform", group: "platform", item: "workspaces", mode: "list" }, {})}>{t("app.platform")}</Button>}
+          {identity.user.is_superadmin && <Button variant="ghost" className="min-h-11 min-w-11 max-sm:hidden" title={t("app.platform")} onClick={() => navigate({ workspace: "_platform", group: "platform", item: "workspaces", mode: "list" }, {})}><ShieldCheck aria-hidden data-header-icon /><span data-header-label>{t("app.platform")}</span></Button>}
         </div>
         <WorkspaceHeaderActions identity={identity} onRefresh={reload} onSignedOut={onSignedOut} />
 
@@ -377,26 +384,16 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
 
   return (
     <div data-workspace-shell data-conversation-page={item.resource === "conversations" || undefined} data-conversation-open={(item.resource === "conversations" && !!route.id && route.mode === "view") || undefined} className="grid h-full min-h-0 min-w-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)_auto] max-md:overflow-hidden md:grid-rows-[auto_minmax(0,1fr)]">
-      <AppHeader home={to(nav[0]!.key, nav[0]!.items[0]!.key)} navigation={
-        <nav data-menu className="tab-row hidden min-w-0 max-w-full gap-1 overflow-x-auto md:flex" aria-label={t("app.modules")}>
-          {groups.map((g) => (
-            <a
-              key={g.key}
-              {...to(g.key, menuTarget(findGroup(g.key)!, g.items[0]!).key)}
-              aria-current={g.key === group.key ? "page" : undefined}
-              className={cn(
-                "rounded-md px-3 py-1.5 text-sm font-medium transition-colors",
-                g.key === group.key ? "sidebar-active-item bg-sidebar-primary font-semibold text-sidebar-primary-foreground" : "text-foreground hover:bg-accent hover:text-accent-foreground",
-              )}
-            >
-              {g.label}
-              {g.key === "collaboration" && waiting > 0 && <WaitingBadge count={waiting} />}
-            </a>
-          ))}
-        </nav>
-      } actions={appActions} />
+      <AppHeader home={to(nav[0]!.key, nav[0]!.items[0]!.key)} menu={{ label: t("app.modules"), items: groups.map(g => ({
+        key: g.key,
+        label: g.label,
+        active: g.key === group.key,
+        link: to(g.key, menuTarget(findGroup(g.key)!, g.items[0]!).key),
+        mark: g.key === "collaboration" && waiting > 0 && <WaitingBadge count={waiting} />,
+        after: g.key === "conversations" && inbox?.items?.length ? inboxBadge : undefined,
+      })) }} actions={appActions} />
 
-      {item.resource === "conversations" ? <ConversationsWorkspace key={current.id} workspace={current.id} permissions={permissions} form={formConfig} session={conversationSession} appActions={<><ClientConnection />{appActions}</>} /> : <div className="grid min-h-0 min-w-0 grid-cols-1 md:grid-cols-[180px_minmax(0,1fr)]">
+      {item.resource === "conversations" ? <ConversationsWorkspace key={current.id} workspace={current.id} permissions={permissions} form={formConfig} session={conversationSession} inboxBadge={inboxBadge} appActions={<><ClientConnection />{appActions}</>} /> : <div className="grid min-h-0 min-w-0 grid-cols-1 md:grid-cols-[180px_minmax(0,1fr)]">
         <nav
           data-menu
           className="hidden flex-col gap-0.5 overflow-y-auto border-r border-sidebar-border bg-sidebar text-sidebar-foreground p-3 md:flex"
@@ -593,15 +590,16 @@ function AppearanceActions({ floating = false }: { floating?: boolean }) {
 
 function WorkspaceHeaderActions({ identity, onRefresh, onWorkspaces, onSignedOut }: { identity: Identity; onRefresh: () => void; onWorkspaces?: () => void; onSignedOut: () => void }) {
   const { t } = useTranslation();
-  return <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 max-sm:gap-1">
+  // Only a workspace name gives way in a full bar; without one here, nothing in this group may shrink.
+  return <div className={cn("flex min-w-0 max-w-full flex-nowrap items-center gap-2 max-sm:gap-1", !onWorkspaces && "sm:shrink-0")}>
         {onWorkspaces && <WorkspaceSwitcher identity={identity} onRefresh={onRefresh} onWorkspaces={onWorkspaces} />}
         <AppearanceActions />
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="sm" className="min-h-11 min-w-11 max-w-[min(16rem,calc(100vw-2rem))] max-sm:px-1.5">
+            <Button variant="ghost" size="sm" title={identity.user.name} className="min-h-11 min-w-11 max-w-[min(16rem,calc(100vw-2rem))] max-sm:px-1.5">
               <IdentityAvatar id={identity.user.id} name={identity.user.name} kind="user" value={identity.user.avatar} className="size-7" />
-              <span className="truncate max-sm:sr-only">{identity.user.name}</span>
+              <span data-header-label className="truncate max-sm:sr-only">{identity.user.name}</span>
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
@@ -626,7 +624,7 @@ function WorkspaceSwitcher({ identity, current, onRefresh, onWorkspaces }: { ide
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="sm" className="min-h-11 min-w-0 max-w-[min(18rem,calc(100vw-2rem))] shrink gap-1.5 max-sm:max-w-[38vw] max-sm:px-2" aria-label={workflowText("switchWorkspace")}>
               {current && <IdentityAvatar id={current.id} name={current.name} kind="workspace" value={current.avatar} className="size-6 shrink-0" />}
-              <span className="truncate">{current?.name ?? workflowText("switchWorkspace")}</span>
+              <span data-header-name className="truncate">{current?.name ?? workflowText("switchWorkspace")}</span>
               <ChevronDown className="size-4 shrink-0" />
             </Button>
           </DropdownMenuTrigger>

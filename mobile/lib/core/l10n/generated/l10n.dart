@@ -1813,6 +1813,7 @@ const messages = <String,List<String>>{
 "conversations.pendingFilter": ["Needs action","待处理","待處理","対応待ち","처리 필요","Perlu tindakan"],
 "conversations.pendingResponseBanner": ["{{count}} item(s) waiting for your response","有 {{count}} 项等待你回应","有 {{count}} 項等待你回應","{{count}} 件があなたの回答を待っています","{{count}}개 항목이 응답을 기다리고 있습니다","{{count}} perkara menunggu respons anda"],
 "conversations.people": ["People","成员","成員","メンバー","멤버","Ahli"],
+"conversations.personalInbox": ["My conversation inbox","我的会话待办","我的對話待辦","自分の会話の対応待ち","내 대화의 처리할 항목","Peti masuk perbualan saya"],
 "conversations.platformCliHost": ["CLI execution host","CLI 执行主机","CLI 執行主機","CLI 実行ホスト","CLI 실행 호스트","Hos pelaksanaan CLI"],
 "conversations.platformCommandTarget": ["Command target","命令目标节点","命令目標節點","コマンド対象ノード","명령 대상 노드","Nod sasaran arahan"],
 "conversations.platformCreated": ["created {{name}}","已创建 {{name}}","已建立 {{name}}","{{name}} を作成しました","{{name}} 생성됨","{{name}} dicipta"],

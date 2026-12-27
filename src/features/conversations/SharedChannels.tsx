@@ -114,7 +114,7 @@ export function SharedConversation({ endpoint, share, unavailable, error, manage
       {navigationAction}
       <span aria-hidden className="hidden size-10 shrink-0 items-center justify-center rounded-lg bg-muted md:flex"><Network className="size-5" /></span>
       <h2 className="min-w-0 flex-1 truncate text-base font-semibold" title={share?.title}>{share?.title ?? t("sharedChannels")}</h2>
-      <div className="flex shrink-0 flex-wrap items-center gap-1 md:hidden">{appActions}</div>
+      <div data-header-bar data-compact="" className="flex min-w-0 flex-nowrap items-center gap-1 md:hidden">{appActions}</div>
     </header>
     {error && <InlineAlert className="m-3">{error}</InlineAlert>}
     {!share && !error && <p role="status" className="p-4 text-sm text-muted-foreground">{t(unavailable ? "sharedUnavailable" : "sharedLoading")}</p>}

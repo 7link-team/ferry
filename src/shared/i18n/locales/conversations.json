@@ -1,4 +1,5 @@
 {
+  "personalInbox": ["My conversation inbox", "我的会话待办", "我的對話待辦", "自分の会話の対応待ち", "내 대화의 처리할 항목", "Peti masuk perbualan saya"],
   "queueReload": ["Reload queue","重读队列","重新載入佇列","キューを再読み込み","대기열 다시 불러오기","Muat semula baris gilir"],
   "queueTitle": ["Message queue","消息队列","訊息佇列","メッセージキュー","메시지 대기열","Baris gilir mesej"],
   "queueAction": ["Queue","排队","排隊","キューに追加","대기열에 추가","Baris gilir"],
