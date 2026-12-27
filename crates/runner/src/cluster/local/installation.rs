@@ -718,7 +718,6 @@ pub(super) fn change(
         }
         return Ok(());
     }
-    let dir = directory(root);
     let _maintenance = runtime()?.block_on(crate::cluster::upgrade::ordinary_installation(&dir))?;
     let node = Store::load(&dir)?.map(|store| store.get());
     if mode == Mode::Left
