@@ -3312,3 +3312,14 @@ fn result_diff_reports_a_deletion_separately_from_new_descendants() {
     assert_eq!(added.status, w::FileStatus::Added);
     assert!(added.patch.as_deref().unwrap().contains("+new child"));
 }
+
+#[test]
+fn the_first_start_offers_worktrees_before_its_folder_exists() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let _release = TestRelease::new(&root);
+    let state = root.join("new").join("state");
+    let (guard, first) = connection_installation(&state).unwrap();
+    drop(guard);
+    assert_eq!(connection_installation(&state).unwrap().1, first);
+}

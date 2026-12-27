@@ -458,7 +458,11 @@ pub(crate) fn connection_installation(state: &Path) -> Option<(DirectoryLock, St
     if !supported(state) {
         return None;
     }
-    match installation(state) {
+    // The first start answers before enrolment has created the folder.
+    match std::fs::create_dir_all(state)
+        .map_err(Into::into)
+        .and_then(|()| installation(state))
+    {
         Ok(guard) => Some(guard),
         Err(_) => {
             tracing::debug!("Worktrees disabled: exclusive installation state unavailable");
