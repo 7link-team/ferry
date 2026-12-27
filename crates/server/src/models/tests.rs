@@ -652,6 +652,7 @@ fn host(os: &str, detected: &str, supported: bool) -> crate::entities::hosts::Mo
         description: String::new(),
         host_key: String::new(),
         runner_key_hash: String::new(),
+        terminal_fence: 0,
         enroll_token: String::new(),
         enroll_token_hash: String::new(),
         jump_host_id: 0,

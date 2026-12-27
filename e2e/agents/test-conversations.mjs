@@ -154,9 +154,9 @@ try {
   const toolsConfig=await admin(root+'/ai-agents/'+toolsAgent.id);
   await admin(root+'/ai-agents/'+toolsAgent.id,{...toolsConfig,state:'disabled'},'PATCH');
   await page.setViewportSize({width:1366,height:900});await page.goto(`${origin}/en-US${toolsPath}`);
-  await page.getByRole('button',{name:'Allow this request',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Allow',exact:true}).waitFor();
   await page.screenshot({path:join(output,'conversation-approval.png'),fullPage:true});
-  await page.getByRole('button',{name:'Allow this request',exact:true}).click();
+  await page.getByRole('button',{name:'Allow',exact:true}).click();
   await complete(toolsPath);assert.equal(await readFile(join(toolsDir,'allowed.txt'),'utf8'),'ALLOWED');
   await begin('Disabled admission').then(()=>assert.fail('disabled Agent accepted a new turn'),error=>assert(String(error).includes('409')));
   const disabled=await admin(root+'/ai-agents/'+toolsAgent.id);

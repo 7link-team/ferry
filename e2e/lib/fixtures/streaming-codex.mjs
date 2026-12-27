@@ -5,6 +5,7 @@
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
+import { once } from 'node:events';
 
 const [command, ...rest] = process.argv.slice(2);
 if (command === '--version') { console.log('codex-cli 0.0.0-latency-probe'); process.exit(0); }
@@ -26,6 +27,27 @@ async function reply(prompt) {
   const event = (method, params) => send({ method, params: { threadId, turnId, ...params } });
   event('turn/started', { turn: { id: turnId, status: 'inProgress', items: [] } });
   await until(Date.now() + plan.lead_ms);
+  if (plan.live_output) {
+    const item = { id: 'live-command', type: 'commandExecution', command: 'streaming command', cwd: process.cwd(), status: 'inProgress' };
+    event('item/started', { item });
+    const begin = Date.now() + 3000;
+    const last = [];
+    for (let index = 0; index < 600; index++) {
+      await until(begin + index * 100);
+      const marker = 'live-sample-' + String(index).padStart(4, '0');
+      const line = marker + ' command progress\n';
+      const delta = 'x'.repeat(100_000 - line.length - 1) + '\n' + line;
+      record.items.push([marker, Date.now()]);
+      const accepted = event('item/commandExecution/outputDelta', { itemId: item.id, delta });
+      if (!accepted) await once(process.stdout, 'drain');
+      last.push(line);
+      if (last.length > 200) last.shift();
+    }
+    await until(begin + 61_000);
+    event('item/completed', { item: { ...item, status: 'completed', durationMs: 61_000, exitCode: 0, aggregatedOutput: last.join('') + 'final command output\n' } });
+    event('item/commandExecution/outputDelta', { itemId: item.id, delta: 'LATE_OUTPUT_MUST_NOT_APPEAR\n' });
+    await until(Date.now() + 800);
+  }
   if (plan.fragments) {
     const begin = Date.now();
     for (const [index, { marker, text }] of plan.fragments.entries()) {

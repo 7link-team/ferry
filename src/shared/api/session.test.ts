@@ -33,10 +33,14 @@ it("keeps the page signed in while idle access expires without renewing from bac
     .mockResolvedValueOnce(response({ error: "Sign in" }, 401));
   vi.stubGlobal("fetch", request);
   const { api } = await import("./api");
+  const { sessionGeneration } = await import("./session");
   await api("/me");
+  const drafts = sessionGeneration();
   await expect(api("/workspaces/1/workflows")).rejects.toMatchObject({
     status: 401,
   });
+  // Still signed in: what was typed stays for the renewed session.
+  expect(drafts.aborted).toBe(false);
   expect(unauthorized).not.toHaveBeenCalled();
   expect(request).toHaveBeenCalledTimes(2);
   expect(

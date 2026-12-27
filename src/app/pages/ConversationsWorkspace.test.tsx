@@ -4,11 +4,12 @@ import { createRoot } from "react-dom/client";
 import { conversationText } from "../../features/conversations/resource-config";
 import { listResource } from "../../shared/api/resource";
 import type { ConversationsSession } from "./ConversationsWorkspace";
-import { ApiError } from "../../shared/api/api";
+import type { useConversationDraft } from "../../features/conversations/use-draft";
+import { api, ApiError } from "../../shared/api/api";
 import { observeSession, clearSession } from "../../shared/api/session";
 
 const route = vi.hoisted(() => ({ mode: "view", id: "1" as string | undefined }));
-afterEach(() => { route.mode = "view"; route.id = "1"; clearSession(); });
+afterEach(() => { route.mode = "view"; route.id = "1"; clearSession(); sessionStorage.clear(); vi.mocked(api).mockImplementation(async () => ({ items: [] }) as never); });
 
 vi.mock("../router", async (importOriginal) => ({
   ...await importOriginal<typeof import("../router")>(),
@@ -20,11 +21,12 @@ vi.mock("../../shared/api/api", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../shared/api/api")>(),
   api: vi.fn(async () => ({ items: [] })),
 }));
-const activeConversation = vi.hoisted(() => ({ id: "", onPendingChange: undefined as undefined | ((id: string, count: number) => void) }));
+const activeConversation = vi.hoisted(() => ({ id: "", draftSync: undefined as ReturnType<typeof useConversationDraft> | undefined, draftNotice: undefined as React.ReactNode, onPendingChange: undefined as undefined | ((id: string, count: number) => void) }));
 vi.mock("../../features/conversations/Conversation", () => ({ Conversation: (props: typeof activeConversation) => {
   activeConversation.id = props.id;
+  activeConversation.draftSync = props.draftSync;
   activeConversation.onPendingChange = props.onPendingChange;
-  return <div data-conversation-content>Existing conversation</div>;
+  return <div data-conversation-content>Existing conversation{props.draftNotice}</div>;
 } }));
 vi.mock("../../shared/api/resource", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../shared/api/resource")>(),
@@ -118,6 +120,173 @@ it("badges private and group conversations that have approvals waiting for the v
     expect([...host.querySelectorAll("[data-pending-badge]")].map(badge => badge.textContent)).toEqual(["1", "1"]);
     await act(async () => activeConversation.onPendingChange!("1", 0));
     expect([...host.querySelectorAll("[data-pending-badge]")].map(badge => badge.textContent)).toEqual(["1"]);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+it("restores the local copy on reload while an older node rejects draft requests", async () => {
+  const { ConversationsWorkspace } = await import("./ConversationsWorkspace");
+  vi.mocked(api).mockImplementation(async path => {
+    if (path.endsWith("/draft")) throw new ApiError("missing", 404);
+    return { items: [] } as never;
+  });
+  const host = document.createElement("div");
+  document.body.append(host);
+  let root = createRoot(host);
+  const page = <ConversationsWorkspace account="1" workspace="1" permissions={new Set(["conversations.read"])} form={undefined} />;
+  try {
+    await act(async () => root.render(page));
+    await act(async () => activeConversation.draftSync?.edit({ prompt: "offline copy", attachments: [] }));
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(page));
+    expect(activeConversation.draftSync?.body.prompt).toBe("offline copy");
+    expect(host.textContent).toContain(conversationText("draftUnsynced"));
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+it("keeps the local edit on a conflicting version until the user chooses", async () => {
+  const { ConversationsWorkspace } = await import("./ConversationsWorkspace");
+  let remote = { version: 1, body: { prompt: "first version", attachments: [] } };
+  vi.mocked(api).mockImplementation(async path => (path.endsWith("/draft") ? remote : { items: [] }) as never);
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<ConversationsWorkspace account="1" workspace="1" permissions={new Set(["conversations.read"])} form={undefined} />));
+    await act(async () => activeConversation.draftSync?.edit({ prompt: "local edit", attachments: [] }));
+    remote = { ...remote, version: 2, body: { ...remote.body, prompt: "remote edit" } };
+    await act(async () => activeConversation.draftSync?.refresh(2));
+    expect(activeConversation.draftSync?.body.prompt).toBe("local edit");
+    expect(host.textContent).toContain(conversationText("draftConflict"));
+    await act(async () => Array.from(host.querySelectorAll("button"))
+      .find(button => button.textContent === conversationText("draftUseRemote"))?.click());
+    expect(activeConversation.draftSync?.body.prompt).toBe("remote edit");
+    expect(host.textContent).not.toContain(conversationText("draftConflict"));
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+it("rebases input typed during send and discards a queued stale draft wake", async () => {
+  const { ConversationsWorkspace } = await import("./ConversationsWorkspace");
+  let remote = { version: 1, body: { prompt: "send me", attachments: [] } };
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    if (!path.endsWith("/draft")) return { items: [] } as never;
+    if (options?.method !== "PUT") return remote as never;
+    const input = JSON.parse(String(options.body));
+    if (input.version !== remote.version) throw new ApiError("conflict", 409);
+    remote = { version: remote.version + 1, body: input.body };
+    return { version: remote.version } as never;
+  });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<ConversationsWorkspace account="1" workspace="1" permissions={new Set(["conversations.read"])} form={undefined} />));
+    const sync = activeConversation.draftSync!;
+    await act(async () => {
+      const sending = sync.begin();
+      // The composer is free at once; nothing waits for a save.
+      expect(sync.body.prompt).toBe("");
+      const sent = await sending;
+      expect(sent.version).toBe(1);
+      expect(remote.version).toBe(1);
+      sync.edit({ prompt: "typed during send", attachments: [] });
+      await sync.refresh(0);
+      remote = { version: 2, body: { prompt: "", attachments: [] } };
+      sent.finish(true, 2);
+      await sync.flush();
+    });
+    expect(sync.body.prompt).toBe("typed during send");
+    expect(remote.version).toBe(3);
+    expect(remote.body.prompt).toBe("typed during send");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+it("returns a rejected message to the composer ahead of what was typed since", async () => {
+  const { ConversationsWorkspace } = await import("./ConversationsWorkspace");
+  let remote = { version: 3, body: { prompt: "first", attachments: [] } };
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    if (!path.endsWith("/draft")) return { items: [] } as never;
+    if (options?.method !== "PUT") return remote as never;
+    remote = { version: remote.version + 1, body: JSON.parse(String(options.body)).body };
+    return { version: remote.version } as never;
+  });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<ConversationsWorkspace account="1" workspace="1" permissions={new Set(["conversations.read"])} form={undefined} />));
+    const sync = activeConversation.draftSync!;
+    await act(async () => {
+      const sent = await sync.begin();
+      sync.edit({ prompt: "second", attachments: [] });
+      sent.finish(false);
+      await sync.flush();
+    });
+    expect(sync.body.prompt).toBe("first\nsecond");
+    expect(remote.body.prompt).toBe("first\nsecond");
+    // A repeated message leaves the composer alone and only settles the version.
+    await act(async () => {
+      const again = await sync.begin(true);
+      expect(sync.body.prompt).toBe("first\nsecond");
+      again.finish(true, null);
+    });
+    expect(sync.body.prompt).toBe("first\nsecond");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+it("shows the other draft, lets the person combine both, and never asks about an emptied one", async () => {
+  const { ConversationsWorkspace } = await import("./ConversationsWorkspace");
+  let remote = { version: 1, body: { prompt: "", attachments: [] } };
+  let offline = false;
+  vi.mocked(api).mockImplementation(async (path, options) => {
+    if (!path.endsWith("/draft")) return { items: [] } as never;
+    if (offline) throw new ApiError("offline", 0);
+    if (options?.method !== "PUT") return remote as never;
+    const input = JSON.parse(String(options.body));
+    if (input.version !== remote.version) throw new ApiError("conflict", 409);
+    remote = { version: remote.version + 1, body: input.body };
+    return { version: remote.version } as never;
+  });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<ConversationsWorkspace account="1" workspace="1" permissions={new Set(["conversations.read"])} form={undefined} />));
+    const sync = activeConversation.draftSync!;
+    const elsewhere = async (text: string) => act(async () => {
+      offline = true;
+      sync.edit({ prompt: "mine " + remote.version, attachments: [] });
+      await sync.flush();
+      offline = false;
+      remote = { version: remote.version + 1, body: { prompt: text, attachments: [] } };
+      await sync.refresh(remote.version);
+    });
+    await elsewhere("theirs");
+    expect(host.querySelector("[data-other-draft]")?.textContent).toBe("theirs");
+    await act(async () => Array.from(host.querySelectorAll("button"))
+      .find(button => button.textContent === conversationText("draftCombine"))?.click());
+    expect(sync.body.prompt).toBe("mine 1\ntheirs");
+    expect(remote.body.prompt).toBe("mine 1\ntheirs");
+    const version = remote.version;
+    await elsewhere("");
+    expect(host.querySelector("[data-draft-notice]")).toBeNull();
+    await act(async () => { await sync.flush(); });
+    expect(remote.body.prompt).toBe("mine " + version);
   } finally {
     await act(async () => root.unmount());
     host.remove();

@@ -54,8 +54,14 @@ it("shows the outgoing reply during send and retries failures with the same requ
   let fail = true;
   let rejectSend!: (reason: Error) => void;
   const sent: Record<string, unknown>[] = [];
+  const receiptQueries: string[] = [];
   const mocked = vi.spyOn(apiModule, "api").mockImplementation(async (path, options) => {
     if (/\/(events|live)\?|\/runs$/.test(String(path))) return { items: [], next: 0, has_more: false } as never;
+    if (path.includes("/send-receipts/")) {
+      const client_id = path.split("/").at(-1);
+      receiptQueries.push(String(client_id));
+      return { id: null, client_id } as never;
+    }
     if (String(path).endsWith("/messages") && options?.method === "POST") {
       sent.push(JSON.parse(String(options.body)));
       if (fail) await new Promise<void>((_, reject) => { rejectSend = reject; });
@@ -79,15 +85,22 @@ it("shows the outgoing reply during send and retries failures with the same requ
     expect(host.textContent).toContain("Reply draft");
     expect(host.querySelector("[data-conversation-reply]")).toBeNull();
     expect(host.querySelector<HTMLTextAreaElement>("#conversation-message")?.value).toBe("");
+    const input = host.querySelector<HTMLTextAreaElement>("#conversation-message")!;
+    expect(input.disabled).toBe(false);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "Next draft");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
     await act(async () => rejectSend(Error("Network disconnected")));
     expect(host.textContent).toContain(conversationText("messageSendFailed"));
+    expect(receiptQueries).toEqual([sent[0]?.client_id]);
     fail = false;
     const resend = [...host.querySelectorAll("button")].find(button => button.textContent === conversationText("resendMessage"))!;
     await act(async () => resend.click());
     expect(sent[1]?.reply_to).toBe("11");
     expect(sent[1]?.client_id).toBe(sent[0]?.client_id);
     expect(host.querySelector("[data-conversation-reply]")).toBeNull();
-    expect(host.querySelector<HTMLTextAreaElement>("#conversation-message")?.value).toBe("");
+    expect(input.value).toBe("Next draft");
     expect(host.textContent).not.toContain(conversationText("messageSendFailed"));
   } finally {
     await act(async () => root.unmount()); host.remove(); mocked.mockRestore(); vi.unstubAllGlobals();

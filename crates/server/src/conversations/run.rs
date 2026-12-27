@@ -393,6 +393,9 @@ pub(super) async fn approved_platform_call(
 /// their fixed host every sixth call (a Runner coming online also retries
 /// them at once). `round` counts calls.
 pub(crate) async fn housekeeping(s: &AppState, round: u64) {
+    if super::step_outputs::sweep(&s.db).await.is_err() {
+        tracing::warn!("Cannot sweep command output snapshots");
+    }
     if let Err(error) = super::relay::sweep_summaries(s).await {
         tracing::warn!(%error, "Cannot deliver relay summaries");
     }
@@ -411,6 +414,9 @@ pub(crate) async fn housekeeping(s: &AppState, round: u64) {
         && let Err(error) = resume_waiting(s).await
     {
         tracing::warn!(error = %error.1, "Cannot retry turns waiting for a host");
+    }
+    if round % 12 == 8 && super::drafts::sweep(&s.db, db::now()).await.is_err() {
+        tracing::warn!("Cannot sweep conversation drafts");
     }
     if let Err(error) = super::steers::settle(s).await {
         tracing::warn!(error = %error.1, "Cannot settle undelivered steers");
@@ -943,6 +949,10 @@ pub(super) async fn record_event(
     {
         crate::platform_tools::redact(input);
     }
+    if matches!(event, Event::ToolOutputs { .. }) {
+        return Err(invalid());
+    }
+    super::step_outputs::close_event(tx, current.id, &event).await?;
     let mut public_event = serde_json::to_value(&event).map_err(|_| invalid())?;
     if let Some(input) = public_event.get_mut("input").and_then(Value::as_object_mut) {
         input.remove("_sealed");
@@ -1108,9 +1118,9 @@ async fn persist_event(
             )
             .await?;
         }
-        Event::Session { native_session_id } => {
-            current.candidate_session = native_session_id.clone()
-        }
+        Event::Session {
+            native_session_id, ..
+        } => current.candidate_session = native_session_id.clone(),
         Event::Approval {
             parent_item_id,
             request_id,
@@ -1419,6 +1429,7 @@ pub(super) async fn finish(
     let (tx, mut current, mut c) = leased(s, row, owner).await?;
     let tree = Box::pin(admission::turn(&tx, &current)).await?;
     let managed = tree.is_some();
+    super::step_outputs::delete_turn(&tx, current.id).await?;
     if let Some(tree) = tree {
         Box::pin(flush_text(s, &tx, &mut current, &mut c, &tree)).await?;
         if started && outcome.is_none() {
@@ -1913,6 +1924,15 @@ async fn execute_claimed(
             config.host_id,
             machine,
             Request {
+                live_output: !matches!(
+                    runtime,
+                    ferry_protocol::agent::Runtime::Claude | ferry_protocol::agent::Runtime::Pi
+                ) && crate::hosts::runner::supports_agent_live_output(
+                    &s,
+                    config.host_id,
+                )
+                .await,
+                live_output_secrets: Default::default(),
                 claude_background: claude.then_some(if human_started && delegation.is_none() {
                     ClaudeBackground::Human
                 } else {
@@ -1968,6 +1988,8 @@ async fn execute_claimed(
     };
     Box::pin(worktrees::attach(&s, &row, &mut request)).await?;
     let protected = request.execution.is_some();
+    let live_output = request.live_output;
+    let mut outputs = super::step_outputs::Live::default();
     let policy = request.resource_policy.clone().unwrap_or_default();
     let tool_slots = policy.agent_tool_concurrency.map(|limit| {
         std::sync::Arc::new(tokio::sync::Semaphore::new(
@@ -2022,6 +2044,7 @@ async fn execute_claimed(
     let result: Result<()> = async {
         loop {
             let deadline = text.deadline();
+            let output_deadline = outputs.deadline();
             let event = if draining {
                 let Ok(event) = receiver.try_recv() else { break };
                 event
@@ -2031,6 +2054,16 @@ async fn execute_claimed(
                         if text.flush(&s, &row, &owner).await.is_err() {
                             wait_for_runner = true;
                             break;
+                        }
+                        continue;
+                    }
+                    _ = async { tokio::time::sleep_until(output_deadline.unwrap()).await }, if output_deadline.is_some() => {
+                        if let Err(error) = outputs.flush(&s, &row, &owner).await {
+                            if error.2.as_ref().is_some_and(|message| message.key == "conversations.leaseLost") {
+                                wait_for_runner = true;
+                                break;
+                            }
+                            tracing::warn!("Cannot save command output snapshot");
                         }
                         continue;
                     }
@@ -2054,6 +2087,16 @@ async fn execute_claimed(
                                         unhanded_steers.push(id);
                                     }
                                 } else {
+                                    if let Input::Decision { ref request_id, allow } = input {
+                                        text.flush(&s, &row, &owner).await?;
+                                        if let Some(arguments) = approved_platform_call(&s, &row, &owner, request_id).await? {
+                                            tool_tasks.spawn(platform_call_with_slots(
+                                                s.clone(), row.clone(), owner.clone(), request_id.clone(),
+                                                "ferry_request".into(), arguments, Some(allow), tool_slots.clone(), Some(cli_host),
+                                            ));
+                                            continue;
+                                        }
+                                    }
                                     permit.send(input);
                                 }
                             }
@@ -2117,22 +2160,11 @@ async fn execute_claimed(
                             stopping = true;
                         }
                         if !stopping {
-                            for input in decisions {
-                                if let Input::Decision { ref request_id, allow } = input {
-                                    text.flush(&s, &row, &owner).await?;
-                                    if let Some(arguments) = approved_platform_call(&s, &row, &owner, request_id).await? {
-                                        tool_tasks.spawn(platform_call_with_slots(
-                                            s.clone(), row.clone(), owner.clone(), request_id.clone(),
-                                            "ferry_request".into(), arguments, Some(allow), tool_slots.clone(), Some(cli_host),
-                                        ));
-                                        continue;
-                                    }
-                                }
-                                pending_inputs.push_back((input, None));
-                            }
-                            for (id, text) in super::steers::take(&s, row.id, &owner, machine).await? {
-                                pending_inputs.push_back((Input::Steer { text }, Some(id)));
-                            }
+                            queue_run_inputs(
+                                &mut pending_inputs,
+                                super::steers::take(&s, row.id, &owner, machine).await?,
+                                decisions,
+                            );
                         }
                         continue;
                     }
@@ -2141,6 +2173,20 @@ async fn execute_claimed(
             if resource_limited {
                 continue;
             }
+            let event = match event {
+                Event::ToolOutputs { items } => {
+                    if live_output && let Err(error) = outputs.write(&s, &row, &owner, items).await {
+                        if error.2.as_ref().is_some_and(|message| message.key == "conversations.leaseLost") {
+                            wait_for_runner = true;
+                            break;
+                        }
+                        tracing::warn!("Cannot save command output snapshot");
+                    }
+                    continue;
+                }
+                event => event,
+            };
+            if live_output { outputs.observe(&event); }
             if !account_event(&policy, &event, &mut received, &mut platform_calls)? {
                 text.flush(&s, &row, &owner).await?;
                 resource_limited = true;
@@ -2404,6 +2450,21 @@ async fn sharing_directory(
         .collect())
 }
 
+fn queue_run_inputs(
+    pending: &mut std::collections::VecDeque<(Input, Option<i64>)>,
+    steers: Vec<(i64, String)>,
+    decisions: Vec<Input>,
+) {
+    let before_decisions = pending
+        .iter()
+        .position(|(input, _)| matches!(input, Input::Decision { .. }))
+        .unwrap_or(pending.len());
+    for (index, (id, text)) in steers.into_iter().enumerate() {
+        pending.insert(before_decisions + index, (Input::Steer { text }, Some(id)));
+    }
+    pending.extend(decisions.into_iter().map(|input| (input, None)));
+}
+
 #[cfg(test)]
 mod write_tests {
     use super::*;
@@ -2480,6 +2541,303 @@ mod write_tests {
             .collect()
     }
 
+    fn live_command(state: &str) -> Event {
+        Event::Tool {
+            item_id: "cmd".into(),
+            name: "commandExecution".into(),
+            state: state.into(),
+            background: None,
+            input: None,
+            parent_item_id: None,
+            output: None,
+            duration_ms: None,
+        }
+    }
+
+    fn live_tail(text: &str) -> Vec<ferry_protocol::agent::ToolOutputTail> {
+        vec![ferry_protocol::agent::ToolOutputTail {
+            item_id: "cmd".into(),
+            text: text.to_owned(),
+            truncated: false,
+        }]
+    }
+
+    async fn live_snapshot(s: &AppState, row: &turns::Model) -> Vec<Value> {
+        let scope = Scope::for_actor(s, row.workspace_id.into(), row.owner_id.into())
+            .await
+            .unwrap();
+        let request = json!([[row.id.to_string(), ["cmd"]]]).to_string();
+        super::super::step_outputs::Selection::parse(Some(&request))
+            .unwrap()
+            .snapshot(s, &scope, row.conversation_id.into())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn e3_terminal_event_removes_the_tail_and_fences_late_output() {
+        let (_dir, s, id) = seeded().await;
+        let (row, _, owner) = claim(&s, sent(&s, id, "e3-output").await)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut live = super::super::step_outputs::Live::default();
+        live.write(&s, &row, &owner, live_tail("before command\n"))
+            .await
+            .unwrap();
+        assert!(live_snapshot(&s, &row).await.is_empty());
+
+        let start = live_command("running");
+        live.observe(&start);
+        append(&s, &row, &owner, start).await.unwrap();
+        assert!(
+            live.write(&s, &row, "old owner", live_tail("expired writer\n"))
+                .await
+                .is_err()
+        );
+        let mut live = super::super::step_outputs::Live::default();
+        live.observe(&live_command("running"));
+        live.write(&s, &row, &owner, live_tail("first\n"))
+            .await
+            .unwrap();
+        live.write(&s, &row, &owner, live_tail("too soon\n"))
+            .await
+            .unwrap();
+        assert_eq!(live_snapshot(&s, &row).await[0]["text"], "first\n");
+        assert_eq!(history(&s, &row).await.len(), 1);
+
+        let terminal = live_command("finished");
+        live.observe(&terminal);
+        assert!(live.deadline().is_none());
+        let (tx, mut current, mut room) = leased(&s, &row, &owner).await.unwrap();
+        record_event(
+            &s,
+            &tx,
+            &mut current,
+            &mut room,
+            None,
+            terminal.clone(),
+            false,
+        )
+        .await
+        .unwrap();
+        use crate::entities::ai_step_outputs as stored;
+        assert!(
+            stored::Entity::find_by_id((row.id, "cmd".to_owned()))
+                .one(&tx)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            events::Entity::find()
+                .filter(events::Column::TurnId.eq(row.id))
+                .all(&tx)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+        tx.rollback().await.unwrap();
+        assert_eq!(live_snapshot(&s, &row).await[0]["text"], "first\n");
+        assert_eq!(history(&s, &row).await.len(), 1);
+        append(&s, &row, &owner, terminal).await.unwrap();
+
+        tokio::time::sleep(Duration::from_millis(1010)).await;
+        live.write(&s, &row, &owner, live_tail("late\n"))
+            .await
+            .unwrap();
+        assert!(live_snapshot(&s, &row).await.is_empty());
+        assert!(
+            stored::Entity::find_by_id((row.id, "cmd".to_owned()))
+                .one(&s.db)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(history(&s, &row).await.len(), 2);
+    }
+
+    #[test]
+    fn approval_words_are_handed_over_before_both_waiting_decisions() {
+        let decision = |id: &str| {
+            (
+                Input::Decision {
+                    request_id: id.into(),
+                    allow: true,
+                },
+                None,
+            )
+        };
+        let mut pending = std::collections::VecDeque::from([decision("already waiting")]);
+        queue_run_inputs(
+            &mut pending,
+            vec![(71, "words".into())],
+            vec![decision("new").0],
+        );
+        assert!(matches!(
+            pending.pop_front(),
+            Some((Input::Steer { .. }, Some(71)))
+        ));
+        assert!(
+            matches!(pending.pop_front(), Some((Input::Decision { request_id, .. }, None)) if request_id == "already waiting")
+        );
+        assert!(
+            matches!(pending.pop_front(), Some((Input::Decision { request_id, .. }, None)) if request_id == "new")
+        );
+    }
+
+    #[tokio::test]
+    async fn e3_writes_only_the_latest_throttled_output_at_one_second() {
+        let (_dir, s, id) = seeded().await;
+        let (row, _, owner) = claim(&s, sent(&s, id, "e3-latest").await)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut live = super::super::step_outputs::Live::default();
+        live.observe(&live_command("running"));
+        live.write(&s, &row, &owner, live_tail("first\n"))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        live.write(&s, &row, &owner, live_tail("older\n"))
+            .await
+            .unwrap();
+        live.write(&s, &row, &owner, live_tail("newest\n"))
+            .await
+            .unwrap();
+        assert_eq!(live_snapshot(&s, &row).await[0]["text"], "first\n");
+        tokio::time::sleep_until(live.deadline().unwrap()).await;
+        live.flush(&s, &row, &owner).await.unwrap();
+        assert_eq!(live_snapshot(&s, &row).await[0]["text"], "newest\n");
+    }
+
+    #[tokio::test]
+    async fn e3_housekeeping_removes_crash_rows_but_keeps_quiet_active_commands() {
+        use crate::entities::ai_step_outputs as stored;
+        use sea_orm::sea_query::Expr;
+        let (_dir, s, id) = seeded().await;
+        let (row, _, owner) = claim(&s, sent(&s, id, "e3-crash").await)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut live = super::super::step_outputs::Live::default();
+        live.observe(&live_command("running"));
+        live.write(&s, &row, &owner, live_tail("quiet\n"))
+            .await
+            .unwrap();
+        stored::Entity::update_many()
+            .col_expr(stored::Column::UpdatedAt, Expr::value(1_i64))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        housekeeping(&s, 0).await;
+        assert_eq!(live_snapshot(&s, &row).await[0]["text"], "quiet\n");
+
+        // Model a scheduler marking the turn interrupted after a process died.
+        turns::Entity::update_many()
+            .filter(turns::Column::Id.eq(row.id))
+            .col_expr(turns::Column::State, Expr::value("interrupted"))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        assert!(live_snapshot(&s, &row).await.is_empty());
+        housekeeping(&s, 0).await;
+        assert!(stored::Entity::find().all(&s.db).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn e3_deleting_a_conversation_removes_output_before_housekeeping() {
+        use crate::entities::ai_step_outputs as stored;
+        let (_dir, s, id) = seeded().await;
+        let c = conversations::Entity::find_by_id(id)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        stored::Entity::insert(
+            stored::Model {
+                turn_id: -1,
+                item_id: "stale".into(),
+                workspace_id: c.workspace_id,
+                conversation_id: c.id,
+                body: "old tail\n".into(),
+                truncated: false,
+                created_at: 1,
+                updated_at: 1,
+                created_by: 0,
+                updated_by: 0,
+            }
+            .into_active_model(),
+        )
+        .exec_without_returning(&s.db)
+        .await
+        .unwrap();
+        let scope = Scope::for_actor(&s, c.workspace_id.into(), c.owner_id.into())
+            .await
+            .unwrap();
+        super::super::remove(State(s.clone()), scope, Path((String::new(), id)))
+            .await
+            .unwrap();
+        assert!(stored::Entity::find().all(&s.db).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn e3_output_wakes_an_authorized_reader_on_another_node() {
+        let Ok(url) = std::env::var("NATS_TEST_URL") else {
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr(),
+                "SKIP e3 cross-node output: NATS_TEST_URL is unset"
+            );
+            return;
+        };
+        let (_dir, mut writer, id) = seeded().await;
+        // Test IDs have no heartbeat: take them before the slow connections.
+        let turn = sent(&writer, id, "e3-broker").await;
+        let (_reader_dir, mut reader) = crate::agents::tests::setup().await;
+        let prefix = format!("e3_{}", uuid::Uuid::new_v4().simple());
+        let shared = writer.db.clone();
+        for node in [&mut writer, &mut reader] {
+            let cluster = crate::cluster::Cluster::connect(&url, &prefix, 1, shared.clone())
+                .await
+                .unwrap();
+            let node = std::sync::Arc::get_mut(node).unwrap();
+            node.db = shared.clone();
+            node.cluster = Some(cluster);
+        }
+        let (row, _, owner) = claim(&writer, turn).await.unwrap().unwrap();
+        let (stop, stopped) = watch::channel(false);
+        let broker = reader.cluster.as_ref().unwrap().clone();
+        let mut wakes = reader.subscribe_conversation(id.into());
+        let task = tokio::spawn(broker.serve_conversations(reader.clone(), stopped));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                writer.wake_conversation(id.into(), WakeKind::State).await;
+                if tokio::time::timeout(Duration::from_millis(100), wakes.recv())
+                    .await
+                    .is_ok()
+                {
+                    break;
+                }
+            }
+            let mut live = super::super::step_outputs::Live::default();
+            live.observe(&live_command("running"));
+            live.write(&writer, &row, &owner, live_tail("remote tail\n"))
+                .await
+                .unwrap();
+            while wakes.recv().await != Some(WakeKind::Output) {}
+            assert_eq!(
+                live_snapshot(&reader, &row).await[0]["text"],
+                "remote tail\n"
+            );
+            stop.send(true).unwrap();
+            task.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn claude_background_events_and_follow_up_share_the_turn_history() {
         use ferry_protocol::agent::{Background, BackgroundState};
@@ -2498,6 +2856,7 @@ mod write_tests {
         };
         let frames = [
             Event::Session {
+                live_output: false,
                 native_session_id: "fixture".into(),
             },
             update(BackgroundState::Running),
@@ -2711,6 +3070,7 @@ mod write_tests {
             },
             delta("tail", None),
             Event::Session {
+                live_output: false,
                 native_session_id: "session-id".into(),
             },
         ];

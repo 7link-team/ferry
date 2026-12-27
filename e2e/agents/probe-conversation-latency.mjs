@@ -32,6 +32,7 @@ const { values: options } = parseArgs({ options: {
   'max-runs': { type: 'string' },
   out: { type: 'string' },
   compare: { type: 'string' },
+  'live-output-ui': { type: 'boolean' },
 } });
 const runs = Number(options.runs), maxRuns = Number(options['max-runs'] ?? options.runs);
 assert(Number.isInteger(runs) && runs > 0 && Number.isInteger(maxRuns) && maxRuns >= runs, '--runs and --max-runs must be whole numbers, --max-runs not below --runs');
@@ -67,7 +68,7 @@ const SCENARIOS = {
   long: { title: 'Long reply (64 KB)', turns: 1, plan: turn => ({ lead_ms: 500, tail_ms: 5000, interval_ms: 20, fragments: fragments(turn, 2048, 32) }) },
   approval: { title: 'Approval card', turns: 1, plan: turn => ({ lead_ms: 500, approvals: Array.from({ length: 30 }, (_, index) => ({ marker: `t${turn}a${String(index).padStart(5, '0')}`, gap_ms: pause(index) })) }) },
 };
-const chosen = options.scenario.split(',');
+const chosen = options['live-output-ui'] ? [] : options.scenario.split(',');
 for (const name of chosen) assert(SCENARIOS[name], `unknown scenario "${name}"; use ${Object.keys(SCENARIOS).join(', ')}`);
 
 // ---- What the page records -------------------------------------------------------------------------------
@@ -175,7 +176,7 @@ function watchCpu() {
 
 // ---- Isolated server, Runner and browser -----------------------------------------------------------------
 
-const output = await evidence('conversation-latency');
+const output = await evidence(options['live-output-ui'] ? 'live-output-ui' : 'conversation-latency');
 const work = await mkdtemp(join(tmpdir(), 'conversation-latency-'));
 const fake = join(work, 'cli'), home = join(work, 'home');
 const processes = [], logs = [];
@@ -402,7 +403,7 @@ async function measure(name, { origin, context, api, root, agent, records }) {
     const clicked = await page.evaluate(() => window.latencyProbe.clicked);
     if (plan.approvals) for (const marker of markers) {
       await page.waitForFunction(id => id in window.latencyProbe.painted, marker, { timeout: 30_000, polling: 50 }).catch(() => { throw new Error(`approval ${marker} never became visible`); });
-      await page.locator('[data-pending-decision]').filter({ hasText: marker }).getByRole('button', { name: 'Allow this request', exact: true }).click();
+      await page.locator('[data-pending-decision]').filter({ hasText: marker }).getByRole('button', { name: 'Allow', exact: true }).click();
     }
     const budget = 60 + (plan.fragments?.length ?? 0) * (plan.interval_ms ?? 0) / 1000;
     const record = await wait(`turn ${number} finishing in the CLI`, async () => { try { return JSON.parse(await readFile(join(records, `${number}.json`), 'utf8')); } catch { return undefined; } }, budget);
@@ -518,6 +519,13 @@ try {
   report.checkout = git('rev-parse', 'HEAD');
   report.programs = { server: await build('ferry-server'), runner: await build('ferry-runner') };
   const stage = await deploy();
+  if (options['live-output-ui']) {
+    const { verifyLiveOutput } = await import('./test-live-output-ui.mjs');
+    report.live_output = await verifyLiveOutput(stage, wait);
+    for (const { path } of logs) assert(!/live-sample-\d{4}|LATE_OUTPUT_MUST_NOT_APPEAR/.test(await readFile(path, 'utf8')),
+      'command output appeared in a process log');
+    console.log('Live output latency (ms):', report.live_output);
+  }
   report.system = { platform: platform(), release: release(), cpu: cpus()[0].model.trim(), logical_cpus: cpus().length, node: process.version, browser: browser.version(), database: 'sqlite' };
   for (const name of chosen) {
     const { title, turns, plan } = SCENARIOS[name], results = [], sample = plan(1);

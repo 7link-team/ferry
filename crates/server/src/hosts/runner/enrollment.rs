@@ -125,6 +125,7 @@ pub async fn reset_connection_command(
     let token = secret();
     let sealed = s.vault.seal(&token, &command_aad(scope.workspace_id, id))?;
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    crate::terminal_conversations::store::guard_host(&tx, scope.workspace_id, id).await?;
     Box::pin(crate::conversations::admission::host_free(
         &tx,
         scope.workspace_id,
@@ -411,6 +412,7 @@ pub(super) async fn enrol(
             description: Set(String::new()),
             host_key: Set(String::new()),
             runner_key_hash: Set(fingerprint(&key)),
+            terminal_fence: Set(0),
             os: Set(hello.os.clone()),
             arch: Set(hello.arch.clone()),
             agent_version: Set(hello.agent_version.clone()),
@@ -426,6 +428,7 @@ pub(super) async fn enrol(
         id
     } else {
         let tx = crate::variables::transaction(s, workspace_id).await?;
+        crate::terminal_conversations::store::guard_host(&tx, workspace_id, bound_host).await?;
         Box::pin(crate::conversations::admission::host_free(
             &tx,
             workspace_id,
@@ -609,6 +612,7 @@ mod tests {
             description: Set(String::new()),
             host_key: Set(String::new()),
             runner_key_hash: Set(String::new()),
+            terminal_fence: Set(0),
             enroll_token: Set("sealed".into()),
             enroll_token_hash: Set(fingerprint(&old)),
             seen_at: Set(0),
@@ -685,6 +689,7 @@ mod tests {
                 description: Set(String::new()),
                 host_key: Set(String::new()),
                 runner_key_hash: Set(fingerprint(key)),
+                terminal_fence: Set(0),
                 os: Set(String::new()),
                 arch: Set(String::new()),
                 agent_version: Set(String::new()),

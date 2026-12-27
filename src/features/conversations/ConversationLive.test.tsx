@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { Conversation } from "./Conversation";
+import { Conversation, type ConversationSnapshot } from "./Conversation";
 import * as apiModule from "../../shared/api/api";
 import { conversationText } from "./resource-config";
 
@@ -52,6 +52,30 @@ const runNode = (id: string, extra: Record<string, unknown> = {}) => ({
   current: null, waiting: null, steps: 1, started_at: 0, updated_at: 0, steer: false, ...extra,
 });
 const permissions = new Set(["conversations.read", "conversations.run"]);
+
+it("snapshots only rendered events while a text batch is waiting", async () => {
+  vi.useFakeTimers();
+  try {
+    let stream!: EventTarget;
+    vi.stubGlobal("EventSource", class extends EventTarget {
+      constructor() { super(); stream = this; }
+      close() {}
+    });
+    serve(() => row("running"), () => ({ items: [] }));
+    const first = vi.fn();
+    await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} onSnapshotChange={first} />));
+    await act(async () => stream.dispatchEvent(new MessageEvent("events", {
+      data: JSON.stringify({ items: events.slice(0, 1), next: 1, has_more: false }),
+    })));
+    const saved = vi.fn<(snapshot: ConversationSnapshot | undefined) => void>();
+    await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} onSnapshotChange={saved} />));
+    expect(saved.mock.lastCall?.[0]).toMatchObject({ events: [], cursor: 0 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+    expect(saved.mock.lastCall?.[0]).toMatchObject({ events: events.slice(0, 1), cursor: 1 });
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it.each(["completed", "running"])("V4 keeps a %s turn partial while its terminal page is in flight", async state => {
   vi.useFakeTimers();
@@ -175,6 +199,36 @@ it("shows a running reply as text and steps in order, with the approval after it
   expect(reply.querySelector("[data-agent-text]")).toBeNull();
 });
 
+it.each([
+  ["to the running turn", 0, ["steers", "decisions"]],
+  ["through the queue when it takes no steer", 409, ["steers", "queue", "decisions"]],
+  ["nowhere, and then does not refuse", 500, ["steers"]],
+] as const)("sends the person's own words %s before the refusal", async (_, status, routes) => {
+  const posts: { path: string; body: Record<string, unknown> }[] = [];
+  const mock = serve(() => row("running", { r1: write }), () => ({ nodes: [runNode("turn:10", { steer: true })] }),
+    () => ({ enabled: true, items: [], limit: 20, paused: false, reason: null, pause_version: 1 }));
+  const answer = mock.getMockImplementation()!;
+  mock.mockImplementation(async (path, options) => {
+    if (options?.method !== "POST") return answer(path, options);
+    posts.push({ path: String(path).split("/").at(-1)!, body: JSON.parse(String(options.body)) });
+    if (status && String(path).endsWith("/steers")) throw new apiModule.ApiError("no", status);
+    return answer(path, options);
+  });
+  await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
+  const card = host.querySelector("[data-pending-decision]")!;
+  const label = (key: string) => [...card.querySelectorAll("button")].find(item => item.textContent === conversationText(key));
+  expect(label("deny")).toBeDefined();
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(card.querySelector("textarea"), "Use b.rs instead");
+    card.querySelector("textarea")!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => label("deny")!.click());
+  expect(posts.map(item => item.path)).toEqual(routes);
+  expect(JSON.stringify(posts[0]!.body)).toContain("Use b.rs instead");
+  if (status === 500) expect(host.querySelector<HTMLTextAreaElement>("[data-pending-decision] textarea")!.value).toBe("Use b.rs instead");
+  else expect(posts.at(-1)!.body).toEqual({ request_id: "r1", allow: false });
+});
+
 it("shows the plain reply once the turn has finished", async () => {
   serve(() => row("completed"));
   await act(async () => root.render(<Conversation workspace="1" id="2" permissions={new Set(["conversations.read"])} />));
@@ -279,7 +333,8 @@ it("follows new steps only while the reader is at the bottom", async () => {
     await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
     const feed = host.querySelector(".conversation-feed") as HTMLDivElement;
     let top = 0;
-    Object.defineProperty(feed, "scrollHeight", { configurable: true, get: () => 2000 });
+    let height = 2000;
+    Object.defineProperty(feed, "scrollHeight", { configurable: true, get: () => height });
     Object.defineProperty(feed, "clientHeight", { configurable: true, get: () => 500 });
     Object.defineProperty(feed, "scrollTop", { configurable: true, get: () => top, set: (value: number) => { top = value; } });
     // Reading further up: new steps do not move the view.
@@ -291,9 +346,10 @@ it("follows new steps only while the reader is at the bottom", async () => {
     // At the bottom: new steps keep the latest in view.
     top = 1500;
     await act(async () => { feed.dispatchEvent(new Event("scroll")); });
+    height = 2200;
     current = [...current, { sequence: 4, turn_id: "10", event: { type: "tool", item_id: "y", name: "Bash", state: "running", input: { command: "pwd" } } }];
     await act(async () => { await vi.advanceTimersByTimeAsync(600); });
-    expect(top).toBe(2000);
+    expect(top).toBe(1700);
   } finally {
     vi.useRealTimers();
   }

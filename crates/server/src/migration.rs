@@ -11,10 +11,12 @@ mod account_preferences;
 mod account_security;
 mod agent_models;
 mod ai_agents;
+mod ai_chat_drafts;
 mod ai_chat_queue;
 mod ai_model_cli_options;
 mod ai_model_output;
 mod ai_models;
+mod ai_step_outputs;
 mod blueprint_deployments;
 mod chat;
 mod chat_actions;
@@ -70,6 +72,7 @@ mod scheduler;
 mod scheduler_run_parameters;
 mod session_policy;
 mod shared_channels;
+mod terminal_conversations;
 mod test_management;
 mod work_item_attention;
 mod work_item_automation;
@@ -313,6 +316,9 @@ impl MigratorTrait for Migrator {
             Box::new(result_reviews::Migration),
             Box::new(client_info::Migration),
             Box::new(ai_chat_queue::Migration),
+            Box::new(ai_chat_drafts::Migration),
+            Box::new(ai_step_outputs::Migration),
+            Box::new(terminal_conversations::Migration),
             Box::new(cluster_members::Migration),
             Box::new(cluster_leases::Migration),
             Box::new(scheduler_run_parameters::Migration),

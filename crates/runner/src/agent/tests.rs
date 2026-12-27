@@ -126,6 +126,8 @@ pub(super) fn request(runtime: Runtime) -> Request {
         effort: None,
         native_questions: false,
         claude_background: None,
+        live_output: false,
+        live_output_secrets: Default::default(),
     }
 }
 
@@ -288,7 +290,7 @@ fn dsh_ready(permission: Permission, platform_tools: bool) -> protocol::Protocol
         .unwrap();
     assert_eq!(next.writes[0]["method"], "session/prompt");
     assert!(
-        matches!(&next.events[0], Event::Session { native_session_id } if native_session_id == "dsh-session")
+        matches!(&next.events[0], Event::Session { native_session_id, .. } if native_session_id == "dsh-session")
     );
     p
 }
@@ -1845,7 +1847,9 @@ async fn live_native_roundtrip_and_resume() {
         let mut text = String::new();
         while let Some(event) = received.recv().await {
             match event {
-                Event::Session { native_session_id } => native = Some(native_session_id),
+                Event::Session {
+                    native_session_id, ..
+                } => native = Some(native_session_id),
                 Event::Text {
                     text: value,
                     replace,
@@ -3404,4 +3408,79 @@ fn effort_reaches_claude_and_codex_only_when_chosen() {
     };
     assert!(start(None).get("effort").is_none());
     assert_eq!(start(Some("max"))["effort"], "max");
+}
+
+#[test]
+fn codex_live_output_requires_negotiation_and_strict_v2_notification() {
+    for enabled in [false, true] {
+        let mut req = request(Runtime::Codex);
+        req.live_output = enabled;
+        let mut driver = codex_with_request(req);
+        let item = json!({"id":"cmd","type":"commandExecution","command":"echo test","status":"inProgress"});
+        driver.receive(json!({"method":"item/started","params":{"threadId":"thread-a","turnId":"turn-a","item":item}})).unwrap();
+        for params in [
+            json!({"threadId":"thread-a","itemId":"cmd","delta":"missing turn\n"}),
+            json!({"threadId":"thread-a","turnId":"turn-a","item_id":"cmd","delta":"alias\n"}),
+            json!({"threadId":"thread-a","turnId":"turn-a","itemId":"cmd","delta": ["not text"]}),
+            json!({"threadId":"thread-a","turnId":"other","itemId":"cmd","delta":"other turn\n"}),
+        ] {
+            driver
+                .receive(json!({"method":"item/commandExecution/outputDelta","params":params}))
+                .unwrap();
+        }
+        assert!(driver.live_output.flush().is_none());
+        driver
+            .receive(
+                json!({"method":"item/commandExecution/outputDelta","params":{
+                    "threadId":"thread-a","turnId":"turn-a","itemId":"cmd","delta":"discard unknown boundary\nlive\n"
+                }}),
+            )
+            .unwrap();
+        match driver.live_output.flush() {
+            Some(Event::ToolOutputs { items }) => {
+                assert!(enabled);
+                assert_eq!(items[0].text, "live\n");
+            }
+            None => assert!(!enabled),
+            _ => panic!(),
+        }
+    }
+}
+
+/// Recorded from Codex 0.179.0: every line arrives by itself while the command runs.
+#[test]
+fn codex_recording_shows_each_line_while_the_command_runs() {
+    let mut req = request(Runtime::Codex);
+    req.live_output = true;
+    let mut driver = codex_with_request(req);
+    let mut seen = Vec::new();
+    for line in include_str!("fixtures/codex-output-delta.jsonl").lines() {
+        driver.receive(serde_json::from_str(line).unwrap()).unwrap();
+        if let Some(Event::ToolOutputs { items }) = driver.live_output.flush() {
+            assert_eq!(items.len(), 1);
+            seen.push(items[0].text.clone());
+        }
+    }
+    assert_eq!(seen.len(), 8);
+    assert_eq!(seen[0], "line 1 \u{4f60}\n");
+    assert!(seen[7].ends_with("line 8 \u{4f60}\n"));
+    assert_eq!(seen[7].lines().count(), 8);
+}
+
+#[test]
+fn codex_final_output_filters_credentials_even_without_live_output() {
+    let mut req = request(Runtime::Codex);
+    req.live_output_secrets.0.push("provider-credential".into());
+    let mut driver = codex_with_request(req);
+    let step = driver
+        .receive(json!({"method":"item/completed","params":{
+            "threadId":"thread-a","turnId":"turn-a","item":{
+                "id":"cmd","type":"commandExecution","status":"completed",
+                "aggregatedOutput":"provider-\n\ncredential\nlast\n","exitCode":0
+            }
+        }}))
+        .unwrap();
+    assert!(step.events.iter().any(|event| matches!(event,
+        Event::Tool { output: Some(output), .. } if output.text == "\u{2026}\nlast\n"
+    )));
 }

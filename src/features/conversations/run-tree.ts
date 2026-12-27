@@ -14,6 +14,7 @@ export interface RunNode {
   started_at: number;
   updated_at: number;
   steer: boolean;
+  live_output?: boolean;
   delegation?: {
     mode: "read_write" | "post_only";
     created_by: string;

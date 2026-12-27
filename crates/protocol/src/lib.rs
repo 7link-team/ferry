@@ -23,6 +23,7 @@ pub mod contribution;
 pub mod release;
 pub mod resources;
 pub mod sandbox;
+pub mod terminal_conversation;
 pub mod worktree;
 
 use serde::{Deserialize, Serialize};
@@ -63,6 +64,8 @@ pub enum Auth {
 /// Runner -> server, first frame on the control connection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Hello {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub terminal_v1: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_agent_worktree: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -117,6 +120,8 @@ pub struct Hello {
     /// Reports background tasks and keeps a turn open for them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_claude_background: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_agent_live_output: bool,
     /// Accepts sequenced Agent sessions with reattachment after a transport loss.
     #[serde(default)]
     pub supports_agent_reconnect: bool,
@@ -278,6 +283,7 @@ pub enum SessionKind {
     Forward,
     /// Read-only listing and reading of the CLIs' own sessions.
     NativeSessions,
+    TerminalConversation,
 }
 
 /// One directory entry. Mirrors the server's `channel::DirEntry`, which cannot
@@ -602,6 +608,7 @@ mod tests {
     #[test]
     fn frames_survive_a_round_trip() {
         let hello = Hello {
+            terminal_v1: false,
             supports_agent_worktree: false,
             supports_agent_worktree_recycle: true,
             supports_agent_worktree_evidence: true,
@@ -630,6 +637,7 @@ mod tests {
             supports_agent_steer: false,
             supports_native_questions: false,
             supports_claude_background: false,
+            supports_agent_live_output: false,
             supports_agent_reconnect: false,
             supports_native_sessions: false,
             supports_cluster: false,
@@ -637,7 +645,9 @@ mod tests {
         };
         let text = serde_json::to_string(&hello).unwrap();
         assert!(text.contains(r#""type":"enroll""#), "{text}");
+        assert!(!text.contains("terminal_v1"));
         let back: Hello = serde_json::from_str(&text).unwrap();
+        assert!(!back.terminal_v1);
         assert!(matches!(back.auth, Auth::Enroll { token } if token == "7f3a"));
         assert_eq!(back.ip_address, "192.168.0.10");
         assert!(back.supports_monitor);
@@ -835,6 +845,8 @@ mod tests {
                     effort: None,
                     native_questions: false,
                     claude_background: None,
+                    live_output: false,
+                    live_output_secrets: Default::default(),
                 },
             },
             Session::AgentInput {
@@ -945,6 +957,8 @@ mod tests {
             effort: None,
             native_questions: false,
             claude_background: None,
+            live_output: false,
+            live_output_secrets: Default::default(),
         };
         let text = serde_json::to_string(&request).unwrap();
         assert!(!text.contains("timezone"), "{text}");

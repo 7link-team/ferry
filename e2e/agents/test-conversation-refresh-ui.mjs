@@ -87,7 +87,7 @@ async function sample({ room, pageFor, origin, db, send, api }, kind, slow) {
     const ms = visible - trigger;
     console.log('A8', { kind, slow, tool_to_commit_ms: trigger - tool.created_at, visible_ms: ms, delayed, completed, aborted });
     assert(ms >= 0, 'render preceded commit');
-    if (kind === 'approval') await page.getByRole('button', { name: 'Allow this request', exact: true }).click();
+    if (kind === 'approval') await page.getByRole('button', { name: 'Allow', exact: true }).click();
     return ms;
   } finally {
     await page.unrouteAll({ behavior: 'ignoreErrors' });

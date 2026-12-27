@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as apiModule from "../../shared/api/api";
 import { useLive } from "./use-live";
 import type { RunNode } from "./run-tree";
+import { useStepOutputSelection } from "./step-output-feed";
 
 let root: Root;
 let host: HTMLDivElement;
@@ -42,11 +43,13 @@ const cursor = { current: 0 };
 const received: number[] = [];
 const reset = vi.fn(() => { received.length = 0; });
 const lost = vi.fn();
-function Probe({ load, id = 2 }: { load: () => Promise<void>; id?: number }) {
-  const { nodes, truncated } = useLive(`/w/conversations/${id}`, {
+let watching = true;
+function Probe({ load, id = 2, outputQuery }: { load: () => Promise<void>; id?: number; outputQuery?: string }) {
+  const { nodes, truncated, stepOutputs } = useLive(`/w/conversations/${id}`, {
     cursor, load, onEvents: fresh => received.push(...fresh.map(item => item.sequence)), onLost: lost, onReset: reset,
+    watching: () => watching, outputQuery,
   });
-  return <span data-nodes={nodes.length} data-truncated={String(truncated)} />;
+  return <span data-nodes={nodes.length} data-truncated={String(truncated)}>{[...stepOutputs.values()].map(item => item.text).join("")}</span>;
 }
 
 it("polls every 500ms while a node runs and every 3s when idle", async () => {
@@ -230,6 +233,7 @@ it("stops at the first hole and shares one paginated repair across repeated push
   const stream = await mount();
   const finish = hold(mock);
   await act(async () => { stream.send(page(1, 3, 4)); stream.send(page(4)); });
+  await advance(20);
   expect(received).toEqual([1]);
   expect(mock).toHaveBeenCalledTimes(2);
   expect(mock.mock.calls[1]![0]).toMatch(/events\?after=1$/);
@@ -237,6 +241,47 @@ it("stops at the first hole and shares one paginated repair across repeated push
   await finish({ ...page(2), has_more: true });
   expect(mock.mock.calls[2]![0]).toMatch(/events\?after=2$/);
   expect(received).toEqual([1, 2, 3, 4]);
+});
+
+it("batches same-frame text, throttles the next batch, and flushes its final words on finish", async () => {
+  mockLive({ nodes: [running], revision: "a" });
+  const stream = await mount();
+  await act(async () => { stream.send(page(1)); stream.send(page(2)); });
+  expect(received).toEqual([]);
+  expect(cursor.current).toBe(2);
+  await advance(20);
+  expect(received).toEqual([1, 2]);
+  await act(async () => stream.send(page(3)));
+  await advance(40);
+  expect(received).toEqual([1, 2]);
+  const finished = page(4);
+  finished.items[0]!.event.type = "finished";
+  await act(async () => stream.send(finished));
+  expect(received).toEqual([1, 2, 3, 4]);
+  await advance(120);
+  expect(received).toEqual([1, 2, 3, 4]);
+});
+
+it("draws text out of sight less often, but its end at once", async () => {
+  mockLive({ nodes: [running], revision: "a" });
+  watching = false;
+  try {
+    const stream = await mount();
+    await act(async () => stream.send(page(1)));
+    await advance(20);
+    expect(received).toEqual([1]);
+    await act(async () => stream.send(page(2)));
+    await advance(200);
+    expect(received).toEqual([1]);
+    await advance(200);
+    expect(received).toEqual([1, 2]);
+    const finished = page(3);
+    finished.items[0]!.event.type = "finished";
+    await act(async () => stream.send(finished));
+    expect(received).toEqual([1, 2, 3]);
+  } finally {
+    watching = true;
+  }
 });
 
 it("resets once on the current first page, aborting the older snapshot", async () => {
@@ -385,4 +430,87 @@ it("gives up a read that never answers so later changes are still read", async (
   await advance(60_000);
   expect(reads).toBe(3);
   root = createRoot(host);
+});
+
+
+it("subscribes to at most two turns and eight open commands per turn", async () => {
+  const selection: { current?: ReturnType<typeof useStepOutputSelection> } = {};
+  function Selection() {
+    selection.current = useStepOutputSelection();
+    return null;
+  }
+  await act(async () => root.render(<Selection />));
+  const { open } = selection.current!;
+  const closeThird: (() => void)[] = [];
+  await act(async () => {
+    open("1", "previous");
+    for (let i = 0; i < 9; i++) open("2", "command-" + i);
+    closeThird.push(open("3", "current"));
+  });
+  const commands = Array.from({ length: 8 }, (_, index) => "command-" + (8 - index));
+  expect(JSON.parse(selection.current!.query)).toEqual([["3", ["current"]], ["2", commands]]);
+  await act(async () => closeThird.forEach(close => close()));
+  expect(JSON.parse(selection.current!.query)).toEqual([["2", commands], ["1", ["previous"]]]);
+});
+
+it("reads only selected commands from the one live stream and suppresses stale frames", async () => {
+  const mock = mockLive({ nodes: [running], revision: "r" });
+  const load = async () => {};
+  await act(async () => root.render(<Probe load={load} />));
+  const previous = FakeStream.last!;
+  const outputQuery = JSON.stringify([["1", ["cmd"]]]);
+  await act(async () => root.render(<Probe load={load} outputQuery={outputQuery} />));
+  const source = FakeStream.last!;
+  expect(previous.closed).toBe(true);
+  expect(source.url).toContain("/live?after=0&output=" + encodeURIComponent(outputQuery));
+  const item = { turn_id: "1", item_id: "cmd", text: "current tail", updated_at: 20, truncated: false };
+  const events = { items: [], next: 0, has_more: false, step_outputs: [item] };
+  await act(async () => {
+    previous.send({ ...events, step_outputs: [{ ...item, text: "old source" }] });
+    source.send({ ...events, step_outputs: [item, { ...item, item_id: "unselected", text: "private" }] });
+  });
+  expect(host.textContent).toBe("current tail");
+  const before = mock.mock.calls.length;
+  await act(async () => source.emit("step_outputs", JSON.stringify([{ ...item, text: "older", updated_at: 19 }])));
+  expect(mock.mock.calls.length).toBe(before);
+  expect(host.textContent).toBe("current tail");
+  await act(async () => source.emit("step_outputs", "[]"));
+  expect(host.textContent).toBe("");
+  await act(async () => source.emit("step_outputs", JSON.stringify([item])));
+  await act(async () => source.send({
+    ...events, next: 1, items: [{ sequence: 1, turn_id: "1", event: { type: "tool", state: "finished", item_id: "cmd" } }],
+    step_outputs: [],
+  }));
+  await act(async () => source.emit("step_outputs", JSON.stringify([{ ...item, text: "late", updated_at: 21 }])));
+  expect(host.textContent).not.toContain("late");
+  await act(async () => {
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect(source.closed).toBe(true);
+  expect(host.textContent).toBe("");
+});
+
+it("falls back to the historical stream on a node without SSE support on live", async () => {
+  mockLive({ nodes: [running], revision: "r" });
+  await act(async () => root.render(<Probe load={async () => {}} outputQuery={'[["1",["cmd"]]]'} />));
+  const old = FakeStream.last!;
+  expect(old.url).toContain("/live?after=");
+  await act(async () => old.onerror?.());
+  await advance(1200);
+  expect(old.closed).toBe(true);
+  expect(FakeStream.last!.url).toContain("/changes?after=");
+  expect(host.textContent).toBe("");
+});
+
+it("negotiates output again after a legacy connection drops", async () => {
+  mockLive({ nodes: [running], revision: "r" });
+  await act(async () => root.render(<Probe load={async () => {}} outputQuery={'[["1",["cmd"]]]'} />));
+  const first = FakeStream.last!;
+  await act(async () => first.onerror?.());
+  const legacy = FakeStream.last!;
+  expect(legacy.url).toContain("/changes?");
+  await act(async () => legacy.onerror?.());
+  await advance(1200);
+  expect(FakeStream.last!.url).toContain("/live?after=0&output=");
 });

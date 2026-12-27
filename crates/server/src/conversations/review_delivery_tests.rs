@@ -249,9 +249,17 @@ async fn turn(s: &AppState, id: Id) -> turns::Model {
 async fn start(s: &AppState, id: Id) -> (turns::Model, String) {
     let (row, _, owner) = run::claim(s, id).await.unwrap().unwrap();
     let native_session_id = format!("session-{id}");
-    run::append(s, &row, &owner, Event::Session { native_session_id })
-        .await
-        .unwrap();
+    run::append(
+        s,
+        &row,
+        &owner,
+        Event::Session {
+            native_session_id,
+            live_output: false,
+        },
+    )
+    .await
+    .unwrap();
     (row, owner)
 }
 

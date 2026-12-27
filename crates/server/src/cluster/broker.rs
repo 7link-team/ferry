@@ -69,6 +69,7 @@ fn parse_conversation(payload: &[u8]) -> Option<(i64, WakeKind)> {
     let kind = match kind {
         b'e' => WakeKind::Event,
         b's' => WakeKind::State,
+        b'o' => WakeKind::Output,
         _ => return None,
     };
     if !(1..=19).contains(&digits.len())
@@ -470,6 +471,8 @@ impl Broker {
             db,
             renewed: Default::default(),
             confirmed: Default::default(),
+            #[cfg(test)]
+            test_terminal: false,
         });
         broker
             .coordination
@@ -780,6 +783,7 @@ impl Broker {
         let suffix = match kind {
             WakeKind::Event => 'e',
             WakeKind::State => 's',
+            WakeKind::Output => 'o',
         };
         try_publish_conversation(
             self.client
@@ -1120,7 +1124,7 @@ impl Broker {
         let mut subscriber = queued(self.client.subscribe(incoming)).await?;
         let mut revoked = self.subscribe_revoke(&route.host).await?;
         subscription_barrier(&self.client).await?;
-        let (send, mut outgoing_rx) = mpsc::channel::<(Message, oneshot::Sender<Result<()>>)>(2);
+        let (send, mut outgoing_rx) = mpsc::channel::<SocketSend>(2);
         let (incoming_tx, receive) = mpsc::channel(2);
         let (stop, mut stopped) = tokio::sync::watch::channel(false);
         let active = Arc::new(AtomicBool::new(false));
@@ -1142,7 +1146,17 @@ impl Broker {
                 let (bytes, ack) = tokio::select! {
                     _ = stopped.changed() => break,
                     value = outgoing_rx.recv() => match value {
-                        Some((message, ack)) => match encode(message, limit) { Ok(bytes) => (bytes, Some(ack)), Err(error) => {let _=ack.send(Err(error)); break;} },
+                        Some(SocketSend { message, ack, deadline }) => {
+                            let bytes = match encode(message, limit) {
+                                Ok(bytes) => bytes,
+                                Err(error) => { let _ = ack.send(Err(error)); break; }
+                            };
+                            if deadline.is_some_and(|at| tokio::time::Instant::now() >= at) {
+                                let _ = ack.send(Ok(()));
+                                continue;
+                            }
+                            (bytes, Some(ack))
+                        },
                         None => break,
                     },
                     _ = pulse.tick() => {

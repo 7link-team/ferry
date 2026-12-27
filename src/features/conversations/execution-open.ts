@@ -63,6 +63,11 @@ export function useExecutionOpen(scope: string | undefined): ExecutionOpen {
 
 export function toggleAt(anchor: HTMLElement, change: () => void, stopFollowing?: () => void) {
   const scroll = anchor.closest<HTMLElement>("[data-thread-body], .conversation-feed");
+  if (scroll?.matches(".conversation-feed")) {
+    stopFollowing?.();
+    change();
+    return;
+  }
   const before = anchor.getBoundingClientRect().top;
   stopFollowing?.();
   flushSync(change);

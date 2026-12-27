@@ -3,12 +3,19 @@ use super::*;
 mod channel;
 mod control;
 mod pty;
+
+#[allow(dead_code)] // The terminal Runner session remains disabled.
+mod terminal_conversation;
 pub(crate) use channel::{
     cluster_open, native_channel, recycle_installation, worktree_channel, worktree_installation,
 };
 pub use channel::{open, serving};
 pub use control::connect;
 use pty::{RunnerPty, pump_pty};
+pub(super) use terminal_conversation::TerminalPeer;
+pub(crate) use terminal_conversation::{
+    Operation as TerminalOperation, local_operation as terminal_operation, local_target,
+};
 
 /// How long a runner has to dial a session it was asked for.
 const DIAL_TIMEOUT: Duration = Duration::from_secs(20);
@@ -26,6 +33,7 @@ const CHUNK: usize = 256 * 1024;
 struct Pending {
     host_id: String,
     socket: oneshot::Sender<Result<Socket>>,
+    terminal: bool,
 }
 
 static PENDING: LazyLock<Mutex<HashMap<String, Pending>>> = LazyLock::new(Default::default);
@@ -40,9 +48,15 @@ fn pending() -> MutexGuard<'static, HashMap<String, Pending>> {
 /// was asked of. Separate from the handler so the binding rule is testable
 /// without a socket.
 fn claim_pending(session: &str, host_id: &str) -> Option<Pending> {
+    claim_pending_kind(session, host_id, false)
+}
+
+fn claim_pending_kind(session: &str, host_id: &str, terminal: bool) -> Option<Pending> {
     let mut map = pending();
     match map.get(session) {
-        Some(entry) if entry.host_id == host_id => map.remove(session),
+        Some(entry) if entry.host_id == host_id && entry.terminal == terminal => {
+            map.remove(session)
+        }
         _ => None,
     }
 }
@@ -215,6 +229,13 @@ async fn hand_over(s: AppState, session: String, mut socket: Socket) {
         {
             return reject(&mut socket, &error).await;
         }
+    }
+    if s.cluster.is_none()
+        && crate::terminal_conversations::TERMINAL_V1
+        && let Some(waiting) = claim_pending_kind(&session, &hello.host_id, true)
+    {
+        let _ = waiting.socket.send(Ok(socket));
+        return;
     }
     if let Some(cluster) = &s.cluster {
         match cluster.claim_session(&session, &hello.host_id).await {
@@ -523,6 +544,7 @@ mod tests {
             description: Set(String::new()),
             host_key: Set(String::new()),
             runner_key_hash: Set(fingerprint(&key)),
+            terminal_fence: Set(0),
             enroll_token: Set(String::new()),
             enroll_token_hash: Set(String::new()),
             seen_at: Set(0),
@@ -567,6 +589,7 @@ mod tests {
         for locale in Locale::ALL {
             // Serializing the actual protocol type keeps this fixture aligned with its auth tag.
             let hello: Value = serde_json::to_value(wire::Hello {
+                terminal_v1: false,
                 version: wire::VERSION + 1,
                 auth: wire::Auth::Enroll {
                     token: "unused".into(),
@@ -589,6 +612,7 @@ mod tests {
                 supports_agent_steer: false,
                 supports_native_questions: false,
                 supports_claude_background: false,
+                supports_agent_live_output: false,
                 supports_agent_worktree: false,
                 supports_agent_worktree_recycle: false,
                 supports_agent_worktree_evidence: false,
@@ -671,6 +695,7 @@ mod tests {
         scratch.db.clone().close().await.unwrap();
         // Use the protocol serializer so this stays aligned with the auth tag.
         let hello = serde_json::to_value(wire::Hello {
+            terminal_v1: false,
             version: wire::VERSION,
             auth: wire::Auth::Key {
                 host_id: "7".into(),
@@ -694,6 +719,7 @@ mod tests {
             supports_agent_steer: false,
             supports_native_questions: false,
             supports_claude_background: false,
+            supports_agent_live_output: false,
             supports_agent_worktree: false,
             supports_agent_worktree_recycle: false,
             supports_agent_worktree_evidence: false,
@@ -721,6 +747,7 @@ mod tests {
         pending().insert(
             "session-a".into(),
             Pending {
+                terminal: false,
                 host_id: "host-a".into(),
                 socket,
             },

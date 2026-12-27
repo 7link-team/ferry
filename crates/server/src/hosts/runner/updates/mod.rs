@@ -115,6 +115,7 @@ mod tests {
         let scratch = scratch_db().await;
         let dir = tempfile::tempdir().unwrap();
         let id = Id::from(9107);
+        crate::hosts::runner::test_support::insert_workspace(&scratch.db, 1).await;
         hosts::Entity::insert(hosts::ActiveModel {
             id: Set(id.into()),
             workspace_id: Set(1),
@@ -128,6 +129,7 @@ mod tests {
             description: Set(String::new()),
             host_key: Set(String::new()),
             runner_key_hash: Set(String::new()),
+            terminal_fence: Set(0),
             os: Set(String::new()),
             arch: Set(String::new()),
             agent_version: Set("1.0.0".into()),
@@ -166,6 +168,7 @@ mod tests {
         live().insert(
             id.to_string(),
             Arc::new(Live {
+                terminal: Default::default(),
                 owner: None,
                 owner_revision: Default::default(),
                 key_hash: String::new(),
@@ -188,6 +191,7 @@ mod tests {
                 supports_agent_steer: false,
                 supports_native_questions: false,
                 supports_claude_background: false,
+                supports_agent_live_output: false,
                 supports_agent_worktree: false,
                 supports_agent_worktree_recycle: false,
                 supports_agent_worktree_evidence: false,
@@ -268,6 +272,7 @@ mod tests {
         let scratch = scratch_db().await;
         let dir = tempfile::tempdir().unwrap();
         let id = Id::from(9108);
+        crate::hosts::runner::test_support::insert_workspace(&scratch.db, 1).await;
         hosts::Entity::insert(hosts::ActiveModel {
             id: Set(id.into()),
             workspace_id: Set(1),
@@ -281,6 +286,7 @@ mod tests {
             description: Set(String::new()),
             host_key: Set(String::new()),
             runner_key_hash: Set(String::new()),
+            terminal_fence: Set(0),
             os: Set(String::new()),
             arch: Set(String::new()),
             agent_version: Set("1.0.0".into()),
@@ -333,6 +339,7 @@ mod tests {
         let (control, _receiver) = mpsc::channel(1);
         let (disconnect, _) = watch::channel(false);
         let peer = Arc::new(Live {
+            terminal: Default::default(),
             owner: None,
             owner_revision: Default::default(),
             key_hash: String::new(),
@@ -355,6 +362,7 @@ mod tests {
             supports_agent_steer: false,
             supports_native_questions: false,
             supports_claude_background: false,
+            supports_agent_live_output: false,
             supports_agent_worktree: false,
             supports_agent_worktree_recycle: false,
             supports_agent_worktree_evidence: false,
@@ -441,6 +449,7 @@ mod tests {
         let sa = state(a.clone());
         let sb = state(b.clone());
         let id = Id::from(9119);
+        crate::hosts::runner::test_support::insert_workspace(&scratch.db, 1).await;
         hosts::Entity::insert(hosts::ActiveModel {
             id: Set(id.into()),
             workspace_id: Set(1),
@@ -454,6 +463,7 @@ mod tests {
             description: Set(String::new()),
             host_key: Set(String::new()),
             runner_key_hash: Set(String::new()),
+            terminal_fence: Set(0),
             os: Set(String::new()),
             arch: Set(String::new()),
             agent_version: Set("1.0.0".into()),

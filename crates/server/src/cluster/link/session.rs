@@ -2,7 +2,7 @@ use super::{
     Hello, Identity, Peer, Purpose, State, Stream, Timing, lock, member, stopped, transport,
 };
 use crate::cluster::{
-    Forwarded, Socket,
+    Forwarded, Socket, SocketSend,
     broker::{CLOSE_TAG, decode, encode},
 };
 use crate::hosts::runner::reservations::Lease;
@@ -345,7 +345,7 @@ fn socket(state: &Arc<State>, peer: Option<Arc<Peer>>, stream: Stream, route: Ro
     })
 }
 
-type Outgoing = mpsc::Receiver<(Message, oneshot::Sender<crate::error::Result<()>>)>;
+type Outgoing = mpsc::Receiver<SocketSend>;
 
 struct SocketState {
     identity: Arc<Identity>,
@@ -473,7 +473,16 @@ async fn send_messages(
     state: &SocketState,
     mut outgoing: Outgoing,
 ) -> Result<()> {
-    while let Some((message, ack)) = outgoing.recv().await {
+    while let Some(SocketSend {
+        message,
+        ack,
+        deadline,
+    }) = outgoing.recv().await
+    {
+        if deadline.is_some_and(|at| Instant::now() >= at) {
+            let _ = ack.send(Ok(()));
+            continue;
+        }
         let closing = matches!(message, Message::Close(_));
         let bytes = match encode(message, state.limit()) {
             Ok(bytes) => bytes,

@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, type MutableRefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
 import { ApiError, api, errorText } from "../../shared/api/api";
 import { canResumeSession } from "../../shared/api/session";
 import { watchPageResume } from "../../shared/api/use-auto-refresh";
 import type { LiveEvent, RunNode } from "./run-tree";
+import { outputKey, type StepOutput } from "./step-output-feed";
 
 /** While something runs, poll twice a second; otherwise every three seconds. */
 export const FAST_POLL = 500;
@@ -12,22 +13,28 @@ export const STREAMED_POLL = 20000;
 /** A read that takes longer is given up, or it would hold back every later change. */
 export const READ_LIMIT = 30000;
 const RUNNING = ["queued", "running", "stopping"];
+const emptyOutputs: ReadonlyMap<string, StepOutput> = new Map();
 
 export interface LiveOptions {
-  /** The last event sequence already applied; advanced by this hook. */
+  /** The last contiguous event sequence received, including text waiting to render. */
   cursor: MutableRefObject<number>;
   /** Re-reads the conversation; on the first poll and whenever the revision changes. */
   load: (signal: AbortSignal) => Promise<void>;
   onEvents: (fresh: LiveEvent[]) => void;
   onReset: () => void;
+  /** False while new text arrives out of sight: it is then drawn less often. */
+  watching?: (() => boolean) | undefined;
+  onDraft?: ((version: number) => void) | undefined;
+  outputQuery?: string | undefined;
   /** The conversation is gone or no longer visible. */
-  onLost: () => void;
+  onLost: (status: number) => void;
 }
 interface EventPage {
   items: LiveEvent[];
   next: number;
   has_more: boolean;
   reset?: boolean;
+  step_outputs?: StepOutput[];
 }
 interface LiveResponse {
   nodes?: RunNode[];
@@ -55,13 +62,40 @@ export function turnHasMoreEvents(
 }
 
 /** Active run nodes and new events from `/live`; details only when they change. */
-export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNode[]; connection: string; truncated: boolean; historyPending: boolean } {
+export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNode[]; connection: string; truncated: boolean; historyPending: boolean; stepOutputs: ReadonlyMap<string, StepOutput> } {
   const [nodes, setNodes] = useState<RunNode[]>([]);
   const [truncated, setTruncated] = useState(false);
   const [connection, setConnection] = useState("");
+  const [output, setOutput] = useState<{ endpoint: string; items: ReadonlyMap<string, StepOutput> }>();
+  const changeOutput = useRef<(() => void) | undefined>(undefined);
   const [history, setHistory] = useState({ endpoint, pending: true });
   const latest = useRef(options);
   latest.current = options;
+  const rendering = useRef<{ started: number; delay: number }>({ started: 0, delay: 100 });
+  useLayoutEffect(() => {
+    const batch = rendering.current;
+    if (batch.started) {
+      const started = batch.started;
+      batch.started = 0;
+      // Layout effects run before paint. Include the browser's work to show
+      // the update when measuring how soon it can afford the next batch.
+      let painted: number | undefined;
+      let settled: number | undefined;
+      const frame = requestAnimationFrame(() => {
+        painted = requestAnimationFrame(() => {
+          // Include the follow-up layout caused by asynchronous size observers.
+          settled = requestAnimationFrame(() => {
+            batch.delay = Math.max(100, 3 * (performance.now() - started));
+          });
+        });
+      });
+      return () => {
+        cancelAnimationFrame(frame);
+        if (painted !== undefined) cancelAnimationFrame(painted);
+        if (settled !== undefined) cancelAnimationFrame(settled);
+      };
+    }
+  });
   useEffect(() => {
     let historyPending = true;
     setHistory({ endpoint, pending: true });
@@ -86,6 +120,79 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
     let fillThrough = 0;
     let revision: string | undefined | null = null;
     let shown = "[]";
+    let text: LiveEvent[] = [];
+    let renderTimer: ReturnType<typeof setTimeout> | undefined;
+    let frame: number | undefined;
+    let renderedAt = -Infinity;
+    let outputQuery = latest.current.outputQuery ?? "";
+    let stopped = new Set<string>();
+
+
+    function snapshots(items: StepOutput[]) {
+      const subscribed = new Set<string>();
+      const requested: [string, string[]][] = outputQuery ? JSON.parse(outputQuery) : [];
+      for (const [turn, commands] of requested) {
+        for (const command of commands) subscribed.add(outputKey(turn, command));
+      }
+      const present = new Set(items.map(item => outputKey(item.turn_id, item.item_id)));
+      setOutput(previous => {
+        const next = new Map(previous?.endpoint === endpoint ? previous.items : undefined);
+        for (const key of next.keys()) {
+          if (!present.has(key) || !subscribed.has(key) || stopped.has(key)) next.delete(key);
+        }
+        for (const item of items) {
+          const key = outputKey(item.turn_id, item.item_id);
+          if (!subscribed.has(key) || stopped.has(key)) continue;
+          if ((next.get(key)?.updated_at ?? 0) <= item.updated_at) next.set(key, item);
+        }
+        return { endpoint, items: next };
+      });
+    }
+
+    function renderWait() {
+      const pause = latest.current.watching?.() === false ? 3 : 1;
+      return renderedAt + pause * rendering.current.delay - performance.now();
+    }
+    function clearRender() {
+      clearTimeout(renderTimer);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      renderTimer = frame = undefined;
+    }
+    function renderText() {
+      renderTimer = frame = undefined;
+      const wait = renderWait();
+      if (wait > 0) renderTimer = setTimeout(requestFrame, wait);
+      else flush();
+    }
+    function requestFrame() {
+      renderTimer = undefined;
+      frame = requestAnimationFrame(renderText);
+    }
+    function flush() {
+      clearRender();
+      if (!text.length) return;
+      const batch = text;
+      text = [];
+      rendering.current.started = renderedAt = performance.now();
+      latest.current.onEvents(batch);
+    }
+    function publish(fresh: LiveEvent[], streamText: boolean) {
+      if (!fresh.length) return;
+      // HTTP reconciliation and state changes (including finished) publish the
+      // whole contiguous prefix immediately.
+      if (!streamText || fresh.some(item => item.event.type !== "text")) {
+        const batch = [...text, ...fresh];
+        text = [];
+        clearRender();
+        latest.current.onEvents(batch);
+        return;
+      }
+      text.push(...fresh);
+      if (renderTimer !== undefined || frame !== undefined) return;
+      const wait = renderWait();
+      if (wait > 0) renderTimer = setTimeout(requestFrame, wait);
+      else requestFrame();
+    }
 
     function cancelReads() {
       controller.abort();
@@ -112,15 +219,18 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
         revision = null;
         shown = "[]";
         setNodes([]);
+        setOutput(undefined);
         setTruncated(false);
-        latest.current.onLost();
+        clearRender();
+        text = [];
+        latest.current.onLost(cause.status);
       }
       setConnection(errorText(cause));
     }
 
     // Only the contiguous prefix counts. A page's next can be stale or beyond a hole.
-    function take(items: LiveEvent[], next: number) {
-      const { cursor, onEvents } = latest.current;
+    function take(items: LiveEvent[], next: number, streamText = false) {
+      const { cursor } = latest.current;
       const fresh: LiveEvent[] = [];
       for (const item of items) {
         if (item.sequence <= cursor.current) continue;
@@ -128,7 +238,13 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
         cursor.current = item.sequence;
         fresh.push(item);
       }
-      if (fresh.length) onEvents(fresh);
+      for (const { turn_id, event } of fresh) {
+        if (event.type === "tool" && event.item_id
+          && ["finished", "failed", "cancelled", "timed_out"].includes(event.state ?? "")) {
+          stopped.add(outputKey(turn_id, event.item_id));
+        }
+      }
+      publish(fresh, streamText);
       if (next > cursor.current) {
         paging(true);
         fillThrough = Math.max(fillThrough, next);
@@ -194,6 +310,7 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
         }
         setTruncated(!!live.truncated);
         if (live.revision !== revision) {
+          flush();
           await latest.current.load(signal);
           if (signal.aborted) return;
           revision = live.revision;
@@ -220,15 +337,27 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
       }
     }
 
-    function connect() {
+    function connect(fallback = false) {
       reconnect = undefined;
       if (document.hidden || typeof EventSource === "undefined") return;
-      const source = new EventSource(`/api${endpoint}/changes?after=${latest.current.cursor.current}`, { withCredentials: true });
+      const after = latest.current.cursor.current;
+      const selected = !fallback && outputQuery;
+      const path = selected
+        ? "/live?after=" + after + "&output=" + encodeURIComponent(outputQuery)
+        : "/changes?after=" + after;
+      const source = new EventSource("/api" + endpoint + path, { withCredentials: true });
       stream = source;
       recovering = false;
+      let ready = false;
       const dropped = () => {
         if (stream !== source) return;
+        flush();
         close();
+        setOutput(undefined);
+        if (selected && !ready) {
+          connect(true);
+          return;
+        }
         recovering = true;
         void refresh();
       };
@@ -240,8 +369,14 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
       source.onerror = dropped;
       source.addEventListener("ready", event => {
         if (stream !== source) return;
+        ready = true;
         if (streamed) arm();
         if (event.data !== revision) void refresh();
+      });
+      source.addEventListener("draft", event => {
+        if (stream !== source) return;
+        const version = Number(event.data);
+        if (Number.isSafeInteger(version) && version >= 0) latest.current.onDraft?.(version);
       });
       source.addEventListener("ping", () => {
         if (stream === source && streamed) arm();
@@ -251,6 +386,11 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
         if (streamed) arm();
         void refresh();
       });
+      source.addEventListener("step_outputs", event => {
+        if (stream !== source || !selected) return;
+        arm();
+        snapshots(JSON.parse(event.data));
+      });
       source.addEventListener("events", event => {
         if (stream !== source) return;
         const page: EventPage = JSON.parse(event.data);
@@ -259,6 +399,10 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
           streamed = true;
           backoff = 1000;
           if (page.reset) {
+            stopped = new Set();
+            setOutput(undefined);
+            clearRender();
+            text = [];
             cancelReads();
             revision = null;
             latest.current.cursor.current = 0;
@@ -270,7 +414,8 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
           if (!reading) schedule();
         } else if (page.reset) return;
         if (page.has_more) paging(true);
-        const fresh = take(page.items, page.next);
+        const fresh = take(page.items, page.next, true);
+        if (selected && page.step_outputs) snapshots(page.step_outputs);
         // The stream sends its next page while has_more is true. Only a gap needs an HTTP fill.
         if (!page.has_more && !filling && latest.current.cursor.current >= page.next) paging(false);
         if (tools === undefined && fresh.some(item => item.event.type !== "text")) {
@@ -284,15 +429,30 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
       if (!stream && !recovering) connect();
       void refresh();
     };
-    const hide = () => { if (document.hidden) close(); };
+    const hide = () => { if (document.hidden) { flush(); close(); setOutput(undefined); } };
+    changeOutput.current = () => {
+      const requested = latest.current.outputQuery ?? "";
+      if (requested === outputQuery) return;
+      outputQuery = requested;
+      snapshots([]);
+      if (document.hidden) return;
+      flush();
+      close();
+      connect();
+      schedule();
+    };
     const stop = watchPageResume(resume);
     document.addEventListener("visibilitychange", hide);
     if (!document.hidden) resume();
     return () => {
       stop();
+      changeOutput.current = undefined;
       document.removeEventListener("visibilitychange", hide);
+      clearRender();
       close();
     };
   }, [endpoint]);
-  return { nodes, connection, truncated, historyPending: history.endpoint !== endpoint || history.pending };
+  useEffect(() => changeOutput.current?.(), [options.outputQuery]);
+  return { nodes, connection, truncated, historyPending: history.endpoint !== endpoint || history.pending,
+    stepOutputs: output?.endpoint === endpoint ? output.items : emptyOutputs };
 }

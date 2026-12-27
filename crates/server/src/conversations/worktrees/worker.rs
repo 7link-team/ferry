@@ -100,6 +100,15 @@ pub(in crate::conversations) async fn attach(
     {
         return Err(conflict());
     }
+    if request.live_output {
+        with_secrets(&t, row, |secrets| {
+            request.live_output_secrets.0 = secrets
+                .iter()
+                .filter(|text| !text.is_empty())
+                .map(|text| (*text).to_owned())
+                .collect();
+        })?;
+    }
     request.execution = Some(worktree::Execution {
         operation_id: row.id.to_string(),
         generation: row.version,

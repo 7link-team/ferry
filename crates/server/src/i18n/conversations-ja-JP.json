@@ -1,4 +1,5 @@
 {
+  "conversations.draftTooLarge": "下書きが 256 KB を超えています。",
   "conversations.steerUnconfirmed": "この割り込みメッセージは届いた可能性があります。再送信の前に確認してください。",
   "conversations.steerConfirmedLate": "元の割り込みメッセージの配信が後から確認されました。",
   "conversations.queueUnavailable": "アップグレード中はサーバーのキューを利用できません。",

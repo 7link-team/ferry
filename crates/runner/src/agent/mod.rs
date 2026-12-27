@@ -1,6 +1,7 @@
 //! Structured native CLI execution. The caller owns authorization, persistence,
 //! directory exclusion and host/user/native-session binding; no shell is used.
 pub(crate) mod file_tools;
+mod live_output;
 pub(crate) mod native_sessions;
 mod output;
 pub(crate) mod paths;
@@ -9,6 +10,9 @@ pub(super) mod probe;
 mod protocol;
 mod provider;
 pub(super) mod provision;
+pub(crate) mod terminal_hook;
+pub(crate) mod terminal_native_gate;
+pub(crate) mod terminal_record;
 #[cfg(test)]
 mod tests;
 pub(crate) mod worktree;
@@ -114,14 +118,19 @@ fn validate(request: &Request) -> Result<()> {
         .into_iter()
         .flatten()
     {
-        ensure!(
-            !value.is_empty()
-                && value.len() <= 256
-                && !value.starts_with('-')
-                && !value.chars().any(char::is_control),
-            "invalid native model or session id"
-        );
+        validate_native_argument(value)?;
     }
+    Ok(())
+}
+
+pub(crate) fn validate_native_argument(value: &str) -> Result<()> {
+    ensure!(
+        !value.is_empty()
+            && value.len() <= 256
+            && !value.starts_with('-')
+            && !value.chars().any(char::is_control),
+        "invalid native model or session id"
+    );
     Ok(())
 }
 
@@ -453,6 +462,10 @@ pub(super) async fn run_managed(
         };
         launch =
             provider::prepare(&home, request.runtime, &provider, request.model.as_deref()).await?;
+        request
+            .live_output_secrets
+            .0
+            .append(&mut launch.output_secrets);
         environment.home = Some(home);
         request.model = launch.model.take();
     }
@@ -646,7 +659,13 @@ async fn drive(
     loop {
         let waiting_since = tokio::time::Instant::now();
         let background_deadline = driver.claude_background_deadline;
+        let output_deadline = driver.live_output.deadline();
         let step = tokio::select! {
+            _ = async { tokio::time::sleep_until(output_deadline.unwrap()).await }, if output_deadline.is_some() => {
+                let mut step = protocol::Step::default();
+                step.events.extend(driver.live_output.flush());
+                step
+            }
             _=tokio::time::sleep(handshake_wait.unwrap_or_default()), if handshake_wait.is_some()=>{
                 driver.cause = Some(FailureCause::HandshakeTimeout);
                 return Ok(Outcome::Failed);
@@ -734,14 +753,22 @@ async fn drive(
             write(stdin, value).await?;
         }
         for event in step.events {
-            if let (Some(turn), Event::Session { native_session_id }) = (turn, &event) {
+            if let (
+                Some(turn),
+                Event::Session {
+                    native_session_id, ..
+                },
+            ) = (turn, &event)
+            {
                 turn.native(native_session_id)?;
             }
-            if policy.agent_event_bytes.is_some() {
-                ensure!(
-                    allows(policy.agent_event_bytes, serde_json::to_vec(&event)?.len()),
-                    "Agent event exceeds size limit"
-                );
+            if policy.agent_event_bytes.is_some()
+                && !allows(policy.agent_event_bytes, serde_json::to_vec(&event)?.len())
+            {
+                if matches!(event, Event::ToolOutputs { .. }) {
+                    continue;
+                }
+                bail!("Agent event exceeds size limit");
             }
             events
                 .send(event)
@@ -796,7 +823,7 @@ impl RuntimeChild {
     }
 }
 async fn run_bound_command(
-    request: Request,
+    mut request: Request,
     mut command: Command,
     events: mpsc::Sender<Event>,
     inputs: mpsc::Receiver<Input>,
@@ -859,6 +886,7 @@ async fn run_bound_command(
         _runtime_policy = Some((plugin, patch));
     }
     if let Some(bridge) = &bridge {
+        request.live_output_secrets.0.push(bridge.token.clone());
         command
             .env("FERRY_PLATFORM_BRIDGE_URL", &bridge.url)
             .env("FERRY_PLATFORM_BRIDGE_TOKEN", &bridge.token)
@@ -935,6 +963,18 @@ async fn run_bound_command(
         // A shared receipt may already be durable, but spawn has not run.
         t.not_spawned()?;
         return Err(error);
+    }
+    if request.runtime == Runtime::Claude
+        && let Some(id) = request.native_session_id.as_deref()
+    {
+        let claim = crate::session::terminal::check_native_id(id).await;
+        if claim.is_err() || *cancel.borrow() || events.is_closed() {
+            if let Some(t) = turn {
+                t.not_spawned()?;
+            }
+            claim?;
+            return Ok(Outcome::Cancelled);
+        }
     }
     #[cfg(target_os = "linux")]
     let (mut child, group, mut stdin, stdout, mut stderr) = if let Some(t) = turn {

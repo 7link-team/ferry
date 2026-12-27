@@ -446,6 +446,7 @@ fn check_options(row: &rows::Model, current: &(String, i64)) -> Result<()> {
 
 fn message(row: &rows::Model) -> Result<Send> {
     Ok(Send {
+        draft_version: None,
         client_id: row.client_id.clone(),
         prompt: row.prompt.clone(),
         attachments: serde_json::from_str(&row.attachments)
@@ -559,6 +560,8 @@ async fn get_queue(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Enqueue {
+    #[serde(default)]
+    draft_version: Option<i64>,
     client_id: String,
     prompt: String,
     #[serde(default)]
@@ -581,6 +584,56 @@ async fn previous(conn: &impl ConnectionTrait, id: i64, client: &str) -> Result<
     Ok(existing_turn(conn, id, client)
         .await?
         .map(|turn| json!({"state":"sent","turn_id":Id::from(turn)})))
+}
+
+/// Absence is not a refusal: an original request may still be in flight.
+pub(super) async fn send_receipt(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path((_, id, client)): Path<(String, Id, String)>,
+) -> Result<Json<Value>> {
+    use crate::entities::ai_chat_messages as messages;
+    scope.require("conversations.run")?;
+    check_message("receipt", &client, &[])?;
+    let room = find(&s.db, &scope, id).await?;
+    let actor = i64::from(scope.user.id);
+    let queued = rows::Entity::find()
+        .filter(rows::Column::ConversationId.eq(room.id))
+        .filter(rows::Column::CreatedBy.eq(actor))
+        .filter(rows::Column::ClientId.eq(&client))
+        .one(&s.db)
+        .await?;
+    let accepted = if let Some(row) = queued {
+        Some(row.id)
+    } else if let Some(row) = steers::Entity::find()
+        .filter(steers::Column::ConversationId.eq(room.id))
+        .filter(steers::Column::CreatedBy.eq(actor))
+        .filter(steers::Column::ClientId.eq(&client))
+        .one(&s.db)
+        .await?
+    {
+        Some(row.id)
+    } else if let Some(row) = messages::Entity::find()
+        .filter(messages::Column::ConversationId.eq(room.id))
+        .filter(messages::Column::OwnerId.eq(actor))
+        .filter(messages::Column::Role.eq("user"))
+        .filter(messages::Column::ClientId.eq(&client))
+        .one(&s.db)
+        .await?
+    {
+        Some(row.id)
+    } else {
+        turns::Entity::find()
+            .filter(turns::Column::ConversationId.eq(room.id))
+            .filter(turns::Column::OwnerId.eq(actor))
+            .filter(turns::Column::ClientId.eq(&client))
+            .one(&s.db)
+            .await?
+            .map(|row| row.id)
+    };
+    Ok(Json(
+        json!({ "id": accepted.map(Id::from), "client_id": client }),
+    ))
 }
 
 async fn legacy_pending(conn: &impl ConnectionTrait, id: i64) -> Result<bool> {
@@ -643,6 +696,7 @@ async fn add_steer(
     let now = super::steers::accepted_at(tx, target).await?;
     steers::Entity::insert(
         steers::Model {
+            client_id: None,
             id: steer.into(),
             workspace_id: c.workspace_id,
             conversation_id: c.id,
@@ -685,6 +739,7 @@ async fn enqueue(
         return Err(rejected("conversations.archived"));
     }
     let mut body = Send {
+        draft_version: None,
         client_id: input.client_id,
         prompt: input.prompt,
         attachments: input.attachments,
@@ -782,6 +837,7 @@ async fn enqueue(
     if !direct {
         bump(&tx, c.id).await?;
     }
+    let cleared = drafts::clear(&tx, &scope, id, input.draft_version).await?;
     tx.commit().await?;
     s.wake_conversation(c.id, WakeKind::State).await;
     if row.state == "queued" {
@@ -790,10 +846,9 @@ async fn enqueue(
     let result = previous(&s.db, c.id, &row.client_id)
         .await?
         .unwrap_or_else(|| receipt(&row));
-    Ok(Json(with_result(
-        current_view(&s, &scope, id, true).await?,
-        result,
-    )))
+    let mut view = with_result(current_view(&s, &scope, id, true).await?, result);
+    view["draft_version"] = json!(cleared);
+    Ok(Json(view))
 }
 
 async fn selected(
@@ -1526,6 +1581,74 @@ pub(super) async fn sweep(s: &AppState) -> Result<()> {
 mod tests {
     use super::*;
     use crate::agents::tests::admin;
+
+    #[tokio::test]
+    async fn p4_queue_and_direct_steer_clear_once_when_accepted() {
+        use crate::entities::ai_chat_drafts as drafts_rows;
+        let (_dir, s, id) = fixture().await;
+        crate::hosts::runner::TEST_STEER_HOSTS
+            .lock()
+            .unwrap()
+            .insert(1.into());
+        let turn = already_running(&s, id).await;
+        let _ = run::claim(&s, turn).await.unwrap().unwrap();
+
+        let save = |version, text| {
+            drafts::save(
+                State(s.clone()),
+                admin(1),
+                path(id),
+                payload(json!({"version":version,"body":{"prompt":text}})),
+            )
+        };
+        let read = || drafts_rows::Entity::find_by_id((i64::from(id), 1)).one(&s.db);
+        let enqueue_version = |version| {
+            enqueue(
+                State(s.clone()),
+                admin(1),
+                path(id),
+                payload(json!({"client_id":"p4-queue","prompt":"queued","draft_version":version})),
+            )
+        };
+        let steer_version = |version| {
+            super::super::steers::create(
+                State(s.clone()),
+                admin(1),
+                Path(("1".into(), id, turn)),
+                payload(json!({"client_id":"p4-steer","text":"steered","draft_version":version})),
+            )
+        };
+
+        save(0, "queued").await.unwrap();
+        let lookup = |client: &str| {
+            send_receipt(
+                State(s.clone()),
+                admin(1),
+                Path(("1".into(), id, client.to_owned())),
+            )
+        };
+        assert_eq!(lookup("p4-queue").await.unwrap().0["id"], Value::Null);
+        let Json(first) = enqueue_version(1).await.unwrap();
+        assert_eq!(
+            lookup("p4-queue").await.unwrap().0["id"],
+            first["result"]["id"]
+        );
+        assert_eq!(first["draft_version"], 2);
+        save(2, "steered").await.unwrap();
+        let Json(retry) = enqueue_version(3).await.unwrap();
+        assert_eq!(first["result"]["id"], retry["result"]["id"]);
+        assert_eq!(read().await.unwrap().unwrap().version, 3);
+
+        let (_, Json(steered)) = steer_version(3).await.unwrap();
+        assert_eq!(steered["state"], "pending");
+        assert_eq!(steered["draft_version"], 4);
+        assert_eq!(lookup("p4-steer").await.unwrap().0["id"], steered["id"]);
+        assert_eq!(read().await.unwrap().unwrap().body, "{}");
+        save(4, "new edit").await.unwrap();
+        let (_, Json(retry)) = steer_version(5).await.unwrap();
+        assert_eq!(steered["id"], retry["id"]);
+        assert_eq!(read().await.unwrap().unwrap().version, 5);
+    }
 
     async fn fixture() -> (tempfile::TempDir, AppState, Id) {
         let (dir, mut s, id) = super::super::tests::seeded().await;

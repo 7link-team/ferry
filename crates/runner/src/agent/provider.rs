@@ -10,8 +10,9 @@ pub(super) const KEY_ENV: &str = "FERRY_PROVIDER_API_KEY";
 const PROVIDER_ID: &str = "ferry";
 
 /// What a prepared provider adds to the native command.
-#[derive(Default, Debug)]
+#[derive(Default)]
 pub(super) struct Launch {
+    pub output_secrets: Vec<String>,
     pub env: Vec<(String, String)>,
     pub args: Vec<String>,
     /// Model passed through the native protocol; None when the generated
@@ -134,6 +135,13 @@ pub(super) async fn prepare(
     let headers = headers(provider)?;
     let key = provider.api_key.clone();
     let mut launch = Launch::default();
+    launch.output_secrets.push(key.clone());
+    launch.output_secrets.extend(
+        headers
+            .values()
+            .filter_map(Value::as_str)
+            .map(str::to_owned),
+    );
     let mut catalog: Vec<String> = provider.models.clone();
     if !catalog.contains(&model) {
         catalog.insert(0, model.clone());
@@ -436,6 +444,31 @@ mod tests {
             }
         }
         all
+    }
+
+    #[tokio::test]
+    async fn custom_provider_filters_live_and_final_command_output_without_worktrees() {
+        let home = tempfile::tempdir().unwrap();
+        let key = uuid::Uuid::new_v4().simple().to_string();
+        let header = uuid::Uuid::new_v4().simple().to_string();
+        let mut credentials = provider("openai_responses", json!({"headers":{"X-Test":header}}));
+        credentials.api_key = key.clone();
+        let launch = prepare(home.path(), Runtime::Codex, &credentials, Some("m2"))
+            .await
+            .unwrap();
+        let secrets: Vec<_> = launch.output_secrets.iter().map(String::as_str).collect();
+        let mut live = super::super::live_output::LiveOutput::default();
+        live.start("cmd");
+        live.append("cmd", &format!("{}\r\n\n", &key[..8]), &secrets);
+        live.append("cmd", &format!("{} {header}\n", &key[8..]), &secrets);
+        let Some(ferry_protocol::agent::Event::ToolOutputs { items }) = live.flush() else {
+            panic!("expected live command text");
+        };
+        assert_eq!(items[0].text, "\u{2026} \u{2026}\n");
+        assert_eq!(
+            super::super::live_output::final_text(&format!("{key} {header}\n"), &secrets),
+            "\u{2026} \u{2026}\n"
+        );
     }
 
     #[tokio::test]

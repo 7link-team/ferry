@@ -411,6 +411,7 @@ pub(super) async fn answer(
                 &scope,
                 id,
                 Send {
+                    draft_version: None,
                     prompt,
                     client_id,
                     attachments: vec![],

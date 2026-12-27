@@ -562,6 +562,7 @@ async fn blueprint_fixture(base: i64) -> (tempfile::TempDir, AppState) {
             description: Set(String::new()),
             host_key: Set(String::new()),
             runner_key_hash: Set(String::new()),
+            terminal_fence: Set(0),
             enroll_token: Set(String::new()),
             enroll_token_hash: Set(String::new()),
             seen_at: Set(0),

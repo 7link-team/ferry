@@ -1,3 +1,4 @@
+import { validOutputItem } from "./step-output-feed";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { commonText } from "../../shared/i18n/i18n";
@@ -181,6 +182,15 @@ export function ExecutionRows({ index, view, events, endpoint, openState, stream
   const content = useId();
   const desktop = useDesktopPreview();
   const { inputs, outputs } = useMemo(() => eventDetails(events), [events]);
+  const liveCommands = useMemo(() => {
+    const ids = new Set<string>();
+    for (const { event } of events) {
+      if (event.type === "tool" && event.state === "running" && event.name === "commandExecution"
+        && event.item_id && validOutputItem(event.item_id)) ids.add(event.item_id);
+      if (ids.size === 8) break;
+    }
+    return ids;
+  }, [events]);
   const turn = index.root.slice("turn:".length);
   const node = view.node_id;
   const remember = (id: string) => [turn, node, id] as const;
@@ -220,7 +230,7 @@ export function ExecutionRows({ index, view, events, endpoint, openState, stream
     const output = data?.output ?? (data?.type === "platform_result" && result !== undefined
       ? { text: JSON.stringify(result, null, 2), truncated: false } : undefined);
     return <div key={id} id={target === id ? content + "-target" : undefined} data-execution-step={card ? id : undefined} data-timeline-entry={card ? "approval" : "step"} className="min-w-0">
-      {card || <StepRow id={id} step={step} endpoint={endpoint} input={inputs.get(id)} output={output}
+      {card || <StepRow id={id} turn={turn} liveEligible={liveCommands.has(id.slice(2))} step={step} endpoint={endpoint} input={inputs.get(id)} output={output}
         open={open} preview={preview} onOpen={next => openState.set(remember(id), next)} onInteraction={onInteraction}
         current={current} childDetail={childDetail} openNode={onOpenNode} />}
     </div>;

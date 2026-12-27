@@ -8,6 +8,7 @@ import {
   Pencil,
   Plus,
   Search,
+  Terminal as TerminalIcon,
   Users,
 } from "lucide-react";
 import { Dialog } from "radix-ui";
@@ -29,9 +30,13 @@ import {
   type ConversationSnapshot,
 } from "../../features/conversations/Conversation";
 import { conversationText as t } from "../../features/conversations/resource-config";
+import { draftKey, forgetDrafts } from "../../features/conversations/draft-storage";
+import { useConversationDraft } from "../../features/conversations/use-draft";
+import { forgetPlaces } from "../../features/conversations/reading-place";
 import { InlineAlert } from "../../shared/ui/inline-alert";
 import { usePhone } from "../../shared/ui/use-phone";
 import { SharedConversation, type Share } from "../../features/conversations/SharedChannels";
+import { NewTerminalConversation, TerminalConversation, terminalCapability } from "../../features/conversations/TerminalConversation";
 
 interface Summary {
   id: string;
@@ -54,14 +59,16 @@ function previewTime(at: number) {
     ? date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
     : date.toLocaleDateString(undefined, { month: "numeric", day: "numeric" });
 }
-/** Owned by the authenticated shell; never persisted to browser storage. */
+/** Navigation and display state owned by the authenticated shell. */
 export interface ConversationsSession {
   list?: { rows: Summary[]; total: number; query: string; pages: number } | undefined;
   selected?: string | undefined;
+  selectedTerminal?: boolean | undefined;
   snapshot?: ConversationSnapshot | undefined;
   drafts: Map<string, ConversationDraft>;
 }
 export function ConversationsWorkspace({
+  account,
   workspace,
   permissions,
   form,
@@ -69,6 +76,7 @@ export function ConversationsWorkspace({
   inboxBadge,
   appActions,
 }: {
+  account?: string;
   workspace: string;
   permissions: Set<string>;
   form: FormConfig<AnyRow> | undefined;
@@ -101,16 +109,71 @@ export function ConversationsWorkspace({
     setActivePending(previous => previous?.id === id && previous.count === count ? previous : { id, count });
   }, []);
   const readable = permissions.has("conversations.read");
+  const terminalReadable = readable && permissions.has("hosts.terminal");
+  const terminalWritable = terminalReadable && ["conversations.run", "ai-agents.read", "ai-agents.use"]
+    .every(permission => permissions.has(permission));
+  const [terminalCheck, setTerminalCheck] = useState<{ workspace: string; allowed: boolean }>();
+  const [newTerminal, setNewTerminal] = useState(false);
+  const [terminalSidebar, setTerminalSidebar] = useState(false);
+  useEffect(() => {
+    setTerminalCheck(undefined);
+    if (!terminalReadable) return;
+    const controller = new AbortController();
+    void terminalCapability(workspace, controller.signal).then(value => {
+      if (!controller.signal.aborted) setTerminalCheck({ workspace, allowed: value });
+    });
+    return () => controller.abort();
+  }, [workspace, terminalReadable]);
+  const terminalEnabled = terminalCheck?.workspace === workspace ? terminalCheck.allowed : undefined;
+  const showTerminal = terminalReadable && terminalEnabled === true;
+  const visibleRows = showTerminal ? rows : rows.filter(row => row.kind !== "terminal");
   const editing = route.mode === "new" || route.mode === "edit";
+  useEffect(() => { if (route.mode !== "new") setNewTerminal(false); }, [route.mode]);
   const selected = route.mode === "new" || sharedId ? undefined : route.id ?? (route.mode === "list" && loaded
-    && !phone ? session.selected ?? (!query ? rows[0]?.id : undefined) : undefined);
+    && !phone ? (!session.selectedTerminal || showTerminal ? session.selected : undefined)
+      ?? (!query ? visibleRows[0]?.id : undefined) : undefined);
+  const selectedTerminal = route.terminal ?? (visibleRows.some(row => row.id === selected && row.kind === "terminal") ||
+    (session.selected === selected && session.selectedTerminal === true));
   const drafts = useRef(session.drafts);
+  const draftPanel = useRef<HTMLDivElement>(null);
+  // A terminal conversation has its own composer and no stored draft.
+  const key = account && selected && !selectedTerminal && readable && !denied ? draftKey(account, workspace, selected) : undefined;
+  const draftSync = useConversationDraft(key, `${base(workspace, "conversations")}/${selected ?? ""}`, session.drafts, selected);
+  const other = draftSync.conflict?.body;
+  const draftNotice = key && (draftSync.conflict || draftSync.failed && draftSync.dirty || draftSync.removed) ? (
+    <div ref={draftPanel} data-draft-notice className="space-y-2 rounded-lg border p-2 text-sm [overflow-wrap:anywhere]">
+      <p role="status">
+        {t(draftSync.conflict ? "draftConflict" : draftSync.failed && draftSync.dirty ? "draftUnsynced" : "draftReferencesRemoved")}
+      </p>
+      {other && <>
+        <blockquote data-other-draft className="line-clamp-3 whitespace-pre-wrap border-l-2 pl-2 text-muted-foreground">
+          {[other.prompt.trim(), ...other.attachments.map(file => file.name)].filter(Boolean).join("\n") || t("draftOtherReferences")}
+        </blockquote>
+        <div className="flex flex-wrap gap-2 [&>button]:min-h-11 [&>button]:whitespace-normal">
+          <Button type="button" variant="outline" onClick={() => draftSync.choose("local")}>{t("draftKeepLocal")}</Button>
+          <Button type="button" variant="outline" onClick={() => draftSync.choose("remote")}>{t("draftUseRemote")}</Button>
+          <Button type="button" variant="outline" onClick={() => {
+            // Neither may be right: put both into the composer for the person to write what they want.
+            const field = draftPanel.current?.parentElement?.querySelector("textarea");
+            draftSync.choose("both");
+            requestAnimationFrame(() => {
+              field?.focus();
+              field?.setSelectionRange(field.value.length, field.value.length);
+            });
+          }}>{t("draftCombine")}</Button>
+        </div>
+      </>}
+    </div>
+  ) : undefined;
   const saveSnapshot = useCallback((snapshot: ConversationSnapshot | undefined) => {
     session.snapshot = snapshot;
   }, [session]);
   useEffect(() => {
-    if (selected) session.selected = selected;
-  }, [selected, session]);
+    if (selected) {
+      session.selected = selected;
+      session.selectedTerminal = selectedTerminal;
+    }
+  }, [selected, selectedTerminal, session]);
   const saveDraft = useCallback(
     (draft: ConversationDraft) => {
       if (selected) drafts.current.set(selected, draft);
@@ -130,7 +193,9 @@ export function ConversationsWorkspace({
       session.list = undefined;
       session.snapshot = undefined;
       session.selected = undefined;
+      session.selectedTerminal = undefined;
       session.drafts.clear();
+      if (account) forgetDrafts(account, workspace);
       return;
     }
     let controller = new AbortController();
@@ -157,7 +222,7 @@ export function ConversationsWorkspace({
             listResource<Summary>(
               workspace,
               "conversations",
-              { page: index + 1, page_size: 50, q: query, sort: "-updated_at" },
+              { page: index + 1, page_size: 50, q: query, sort: "-updated_at", terminal_v: showTerminal ? 1 : undefined },
               controller.signal,
             ),
           ),
@@ -171,6 +236,10 @@ export function ConversationsWorkspace({
           ).values(),
         ];
         const total = results[0]?.total ?? 0;
+        if (account && !query && rows.length === total) {
+          const available = new Set(rows.map(row => row.id));
+          forgetPlaces(([a, w, c]) => a === account && w === workspace && !available.has(c));
+        }
         session.list = { rows, total, query, pages };
         setRows(rows);
         setTotal(total);
@@ -186,7 +255,9 @@ export function ConversationsWorkspace({
           session.list = undefined;
           session.snapshot = undefined;
           session.selected = undefined;
+          session.selectedTerminal = undefined;
           session.drafts.clear();
+          if (account) forgetDrafts(account, workspace);
         }
         setError(errorText(cause));
         setLoaded(true);
@@ -208,7 +279,7 @@ export function ConversationsWorkspace({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [workspace, readable, query, pages, revision, session, sharedEndpoint]);
+  }, [workspace, readable, query, pages, revision, session, sharedEndpoint, account, showTerminal]);
   useEffect(() => {
     if (route.mode === "list" && loaded && !error && selected)
       navigate(
@@ -218,27 +289,31 @@ export function ConversationsWorkspace({
           item: "conversations",
           mode: "view",
           id: selected,
+          terminal: selectedTerminal,
         },
         {},
         { replace: true },
       );
-  }, [workspace, route.mode, loaded, rows, query, error, selected]);
-  const go = (id: string | undefined, mode: "new" | "view" | "edit" | "list") =>
+  }, [workspace, route.mode, loaded, rows, query, error, selected, selectedTerminal]);
+  const go = (id: string | undefined, mode: "new" | "view" | "edit" | "list", terminal = false) => {
+    setTerminalSidebar(false);
     navigate(
       {
         workspace,
         group: "conversations",
         item: "conversations",
         mode,
+        terminal,
         ...(id ? { id } : {}),
       },
       {},
     );
-  const closeForm = () => go(selected, selected ? "view" : "list");
+  };
+  const closeForm = () => go(selected, selected ? "view" : "list", selectedTerminal);
   const sharedRoute = { workspace, group: "conversations", item: "conversations", mode: "list" } as const;
   const sharedRows = (shared?.items ?? []).filter(item => item.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   const entries = [
-    ...rows.map(row => ({ type: "local" as const, row, at: row.updated_at ?? row.last_message?.created_at ?? 0 })),
+    ...visibleRows.map(row => ({ type: "local" as const, row, at: row.updated_at ?? row.last_message?.created_at ?? 0 })),
     ...sharedRows.map(row => ({ type: "shared" as const, row, at: row.updated_at ?? 0 })),
   ].sort((a, b) => b.at - a.at);
   const rowClass = (active: boolean) => cn(
@@ -294,7 +369,7 @@ export function ConversationsWorkspace({
         {(readable && !denied ? entries : []).map(entry => {
           if (entry.type === "shared") {
             const row = entry.row;
-            return <a key={`shared/${row.id}`} href={href(sharedRoute, { shared: row.id })}
+            return <a key={`shared/${row.id}`} href={href(sharedRoute, { shared: row.id })} onClick={() => setTerminalSidebar(false)}
               aria-current={sharedId === row.id ? "page" : undefined} className={rowClass(sharedId === row.id)} title={row.title}>
               <span aria-hidden className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-current/10"><Network className="size-5" /></span>
               <span className="min-w-0 flex-1">
@@ -317,6 +392,7 @@ export function ConversationsWorkspace({
                 item: "conversations",
                 mode: "view",
                 id: row.id,
+                terminal: row.kind === "terminal",
               },
               {},
             )}
@@ -330,7 +406,7 @@ export function ConversationsWorkspace({
               )
                 return;
               event.preventDefault();
-              go(row.id, "view");
+              go(row.id, "view", row.kind === "terminal");
             }}
             aria-current={selected === row.id ? "page" : undefined}
             className={rowClass(selected === row.id)}
@@ -340,7 +416,9 @@ export function ConversationsWorkspace({
               aria-hidden
               className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-current/10"
             >
-              {row.kind === "group" ? (
+              {row.kind === "terminal" ? (
+                <TerminalIcon className="size-5" />
+              ) : row.kind === "group" ? (
                 <Users className="size-5" />
               ) : (
                 <Bot className="size-5" />
@@ -355,7 +433,7 @@ export function ConversationsWorkspace({
                 <span data-conversation-preview className="truncate">
                   {row.last_message
                     ? `${row.kind === "group" && row.last_message.sender_name ? `${row.last_message.sender_name}: ` : ""}${row.last_message.text}`
-                    : row.kind === "group" ? t("group") : row.agent_name}
+                    : row.kind === "terminal" ? t("terminalView") : row.kind === "group" ? t("group") : row.agent_name}
                 </span>
                 {row.state !== "active" && (
                   <span className="shrink-0">{t(row.state)}</span>
@@ -408,9 +486,25 @@ export function ConversationsWorkspace({
       <ArrowLeft />
     </Button>
   );
+  const terminalNavigation = <Dialog.Root open={terminalSidebar} onOpenChange={setTerminalSidebar}>
+      <Dialog.Trigger asChild>
+        <Button className="size-11 shrink-0" variant="ghost" size="icon"
+          aria-label={t("conversationList")}><ArrowLeft /></Button>
+      </Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/40" />
+        <Dialog.Content aria-describedby={undefined}
+          className="fixed inset-y-0 left-0 z-50 flex w-[min(20rem,100vw)] flex-col bg-sidebar text-sidebar-foreground">
+          <Dialog.Title className="sr-only">{t("conversationList")}</Dialog.Title>
+          {sidebar}
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>;
   return (
-    <div className="grid min-h-0 min-w-0 grid-cols-1 md:grid-cols-[260px_minmax(0,1fr)] [&_.conversation-feed]:basis-0 [&_.conversation-feed]:overscroll-y-auto">
-      <aside className="hidden min-h-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground md:flex">
+    <div className={cn("grid min-h-0 min-w-0 grid-cols-1 [&_.conversation-feed]:basis-0 [&_.conversation-feed]:overscroll-y-auto",
+      selectedTerminal ? "min-[1200px]:grid-cols-[260px_minmax(0,1fr)]" : "md:grid-cols-[260px_minmax(0,1fr)]")}>
+      <aside className={cn("hidden min-h-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground",
+        selectedTerminal ? "min-[1200px]:flex" : "md:flex")}>
         {sidebar}
       </aside>
       <main className="relative flex min-h-0 min-w-0 flex-col">
@@ -422,15 +516,25 @@ export function ConversationsWorkspace({
             share={shared?.items.find(item => item.id === sharedId)} unavailable={!!shared && !shared.error} error={shared?.error}
             manage={permissions.has("members.update")} canSend={permissions.has("conversations.run")}
             navigationAction={backToList} appActions={appActions} onChanged={refreshAfterRead} />
+        ) : selected && selectedTerminal ? (
+          showTerminal ? <TerminalConversation
+            key={`${workspace}/terminal/${selected}`} workspace={workspace} id={selected}
+            writable={terminalWritable} navigationAction={terminalNavigation} appActions={appActions}
+          /> : <div className="flex items-center gap-2 p-2">{terminalNavigation}
+            {terminalReadable && terminalEnabled === undefined ? <LoadingSkeleton variant="form" /> : <InlineAlert>{t("terminalUnavailable")}</InlineAlert>}
+          </div>
         ) : selected ? (
           <Conversation
             key={`${workspace}/${selected}`}
+            account={account}
             workspace={workspace}
             id={selected}
             permissions={permissions}
             navigationAction={backToList}
             appActions={appActions}
             initialDraft={drafts.current.get(selected)}
+            draftSync={key ? draftSync : undefined}
+            draftNotice={draftNotice}
             initialSnapshot={session.snapshot}
             onSnapshotChange={saveSnapshot}
             onRead={refreshAfterRead}
@@ -438,6 +542,7 @@ export function ConversationsWorkspace({
             onPendingChange={updatePending}
             onOpenConversation={id => { setRevision(value => value + 1); go(id, "view"); }}
             onDeleted={() => {
+              draftSync.revoke();
               drafts.current.delete(selected);
               session.snapshot = undefined;
               session.selected = undefined;
@@ -502,7 +607,20 @@ export function ConversationsWorkspace({
             <Dialog.Title className="mb-4 text-lg font-medium">
               {t(route.mode === "new" ? "newConversation" : "editConversation")}
             </Dialog.Title>
-            {form && (
+            {route.mode === "new" && showTerminal && terminalWritable && permissions.has("conversations.create") && (
+              <div className="mb-3 flex flex-wrap gap-2" role="group" aria-label={t("terminalSwitch")}>
+                <Button type="button" aria-pressed={!newTerminal} variant={!newTerminal ? "default" : "outline"} className="min-h-11"
+                  onClick={() => setNewTerminal(false)}>{t("terminalChat")}</Button>
+                <Button type="button" aria-pressed={newTerminal} variant={newTerminal ? "default" : "outline"} className="min-h-11"
+                  onClick={() => setNewTerminal(true)}>{t("terminalView")}</Button>
+              </div>
+            )}
+            {route.mode === "new" && showTerminal && terminalWritable && newTerminal ?
+              <NewTerminalConversation workspace={workspace} cancel={closeForm} saved={id => {
+                setRevision(value => value + 1);
+                go(id, "view", true);
+              }} />
+            : form && (
               <ResourceForm
                 key={`${route.mode}/${route.id ?? "new"}`}
                 config={form}

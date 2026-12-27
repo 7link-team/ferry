@@ -12,6 +12,7 @@ export const PARTS = new Set(['pipelines/test-actions-execution.py', 'pipelines/
 /** Systems a script can run on, when the thing under test exists only there. */
 export const SYSTEMS = {
   'agents/test-result-review-diff.mjs': ['linux'],
+  'terminal-conversation/measure-send.mjs': ['win32'],
   'pipelines/test-actions-windows.py': ['win32'],
   'repositories/test-contribution-actions-windows.py': ['win32'],
   'hosts/test-runner-download.ps1': ['win32'],
@@ -45,10 +46,15 @@ const account = 'uses the signed-in Claude Code on this computer';
 const edits = 'temporarily edits source files; run alone';
 const given = 'needs arguments or prepared files, see its header';
 export const BY_NAME = {
+  'terminal-conversation/measure-send.mjs': 'requires a Windows terminal test build and a signed-in Claude',
+  'terminal-conversation/test-terminal-conversation-ui.mjs': 'browser acceptance with stubbed terminal traffic at 1440, 900, 390 and 320 pixels',
   'agents/test-conversation-backpressure.mjs': 'requires an isolated machine for RSS and latency measurement',
   'agents/test-conversation-compat.mjs': given,
   'agents/test-conversation-load.mjs': 'requires an isolated machine for SQLite load measurement',
+  'agents/test-conversation-drafts-ui.mjs': 'two-browser P4 draft acceptance against a real server',
+  'agents/test-live-output-ui.mjs': 'real server and Runner, 60 seconds of high-throughput command output',
   'agents/test-conversation-queue-ui.mjs': 'browser acceptance with independent Q7, Q14, Q16, Q18 and Q20 parts',
+  'agents/test-conversation-continuity-ui.mjs': 'A17 browser acceptance for reading position, stream following and responsive layouts',
   'agents/test-execution-view-ui.mjs': 'browser acceptance with independent V2, V3, V5 and V7 parts',
   'agents/test-result-review-diff-ui.mjs': 'responsive review acceptance against the built web interface',
   'account/test-account-otp.mjs': outdated,

@@ -46,3 +46,25 @@ pub(super) async fn scratch_db() -> Scratch {
         .expect("migrations apply");
     Scratch { db, path }
 }
+
+/// The row that `lock_workspace` needs.
+pub(crate) async fn insert_workspace(db: &sea_orm::DatabaseConnection, id: i64) {
+    use crate::entities::workspaces;
+    use sea_orm::{EntityTrait, Set};
+    workspaces::Entity::insert(workspaces::ActiveModel {
+        avatar: Set(None),
+        timezone: Set(None),
+        id: Set(id),
+        slug: Set(format!("w{id}")),
+        name: Set(format!("Workspace {id}")),
+        owner_id: Set(1),
+        join_code: Set(format!("join{id}")),
+        pipeline_run_number: Set(0),
+        workflow_execution_number: Set(0),
+        created_at: Set(0),
+        updated_at: Set(0),
+    })
+    .exec(db)
+    .await
+    .unwrap();
+}

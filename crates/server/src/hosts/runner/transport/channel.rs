@@ -3,7 +3,7 @@ use super::*;
 
 mod agent_reconnect;
 
-struct PendingSession(String);
+pub(super) struct PendingSession(pub(super) String);
 
 impl Drop for PendingSession {
     fn drop(&mut self) {
@@ -94,6 +94,9 @@ pub(crate) async fn cluster_open(
     fence: Option<&str>,
     require_recycle: bool,
 ) -> Result<()> {
+    if kind == wire::SessionKind::TerminalConversation {
+        return Err(crate::cluster::unavailable());
+    }
     let registration = live().get(host).cloned().ok_or_else(|| {
         crate::cluster::diagnostic("websocket", "open", "registration_missing");
         crate::cluster::unavailable()
@@ -297,14 +300,17 @@ impl RunnerChannel {
     ) -> Result<Socket> {
         self.checked_session_with_background_support(kind, installation)
             .await
-            .map(|(socket, _)| socket)
+            .map(|(socket, _, _)| socket)
     }
 
     async fn checked_session_with_background_support(
         &self,
         kind: wire::SessionKind,
         installation: Option<&str>,
-    ) -> Result<(Socket, bool)> {
+    ) -> Result<(Socket, bool, bool)> {
+        if kind == wire::SessionKind::TerminalConversation {
+            return Err(crate::cluster::unavailable());
+        }
         if !self._lease.valid() {
             crate::cluster::diagnostic("reservation", "open", "lease_invalid");
             return Err(crate::cluster::unavailable());
@@ -398,7 +404,11 @@ impl RunnerChannel {
                 socket,
                 owner
                     .info
+                    .as_ref()
                     .is_some_and(|info| info.supports_claude_background),
+                owner
+                    .info
+                    .is_some_and(|info| info.supports_agent_live_output),
             ));
         }
         let registration = live()
@@ -443,6 +453,7 @@ impl RunnerChannel {
         pending().insert(
             id.clone(),
             Pending {
+                terminal: false,
                 host_id: self.host_id.clone(),
                 socket,
             },
@@ -465,7 +476,11 @@ impl RunnerChannel {
                 if installation.is_some() {
                     self.check_local(&registration, kind, installation).await?;
                 }
-                Ok((socket, registration.supports_claude_background))
+                Ok((
+                    socket,
+                    registration.supports_claude_background,
+                    registration.supports_agent_live_output,
+                ))
             }
             Ok(Ok(Err(error))) => {
                 crate::cluster::diagnostic("websocket", "wait", "session_rejected");
@@ -558,7 +573,7 @@ impl HostChannel for RunnerChannel {
                 .recoverable_agent(request, events, inputs, cancel)
                 .await;
         }
-        let (mut socket, supports_claude_background) = channel
+        let (mut socket, supports_claude_background, supports_agent_live_output) = channel
             .checked_session_with_background_support(
                 wire::SessionKind::Agent,
                 request
@@ -567,6 +582,7 @@ impl HostChannel for RunnerChannel {
                     .map(|e| e.installation_id.as_str()),
             )
             .await?;
+        negotiate_live_output(&mut request, supports_agent_live_output);
         if !supports_claude_background {
             request.claude_background = None;
         }
@@ -1081,6 +1097,7 @@ mod tests {
         live().insert(
             host.clone(),
             Arc::new(Live {
+                terminal: Default::default(),
                 owner: None,
                 owner_revision: Default::default(),
                 key_hash: String::new(),
@@ -1103,6 +1120,7 @@ mod tests {
                 supports_agent_steer: false,
                 supports_native_questions: false,
                 supports_claude_background: false,
+                supports_agent_live_output: false,
                 supports_agent_worktree: false,
                 supports_agent_worktree_recycle: false,
                 supports_agent_worktree_evidence: false,
@@ -1237,6 +1255,7 @@ mod tests {
         let (control, mut commands) = mpsc::channel(2);
         let (disconnect, _rx) = watch::channel(false);
         let mut reg = Live {
+            terminal: Default::default(),
             owner: None,
             owner_revision: Default::default(),
             key_hash: secret(),
@@ -1254,6 +1273,7 @@ mod tests {
             supports_agent_steer: false,
             supports_native_questions: false,
             supports_claude_background: false,
+            supports_agent_live_output: false,
             supports_agent_reconnect: true,
             supports_native_sessions: false,
             supports_agent_worktree: true,
@@ -1372,6 +1392,7 @@ mod tests {
         live().insert(
             host_id.into(),
             Arc::new(Live {
+                terminal: Default::default(),
                 owner: None,
                 owner_revision: Default::default(),
                 key_hash: String::new(),
@@ -1394,6 +1415,7 @@ mod tests {
                 supports_agent_steer: false,
                 supports_native_questions: false,
                 supports_claude_background: false,
+                supports_agent_live_output: false,
                 supports_agent_worktree: false,
                 supports_agent_worktree_recycle: false,
                 supports_agent_worktree_evidence: false,
@@ -1740,4 +1762,40 @@ pub(crate) async fn worktree_channel(
     };
     connection.current().await?;
     Ok(connection)
+}
+
+/// The session may have moved to a different Runner since admission.
+fn negotiate_live_output(request: &mut ferry_protocol::agent::Request, supported: bool) {
+    if supported || !request.live_output {
+        return;
+    }
+    request.live_output = false;
+    request.live_output_secrets.clear();
+    if request.execution.is_some() {
+        let fingerprint = ferry_protocol::worktree::agent_fingerprint(request);
+        if let Some(execution) = &mut request.execution {
+            execution.fingerprint = fingerprint;
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn e3_old_runner_does_not_receive_new_request_fields() {
+    let old = serde_json::json!({
+        "runtime": "codex", "binding": null, "prompt": "test", "cwd": "", "model": null,
+        "native_session_id": null, "permission": "on_request", "timeout_seconds": 0
+    });
+    let request: ferry_protocol::agent::Request = serde_json::from_value(old).unwrap();
+    assert!(!request.live_output);
+    let mut upgraded = request.clone();
+    upgraded.live_output = true;
+    upgraded.live_output_secrets.0.push("/private".into());
+    negotiate_live_output(&mut upgraded, true);
+    assert!(upgraded.live_output);
+    negotiate_live_output(&mut upgraded, false);
+    assert_eq!(
+        serde_json::to_value(upgraded).unwrap(),
+        serde_json::to_value(request).unwrap()
+    );
 }

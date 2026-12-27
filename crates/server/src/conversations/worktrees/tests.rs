@@ -345,6 +345,7 @@ pub(crate) async fn reply_and_finish_review(s: &AppState, turn: Id, replies: Val
         &owner,
         Event::Session {
             native_session_id: "review-test".into(),
+            live_output: false,
         },
     )
     .await

@@ -143,6 +143,7 @@ async fn p1_commit_question_answers() {
             &row,
             &owner,
             Event::Session {
+                live_output: false,
                 native_session_id: "question".into(),
             },
         )
@@ -581,6 +582,7 @@ async fn persisted_chat_is_independent_of_execution_logs_and_final_text_replaces
     let (row, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
     for event in [
         Event::Session {
+            live_output: false,
             native_session_id: "native".into(),
         },
         Event::Text {
@@ -794,6 +796,7 @@ async fn legacy_private_chat_backfill_is_lossless_and_idempotent() {
     let (row, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
     for event in [
         Event::Session {
+            live_output: false,
             native_session_id: "legacy-native".into(),
         },
         Event::Text {
@@ -1043,6 +1046,7 @@ async fn groups_require_membership_only_mentioned_agents_reply_with_separate_nat
         &first,
         &lease,
         Event::Session {
+            live_output: false,
             native_session_id: "agent-one-history".into(),
         },
     )
@@ -1089,6 +1093,7 @@ async fn groups_require_membership_only_mentioned_agents_reply_with_separate_nat
         &second_turn,
         &second_lease,
         Event::Session {
+            live_output: false,
             native_session_id: "agent-two-history".into(),
         },
     )
@@ -1334,6 +1339,7 @@ pub(super) async fn sent(s: &AppState, id: Id, client: &str) -> Id {
         admin(1),
         Path(("1".into(), id)),
         Json(Send {
+            draft_version: None,
             reply_to: None,
             prompt: "hello".into(),
             client_id: client.into(),
@@ -1481,6 +1487,7 @@ async fn disabled_agent_blocks_new_admission_but_preserves_running_approval_and_
             admin(1),
             Path(("1".into(), id)),
             Json(Send {
+                draft_version: None,
                 reply_to: None,
                 prompt: "blocked".into(),
                 client_id: "new".into(),
@@ -1545,6 +1552,7 @@ async fn messages_are_idempotent_frozen_and_serialized_without_duplicate_runs() 
             admin(1),
             Path(("1".into(), id)),
             Json(Send {
+                draft_version: None,
                 reply_to: None,
                 prompt: "next".into(),
                 client_id: "request-2".into(),
@@ -1574,6 +1582,7 @@ async fn messages_are_idempotent_frozen_and_serialized_without_duplicate_runs() 
         "Original instructions"
     );
     let mut bad = Send {
+        draft_version: None,
         reply_to: None,
         prompt: "hello".into(),
         client_id: "request-3".into(),
@@ -1596,6 +1605,7 @@ async fn messages_are_idempotent_frozen_and_serialized_without_duplicate_runs() 
         StatusCode::BAD_REQUEST
     );
     bad = Send {
+        draft_version: None,
         reply_to: None,
         prompt: "x".repeat(49 * 1024),
         client_id: "request-4".into(),
@@ -1689,6 +1699,7 @@ async fn p1_commit_decisions_persist_once_and_only_native_receipt_marks_them_sen
         &row,
         &owner,
         Event::Session {
+            live_output: false,
             native_session_id: "native-a".into(),
         },
     )
@@ -1873,6 +1884,7 @@ async fn expired_worker_cannot_write_and_recovery_never_replays_unknown_side_eff
             admin(1),
             Path(("1".into(), id)),
             Json(Send {
+                draft_version: None,
                 reply_to: None,
                 prompt: "do not replay".into(),
                 client_id: "retry".into(),
@@ -1977,6 +1989,7 @@ async fn recovered_context_contains_only_completed_same_room_messages_and_is_bou
         &row,
         &owner,
         Event::Session {
+            live_output: false,
             native_session_id: "original-native".into(),
         },
     )
@@ -2327,6 +2340,7 @@ async fn an_approval_left_undecided_when_its_turn_ends_stays_pending_until_resol
     let (row, _, owner) = run::claim(&s, turn).await.unwrap().unwrap();
     for event in [
         Event::Session {
+            live_output: false,
             native_session_id: "native-b".into(),
         },
         Event::Approval {
@@ -2397,6 +2411,7 @@ async fn p1_commit_dismissing_an_ended_approval_clears_pending_without_executing
         &row,
         &owner,
         Event::Session {
+            live_output: false,
             native_session_id: "dismiss-test".into(),
         },
     )
@@ -2514,6 +2529,7 @@ async fn api_context_schema_is_private_and_downgrade_guards_history() {
 async fn message_admission_has_no_hidden_63kib_ceiling_and_honors_resource_policy() {
     let (_dir, s, id) = seeded().await;
     let request = |prompt: String, client_id: &str| Send {
+        draft_version: None,
         reply_to: None,
         prompt,
         client_id: client_id.into(),
@@ -5770,6 +5786,7 @@ async fn a_finished_room_turn_moves_the_work_item_it_was_sent_for() {
         &row,
         &lease,
         Event::Session {
+            live_output: false,
             native_session_id: "work-item-session".into(),
         },
     )

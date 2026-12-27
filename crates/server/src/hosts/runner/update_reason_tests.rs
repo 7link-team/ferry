@@ -19,6 +19,7 @@ async fn add_host(s: &AppState, id: i64, key: &str) {
         description: Set(String::new()),
         host_key: Set(String::new()),
         runner_key_hash: Set(fingerprint(key)),
+        terminal_fence: Set(0),
         enroll_token: Set(String::new()),
         enroll_token_hash: Set(String::new()),
         seen_at: Set(0),
@@ -52,6 +53,7 @@ async fn a_reported_rollback_reason_is_kept_with_the_failed_version() {
             .await
             .unwrap();
     let hello = wire::Hello {
+        terminal_v1: false,
         version: wire::VERSION,
         auth: wire::Auth::Key {
             host_id: "9201".into(),
@@ -75,6 +77,7 @@ async fn a_reported_rollback_reason_is_kept_with_the_failed_version() {
         supports_agent_steer: false,
         supports_native_questions: false,
         supports_claude_background: false,
+        supports_agent_live_output: false,
         supports_agent_worktree: false,
         supports_agent_worktree_recycle: false,
         supports_agent_worktree_evidence: false,

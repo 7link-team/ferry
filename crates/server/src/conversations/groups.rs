@@ -570,6 +570,8 @@ pub(super) async fn finish(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct MessageBody {
+    #[serde(default)]
+    draft_version: Option<i64>,
     prompt: String,
     client_id: String,
     #[serde(default)]
@@ -628,15 +630,18 @@ pub(super) async fn send_from(
     body.mentions.sort();
     body.mentions.dedup();
     let tx = crate::variables::transaction(&s, scope.workspace_id).await?;
+    let draft_version = body.draft_version;
     let sent = send_in(&s, &tx, &scope, id, body, origin).await?;
+    let mut cleared = None;
     let status = if sent.created {
+        cleared = drafts::clear(&tx, &scope, id, draft_version).await?;
         tx.commit().await?;
         s.wake_conversation(id.into(), WakeKind::State).await;
         StatusCode::ACCEPTED
     } else {
         StatusCode::OK
     };
-    Ok((status, Json(json!({"id":sent.message}))))
+    Ok((status, Json(drafts::accepted(sent.message, cleared))))
 }
 
 /// Caller owns the workspace transaction and wakes the conversation after commit.
@@ -831,6 +836,7 @@ pub(crate) async fn post_to_agent(
             scope.clone(),
             Path((scope.workspace_id.to_string(), conversation_id)),
             Json(super::Send {
+                draft_version: None,
                 prompt,
                 client_id,
                 attachments: vec![],
@@ -848,6 +854,7 @@ pub(crate) async fn post_to_agent(
         .await?
         .ok_or_else(ApiError::missing)?;
     let body = MessageBody {
+        draft_version: None,
         prompt,
         client_id,
         attachments: vec![],

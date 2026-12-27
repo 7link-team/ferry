@@ -172,6 +172,7 @@ async fn questions_survive_turn_completion_and_custom_replies_continue_exactly_o
         &row,
         &owner,
         Event::Session {
+            live_output: false,
             native_session_id: "question-session".into(),
         },
     )
@@ -327,6 +328,7 @@ async fn paused_questions_create_no_turn_and_can_resume_with_a_custom_answer() {
         &row,
         &owner,
         Event::Session {
+            live_output: false,
             native_session_id: "pause-session".into(),
         },
     )
@@ -379,6 +381,7 @@ async fn failed_question_continuation_keeps_one_answer_and_retries_without_dupli
         &row,
         &owner,
         Event::Session {
+            live_output: false,
             native_session_id: "retry-question-session".into(),
         },
     )
@@ -453,6 +456,7 @@ async fn abandoning_a_question_stops_the_turn_without_locking_the_conversation()
         &row,
         &owner,
         Event::Session {
+            live_output: false,
             native_session_id: "abandon-question-session".into(),
         },
     )
@@ -533,6 +537,7 @@ async fn parallel_approvals_survive_every_terminal_outcome_and_lease_loss() {
             &row,
             &owner,
             Event::Session {
+                live_output: false,
                 native_session_id: "approval-session".into(),
             },
         )

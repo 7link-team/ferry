@@ -35,6 +35,7 @@ pub use enrollment::{
     connection_command, create_token, fingerprint, reset_connection_command, secret, token_status,
 };
 use enrollment::{enrol, reported_address, verify_key};
+pub(crate) use transport::{TerminalOperation, local_target, terminal_operation};
 pub(crate) use transport::{
     cluster_open, native_channel, recycle_installation, worktree_channel, worktree_installation,
 };
@@ -83,6 +84,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 /// A live control connection. Dropping the last handle closes the sender,
 /// which is how an evicted connection's own loop learns it was replaced.
 struct Live {
+    terminal: transport::TerminalPeer,
     owner: Option<crate::cluster::Owner>,
     owner_revision: crate::cluster::AtomicOwnershipRevision,
     key_hash: String,
@@ -102,6 +104,7 @@ struct Live {
     supports_agent_steer: bool,
     supports_native_questions: bool,
     supports_claude_background: bool,
+    supports_agent_live_output: bool,
     supports_agent_reconnect: bool,
     supports_agent_worktree: bool,
     supports_agent_worktree_recycle: bool,
@@ -258,6 +261,22 @@ pub(crate) async fn supports_native_questions(s: &crate::state::AppState, host_i
             .flatten()
             .and_then(|owner| owner.info)
             .is_some_and(|info| info.supports_native_questions),
+        None => false,
+    }
+}
+
+pub(crate) async fn supports_agent_live_output(s: &crate::state::AppState, host_id: Id) -> bool {
+    if let Some(registration) = live().get(&host_id.to_string()).cloned() {
+        return registration.supports_agent_live_output;
+    }
+    match &s.cluster {
+        Some(cluster) => cluster
+            .owner(&host_id.to_string())
+            .await
+            .ok()
+            .flatten()
+            .and_then(|owner| owner.info)
+            .is_some_and(|info| info.supports_agent_live_output),
         None => false,
     }
 }

@@ -103,7 +103,7 @@ try {
       await page.locator(`[data-ended-decision="${key}"]`).getByRole('button', { name: 'Abandon this operation' }).click();
       await page.locator(`[data-ended-decision="${key}"]`).waitFor({ state: 'detached' });
     }
-    for (const [key, name] of [['e', 'Allow this request'], ['f', 'Deny this request']]) {
+    for (const [key, name] of [['e', 'Allow'], ['f', 'Deny']]) {
       await page.locator(`[data-pending-decision="${key}"]`).getByRole('button', { name, exact: true }).click();
       await page.locator(`[data-pending-decision="${key}"]`).waitFor({ state: 'detached' });
     }

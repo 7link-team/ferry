@@ -1051,6 +1051,7 @@ mod tests {
             admin(1),
             Path(("1".into(), id)),
             Json(Send {
+                draft_version: None,
                 prompt: "reply".into(),
                 client_id: "reply".into(),
                 attachments: vec![],

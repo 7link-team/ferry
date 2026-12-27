@@ -18,6 +18,7 @@ const CHUNK: usize = 64 * 1024;
 use wire::resources::{ResourcePolicy, allows};
 
 mod agent_reconnect;
+pub(crate) mod terminal;
 
 /// How a session notices that its connection is gone although no close ever
 /// arrived. Without this a terminal, or a command that prints nothing, would
@@ -125,6 +126,9 @@ pub async fn run(
     policy: ResourcePolicy,
     shared: bool,
 ) -> anyhow::Result<()> {
+    if kind == wire::SessionKind::TerminalConversation {
+        return terminal::refuse();
+    }
     let mut socket = dial_session(url, &policy, SESSION_DIAL_DELAYS).await?;
     crate::transport::send(&mut socket, &hello).await?;
     let request: wire::Session = crate::transport::next_frame(&mut socket).await?;
@@ -1910,7 +1914,7 @@ setTimeout(()=>process.exit(0),2500);
             execution: None,
             binding: None,
             runtime, cwd: dir.path().to_string_lossy().into_owned(), model: None,
-            native_session_id: None, permission: Permission::OnRequest, timeout_seconds: 120, resource_policy: None, platform_tools: false, provider: None, timezone: None, write_workdir: false, effort: None, native_questions: false, claude_background: None,
+            native_session_id: None, permission: Permission::OnRequest, timeout_seconds: 120, resource_policy: None, platform_tools: false, provider: None, timezone: None, write_workdir: false, effort: None, native_questions: false, claude_background: None, live_output: false, live_output_secrets: Default::default(),
             prompt: if runtime == Runtime::Claude {
                 "Use only the Write tool to create wire-marker.txt containing CANCELLED.".into()
             } else {

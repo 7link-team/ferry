@@ -222,6 +222,9 @@ impl Worker {
             info["boot"] = serde_json::json!(s.scheduler.boot());
             info["cluster_node"] = serde_json::json!(cluster.node);
         }
+        if crate::terminal_conversations::TERMINAL_V1 {
+            info["terminal_v1"] = serde_json::Value::Bool(true);
+        }
         Entity::update_many()
             .col_expr(Column::Info, Expr::value(Some(info.to_string())))
             .filter(Column::WorkerId.eq(self.id))

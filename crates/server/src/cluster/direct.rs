@@ -163,6 +163,8 @@ impl Direct {
             db,
             renewed: Default::default(),
             confirmed: Default::default(),
+            #[cfg(test)]
+            test_terminal: false,
         }))
     }
 

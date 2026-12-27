@@ -136,6 +136,7 @@ fn claude_question_response(
 }
 
 pub(super) struct Protocol {
+    pub(super) live_output: super::live_output::LiveOutput,
     pub(super) mcp_server: Option<Value>,
     request: Request,
     session: Option<String>,
@@ -197,6 +198,7 @@ impl Protocol {
             pending: HashMap::new(),
             streamed: HashMap::new(),
             claude_text: claude_text::TextBlocks::default(),
+            live_output: super::live_output::LiveOutput::default(),
             claude_tasks: claude_background::Tasks::default(),
             claude_waiting: None,
             claude_result: None,
@@ -627,6 +629,7 @@ impl Protocol {
         }
         self.session = Some(id.into());
         Ok(Event::Session {
+            live_output: self.request.live_output,
             native_session_id: id.into(),
         })
     }
@@ -809,10 +812,36 @@ impl Protocol {
         let completed = method == "item/completed";
         let failed = matches!(item["status"].as_str(), Some("failed" | "declined"))
             || item["exitCode"].as_i64().is_some_and(|code| code != 0);
+        if self.request.live_output && kind == "commandExecution" {
+            if completed {
+                self.live_output.finish(id);
+            } else {
+                self.live_output.start(id);
+            }
+        }
         let output = match kind {
             "commandExecution" if completed => {
-                let (text, truncated) =
-                    super::output::clip_output(item["aggregatedOutput"].as_str().unwrap_or(""));
+                let raw = item["aggregatedOutput"].as_str().unwrap_or("");
+                let redacted;
+                let raw = if !self.request.live_output_secrets.is_empty()
+                    || self.request.execution.is_some()
+                {
+                    let mut secrets: Vec<&str> = self
+                        .request
+                        .live_output_secrets
+                        .iter()
+                        .map(String::as_str)
+                        .collect();
+                    if self.request.execution.is_some() {
+                        secrets.extend(self.session.as_deref());
+                        secrets.extend(params["threadId"].as_str());
+                    }
+                    redacted = super::live_output::final_text(raw, &secrets);
+                    &redacted
+                } else {
+                    raw
+                };
+                let (text, truncated) = super::output::clip_output(raw);
                 Some(ToolOutput {
                     text,
                     truncated,
@@ -1010,6 +1039,43 @@ impl Protocol {
             self.codex_credits_depleted = false;
         }
         let child = self.codex_children.get(thread);
+        let turn = match child {
+            Some(child) => child.turn.as_deref(),
+            None => self.turn.as_deref(),
+        };
+
+        if method == "item/commandExecution/outputDelta" && value.get("id").is_none() {
+            let thread_is_current = child.is_some() || self.session.as_deref() == Some(thread);
+            if self.request.live_output
+                && thread_is_current
+                && let (Some(item), Some(native_turn)) =
+                    (params["itemId"].as_str(), params["turnId"].as_str())
+                && !thread.is_empty()
+                && !native_turn.is_empty()
+                && turn == Some(native_turn)
+            {
+                if let Some(delta) = params["delta"].as_str() {
+                    let mut secrets: Vec<&str> = self
+                        .request
+                        .live_output_secrets
+                        .iter()
+                        .map(String::as_str)
+                        .collect();
+                    if self.request.execution.is_some() {
+                        secrets.extend(self.session.as_deref());
+                        secrets.push(thread);
+                    }
+                    self.live_output.append(item, delta, &secrets);
+                } else {
+                    self.live_output.lost_chunk(
+                        item,
+                        self.request.execution.is_some()
+                            || !self.request.live_output_secrets.is_empty(),
+                    );
+                }
+            }
+            return Ok(Step::default());
+        }
         if child.is_none()
             && (method.starts_with("turn/")
                 || method.starts_with("item/")
@@ -1024,10 +1090,6 @@ impl Protocol {
                 "event belongs to a different native session"
             );
         }
-        let turn = match child {
-            Some(child) => child.turn.as_deref(),
-            None => self.turn.as_deref(),
-        };
         if let Some(id) = value.get("id") {
             ensure!(id.is_string() || id.is_i64(), "invalid native request id");
             if !matches!(
@@ -1429,6 +1491,17 @@ impl Protocol {
                             .collect::<Vec<_>>()
                             .join("\n"),
                         _ => String::new(),
+                    };
+                    let secrets: Vec<_> = self
+                        .request
+                        .live_output_secrets
+                        .iter()
+                        .map(String::as_str)
+                        .collect();
+                    let raw = if secrets.is_empty() {
+                        raw
+                    } else {
+                        super::live_output::final_text(&raw, &secrets)
                     };
                     let (text, truncated) = super::output::clip_output(&raw);
                     let (duration_ms, name) = self.finish(id);

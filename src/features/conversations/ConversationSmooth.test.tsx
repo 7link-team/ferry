@@ -145,6 +145,25 @@ it("cancelling the queue keeps the draft and sends nothing", async () => {
   expect(textarea().value).toBe("maybe later");
 });
 
+it("returns to the end when someone reading further up sends a message", async () => {
+  row = conversation("private", [turn("10", "completed")]);
+  await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
+  const feed = host.querySelector(".conversation-feed") as HTMLDivElement;
+  let top = 1500;
+  Object.defineProperties(feed, {
+    scrollHeight: { get: () => 2000 }, clientHeight: { get: () => 500 },
+    scrollTop: { get: () => top, set: (value: number) => { top = value; } },
+  });
+  await act(async () => { feed.dispatchEvent(new Event("scroll")); });
+  top = 100;
+  await act(async () => { feed.dispatchEvent(new Event("scroll")); });
+  await type("my answer");
+  expect(top).toBe(100);
+  await submit();
+  expect(posts).toHaveLength(1);
+  expect(top).toBe(1500);
+});
+
 it("group chats still send immediately while an agent replies", async () => {
   row = conversation("group", [turn("10", "running")]);
   await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
@@ -243,7 +262,7 @@ it.each(["unmount", "lost", "new search"])("cancels pending earlier history on %
   expect(host.querySelector('[data-message-id="30"]')).toBeNull();
 });
 
-it("loads older pages until the feed is filled and keeps the visible message in place", async () => {
+it("loads older pages until the feed is filled and keeps following the end", async () => {
   const watchers = new Map<Element, Set<() => void>>();
   vi.stubGlobal("ResizeObserver", class {
     target?: Element;
@@ -268,18 +287,65 @@ it("loads older pages until the feed is filled and keeps the visible message in 
   Object.defineProperties(feed, {
     clientHeight: { get: () => 201 },
     scrollHeight: { get: () => messages().length * 100 },
+    scrollTop: { get: () => top, set: (next: number) => { top = Math.max(0, Math.min(next, feed.scrollHeight - feed.clientHeight)); } },
   });
+  let top = 0;
   const measure = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
     const top = this === feed ? 0 : messages().indexOf(this) * 100 - feed.scrollTop;
     return { top, bottom: top + 100 } as DOMRect;
   });
   try {
     await act(async () => {
-      [...(watchers.get(feed) ?? [])][0]?.();
+      for (const notify of watchers.get(feed) ?? []) notify();
     });
     expect(messages().map((message) => message.getAttribute("data-message-id"))).toEqual(["20", "30", "40"]);
-    expect(feed.scrollTop).toBe(200);
+    expect(feed.scrollTop).toBe(feed.scrollHeight - feed.clientHeight);
   } finally {
     measure.mockRestore();
+  }
+});
+
+it("loads the first unread before opening a room with no prior read mark", async () => {
+  const first = { ...reply("10", "100", "first unread"), unread: true };
+  row = { ...conversation("private", [], [reply("30", "300", "newest")]), last_read_id: "0", has_earlier: true };
+  historyPages.set("30", { messages: [reply("20", "200", "middle")], turns: [], has_earlier: true });
+  historyPages.set("20", { messages: [first], turns: [], has_earlier: false });
+  await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
+  expect(host.querySelector('[data-message-id="10"]')?.textContent).toContain("first unread");
+  expect((mocked.mock.calls as [string][]).map(([path]) => path).filter(path => path.includes("/earlier?")))
+    .toEqual([expect.stringContaining("before=30"), expect.stringContaining("before=20")]);
+});
+
+it("marks the newest visible message, and a thread reply only once nothing before it is unread", async () => {
+  vi.useFakeTimers();
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const geometry = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    const offscreen = this.dataset.messageId === "20";
+    const top = offscreen ? 200 : 0;
+    return new DOMRect(0, top, 100, 50);
+  });
+  try {
+    row = {
+      ...conversation("group", [], [
+        { ...reply("10", "100", "visible"), unread: true },
+        { ...reply("20", "200", "below"), unread: true },
+        { ...reply("30", "300", "thread reply"), unread: true, thread_id: "5" },
+      ]),
+      threads: [{ id: "5", kind: "pipeline", resource_id: "8", name: "Pipeline", deleted: false,
+        linked: true, latest_run: null }],
+    };
+    const receipts = () => (mocked.mock.calls as [string, RequestInit][])
+      .filter(([path]) => path.endsWith("/read"))
+      .map(([, init]) => JSON.parse(String(init.body)).message_id);
+    await act(async () => root.render(<Conversation workspace="1" id="2" permissions={permissions} />));
+    await act(async () => vi.advanceTimersByTimeAsync(32));
+    expect(receipts()).toEqual(["10"]);
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-room-thread="5"]')!.click());
+    await act(async () => vi.advanceTimersByTimeAsync(32));
+    // Message 20 waits unseen in the conversation: the thread must not mark it.
+    expect(receipts()).toEqual(["10"]);
+  } finally {
+    focus.mockRestore();
+    geometry.mockRestore();
   }
 });

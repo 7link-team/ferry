@@ -552,6 +552,31 @@ pub(super) async fn protected_native(
     session: &str,
     cwd: &str,
 ) -> Result<bool> {
+    if let Ok(id) = uuid::Uuid::parse_str(session) {
+        if crate::terminal_conversations::native_id_claimed(db, id).await? {
+            return Ok(true);
+        }
+    }
+    protected_worktree_native(db, host, session, cwd).await
+}
+
+pub(crate) async fn claimed_terminal_ids<'a>(
+    db: &impl ConnectionTrait,
+    ids: impl IntoIterator<Item = &'a str>,
+) -> Result<std::collections::HashSet<uuid::Uuid>> {
+    let ids = ids
+        .into_iter()
+        .filter_map(|id| uuid::Uuid::parse_str(id).ok())
+        .collect::<Vec<_>>();
+    Ok(crate::terminal_conversations::native_ids_claimed(db, ids).await?)
+}
+
+pub(super) async fn protected_worktree_native(
+    db: &impl ConnectionTrait,
+    host: &hosts::Model,
+    session: &str,
+    cwd: &str,
+) -> Result<bool> {
     // Independent registrations (even in different workspaces) may
     // resolve to the same CLI home. This search only ever returns a veto.
     let trees = trees::Entity::find().all(db).await?;
@@ -594,6 +619,38 @@ pub(super) async fn protected_native(
                 if cwd == root || cwd.starts_with(&format!("{root}/")) {
                     return Ok(true);
                 }
+            }
+        }
+    }
+    Ok(false)
+}
+
+pub(crate) async fn terminal_worktree_overlap(
+    db: &impl ConnectionTrait,
+    host: &hosts::Model,
+    cwd: &str,
+) -> Result<bool> {
+    for tree in trees::Entity::find()
+        .filter(trees::Column::HostId.eq(host.id))
+        .filter(trees::Column::State.ne("removed"))
+        .all(db)
+        .await?
+    {
+        if tree.workspace_id != host.workspace_id {
+            return Ok(true);
+        }
+        let source = worktrees::source(&tree)?;
+        let root = source["cwd"].as_str().ok_or_else(conflict)?;
+        if worktrees::overlaps_directory(root, cwd) {
+            return Ok(true);
+        }
+        if let Some(binding) = tree.binding_json {
+            let binding: Value = serde_json::from_str(&binding).map_err(|_| conflict())?;
+            let root = binding["binding"]["canonical_directory"]
+                .as_str()
+                .ok_or_else(conflict)?;
+            if worktrees::overlaps_directory(root, cwd) {
+                return Ok(true);
             }
         }
     }

@@ -271,7 +271,33 @@ pub(super) async fn begin_update(
     }
     // Persist/audit admission also outlives a disconnected HTTP caller.
     let admission = tokio::spawn(async move {
-        if let Err(error) = persist_update(&s, id, &job).await {
+        // The workspace lock orders this reservation against the start of a
+        // terminal conversation on the same host.
+        let reserve: Result<()> = async {
+            let workspace = Id::from(host.workspace_id);
+            let tx = crate::variables::transaction(&s, workspace).await?;
+            crate::terminal_conversations::store::guard_host(&tx, workspace, id).await?;
+            let current = hosts::Entity::find_by_id(host.id)
+                .filter(hosts::Column::WorkspaceId.eq(workspace))
+                .one(&tx)
+                .await?
+                .ok_or_else(ApiError::missing)?;
+            if current.runner_key_hash != host.runner_key_hash
+                || crate::terminal_conversations::store::update_reserved(
+                    current.agent_update.as_deref(),
+                )
+            {
+                return Err(ApiError::localized(
+                    StatusCode::CONFLICT,
+                    crate::i18n::Message::new("runner.conditionsChanged"),
+                ));
+            }
+            persist_update_on(&s, &tx, id, &job).await?;
+            tx.commit().await?;
+            Ok(())
+        }
+        .await;
+        if let Err(error) = reserve {
             UPDATES
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
