@@ -636,6 +636,14 @@ jobs:
           path: harness-logs/*
           if-no-files-found: warn
 
+  # Real server, Runner and Git repository. Its Runner is built with worktrees,
+  # which releases leave out.
+  e2e-reviews:
+    uses: ./.github/workflows/e2e-script.yml
+    with:
+      names: result-review-diff result-review-file result-review-document
+      jobs: "3"
+
   desktop:
     strategy:
       fail-fast: false
@@ -856,7 +864,7 @@ jobs:
   release:
     # Dispatch exercises the exact collection/checksum path without publishing.
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    needs: [checks, preview-domains, storage, backends, e2e, desktop, runner-linux-arm64, runner-services, mobile]
+    needs: [checks, preview-domains, storage, backends, e2e, e2e-reviews, desktop, runner-linux-arm64, runner-services, mobile]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

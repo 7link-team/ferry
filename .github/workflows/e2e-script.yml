@@ -24,6 +24,13 @@ on:
         type: choice
         default: "1"
         options: ["1", "2", "3"]
+  # build.yml runs what every change must pass with the same steps.
+  workflow_call:
+    inputs:
+      names: { required: true, type: string }
+      system: { type: string, default: ubuntu-24.04 }
+      jobs: { type: string, default: "1" }
+      log: { type: string, default: "info,sqlx=warn,sea_orm=warn" }
 
 permissions:
   contents: read
