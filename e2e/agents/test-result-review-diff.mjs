@@ -59,9 +59,9 @@ function assertDiff(diff, base, files) {
   assert.deepEqual(diff.files.map(({ path, status }) => [path, status]).sort(), files.sort());
 }
 
-/** The records of the worktree itself must know its place; nothing else may. */
-const PLACES = new Set(['source_json', 'binding_json', 'intent_json'].flatMap(column =>
-  ['ai_chat_worktrees', 'conversation_worktree_operations'].map(table => `${table}.${column}`)));
+/** The worktree's own records and the settings a CLI starts with must know the place; nothing else may. */
+const PLACES = new Set(['ai_chat_worktrees.source_json', 'ai_chat_worktrees.binding_json', 'conversation_worktree_operations.intent_json',
+  'ai_conversations.config', 'ai_conversations.binding', 'ai_chat_agents.config', 'ai_chat_agents.binding']);
 
 function databasePaths(db, directories) {
   const quote = identifier => '"' + identifier.replaceAll('"', '""') + '"';
@@ -328,7 +328,9 @@ async function run(source, base) {
       const recycled = await settled('worktree to be recycled', 'recycled');
       assert.equal(gitAt(source)('rev-parse', tree.branch), recycled.head_oid);
       assert.deepEqual(await revision(4), limited, 'Old versions stay readable without the worktree');
-      gitAt(source)('worktree', 'prune');
+      const kept = gitAt(source)('worktree', 'list', '--porcelain', '-z').split('\0\0')
+        .find(field => field.split('\0').includes(`branch refs/heads/${tree.branch}`)).split('\0')[0].slice('worktree '.length);
+      gitAt(source)('worktree', 'remove', '--force', kept);
       gitAt(source)('branch', '-qD', tree.branch);
       await change('', 'DELETE', undefined, { recheck_only: true });
       await settled('worktree to be removed', 'removed');
