@@ -125,6 +125,7 @@ pub(super) fn node(authority: &Authority, id: &str, role: MemberRole, at: Socket
         .unwrap();
     Node {
         arguments: given,
+        joined_to_replace: None,
         binds: vec![at.ip()],
         cluster_id: "c-1".into(),
         id,
@@ -150,6 +151,8 @@ pub(super) fn node(authority: &Authority, id: &str, role: MemberRole, at: Socket
         #[cfg(target_os = "linux")]
         replicas: Default::default(),
         members: Members::default(),
+        address_change: None,
+        address_recovery: None,
         removed: false,
     }
 }
@@ -159,6 +162,17 @@ pub(super) async fn prepared(dir: &Path) -> Arc<Store> {
     let at = "127.0.0.1:7443".parse().unwrap();
     let node = node(&authority, "1", MemberRole::Database, at);
     Arc::new(Store::create(dir, node).unwrap())
+}
+
+#[test]
+fn trusted_proxy_accepts_an_ip_or_network() {
+    let settings =
+        arguments("--private-ip 10.0.0.1 --trusted-proxy 192.0.2.12,2001:db8::/64").unwrap();
+    assert_eq!(
+        settings.trusted_proxy,
+        ["192.0.2.12/32", "2001:db8::/64"].map(|network| network.parse::<ipnet::IpNet>().unwrap())
+    );
+    assert!(arguments("--private-ip 10.0.0.1 --trusted-proxy proxy.example").is_err());
 }
 
 /// Everything `cluster start` and the node program do on a new host.

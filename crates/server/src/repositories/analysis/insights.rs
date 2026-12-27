@@ -1254,6 +1254,9 @@ pub async fn retry(
 /// Claim persisted schedules under the same workspace lock as configuration edits.
 /// Missed occurrences collapse into one enqueue; active collectors retain their leases.
 pub(crate) async fn schedule_due(s: &AppState) -> Result<()> {
+    if !crate::members::health::scheduler_clock_ok(&s.db, s.cluster.as_deref()).await? {
+        return Ok(());
+    }
     let now = db::now();
     let due = insights::Entity::find()
         .filter(insights::Column::NextRunAt.gt(0))

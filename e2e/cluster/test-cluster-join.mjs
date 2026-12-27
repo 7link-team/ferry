@@ -20,7 +20,7 @@ import { join } from 'node:path';
 import { createServer as createTlsServer } from 'node:tls';
 import {
   databaseIdentity, docker, joinTokenFile, machineLab, primaryDatabase, readDatabase,
-  replicaName, sleep, until, waitForReplicas,
+  replicaName, replicaOn, sleep, until, waitForReplicas,
 } from '../lib/machines.mjs';
 
 const rejectsOrdinarySql = (primary, standby, replica) => {
@@ -64,8 +64,8 @@ try {
   assert.equal(one.must('stat', '-c', '%a', '/recovery.ferry'), '600');
   const recovery = Buffer.from(one.must('base64', '-w0', '/recovery.ferry'), 'base64');
   assert(!recovery.includes(state.master_key));
-  const token = () => {
-    const result = one.ferry('token');
+  const token = (...args) => {
+    const result = one.ferry('token', ...args);
     assert.equal(result.status, 0, result.stderr);
     assert(result.stderr.includes(`${at('private', 11)}:7443`), 'it says where to join');
     return result.stdout.trim();
@@ -79,6 +79,7 @@ try {
   two.writeJoinToken(second);
   two.start([...two.args, '--join', at('private', 11), '--token', joinTokenFile]);
   await two.ready();
+  await waitForReplicas(one, [two], 120);
   const primaryBeforeThird = databaseIdentity(one, primaryDatabase);
   // The first address is dead, the second one IPv6 with a port, and it leads
   // to a member that has no database of its own.
@@ -321,6 +322,13 @@ try {
   docker('restart', '--time', '20', three.name);
   await three.ready();
   await until(async () => command(three, three, await login(three)).then(() => true), 'it does not need the one it joined through', 90);
+  const offlineSession = await login(one);
+  await until(async () => {
+    const { json } = await one.ok('GET', '/api/platform/machines', undefined, offlineSession);
+    const offline = json.items.find(machine => machine.name === two.name);
+    return offline?.state === 'offline' && json.replica_placement.assigned.includes(offline.id)
+      && !json.removed.some(machine => machine.id === offline.id);
+  }, 'an offline machine keeps its database copy assignment', 40);
   passed('the machine that was joined through is gone, and nothing else is');
 
   docker('start', two.name);
@@ -355,14 +363,17 @@ try {
   await until(async () => (await two.send('GET', '/api/ready')).status === 502, 'its way in is closed', 10);
   await until(() => two.status().node.membership.state === 'refused', 'it is told', 60);
   assert.equal(three.status().node.members.length, 2);
+  const { json: afterRemoval } = await one.ok('GET', '/api/platform/machines', undefined, offlineSession);
+  assert(afterRemoval.removed.some(machine => machine.id === gone && machine.state === 'removed'));
+  assert(afterRemoval.replica_placement.assigned.includes(gone));
   await until(() => {
     const noReplica = machine => !machine.must('docker', 'ps', '-a', '--format', '{{.Names}}')
       .split('\n').some(name => replicaName.test(name) || name.startsWith('ferry-cluster-copy-'));
     return noReplica(two)
       && readDatabase(one, primaryDatabase, replicationSlotCount) === '1'
       && readDatabase(one, primaryDatabase, replicationRoleCount) === '1';
-  }, 'removal retires the removed copy and its primary grants', 15);
-  await waitForReplicas(one, [three], 60);
+  }, 'removal retires only the removed replica and its primary grant', 15);
+  assert.equal(replicaOn(three).name, thirdReplica.name);
   await login(three);
   assert.notEqual(one.ferry('remove', one.status().node.id).status, 0, 'not the one with the data');
   passed('a removed member is cut off at once');
@@ -405,6 +416,125 @@ try {
   const { json } = await two.ok('GET', '/api/me', undefined, session);
   assert(json.workspaces.some(item => item.id === workspace), 'the original workspace is still available');
   passed('leave survives restart, and an explicit join with a new token restores access');
+
+  const survivor = one.status().node.members.find(member => member.name === three.name).id;
+  assert.deepEqual(one.status().node.replicas.map(copy => copy.member), [survivor]);
+  other.writeJoinToken(token('--replace', gone));
+  other.args = ['--public-ip', at('public', 14)];
+  other.start(['replace', gone, ...other.args, '--join', at('public', 11), '--token', joinTokenFile]);
+  const replacement = await other.ready();
+  await waitForReplicas(one, [other, three], 120);
+  await until(() => {
+    const { failover } = one.status().node;
+    return failover?.reachable && failover.voters.length === 3 && failover.voters.includes(Number(replacement.id));
+  }, 'Raft includes the caught-up replacement', 60);
+  await until(async () => {
+    const { json } = await one.ok('GET', '/api/platform/machines', undefined, offlineSession);
+    const placement = json.replica_placement;
+    return !placement.replacing && placement.assigned.includes(replacement.id)
+      && !placement.assigned.includes(gone);
+  }, 'the caught-up replacement takes the old placement', 60);
+  assert.equal(replicaOn(three).name, thirdReplica.name);
+  assert.equal(readDatabase(one, primaryDatabase, replicationSlotCount), '2');
+  passed('only an explicit replacement fills a removed machine’s replica slot');
+
+  // --------------------------------------------------- changing advertised addresses
+  const nodeFile = '/var/lib/ferry-cluster/cluster/node.json';
+  const readNode = machine => JSON.parse(machine.must('cat', nodeFile));
+  const hosts = [one, two, three, other];
+  const identity = machine => {
+    const node = readNode(machine);
+    const key = createHash('sha256').update(node.certificates.node_key).digest('hex');
+    const authority = createHash('sha256').update(node.certificates.ca).digest('hex');
+    return [node.cluster_id, node.id, node.raft_member, key, authority];
+  };
+  const startedAt = machine => machine.must('docker', 'inspect', '--format', '{{.State.StartedAt}}', 'ferry-cluster-ferry');
+  const addAddress = (machine, address) => {
+    const current = machine.webHost || at('public', machine.n);
+    const iface = machine.must('ip', '-o', '-4', 'addr', 'show', 'to', current).split(/\s+/)[1];
+    assert(iface, `locate the interface for ${current}`);
+    machine.must('ip', 'addr', 'add', `${address}/24`, 'dev', iface);
+  };
+  const startArgs = machine => {
+    const a = readNode(machine).arguments;
+    return [...(a.private_ip.length ? ['--private-ip', a.private_ip.join(',')] : []),
+      ...(a.public_ip.length ? ['--public-ip', a.public_ip.join(',')] : []),
+      '--port', String(a.port), '--cluster-port', String(a.cluster_port),
+      ...(a.domain ? ['--domain', a.domain] : [])];
+  };
+  const original = identity(three);
+  const originalServer = startedAt(three);
+  const originalCertificate = await three.shown();
+  const previousStart = startArgs(three);
+  const newHost = at('public', 113);
+  addAddress(three, newHost);
+  assert.notEqual(three.ferry('set-address', '--port', '9000', '--cluster-port', '9000').status, 0);
+  three.must('ferry', 'cluster', 'set-address', '--public-ip', newHost, '--port', '9443', '--cluster-port', '9444');
+  Object.assign(three, { webHost: newHost, port: 9443 });
+  const addressCertificate = await three.shown();
+  assert.notEqual(addressCertificate, originalCertificate);
+  const newDomain = `moved-${id}.test`;
+  three.must('ferry', 'cluster', 'set-domain', '--domain', newDomain);
+  assert.notEqual(await three.shown(newDomain), addressCertificate);
+  assert.deepEqual(identity(three), original);
+  assert.equal(startedAt(three), originalServer);
+  await until(() => hosts.every(machine => machine.status().node.members.some(member =>
+    member.id === original[1] && member.domain === newDomain && member.cluster_port === 9444
+    && member.public.includes(newHost))), 'the new address and domain reach every member', 40);
+  const staleStart = three.exec('timeout', '15', 'ferry', 'cluster', 'start', '--foreground', ...previousStart);
+  assert(![0, 124].includes(staleStart.status), staleStart.stderr);
+  assert.match(staleStart.stderr, /cluster set-address.*cluster set-domain/);
+  three.stop();
+  three.start(startArgs(three));
+  await three.ready();
+  assert.deepEqual(identity(three), original);
+  assert(await three.shown(newDomain));
+  passed('one online node changes IP, both ports and domain, confirms with peers, and restarts with its new arguments');
+
+  const votersBefore = [...one.status().node.failover.voters].sort((a, b) => a - b);
+  const storedIdentities = hosts.map(identity);
+  const map = { cluster_id: storedIdentities[0][0], members: {} };
+  const raftHash = machine => machine.must('sh', '-ec',
+    'find /var/lib/ferry-cluster/cluster -maxdepth 1 -name "failover.raft*" -exec sha256sum {} + | sort');
+  for (const machine of hosts) {
+    const node = readNode(machine);
+    const { private_ip, public_ip, port, cluster_port, domain } = node.arguments;
+    const nextHost = at('public', 200 + machine.n);
+    addAddress(machine, nextHost);
+    const old = { place: { private: private_ip, public: public_ip, port, cluster_port }, domain };
+    const next = { place: { private: [], public: [nextHost], port: 10443, cluster_port: 10444 }, domain };
+    map.members[node.id] = { old, new: next };
+    Object.assign(machine, { webHost: nextHost, port: next.place.port });
+  }
+  for (const machine of hosts) machine.stop();
+  const raftBefore = hosts.map(raftHash);
+  for (const machine of hosts) {
+    copyFixture(machine, '/addresses.json', JSON.stringify(map));
+    const extra = machine === one ? [] : ['--recovery', '/recovery.ferry', '--passphrase-file', '/recovery-passphrase'];
+    if (machine !== one) {
+      copyFixture(machine, '/recovery.ferry', recovery);
+      copyFixture(machine, '/recovery-passphrase', passphrase);
+      const before = readNode(machine).arguments;
+      assert.notEqual(machine.ferry('set-address', '--offline', '/addresses.json').status, 0);
+      assert.deepEqual(readNode(machine).arguments, before);
+    }
+    machine.must('ferry', 'cluster', 'set-address', '--offline', '/addresses.json', ...extra);
+    assert.equal(readNode(machine).arguments.public_ip[0], machine.webHost);
+  }
+  assert.deepEqual(hosts.map(raftHash), raftBefore, 'the offline command leaves every Raft store byte unchanged');
+  assert.deepEqual(hosts.map(identity), storedIdentities, 'the offline command preserves all identities and private keys');
+  for (const machine of hosts) machine.start(startArgs(machine));
+  await Promise.all(hosts.map(machine => machine.ready()));
+  await until(() => {
+    const voters = one.status().node.failover;
+    return voters?.reachable
+      && JSON.stringify([...voters.voters].sort((a, b) => a - b)) === JSON.stringify(votersBefore)
+      && hosts.every(machine => machine.status().node.members.every(member => member.cluster_port === 10444
+        && member.public[0] === map.members[member.id].new.place.public[0]));
+  }, 'the same voters and all members reconnect using only the new endpoints', 90);
+  assert.deepEqual(hosts.map(identity), storedIdentities);
+  await command(one, three, await login(three));
+  passed('all nodes return from an offline address map without changing identity or resetting Raft');
 } catch (error) {
   failed = true;
   lab.logs();

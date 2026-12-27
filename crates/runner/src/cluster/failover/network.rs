@@ -42,6 +42,7 @@ pub(super) enum Request {
     PlanSwitch { epoch: u64, target: u64 },
     Decide(super::Command),
     RetireVoter(u64),
+    ReplaceVoter(u64),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -56,6 +57,7 @@ pub(super) enum Reply {
     Routing(super::route::Route),
     Decision(Option<String>),
     Retired,
+    ReplacementAdvanced,
 }
 
 impl Request {
@@ -77,7 +79,8 @@ impl Request {
             | Self::Routing
             | Self::Decide(_)
             | Self::PlanSwitch { .. }
-            | Self::RetireVoter(_) => None,
+            | Self::RetireVoter(_)
+            | Self::ReplaceVoter(_) => None,
         }
     }
 
@@ -215,6 +218,16 @@ pub(in crate::cluster) async fn answer(
             .await?;
             return write(&mut stream, &Reply::Retired).await;
         }
+        if let Request::ReplaceVoter(id) = request {
+            let database = super::database_id(&node.members);
+            ensure!(
+                database.is_some() && database == member.parse().ok(),
+                "{}",
+                crate::cluster::i18n::text("clusterReplacementInvalid")
+            );
+            super::advance_replacement(store, &consensus, id).await?;
+            return write(&mut stream, &Reply::ReplacementAdvanced).await;
+        }
         if let Some(sender) = request.sender(member)? {
             let metrics = consensus.raft.metrics();
             let admitted = metrics
@@ -251,7 +264,8 @@ pub(super) async fn dispatch(raft: &Raft, request: Request) -> anyhow::Result<Re
         | Request::Routing
         | Request::PlanSwitch { .. }
         | Request::Decide(_)
-        | Request::RetireVoter(_) => {
+        | Request::RetireVoter(_)
+        | Request::ReplaceVoter(_) => {
             anyhow::bail!("请求需要本机的集群状态")
         }
     })

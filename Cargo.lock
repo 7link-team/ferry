@@ -2026,11 +2026,15 @@ dependencies = [
  "minisign-verify",
  "rcgen",
  "ring",
+ "rustls",
+ "rustls-native-certs",
  "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "url",
+ "webpki-roots",
+ "x509-parser",
 ]
 
 [[package]]
@@ -2050,6 +2054,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "iana-time-zone",
+ "ipnet",
  "libc",
  "local-ip-address",
  "minisign-verify",
@@ -2061,6 +2066,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sysinfo",
+ "tar",
  "tempfile",
  "tokio",
  "tokio-rustls",
@@ -3322,6 +3328,9 @@ name = "ipnet"
 version = "2.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "ipnetwork"

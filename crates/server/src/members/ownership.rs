@@ -305,8 +305,14 @@ async fn controllers(s: &AppState, workspace: Id) -> Result<Vec<Value>> {
 }
 
 async fn list(State(s): State<AppState>, _: Admin) -> Result<Json<Value>> {
+    let machines = active(&s.db).await?;
+    if machines.is_empty() {
+        return Ok(Json(json!({"items": []})));
+    }
+    let health = super::health::all(&s.db).await?;
     let mut items = Vec::new();
-    for node in active(&s.db).await? {
+    let now = crate::db::now();
+    for node in machines {
         let share = if let Some(host) = hosts::Entity::find_by_id(node.host_id)
             .filter(hosts::Column::WorkspaceId.gt(0))
             .one(&s.db)
@@ -321,12 +327,39 @@ async fn list(State(s): State<AppState>, _: Admin) -> Result<Json<Value>> {
         } else {
             None
         };
+        let health = health.get(&node.id.to_string()).map(|health| {
+            json!({
+                "clock_offset_ms": health.clock_offset_ms,
+                "clock_skewed": health.clock_skewed(),
+                "disks": health.disks,
+                "disk_warning": health.disk_warning(),
+                "disk_blocked": health.disk_blocked(),
+            })
+        });
         items.push(json!({
             "id": Id::from(node.id), "name": node.name, "role": node.role, "share": share,
             "fingerprint": super::fingerprint(&node.public_key),
+            "state": if node.seen_at > now - super::ONLINE_MS { "online" } else { "offline" },
+            "health": health,
         }));
     }
-    Ok(Json(json!({"items": items})))
+    let removed: Vec<_> = nodes::Entity::find()
+        .filter(nodes::Column::State.eq("removed"))
+        .order_by_asc(nodes::Column::Id)
+        .all(&s.db)
+        .await?
+        .into_iter()
+        .map(|node| {
+            json!({
+                "id": Id::from(node.id), "name": node.name, "role": node.role, "state": "removed",
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "items": items,
+        "removed": removed,
+        "replica_placement": super::replacement::placement(&s.db).await?,
+    })))
 }
 
 #[derive(Deserialize)]

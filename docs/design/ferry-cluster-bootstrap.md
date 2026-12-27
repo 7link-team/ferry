@@ -89,6 +89,43 @@ ferry cluster status | token | failover <节点> | resume
 
 **控制器**：服务端内的状态机，用数据库里带期限的锁保证同时只有一个副本推进。成员表存数据库，变化时下发到每个节点并落盘；节点重启后凭本地成员表重连，不需要 `--join`。
 
+### 5.1 更改 IP、域名和端口
+
+在线变更须在目标主机上以 root 执行，每次只变更一台。先配置新网卡地址或 NAT 路由，再执行：
+
+```sh
+ferry cluster set-address --private-ip 10.24.0.12 --public-ip 192.0.2.12 --port 8443 --cluster-port 7444
+ferry cluster set-domain --domain ferry.example.com
+```
+
+省略的地址和端口保留原值。IP 列表以逗号分隔，传入空字符串可清除该列表，至少保留一个 IP。使用 `--domain ''` 清除本机记录的域名。确认完成前保持原集群地址可达，确认完成后才能变更下一台。若命令报告仍有成员等待确认，恢复这些成员的连接，再重复同一条命令。下次执行 `cluster start` 时使用已更新的 IP、域名和端口。
+
+原地址均不可达时，先停止需要应用地址表的节点。在每台节点上以 root 使用同一份 JSON 对照表。键为原集群成员编号，表中只列出有变化的成员。所有节点须各自应用对照表，包括自身地址保持不变、但需要更新同伴地址的节点。下例只更改编号为 42 的成员。
+
+```json
+{
+  "cluster_id": "a2204e76032b487e983ff8e72313fbc4",
+  "members": {
+    "42": {
+      "old": {
+        "place": { "private": ["10.24.0.12"], "public": ["192.0.2.12"], "port": 8443, "cluster_port": 7444 },
+        "domain": "ferry.example.com"
+      },
+      "new": {
+        "place": { "private": ["10.25.0.12"], "public": ["198.51.100.12"], "port": 443, "cluster_port": 7443 },
+        "domain": "ferry.example.net"
+      }
+    }
+  }
+}
+```
+
+```sh
+ferry cluster set-address --offline addresses.json --recovery recovery.ferry
+```
+
+本机已有集群 CA 私钥时可省略 `--recovery`。按新地址启动后，节点在恢复连接时把同一份地址表登记到服务端。成员编号、私钥和 Raft 存储保留。
+
 ## 6. 数据库故障转移（N）
 
 ### 6.1 第一片：在线建立异步物理副本

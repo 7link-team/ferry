@@ -6,18 +6,21 @@
  * reported instead of being replaced. The container launcher keeps its pinned
  * worker across image changes, rejects a failed activation while PostgreSQL is
  * stopped, and retains paused and left states across Docker and Compose.
+ * The web entry redirects HTTP, keeps its certificate through a failed upload,
+ * and obtains a new one over HTTP-01 from a local ACME fixture.
  *
- * Needs Linux with systemd, Docker and root, and the built ferry-server and
+ * Needs Linux with systemd, Docker, openssl and root, and the built ferry-server and
  * ferry-runner. It restarts the Docker service, so run it on a machine for
  * tests. The images are built around these programs and served locally.
  */
 import { builtBinary, freePort, launchBrowser } from '../lib/env.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes, X509Certificate } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { request as httpsRequest } from 'node:https';
+import { createServer as createHttpsServer, request as httpsRequest } from 'node:https';
+import { request as httpRequest } from 'node:http';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { connect } from 'node:tls';
@@ -61,6 +64,30 @@ const clean = () => {
 const address = Object.values(networkInterfaces()).flat().find(found => found.family === 'IPv4' && !found.internal).address;
 const NAT = '203.0.113.9'; // on no interface here
 const registry = `registry-${suffix}`;
+const domainName = 'cluster.example';
+const issuedDomain = 'issued.example';
+const domainApi = '/api/platform/domain-certificate';
+
+const plainHttp = (path, host) => new Promise((done, fail) => {
+  const request = httpRequest({host: address, port: 80, path, headers: {host}, agent: false, timeout: 5000}, response => {
+    let body = '';
+    response.setEncoding('utf8');
+    response.on('data', part => { body += part; });
+    response.on('end', () => done({status: response.statusCode, location: response.headers.location, body}));
+  });
+  request.on('error', fail);
+  request.on('timeout', () => request.destroy(new Error('HTTP entry did not answer')));
+  request.end();
+});
+
+const tlsLeaf = (port, servername, ca) => new Promise((done, fail) => {
+  const socket = connect({host: address, port, servername, ca}, () => {
+    done(socket.getPeerCertificate().fingerprint256);
+    socket.destroy();
+  });
+  socket.on('error', fail);
+  socket.setTimeout(5000, () => socket.destroy(new Error('HTTPS entry did not answer')));
+});
 
 /** One browser: cookies, the cluster's own CA and the header every page sends. */
 class Browser {
@@ -202,12 +229,101 @@ const build = async (name, files, text) => {
   return tag;
 };
 
-let registryPort, installed = false, contained = false, compose, failed = false;
+let registryPort, installed = false, contained = false, compose, acmeServer, failed = false;
 try {
   for (const name of ['ferry', 'database']) assert.notEqual(run('docker', ['container', 'inspect', `ferry-cluster-${name}`]).status, 0, 'this computer already is a cluster host');
   for (const name of [DATABASE, DATA]) assert(!volumeExists(name), `volume ${name} exists`);
   registryPort = await freePort('0.0.0.0');
   docker('run', '--detach', '--restart', 'always', '--name', registry, '--publish', `127.0.0.1:${registryPort}:5000`, `${mirror}/registry:2`);
+  const openssl = (...args) => checked('openssl', args, {cwd: work});
+  openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=E2E Test Authority',
+    '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign,cRLSign',
+    '-keyout', 'web-ca.key', '-out', 'web-ca.pem');
+  const testRoot = [join(work, 'web-ca.pem'), 'web-ca.pem'];
+  openssl('req', '-new', '-newkey', 'rsa:2048', '-nodes', '-subj', `/CN=${domainName}`, '-keyout', 'web.key', '-out', 'web.csr');
+  await writeFile(join(work, 'web.ext'), `subjectAltName=DNS:${domainName},IP:${address}\nextendedKeyUsage=serverAuth\n`);
+  openssl('x509', '-req', '-in', 'web.csr', '-CA', 'web-ca.pem', '-CAkey', 'web-ca.key', '-CAcreateserial',
+    '-days', '1', '-extfile', 'web.ext', '-out', 'web.pem');
+  const webRoot = await readFile(testRoot[0], 'utf8');
+  const webLeaf = await readFile(join(work, 'web.pem'), 'utf8');
+  const webFingerprint = new X509Certificate(webLeaf).fingerprint256;
+  const acmeToken = randomBytes(24).toString('base64url');
+  let acmeBase, thumbprint, challengeVerified, issuedPem, acmeFailure;
+  const nonces = new Set();
+  const acmeReply = async (request, response) => {
+    const path = request.url;
+    const endpoint = route => acmeBase + route;
+    const json = (body, status = 200, location) => {
+      if (location) response.setHeader('location', endpoint(location));
+      response.writeHead(status, {'content-type': 'application/json'});
+      response.end(JSON.stringify(body));
+    };
+    if (request.method === 'GET' && path === '/directory') {
+      return json({newNonce: endpoint('/nonce'), newAccount: endpoint('/account'), newOrder: endpoint('/order')});
+    }
+    if (request.method === 'HEAD' && path === '/nonce') {
+      const nonce = randomBytes(24).toString('base64url');
+      nonces.add(nonce);
+      response.writeHead(204, {'replay-nonce': nonce});
+      return response.end();
+    }
+    assert.equal(request.method, 'POST');
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const {protected: encoded, payload} = JSON.parse(Buffer.concat(chunks));
+    const header = JSON.parse(Buffer.from(encoded, 'base64url'));
+    const input = payload ? JSON.parse(Buffer.from(payload, 'base64url')) : null;
+    assert.equal(header.url, endpoint(path));
+    assert(nonces.delete(header.nonce), 'each request uses a fresh nonce');
+    if (path === '/account') {
+      assert.equal(input.termsOfServiceAgreed, true);
+      const {crv, kty, x, y} = header.jwk;
+      thumbprint = createHash('sha256').update(JSON.stringify({crv, kty, x, y})).digest('base64url');
+      return json({}, 201, '/account/1');
+    }
+    assert.equal(header.kid, endpoint('/account/1'));
+    switch (path) {
+      case '/order':
+        assert.deepEqual(input.identifiers, [{type: 'dns', value: issuedDomain}]);
+        return json({status: 'pending', authorizations: [endpoint('/authorization')]}, 201, '/order/1');
+      case '/authorization':
+        return json({status: 'pending', identifier: {type: 'dns', value: issuedDomain},
+          challenges: [{type: 'http-01', url: endpoint('/challenge'), token: acmeToken}]});
+      case '/challenge': {
+        const proof = await plainHttp(`/.well-known/acme-challenge/${acmeToken}`, issuedDomain);
+        assert.equal(proof.status, 200);
+        assert.equal(proof.body, `${acmeToken}.${thumbprint}`);
+        challengeVerified = true;
+        return json({status: 'valid'});
+      }
+      case '/order/1':
+        assert(challengeVerified);
+        return json({status: 'ready', finalize: endpoint('/finalize')});
+      case '/finalize':
+        await writeFile(join(work, 'issued.csr'), Buffer.from(input.csr, 'base64url'));
+        await writeFile(join(work, 'issued.ext'), `subjectAltName=DNS:${issuedDomain}\nextendedKeyUsage=serverAuth\n`);
+        openssl('x509', '-req', '-inform', 'DER', '-in', 'issued.csr', '-CA', 'web-ca.pem', '-CAkey', 'web-ca.key',
+          '-CAserial', 'web-ca.srl', '-days', '1', '-extfile', 'issued.ext', '-out', 'issued.pem');
+        issuedPem = await readFile(join(work, 'issued.pem'), 'utf8');
+        return json({status: 'valid', certificate: endpoint('/certificate')});
+      case '/certificate':
+        assert(issuedPem);
+        response.writeHead(200, {'content-type': 'application/pem-certificate-chain'});
+        return response.end(issuedPem);
+      default:
+        return json({type: 'urn:ietf:params:acme:error:malformed'}, 404);
+    }
+  };
+  acmeServer = createHttpsServer({key: await readFile(join(work, 'web.key')), cert: webLeaf}, (request, response) => {
+    acmeReply(request, response).catch(error => {
+      acmeFailure = error;
+      response.writeHead(500);
+      response.end();
+    });
+  });
+  await new Promise((done, fail) => acmeServer.once('error', fail).listen(0, address, done));
+  acmeBase = `https://${address}:${acmeServer.address().port}`;
+  const acmeDirectory = `${acmeBase}/directory`;
   // The published images' contracts, around the programs just built here.
   const serverBinary = builtBinary('ferry-server');
   const worker = `actions-worker-linux-${process.arch === 'arm64' ? 'arm64' : 'amd64'}`;
@@ -215,19 +331,24 @@ try {
   const server = await build('server', [
     [serverBinary, 'ferry-server'],
     [join(workerDirectory, worker), worker],
+    testRoot,
   ], `FROM ${mirror}/ubuntu:24.04
 RUN groupadd --gid 10001 ferry && useradd --uid 10001 --gid ferry --no-create-home ferry && mkdir /data && chown ferry:ferry /data
 COPY ferry-server /usr/local/bin/ferry-server
 COPY --chmod=0755 ${worker} /usr/local/bin/actions-workers/${worker}
+COPY web-ca.pem /usr/local/share/web-ca.pem
+ENV SSL_CERT_FILE=/usr/local/share/web-ca.pem
 ENV FERRY_DATA_DIR=/data FERRY_BIND=0.0.0.0:4290 FERRY_SERVER_MODE=true
 USER 10001:10001
 VOLUME ["/data"]
 ENTRYPOINT ["/usr/local/bin/ferry-server"]
 `);
   await until(() => run('docker', ['push', '--quiet', server]).status === 0, 'the image is pushed', 60);
-  const nodeFiles = [[builtBinary('ferry-runner'), 'ferry'], [must('sh', '-c', 'command -v docker'), 'docker']];
+  const nodeFiles = [[builtBinary('ferry-runner'), 'ferry'], [must('sh', '-c', 'command -v docker'), 'docker'], testRoot];
   const nodeDockerfile = `FROM ${mirror}/ubuntu:24.04
 COPY ferry docker /usr/local/bin/
+COPY web-ca.pem /usr/local/share/web-ca.pem
+ENV SSL_CERT_FILE=/usr/local/share/web-ca.pem
 ENV FERRY_SERVER_IMAGE=${server}
 ENTRYPOINT ["/usr/local/bin/ferry", "node-container"]
 `;
@@ -691,6 +812,7 @@ exec '${must('sh', '-c', 'command -v docker')}' "$@"
   const holdDatabase = join(state, 'hold-database');
   const runNode = image => docker('run', '--detach', '--name', program, '--network', 'host', '--restart',
     'unless-stopped', '--stop-timeout', '120', ...mount, '--env', `FERRY_TEST_HOLD_DATABASE=${holdDatabase}`,
+    '--env', `FERRY_ACME_DIRECTORY=${acmeDirectory}`,
     image, ...nodeCommand);
   const control = (...args) => docker('exec', program, 'ferry', 'cluster', '--state-dir', state, ...args);
   contained = program;
@@ -700,6 +822,58 @@ exec '${must('sh', '-c', 'command -v docker')}' "$@"
   assert(!existsSync(join(state, 'recovery.json')));
   const ca = JSON.parse(await readFile(join(state, 'cluster/node.json'), 'utf8')).certificates.ca;
   const second = await setUp(port, ca, secret, docker('exec', program, 'hostname'));
+  assert(container('ferry').Config.Env.includes(`FERRY_ACME_DIRECTORY=${acmeDirectory}`));
+  await until(async () => {
+    const reply = await plainHttp('/api/status?probe=1', address);
+    assert.equal(reply.status, 308);
+    assert.equal(reply.location, `https://${address}:${port}/api/status?probe=1`);
+    return true;
+  }, 'the HTTP entry redirects to HTTPS', 30);
+  assert.equal((await plainHttp('/.well-known/acme-challenge/unknown', domainName)).status, 404);
+  await writeFile(join(state, 'web.pem'), webLeaf);
+  await copyFile(join(work, 'web.key'), join(state, 'web.key'));
+  control('set-certificate', '--domain', domainName, '--certificate', join(state, 'web.pem'), '--private-key', join(state, 'web.key'));
+  const certStatus = await until(async () => {
+    const status = await second.browser.ok('GET', domainApi);
+    return status.phase === 'ready' && status;
+  }, 'the entry installs the uploaded certificate', 45);
+  assert.equal(certStatus.active_domain, domainName);
+  assert.equal(certStatus.entries, 1);
+  assert.equal(certStatus.confirmed, 1);
+  assert(certStatus.valid_until > Date.now());
+  assert.equal(await tlsLeaf(port, domainName, webRoot), webFingerprint);
+  assert.equal((await plainHttp('/api/status', 'untrusted.example')).location, `https://${domainName}:${port}/api/status`);
+
+  const upload = {mode: 'upload', domain: 'wrong.example', certificate: webLeaf,
+    private_key: await readFile(join(state, 'web.key'), 'utf8')};
+  assert.equal((await second.browser.send('PUT', domainApi, upload)).status, 403);
+  const {proof} = await second.browser.ok('POST', '/api/platform/reauth', {
+    operation: 'change_domain_certificate', password: person.password,
+  });
+  assert.equal((await second.browser.send('PUT', domainApi, upload, {'x-ferry-reauth': proof})).status, 400);
+  const rejected = await second.browser.ok('GET', domainApi);
+  assert.equal(rejected.error, 'issued_certificate_invalid');
+  assert.equal(rejected.active_domain, domainName);
+  assert.equal(rejected.valid_until, certStatus.valid_until);
+  assert.equal(await tlsLeaf(port, domainName, webRoot), webFingerprint);
+  assert.equal((await second.browser.send('GET', '/api/ready')).status, 200);
+  await rm(join(state, 'web.pem'));
+  await rm(join(state, 'web.key'));
+  console.log('PASS HTTP redirect, certificate upload, authenticated rotation rejection and fallback TLS');
+
+  await second.browser.ok('PUT', domainApi, {mode: 'acme', domain: issuedDomain}, {'x-ferry-reauth': proof});
+  const issued = await until(async () => {
+    if (acmeFailure) throw acmeFailure;
+    const status = await second.browser.ok('GET', domainApi);
+    assert.equal(status.error, null);
+    return status.phase === 'ready' && status.active_domain === issuedDomain && status;
+  }, 'the local ACME issuer validates HTTP-01 and its certificate is activated', 60);
+  assert(challengeVerified);
+  assert.equal(issued.confirmed, 1);
+  const issuedFingerprint = new X509Certificate(issuedPem).fingerprint256;
+  assert.equal(await tlsLeaf(port, issuedDomain, webRoot), issuedFingerprint);
+  assert.equal((await plainHttp(`/.well-known/acme-challenge/${acmeToken}`, issuedDomain)).status, 404);
+  console.log('PASS local ACME checks a real HTTP-01 response and the node serves the issued certificate');
   for (const role of ['ferry', 'database']) {
     const logging = container(role).HostConfig.LogConfig;
     assert.equal(logging.Type, 'json-file');
@@ -722,6 +896,7 @@ exec '${must('sh', '-c', 'command -v docker')}' "$@"
   assert.match(version, /^\d+\.\d+\.\d+/);
   docker('restart', program);
   await until(returning, 'the container returns', 180);
+  assert.equal(await tlsLeaf(port, issuedDomain, webRoot), issuedFingerprint);
   assert.equal(control('version'), version);
   assert.equal(await hash(initial), pinned);
   console.log('PASS the container restarts with the same version and workspace');
@@ -778,7 +953,7 @@ exec '${must('sh', '-c', 'command -v docker')}' "$@"
   const composeArgs = ['compose', '--project-name', service, '-f', composeFile];
   const composeEnv = { ...process.env, FERRY_NODE_IMAGE: alternateNode,
     FERRY_NODE_STATE_DIR: state, FERRY_NODE_PORT: String(port),
-    FERRY_NODE_CLUSTER_PORT: String(clusterPort) };
+    FERRY_NODE_CLUSTER_PORT: String(clusterPort), FERRY_ACME_DIRECTORY: acmeDirectory };
   compose = { args: composeArgs, env: composeEnv };
   const composeNode = (...args) => checked('docker', [...composeArgs, ...args], { env: composeEnv });
   const composeReturning = () => returning(composeNode('exec', '-T', 'node', 'hostname'));
@@ -816,6 +991,7 @@ exec '${must('sh', '-c', 'command -v docker')}' "$@"
   }
   throw error;
 } finally {
+  acmeServer?.close();
   if (compose) run('docker', [...compose.args, 'down'], { env: compose.env });
   if (installed) run(builtBinary('ferry-runner'), ['service', 'uninstall', '--name', service]);
   await rm(serviceOverride, { recursive: true, force: true });

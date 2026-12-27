@@ -204,6 +204,71 @@ fn copies(members: &Members) -> BTreeSet<u64> {
         .collect()
 }
 
+fn wanted_copies(members: &Members) -> BTreeSet<u64> {
+    let mut ids = copies(members);
+    if let Some(replacement) = &members.replicas.replacing
+        && let Ok(old) = replacement.old.parse::<u64>()
+    {
+        ids.remove(&old);
+    }
+    ids
+}
+
+pub(super) async fn replacement_ready(
+    store: &Store,
+    peers: &Arc<Peers>,
+    new: &str,
+) -> anyhow::Result<bool> {
+    let Some(consensus) = store.consensus() else {
+        return Ok(false);
+    };
+    let new = new.parse::<u64>()?;
+    let applied = consensus.disk.applied()?;
+    let configs = applied.membership.membership().get_joint_config();
+    if configs.len() == 1
+        && configs
+            .first()
+            .is_some_and(|voters| voters.len() == 1 || voters.contains(&new))
+    {
+        return Ok(true);
+    }
+    match consensus.raft.current_leader().await {
+        Some(leader) if leader == *consensus.raft.node_id() => {
+            advance_replacement(store, &consensus, new).await?;
+        }
+        Some(leader) => {
+            Network::member(peers)
+                .send(leader, Request::ReplaceVoter(new))
+                .await?;
+        }
+        None => {}
+    }
+    Ok(false)
+}
+
+async fn advance_replacement(store: &Store, consensus: &Consensus, new: u64) -> anyhow::Result<()> {
+    let _guard = store.raft_membership.lock().await;
+    let node = store.get();
+    if node
+        .members
+        .replicas
+        .replacing
+        .as_ref()
+        .is_some_and(|replacement| replacement.new.parse::<u64>() == Ok(new))
+        && node.raft_retiring.is_none()
+    {
+        change_membership(
+            &consensus.raft,
+            &consensus.disk.applied()?,
+            &node.members,
+            &BTreeSet::from([new]),
+            None,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 fn assigned(members: &Members) -> BTreeSet<u64> {
     let mut ids = copies(members);
     ids.extend(database_id(members));
@@ -356,7 +421,7 @@ async fn run(
                     tracing::debug!(%error, "Database switch decision pending");
                 }
             }
-            let streaming = streaming();
+            let mut streaming = streaming();
             let result = tokio::time::timeout(PROBE, async {
                 let _membership = store.raft_membership.lock().await;
                 #[cfg(target_os = "linux")]
@@ -364,6 +429,11 @@ async fn run(
                     return Ok(());
                 };
                 let node = store.get();
+                if let Some(replacement) = &node.members.replicas.replacing
+                    && let Ok(id) = replacement.new.parse::<u64>()
+                {
+                    streaming.remove(&id);
+                }
                 if genesis
                     && node.database == Some(Volume::Established)
                     && applied.record.primary.is_none()
@@ -630,23 +700,15 @@ async fn change_membership(
             .iter()
             .filter_map(|m| m.id.parse().ok())
             .collect();
-        let caught_up = |id| {
-            let metrics = raft.metrics();
-            let metrics = metrics.borrow_watched();
-            metrics
-                .replication
-                .as_ref()
-                .and_then(|matches| matches.get(&id))
-                .and_then(Option::as_ref)
-                .is_some_and(|matched| Some(matched) >= applied.membership.log_id().as_ref())
-        };
         if applied.record.protected {
             let Some((retired, replacement)) =
                 protected_voter_swap(&applied.record, current, &active)
             else {
                 return Ok(());
             };
-            if nodes.contains_key(&replacement) && caught_up(replacement) {
+            if nodes.contains_key(&replacement)
+                && caught_up(raft, applied, &BTreeSet::from([replacement]))
+            {
                 let mut next = current.clone();
                 next.remove(&retired);
                 next.insert(replacement);
@@ -660,8 +722,25 @@ async fn change_membership(
                 return Ok(());
             };
             let single = BTreeSet::from([database]);
-            let desired_copies = copies(members);
+            let desired_copies = wanted_copies(members);
+            let mut target = desired_copies.clone();
+            target.insert(database);
             if current.len() == 3
+                && members.replicas.replacing.is_some()
+                && target.len() == 3
+                && current != &target
+                && retiring.is_none()
+            {
+                let learners: BTreeSet<_> = target.difference(current).copied().collect();
+                if learners.is_subset(streaming) && caught_up(raft, applied, &learners) {
+                    vec![current.clone(), target]
+                } else {
+                    if learners.is_subset(streaming) {
+                        nodes.extend(learners.into_iter().map(|id| (id, BasicNode::default())));
+                    }
+                    vec![current.clone()]
+                }
+            } else if current.len() == 3
                 && (active.len() < 3
                     || !current.is_subset(&active)
                     || retiring.is_some_and(|id| current.contains(&id)))
@@ -674,11 +753,10 @@ async fn change_membership(
                     && desired_copies.len() == 2
                     && desired_copies.is_subset(streaming)
                 {
-                    if desired_copies
-                        .iter()
-                        .all(|id| nodes.contains_key(id) && caught_up(*id))
+                    if desired_copies.iter().all(|id| nodes.contains_key(id))
+                        && caught_up(raft, applied, &desired_copies)
                     {
-                        vec![single, assigned(members)]
+                        vec![single, target]
                     } else {
                         nodes.extend(
                             desired_copies
@@ -726,6 +804,20 @@ fn protected_voter_swap(
         && !record.listed.contains_key(&retired)
         && record.replacement.as_ref() == Some(listing))
     .then_some((retired, replacement))
+}
+
+fn caught_up(raft: &Raft, applied: &store::Applied, learners: &BTreeSet<u64>) -> bool {
+    let frontier = applied.membership.log_id();
+    let metrics = raft.metrics();
+    let metrics = metrics.borrow_watched();
+    learners.iter().all(|id| {
+        metrics
+            .replication
+            .as_ref()
+            .and_then(|replication| replication.get(id))
+            .and_then(Option::as_ref)
+            .is_some_and(|matched| Some(matched) >= frontier.as_ref())
+    })
 }
 
 pub(super) async fn remove(
@@ -897,6 +989,11 @@ async fn remove_on_database(
         !node.protection_intent && !store.record().protected,
         "{}",
         super::i18n::text("clusterRetirementPending")
+    );
+    ensure!(
+        !node.members.replicas.blocks_removal(&body.id),
+        "{}",
+        super::i18n::text("clusterReplacementBusy")
     );
     ensure!(
         node.role == MemberRole::Database,

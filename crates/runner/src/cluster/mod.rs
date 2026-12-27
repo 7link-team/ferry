@@ -2,6 +2,7 @@
 //! reads the status; the plan is kept and carried out here, by one task that
 //! depends on no connection.
 
+mod addresses;
 #[cfg(target_os = "linux")]
 mod backup;
 mod certificates;
@@ -11,6 +12,7 @@ mod database;
 mod entry;
 mod executor;
 mod failover;
+mod health;
 mod host;
 pub(crate) mod i18n;
 mod join;
@@ -325,12 +327,25 @@ fn own_node(dir: &Path) -> anyhow::Result<Option<Arc<node::Store>>> {
     let Some(store) = node::Store::load(dir)? else {
         return Ok(None);
     };
+    let store = Arc::new(store);
     let node = store.get();
     let store = Arc::new(store);
     let trust = Arc::clone(&store);
-    crate::transport::own_server(&node.arguments.local_url(), node.local_entry(), move || {
-        trust.get().certificates.client()
-    })?;
+    let local = Arc::downgrade(&store);
+    let initial = (node.arguments.local_url(), node.local_entry());
+    crate::transport::own_server(
+        &node.arguments.local_url(),
+        move || {
+            local.upgrade().map_or_else(
+                || initial.clone(),
+                |store| {
+                    let node = store.get();
+                    (node.arguments.local_url(), node.local_entry())
+                },
+            )
+        },
+        move || trust.get().certificates.client(),
+    )?;
     Ok(Some(store))
 }
 

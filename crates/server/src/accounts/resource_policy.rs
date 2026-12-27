@@ -127,6 +127,19 @@ pub async fn middleware(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
+    let upload = request
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|media| {
+            let media = media.trim();
+            media.eq_ignore_ascii_case("multipart/form-data")
+                || media.eq_ignore_ascii_case("application/octet-stream")
+        });
+    if upload && let Err(error) = crate::members::health::require_upload(&s).await {
+        return error.into_response();
+    }
     let policy = match load(&s.db).await {
         Ok(policy) => policy,
         Err(error) => return error.into_response(),

@@ -36,7 +36,7 @@ pub(super) fn ws_url(base: &str, path: &str) -> anyhow::Result<String> {
 /// address leads to from here, and trusted by the cluster's own authority.
 struct OwnServer {
     prefix: String,
-    address: std::net::SocketAddr,
+    route: Box<dyn Fn() -> (String, std::net::SocketAddr) + Send + Sync>,
     tls: Box<
         dyn Fn() -> anyhow::Result<std::sync::Arc<tokio_rustls::rustls::ClientConfig>>
             + Send
@@ -47,7 +47,7 @@ static OWN_SERVER: std::sync::OnceLock<OwnServer> = std::sync::OnceLock::new();
 
 pub(crate) fn own_server(
     base: &str,
-    address: std::net::SocketAddr,
+    route: impl Fn() -> (String, std::net::SocketAddr) + Send + Sync + 'static,
     tls: impl Fn() -> anyhow::Result<std::sync::Arc<tokio_rustls::rustls::ClientConfig>>
     + Send
     + Sync
@@ -55,7 +55,7 @@ pub(crate) fn own_server(
 ) -> anyhow::Result<()> {
     let _ = OWN_SERVER.set(OwnServer {
         prefix: ws_url(base, "/")?,
-        address,
+        route: Box::new(route),
         tls: Box::new(tls),
     });
     Ok(())
@@ -92,15 +92,17 @@ pub(super) async fn dial_with_policy(
         .max_message_size(limit)
         .max_frame_size(limit);
     if let Some(own) = OWN_SERVER.get()
-        && url.starts_with(&own.prefix)
+        && let Some(path) = url.strip_prefix(&own.prefix)
     {
-        let stream = tokio::net::TcpStream::connect(own.address)
+        let (base, address) = (own.route)();
+        let url = ws_url(&base, &format!("/{path}"))?;
+        let stream = tokio::net::TcpStream::connect(address)
             .await
-            .with_context(|| format!("无法连接 {}", own.address))?;
+            .with_context(|| format!("无法连接 {address}"))?;
         stream.set_nodelay(true)?;
         let connector = tokio_tungstenite::Connector::Rustls((own.tls)()?);
         let (socket, _) = tokio_tungstenite::client_async_tls_with_config(
-            url,
+            url.as_str(),
             stream,
             Some(config),
             Some(connector),

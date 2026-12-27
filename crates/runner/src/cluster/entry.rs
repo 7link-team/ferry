@@ -2,6 +2,9 @@
 //! HTTP/1.1 on both sides, so that upgrades and streamed bodies
 //! pass through as they are.
 
+mod domain;
+pub(super) use domain::{DomainEntry, set_domain_certificate, start_domain};
+
 use super::{
     certificates::Tls,
     channel::{Peers, Purpose},
@@ -43,13 +46,11 @@ fn signed_call(
     node: &super::node::Node,
     path: &str,
     body: &impl Serialize,
+    sent_at: i64,
 ) -> anyhow::Result<SignedCall> {
     let mut proof = SignedCall {
         id: node.id.clone(),
-        sent_at: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_millis()
-            .try_into()?,
+        sent_at,
         payload: ferry_protocol::cluster::Secret(serde_json::to_string(body)?),
         signature: String::new(),
     };
@@ -69,6 +70,7 @@ impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
 /// The server that does the work: on this host, or on the one it is on.
 pub(super) struct Upstream {
     way: Way,
+    trusted_proxies: Vec<ipnet::IpNet>,
     /// Shown to the server by this program itself, never for a browser.
     keys: watch::Receiver<(String, String)>,
 }
@@ -127,6 +129,7 @@ impl Upstream {
     fn by(way: Way, store: &Store) -> Self {
         Self {
             way,
+            trusted_proxies: store.get().arguments.trusted_proxy,
             keys: store.watch_operator_keys(),
         }
     }
@@ -218,7 +221,11 @@ impl Upstream {
             .header("x-ferry-request", "1");
         if matches!(
             path,
-            "/register" | "/tokens" | "/remove" | "/remove/prepare"
+            "/register"
+                | "/tokens"
+                | "/remove"
+                | "/remove/prepare"
+                | ferry_protocol::cluster::domain::LOCAL
         ) && !operator_secret.is_empty()
         {
             request = request.header("x-ferry-local-operator", operator_secret);
@@ -246,8 +253,12 @@ impl Upstream {
                     .find(|member| member.id == node.id)
                     .map(|member| member.paths.clone())
                     .unwrap_or_default(),
+                clock: None,
+                clock_offset_ms: None,
+                disks: Default::default(),
                 version: 0,
             },
+            super::members::now(),
         )?;
         let current: Synced = self.call("/sync", &proof).await?;
         anyhow::ensure!(
@@ -274,7 +285,19 @@ impl Upstream {
         path: &str,
         body: &impl Serialize,
     ) -> anyhow::Result<A> {
-        self.call(path, &signed_call(node, path, body)?).await
+        self.call_as_at(node, path, body, super::members::now())
+            .await
+    }
+
+    pub(super) async fn call_as_at<A: DeserializeOwned>(
+        &self,
+        node: &super::node::Node,
+        path: &str,
+        body: &impl Serialize,
+        sent_at: i64,
+    ) -> anyhow::Result<A> {
+        self.call(path, &signed_call(node, path, body, sent_at)?)
+            .await
     }
 
     async fn ask<A: DeserializeOwned>(&self, request: Request<Full<Bytes>>) -> anyhow::Result<A> {
@@ -326,6 +349,7 @@ pub(super) async fn serve(
     tls: watch::Receiver<Arc<Tls>>,
     upstream: Arc<Upstream>,
     state: std::path::PathBuf,
+    domain: Arc<DomainEntry>,
 ) -> anyhow::Result<Infallible> {
     let state = Arc::new(state);
     loop {
@@ -339,7 +363,7 @@ pub(super) async fn serve(
             }
         };
         // Of this moment: a renewed certificate needs no restart.
-        let acceptor = TlsAcceptor::from(tls.borrow().web.clone());
+        let acceptor = TlsAcceptor::from(domain.web(&tls.borrow().web));
         let upstream = upstream.clone();
         let state = state.clone();
         tokio::spawn(async move {
@@ -416,7 +440,12 @@ async fn forward(
     // The target of a proxy request names a server; ours is always the same.
     let path = request.uri().path_and_query();
     *request.uri_mut() = path.map_or("/", |path| path.as_str()).parse()?;
-    clean_request(request.headers_mut(), client, upgrade.as_ref())?;
+    clean_request(
+        request.headers_mut(),
+        client,
+        &upstream.trusted_proxies,
+        upgrade.as_ref(),
+    )?;
 
     let mut sender = speak(upstream.connect().await?).await?;
     let mut response = sender.send_request(request).await?;
@@ -478,9 +507,11 @@ fn strip_connection(headers: &mut HeaderMap) {
 fn clean_request(
     headers: &mut HeaderMap,
     client: IpAddr,
+    trusted_proxies: &[ipnet::IpNet],
     upgrade: Option<&HeaderValue>,
 ) -> anyhow::Result<()> {
     strip_connection(headers);
+    let client = forwarded_client(headers, client, trusted_proxies);
     let claimed: Vec<HeaderName> = headers
         .keys()
         .filter(|name| {
@@ -499,6 +530,40 @@ fn clean_request(
         headers.insert(header::UPGRADE, upgrade.clone());
     }
     Ok(())
+}
+
+fn forwarded_client(headers: &HeaderMap, peer: IpAddr, proxies: &[ipnet::IpNet]) -> IpAddr {
+    let peer = peer.to_canonical();
+    let trusted = |ip: IpAddr| proxies.iter().any(|network| network.contains(&ip));
+    if !trusted(peer) {
+        return peer;
+    }
+    let mut hops = Vec::new();
+    for value in headers.get_all("x-forwarded-for") {
+        let Ok(value) = value.to_str() else {
+            return peer;
+        };
+        if value.len() > 4096 {
+            return peer;
+        }
+        for hop in value.split(',') {
+            let Ok(ip) = hop.trim().parse::<IpAddr>() else {
+                return peer;
+            };
+            hops.push(ip.to_canonical());
+            if hops.len() > 32 {
+                return peer;
+            }
+        }
+    }
+    let mut client = peer;
+    for hop in hops.into_iter().rev() {
+        if !trusted(client) {
+            break;
+        }
+        client = hop;
+    }
+    client
 }
 
 #[cfg(test)]
@@ -537,7 +602,8 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let entry = listener.local_addr().unwrap();
         let upstream = Arc::new(Upstream::fixed(server, &store));
-        tokio::spawn(serve(listener, store.watch_tls(), upstream));
+        let domain = DomainEntry::new(store.clone(), None);
+        tokio::spawn(serve(listener, store.watch_tls(), upstream, domain));
         Lab {
             entry,
             certificates: store.get().certificates,
@@ -601,6 +667,33 @@ mod tests {
         ] {
             assert!(text.lines().any(|found| found == line), "{line}: {text}");
         }
+    }
+
+    #[test]
+    fn only_trusted_proxies_can_supply_the_client_address() {
+        let peer = "10.0.0.1".parse().unwrap();
+        let proxies = ["10.0.0.0/24".parse().unwrap()];
+        let mut headers = HeaderMap::new();
+        headers.append("x-forwarded-for", HeaderValue::from_static("192.0.2.5"));
+        headers.append(
+            "x-forwarded-for",
+            HeaderValue::from_static("203.0.113.1, 10.0.0.2"),
+        );
+        headers.insert("x-real-ip", HeaderValue::from_static("192.0.2.6"));
+
+        let mut direct = headers.clone();
+        clean_request(&mut direct, peer, &[], None).unwrap();
+        assert_eq!(direct["x-forwarded-for"], "10.0.0.1");
+        assert!(!direct.contains_key("x-real-ip"));
+
+        let mut proxied = headers.clone();
+        clean_request(&mut proxied, peer, &proxies, None).unwrap();
+        assert_eq!(proxied["x-forwarded-for"], "203.0.113.1");
+        assert_eq!(proxied.get_all("x-forwarded-for").iter().count(), 1);
+
+        headers.append("x-forwarded-for", HeaderValue::from_static("invalid"));
+        clean_request(&mut headers, peer, &proxies, None).unwrap();
+        assert_eq!(headers["x-forwarded-for"], "10.0.0.1");
     }
 
     #[tokio::test]
@@ -733,7 +826,8 @@ mod tests {
             entry,
             certificates: store.get().certificates,
         };
-        tokio::spawn(serve(listener, store.watch_tls(), upstream));
+        let domain = DomainEntry::new(store.clone(), None);
+        tokio::spawn(serve(listener, store.watch_tls(), upstream, domain));
         let answer = lab.client().get(lab.url("/")).send().await.unwrap();
         assert_eq!(answer.status(), 502);
 

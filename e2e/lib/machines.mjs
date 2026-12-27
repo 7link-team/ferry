@@ -32,7 +32,14 @@ const START = `#!/bin/bash
 rm -f /var/run/docker.pid /var/run/docker/containerd/*.pid
 dind dockerd --insecure-registry registry:5000 >> /var/log/dockerd.log 2>&1 &
 while :; do
-  if [ -f /args ]; then mapfile -t args < /args; ferry cluster start --foreground "\${args[@]}" >> /var/log/ferry.log 2>&1; fi
+  if [ -f /args ]; then
+    mapfile -t args < /args
+    if [ "\${args[0]}" = replace ]; then
+      ferry cluster "\${args[@]}" --foreground >> /var/log/ferry.log 2>&1
+    else
+      ferry cluster start --foreground "\${args[@]}" >> /var/log/ferry.log 2>&1
+    fi
+  fi
   sleep 0.5
 done
 `;
@@ -164,7 +171,7 @@ export async function machineLab(label) {
       const data = body === undefined || Buffer.isBuffer(body) ? body : JSON.stringify(body);
       return new Promise((done, fail) => {
         const request = httpsRequest({
-          host: at('public', this.n), port: this.port, ca, method, path, agent: false, timeout: 40000,
+          host: this.webHost || at('public', this.n), port: this.port, ca, method, path, agent: false, timeout: 40000,
           headers: { 'x-ferry-request': '1', cookie: cookies, ...(data ? { 'content-type': type, 'content-length': Buffer.byteLength(data) } : {}), ...headers },
         }, response => {
           const chunks = [];
@@ -185,9 +192,9 @@ export async function machineLab(label) {
       assert(answer.status >= 200 && answer.status < 300, `${this.name} ${args[0]} ${args[1]}: ${answer.status} ${answer.text.slice(0, 300)}`);
       return answer;
     }
-    shown() {
+    shown(servername) {
       return new Promise((done, fail) => {
-        const socket = connect({ host: at('public', this.n), port: this.port, ca }, () => { done(socket.getPeerCertificate().fingerprint256); socket.destroy(); });
+        const socket = connect({ host: this.webHost || at('public', this.n), port: this.port, ca, servername }, () => { done(socket.getPeerCertificate().fingerprint256); socket.destroy(); });
         socket.on('error', fail);
       });
     }
@@ -220,7 +227,7 @@ ENTRYPOINT ["/usr/local/bin/ferry-server"]
     await until(() => run('push', '--quiet', local).status === 0, 'the image is pushed', 60);
     await build('machine', [[builtBinary('ferry-runner'), 'ferry']], `FROM ${mirror}/docker:28-dind AS docker
 FROM ${mirror}/ubuntu:24.04
-RUN apt-get update -q && apt-get install -yq --no-install-recommends iptables ca-certificates procps
+RUN apt-get update -q && apt-get install -yq --no-install-recommends iproute2 iptables ca-certificates procps
 COPY --from=docker /usr/local/bin/ /usr/local/bin/
 COPY ferry /usr/local/bin/ferry
 COPY start.sh /start.sh

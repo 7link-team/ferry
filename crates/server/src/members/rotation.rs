@@ -192,6 +192,7 @@ pub(crate) async fn apply(s: &AppState, next: Rotation) -> anyhow::Result<i64> {
         update.refresh_secret = Set(s.vault.seal(&value, &binding)?);
         update.update(&tx).await?;
     }
+    super::domain::reseal(s, &tx).await?;
     super::changed(&tx).await?;
     crate::accounts::platform::audit(
         s,

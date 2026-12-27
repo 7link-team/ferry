@@ -98,6 +98,11 @@ pub(in crate::cluster) async fn protect(peers: &Arc<Peers>) -> anyhow::Result<()
         "{}",
         crate::cluster::i18n::text("runner.protectNeedsThree")
     );
+    ensure!(
+        store.get().members.replicas.replacing.is_none(),
+        "{}",
+        crate::cluster::i18n::text("clusterReplacementBusy")
+    );
     let mut pending = store.protect.lock().await;
     ensure!(
         pending.is_none(),

@@ -1,6 +1,8 @@
 use super::*;
-use crate::cluster::{certificates, channel, database::Gate, host::Docker};
-use ferry_protocol::cluster::members::Members;
+use crate::cluster::{
+    certificates, channel, database::Gate, entry::Upstream, failover, host::Docker,
+};
+use ferry_protocol::cluster::members::{Filesystem, Members, REPLACEMENT_READY};
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::SocketAddr,
@@ -15,13 +17,51 @@ pub(super) struct Grant {
     password: Secret,
     ready: bool,
     retiring: bool,
+    #[serde(default)]
+    rebuilding: bool,
+}
+
+fn wal_limit(free: u64) -> u64 {
+    (free / 8 / MIB).clamp(64, 2048)
+}
+
+async fn load_wal_limit(host: &impl Host, limit: u64) -> anyhow::Result<()> {
+    let setting = "SELECT setting::bigint FROM pg_settings WHERE name = 'max_slot_wal_keep_size';";
+    if host.primary_sql(setting).await?.trim().parse::<u64>() == Ok(limit) {
+        return Ok(());
+    }
+    // ALTER SYSTEM must run outside a transaction block, in its own call.
+    host.primary_sql(&format!(
+        "ALTER SYSTEM SET max_slot_wal_keep_size = '{limit}MB';"
+    ))
+    .await?;
+    ensure!(
+        host.primary_sql("SELECT pg_reload_conf();").await?.trim() == "t",
+        "{}",
+        super::super::i18n::text("clusterWalReloadFailed")
+    );
+    for _ in 0..5 {
+        if host.primary_sql(setting).await?.trim().parse::<u64>() == Ok(limit) {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    bail!("{}", super::super::i18n::text("clusterWalReloadFailed"))
+}
+
+fn rebuild_in_progress(grants: &BTreeMap<String, Grant>, member: &str) -> bool {
+    grants
+        .iter()
+        .any(|(id, grant)| id != member && grant.rebuilding)
 }
 
 pub(in crate::cluster) struct Primary {
     host: Docker,
     store: Arc<Store>,
     gate: Gate,
-    control: tokio::sync::Mutex<()>,
+    upstream: Arc<Upstream>,
+    peers: Arc<Peers>,
+    control: tokio::sync::Mutex<Option<u64>>,
     allowed: watch::Sender<BTreeSet<String>>,
     reports: Mutex<BTreeMap<String, (Instant, Report)>>,
 }
@@ -40,6 +80,8 @@ impl Primary {
         store: Arc<Store>,
         gate: Gate,
         status: watch::Sender<Vec<Status>>,
+        upstream: Arc<Upstream>,
+        peers: Arc<Peers>,
     ) -> Arc<Self> {
         let allowed = store
             .get()
@@ -54,6 +96,8 @@ impl Primary {
             host,
             store,
             gate,
+            upstream,
+            peers,
             allowed,
             control: Default::default(),
             reports: Default::default(),
@@ -158,7 +202,7 @@ impl Primary {
             "{}",
             crate::cluster::upgrade::message("upgradeBusy")
         );
-        let _serial = self.control.lock().await;
+        let mut budget = self.control.lock().await;
         self.check_member(member, certificate)?;
         match request {
             Request::Inspect { id } => {
@@ -168,7 +212,9 @@ impl Primary {
                 });
                 Ok(Reply::Info(self.inspect(grant, id.is_none()).await?))
             }
-            Request::Prepare { id } => Ok(Reply::Prepared(self.prepare(member, id).await?)),
+            Request::Prepare { id } => Ok(Reply::Prepared(
+                self.prepare(member, id, &mut budget).await?,
+            )),
             Request::Discard { id } => {
                 let node = self.store.get();
                 if let Some(grant) = node.replicas.grants.get(member)
@@ -226,7 +272,12 @@ impl Primary {
         serde_json::from_str(&output).context("无法识别主库复制状态")
     }
 
-    async fn prepare(&self, member: &str, id: String) -> anyhow::Result<Secret> {
+    async fn prepare(
+        &self,
+        member: &str,
+        id: String,
+        budget: &mut Option<u64>,
+    ) -> anyhow::Result<Secret> {
         ensure!(valid_id(&id), "副本标识无效");
         let node = self.store.get();
         ensure!(
@@ -240,6 +291,11 @@ impl Primary {
         let grant = match node.replicas.grants.get(member) {
             Some(grant) if grant.id == id && !grant.retiring => grant.clone(),
             old => {
+                ensure!(
+                    !rebuild_in_progress(&node.replicas.grants, member),
+                    "{}",
+                    super::super::i18n::text("clusterReplicaRebuildBusy")
+                );
                 if let Some(old) = old {
                     self.retire(member, old).await?;
                 }
@@ -248,6 +304,7 @@ impl Primary {
                     password: Secret(certificates::secret()?),
                     ready: false,
                     retiring: false,
+                    rebuilding: true,
                 };
                 self.store.update(|n| {
                     n.replicas.grants.insert(member.to_owned(), grant.clone());
@@ -260,8 +317,10 @@ impl Primary {
                 .host
                 .disk_free(Some(&container::name(database::ROLE)))
                 .await?;
-            let limit = (free / 8 / MIB).clamp(64, 2048);
+            let limit = wal_limit(free);
             check_space(free, limit * MIB)?;
+            load_wal_limit(&self.host, limit).await?;
+            *budget = Some(limit);
             let role = login(&grant.id);
             let sql = format!(
                 "SET log_statement = 'none';
@@ -275,22 +334,11 @@ impl Primary {
                          CREATE ROLE {role};
                      END IF;
                  END $$;
-                 ALTER ROLE {role} LOGIN REPLICATION PASSWORD '{}';
-                 ALTER SYSTEM SET max_slot_wal_keep_size = '{limit}MB';",
+                 ALTER ROLE {role} LOGIN REPLICATION PASSWORD '{}';",
                 grant.password.0
             );
             self.host.primary_sql(&sql).await?;
             self.reload_hba().await?;
-            let setting = "SELECT setting FROM pg_settings WHERE name = 'max_slot_wal_keep_size';";
-            let mut loaded = false;
-            for _ in 0..5 {
-                if self.host.primary_sql(setting).await?.trim().parse::<u64>() == Ok(limit) {
-                    loaded = true;
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-            ensure!(loaded, "主库未能加载备用副本的 WAL 保留上限");
             self.host
                 .primary_sql(&format!(
                     "SELECT pg_create_physical_replication_slot('{role}', true)
@@ -392,25 +440,57 @@ impl Primary {
     async fn reconcile(self: Arc<Self>, status: watch::Sender<Vec<Status>>) {
         let mut members = self.store.members();
         loop {
-            status.send_replace(self.status());
-            let database_online = self.gate.borrow().is_some();
-            if database_online
+            let current = self.status();
+            status.send_replace(current.clone());
+            let primary_open = self.gate.borrow().is_some();
+            if primary_open && let Err(error) = self.confirm_replacement(&current).await {
+                tracing::warn!(%error, "{}", super::super::i18n::text("clusterReplacementConfirmFailed"));
+            }
+            if primary_open
                 && let Ok(_upgrade) = crate::cluster::upgrade::mutation(&self.store.dir)
                 && !crate::cluster::upgrade::replicas_frozen(&self.store.dir)
             {
-                let _serial = self.control.lock().await;
+                let mut budget = self.control.lock().await;
+                let measured = self
+                    .store
+                    .disks
+                    .borrow()
+                    .get(&Filesystem::Database)
+                    .copied();
+                if let Some(limit) = measured.map(|space| wal_limit(space.available))
+                    && *budget != Some(limit)
+                {
+                    match load_wal_limit(&self.host, limit).await {
+                        Ok(()) => *budget = Some(limit),
+                        Err(error) => {
+                            tracing::warn!(%error, "{}", super::super::i18n::text("clusterWalUpdateFailed"))
+                        }
+                    }
+                }
                 let node = self.store.get();
                 let chosen = picked(&self.store);
                 for (member, grant) in &node.replicas.grants {
                     let record = self.store.record();
-                    let listed = member.parse().ok().and_then(|id| record.listed.get(&id));
-                    if listed.is_none()
-                        && (grant.retiring || !chosen.iter().any(|m| &m.id == member))
-                        && let Err(error) = self.retire(member, grant).await
+                    let listed = member
+                        .parse()
+                        .is_ok_and(|id: u64| record.listed.contains_key(&id));
+                    if !listed && (grant.retiring || !chosen.iter().any(|m| &m.id == member)) {
+                        if let Err(error) = self.retire(member, grant).await {
+                            tracing::warn!(%error, "无法清理主库的复制授权");
+                        }
+                    } else if grant.rebuilding
+                        && grant.ready
+                        && current.iter().any(|status| {
+                            status.member == *member
+                                && matches!(status.progress, Progress::Streaming)
+                        })
+                        && let Err(error) = self.finish_rebuild(member, grant).await
                     {
-                        tracing::warn!(%error, "无法清理主库的复制授权");
+                        tracing::warn!(%error, "{}", super::super::i18n::text("clusterReplicaRebuildConfirmFailed"));
                     }
                 }
+            } else if !primary_open {
+                *self.control.lock().await = None;
             }
             tokio::select! {
                 _ = members.changed() => {}
@@ -433,11 +513,93 @@ impl Primary {
             })
             .collect()
     }
+
+    async fn finish_rebuild(&self, member: &str, grant: &Grant) -> anyhow::Result<()> {
+        let info = self.inspect(Some(grant), false).await?;
+        if info.usable_slot && info.streaming && info.lag_bytes.is_some() {
+            self.store.update(|node| {
+                if let Some(grant) = node.replicas.grants.get_mut(member) {
+                    grant.rebuilding = false;
+                }
+            })?;
+        }
+        Ok(())
+    }
+
+    async fn confirm_replacement(&self, status: &[Status]) -> anyhow::Result<()> {
+        let node = self.store.get();
+        let Some(replacement) = &node.members.replicas.replacing else {
+            return Ok(());
+        };
+        if !status.iter().any(|status| {
+            status.member == replacement.new && matches!(status.progress, Progress::Streaming)
+        }) {
+            return Ok(());
+        }
+        let Some(grant) = node
+            .replicas
+            .grants
+            .get(&replacement.new)
+            .filter(|grant| grant.ready && !grant.retiring)
+        else {
+            return Ok(());
+        };
+        let copy = self.inspect(Some(grant), false).await?;
+        if copy.usable_slot
+            && copy.streaming
+            && copy.lag_bytes == Some(0)
+            && failover::replacement_ready(&self.store, &self.peers, &replacement.new).await?
+        {
+            self.upstream
+                .call_as::<()>(&node, REPLACEMENT_READY, replacement)
+                .await?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn wal_budget_decreases_with_free_space_and_waits_for_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = crate::cluster::fixture::Fake::new(dir.path().to_owned());
+        let setting = "SELECT setting::bigint";
+        host.with(|world| {
+            world.replica_primary_sql = [
+                (setting, "2048"),
+                ("ALTER SYSTEM SET max_slot_wal_keep_size = '128MB';", ""),
+                ("SELECT pg_reload_conf();", "t"),
+                (setting, "2048"),
+                (setting, "128"),
+            ]
+            .into();
+        });
+        assert_eq!(wal_limit(u64::MAX), 2048);
+        assert_eq!(wal_limit(0), 64);
+        load_wal_limit(&host, wal_limit(1024 * MIB)).await.unwrap();
+        assert!(host.with(|world| world.replica_primary_sql.is_empty()));
+    }
+
+    #[test]
+    fn an_unfinished_grant_excludes_other_rebuilds_after_restart() {
+        let first = Grant {
+            id: "a".repeat(32),
+            password: Secret("fixture".into()),
+            ready: true,
+            retiring: false,
+            rebuilding: true,
+        };
+        let grants = BTreeMap::from([("1".into(), first)]);
+        let mut recovered: BTreeMap<String, Grant> =
+            serde_json::from_str(&serde_json::to_string(&grants).unwrap()).unwrap();
+        assert!(rebuild_in_progress(&recovered, "2"));
+        assert!(!rebuild_in_progress(&recovered, "1"));
+        recovered.get_mut("1").unwrap().rebuilding = false;
+        assert!(!rebuild_in_progress(&recovered, "2"));
+    }
 
     #[test]
     fn only_selected_current_members_enter_an_open_primary() {
@@ -450,6 +612,6 @@ mod tests {
         assert!(admitted(&members, "2", None).is_err());
         members.active.retain(|m| m.id != "2");
         assert!(admitted(&members, "2", open).is_err());
-        assert!(admitted(&members, "12", open).is_ok());
+        assert!(admitted(&members, "12", open).is_err());
     }
 }
