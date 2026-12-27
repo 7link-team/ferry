@@ -160,26 +160,40 @@ pub(crate) async fn install_restored_member(
     restored: &crate::restore::Identity,
     id: i64,
     vault: &crate::vault::Vault,
+    importing: bool,
 ) -> anyhow::Result<()> {
     let applicant = &restored.applicant;
     anyhow::ensure!(id > 0 && check(applicant).is_ok(), "invalid restore member");
     let now = db::now();
-    let old = info::Entity::find_by_id(1)
-        .one(tx)
-        .await?
-        .ok_or_else(ApiError::missing)?;
+    let old = info::Entity::find_by_id(1).one(tx).await?;
+    let exists = old.is_some();
+    if !exists && !importing {
+        return Err(ApiError::missing().into());
+    }
     anyhow::ensure!(
-        old.cluster_id != restored.cluster_id,
+        old.as_ref()
+            .is_none_or(|old| old.cluster_id != restored.cluster_id),
         "restore requires a new cluster ID"
     );
-    let mut cluster: info::ActiveModel = old.into();
+    let mut cluster = old
+        .map(info::ActiveModel::from)
+        .unwrap_or_else(|| info::ActiveModel {
+            id: Set(1),
+            created_at: Set(now),
+            created_by: Set(0),
+            ..Default::default()
+        });
     cluster.cluster_id = Set(restored.cluster_id.clone());
     cluster.ca_certificate = Set(restored.ca_certificate.clone());
     cluster.spec = Set(vault.seal(&restored.ca_key, &spec_aad())?);
     cluster.version = Set(1);
     cluster.updated_at = Set(now);
     cluster.updated_by = Set(0);
-    cluster.update(tx).await?;
+    if exists {
+        cluster.update(tx).await?;
+    } else {
+        cluster.insert(tx).await?;
+    }
     nodes::Entity::insert(
         nodes::ActiveModel::from(nodes::Model {
             id,

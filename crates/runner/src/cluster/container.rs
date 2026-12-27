@@ -14,6 +14,7 @@ pub(super) const NETWORK: &str = "ferry-cluster";
 pub(super) const DATABASE_NETWORK: &str = "ferry-cluster-database";
 pub(super) const RESTORE_NETWORK: &str = "ferry-cluster-restore";
 pub(super) const RESTORE_NETWORK_FLAG: &str = "FERRY_RESTORE_ISOLATED";
+pub(super) const COMPOSE_PROXY_NETWORK: &str = "FERRY_COMPOSE_PROXY_NETWORK";
 
 pub(super) fn name(role: &str) -> String {
     format!("ferry-cluster-{role}")
@@ -68,7 +69,14 @@ impl Spec<'_> {
             content,
             owner,
         };
-        let mut files = vec![file(ENV, self.role.env.iter().map(lines).collect(), None)];
+        let environment = self
+            .role
+            .env
+            .iter()
+            .filter(|(key, _)| key.as_str() != COMPOSE_PROXY_NETWORK)
+            .map(lines)
+            .collect();
+        let mut files = vec![file(ENV, environment, None)];
         for (index, given) in self.role.files.iter().enumerate() {
             let owner = Some((given.user, given.group, given.mode));
             files.push(file(&index.to_string(), given.content.0.clone(), owner));
@@ -105,6 +113,11 @@ impl Spec<'_> {
         option("--log-opt", "max-size=10m".into());
         option("--log-opt", "max-file=3".into());
         option("--network", self.network().into());
+        if self.network() == NETWORK
+            && let Some(Secret(network)) = role.env.get(COMPOSE_PROXY_NETWORK)
+        {
+            option("--network", format!("name={network},alias=ferry").into());
+        }
         option("--security-opt", "no-new-privileges:true".into());
         option("--stop-timeout", role.stop_grace_seconds.to_string().into());
         option(

@@ -205,12 +205,32 @@ pub(super) fn start(
     takeover: bool,
     restore: Option<super::Restore>,
     replacement: Option<String>,
+    from_compose: Option<(&Path, bool)>,
 ) -> anyhow::Result<()> {
     ensure!(unsafe { libc::geteuid() } == 0, "请以 root 运行");
     ensure!(root.is_absolute(), "--state-dir 必须是绝对路径");
     check_node_state(&root)?;
     launcher::check(&root)?;
     Installation::load(&root)?;
+    let dir = directory(&root);
+    let rt = runtime()?;
+    let prepared = if let Some((source, yes)) = from_compose {
+        if !container {
+            crate::service::preflight_system(name, &root)?;
+        }
+        bootstrap(
+            &rt,
+            container,
+            super::super::import::prepare(&dir, source, arguments.clone(), image.as_deref(), yes),
+        )?
+    } else {
+        ensure!(
+            !super::super::import::pending(&dir)?,
+            "{}",
+            text("importRetry")
+        );
+        None
+    };
     let owner = if container {
         Owner::Container
     } else {
@@ -219,6 +239,13 @@ pub(super) fn start(
     secure_dir(&root)?;
     let operation = lock(&root, "operation.lock")?;
     operation.try_lock().context("已有安装操作正在进行")?;
+    if from_compose.is_none() {
+        ensure!(
+            !super::super::import::pending(&dir)?,
+            "{}",
+            text("importRetry")
+        );
+    }
     let existing = Installation::load(&root)?;
     launcher::check(&root)?;
     check_node_state(&root)?;
@@ -234,7 +261,6 @@ pub(super) fn start(
     let replacing_owner = state.owner != owner;
     state.claim(owner, takeover)?;
     let gate = lock(&root, "launcher.lock")?;
-    let dir = directory(&root);
     let store = Store::load(&dir)?;
     let previous = store.as_ref().map(Store::get);
     if let Some(old) = &replacement {
@@ -307,13 +333,19 @@ pub(super) fn start(
         }
         journal::write(&root, CREDENTIAL, token.text().as_bytes())?;
     }
-    let rt = runtime()?;
     bootstrap(&rt, container, preflight::check_docker())?;
     let credential_hash = token.as_ref().map(token_hash);
     let resumed = state.mode == Mode::Left
         && rejoin_intent(&dir)?
             .is_some_and(|intent| credential_hash.as_ref() == Some(&intent.token_hash));
-    let store = if resumed {
+    let store = if let Some((source, _)) = from_compose {
+        secure_dir(&dir)?;
+        bootstrap(
+            &rt,
+            container,
+            super::super::import::run(&dir, source, prepared),
+        )?
+    } else if resumed {
         remove_file(&crate::enrollment::Enrolment::path(&root))?;
         std::sync::Arc::new(store.context("缺少已加入的节点")?)
     } else if let Some(store) = store.filter(|_| state.mode != Mode::Left) {
@@ -668,6 +700,12 @@ pub(super) fn change(
     let operation = lock(root, "operation.lock")?;
     operation.try_lock().context("已有安装操作正在进行")?;
     let mut state = Installation::load(root)?.context("本机尚未安装集群")?;
+    let dir = directory(root);
+    ensure!(
+        !super::super::import::pending(&dir)?,
+        "{}",
+        text("importRetry")
+    );
     ensure!(
         state.mode != Mode::Left || mode == Mode::Left,
         "节点已离开，请使用新令牌重新加入"

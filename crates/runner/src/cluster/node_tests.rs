@@ -135,6 +135,7 @@ pub(super) fn node(authority: &Authority, id: &str, role: MemberRole, at: Socket
         pinned: "ferry@sha256:1".into(),
         master_key: "ab".repeat(32),
         previous_master_keys: Vec::new(),
+        compose: None,
         database_password: "cd".repeat(32),
         superuser_password: String::new(),
         setup_token: "ef".repeat(32),

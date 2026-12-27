@@ -10,6 +10,11 @@ on:
       - e2e/lib/**
       - Cargo.lock
       - Dockerfile
+      - compose.*.yaml
+      - sandbox-seccomp.json
+      - sandbox-seccomp.LICENSE
+      - scripts/postgres-init.sh
+      - scripts/quickstart.sh
       - .github/workflows/cluster.yml
   workflow_call:
   workflow_dispatch:
@@ -152,3 +157,33 @@ jobs:
           python3 .github/scripts/annotate-failures.py --run
           sudo env "PATH=$PATH" "CARGO_HOME=$HOME/.cargo" "RUSTUP_HOME=$HOME/.rustup"
           node e2e/cluster/test-upgrade.mjs
+
+  compose-import:
+    name: Import a production Compose deployment
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      FERRY_COMPOSE_IMPORT_IMAGE: ferry-server:compose-import-ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: runtime
+          load: true
+          tags: ${{ env.FERRY_COMPOSE_IMPORT_IMAGE }}
+          cache-from: type=gha,scope=compose-import
+          cache-to: type=gha,scope=compose-import,mode=max
+      - name: Verify Compose import and rollback after a broken dump
+        run: |
+          runner="$RUNNER_TEMP/ferry-compose-import"
+          docker run --rm --entrypoint cat "$FERRY_COMPOSE_IMPORT_IMAGE" \
+            /usr/local/share/ferry/runner/linux-amd64/ferry-runner > "$runner"
+          chmod 755 "$runner"
+          python3 .github/scripts/annotate-failures.py --run \
+            sudo env "PATH=$PATH" "FERRY_RUNNER_BINARY=$runner" "FERRY_COMPOSE_IMPORT_IMAGE=$FERRY_COMPOSE_IMPORT_IMAGE" \
+            node e2e/cluster/test-import-compose.mjs

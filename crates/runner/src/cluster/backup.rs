@@ -35,12 +35,12 @@ const DAY: u64 = 24 * 60 * 60;
 const WEEK: u64 = 7 * DAY;
 const QUICK: Duration = Duration::from_secs(30);
 const LONG: Duration = Duration::from_secs(24 * 3600);
-const ADMIN: &str = "ferry-cluster-backup-admin";
+pub(super) const ADMIN: &str = "ferry-cluster-backup-admin";
 const DUMP: &str = "ferry-cluster-backup-dump";
 const RESTORE_DB: &str = "ferry-cluster-restore-postgres";
 const DRILL_DB: &str = "ferry-cluster-drill-postgres";
 const UPGRADE_DB: &str = "ferry-cluster-upgrade-postgres";
-const SOCKET: &str = "/run/ferry-db";
+pub(super) const SOCKET: &str = "/run/ferry-db";
 
 #[path = "backup/disaster.rs"]
 pub(super) mod disaster;
@@ -229,7 +229,12 @@ fn local_path(given: &str) -> anyhow::Result<PathBuf> {
     Ok(path)
 }
 
-fn bind(args: &mut Vec<String>, source: &Path, target: &str, readonly: bool) -> anyhow::Result<()> {
+pub(super) fn bind(
+    args: &mut Vec<String>,
+    source: &Path,
+    target: &str,
+    readonly: bool,
+) -> anyhow::Result<()> {
     let source = source.to_str().context("容器挂载路径无效")?;
     ensure!(
         !source.contains([',', '"', '\n', '\r']),
@@ -245,7 +250,7 @@ fn bind(args: &mut Vec<String>, source: &Path, target: &str, readonly: bool) -> 
     Ok(())
 }
 
-fn volume(args: &mut Vec<String>, name: &str, target: &str, readonly: bool) {
+pub(super) fn volume(args: &mut Vec<String>, name: &str, target: &str, readonly: bool) {
     args.extend([
         "--mount".into(),
         format!(
@@ -303,7 +308,7 @@ fn command(words: &[&str]) -> Vec<String> {
     words.iter().map(|word| (*word).into()).collect()
 }
 
-fn one_shot(name: &str, network: &str) -> Vec<String> {
+pub(super) fn one_shot(name: &str, network: &str) -> Vec<String> {
     command(&[
         "run",
         "--pull",
@@ -332,7 +337,7 @@ fn restricted(args: &mut Vec<String>, memory: &str) {
     ]));
 }
 
-fn admin_env(
+pub(super) fn admin_env(
     control: &Path,
     keys: Option<(&str, &[String])>,
     password: Option<&str>,
@@ -1191,6 +1196,11 @@ async fn postgres(
         "export DATABASE_PASSWORD=\"$(cat /run/ferry-app-password)\"; exec docker-entrypoint.sh postgres -c listen_addresses= -c unix_socket_directories=/run/ferry-db",
     ]));
     docker(&args, QUICK).await?;
+    wait_postgres(name).await?;
+    Ok(sockets)
+}
+
+pub(super) async fn wait_postgres(name: &str) -> anyhow::Result<()> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
     loop {
         let probe = [
@@ -1201,7 +1211,7 @@ async fn postgres(
             "test \"$(cat /proc/1/comm)\" = postgres; pg_isready -h /run/ferry-db -U ferry -d ferry",
         ];
         if docker(&probe, QUICK).await.is_ok() {
-            return Ok(sockets);
+            return Ok(());
         }
         ensure!(tokio::time::Instant::now() < deadline, "试恢复数据库未就绪");
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1209,13 +1219,88 @@ async fn postgres(
 }
 
 async fn load_dump(control: &Path, sockets: &Path, limited: bool) -> anyhow::Result<()> {
+    restore_dump(control, sockets, limited, None).await
+}
+
+pub(super) async fn restore_dump(
+    control: &Path,
+    sockets: &Path,
+    limited: bool,
+    cluster: Option<&str>,
+) -> anyhow::Result<()> {
     let mut args = pg_client(control, sockets, "pg_restore", limited)?;
+    if let Some(cluster) = cluster {
+        args.splice(
+            1..1,
+            [
+                "--label".into(),
+                format!("{}={cluster}", container::LABEL_CLUSTER),
+            ],
+        );
+        args.extend(command(&["--no-owner", "--no-privileges"]));
+    }
     args.extend(command(&[
         "--exit-on-error",
         "--single-transaction",
         "/control/database.dump",
     ]));
     docker(&args, LONG).await?;
+    Ok(())
+}
+
+pub(super) async fn import_postgres(
+    control: &Path,
+    name: &str,
+    node: &Node,
+) -> anyhow::Result<PathBuf> {
+    postgres(
+        control,
+        name,
+        node,
+        PostgresStorage::Volume(node.database_volume()),
+    )
+    .await
+}
+
+pub(super) async fn import_space(dir: &Path, database: u64, files: u64) -> anyhow::Result<()> {
+    require_free(&[
+        (disk(existing_ancestor(dir)?)?, database),
+        (
+            docker_disk().await?,
+            database_budget(database).saturating_add(files),
+        ),
+    ])
+}
+
+pub(super) async fn inspect_import_space(
+    dir: &Path,
+    server: &str,
+    database: u64,
+    files: u64,
+) -> anyhow::Result<()> {
+    let state = disk(existing_ancestor(dir)?)?;
+    let root = docker(&["info", "--format", "{{.DockerRootDir}}"], QUICK).await?;
+    let target = database_budget(database).saturating_add(files);
+    if let Ok(storage) = disk(Path::new(root.trim())) {
+        return require_free(&[(state, database), (storage, target)]);
+    }
+    // The container installer cannot stat Docker's host root. The running
+    // Compose server's root filesystem is backed by the same Docker storage.
+    // Budget both allocations on each filesystem when their identity is unknown.
+    let output = docker(&["exec", server, "stat", "-f", "-c", "%a %S", "/"], QUICK).await?;
+    let values = output
+        .split_whitespace()
+        .map(str::parse)
+        .collect::<Result<Vec<u64>, _>>()?;
+    let [blocks, size] = values.as_slice() else {
+        bail!("无法检查 Docker 磁盘空间");
+    };
+    let total = database.saturating_add(target);
+    require_free(&[(state, total)])?;
+    ensure!(
+        blocks.saturating_mul(*size) >= total.saturating_add(GIB),
+        "磁盘空间不足"
+    );
     Ok(())
 }
 

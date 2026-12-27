@@ -73,6 +73,10 @@ struct Start {
     passphrase_file: Option<PathBuf>,
     #[arg(long, requires = "restore")]
     s3_credentials: Option<PathBuf>,
+    #[arg(long, conflicts_with_all = ["join", "token", "restore", "takeover"])]
+    from_compose: Option<PathBuf>,
+    #[arg(long, requires = "from_compose")]
+    yes: bool,
 }
 
 #[derive(Subcommand)]
@@ -81,7 +85,7 @@ enum Command {
     /// one's cluster; or start it again.
     Start(Start),
     Replace {
-        #[arg(requires_all = ["join", "token"], conflicts_with = "restore")]
+        #[arg(requires_all = ["join", "token"], conflicts_with_all = ["restore", "from_compose"])]
         old: String,
         #[command(flatten)]
         start: Start,
@@ -688,6 +692,7 @@ fn start_cluster(
                 s3_credentials: start.s3_credentials,
             }),
         replacement,
+        start.from_compose.as_deref().map(|path| (path, start.yes)),
     );
     #[cfg(not(target_os = "linux"))]
     {

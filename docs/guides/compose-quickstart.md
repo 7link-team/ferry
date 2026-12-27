@@ -153,6 +153,30 @@ curl -fsSL https://raw.githubusercontent.com/7link-team/ferry/main/scripts/quick
 2. 若新版本发布说明提到 Compose 文件变化，用该版本标签下的文件替换部署目录中的同名文件。
 3. 执行 `pull` 和 `up -d --wait`。
 
+## 迁移到集群
+
+在旧部署所在的 Linux 主机上，以 root 运行同版本的节点程序。需要 Docker Compose，支持内置或外部 PostgreSQL。先检查数据库、文件、磁盘和端口，确认后才迁移。脚本可用 `--yes`。旧服务在最终导出、复制和校验期间停机。校验失败会清理新副本并恢复旧服务。中断后用原目录和状态目录重跑同一命令。
+
+```sh
+ferry cluster start --from-compose /opt/ferry
+```
+
+用安装器镜像时，将状态目录和旧部署目录按宿主机原路径挂载。`NODE_IMAGE` 是该版本的节点安装器镜像。
+
+```sh
+docker run -it --network host --restart unless-stopped \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /var/lib/ferry-cluster:/var/lib/ferry-cluster \
+  -v /opt/ferry:/opt/ferry:ro \
+  "$NODE_IMAGE" cluster --state-dir /var/lib/ferry-cluster start --from-compose /opt/ferry
+```
+
+迁移保留原访问地址、端口、主密钥及 S3 设置。已登记的 Runner 会重连，网页用户需重新登录。旧 Ferry、NATS、Redis 容器及数据保留，旧 Ferry 已关闭自动重启。旧数据库保留。继续使用原 Caddy 的部署须保留 Caddy 容器、配置、证书目录和原 `egress` 网络。
+
+切换后手动回退会丢失切换时间以来的写入。切换时间为 Unix 毫秒，见迁移输出或状态目录下 `cluster/compose-import.json` 的 `cutover`。先运行 `ferry cluster --state-dir /var/lib/ferry-cluster pause` 停止新集群，确认接受写入损失后，再在旧目录用原来的 Compose 参数执行 `start nats ferry`。如果内置 PostgreSQL 已停止，先执行 `start postgres`。原来启用了 Redis 时，也先执行 `start redis`。使用容器安装器时，在安装器容器内用 `/usr/local/bin/ferry node-container cluster --state-dir /var/lib/ferry-cluster pause` 执行暂停。旧服务运行期间保持新集群暂停。
+
+确认不再回退后，在旧目录以原 Compose 参数执行 `down`，再按需归档或删除旧数据目录和环境文件。如果还在用原 Caddy，改用 `rm -s -f ferry postgres nats` 删除旧应用及内置数据库容器，已启用 Redis 时另执行 `rm -s -f redis`。外部 PostgreSQL 由其管理员清理。共享 S3 桶仍供集群使用。
+
 ## 生产边界
 
 这是完整的**单机持久化部署**，不是跨宿主机高可用方案。单台机器故障会同时影响数据库、单副本 NATS 和应用；Redis AOF 也不替代备份。上线仍需配置实际域名/TLS、数据库定期备份和恢复演练、宿主机磁盘/容量监控。
