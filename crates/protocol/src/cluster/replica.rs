@@ -16,6 +16,8 @@ pub enum Request {
     },
     Stream {
         id: String,
+        epoch: u64,
+        backup: bool,
     },
     Report {
         progress: Progress,

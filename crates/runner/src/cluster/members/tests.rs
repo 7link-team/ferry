@@ -50,6 +50,10 @@ impl Lab {
         }
         for host in &mut lab.hosts {
             host.store.update_members(lab.members.clone()).unwrap();
+            host.store.route.send_replace(super::super::failover::route::Route {
+                generation: Some("test".into()),
+                ..Default::default()
+            });
             host.serve(database().await);
         }
         lab
@@ -123,11 +127,28 @@ async fn database() -> SocketAddr {
         while let Ok((mut stream, _)) = listener.accept().await {
             tokio::spawn(async move {
                 let (mut read, mut write) = stream.split();
+                if let Ok(first) = read.read_u8().await {
+                    if first == 0 {
+                        // The test SQL client uses PostgreSQL's empty v3 startup packet.
+                        if read.read_exact(&mut [0; 8]).await.is_err() {
+                            return;
+                        }
+                    } else if write.write_u8(first).await.is_err() {
+                        return;
+                    }
+                }
                 let _ = tokio::io::copy(&mut read, &mut write).await;
             });
         }
     });
     address
+}
+
+async fn database_dial(peers: &Peers) -> anyhow::Result<channel::Stream> {
+    let mut stream = peers.dial(Purpose::Database).await?;
+    let _ = super::super::join::write(&mut stream, &Some("test")).await;
+    let _ = stream.write_all(&[0, 0, 0, 9, 0, 3, 0, 0, 0]).await;
+    Ok(stream)
 }
 
 async fn echo(stream: &mut (impl AsyncReadExt + AsyncWriteExt + Unpin)) -> bool {
@@ -143,7 +164,12 @@ async fn members_reach_the_database_and_the_server_of_the_first_host() {
     let lab = Lab::new(3).await;
     for host in &lab.hosts[1..] {
         for purpose in [Purpose::Database, Purpose::Server] {
-            assert!(echo(&mut host.peers.dial(purpose).await.unwrap()).await);
+            let mut stream = if purpose == Purpose::Database {
+                database_dial(&host.peers).await.unwrap()
+            } else {
+                host.peers.dial(purpose).await.unwrap()
+            };
+            assert!(echo(&mut stream).await);
         }
     }
     // A host without either offers neither.
@@ -159,8 +185,8 @@ async fn members_reach_the_database_and_the_server_of_the_first_host() {
 #[tokio::test]
 async fn a_removed_member_loses_what_it_has_and_gets_nothing_new() {
     let mut lab = Lab::new(3).await;
-    let mut gone = lab.hosts[1].peers.dial(Purpose::Database).await.unwrap();
-    let mut stays = lab.hosts[2].peers.dial(Purpose::Database).await.unwrap();
+    let mut gone = database_dial(&lab.hosts[1].peers).await.unwrap();
+    let mut stays = database_dial(&lab.hosts[2].peers).await.unwrap();
     assert!(echo(&mut gone).await && echo(&mut stays).await);
     // Only told to the others: the removed one may not listen any more.
     let (removed, peers) = (lab.hosts[1].store.get(), lab.hosts[1].peers.clone());
@@ -175,7 +201,7 @@ async fn a_removed_member_loses_what_it_has_and_gets_nothing_new() {
         "its connection ends"
     );
     assert!(echo(&mut stays).await, "the others' do not");
-    let mut again = peers.dial(Purpose::Database).await.unwrap();
+    let mut again = database_dial(&peers).await.unwrap();
     assert!(!echo(&mut again).await);
     look_around(kept.store.clone(), peers, None).await;
     assert!(kept.store.get().removed, "it hears why");
@@ -188,7 +214,7 @@ async fn an_offline_renewal_works_until_the_member_is_removed() {
     let serial = kept.store.get().certificates.serial;
     kept.store.renew_alone(None).unwrap();
     assert_ne!(kept.store.get().certificates.serial, serial);
-    let mut live = kept.peers.dial(Purpose::Database).await.unwrap();
+    let mut live = database_dial(&kept.peers).await.unwrap();
     assert!(echo(&mut live).await);
     lab.announce(|members| {
         let removed = members.active.pop().unwrap();
@@ -199,7 +225,7 @@ async fn an_offline_renewal_works_until_the_member_is_removed() {
         .await
         .unwrap();
     assert!(matches!(end, Ok(0) | Err(_)));
-    let mut again = kept.peers.dial(Purpose::Database).await.unwrap();
+    let mut again = database_dial(&kept.peers).await.unwrap();
     assert!(!echo(&mut again).await);
     tokio::time::timeout(
         Duration::from_secs(5),
@@ -214,25 +240,25 @@ async fn an_offline_renewal_works_until_the_member_is_removed() {
 async fn a_stopped_certificate_is_refused_even_for_a_member() {
     let mut lab = Lab::new(2).await;
     let serial = lab.hosts[1].store.get().certificates.serial;
-    assert!(echo(&mut lab.hosts[1].peers.dial(Purpose::Database).await.unwrap()).await);
+    assert!(echo(&mut database_dial(&lab.hosts[1].peers).await.unwrap()).await);
     lab.announce(|members| members.denied.push(serial));
-    let mut stream = lab.hosts[1].peers.dial(Purpose::Database).await.unwrap();
+    let mut stream = database_dial(&lab.hosts[1].peers).await.unwrap();
     assert!(!echo(&mut stream).await);
     // Its renewed one is another one.
     lab.hosts[1].store.renew_alone(None).unwrap();
-    assert!(echo(&mut lab.hosts[1].peers.dial(Purpose::Database).await.unwrap()).await);
+    assert!(echo(&mut database_dial(&lab.hosts[1].peers).await.unwrap()).await);
 }
 
 #[tokio::test]
 async fn open_connections_survive_a_renewal_on_both_sides() {
     let lab = Lab::new(2).await;
-    let mut open = lab.hosts[1].peers.dial(Purpose::Database).await.unwrap();
+    let mut open = database_dial(&lab.hosts[1].peers).await.unwrap();
     assert!(echo(&mut open).await);
     for host in &lab.hosts {
         host.store.renew_alone(None).unwrap();
     }
     assert!(echo(&mut open).await);
-    assert!(echo(&mut lab.hosts[1].peers.dial(Purpose::Database).await.unwrap()).await);
+    assert!(echo(&mut database_dial(&lab.hosts[1].peers).await.unwrap()).await);
 }
 
 #[tokio::test]
@@ -247,7 +273,7 @@ async fn a_dead_address_is_passed_over_and_a_better_one_taken_up_again() {
         place.private = vec!["::1".parse().unwrap()];
     });
     let peers = lab.hosts[1].peers.clone();
-    assert!(echo(&mut peers.dial(Purpose::Database).await.unwrap()).await);
+    assert!(echo(&mut database_dial(&peers).await.unwrap()).await);
     peers.check().await;
     let paths = peers.paths().borrow().clone();
     assert_eq!(paths.len(), 2, "one result for every way");
@@ -269,7 +295,7 @@ async fn a_dead_address_is_passed_over_and_a_better_one_taken_up_again() {
             .iter()
             .all(|path| path.error.is_none())
     );
-    assert!(echo(&mut peers.dial(Purpose::Database).await.unwrap()).await);
+    assert!(echo(&mut database_dial(&peers).await.unwrap()).await);
 }
 
 /// The address leads somewhere, but not to the member it is said to be.
@@ -402,6 +428,21 @@ async fn a_removed_host_stops_asking_also_after_a_restart() {
     let again = Arc::new(Store::load(dir.path()).unwrap().unwrap());
     keep(again, server, peers, health, TICK).await;
     assert_eq!(answers.lock().unwrap().calls.len(), 1);
+}
+
+#[tokio::test]
+async fn the_original_database_host_can_be_removed_under_protection() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, answers, server) = alone(dir.path(), "1", MemberRole::Database).await;
+    let mut record = crate::cluster::failover::Record::default();
+    record.protected = true;
+    store.decision.send_replace(record);
+    answers.lock().unwrap().next.push(Synced::Removed);
+    let peers = Peers::new(store.clone());
+    assert!(!step(&store, &server, &peers).await.unwrap());
+    let kept = Store::load(dir.path()).unwrap().unwrap().get();
+    assert!(kept.removed);
+    assert_eq!(kept.id, "1");
 }
 
 #[tokio::test]

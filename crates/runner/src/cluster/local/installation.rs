@@ -1,5 +1,5 @@
 use super::super::{
-    host::{Docker, docker},
+    host::{Docker, Host, docker},
     node, preflight,
 };
 use super::{Action, Arguments, Store, Token, ask, directory, follow, join, journal, runtime};
@@ -517,6 +517,97 @@ pub(crate) fn worker() -> anyhow::Result<()> {
         })
 }
 
+pub(super) fn recover(root: &Path, requested: Option<&str>) -> anyhow::Result<()> {
+    use crate::cluster::{backup::disaster, container, database};
+    let operation = lock(root, "operation.lock")?;
+    operation.try_lock()?;
+    let mut state = Installation::load(root)?.context("Cluster installation is missing")?;
+    ensure!(state.mode != Mode::Left, "{}", super::recovery::message("runner.recoverUnavailable"));
+    let dir = directory(root);
+    let stage = root.join("recovering");
+    let saved = root.join("recovering-original");
+    let cutover = root.join("recover-cutover");
+    if !cutover.try_exists()? {
+        let store = Store::load(&dir)?.context(super::recovery::message("runner.recoverUnavailable"))?;
+        let node = store.get();
+        ensure!(!node.removed, "{}", super::recovery::message("runner.recoverUnavailable"));
+        let rt = runtime()?;
+        let copy = rt.block_on(disaster::show_and_select(&dir, &store, requested))?;
+        let copy_id = copy.id.clone();
+        eprintln!("{}", super::recovery::message("runner.recoverLoss"));
+        eprintln!("{}", super::recovery::message("runner.recoverPower"));
+        eprintln!("{}", super::recovery::message("runner.recoverConfirm"));
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        disaster::confirm(&answer)?;
+
+        state.mode = Mode::Paused;
+        state.save(root)?;
+        let worker = lock(root, "worker.lock")?;
+        let then = std::time::Instant::now();
+        while worker.try_lock().is_err() {
+            ensure!(then.elapsed() < WAIT, "Cluster worker did not stop");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let store = Store::load(&dir)?.context(super::recovery::message("runner.recoverUnavailable"))?;
+        secure_dir(&stage)?;
+        rt.block_on(async {
+            let filter = format!("label={}={}", container::LABEL_CLUSTER, node.cluster_id);
+            let running = docker(&["ps", "-q", "--filter", &filter], WAIT).await?;
+            for id in running.lines() {
+                docker(&["stop", "--timeout", "5", id], WAIT).await?;
+            }
+            disaster::prepare(&stage, &store, copy).await
+        })?;
+        journal::write(root, "recover-cutover", copy_id.as_bytes())?;
+    } else if let Some(requested) = requested {
+        ensure!(
+            fs::read_to_string(&cutover)? == requested,
+            "{}",
+            super::recovery::message("runner.recoverSelect")
+        );
+    }
+    if stage.exists() {
+        ensure!(
+            state.mode == Mode::Paused && Store::load(&stage)?.is_some(),
+            "Prepared recovery is missing or the old installation is running"
+        );
+        let retired = disaster::retired(&stage)?.context("Missing retired cluster record")?;
+        runtime()?.block_on(async {
+            let host = Docker::new(&stage, &stage.join("sockets"))?;
+            for name in [container::name(node::SERVER), container::name(database::ROLE)] {
+                if let Some(found) = host.container(&name).await? {
+                    ensure!(
+                        found.cluster_id.as_deref() == Some(&retired.cluster_id) && !found.running,
+                        "Existing container is running or has unexpected ownership"
+                    );
+                    host.remove(&name).await?;
+                }
+            }
+            anyhow::Ok(())
+        })?;
+        if !saved.exists() {
+            crate::update::durable_rename(&dir, &saved, false)?;
+            File::open(root)?.sync_all()?;
+        }
+        crate::update::durable_rename(&stage, &dir, false)?;
+        File::open(root)?.sync_all()?;
+    }
+    let retired = disaster::retired(&dir)?.context("Missing retired cluster record")?;
+    let archive = root.join(format!("departed-{}", retired.cluster_id));
+    if saved.exists() {
+        crate::update::durable_rename(&saved, &archive, false)?;
+    }
+    state.mode = Mode::Active;
+    state.save(root)?;
+    if let Owner::Service(name) = state.owner {
+        crate::service::control_system(&name, "start")?;
+    }
+    remove_file(&cutover)?;
+    File::open(root)?.sync_all()?;
+    disaster::report(&dir)
+}
+
 pub(super) fn change(
     root: &Path,
     mode: Mode,
@@ -542,6 +633,11 @@ pub(super) fn change(
     }
     let dir = directory(root);
     let node = Store::load(&dir)?.map(|store| store.get());
+    if mode == Mode::Left && let Some(node) = &node {
+        ensure!(node.removed || (!node.protection_intent
+            && node.protected_record.as_ref().is_none_or(|record| !record.protected)),
+            "{}", text("clusterRemoveBeforeLeave"));
+    }
     state.mode = mode;
     state.save(root)?;
     remove_file(&root.join(CREDENTIAL))?;

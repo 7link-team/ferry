@@ -788,6 +788,79 @@ pub(crate) async fn restore(
     let marker = format!("{}/{node_id}/{volume}", identity.cluster_id);
     write_new(&root.join("volume"), marker.as_bytes()).await?;
     write_new(&root.join(LEGACY_IMPORT_MARKER), marker.as_bytes()).await?;
+    install_recovered_copies(db, identity, node_id, vault, &volume, copied).await?;
+    Ok(manifest)
+}
+
+pub(crate) async fn recover_copy(
+    db: &DatabaseConnection,
+    data: &Path,
+    identity: &crate::restore::Identity,
+    node_id: i64,
+    old_cluster: &str,
+    vault: &Vault,
+) -> Result<Vec<String>> {
+    let source_cluster = cluster(db).await?;
+    ensure!(
+        source_cluster.cluster_id == old_cluster && identity.cluster_id != old_cluster,
+        "database copy has the wrong cluster identity"
+    );
+    let source = Path::new("/survivor/cluster-files");
+    let root = data.join("cluster-files");
+    fs::create_dir(&root).await?;
+    let volume = uuid::Uuid::new_v4().simple().to_string();
+    let mut copied = Vec::new();
+    let mut missing = Vec::new();
+    let objects = catalogue(db).await?;
+    for object in &objects {
+        if let Some(source) = verified_copy(&source.join(&object.id), &object.digest).await? {
+            let attempt = uuid::Uuid::new_v4().simple().to_string();
+            transfer_local(
+                &source,
+                Some(&root.join(&object.id).join(&attempt)),
+                Some(&object.digest),
+            )
+            .await?;
+            copied.push((&object.id, attempt));
+        } else {
+            missing.push(object.id.clone());
+        }
+    }
+    let marker = format!("{}/{node_id}/{volume}", identity.cluster_id);
+    write_new(&root.join("volume"), marker.as_bytes()).await?;
+    write_new(&root.join(LEGACY_IMPORT_MARKER), marker.as_bytes()).await?;
+    install_recovered_copies(db, identity, node_id, vault, &volume, copied).await?;
+    Ok(missing)
+}
+
+async fn verified_copy(dir: &Path, expected: &Digest) -> Result<Option<std::path::PathBuf>> {
+    match fs::symlink_metadata(dir).await {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
+    let mut entries = fs::read_dir(dir).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        let path = entry.path();
+        if entry.file_type().await?.is_file()
+            && entry.file_name().to_str().is_some_and(valid_id)
+            && transfer_local(&path, None, Some(expected)).await.is_ok()
+        {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
+async fn install_recovered_copies(
+    db: &DatabaseConnection,
+    identity: &crate::restore::Identity,
+    node_id: i64,
+    vault: &Vault,
+    volume: &str,
+    copied: Vec<(&String, String)>,
+) -> Result<()> {
     let tx = db.begin().await?;
     crate::restore::prepare(&tx, identity, node_id, vault).await?;
     let now = crate::db::now();
@@ -797,7 +870,7 @@ pub(crate) async fn restore(
                 object_id: object_id.clone(),
                 node_id,
                 attempt_id,
-                volume_id: volume.clone(),
+                volume_id: volume.to_owned(),
                 writer_boot: format!("{node_id}.restore"),
                 state: "durable".into(),
                 created_at: now,
@@ -811,7 +884,7 @@ pub(crate) async fn restore(
         .await?;
     }
     tx.commit().await?;
-    Ok(manifest)
+    Ok(())
 }
 
 #[cfg(test)]

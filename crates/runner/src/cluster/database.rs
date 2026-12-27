@@ -38,7 +38,7 @@ const FIRST_START: u32 = 600;
 /// Open while clients may reach the database at this address.
 pub(super) type Gate = watch::Receiver<Option<SocketAddr>>;
 
-fn role(superuser: &str, password: &str) -> Role {
+fn role(superuser: &str, password: &str, volume: &str) -> Role {
     let settings = [
         // Fixed at start, so set for the replicas that may join later.
         "wal_level=replica",
@@ -79,7 +79,7 @@ fn role(superuser: &str, password: &str) -> Role {
         }],
         ports: vec![],
         volumes: vec![Mount {
-            volume: VOLUME.into(),
+            volume: volume.into(),
             path: "/var/lib/postgresql/data".into(),
         }],
         database_socket: None,
@@ -151,7 +151,8 @@ impl<H: Host> Database<H> {
     /// Creates what is missing, starts the container and waits for answers.
     pub(super) async fn start(&self) -> Result<SocketAddr, Halt> {
         let node = self.store.get();
-        let role = role(&node.superuser_password, &node.database_password);
+        let volume = node.database_volume();
+        let role = role(&node.superuser_password, &node.database_password, volume);
         let spec = Spec {
             role: &role,
             cluster_id: &node.cluster_id,
@@ -160,7 +161,7 @@ impl<H: Host> Database<H> {
             isolated: false,
         };
         let name = container::name(ROLE);
-        let fresh = self.check_volume(&node.cluster_id).await?;
+        let fresh = self.check_volume(&node.cluster_id, volume).await?;
         let found = self.host.container(&name).await?;
         if let Some(found) = &found
             && found.cluster_id.as_ref() != Some(&node.cluster_id)
@@ -179,7 +180,7 @@ impl<H: Host> Database<H> {
                 found = None;
             }
             if fresh {
-                self.create_volume(&node.cluster_id).await?;
+                self.create_volume(&node.cluster_id, volume).await?;
             }
         }
         if found.is_none() {
@@ -205,9 +206,9 @@ impl<H: Host> Database<H> {
     /// Whether the database still has to be created. Until it has answered
     /// once, nothing has stored data in it, and an interrupted creation cannot
     /// be continued by PostgreSQL's image: it starts over on an empty volume.
-    async fn check_volume(&self, cluster_id: &str) -> Result<bool, Halt> {
+    async fn check_volume(&self, cluster_id: &str, volume: &str) -> Result<bool, Halt> {
         let state = self.store.get().database;
-        let found = self.host.volume(VOLUME).await?;
+        let found = self.host.volume(volume).await?;
         if let Some(owner) = &found
             && owner.as_deref() != Some(cluster_id)
         {
@@ -220,6 +221,9 @@ impl<H: Host> Database<H> {
             ))),
             (None, Some(_)) => Err(Halt::Final(anyhow!("主机上已有未记录的数据卷 {VOLUME}"))),
             (None, None) => {
+                if volume != VOLUME {
+                    return Err(Halt::Final(anyhow!("An adopted database volume cannot be initialized")));
+                }
                 self.store
                     .update(|node| node.database = Some(Volume::Creating))?;
                 Ok(true)
@@ -228,12 +232,13 @@ impl<H: Host> Database<H> {
         }
     }
 
-    async fn create_volume(&self, cluster_id: &str) -> anyhow::Result<()> {
-        if self.host.volume(VOLUME).await?.is_some() {
-            self.host.remove_volume(VOLUME).await?;
+    async fn create_volume(&self, cluster_id: &str, volume: &str) -> anyhow::Result<()> {
+        ensure!(volume == VOLUME, "An adopted database volume cannot be initialized");
+        if self.host.volume(volume).await?.is_some() {
+            self.host.remove_volume(volume).await?;
         }
-        self.host.create_volume(VOLUME, cluster_id).await?;
-        let created = self.host.volume(VOLUME).await?.flatten();
+        self.host.create_volume(volume, cluster_id).await?;
+        let created = self.host.volume(volume).await?.flatten();
         ensure!(
             created.as_deref() == Some(cluster_id),
             "数据卷 {VOLUME} 创建后核对不符"
@@ -282,26 +287,122 @@ pub(super) async fn accepts(address: SocketAddr) -> anyhow::Result<()> {
 pub(super) async fn relay(
     mut client: impl AsyncRead + AsyncWrite + Unpin,
     mut gate: Gate,
+    _store: &Store,
 ) -> anyhow::Result<()> {
     let address = (*gate.borrow_and_update()).context("数据库尚未开放")?;
+    #[cfg(target_os = "linux")]
+    let lease = {
+        let record = _store.record();
+        record.protected.then_some(record.epoch)
+    };
     let copying = async {
+        let startup = application_startup(&mut client).await?;
         let mut database = TcpStream::connect(address).await?;
         database.set_nodelay(true)?;
+        database.write_all(&startup).await?;
+        #[cfg(target_os = "linux")]
+        if let Some(epoch) = lease {
+            let (mut input, mut output) = tokio::io::split(&mut client);
+            let (mut upstream, mut downstream) = database.split();
+            let guard = || super::failover::postgres::live_grant(_store, epoch);
+            return tokio::select! {
+                result = granted_copy(&mut input, &mut downstream, guard) => result,
+                result = granted_copy(&mut upstream, &mut output, guard) => result,
+            };
+        }
         tokio::io::copy_bidirectional(&mut client, &mut database).await?;
         anyhow::Ok(())
     };
     tokio::select! {
+        biased;
         _ = gate.changed() => Ok(()),
         result = copying => result,
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn granted_copy(
+    input: &mut (impl AsyncRead + Unpin),
+    output: &mut (impl AsyncWrite + Unpin),
+    grant: impl Fn() -> bool,
+) -> anyhow::Result<()> {
+    let mut bytes = [0; 8192];
+    loop {
+        let read = input.read(&mut bytes).await?;
+        if read == 0 {
+            return Ok(());
+        }
+        ensure!(grant(), "Database lease expired");
+        output.write_all(&bytes[..read]).await?;
+    }
+}
+
+async fn application_startup(
+    client: &mut (impl AsyncRead + AsyncWrite + Unpin),
+) -> anyhow::Result<Vec<u8>> {
+    for _ in 0..3 {
+        let length = client.read_u32().await?;
+        ensure!((8..=10_000).contains(&length), "Invalid PostgreSQL startup length");
+        let mut bytes = vec![0; length as usize - 4];
+        client.read_exact(&mut bytes).await?;
+        let protocol = u32::from_be_bytes(bytes[..4].try_into()?);
+        if matches!(protocol, 80877103 | 80877104) && length == 8 {
+            client.write_u8(b'N').await?;
+            continue;
+        }
+        ensure!(protocol == 196608, "Unsupported PostgreSQL startup request");
+        let mut settings = bytes[4..].strip_suffix(&[0])
+            .context("Invalid PostgreSQL startup terminator")?.split(|byte| *byte == 0);
+        loop {
+            match settings.next() {
+                Some(b"") if settings.next().is_none() => break,
+                Some(b"user" | b"database") => ensure!(
+                    settings.next() == Some(b"ferry".as_slice()),
+                    "Unsupported PostgreSQL login"
+                ),
+                Some(b"options") => ensure!(
+                    settings.next() == Some(b"-c timezone=UTC".as_slice()),
+                    "Unsupported PostgreSQL startup options"
+                ),
+                Some(b"DateStyle" | b"TimeZone" | b"client_encoding" | b"extra_float_digits"
+                    | b"application_name") => ensure!(settings.next().is_some(), "Invalid PostgreSQL startup settings"),
+                _ => anyhow::bail!("Unsupported PostgreSQL startup setting"),
+            }
+        }
+        let mut packet = length.to_be_bytes().to_vec();
+        packet.extend(bytes);
+        return Ok(packet);
+    }
+    anyhow::bail!("Invalid PostgreSQL negotiation")
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    async fn startup(protocol: u32, parameters: &[u8]) -> anyhow::Result<Vec<u8>> {
+        let (mut client, mut proxy) = tokio::io::duplex(256);
+        client.write_u32(8 + parameters.len() as u32).await?;
+        client.write_u32(protocol).await?;
+        client.write_all(parameters).await?;
+        application_startup(&mut proxy).await
+    }
+
+    #[tokio::test]
+    async fn accepts_sqlx_utc_options_and_refuses_client_cancellation_or_commit_overrides() {
+        let v3 = 196608;
+        assert!(startup(v3, b"user\0ferry\0options\0-c timezone=UTC\0\0").await.is_ok());
+        assert!(startup(v3, b"user\0ferry\0options\0-c synchronous_commit=off\0\0").await.is_err());
+        assert!(startup(v3, b"user\0ferry\0statement_timeout\x0050\0\0").await.is_err());
+        assert!(startup(v3, b"user\0ferry\0synchronous_commit\0local\0\0").await.is_err());
+        assert!(startup(80877102, &[0; 8]).await.is_err());
     }
 }
 
 /// Where this host's server finds the database.
 #[derive(Clone)]
 pub(super) enum Source {
-    Own(Gate),
-    /// On another host; that one's gate decides.
-    Elsewhere(Arc<Peers>),
+    Routed(Gate, Arc<Peers>),
 }
 
 impl Source {
@@ -310,11 +411,25 @@ impl Source {
         mut client: impl AsyncRead + AsyncWrite + Unpin,
     ) -> anyhow::Result<()> {
         match self {
-            Self::Own(gate) => relay(client, gate.clone()).await,
-            Self::Elsewhere(peers) => {
-                let mut database = peers.dial(Purpose::Database).await?;
-                tokio::io::copy_bidirectional(&mut client, &mut database).await?;
-                Ok(())
+            Self::Routed(gate, peers) => {
+                let store = peers.store();
+                super::failover::route::ready(store)?;
+                if store.is_primary(false) {
+                    return relay(client, gate.clone(), store).await;
+                }
+                let mut route = store.route.subscribe();
+                let current = route.borrow_and_update().generation.clone();
+                let copying = async {
+                    let mut database = peers.dial(Purpose::Database).await?;
+                    super::join::write(&mut database, &current).await?;
+                    tokio::io::copy_bidirectional(&mut client, &mut database).await?;
+                    anyhow::Ok(())
+                };
+                tokio::select! {
+                    biased;
+                    _ = route.wait_for(|route| route.generation != current) => Ok(()),
+                    result = copying => result,
+                }
             }
         }
     }

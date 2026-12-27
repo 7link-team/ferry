@@ -33,6 +33,43 @@ const PASSFILE: &str = "/run/ferry-replica.pgpass";
 const EVERY: Duration = Duration::from_secs(2);
 const CONTROL: Duration = Duration::from_secs(15);
 
+fn picked(store: &Store) -> Vec<Member> {
+    let node = store.get();
+    let record = store.record();
+    if !record.protected {
+        return chosen(&node.members).into_iter().cloned().collect();
+    }
+    let Some(primary) = record.replication_source() else {
+        return vec![];
+    };
+    let voters = &store.route.borrow().voters;
+    let retirement = record.retiring.as_ref();
+    let mut members: Vec<_> = node
+        .members
+        .active
+        .into_iter()
+        .filter_map(|member| {
+            let id = member.id.parse::<u64>().ok()?;
+            let listed = record.listed.contains_key(&id);
+            if id == primary.member_id
+                || (!listed && retirement.is_some_and(|retiring| retiring.member_id == id))
+            {
+                return None;
+            }
+            let priority = if listed || retirement.is_some_and(|retiring| retiring.replacement == Some(id)) {
+                0
+            } else if voters.contains(&member.id) {
+                1
+            } else {
+                2
+            };
+            Some((priority, id, member))
+        })
+        .collect();
+    members.sort_by_key(|(priority, id, _)| (*priority, *id));
+    members.into_iter().take(3).map(|(_, _, member)| member).collect()
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Copies {
     installed: Option<Copy>,
@@ -40,10 +77,45 @@ pub(super) struct Copies {
     #[serde(default)]
     retiring: Option<Copy>,
     grants: std::collections::BTreeMap<String, primary::Grant>,
+    #[serde(default)]
+    pub(super) refused_through: u64,
+}
+
+impl Copies {
+    pub(super) fn clear_grants(&mut self) {
+        self.grants.clear();
+    }
+
+    pub(super) fn find(&self, id: &str) -> Option<&Copy> {
+        [&self.installed, &self.staging, &self.retiring].into_iter().flatten()
+            .find(|copy| copy.verified && copy.id == id)
+    }
+
+    fn save_flush(&mut self, id: &str, epoch: u64, flushed: u64) {
+        for copy in [&mut self.installed, &mut self.staging].into_iter().flatten() {
+            if copy.id == id && copy.epoch == epoch {
+                copy.flushed = copy.flushed.max(flushed);
+            }
+        }
+    }
+
+    pub(super) fn local_verified(&self) -> impl Iterator<Item = &Copy> {
+        [&self.installed, &self.staging, &self.retiring]
+            .into_iter()
+            .flatten()
+            .filter(|copy| copy.verified)
+    }
 }
 
 #[cfg(test)]
 impl Copies {
+    pub(super) fn test_standby(&mut self, system: &str) -> Copy {
+        let mut copy = Copy::new(system.into());
+        copy.verified = true;
+        self.installed = Some(copy.clone());
+        copy
+    }
+
     pub(super) fn recorded_volume(&self, volume: &str, backup: bool) -> bool {
         [self.installed.as_ref(), self.staging.as_ref()]
             .into_iter()
@@ -53,11 +125,17 @@ impl Copies {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Copy {
-    id: String,
-    volume: String,
-    system: String,
+pub(super) struct Copy {
+    pub(super) id: String,
+    pub(super) volume: String,
+    pub(super) system: String,
     verified: bool,
+    #[serde(default)]
+    pub(super) epoch: u64,
+    #[serde(default)]
+    pub(super) lineage: Vec<super::failover::Fork>,
+    #[serde(default)]
+    pub(super) flushed: u64,
 }
 
 impl Copy {
@@ -68,13 +146,17 @@ impl Copy {
             id,
             system,
             verified: false,
+            epoch: 0,
+            lineage: vec![],
+            flushed: 0,
         }
     }
 
     fn role(&self, password: &Secret, backup: bool) -> Role {
         let name = login(&self.id);
+        let application = if backup { format!("backup_{name}") } else { name.clone() };
         let conn = format!(
-            "host={SOCKET_DIR} port=5432 user={name} application_name={name} passfile={PASSFILE} sslmode=disable gssencmode=disable"
+            "host={SOCKET_DIR} port=5432 user={name} application_name={application} passfile={PASSFILE} sslmode=disable gssencmode=disable"
         );
         let args: Vec<String> = if backup {
             let backup = r#"chmod 0700 "$PGDATA"
@@ -138,17 +220,17 @@ exec gosu postgres postgres "$@""#;
         }
     }
 
-    fn role_name(&self, backup: bool) -> String {
+    pub(super) fn role_name(&self, backup: bool) -> String {
         let purpose = if backup { "copy" } else { "replica" };
         format!("{purpose}-{}", self.id)
     }
 }
 
-fn login(id: &str) -> String {
+pub(super) fn login(id: &str) -> String {
     format!("r_{id}")
 }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     uuid::Uuid::try_parse(id).is_ok_and(|uuid| uuid.simple().to_string() == id)
 }
 
@@ -251,7 +333,7 @@ async fn send_reports(
 ) {
     loop {
         let node = store.get();
-        let picked = chosen(&node.members);
+        let picked = picked(&store);
         let own = report.borrow_and_update().clone();
         if !node.removed && picked.iter().any(|m| m.id == node.id) {
             let update = Request::Report {
@@ -295,34 +377,64 @@ async fn listen(listener: UnixListener, store: Arc<Store>, peers: Arc<Peers>) {
             continue;
         };
         let node = store.get();
-        if node.removed || !chosen(&node.members).iter().any(|m| m.id == node.id) {
+        if node.removed || !picked(&store).iter().any(|m| m.id == node.id) {
             continue;
         }
         let peers = peers.clone();
+        let store = store.clone();
         tokio::spawn(async move {
+            let mut decisions = store.decision.subscribe();
+            let record = store.record();
+            let epoch = record.epoch;
+            let source = store.primary_id(true);
             let connecting = async {
                 let (startup, role) = wire::startup(&mut local).await?;
                 let id = role.strip_prefix("r_").context("未知的副本角色")?;
                 ensure!(valid_id(id), "未知的副本角色");
-                let copies = node.replicas;
+                let copies = &node.replicas;
+                let backup = startup.split(|byte| *byte == 0).any(|field| field == format!("backup_{role}").as_bytes());
+                ensure!(!record.protected || epoch > copies.refused_through, "Replication epoch refused");
                 ensure!(
-                    [copies.installed, copies.staging]
+                    [&copies.installed, &copies.staging]
                         .iter()
-                        .flatten()
-                        .any(|c| c.id == id),
+                        .filter_map(|copy| copy.as_ref())
+                        .any(|c| c.id == id && (!record.protected || c.epoch == epoch)),
                     "本机没有该副本"
                 );
                 let mut remote = peers.dial(Purpose::Replica).await?;
-                join::write(&mut remote, &Request::Stream { id: id.into() }).await?;
+                join::write(&mut remote, &Request::Stream { id: id.into(), epoch, backup }).await?;
                 ensure!(
                     matches!(join::read(&mut remote).await?, Reply::Streaming),
                     "主库未开放复制"
                 );
                 wire::send_startup(&mut remote, &startup).await?;
-                anyhow::Ok(remote)
+                anyhow::Ok((remote, id.to_owned(), backup))
             };
-            if let Ok(Ok(mut remote)) = tokio::time::timeout(CONTROL, connecting).await {
-                let _ = tokio::io::copy_bidirectional(&mut local, &mut remote).await;
+            if let Ok(Ok((remote, id, backup))) = tokio::time::timeout(CONTROL, connecting).await {
+                let (mut input, mut output) = tokio::io::split(local);
+                let (mut upstream, mut feedback) = tokio::io::split(remote);
+                tokio::select! {
+                    biased;
+                    _ = async {
+                        loop {
+                            if store.primary_id(true) != source || store.record().epoch != epoch
+                                || (store.record().protected && store.get().replicas.refused_through >= epoch) { break; }
+                            tokio::select! {
+                                _ = decisions.changed() => {},
+                                _ = tokio::time::sleep(Duration::from_millis(100)) => {},
+                            }
+                        }
+                    } => {},
+                    _ = tokio::io::copy(&mut upstream, &mut output) => {}
+                    _ = wire::feedback(&mut input, &mut feedback, |flushed| {
+                        if !backup && store.get().replicas.find(&id)
+                            .is_some_and(|copy| copy.epoch == epoch && copy.flushed < flushed)
+                        {
+                            store.update(|node| node.replicas.save_flush(&id, epoch, flushed))?;
+                        }
+                        anyhow::Ok(())
+                    }) => {}
+                }
             }
         });
     }
@@ -375,6 +487,11 @@ impl<H: Host, R: Remote> Follower<H, R> {
     async fn step(&self) -> anyhow::Result<()> {
         let node = self.store.get();
         let cluster = &node.cluster_id;
+        let record = self.store.record();
+        let listed = record.listed.get(&node.id.parse::<u64>().unwrap_or_default());
+        if record.protected && (self.store.is_primary(true) || record.replication_source().is_none()) {
+            return Ok(());
+        }
         if !self.eligible() {
             let copies = [
                 node.replicas.staging,
@@ -391,18 +508,24 @@ impl<H: Host, R: Remote> Follower<H, R> {
             return Ok(());
         }
         if let Some(copy) = node.replicas.retiring {
-            self.remove_copy(cluster, &copy).await?;
-            self.store.update(|n| n.replicas.retiring = None)?;
+            if listed.is_none_or(|listed| listed.replica_id != copy.id) {
+                self.remove_copy(cluster, &copy).await?;
+                self.store.update(|n| n.replicas.retiring = None)?;
+            }
         }
         if let Some(copy) = node.replicas.staging {
             if copy.verified
                 && let Some(info) = self.resume(cluster, &copy).await?
             {
                 if info.streaming {
-                    self.store.update(|n| {
-                        n.replicas.retiring = n.replicas.installed.take();
-                        n.replicas.installed = n.replicas.staging.take();
-                    })?;
+                    if !record.protected || record.active_copy().is_some_and(|_| {
+                        listed.is_none_or(|listed| listed.replica_id == copy.id)
+                    }) {
+                        self.store.update(|n| {
+                            n.replicas.retiring = n.replicas.installed.take();
+                            n.replicas.installed = n.replicas.staging.take();
+                        })?;
+                    }
                 }
                 self.report.send_replace(Report::from_info(info));
             } else {
@@ -410,21 +533,73 @@ impl<H: Host, R: Remote> Follower<H, R> {
             }
             return Ok(());
         }
-        if let Some(copy) = node.replicas.installed {
+        if let Some(mut copy) = node.replicas.installed {
+            if record.protected && copy.epoch != record.epoch
+                && self.follow_compatible(cluster, &mut copy, &record).await?
+            {
+                return Ok(());
+            }
+            if record.protected && record.epoch == 1 && copy.epoch == 0
+                && listed.is_some_and(|listed| listed.replica_id == copy.id)
+            {
+                copy.epoch = 1;
+                self.store.update(|node| node.replicas.installed = Some(copy.clone()))?;
+            }
             if let Some(info) = self.resume(cluster, &copy).await? {
                 self.report.send_replace(Report::from_info(info));
                 return Ok(());
             }
-            self.remove_container(cluster, &copy, false).await?;
+            if node.database_volume() != copy.volume {
+                self.remove_container(cluster, &copy, false).await?;
+            }
         }
         self.copy(cluster).await
+    }
+
+    async fn follow_compatible(
+        &self,
+        cluster: &str,
+        copy: &mut Copy,
+        record: &super::failover::Record,
+    ) -> anyhow::Result<bool> {
+        let node = self.store.get();
+        if node.database_volume() == copy.volume
+            || !node.id.parse().is_ok_and(|id| record.can_reuse_copy(id, &copy.id))
+        {
+            return Ok(false);
+        }
+        let password = match self.remote.ask(Request::Prepare { id: copy.id.clone() }).await? {
+            Reply::Prepared(password) => password,
+            _ => bail!("主库未分配复制凭据"),
+        };
+        self.remove_container(cluster, copy, false).await?;
+        copy.epoch = record.epoch;
+        copy.lineage = record.replication_lineage();
+        self.store.update(|node| {
+            node.replicas.refused_through = node.replicas.refused_through.max(record.epoch - 1);
+            node.replicas.installed = Some(copy.clone());
+        })?;
+        self.start(cluster, copy, &password).await?;
+        let streaming = tokio::time::timeout(CONTROL, async {
+            loop {
+                let info = self.inspect(Some(copy.id.clone())).await?;
+                if info.streaming { return anyhow::Ok(info); }
+                tokio::time::sleep(EVERY).await;
+            }
+        }).await;
+        if let Ok(Ok(info)) = streaming {
+            self.report.send_replace(Report::from_info(info));
+            return Ok(true);
+        }
+        self.remove_container(cluster, copy, false).await?;
+        Ok(false)
     }
 
     fn eligible(&self) -> bool {
         let node = self.store.get();
         !node.removed
             && !self.remote.removed()
-            && chosen(&node.members).iter().any(|m| m.id == node.id)
+            && picked(&self.store).iter().any(|m| m.id == node.id)
     }
 
     async fn inspect(&self, id: Option<String>) -> anyhow::Result<Info> {
@@ -440,7 +615,10 @@ impl<H: Host, R: Remote> Follower<H, R> {
         let info = self.inspect(None).await?;
         self.host.pull(database::IMAGE).await?;
         check_space(self.host.disk_free(None).await?, info.bytes)?;
-        let copy = Copy::new(info.system);
+        let record = self.store.record();
+        let mut copy = Copy::new(info.system);
+        copy.epoch = record.epoch;
+        copy.lineage = record.replication_lineage();
         self.store
             .update(|n| n.replicas.staging = Some(copy.clone()))?;
         let password = match self
@@ -489,6 +667,10 @@ impl<H: Host, R: Remote> Follower<H, R> {
     }
 
     async fn resume(&self, cluster: &str, copy: &Copy) -> anyhow::Result<Option<Info>> {
+        let record = self.store.record();
+        if record.protected && copy.epoch != record.epoch {
+            return Ok(None);
+        }
         if !self.check_volume(cluster, copy).await? {
             return Ok(None);
         }
@@ -596,6 +778,12 @@ impl<H: Host, R: Remote> Follower<H, R> {
     }
 
     async fn remove_copy(&self, cluster: &str, copy: &Copy) -> anyhow::Result<()> {
+        let node = self.store.get();
+        ensure!(!self.store.record().listed.values().any(|listed| listed.replica_id == copy.id),
+            "The listed database copy must be retained");
+        if node.database_volume() == copy.volume {
+            return Ok(());
+        }
         self.remove_container(cluster, copy, true).await?;
         self.remove_container(cluster, copy, false).await?;
         if self.check_volume(cluster, copy).await? {

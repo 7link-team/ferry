@@ -299,6 +299,11 @@ fn settle(
         host_token: pending.host_token.clone(),
         certificates,
         database: None,
+        database_volume: None,
+        data_volume: None,
+        protection_intent: false,
+        promotion: None,
+        protected_record: None,
         raft_member: None,
         raft_retiring: None,
         #[cfg(target_os = "linux")]

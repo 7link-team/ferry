@@ -63,7 +63,7 @@ enum Way {
         lookup: Lookup,
         known: Mutex<Option<SocketAddr>>,
     },
-    Remote(Arc<Peers>),
+    Routed { local: Arc<Upstream>, peers: Arc<Peers> },
     Web {
         local: Arc<Upstream>,
         peers: Arc<Peers>,
@@ -90,8 +90,8 @@ impl Upstream {
         Self::by(Way::Local { lookup, known }, store)
     }
 
-    pub(super) fn remote(peers: Arc<Peers>, store: &Store) -> Self {
-        Self::by(Way::Remote(peers), store)
+    pub(super) fn routed(local: Arc<Self>, peers: Arc<Peers>, store: &Store) -> Self {
+        Self::by(Way::Routed { local, peers }, store)
     }
 
     pub(super) fn web(local: Arc<Self>, peers: Arc<Peers>, store: &Store) -> Self {
@@ -117,13 +117,22 @@ impl Upstream {
 
     pub(super) async fn connect(&self) -> anyhow::Result<Box<dyn Io>> {
         match &self.way {
-            Way::Remote(peers) => Ok(Box::new(peers.dial(Purpose::Server).await?)),
+            Way::Routed { local, peers } => {
+                let store = peers.store();
+                super::failover::route::ready(store)?;
+                if store.is_primary(false) {
+                    local.connect_local().await
+                } else {
+                    Ok(Box::new(peers.dial(Purpose::Server).await?))
+                }
+            }
             Way::Local { .. } => self.connect_local().await,
             Way::Web { local, peers } => {
                 anyhow::ensure!(
                     !peers.removed() && !peers.store().get().removed,
                     "此主机已被移出集群"
                 );
+                super::failover::route::ready(peers.store())?;
                 match local.connect_ready().await {
                     Ok(stream) => Ok(stream),
                     Err(_) => Ok(Box::new(peers.dial_web().await?)),
@@ -180,7 +189,9 @@ impl Upstream {
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::AUTHORIZATION, format!("Bearer {}", self.secret))
             .header("x-ferry-request", "1");
-        if matches!(path, "/register" | "/tokens" | "/remove") && !self.operator_secret.is_empty() {
+        if matches!(path, "/register" | "/tokens" | "/remove" | "/remove/prepare")
+            && !self.operator_secret.is_empty()
+        {
             request = request.header("x-ferry-local-operator", self.operator_secret.as_str());
         }
         let request = request.body(body)?;

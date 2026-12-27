@@ -74,8 +74,6 @@ pub(crate) struct ClusterStore {
     repair: Arc<replication::Repair>,
     #[cfg(test)]
     fail_writes: Arc<std::sync::atomic::AtomicBool>,
-    #[cfg(test)]
-    protected_database: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl fmt::Display for ClusterStore {
@@ -244,7 +242,7 @@ impl ClusterStore {
                 .is_none(),
             "cluster file volume does not match the catalogue"
         );
-        let legacy = import::Legacy::open(data, &db, member).await?;
+        let legacy = import::Legacy::open(data, &db, member, node.database_route()).await?;
         Ok(Self {
             db,
             node,
@@ -258,8 +256,6 @@ impl ClusterStore {
             repair: Arc::default(),
             #[cfg(test)]
             fail_writes: Default::default(),
-            #[cfg(test)]
-            protected_database: Default::default(),
         })
     }
 
@@ -805,6 +801,9 @@ impl ClusterStore {
     }
 
     pub(crate) async fn collect(&self) -> Result<()> {
+        if !self.node.may_reclaim() {
+            return Ok(());
+        }
         let _gate = if self.db.get_database_backend() == sea_orm::DbBackend::Postgres {
             let Some(gate) = crate::backup::collection_guard(&self.db)
                 .await
@@ -839,6 +838,9 @@ impl ClusterStore {
 
     async fn collect_object(&self, id: &str) -> Result<()> {
         let txn = self.transaction().await?;
+        if !self.node.may_reclaim() {
+            return Ok(());
+        }
         let Some(row) = objects::Entity::find_by_id(id)
             .one(&txn)
             .await
@@ -894,6 +896,9 @@ impl ClusterStore {
         txn.commit().await.map_err(fault)?;
 
         if let Some(copy) = copy {
+            if !self.node.may_reclaim() {
+                return Ok(());
+            }
             self.unlink(id, &copy.attempt_id).await?;
             let txn = self.transaction().await?;
             copies::Entity::delete_many()
@@ -971,6 +976,9 @@ impl ClusterStore {
                     continue;
                 }
                 let txn = self.transaction().await?;
+                if !self.node.may_reclaim() {
+                    return Ok(());
+                }
                 let copy = copies::Entity::find()
                     .filter(copies::Column::ObjectId.eq(object))
                     .filter(copies::Column::AttemptId.eq(attempt))
@@ -978,7 +986,7 @@ impl ClusterStore {
                     .await
                     .map_err(fault)?;
                 txn.commit().await.map_err(fault)?;
-                if copy.is_none() {
+                if copy.is_none() && self.node.may_reclaim() {
                     self.unlink(object, attempt).await?;
                 }
             }

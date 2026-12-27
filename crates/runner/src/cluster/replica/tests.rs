@@ -138,7 +138,7 @@ async fn installed(follower: &Follower<Fake, RemoteStub>) -> Copy {
 }
 
 #[test]
-fn selection_is_numeric_and_requires_three_members() {
+fn selection_is_numeric_and_two_members_keep_one_copy() {
     let selected = members(&["1", "10", "11", "2", "7"]);
     assert_eq!(
         chosen(&selected)
@@ -147,7 +147,8 @@ fn selection_is_numeric_and_requires_three_members() {
             .collect::<Vec<_>>(),
         ["2", "7"]
     );
-    assert!(chosen(&members(&["1", "2"])).is_empty());
+    let two = members(&["1", "2"]);
+    assert_eq!(chosen(&two).iter().map(|member| member.id.as_str()).collect::<Vec<_>>(), ["2"]);
     assert!(chosen(&members(&["1"])).is_empty());
 }
 

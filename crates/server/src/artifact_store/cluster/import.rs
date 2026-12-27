@@ -25,6 +25,7 @@ impl Legacy {
         data: &FsPath,
         db: &DatabaseConnection,
         member: i64,
+        route: Option<&crate::cluster::database_route::DatabaseRoute>,
     ) -> anyhow::Result<Self> {
         let root = data.join("cluster-files");
         let complete = match std::fs::read(root.join(COMPLETE)) {
@@ -54,12 +55,14 @@ impl Legacy {
         }
         if !owned {
             // A lost legacy tree must fail reference validation on the database host.
-            owned = cluster_nodes::Entity::find_by_id(member)
-                .filter(cluster_nodes::Column::Role.eq("database"))
+            let row = cluster_nodes::Entity::find_by_id(member)
                 .filter(cluster_nodes::Column::State.eq("active"))
                 .one(db)
-                .await?
-                .is_some();
+                .await?;
+            // Protected copies already use the shared catalogue.
+            owned = route.is_none_or(|route| {
+                route.decision().is_some_and(|decision| !decision.protected)
+            }) && row.is_some_and(|row| crate::members::database_host(route, member, &row.role));
         }
         Ok(Self {
             local: Arc::new(LocalFileSystem::new_with_prefix(data)?),
@@ -188,6 +191,9 @@ impl ClusterStore {
         let txn = self.transaction().await?;
         if let Some(row) = Self::head_row(&txn, location).await? {
             if row.state == TOMBSTONE {
+                if self.node.database_route().is_some() {
+                    return txn.commit().await.map_err(fault);
+                }
                 return Ok(());
             }
             Self::retire_head(&txn, row).await?;

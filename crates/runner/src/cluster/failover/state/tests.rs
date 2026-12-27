@@ -56,6 +56,37 @@ fn barrier(primary: &CopyId, standby: &CopyId, epoch: u64, lineage: &[Fork]) -> 
 }
 
 #[test]
+fn retiring_a_copy_requires_a_covered_replacement_and_cannot_relist_the_departing_copy() {
+    let [primary, departing, standby] = fixture();
+    let replacement = copy(4, "d");
+    let mut record = protected(&[primary.clone(), departing.clone(), standby.clone()]);
+    record.protected = true;
+    let retire = Command::Retire { epoch: 1, member_id: 2, replacement: Some(4) };
+    assert_eq!(record.apply(retire.clone()), Err(Refusal::Uncovered));
+    let mut uncovered = barrier(&primary, &replacement, 1, &[]);
+    uncovered.standby.position.lsn -= 1;
+    assert_eq!(record.apply(Command::StageReplacement { epoch: 1, barrier: uncovered }), Err(Refusal::Uncovered));
+    assert_eq!(record.apply(Command::StageReplacement { epoch: 1, barrier: barrier(&primary, &replacement, 1, &[]) }), Ok(()));
+    assert_eq!(record.apply(retire), Ok(()));
+    assert_eq!(record.apply(Command::FinishRetirement { epoch: 1, member_id: 2 }), Err(Refusal::InvalidCopy));
+    let begin = Command::BeginLeaving { epoch: 1, copy: departing.clone() };
+    record.apply(begin.clone()).unwrap();
+    let first = record.leaving.as_ref().unwrap().attempt;
+    record.apply(Command::CancelLeaving { epoch: 1, attempt: first }).unwrap();
+    assert!(record.retiring.is_none());
+    record.apply(Command::Retire { epoch: 1, member_id: 2, replacement: Some(4) }).unwrap();
+    record.apply(begin).unwrap();
+    let second = record.leaving.as_ref().unwrap().attempt;
+    let waiting_for = BTreeSet::from([standby.clone()]);
+    assert_eq!(record.apply(Command::ConfirmWaitSet { epoch: 1, attempt: first, waiting_for: waiting_for.clone() }), Err(Refusal::WrongAttempt));
+    record.apply(Command::ConfirmWaitSet { epoch: 1, attempt: second, waiting_for: waiting_for.clone() }).unwrap();
+    record.apply(Command::FinishLeaving { epoch: 1, attempt: second, waiting_for, barrier: barrier(&primary, &standby, 1, &[]) }).unwrap();
+    assert_eq!(record.apply(Command::List { epoch: 1, barrier: barrier(&primary, &departing, 1, &[]) }), Err(Refusal::InvalidCopy));
+    record.apply(Command::List { epoch: 1, barrier: barrier(&primary, &replacement, 1, &[]) }).unwrap();
+    assert_eq!(record.listed.len(), 3);
+}
+
+#[test]
 fn shadow_cannot_replace_the_primary_or_count_a_standby() {
     let [a, b, _] = fixture();
     let mut record = Record::default();
@@ -260,4 +291,26 @@ fn leaving_changes_wait_set_first_and_invalidates_delayed_proof_on_cancel() {
     record.apply(confirm(2)).unwrap();
     record.apply(finish(2, waiting_for, proof)).unwrap();
     assert!(!record.contains(&b));
+}
+
+#[test]
+fn a_requested_copy_below_the_floor_cannot_be_promoted() {
+    let [primary, lagging, ahead] = fixture();
+    let mut record = protected(&[primary, lagging.clone(), ahead.clone()]);
+    record.protected = true;
+    record.apply(Command::Switch { epoch: 1, target: Some(lagging.member_id) }).unwrap();
+    report(&mut record, &lagging, 9).unwrap();
+    report(&mut record, &ahead, 10).unwrap();
+    let select = |round, copy, lsn| Command::Select {
+        epoch: 1, round, candidate: progress(copy, lsn, &[]),
+    };
+    assert_eq!(record.apply(select(1, &lagging, 9)), Err(Refusal::BelowFloor));
+    assert_eq!(record.apply(select(1, &ahead, 10)), Err(Refusal::InvalidCopy));
+    record.apply(Command::Switch { epoch: 1, target: Some(ahead.member_id) }).unwrap();
+    assert_eq!(record.apply(select(1, &ahead, 10)), Err(Refusal::WrongRound));
+    assert_eq!(record.apply(select(2, &ahead, 10)), Err(Refusal::TooFewReports));
+    report(&mut record, &lagging, 9).unwrap();
+    report(&mut record, &ahead, 10).unwrap();
+    record.apply(select(2, &ahead, 10)).unwrap();
+    assert_eq!(record.replication_source(), Some(&ahead));
 }

@@ -1,4 +1,5 @@
 {
+  "error.databaseOutcomeUnknown": "The database connection closed before confirmation. Check whether the change was saved before trying again.",
   "restore.cronJobs": "Cron schedules",
   "restore.schedulerTasks": "Scheduler tasks",
   "restore.marketplace": "Marketplace feeds",

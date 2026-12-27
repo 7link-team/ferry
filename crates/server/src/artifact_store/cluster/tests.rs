@@ -474,31 +474,100 @@ async fn name_cas_ranges_multipart_and_exact_utf8_keys() {
     store.node.finish().await.unwrap();
 }
 
+#[derive(Debug, Default)]
+struct MissingReceipt(Mutex<Vec<i64>>);
+
+#[async_trait::async_trait]
+impl PeerFiles for MissingReceipt {
+    async fn replicate(&self, _: &str, member: i64, _: bool) -> Result<()> {
+        self.0.lock().unwrap().push(member);
+        Err(fault("receiver acknowledgement was lost"))
+    }
+
+    async fn read(&self, _: &copies::Model, _: Range<u64>) -> Result<Body> {
+        unreachable!()
+    }
+
+    fn connected(&self, _: i64) -> bool {
+        true
+    }
+}
+
 #[tokio::test]
-async fn strict_confirmation_refuses_one_copy_without_replacing_the_old_name() {
+async fn protected_route_keeps_the_old_name_without_a_confirmed_second_copy() {
+    use crate::entities::cluster_nodes as members;
+
     let lab = Lab::new().await;
-    let store = &lab.store;
+    let member = lab.store.member;
+    let db = &lab.store.db;
+    lab.store.node.finish().await.unwrap();
+    let route = crate::cluster::database_route::DatabaseRoute::new(lab.dir.path());
+    let update_route = |protected: bool, generation: Option<&str>| {
+        std::fs::write(
+            lab.dir.path().join("database-route.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "primary": member.to_string(), "protected": protected, "generation": generation,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    };
+    update_route(false, Some("before"));
+    let node = Node::start_on_route(db.clone(), &member.to_string(), route)
+        .await
+        .unwrap();
+    let mut store = ClusterStore::open(db.clone(), node, "test", lab.dir.path())
+        .await
+        .unwrap();
+    for host in member..=member + 2 {
+        file_member(db, host, "server").await;
+    }
     let key = location("confirmation-modes");
     store
         .put(&key, Bytes::from_static(b"kept").into())
         .await
         .unwrap();
-    store
-        .protected_database
-        .store(true, std::sync::atomic::Ordering::Relaxed);
+    update_route(false, None);
+    assert!(store.confirmation(db).await.is_err());
+    update_route(true, Some("after"));
+    assert_eq!(store.status().await.unwrap()["confirmation"], "two_hosts");
+    let peers = Arc::new(MissingReceipt::default());
+    store.attach_peers(peers.clone());
     assert!(
         store
             .put(&key, Bytes::from_static(b"discard").into())
             .await
             .is_err()
     );
+    assert_eq!(*peers.0.lock().unwrap(), vec![member + 1]);
     assert_eq!(
         store.get(&key).await.unwrap().bytes().await.unwrap(),
         "kept"
     );
+    let version = store.head(&key).await.unwrap().version.unwrap();
+    let copy = copies::Entity::find_by_id((version, member))
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap();
     store.delete(&key).await.unwrap();
     store.collect().await.unwrap();
+    let path = store.copy_path(&copy.object_id, &copy.attempt_id).unwrap();
+    assert!(fs::try_exists(&path).await.unwrap());
     store.node.finish().await.unwrap();
+
+    let node = Node::start(db.clone(), &member.to_string()).await.unwrap();
+    let cleanup = ClusterStore::open(db.clone(), node, "test", lab.dir.path())
+        .await
+        .unwrap();
+    cleanup.collect().await.unwrap();
+    assert!(!fs::try_exists(&path).await.unwrap());
+    cleanup.node.finish().await.unwrap();
+    members::Entity::delete_many()
+        .filter(members::Column::Id.is_in([member, member + 1, member + 2]))
+        .exec(db)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

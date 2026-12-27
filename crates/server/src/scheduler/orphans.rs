@@ -4,6 +4,9 @@
 use crate::{error::Result, state::AppState};
 
 pub async fn recover(s: &AppState) -> Result<()> {
+    if s.cluster.as_ref().is_some_and(|cluster| !cluster.may_reclaim_database_work()) {
+        return Ok(());
+    }
     let live = super::nodes::live_for(s, crate::db::now()).await?;
     // An empty list means the membership read raced a restart: decide nothing.
     if live.is_empty() {

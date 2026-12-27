@@ -88,6 +88,9 @@ pub async fn owner_alive(
     node: i64,
     boot: &str,
 ) -> Result<bool> {
+    if cluster.is_some_and(|cluster| !cluster.may_reclaim_database_work()) {
+        return Ok(true);
+    }
     if let Some(alive) = direct_owner_alive(cluster, boot).await? {
         return Ok(alive);
     }

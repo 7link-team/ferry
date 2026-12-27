@@ -17,6 +17,20 @@ fn operator() -> LocalOperator {
     LocalOperator(machine_actor("test machine (local root)"))
 }
 
+#[test]
+fn current_primary_overrides_the_bootstrap_role_for_database_access() {
+    let folder = tempfile::tempdir().unwrap();
+    let route = DatabaseRoute::new(folder.path());
+    let path = folder.path().join("database-route.json");
+    assert!(database_host(None, 1, "database"));
+    assert!(!database_host(Some(&route), 1, "database"));
+    std::fs::write(&path, br#"{"protected":false,"primary":"1","generation":"before"}"#).unwrap();
+    assert!(database_host(Some(&route), 1, "database"));
+    std::fs::write(&path, br#"{"protected":true,"primary":"2","generation":"after"}"#).unwrap();
+    assert!(!database_host(Some(&route), 1, "database"));
+    assert!(database_host(Some(&route), 2, "server"));
+}
+
 fn signed(key: &str, id: &str, path: &str, payload: impl serde::Serialize) -> Json<SignedCall> {
     let mut proof = SignedCall {
         id: id.into(),

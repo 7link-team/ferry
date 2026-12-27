@@ -1,5 +1,24 @@
 use super::*;
 
+#[tokio::test]
+async fn surviving_files_must_match_the_recovered_catalogue() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = example(1);
+    let digest = &manifest.objects[0].digest;
+    let missing = dir.path().join("missing");
+    assert!(verified_copy(&missing, digest).await.unwrap().is_none());
+
+    let invalid = dir.path().join("invalid-attempt");
+    let damaged = dir.path().join(format!("{1:032x}"));
+    fs::write(invalid, b"file").await.unwrap();
+    fs::write(damaged, b"fail").await.unwrap();
+    assert!(verified_copy(dir.path(), digest).await.unwrap().is_none());
+
+    let good = dir.path().join(format!("{2:032x}"));
+    fs::write(&good, b"file").await.unwrap();
+    assert_eq!(verified_copy(dir.path(), digest).await.unwrap(), Some(good));
+}
+
 fn example(number: u8) -> Manifest {
     Manifest {
         format: FORMAT,

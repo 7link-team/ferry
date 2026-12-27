@@ -4,6 +4,23 @@ use axum::{
 };
 use serde_json::json;
 
+tokio::task_local! {
+    static PROTECTED_MUTATION: ();
+}
+
+pub(crate) async fn protected_mutation<T>(run: impl Future<Output = T>) -> T {
+    PROTECTED_MUTATION.scope((), run).await
+}
+
+pub(crate) fn database_outcome_unknown(error: &sea_orm::DbErr) -> Option<ApiError> {
+    (PROTECTED_MUTATION.try_with(|()| ()).is_ok() && !crate::lock::definite(error)).then(|| {
+        ApiError::localized(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            crate::i18n::Message::new("error.databaseOutcomeUnknown"),
+        )
+    })
+}
+
 /// Framework extraction errors retain their HTTP status and raw diagnostics.
 /// Only the application-facing summary is translated.
 #[derive(Debug)]
@@ -239,6 +256,7 @@ fn public_code(key: &str) -> Option<&'static str> {
         "error.unauthorized" => "unauthorized",
         "error.forbidden" => "forbidden",
         "error.missing" => "not_found",
+        "error.databaseOutcomeUnknown" => "outcome_unknown",
         "conversations.staleDecision" => "approval_expired",
         "conversations.questionAnswered" => "question_answered",
         "conversations.busy" => "conversation_busy",
@@ -298,10 +316,12 @@ impl IntoResponse for ApiError {
 impl From<sea_orm::DbErr> for ApiError {
     fn from(error: sea_orm::DbErr) -> Self {
         tracing::error!(%error, "database operation failed");
-        Self::localized(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            crate::i18n::Message::new("error.database"),
-        )
+        database_outcome_unknown(&error).unwrap_or_else(|| {
+            Self::localized(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::i18n::Message::new("error.database"),
+            )
+        })
     }
 }
 
@@ -325,6 +345,15 @@ mod extraction_tests {
         routing::{get, post},
     };
     use serde::Deserialize;
+
+    #[tokio::test]
+    async fn lost_connection_marks_a_protected_mutation_unknown() {
+        let lost = || sea_orm::DbErr::Conn(sea_orm::RuntimeErr::Internal("lost".into()));
+        let ordinary = ApiError::from(lost()).into_response();
+        assert!(!ordinary.headers().contains_key("x-error-code"));
+        let protected = protected_mutation(async { ApiError::from(lost()).into_response() }).await;
+        assert_eq!(protected.headers()["x-error-code"], "outcome_unknown");
+    }
 
     #[tokio::test]
     async fn public_error_codes_are_allowlisted_and_preserve_body() {

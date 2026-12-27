@@ -236,6 +236,15 @@ enum AdminCommand {
         #[arg(long)]
         s3_credentials: Option<PathBuf>,
     },
+    #[command(hide = true)]
+    RecoverCopy {
+        #[arg(long)]
+        identity_file: PathBuf,
+        #[arg(long)]
+        node_id: i64,
+        #[arg(long)]
+        old_cluster: String,
+    },
     /// 重置账号密码：新密码从标准输入读取一行，并使该账号所有会话失效。
     ResetPassword { email: String },
     /// 重置管理员的密码和二次验证，并退出全部会话。
@@ -286,6 +295,7 @@ async fn main() -> anyhow::Result<()> {
             AdminCommand::Backup { .. }
                 | AdminCommand::VerifyBackup { .. }
                 | AdminCommand::Restore { .. }
+                | AdminCommand::RecoverCopy { .. }
         ))
     ) && let Some(Command::Admin(command)) = cfg.command.take()
     {
@@ -361,8 +371,12 @@ async fn main() -> anyhow::Result<()> {
     }
     let vault = vault::Vault::open(&cfg.data_dir, cfg.server_mode)?;
     let listener = tokio::net::TcpListener::bind(cfg.bind).await?;
+    let database_route = cfg
+        .cluster_link
+        .as_deref()
+        .map(cluster::database_route::DatabaseRoute::new);
     let worker = Arc::new(
-        worker::Worker::allocate(&db, &instance_id)
+        worker::Worker::allocate_on_route(&db, &instance_id, database_route.as_deref())
             .await
             .map_err(|error| anyhow::anyhow!("无法分配安全的 worker id，拒绝启动: {error}"))?,
     );
@@ -424,7 +438,8 @@ async fn main() -> anyhow::Result<()> {
                 .cluster_member
                 .as_deref()
                 .expect("validated cluster member");
-            match cluster::direct::start(db.clone(), directory, member).await {
+            let route = database_route.clone().expect("configured cluster link");
+            match cluster::direct::start(db.clone(), directory, member, route).await {
                 Ok(cluster) => Some(cluster),
                 Err(error) => {
                     let _ = heartbeat_stop.send(true);
@@ -464,6 +479,7 @@ async fn main() -> anyhow::Result<()> {
                         members::require_file_activation(
                             &db,
                             cfg.cluster_member.as_deref().unwrap(),
+                            database_route.as_deref(),
                         )
                         .await
                         .map_err(|error| anyhow::anyhow!("{}", error.1))?;
@@ -848,6 +864,12 @@ async fn main() -> anyhow::Result<()> {
             if s.cluster.as_ref().is_some_and(|cluster| cluster.direct_lost()) {
                 return cluster::unavailable().into_response();
             }
+            if !req.method().is_safe()
+                && s.cluster.as_ref().and_then(|cluster| cluster.database_route())
+                    .is_some()
+            {
+                return error::protected_mutation(next.run(req)).await;
+            }
             next.run(req).await
         }))
         .layer(middleware::from_fn_with_state(s.clone(), lifecycle::probes))
@@ -1116,6 +1138,16 @@ async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
             return Ok(());
         }
         AdminCommand::ResetPassword { email } => (email, false),
+        AdminCommand::RecoverCopy { identity_file, node_id, old_cluster } => {
+            let identity = serde_json::from_slice(&std::fs::read(&identity_file)?)?;
+            let vault = backup::vault(&cfg.data_dir)?;
+            let db = connect(cfg).await?;
+            let missing = backup::recover_copy(
+                &db, &cfg.data_dir, &identity, node_id, &old_cluster, &vault,
+            ).await?;
+            println!("{}", serde_json::to_string(&missing)?);
+            return Ok(());
+        }
         AdminCommand::RecoverAdministrator { email } => (email, true),
         AdminCommand::Migrate {
             take_over,
@@ -1162,9 +1194,16 @@ async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
     let _database_in_use = schema::hold(&db).await?;
     let instance_id = instance_id(&cfg.data_dir)?;
     // Its own worker slot: the running server keeps issuing ids meanwhile.
-    let worker =
-        worker::Worker::allocate(&db, &format!("{instance_id}:admin:{}", std::process::id()))
-            .await?;
+    let database_route = cfg
+        .cluster_link
+        .as_deref()
+        .map(cluster::database_route::DatabaseRoute::new);
+    let worker = worker::Worker::allocate_on_route(
+        &db,
+        &format!("{instance_id}:admin:{}", std::process::id()),
+        database_route.as_deref(),
+    )
+    .await?;
     // Registered first, checked second, like a server.
     if let Err(error) = schema::verify(&db).await {
         worker.release(&db).await?;

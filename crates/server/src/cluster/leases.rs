@@ -11,6 +11,7 @@
 //!
 //! An error means that the database did not answer, never that a lease is
 //! lost; `None` and `false` mean that somebody else has it.
+use super::database_route::{DatabaseRoute, TAKEOVER_WINDOW};
 use crate::{db::now_expr, entities::cluster_leases as leases, lock};
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DbErr, QueryOrder, QuerySelect, TransactionTrait,
@@ -25,7 +26,7 @@ use std::{
 
 /// How long a revision must stay the same before somebody else may take the
 /// lease.
-const PATIENCE: Duration = Duration::from_secs(30);
+const PATIENCE: Duration = TAKEOVER_WINDOW;
 /// How long after it began to ask for the last renewal that was granted a
 /// holder must have stopped. To be measured with a clock that also runs while
 /// the host is suspended.
@@ -43,6 +44,7 @@ pub struct Leases {
     member: String,
     patience: Duration,
     watched: Arc<Mutex<HashMap<String, Watched>>>,
+    route: Option<Arc<DatabaseRoute>>,
 }
 
 #[derive(Clone, Copy)]
@@ -97,7 +99,21 @@ impl Leases {
             member,
             patience: PATIENCE,
             watched: Arc::default(),
+            route: None,
         })
+    }
+
+    pub(super) fn on_route(mut self, route: Arc<DatabaseRoute>) -> Self {
+        self.route = Some(route);
+        self
+    }
+
+    pub(crate) fn route(&self) -> Option<&DatabaseRoute> {
+        self.route.as_deref()
+    }
+
+    pub(super) fn may_reclaim(&self) -> bool {
+        self.route().is_none_or(DatabaseRoute::may_reclaim)
     }
 
     pub(super) fn database(&self) -> &DatabaseConnection {
@@ -153,7 +169,7 @@ impl Leases {
         Ok(row.map(|(value, revision, over)| Lease {
             value,
             revision,
-            over: over != 0,
+            over: over != 0 && self.may_reclaim(),
         }))
     }
 
@@ -183,10 +199,10 @@ impl Leases {
                 self.forget(name);
                 return Ok(Some(revision));
             }
-            if self.unchanged_for(name, held) < self.patience {
+            if self.unchanged_for(name, held) < self.patience || !self.may_reclaim() {
                 return Ok(None);
             }
-            return self.replace(name, value, held, revision).await;
+            return self.replace(name, value, held, revision, true).await;
         }
         // Each time somebody else had it.
         Ok(None)
@@ -200,6 +216,7 @@ impl Leases {
             RecordChange::Insert { value, fence: "" },
             false,
             new_revision(),
+            false,
         )
         .await
     }
@@ -212,7 +229,7 @@ impl Leases {
         revision: i64,
     ) -> Result<Option<i64>, DbErr> {
         checked(name)?;
-        self.replace(name, value, revision, new_revision()).await
+        self.replace(name, value, revision, new_revision(), false).await
     }
 
     /// Lets go of a lease; true if it was held with `revision`.
@@ -240,19 +257,54 @@ impl Leases {
 
     pub async fn remove_abandoned(&self, name: &str, revision: i64) -> Result<bool, DbErr> {
         checked(name)?;
-        let watched = self
-            .watched()
-            .get(name)
-            .is_some_and(|seen| seen.revision == revision && seen.since.elapsed() >= self.patience);
-        if !watched {
+        self.delete_abandoned(name, revision, false).await
+    }
+
+    fn has_watched_abandoned(&self, name: &str, revision: i64) -> bool {
+        let opened = match self.route() {
+            Some(route) => match route.opened_at() {
+                Some(opened) if opened.elapsed() >= TAKEOVER_WINDOW => Some(opened),
+                _ => return false,
+            },
+            None => None,
+        };
+        self.watched().get(name).is_some_and(|seen| {
+            seen.revision == revision
+                && opened.is_none_or(|opened| seen.since >= opened)
+                && seen.since.elapsed() >= self.patience
+        })
+    }
+
+    async fn delete_abandoned(
+        &self,
+        name: &str,
+        revision: i64,
+        allow_self: bool,
+    ) -> Result<bool, DbErr> {
+        if !self.has_watched_abandoned(name, revision) {
             return Ok(false);
         }
         let removal = leases::Entity::delete_many()
             .filter(leases::Column::Name.eq(name))
             .filter(leases::Column::Revision.eq(revision))
-            .filter(leases::Column::Member.ne(""))
-            .filter(leases::Column::Member.ne(&self.member));
-        let done = self.answered(retry(|| removal.clone().exec(&self.db)).await)?;
+            .filter(leases::Column::Member.ne(""));
+        let removal = if allow_self {
+            removal
+        } else {
+            removal.filter(leases::Column::Member.ne(&self.member))
+        };
+        let done = if self.route.is_some() {
+            let tx = self.answered(self.db.begin().await)?;
+            // Bind the grace check to the connection that will do the deletion.
+            if !self.has_watched_abandoned(name, revision) {
+                return Ok(false);
+            }
+            let done = self.answered(removal.exec(&tx).await)?;
+            self.answered(tx.commit().await)?;
+            done
+        } else {
+            self.answered(retry(|| removal.clone().exec(&self.db)).await)?
+        };
         if done.rows_affected == 1 {
             self.forget(name);
         }
@@ -298,7 +350,19 @@ impl Leases {
         change: RecordChange<'_>,
         revision: i64,
     ) -> Result<Option<i64>, DbErr> {
-        self.change_record(node, name, change, true, revision).await
+        self.change_record(node, name, change, true, revision, false)
+            .await
+    }
+
+    pub(super) async fn edit_record_reclaiming(
+        &self,
+        node: &str,
+        name: &str,
+        change: RecordChange<'_>,
+        revision: i64,
+    ) -> Result<Option<i64>, DbErr> {
+        self.change_record(Some(node), name, change, true, revision, true)
+            .await
     }
 
     async fn change_record(
@@ -308,6 +372,7 @@ impl Leases {
         change: RecordChange<'_>,
         shared: bool,
         revision: i64,
+        reclaiming: bool,
     ) -> Result<Option<i64>, DbErr> {
         checked(name)?;
         if let RecordChange::Insert { fence, .. } | RecordChange::Replace { fence, .. } = change {
@@ -321,6 +386,9 @@ impl Leases {
                 return self.apply(&self.db, name, change, shared, revision).await;
             };
             let txn = self.db.begin().await?;
+            if reclaiming && !self.may_reclaim() {
+                return Ok(None);
+            }
             if !self.touch_node(&txn, node, &nonce).await? {
                 txn.rollback().await?;
                 return Ok(None);
@@ -335,10 +403,13 @@ impl Leases {
         };
         match self.answered(retry(run).await) {
             Err(error) if !lock::definite(&error) => match change {
-                RecordChange::Delete { old } => match self.revision_of(&self.db, name).await {
-                    Ok(None) => Ok(Some(old)),
-                    _ => Err(error),
-                },
+                RecordChange::Delete { old } if !self.needs_durable_readback() => {
+                    match self.revision_of(&self.db, name).await {
+                        Ok(None) => Ok(Some(old)),
+                        _ => Err(error),
+                    }
+                }
+                RecordChange::Delete { .. } => Err(error),
                 _ => self.look_up(name, revision, error).await,
             },
             outcome => outcome,
@@ -415,6 +486,9 @@ impl Leases {
     /// clock. That one may be wrong, so a lease must also have been watched as
     /// long as for taking it, by an earlier sweep or by whoever asked for it.
     pub async fn sweep(&self, age: Duration) -> Result<u64, DbErr> {
+        if !self.may_reclaim() {
+            return Ok(0);
+        }
         let age = i64::try_from(age.as_millis()).unwrap_or(i64::MAX / 2);
         let left = leases::Entity::find()
             .filter(leases::Column::Member.ne(""))
@@ -426,7 +500,7 @@ impl Leases {
         let mut removed = 0;
         for row in self.answered(left)? {
             if self.unchanged_for(&row.name, row.revision) >= self.patience
-                && self.delete(&row.name, row.revision).await?
+                && self.delete_abandoned(&row.name, row.revision, true).await?
             {
                 self.forget(&row.name);
                 removed += 1;
@@ -487,6 +561,7 @@ impl Leases {
         value: &str,
         old: i64,
         new: i64,
+        takeover: bool,
     ) -> Result<Option<i64>, DbErr> {
         let statement = leases::Entity::update_many()
             .col_expr(leases::Column::Value, Expr::value(value))
@@ -497,7 +572,17 @@ impl Leases {
             .filter(leases::Column::Name.eq(name))
             .filter(leases::Column::Member.ne(""))
             .filter(leases::Column::Revision.eq(old));
-        match retry(|| statement.clone().exec(&self.db)).await {
+        let result = if takeover && self.route.is_some() {
+            let tx = self.answered(self.db.begin().await)?;
+            if !self.has_watched_abandoned(name, old) {
+                return Ok(None);
+            }
+            let done = self.answered(statement.exec(&tx).await)?;
+            tx.commit().await.map(|()| done)
+        } else {
+            retry(|| statement.clone().exec(&self.db)).await
+        };
+        match result {
             Ok(done) => {
                 self.forget(name);
                 Ok((done.rows_affected == 1).then_some(new))
@@ -510,11 +595,33 @@ impl Leases {
     /// The answer got lost, the write maybe not. Nobody else can have made up
     /// this revision.
     async fn look_up(&self, name: &str, revision: i64, error: DbErr) -> Result<Option<i64>, DbErr> {
+        if self.needs_durable_readback() {
+            return match self.confirm_revision(name, revision).await {
+                Ok(true) => Ok(Some(revision)),
+                _ => Err(error),
+            };
+        }
         match self.revision_of(&self.db, name).await {
             Ok(Some((held, _))) if held == revision => Ok(Some(revision)),
             // Looking it up has noticed if the database is away.
             _ => Err(error),
         }
+    }
+
+    pub(super) async fn confirm_revision(&self, name: &str, revision: i64) -> Result<bool, DbErr> {
+        // A matching row may still be waiting for synchronous commit. A write
+        // after it on this history proves that the same revision is durable.
+        let done = leases::Entity::update_many()
+            .col_expr(leases::Column::UpdatedAt, self.now())
+            .filter(leases::Column::Name.eq(name))
+            .filter(leases::Column::Revision.eq(revision))
+            .exec(&self.db)
+            .await;
+        Ok(self.answered(done)?.rows_affected == 1)
+    }
+
+    pub(super) fn needs_durable_readback(&self) -> bool {
+        self.route().is_some_and(DatabaseRoute::protected_or_unavailable)
     }
 
     async fn revision_of(
@@ -535,6 +642,13 @@ impl Leases {
 
     /// How long this server has known the lease with this very revision.
     fn unchanged_for(&self, name: &str, revision: i64) -> Duration {
+        let reopened = match self.route() {
+            Some(route) => match route.opened_at() {
+                Some(started) => Some(started),
+                None => return Duration::ZERO,
+            },
+            None => None,
+        };
         let now = Instant::now();
         let mut watched = self.watched();
         // Not the one that is asked for: it may be asked for this rarely.
@@ -545,7 +659,7 @@ impl Leases {
             looked: now,
         };
         let seen = watched.entry(name.to_owned()).or_insert(fresh);
-        if seen.revision != revision {
+        if seen.revision != revision || reopened.is_some_and(|started| seen.since < started) {
             *seen = fresh;
         }
         seen.looked = now;

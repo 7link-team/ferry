@@ -1,6 +1,7 @@
 //! Membership reports prove possession of the registered machine key.
 //! The web entry does not forward internal membership routes.
 use crate::{
+    cluster::database_route::DatabaseRoute,
     db,
     entities::{cluster_info as info, cluster_nodes as nodes, cluster_tokens as tokens},
     error::{ApiError, Json, Result},
@@ -61,6 +62,7 @@ pub fn routes() -> Router<AppState> {
         .route("/renew", post(renew))
         .route("/sync", post(sync))
         .route("/activation", post(activation))
+        .route("/remove/prepare", post(prepare_removal))
         .route("/remove", post(remove));
     Router::new()
         .nest(INTERNAL, routes)
@@ -887,9 +889,23 @@ async fn save_activation(
     Ok(())
 }
 
+pub(crate) fn database_host(route: Option<&DatabaseRoute>, member: i64, role: &str) -> bool {
+    match route {
+        None => role == "database",
+        Some(route) => route.decision().is_some_and(|decision| {
+            if decision.protected {
+                decision.primary.as_deref().and_then(|id| id.parse().ok()) == Some(member)
+            } else {
+                role == "database"
+            }
+        }),
+    }
+}
+
 pub(crate) async fn require_file_activation(
     conn: &impl ConnectionTrait,
     member: &str,
+    route: Option<&DatabaseRoute>,
 ) -> Result<()> {
     let id = member.parse::<i64>().map_err(|_| ApiError::missing())?;
     let row = nodes::Entity::find_by_id(id)
@@ -897,7 +913,7 @@ pub(crate) async fn require_file_activation(
         .one(conn)
         .await?
         .ok_or_else(ApiError::missing)?;
-    if row.role == "database" || file_activation(conn, id).await?.allowed() {
+    if database_host(route, id, &row.role) || file_activation(conn, id).await?.allowed() {
         Ok(())
     } else {
         Err(ApiError(
@@ -912,6 +928,7 @@ async fn activation_wait(
     db: &impl ConnectionTrait,
     files: &crate::artifact_store::cluster::ClusterStore,
     id: i64,
+    route: Option<&DatabaseRoute>,
 ) -> Result<Option<&'static str>> {
     let platform = crate::entities::platform_state::Entity::find_by_id(1)
         .one(db)
@@ -925,7 +942,7 @@ async fn activation_wait(
     for host in active(db)
         .await?
         .into_iter()
-        .filter(|host| host.id != id && host.role != "database")
+        .filter(|host| host.id != id && !database_host(route, host.id, &host.role))
     {
         let state = file_activation(db, host.id).await?;
         if matches!(state, FileActivation::Granted) || host.id < id && !state.working() {
@@ -968,8 +985,9 @@ async fn activation(
         .await?
         .ok_or_else(ApiError::missing)?;
     let current = file_activation(&s.db, id).await?;
+    let route = s.cluster.as_ref().and_then(|cluster| cluster.database_route());
     // Asked every few seconds by every host; only a change needs the lock.
-    if member.role == "database"
+    if database_host(route, id, &member.role)
         || current.working() && body.ready != Some(false)
         || current.allowed() && body.ready.is_none()
     {
@@ -982,7 +1000,7 @@ async fn activation(
     let mut wait = None;
     let mut probed = false;
     if body.ready.is_none() && !current.allowed() {
-        wait = activation_wait(&s.db, files, id).await?;
+        wait = activation_wait(&s.db, files, id, route).await?;
         if wait.is_none() {
             let probe = tokio::time::timeout(Duration::from_secs(8), files.probe(id)).await;
             probed = matches!(probe, Ok(Ok(())));
@@ -1007,7 +1025,7 @@ async fn activation(
             FileActivation::Refused("server_readiness_failed".into())
         }
         None if current.allowed() => current.clone(),
-        None if probed => match activation_wait(&tx, files, id).await? {
+        None if probed => match activation_wait(&tx, files, id, route).await? {
             Some(reason) => FileActivation::Refused(reason.into()),
             None => FileActivation::Granted,
         },
@@ -1031,7 +1049,15 @@ async fn remove(
     operator: LocalOperator,
     Json(body): Json<RemoveRequest>,
 ) -> Result<Json<serde_json::Value>> {
-    remove_machine(&s, body, &operator.0, None, None).await
+    remove_machine(&s, body, &operator.0, None, None, false).await
+}
+
+async fn prepare_removal(
+    State(s): State<AppState>,
+    operator: LocalOperator,
+    Json(body): Json<RemoveRequest>,
+) -> Result<Json<serde_json::Value>> {
+    remove_machine(&s, body, &operator.0, None, None, true).await
 }
 
 #[derive(serde::Deserialize)]
@@ -1056,6 +1082,7 @@ async fn remove_platform(
         &proof.admin.0.user,
         Some(&proof.admin),
         body.confirm_name.as_deref(),
+        false,
     )
     .await
 }
@@ -1066,6 +1093,7 @@ async fn remove_machine(
     actor: &crate::accounts::auth::User,
     admin: Option<&crate::accounts::platform::Admin>,
     confirm_name: Option<&str>,
+    prepare_only: bool,
 ) -> Result<Json<serde_json::Value>> {
     let id = i64::from(body.id.parse::<Id>().map_err(|_| ApiError::missing())?);
     if body.confirm_lost.is_none()
@@ -1091,10 +1119,27 @@ async fn remove_machine(
         .one(&tx)
         .await?
         .ok_or_else(ApiError::missing)?;
-    if node.role == "database" {
+    let route = s.cluster.as_ref().and_then(|cluster| cluster.database_route());
+    if database_host(route, id, &node.role) {
         let text = "the host with the database cannot be removed";
         return Err(ApiError(StatusCode::CONFLICT, text.into(), None));
     }
+    let protected = match route {
+        None => false,
+        Some(route) => {
+            let authorized = route.decision().filter(|decision| {
+                if decision.protected {
+                    prepare_only || decision.retired.as_deref() == Some(body.id.as_str())
+                } else {
+                    node.role != "database"
+                }
+            });
+            authorized.ok_or_else(|| ApiError::localized(
+                StatusCode::CONFLICT,
+                crate::i18n::Message::new("deployment.clusterRaftRemovalRequired"),
+            ))?.protected
+        }
+    };
     let mut previews = Vec::new();
     if node.state == "active" {
         if admin.is_some()
@@ -1119,8 +1164,14 @@ async fn remove_machine(
             .await
             .map_err(|error| broken(&error.to_string()))?;
         match body.confirm_lost {
-            Some(count) if count == lost => {}
+            Some(count) if count == lost && (!protected || short == 0) => {}
             Some(_) | None if short != 0 || lost != 0 || body.confirm_lost.is_some() => {
+                if protected {
+                    return Err(ApiError::localized(
+                        StatusCode::CONFLICT,
+                        crate::i18n::Message::new("deployment.clusterRemovalFilesPending"),
+                    ));
+                }
                 return Err(ApiError(
                     StatusCode::CONFLICT,
                     format!(
@@ -1130,6 +1181,10 @@ async fn remove_machine(
                 ));
             }
             _ => {}
+        }
+        if prepare_only {
+            tx.rollback().await?;
+            return Ok(Json(serde_json::json!({"id": body.id})));
         }
         let now = db::now();
         nodes::Entity::update_many()

@@ -154,15 +154,33 @@ async fn answer(
             return anyhow::Ok((
                 Purpose::Enroll,
                 start.into_stream(tls.enroll.clone()).await?,
+                false,
             ));
         }
         let purpose = Purpose::MEMBERS.iter().copied().find(asked);
         let purpose = purpose.context("对方没有说明用途")?;
-        Ok((purpose, start.into_stream(tls.member.clone()).await?))
+        #[cfg(target_os = "linux")]
+        if purpose == Purpose::Check
+            && let Some(name) = start.client_hello().server_name()
+            && name != node_name(&offer.store.get().id)
+            && let Some(retired) = super::backup::disaster::retired(offer.store.directory())?
+            && name == node_name(&retired.id)
+        {
+            // The former identity can only tell authenticated old members to stop.
+            let mut config = (*retired.certificates.tls()?.member).clone();
+            config.alpn_protocols = vec![Purpose::Check.name().to_vec()];
+            return Ok((purpose, start.into_stream(Arc::new(config)).await?, true));
+        }
+        Ok((purpose, start.into_stream(tls.member.clone()).await?, false))
     };
-    let (purpose, mut stream) = tokio::time::timeout(HANDSHAKE, accepting)
+    let (purpose, mut stream, retired) = tokio::time::timeout(HANDSHAKE, accepting)
         .await
         .context("握手超时")??;
+    if retired {
+        stream.write_all(&REMOVED).await?;
+        stream.shutdown().await?;
+        return Ok(());
+    }
     if purpose == Purpose::Enroll {
         let _permit = strangers.try_acquire().context("同时加入的主机过多")?;
         return join::answer(stream, offer).await;
@@ -198,10 +216,9 @@ async fn answer(
             result = super::failover::network::answer(stream, &offer.store, &member) => result,
         };
     }
-    let own = offer.store.get().role == MemberRole::Database;
     #[cfg(target_os = "linux")]
     if purpose == Purpose::Replica {
-        ensure!(own, "本机没有主库");
+        ensure!(offer.store.is_primary(true), "本机没有主库");
         return offer
             .replicas
             .as_ref()
@@ -217,18 +234,34 @@ async fn answer(
                 Ok(())
             }
             Purpose::Web => {
+                super::failover::route::ready(&offer.store)?;
                 let mut server = offer.local_server.connect_ready().await?;
                 stream.write_all(&WELCOME).await?;
                 tokio::io::copy_bidirectional(&mut stream, &mut server).await?;
                 Ok(())
             }
-            _ if !own => bail!("本机没有数据库，也不处理请求"),
+            _ if !offer.store.is_primary(false) => bail!("本机没有数据库，也不处理请求"),
             Purpose::Server => {
-                let mut server = offer.server.connect().await?;
+                super::failover::route::ready(&offer.store)?;
+                let mut server = offer.local_server.connect().await?;
                 tokio::io::copy_bidirectional(&mut stream, &mut server).await?;
                 Ok(())
             }
-            Purpose::Database => database::relay(stream, offer.database.clone()).await,
+            Purpose::Database => {
+                super::failover::route::ready(&offer.store)?;
+                let generation: Option<String> =
+                    tokio::time::timeout(REACH, super::join::read(&mut stream)).await??;
+                let mut route = offer.store.route.subscribe();
+                ensure!(
+                    route.borrow_and_update().admits(generation.as_deref()),
+                    "Database route generation changed"
+                );
+                tokio::select! {
+                    biased;
+                    _ = route.wait_for(|route| !route.admits(generation.as_deref())) => Ok(()),
+                    result = database::relay(stream, offer.database.clone(), &offer.store) => result,
+                }
+            }
             #[cfg(target_os = "linux")]
             Purpose::Replica => unreachable!("answered above"),
             Purpose::Enroll | Purpose::Link | Purpose::Consensus => unreachable!("answered above"),
@@ -342,8 +375,13 @@ impl Peers {
     /// To the host that has the database, which is another one.
     pub(super) async fn dial(&self, purpose: Purpose) -> anyhow::Result<Stream> {
         let members = self.store.members().borrow().clone();
-        let has = |member: &&Member| member.role == MemberRole::Database;
-        let member = members.active.iter().find(has);
+        let primary = self.store.primary_id({
+            #[cfg(target_os = "linux")]
+            { purpose == Purpose::Replica }
+            #[cfg(not(target_os = "linux"))]
+            { false }
+        });
+        let member = members.active.iter().find(|member| Some(&member.id) == primary.as_ref());
         self.dial_member(member.context("没有已知的数据库主机")?, purpose)
             .await
     }
@@ -357,7 +395,8 @@ impl Peers {
             .iter()
             .filter(|member| member.id != own)
             .collect();
-        candidates.sort_by_key(|member| member.role != MemberRole::Database);
+        let primary = self.store.primary_id(false);
+        candidates.sort_by_key(|member| Some(&member.id) != primary.as_ref());
         for member in candidates {
             if let Ok(stream) = self.dial_member(member, Purpose::Web).await {
                 return Ok(stream);

@@ -1,4 +1,5 @@
 {
+  "error.databaseOutcomeUnknown": "資料庫連線中斷，結果未知。請先核對變更，再決定是否重試。",
   "restore.cronJobs": "排程任務",
   "restore.schedulerTasks": "排程設定",
   "restore.marketplace": "市集來源",

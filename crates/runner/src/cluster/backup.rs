@@ -41,6 +41,9 @@ const RESTORE_DB: &str = "ferry-cluster-restore-postgres";
 const DRILL_DB: &str = "ferry-cluster-drill-postgres";
 const SOCKET: &str = "/run/ferry-db";
 
+#[path = "backup/disaster.rs"]
+pub(super) mod disaster;
+
 #[derive(Clone, Deserialize, Eq, PartialEq)]
 struct Manifest {
     id: String,
@@ -354,7 +357,7 @@ fn admin(
     repository: &Repository,
     operation: &str,
     sockets: Option<&Path>,
-    data: Option<bool>,
+    data: Option<(&str, bool)>,
     limit: bool,
 ) -> anyhow::Result<Vec<String>> {
     let network = if repository.remote { "bridge" } else { "none" };
@@ -367,8 +370,8 @@ fn admin(
     if let Some(sockets) = sockets {
         bind(&mut args, sockets, SOCKET, true)?;
     }
-    if let Some(readonly) = data {
-        volume(&mut args, node::DATA_VOLUME, "/data", readonly);
+    if let Some((name, readonly)) = data {
+        volume(&mut args, name, "/data", readonly);
     } else {
         args.extend(command(&["--tmpfs", "/data:rw,size=8m"]));
     }
@@ -572,14 +575,14 @@ async fn make_backup(
 ) -> anyhow::Result<Manifest> {
     let node = store.get();
     ensure!(
-        node.role == ferry_protocol::cluster::members::MemberRole::Database && !node.removed,
+        store.is_primary(false) && super::failover::route::ready(store).is_ok(),
         "请在数据库主机上运行备份"
     );
     ensure!(!isolating(dir)?, "恢复隔离期间不能备份");
     let sockets = dir.join("sockets");
     let host = Docker::new(dir, &sockets)?;
     ensure!(
-        host.volume(node::DATA_VOLUME).await?.flatten().as_deref()
+        host.volume(node.data_volume()).await?.flatten().as_deref()
             == Some(node.cluster_id.as_str()),
         "缺少本集群的文件卷"
     );
@@ -623,7 +626,7 @@ async fn make_backup(
         repository,
         "backup",
         Some(&sockets),
-        Some(true),
+        Some((node.data_volume(), true)),
         false,
     )?;
     args.extend(command(&["--control", "/control"]));
@@ -868,7 +871,11 @@ fn database_budget(size: u64) -> u64 {
 async fn drill(dir: &Path, store: &Store) -> anyhow::Result<()> {
     let _lock = acquire(dir)?;
     let mut state = State::load(dir)?;
-    if !due(state.last_test_restore, WEEK, now()) || isolating(dir)? {
+    if !store.is_primary(false)
+        || super::failover::route::ready(store).is_err()
+        || !due(state.last_test_restore, WEEK, now())
+        || isolating(dir)?
+    {
         return Ok(());
     }
     let Some(id) = state.last_id.as_deref() else {
@@ -939,7 +946,11 @@ pub(super) async fn schedule(dir: PathBuf, store: Arc<Store>) {
     loop {
         tokio::time::sleep(Duration::from_secs(60 * 60)).await;
         let daily = async {
-            if store.get().id.is_empty() || isolating(&dir)? {
+            if store.get().id.is_empty()
+                || !store.is_primary(false)
+                || super::failover::route::ready(&store).is_err()
+                || isolating(&dir)?
+            {
                 return Ok::<_, anyhow::Error>(());
             }
             let state = State::load(&dir)?;
@@ -1149,7 +1160,7 @@ pub(super) async fn restore(
             &source,
             "restore",
             Some(&sockets),
-            Some(false),
+            Some((node.data_volume(), false)),
             false,
         )?;
         args.extend(command(&[

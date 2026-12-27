@@ -23,7 +23,7 @@ const RENEW_BEFORE_MS: i64 = 120 * 24 * 3_600_000;
 const CHECK_EVERY: Duration = Duration::from_secs(30);
 
 pub(super) fn chosen(members: &Members) -> Vec<&Member> {
-    if members.active.len() < 3
+    if members.active.len() < 2
         || !members
             .active
             .iter()
@@ -103,6 +103,11 @@ async fn step(store: &Store, server: &Upstream, peers: &Peers) -> anyhow::Result
     if node.removed {
         return Ok(false);
     }
+    if peers.removed() {
+        store.update_share(None, tokio::time::Instant::now());
+        store.update(|node| node.removed = true)?;
+        return Ok(false);
+    }
     if node.id.is_empty() {
         register(store, server, &node).await?;
         return Ok(true);
@@ -131,7 +136,7 @@ async fn step(store: &Store, server: &Upstream, peers: &Peers) -> anyhow::Result
         }
         // The host with the database cannot be removed; it is unknown to a
         // database that was restored from before it had registered.
-        Synced::Removed if node.role == MemberRole::Database => {
+        Synced::Removed if node.role == MemberRole::Database && !store.record().protected => {
             store.update_share(None, sent);
             store.update(|node| node.id.clear())?;
         }
@@ -198,7 +203,7 @@ pub(super) async fn look_around(
             }
             return;
         }
-        if let Some(health) = &database {
+        if let Some(health) = &database && !store.record().protected {
             let next = reach_database(&store, &peers);
             health.send_if_modified(|health| std::mem::replace(health, next.clone()) != next);
         }

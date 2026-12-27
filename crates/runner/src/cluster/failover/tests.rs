@@ -144,6 +144,27 @@ fn voters(disk: &store::Store) -> Vec<BTreeSet<u64>> {
         .clone()
 }
 
+#[test]
+fn protected_voters_require_delisting_and_listing_the_covered_learner() {
+    let make_copy = |member_id| CopyId { member_id, replica_id: member_id.to_string() };
+    let voters = BTreeSet::from([1, 2, 3]);
+    let active = BTreeSet::from([1, 2, 3, 4]);
+    let mut record = Record::default();
+    record.protected = true;
+    record.phase = Phase::Active;
+    record.retiring = Some(state::Retirement { member_id: 1, replacement: Some(4) });
+    record.replacement = Some(make_copy(4));
+    record.listed = (1..=3).map(|id| (id, make_copy(id))).collect();
+    assert_eq!(protected_voter_swap(&record, &voters, &active), None);
+    record.listed.remove(&1);
+    assert_eq!(protected_voter_swap(&record, &voters, &active), None);
+    record.listed.insert(4, make_copy(4));
+    assert_eq!(protected_voter_swap(&record, &voters, &active), Some((1, 4)));
+    assert_eq!(protected_voter_swap(&record, &voters, &voters), None);
+    record.phase = Phase::Disabled;
+    assert_eq!(protected_voter_swap(&record, &voters, &active), None);
+}
+
 #[tokio::test(start_paused = true)]
 async fn joins_once_survives_leader_loss_and_resumes_the_committed_joint_change()
 -> anyhow::Result<()> {

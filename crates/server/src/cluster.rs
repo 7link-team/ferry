@@ -22,6 +22,7 @@ use std::{
 use tokio::sync::{mpsc, oneshot};
 
 mod broker;
+pub(crate) mod database_route;
 pub(crate) mod direct;
 pub(crate) mod leases;
 #[cfg(test)]
@@ -650,6 +651,20 @@ impl Cluster {
 
     pub(crate) fn direct_lost(&self) -> bool {
         matches!(&self.transport, Transport::Direct(direct) if !direct.node.held())
+    }
+
+    pub(crate) fn may_reclaim_database_work(&self) -> bool {
+        match &self.transport {
+            Transport::Direct(direct) => direct.node.may_reclaim(),
+            Transport::Nats(_) => true,
+        }
+    }
+
+    pub(crate) fn database_route(&self) -> Option<&database_route::DatabaseRoute> {
+        match &self.transport {
+            Transport::Direct(direct) => direct.node.database_route(),
+            Transport::Nats(_) => None,
+        }
     }
 
     pub(crate) async fn finish(&self) -> anyhow::Result<()> {
