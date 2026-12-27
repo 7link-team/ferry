@@ -258,8 +258,16 @@ async fn a_database_that_never_answered_starts_over_and_one_that_did_is_kept() {
     let store = prepare(&host, dir.path(), &given, None, &[]).await.unwrap();
     let database = Database::new(host.clone(), store.clone(), TICK);
     host.with(|world| world.silent = true);
-    let limited = tokio::time::timeout(Duration::from_millis(100), database.start()).await;
-    assert!(limited.is_err(), "still waiting");
+    // Interrupted once it runs, however long a busy computer takes until then.
+    let running = async {
+        while !host.with(|world| world.containers.contains_key("ferry-cluster-database")) {
+            tokio::time::sleep(TICK).await;
+        }
+    };
+    tokio::select! {
+        _ = database.start() => panic!("it never answers"),
+        () = running => {}
+    }
     assert_eq!(store.get().database, Some(Volume::Creating));
     host.with(|world| world.silent = false);
     database.start().await.ok().unwrap();
