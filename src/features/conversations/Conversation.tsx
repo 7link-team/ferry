@@ -21,6 +21,7 @@ import { useReadingPlace } from "./use-reading-place";
 import { MessageSearch, type SearchHit } from "./MessageSearch";
 import { api, ApiError, errorText } from "../../shared/api/api";
 import { turnHasMoreEvents, useLive } from "./use-live";
+import { StepOutputFeed, useStepOutputSelection } from "./step-output-feed";
 import { NodeTimeline } from "./NodeTimeline";
 import { buildForest, withApprovers, type LiveEvent, type RunNode } from "./run-tree";
 import { createExecutionViewCache } from "./execution-view";
@@ -630,7 +631,9 @@ export function Conversation({
     const normalized = normalizeRoom({ ...room, agents, ...page });
     return { ...page, messages: normalized.messages, turns: normalized.turns };
   };
+  const stepOutputSelection = useStepOutputSelection();
   const liveFeed = useLive(endpoint, {
+    outputQuery: stepOutputSelection.query,
     cursor,
     watching: () => follow.current,
     onDraft: draftSync && (version => { void draftSync.refresh(version); }),
@@ -1517,6 +1520,8 @@ export function Conversation({
         )}
   </>;
   return (
+    <StepOutputFeed.Provider value={{ open: stepOutputSelection.open, items: liveFeed.stepOutputs,
+      active: new Set(liveFeed.nodes.filter(node => node.live_output).map(node => node.turn_id)) }}>
     <section
       className="relative flex min-h-0 min-w-0 flex-1 flex-col"
       aria-label={t("title")}
@@ -2573,6 +2578,7 @@ export function Conversation({
         </AlertDialog.Portal>
       </AlertDialog.Root>
     </section>
+    </StepOutputFeed.Provider>
   );
 }
 

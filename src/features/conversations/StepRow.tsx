@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AlertCircle, Brain, Check, ChevronRight, Copy, Loader2, X } from "lucide-react";
 import { api, errorText } from "../../shared/api/api";
 import { commonText } from "../../shared/i18n/i18n";
@@ -7,6 +7,7 @@ import { conversationText as t } from "./resource-config";
 import { stepSummary, type ToolOutput } from "./run-tree";
 import type { ExecutionStep } from "./execution-view";
 import { toggleAt } from "./execution-open";
+import { StepOutputFeed, outputKey, type StepOutput } from "./step-output-feed";
 
 type State = ExecutionStep["state"];
 
@@ -37,18 +38,57 @@ function firstLine(text: string) {
   return line.replace(/^\*\*(.+)\*\*$/, "$1");
 }
 
-function Output({ output, sequence, endpoint, thinking }: {
-  output: ToolOutput;
+function Output({ output, sequence, endpoint, thinking, live, running, waiting }: {
+  output?: ToolOutput | undefined;
+  live?: StepOutput | undefined;
+  running?: boolean | undefined;
+  waiting?: boolean | undefined;
   sequence: number | null;
   endpoint: string;
   thinking: boolean;
 }) {
-  const [full, setFull] = useState<ToolOutput>();
+  const [loaded, setLoaded] = useState<{ sequence: number; output: ToolOutput }>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const current = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => current.current?.abort(), []);
+  const full = loaded?.sequence === sequence ? loaded.output : undefined;
   const displayed = full ?? output;
+  const pane = useRef<HTMLPreElement>(null);
+  const following = useRef(true);
+  const previousLive = useRef<{ text: string; top: number } | undefined>(undefined);
+  const [held, setHeld] = useState<string>();
+  const value = displayed?.text || live?.text;
+  const text = running && live ? held ?? value : value;
+  useLayoutEffect(() => {
+    const element = pane.current;
+    if (running && !live) setHeld(undefined);
+    if (!element) return;
+    const previous = previousLive.current;
+    if ((live || previous) && following.current) element.scrollTop = element.scrollHeight;
+    if (!running && previous && !following.current && text) {
+      const lineHeight = Number.parseFloat(getComputedStyle(element).lineHeight);
+      if (lineHeight > 0) {
+        const lines = previous.text.split("\n");
+        const line = Math.floor(previous.top / lineHeight);
+        const anchor = lines.slice(line, line + 3).join("\n");
+        const final = text.split("\n");
+        const at = final.findIndex((_, index) => final.slice(index, index + 3).join("\n") === anchor);
+        if (anchor && at >= 0) element.scrollTop = previous.top + (at - line) * lineHeight;
+      }
+    }
+    previousLive.current = running && live && text ? { text, top: element.scrollTop } : undefined;
+  }, [text, live, running]);
+  function scroll() {
+    const element = pane.current;
+    if (!element) return;
+    following.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 2;
+    if (running && live && text) {
+      previousLive.current = { text, top: element.scrollTop };
+      setHeld(following.current ? undefined : text);
+    }
+  }
+  const timezone = useWorkspaceTimezone();
   async function load() {
     if (sequence === null || current.current) return;
     const controller = new AbortController();
@@ -57,7 +97,7 @@ function Output({ output, sequence, endpoint, thinking }: {
     setError("");
     try {
       const detail = await api<{ event?: { output?: ToolOutput } }>(endpoint + "/events/" + sequence, { signal: controller.signal });
-      if (!controller.signal.aborted && detail.event?.output) setFull(detail.event.output);
+      if (!controller.signal.aborted && detail.event?.output) setLoaded({ sequence, output: detail.event.output });
     } catch (cause) {
       if (!controller.signal.aborted) setError(errorText(cause));
     } finally {
@@ -68,11 +108,17 @@ function Output({ output, sequence, endpoint, thinking }: {
     }
   }
   return <>
-    {displayed.text && (thinking
-      ? <p data-step-output className="max-h-72 max-w-full overflow-y-auto border-s-2 ps-2 italic whitespace-pre-wrap [overflow-wrap:anywhere]">{displayed.text}</p>
-      : <pre data-step-output tabIndex={0} className="max-h-72 max-w-full overflow-x-auto overflow-y-auto rounded border bg-muted/50 p-2 font-mono text-[11px] whitespace-pre focus-visible:ring-2">{displayed.text}</pre>)}
-    {displayed.diff && <pre data-step-diff tabIndex={0} className="max-h-72 max-w-full overflow-auto rounded border bg-muted/50 p-2 font-mono text-[11px] whitespace-pre focus-visible:ring-2">{displayed.diff}</pre>}
-    {output.truncated && !full && sequence !== null &&
+    {text && (thinking
+      ? <p data-step-output className="max-h-72 max-w-full overflow-y-auto border-s-2 ps-2 italic whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</p>
+      : <pre ref={pane} onScroll={scroll} data-step-output data-live-output={running && live ? "" : undefined}
+          tabIndex={0} className="max-h-72 max-w-full overflow-x-auto overflow-y-auto rounded border bg-muted/50 p-2 font-mono text-[11px] whitespace-pre focus-visible:ring-2 [overflow-anchor:none]">{text}</pre>)}
+    {running && !text && <p className="text-muted-foreground">{t(waiting ? "execWaitingLine" : "execOutputLater")}</p>}
+    {running && live && <p className="text-muted-foreground">
+      {commonText("conversations:execOutputAt", { time: formatDate(live.updated_at, timezone) })}
+      {live.truncated && " \u00b7 " + t("execLiveTruncated")}
+    </p>}
+    {displayed?.diff && <pre data-step-diff tabIndex={0} className="max-h-72 max-w-full overflow-auto rounded border bg-muted/50 p-2 font-mono text-[11px] whitespace-pre focus-visible:ring-2">{displayed.diff}</pre>}
+    {output?.truncated && !full && sequence !== null &&
       <button type="button" disabled={loading} className="min-h-11 rounded px-2 text-primary hover:underline focus-visible:ring-2" onClick={() => void load()}>
         {t("outputAll")}
       </button>}
@@ -80,8 +126,10 @@ function Output({ output, sequence, endpoint, thinking }: {
   </>;
 }
 
-export function StepRow({ id, step, endpoint, input, output, open, preview = false, onOpen, onInteraction, current, childDetail, openNode, timezone }: {
+export function StepRow({ id, turn, liveEligible, step, endpoint, input, output, open, preview = false, onOpen, onInteraction, current, childDetail, openNode, timezone }: {
   id: string;
+  turn?: string;
+  liveEligible?: boolean;
   step: ExecutionStep;
   endpoint: string;
   input: unknown;
@@ -101,6 +149,15 @@ export function StepRow({ id, step, endpoint, input, output, open, preview = fal
   const [copyError, setCopyError] = useState("");
   const thinking = step.kind === "thinking";
   const command = step.kind === "command" || step.kind === "background_command";
+  const feed = useContext(StepOutputFeed);
+  const subscribe = feed?.open;
+  const item = id.slice(2);
+  const running = command && step.state === "running";
+  const waiting = !!turn && liveEligible === true && feed?.active.has(turn) === true;
+  useEffect(() => {
+    if (open && running && turn && waiting && subscribe) return subscribe(turn, item);
+  }, [open, running, turn, waiting, item, subscribe]);
+  const live = open && running && turn && waiting ? feed?.items.get(outputKey(turn, item)) : undefined;
   const label = thinking ? t("thinking") : step.name === "compaction" ? t("contextCompacted")
     : step.agent_name || step.name || t(step.kind === "subagent" ? "subagent" : "toolCall");
   const summary = thinking ? firstLine(output?.text ?? "")
@@ -117,7 +174,9 @@ export function StepRow({ id, step, endpoint, input, output, open, preview = fal
     }
   };
   const time = step.duration_ms === null ? "" : formatDuration(step.duration_ms);
-  const result = output && <Output key={step.output_sequence ?? "current"} output={output} sequence={step.output_sequence} endpoint={endpoint} thinking={thinking} />;
+  const result = (output || (running && open)) && <Output
+    key={command ? "command" : step.output_sequence ?? "current"} output={output} live={live}
+    running={running && open} waiting={waiting} sequence={step.output_sequence} endpoint={endpoint} thinking={thinking} />;
   const exit = step.exit_code === null ? null : commonText("conversations:exitCode", { code: step.exit_code });
   return (
     <div data-step data-execution-step={id} data-state={step.state} className="group/step min-w-0 rounded-md text-xs">
@@ -157,7 +216,6 @@ export function StepRow({ id, step, endpoint, input, output, open, preview = fal
           {command && <p>{exit ?? t("execExitUnreported")}</p>}
           {rawInput && <pre data-step-input tabIndex={0} className="max-h-64 max-w-full overflow-auto rounded bg-muted/60 p-2 font-mono whitespace-pre-wrap [overflow-wrap:anywhere] focus-visible:ring-2">{rawInput}</pre>}
           {result}
-          {!output && command && step.state === "running" && <p className="text-muted-foreground">{t("execOutputLater")}</p>}
           {childDetail}
         </>}
       </div>

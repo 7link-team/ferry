@@ -1,6 +1,7 @@
 //! Structured native CLI execution. The caller owns authorization, persistence,
 //! directory exclusion and host/user/native-session binding; no shell is used.
 pub(crate) mod file_tools;
+mod live_output;
 pub(crate) mod native_sessions;
 mod output;
 pub(crate) mod paths;
@@ -646,7 +647,13 @@ async fn drive(
     loop {
         let waiting_since = tokio::time::Instant::now();
         let background_deadline = driver.claude_background_deadline;
+        let output_deadline = driver.live_output.deadline();
         let step = tokio::select! {
+            _ = async { tokio::time::sleep_until(output_deadline.unwrap()).await }, if output_deadline.is_some() => {
+                let mut step = protocol::Step::default();
+                step.events.extend(driver.live_output.flush());
+                step
+            }
             _=tokio::time::sleep(handshake_wait.unwrap_or_default()), if handshake_wait.is_some()=>{
                 driver.cause = Some(FailureCause::HandshakeTimeout);
                 return Ok(Outcome::Failed);
@@ -734,14 +741,22 @@ async fn drive(
             write(stdin, value).await?;
         }
         for event in step.events {
-            if let (Some(turn), Event::Session { native_session_id }) = (turn, &event) {
+            if let (
+                Some(turn),
+                Event::Session {
+                    native_session_id, ..
+                },
+            ) = (turn, &event)
+            {
                 turn.native(native_session_id)?;
             }
-            if policy.agent_event_bytes.is_some() {
-                ensure!(
-                    allows(policy.agent_event_bytes, serde_json::to_vec(&event)?.len()),
-                    "Agent event exceeds size limit"
-                );
+            if policy.agent_event_bytes.is_some()
+                && !allows(policy.agent_event_bytes, serde_json::to_vec(&event)?.len())
+            {
+                if matches!(event, Event::ToolOutputs { .. }) {
+                    continue;
+                }
+                bail!("Agent event exceeds size limit");
             }
             events
                 .send(event)

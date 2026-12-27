@@ -72,6 +72,7 @@ fn parse_conversation(payload: &[u8]) -> Option<(i64, WakeKind)> {
     let kind = match kind {
         b'e' => WakeKind::Event,
         b's' => WakeKind::State,
+        b'o' => WakeKind::Output,
         _ => return None,
     };
     if !(1..=19).contains(&digits.len())
@@ -150,6 +151,8 @@ pub struct RunnerInfo {
     pub supports_native_questions: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_claude_background: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_agent_live_output: bool,
     #[serde(default)]
     pub supports_agent_reconnect: bool,
     pub managed: bool,
@@ -867,6 +870,7 @@ impl Cluster {
         let suffix = match kind {
             WakeKind::Event => 'e',
             WakeKind::State => 's',
+            WakeKind::Output => 'o',
         };
         try_publish_conversation(
             self.client
@@ -1739,6 +1743,8 @@ mod tests {
             effort: None,
             native_questions: false,
             claude_background: None,
+            live_output: false,
+            live_output_secrets: Default::default(),
         };
         let payload=r#"{"resource_policy":POLICY,"binding":null,"runtime":"codex","cwd":"/project","prompt":"hello","model":null,"native_session_id":null,"permission":"on_request","timeout_seconds":60,"platform_tools":false}"#.replace("POLICY",policy);
         assert_eq!(

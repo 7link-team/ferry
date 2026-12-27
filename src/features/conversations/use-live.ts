@@ -3,6 +3,7 @@ import { ApiError, api, errorText } from "../../shared/api/api";
 import { canResumeSession } from "../../shared/api/session";
 import { watchPageResume } from "../../shared/api/use-auto-refresh";
 import type { LiveEvent, RunNode } from "./run-tree";
+import { outputKey, type StepOutput } from "./step-output-feed";
 
 /** While something runs, poll twice a second; otherwise every three seconds. */
 export const FAST_POLL = 500;
@@ -12,6 +13,7 @@ export const STREAMED_POLL = 20000;
 /** A read that takes longer is given up, or it would hold back every later change. */
 export const READ_LIMIT = 30000;
 const RUNNING = ["queued", "running", "stopping"];
+const emptyOutputs: ReadonlyMap<string, StepOutput> = new Map();
 
 export interface LiveOptions {
   /** The last contiguous event sequence received, including text waiting to render. */
@@ -23,6 +25,7 @@ export interface LiveOptions {
   /** False while new text arrives out of sight: it is then drawn less often. */
   watching?: (() => boolean) | undefined;
   onDraft?: ((version: number) => void) | undefined;
+  outputQuery?: string | undefined;
   /** The conversation is gone or no longer visible. */
   onLost: (status: number) => void;
 }
@@ -31,6 +34,7 @@ interface EventPage {
   next: number;
   has_more: boolean;
   reset?: boolean;
+  step_outputs?: StepOutput[];
 }
 interface LiveResponse {
   nodes?: RunNode[];
@@ -58,10 +62,12 @@ export function turnHasMoreEvents(
 }
 
 /** Active run nodes and new events from `/live`; details only when they change. */
-export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNode[]; connection: string; truncated: boolean; historyPending: boolean } {
+export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNode[]; connection: string; truncated: boolean; historyPending: boolean; stepOutputs: ReadonlyMap<string, StepOutput> } {
   const [nodes, setNodes] = useState<RunNode[]>([]);
   const [truncated, setTruncated] = useState(false);
   const [connection, setConnection] = useState("");
+  const [output, setOutput] = useState<{ endpoint: string; items: ReadonlyMap<string, StepOutput> }>();
+  const changeOutput = useRef<(() => void) | undefined>(undefined);
   const [history, setHistory] = useState({ endpoint, pending: true });
   const latest = useRef(options);
   latest.current = options;
@@ -118,6 +124,31 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
     let renderTimer: ReturnType<typeof setTimeout> | undefined;
     let frame: number | undefined;
     let renderedAt = -Infinity;
+    let outputQuery = latest.current.outputQuery ?? "";
+    let stopped = new Set<string>();
+    let legacy = false;
+
+    function snapshots(items: StepOutput[]) {
+      const subscribed = new Set<string>();
+      const requested: [string, string[]][] = outputQuery ? JSON.parse(outputQuery) : [];
+      for (const [turn, commands] of requested) {
+        for (const command of commands) subscribed.add(outputKey(turn, command));
+      }
+      // A deletion may reach this connection just before the terminal event.
+      // Keep the previous body mounted until that event replaces it.
+      setOutput(previous => {
+        const next = new Map(previous?.endpoint === endpoint ? previous.items : undefined);
+        for (const key of next.keys()) {
+          if (!subscribed.has(key) || stopped.has(key)) next.delete(key);
+        }
+        for (const item of items) {
+          const key = outputKey(item.turn_id, item.item_id);
+          if (!subscribed.has(key) || stopped.has(key)) continue;
+          if ((next.get(key)?.updated_at ?? 0) <= item.updated_at) next.set(key, item);
+        }
+        return { endpoint, items: next };
+      });
+    }
 
     function renderWait() {
       const pause = latest.current.watching?.() === false ? 3 : 1;
@@ -189,6 +220,7 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
         revision = null;
         shown = "[]";
         setNodes([]);
+        setOutput(undefined);
         setTruncated(false);
         clearRender();
         text = [];
@@ -206,6 +238,12 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
         if (item.sequence !== cursor.current + 1) break;
         cursor.current = item.sequence;
         fresh.push(item);
+      }
+      for (const { turn_id, event } of fresh) {
+        if (event.type === "tool" && event.item_id
+          && ["finished", "failed", "cancelled", "timed_out"].includes(event.state ?? "")) {
+          stopped.add(outputKey(turn_id, event.item_id));
+        }
       }
       publish(fresh, streamText);
       if (next > cursor.current) {
@@ -303,13 +341,21 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
     function connect() {
       reconnect = undefined;
       if (document.hidden || typeof EventSource === "undefined") return;
-      const source = new EventSource(`/api${endpoint}/changes?after=${latest.current.cursor.current}`, { withCredentials: true });
+      const after = latest.current.cursor.current;
+      const selected = !legacy && outputQuery;
+      const path = selected
+        ? "/live?after=" + after + "&output=" + encodeURIComponent(outputQuery)
+        : "/changes?after=" + after;
+      const source = new EventSource("/api" + endpoint + path, { withCredentials: true });
       stream = source;
       recovering = false;
+      let ready = false;
       const dropped = () => {
         if (stream !== source) return;
         flush();
         close();
+        setOutput(undefined);
+        if (selected && !ready) legacy = true;
         recovering = true;
         void refresh();
       };
@@ -321,6 +367,7 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
       source.onerror = dropped;
       source.addEventListener("ready", event => {
         if (stream !== source) return;
+        ready = true;
         if (streamed) arm();
         if (event.data !== revision) void refresh();
       });
@@ -337,6 +384,11 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
         if (streamed) arm();
         void refresh();
       });
+      source.addEventListener("step_outputs", event => {
+        if (stream !== source || !selected) return;
+        arm();
+        snapshots(JSON.parse(event.data));
+      });
       source.addEventListener("events", event => {
         if (stream !== source) return;
         const page: EventPage = JSON.parse(event.data);
@@ -345,6 +397,8 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
           streamed = true;
           backoff = 1000;
           if (page.reset) {
+            stopped = new Set();
+            setOutput(undefined);
             clearRender();
             text = [];
             cancelReads();
@@ -359,6 +413,7 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
         } else if (page.reset) return;
         if (page.has_more) paging(true);
         const fresh = take(page.items, page.next, true);
+        if (selected && page.step_outputs) snapshots(page.step_outputs);
         // The stream sends its next page while has_more is true. Only a gap needs an HTTP fill.
         if (!page.has_more && !filling && latest.current.cursor.current >= page.next) paging(false);
         if (tools === undefined && fresh.some(item => item.event.type !== "text")) {
@@ -372,16 +427,30 @@ export function useLive(endpoint: string, options: LiveOptions): { nodes: RunNod
       if (!stream && !recovering) connect();
       void refresh();
     };
-    const hide = () => { if (document.hidden) { flush(); close(); } };
+    const hide = () => { if (document.hidden) { flush(); close(); setOutput(undefined); } };
+    changeOutput.current = () => {
+      const requested = latest.current.outputQuery ?? "";
+      if (requested === outputQuery) return;
+      outputQuery = requested;
+      snapshots([]);
+      if (legacy || document.hidden) return;
+      flush();
+      close();
+      connect();
+      schedule();
+    };
     const stop = watchPageResume(resume);
     document.addEventListener("visibilitychange", hide);
     if (!document.hidden) resume();
     return () => {
       stop();
+      changeOutput.current = undefined;
       document.removeEventListener("visibilitychange", hide);
       clearRender();
       close();
     };
   }, [endpoint]);
-  return { nodes, connection, truncated, historyPending: history.endpoint !== endpoint || history.pending };
+  useEffect(() => changeOutput.current?.(), [options.outputQuery]);
+  return { nodes, connection, truncated, historyPending: history.endpoint !== endpoint || history.pending,
+    stepOutputs: output?.endpoint === endpoint ? output.items : emptyOutputs };
 }

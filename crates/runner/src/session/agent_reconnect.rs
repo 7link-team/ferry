@@ -122,6 +122,7 @@ mod tests {
         let execution = async move {
             events
                 .send(Event::Session {
+                    live_output: false,
                     native_session_id: "original".into(),
                 })
                 .await
@@ -130,6 +131,7 @@ mod tests {
             ran.send(()).unwrap();
             events
                 .send(Event::Session {
+                    live_output: false,
                     native_session_id: "still-original".into(),
                 })
                 .await

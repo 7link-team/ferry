@@ -1,4 +1,5 @@
 {
+  "execLiveTruncated": ["Some output was omitted","部分输出已省略","部分輸出已省略","一部の出力は省略されました","일부 출력이 생략되었습니다","Sebahagian output telah dipendekkan"],
   "draftUnsynced": ["Draft not synced","草稿未同步","草稿未同步","下書きは未同期です","초안이 동기화되지 않았습니다","Draf belum disegerakkan"],
   "draftConflict": ["Another device has a newer draft.","其他设备有较新的草稿。","其他裝置有較新的草稿。","他の端末に新しい下書きがあります。","다른 기기에 더 최신 초안이 있습니다.","Peranti lain mempunyai draf yang lebih baharu."],
   "draftKeepLocal": ["Keep this draft","保留本机草稿","保留本機草稿","この下書きを残す","이 초안 유지","Kekalkan draf ini"],

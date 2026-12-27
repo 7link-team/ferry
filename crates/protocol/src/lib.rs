@@ -114,6 +114,8 @@ pub struct Hello {
     /// Reports background tasks and keeps a turn open for them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_claude_background: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_agent_live_output: bool,
     /// Accepts sequenced Agent sessions with reattachment after a transport loss.
     #[serde(default)]
     pub supports_agent_reconnect: bool,
@@ -613,6 +615,7 @@ mod tests {
             supports_agent_steer: false,
             supports_native_questions: false,
             supports_claude_background: false,
+            supports_agent_live_output: false,
             supports_agent_reconnect: false,
             supports_native_sessions: false,
             timezone: "Asia/Shanghai".into(),
@@ -814,6 +817,8 @@ mod tests {
                     effort: None,
                     native_questions: false,
                     claude_background: None,
+                    live_output: false,
+                    live_output_secrets: Default::default(),
                 },
             },
             Session::AgentInput {
@@ -924,6 +929,8 @@ mod tests {
             effort: None,
             native_questions: false,
             claude_background: None,
+            live_output: false,
+            live_output_secrets: Default::default(),
         };
         let text = serde_json::to_string(&request).unwrap();
         assert!(!text.contains("timezone"), "{text}");

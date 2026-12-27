@@ -102,6 +102,7 @@ struct Live {
     supports_agent_steer: bool,
     supports_native_questions: bool,
     supports_claude_background: bool,
+    supports_agent_live_output: bool,
     supports_agent_reconnect: bool,
     supports_agent_worktree: bool,
     supports_agent_worktree_recycle: bool,
@@ -218,6 +219,22 @@ pub(crate) async fn supports_native_questions(s: &crate::state::AppState, host_i
             .flatten()
             .and_then(|owner| owner.info)
             .is_some_and(|info| info.supports_native_questions),
+        None => false,
+    }
+}
+
+pub(crate) async fn supports_agent_live_output(s: &crate::state::AppState, host_id: Id) -> bool {
+    if let Some(registration) = live().get(&host_id.to_string()).cloned() {
+        return registration.supports_agent_live_output;
+    }
+    match &s.cluster {
+        Some(cluster) => cluster
+            .owner(&host_id.to_string())
+            .await
+            .ok()
+            .flatten()
+            .and_then(|owner| owner.info)
+            .is_some_and(|info| info.supports_agent_live_output),
         None => false,
     }
 }

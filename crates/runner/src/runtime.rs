@@ -249,6 +249,7 @@ async fn hold_sampled(
         supports_agent_steer: true,
         supports_native_questions: true,
         supports_claude_background: true,
+        supports_agent_live_output: true,
         supports_agent_reconnect: true,
         supports_native_sessions: true,
         supports_agent_tree: true,

@@ -6,6 +6,7 @@ use tokio::sync::broadcast;
 pub enum WakeKind {
     Event,
     State,
+    Output,
 }
 
 pub struct ConversationChanges(broadcast::Sender<(i64, WakeKind)>);

@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as apiModule from "../../shared/api/api";
 import { NodeTimeline } from "./NodeTimeline";
+import { StepOutputFeed, outputKey } from "./step-output-feed";
 import { conversationText } from "./resource-config";
 import type { LiveEvent } from "./run-tree";
 
@@ -139,4 +140,55 @@ it("shows what the model thought as a folded thinking step with its first line",
   const output = step.querySelector("[data-step-output]")!;
   expect(output.tagName).toBe("P");
   expect(output.textContent).toContain("Read the config, then patch it.");
+});
+
+
+it("subscribes on open, stays still while reading, then replaces the tail on the same output element", async () => {
+  const stop = vi.fn();
+  const open = vi.fn(() => stop);
+  const start = tool("command", "commandExecution", "running");
+  const final = tool("command", "commandExecution", "finished", {
+    output: { text: "full final output\nextra line\nlast live output\nanchor 1\nanchor 2\nanchor 3\n", truncated: false },
+  });
+  const show = (text: string, ended = false, capable = true) => act(async () => {
+    root.render(<StepOutputFeed.Provider value={{
+      open, active: new Set(capable ? ["1"] : []),
+      items: new Map(text ? [[outputKey("1", "command"), {
+        turn_id: "1", item_id: "command", text, truncated: true, updated_at: 1780000000000,
+      }]] : []),
+    }}>
+      <NodeTimeline nodeId="turn:1" events={ended ? [start, final] : [start]} endpoint="/w/1/conversations/2" />
+    </StepOutputFeed.Provider>);
+  });
+  await show("unrequested");
+  expect(open).not.toHaveBeenCalled();
+  expect(host.textContent).not.toContain("unrequested");
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-step] button")!.click());
+  expect(open).toHaveBeenCalledExactlyOnceWith("1", "command");
+  await show("");
+  expect(host.textContent).toContain(conversationText("execWaitingLine"));
+  await show("first live output");
+  const pane = host.querySelector<HTMLPreElement>("[data-live-output]")!;
+  Object.defineProperties(pane, { scrollHeight: { value: 300 }, clientHeight: { value: 100 } });
+  pane.scrollTop = 100;
+  await act(async () => pane.dispatchEvent(new Event("scroll")));
+  const latest = "last live output\nanchor 1\nanchor 2\nanchor 3\n";
+  await show(latest);
+  expect(pane.textContent).toBe("first live output");
+  expect(pane.scrollTop).toBe(100);
+  pane.scrollTop = 200;
+  await act(async () => pane.dispatchEvent(new Event("scroll")));
+  expect(pane.textContent).toBe(latest);
+  expect(host.textContent).toContain(conversationText("execLiveTruncated"));
+  pane.style.lineHeight = "10px";
+  pane.scrollTop = 10;
+  await act(async () => pane.dispatchEvent(new Event("scroll")));
+  await show("late live output", true);
+  expect(host.querySelector("[data-step-output]")).toBe(pane);
+  expect(pane.textContent).toBe("full final output\nextra line\n" + latest);
+  expect(pane.scrollTop).toBe(30);
+  expect(host.querySelector("[data-live-output]")).toBeNull();
+  expect(stop).toHaveBeenCalledOnce();
+  await show("", false, false);
+  expect(host.textContent).toContain(conversationText("execOutputLater"));
 });

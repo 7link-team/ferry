@@ -16,6 +16,7 @@ mod ai_chat_queue;
 mod ai_model_cli_options;
 mod ai_model_output;
 mod ai_models;
+mod ai_step_outputs;
 mod blueprint_deployments;
 mod chat;
 mod chat_actions;
@@ -305,6 +306,7 @@ impl MigratorTrait for Migrator {
             Box::new(client_info::Migration),
             Box::new(ai_chat_queue::Migration),
             Box::new(ai_chat_drafts::Migration),
+            Box::new(ai_step_outputs::Migration),
         ]
     }
 }

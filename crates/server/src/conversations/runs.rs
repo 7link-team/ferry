@@ -241,6 +241,7 @@ async fn nodes(
 ) -> Result<Vec<Value>> {
     let ids: Vec<i64> = chosen.iter().map(|f| f.turn.id).collect();
     let mut payloads: HashMap<i64, Vec<Value>> = HashMap::new();
+    let mut live_output = HashSet::new();
     if !ids.is_empty() {
         let mut stream = events::Entity::find()
             .filter(events::Column::ConversationId.eq(c.id))
@@ -252,6 +253,8 @@ async fn nodes(
             if let Ok(value) = serde_json::from_str::<Value>(&row.payload) {
                 if value["type"] == "tool" {
                     payloads.entry(row.turn_id).or_default().push(value);
+                } else if value["type"] == "session" && value["live_output"] == true {
+                    live_output.insert(row.turn_id);
                 }
             }
         }
@@ -283,7 +286,7 @@ async fn nodes(
         };
         let id = format!("turn:{}", Id::from(f.turn.id));
         let own = steps.tools.values().filter(|t| t.parent.is_none()).count();
-        out.push(json!({
+        let mut node = json!({
             "id": id,
             "kind": "turn",
             "parent": f.parent.map(|p| format!("turn:{}", Id::from(p))),
@@ -302,7 +305,11 @@ async fn nodes(
             "started_at": f.turn.created_at,
             "updated_at": f.turn.updated_at,
             "steer": steerable(s, c, &f.turn).await,
-        }));
+        });
+        if live_output.contains(&f.turn.id) {
+            node["live_output"] = json!(true);
+        }
+        out.push(node);
         let parents: Vec<&String> = steps
             .order
             .iter()
@@ -478,6 +485,7 @@ struct Push {
     changed: bool,
     draft_version: i64,
     draft_changed: bool,
+    selection: step_outputs::Selection,
     skipped: bool,
 }
 
@@ -488,6 +496,24 @@ fn push(
     id: Id,
     credential: StreamCredential,
     cursor: i64,
+) -> impl Future<Output = Result<Response>> {
+    push_selected(
+        s,
+        scope,
+        id,
+        credential,
+        cursor,
+        step_outputs::Selection::default(),
+    )
+}
+
+fn push_selected(
+    s: AppState,
+    scope: Scope,
+    id: Id,
+    credential: StreamCredential,
+    cursor: i64,
+    selection: step_outputs::Selection,
 ) -> impl Future<Output = Result<Response>> {
     let wakes = s.subscribe_conversation(id.into());
     async move {
@@ -518,6 +544,7 @@ fn push(
             changed: false,
             draft_version,
             draft_changed: draft_version != 0,
+            selection,
             skipped: false,
         };
         let stream =
@@ -586,6 +613,8 @@ impl Push {
             }
             let first = std::mem::take(&mut self.first);
             let mut state = false;
+            let mut output = false;
+            let mut history = self.more;
             if !first {
                 let now = Instant::now();
                 if now >= self.ping {
@@ -600,15 +629,30 @@ impl Push {
                     tokio::select! {
                         _ = tokio::time::sleep_until(due.min(self.ping)) => {
                             if self.ping < due { continue; }
+                            history = true;
                         }
-                        kind = self.wakes.recv() => state = kind? == WakeKind::State,
+                        kind = self.wakes.recv() => match kind? {
+                            WakeKind::State => { state = true; history = true; }
+                            WakeKind::Event => history = true,
+                            WakeKind::Output => output = true,
+                        },
                     }
+                }
+                if output && !history && self.selection.is_empty() {
+                    continue;
                 }
                 tokio::time::sleep_until(self.read + READ_GAP).await;
                 // Merge wakes accumulated during throttling or a slow pull. Never
                 // let a queued state change sit behind a backlog of text wakes.
                 while let Some(kind) = self.wakes.recv().now_or_never() {
-                    state |= kind? == WakeKind::State;
+                    match kind? {
+                        WakeKind::State => {
+                            state = true;
+                            history = true;
+                        }
+                        WakeKind::Event => history = true,
+                        WakeKind::Output => output = true,
+                    }
                 }
             }
             self.read = Instant::now();
@@ -624,7 +668,23 @@ impl Push {
                 self.draft_changed = version != self.draft_version;
                 self.draft_version = version;
             }
-            let page = if std::mem::take(&mut self.reset) {
+            if output && !history && !periodic {
+                if self.selection.is_empty() {
+                    continue;
+                }
+                self.allowed().await?;
+                let items = self
+                    .selection
+                    .snapshot(&self.s, &self.scope, self.id)
+                    .await
+                    .ok()?;
+                let mut event = b"event: step_outputs\ndata: ".to_vec();
+                serde_json::to_writer(&mut event, &items).ok()?;
+                event.extend_from_slice(b"\n\n");
+                let started = self.allowed().await?;
+                return (started.elapsed() < CHECK_LIFE).then_some(event);
+            }
+            let mut page = if std::mem::take(&mut self.reset) {
                 self.changed = true;
                 json!({"items":[],"next":self.cursor,"has_more":false,"reset":true})
             } else {
@@ -649,9 +709,18 @@ impl Push {
                     self.changed = current != self.revision;
                     self.revision = current;
                 }
-                if items.is_empty() {
+                if items.is_empty() && (!(output || state) || self.selection.is_empty()) {
                     continue;
                 }
+            }
+            if (first || output || state) && !self.selection.is_empty() {
+                self.allowed().await?;
+                page["step_outputs"] = json!(
+                    self.selection
+                        .snapshot(&self.s, &self.scope, self.id)
+                        .await
+                        .ok()?
+                );
             }
 
             // No producer queue: construct and authorize only on a body pull,
@@ -713,6 +782,42 @@ async fn legacy_changes(
         },
     );
     Ok(axum::response::Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+#[derive(Deserialize)]
+pub(super) struct OutputQuery {
+    output: Option<String>,
+}
+
+pub(super) async fn live_route(
+    State(s): State<AppState>,
+    scope: Scope,
+    Path(path): Path<(String, Id)>,
+    Query(query): Query<LiveQuery>,
+    Query(output): Query<OutputQuery>,
+    headers: HeaderMap,
+    credential: Option<Extension<StreamCredential>>,
+) -> Result<Response> {
+    if output.output.is_some()
+        && headers
+            .get(axum::http::header::ACCEPT)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| {
+                value
+                    .split(',')
+                    .any(|part| part.trim() == "text/event-stream")
+            })
+    {
+        if query.after < 0 {
+            return Err(invalid());
+        }
+        let Extension(credential) = credential.ok_or_else(ApiError::forbidden)?;
+        let selection = step_outputs::Selection::parse(output.output.as_deref())?;
+        return push_selected(s, scope, path.1, credential, query.after, selection).await;
+    }
+    Ok(live(State(s), scope, Path(path), Query(query))
+        .await?
+        .into_response())
 }
 
 /// Active nodes and their ancestors, the newest events and a revision.
@@ -1215,6 +1320,93 @@ mod stream_tests {
         assert!(first.frame().await.is_none());
         jump(900).await;
         assert!(slow.frame().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn e3_stream_sends_only_selected_output_and_rechecks_access() {
+        use crate::entities::ai_step_outputs as outputs;
+        use std::sync::{Arc, Mutex};
+        let (_dir, mut s, id) = seeded().await;
+        let sql = Arc::new(Mutex::new(Vec::new()));
+        let observed = sql.clone();
+        Arc::get_mut(&mut s)
+            .unwrap()
+            .db
+            .set_metric_callback(move |info| {
+                observed.lock().unwrap().push(info.statement.sql.clone());
+            });
+        let turn = crate::conversations::tests::sent(&s, id, "selected-output").await;
+        let (row, _, _) = super::super::run::claim(&s, turn).await.unwrap().unwrap();
+        let selected = json!([[row.id.to_string(), ["open"]]]).to_string();
+        let selection = step_outputs::Selection::parse(Some(&selected)).unwrap();
+        let auth = session(&s).await;
+        let mut body = push_selected(s.clone(), admin(1), id, auth, 0, selection)
+            .await
+            .unwrap()
+            .into_body();
+        frame(&mut body).await;
+        assert_eq!(page(&mut body).await["step_outputs"], json!([]));
+
+        for item in ["open", "closed"] {
+            outputs::Entity::insert(
+                outputs::Model {
+                    turn_id: row.id,
+                    item_id: item.into(),
+                    workspace_id: row.workspace_id,
+                    conversation_id: row.conversation_id,
+                    body: format!("{item}\n"),
+                    truncated: false,
+                    created_at: 1,
+                    updated_at: 1,
+                    created_by: 0,
+                    updated_by: 0,
+                }
+                .into_active_model(),
+            )
+            .exec_without_returning(&s.db)
+            .await
+            .unwrap();
+        }
+        sql.lock().unwrap().clear();
+        s.wake_conversation_local(id.into(), WakeKind::Output);
+        let tail = timeout(Duration::from_millis(700), frame(&mut body))
+            .await
+            .unwrap();
+        let payload = tail.strip_prefix("event: step_outputs\ndata: ").unwrap();
+        let items: Vec<Value> = serde_json::from_str(payload).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["text"], "open\n");
+        {
+            let statements = sql.lock().unwrap();
+            assert!(statements.len() <= 10);
+            assert_eq!(
+                statements
+                    .iter()
+                    .filter(|sql| sql.contains("ai_step_outputs"))
+                    .count(),
+                1
+            );
+            assert!(!statements.iter().any(|sql| sql.contains("ai_events")));
+        }
+
+        let auth = session(&s).await;
+        let mut legacy = open(&s, id, Some(0), None, Some(auth))
+            .await
+            .unwrap()
+            .into_body();
+        frame(&mut legacy).await;
+        assert!(page(&mut legacy).await.get("step_outputs").is_none());
+        s.wake_conversation_local(id.into(), WakeKind::Output);
+        assert!(
+            timeout(Duration::from_millis(300), legacy.frame())
+                .await
+                .is_err()
+        );
+
+        sessions::Entity::delete_many().exec(&s.db).await.unwrap();
+        jump(900).await;
+        s.wake_conversation_local(id.into(), WakeKind::Output);
+        assert!(body.frame().await.is_none());
     }
 
     async fn jump(ms: u64) {

@@ -1,5 +1,7 @@
 //! Agent execution contract. Native session ids belong to one host/user/workdir;
 //! the server must verify that binding before issuing a resumed request.
+pub mod output_filter;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -219,12 +221,38 @@ pub enum ClaudeBackground {
     Unattended,
 }
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct OutputSecrets(pub Vec<String>);
+
+impl OutputSecrets {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+    pub fn iter(&self) -> std::slice::Iter<'_, String> {
+        self.0.iter()
+    }
+}
+
+impl std::fmt::Debug for OutputSecrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OutputSecrets").finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
     /// Sent only to Runners advertising support in the control handshake.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_background: Option<ClaudeBackground>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub live_output: bool,
+    #[serde(default, skip_serializing_if = "OutputSecrets::is_empty")]
+    pub live_output_secrets: OutputSecrets,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution: Option<crate::worktree::Execution>,
     /// Authoritative platform quotas. Missing values mean unlimited; legacy timeout is ignored.
@@ -475,6 +503,9 @@ pub struct Background {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
+    ToolOutputs {
+        items: Vec<ToolOutputTail>,
+    },
     PlatformCall {
         request_id: String,
         name: String,
@@ -490,6 +521,8 @@ pub enum Event {
     },
     Session {
         native_session_id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        live_output: bool,
     },
     /// Deltas append; a final replacement is authoritative for this item only.
     Text {
@@ -546,6 +579,26 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resets_at: Option<u64>,
     },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ToolOutputTail {
+    pub item_id: String,
+    pub text: String,
+    pub truncated: bool,
+}
+
+impl std::fmt::Debug for ToolOutputTail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolOutputTail").finish_non_exhaustive()
+    }
+}
+
+pub fn valid_output_item(item: &str) -> bool {
+    !item.is_empty()
+        && item.chars().count() <= 256
+        && !item.ends_with(' ')
+        && !item.chars().any(char::is_control)
 }
 
 impl Event {

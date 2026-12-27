@@ -532,6 +532,7 @@ pub mod ai_chat_files {
 
 pub mod ai_chat_drafts;
 pub mod ai_chat_queue;
+pub mod ai_step_outputs;
 
 pub mod ai_conversations {
     use sea_orm::entity::prelude::*;

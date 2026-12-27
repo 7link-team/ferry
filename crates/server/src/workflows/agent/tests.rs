@@ -1055,6 +1055,7 @@ async fn schema_invalid_output_gets_one_correction_in_the_same_session_then_fail
     let fixture = Fixture::new().await;
     fixture.script(vec![
         AgentStep::Event(Event::Session {
+            live_output: false,
             native_session_id: "native-1".into(),
         }),
         text("final", r#"{"summary":3}"#, true),
@@ -1077,6 +1078,7 @@ async fn schema_invalid_output_gets_one_correction_in_the_same_session_then_fail
     let fixture = Fixture::new().await;
     fixture.script(vec![
         AgentStep::Event(Event::Session {
+            live_output: false,
             native_session_id: "native-2".into(),
         }),
         text("final", r#"{"summary":"x","extra":true}"#, true),

@@ -4,7 +4,7 @@ use super::*;
 use anyhow::Context;
 
 /// ACP tool content: text blocks become output, diff blocks become a diff.
-fn acp_output(content: &Value) -> Option<ToolOutput> {
+fn acp_output(content: &Value, secrets: &[&str]) -> Option<ToolOutput> {
     let blocks = content.as_array()?;
     let mut text = Vec::new();
     let mut diff = Vec::new();
@@ -25,8 +25,15 @@ fn acp_output(content: &Value) -> Option<ToolOutput> {
     if text.is_empty() && diff.is_empty() {
         return None;
     }
-    let (text, text_cut) = super::super::output::clip_output(&text.join("\n"));
-    let (diff, diff_cut) = super::super::output::clip_output(&diff.join("\n"));
+    let clip = |parts: Vec<String>| {
+        let mut body = parts.join("\n");
+        if !secrets.is_empty() {
+            body = super::super::live_output::final_text(&body, secrets);
+        }
+        super::super::output::clip_output(&body)
+    };
+    let (text, text_cut) = clip(text);
+    let (diff, diff_cut) = clip(diff);
     Some(ToolOutput {
         text,
         truncated: text_cut || diff_cut,
@@ -172,13 +179,53 @@ impl Protocol {
                                     }
                                 }
                             }
+                            let mut secrets = Vec::new();
+                            if self.request.live_output && self.request.execution.is_some() {
+                                secrets.extend(
+                                    self.request.live_output_secrets.iter().map(String::as_str),
+                                );
+                                secrets.extend(self.session.as_deref());
+                            }
+                            let id = update["toolCallId"].as_str().unwrap_or("");
+                            let started = self.live_output.contains(id);
+                            let command = started || update["kind"] == "execute";
+                            let terminal =
+                                matches!(update["status"].as_str(), Some("completed" | "failed"));
+                            if self.request.live_output {
+                                if terminal {
+                                    self.live_output.finish(id);
+                                } else if command && self.live_output.start(id) {
+                                    for block in update["content"].as_array().into_iter().flatten()
+                                    {
+                                        if block["type"] == "content"
+                                            && block["content"]["type"] == "text"
+                                            && let Some(text) = block["content"]["text"].as_str()
+                                        {
+                                            self.live_output.append(id, text, &secrets);
+                                        }
+                                    }
+                                    if started && update["sessionUpdate"] == "tool_call_update" {
+                                        return Ok(step);
+                                    }
+                                }
+                            }
                             step.events.push(Event::Tool {
                                 item_id: update["toolCallId"].as_str().unwrap_or("").into(),
-                                name: update["title"].as_str().unwrap_or("tool").into(),
+                                name: if self.request.live_output && command {
+                                    "commandExecution"
+                                } else {
+                                    update["title"].as_str().unwrap_or("tool")
+                                }
+                                .into(),
                                 input: update
                                     .get("rawInput")
                                     .filter(|value| !value.is_null())
-                                    .cloned(),
+                                    .cloned()
+                                    .or_else(|| {
+                                        (self.request.live_output && command)
+                                            .then(|| update["title"].clone())
+                                            .filter(|title| !title.is_null())
+                                    }),
                                 state: match update["status"].as_str() {
                                     Some("completed") => "finished",
                                     Some("failed") => "failed",
@@ -187,7 +234,11 @@ impl Protocol {
                                 .into(),
                                 background: None,
                                 duration_ms: None,
-                                output: acp_output(&update["content"]),
+                                output: if !terminal && self.request.live_output && command {
+                                    None
+                                } else {
+                                    acp_output(&update["content"], &secrets)
+                                },
                                 parent_item_id: None,
                             });
                         }

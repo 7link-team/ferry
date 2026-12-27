@@ -27,6 +27,7 @@ mod shared;
 mod steers;
 #[cfg(test)]
 mod steers_tests;
+mod step_outputs;
 #[cfg(test)]
 mod tests;
 mod threads;
@@ -101,7 +102,10 @@ pub fn routes() -> Router<AppState> {
             post(placement::rebind),
         )
         .route("/{workspace}/conversations/{id}/events", get(history))
-        .route("/{workspace}/conversations/{id}/live", get(runs::live))
+        .route(
+            "/{workspace}/conversations/{id}/live",
+            get(runs::live_route),
+        )
         .route(
             "/{workspace}/conversations/{id}/changes",
             get(runs::changes),
@@ -1541,6 +1545,7 @@ pub(crate) async fn remove(
     reminders::delete(&tx, id).await?;
     external::delete(&tx, id).await?;
     shared::delete(&tx, id).await?;
+    step_outputs::delete_conversation(&tx, i64::from(id)).await?;
     events::Entity::delete_many()
         .filter(events::Column::ConversationId.eq(id))
         .exec(&tx)

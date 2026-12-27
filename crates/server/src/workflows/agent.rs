@@ -700,7 +700,9 @@ impl Session<'_> {
                 Some((_, current)) => current.push_str(&text),
                 None => texts.push((item_id, text)),
             },
-            Event::Session { native_session_id } => {
+            Event::Session {
+                native_session_id, ..
+            } => {
                 self.log.event("model_session_ready", json!({}));
                 *session = Some(native_session_id);
             }
@@ -1125,6 +1127,8 @@ async fn on_runner(
             .push("agent", format!("time zone {zone}{caveat}").as_bytes());
     }
     let request = |prompt: String, native_session_id: Option<String>| Request {
+        live_output: false,
+        live_output_secrets: Default::default(),
         claude_background: (runtime == Runtime::Claude).then_some(ClaudeBackground::Unattended),
         binding: Some(binding.clone()),
         runtime: runtime,

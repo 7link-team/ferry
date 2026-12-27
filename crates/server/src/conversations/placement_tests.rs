@@ -57,6 +57,7 @@ async fn conversation(s: &AppState, agent: &ai_agents::Model, extra: Value) -> I
 fn reply(session: &str, text: &str) -> Vec<AgentStep> {
     vec![
         AgentStep::Event(Event::Session {
+            live_output: false,
             native_session_id: session.into(),
         }),
         AgentStep::Event(Event::Text {
@@ -587,6 +588,7 @@ async fn candidates_follow_request_pin_and_model_order() {
 
 fn producing(session: &str, writes: &[(&str, &str)], text: &str) -> Vec<AgentStep> {
     let mut steps = vec![AgentStep::Event(Event::Session {
+        live_output: false,
         native_session_id: session.into(),
     })];
     for (path, content) in writes {
@@ -780,6 +782,7 @@ async fn resource_policy_checks_final_queued_events_before_persisting_them() {
             json!({"agent_turn_output_bytes":192}),
             vec![
                 AgentStep::Event(Event::Session {
+                    live_output: false,
                     native_session_id: "budget-session".into(),
                 }),
                 AgentStep::Event(Event::Text {

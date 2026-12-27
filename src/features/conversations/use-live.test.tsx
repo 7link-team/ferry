@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as apiModule from "../../shared/api/api";
 import { useLive } from "./use-live";
 import type { RunNode } from "./run-tree";
+import { useStepOutputSelection } from "./step-output-feed";
 
 let root: Root;
 let host: HTMLDivElement;
@@ -43,12 +44,12 @@ const received: number[] = [];
 const reset = vi.fn(() => { received.length = 0; });
 const lost = vi.fn();
 let watching = true;
-function Probe({ load, id = 2 }: { load: () => Promise<void>; id?: number }) {
-  const { nodes, truncated } = useLive(`/w/conversations/${id}`, {
+function Probe({ load, id = 2, outputQuery }: { load: () => Promise<void>; id?: number; outputQuery?: string }) {
+  const { nodes, truncated, stepOutputs } = useLive(`/w/conversations/${id}`, {
     cursor, load, onEvents: fresh => received.push(...fresh.map(item => item.sequence)), onLost: lost, onReset: reset,
-    watching: () => watching,
+    watching: () => watching, outputQuery,
   });
-  return <span data-nodes={nodes.length} data-truncated={String(truncated)} />;
+  return <span data-nodes={nodes.length} data-truncated={String(truncated)}>{[...stepOutputs.values()].map(item => item.text).join("")}</span>;
 }
 
 it("polls every 500ms while a node runs and every 3s when idle", async () => {
@@ -429,4 +430,72 @@ it("gives up a read that never answers so later changes are still read", async (
   await advance(60_000);
   expect(reads).toBe(3);
   root = createRoot(host);
+});
+
+
+it("subscribes to at most two turns and eight open commands per turn", async () => {
+  const selection: { current?: ReturnType<typeof useStepOutputSelection> } = {};
+  function Selection() {
+    selection.current = useStepOutputSelection();
+    return null;
+  }
+  await act(async () => root.render(<Selection />));
+  const { open } = selection.current!;
+  const closeThird: (() => void)[] = [];
+  await act(async () => {
+    open("1", "previous");
+    for (let i = 0; i < 9; i++) open("2", "command-" + i);
+    closeThird.push(open("3", "current"));
+  });
+  const commands = Array.from({ length: 8 }, (_, index) => "command-" + (8 - index));
+  expect(JSON.parse(selection.current!.query)).toEqual([["3", ["current"]], ["2", commands]]);
+  await act(async () => closeThird.forEach(close => close()));
+  expect(JSON.parse(selection.current!.query)).toEqual([["2", commands], ["1", ["previous"]]]);
+});
+
+it("reads only selected commands from the one live stream and suppresses stale frames", async () => {
+  const mock = mockLive({ nodes: [running], revision: "r" });
+  const load = async () => {};
+  await act(async () => root.render(<Probe load={load} />));
+  const previous = FakeStream.last!;
+  const outputQuery = JSON.stringify([["1", ["cmd"]]]);
+  await act(async () => root.render(<Probe load={load} outputQuery={outputQuery} />));
+  const source = FakeStream.last!;
+  expect(previous.closed).toBe(true);
+  expect(source.url).toContain("/live?after=0&output=" + encodeURIComponent(outputQuery));
+  const item = { turn_id: "1", item_id: "cmd", text: "current tail", updated_at: 20, truncated: false };
+  const events = { items: [], next: 0, has_more: false, step_outputs: [item] };
+  await act(async () => {
+    previous.send({ ...events, step_outputs: [{ ...item, text: "old source" }] });
+    source.send({ ...events, step_outputs: [item, { ...item, item_id: "unselected", text: "private" }] });
+  });
+  expect(host.textContent).toBe("current tail");
+  const before = mock.mock.calls.length;
+  await act(async () => source.emit("step_outputs", JSON.stringify([{ ...item, text: "older", updated_at: 19 }])));
+  expect(mock.mock.calls.length).toBe(before);
+  expect(host.textContent).toBe("current tail");
+  await act(async () => source.send({
+    ...events, next: 1, items: [{ sequence: 1, turn_id: "1", event: { type: "tool", state: "finished", item_id: "cmd" } }],
+    step_outputs: [],
+  }));
+  await act(async () => source.emit("step_outputs", JSON.stringify([{ ...item, text: "late", updated_at: 21 }])));
+  expect(host.textContent).not.toContain("late");
+  await act(async () => {
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect(source.closed).toBe(true);
+  expect(host.textContent).toBe("");
+});
+
+it("falls back to the historical stream on a node without SSE support on live", async () => {
+  mockLive({ nodes: [running], revision: "r" });
+  await act(async () => root.render(<Probe load={async () => {}} outputQuery={'[["1",["cmd"]]]'} />));
+  const old = FakeStream.last!;
+  expect(old.url).toContain("/live?after=");
+  await act(async () => old.onerror?.());
+  await advance(1200);
+  expect(old.closed).toBe(true);
+  expect(FakeStream.last!.url).toContain("/changes?after=");
+  expect(host.textContent).toBe("");
 });
