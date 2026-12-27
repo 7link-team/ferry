@@ -89,7 +89,8 @@ export async function directLinks(directory, ids) {
     await mkdir(path);
     const idle = new Set();
     members.set(id, { path, idle });
-    const incoming = createServer(socket => {
+    // A sender ends its half and still waits for the receipt.
+    const incoming = createServer({ allowHalfOpen: true }, socket => {
       track(socket);
       socket.once('close', () => idle.delete(socket));
       socket.once('readable', () => {
@@ -97,7 +98,7 @@ export async function directLinks(directory, ids) {
       });
       idle.add(socket);
     });
-    const outgoing = createServer(async local => {
+    const outgoing = createServer({ allowHalfOpen: true }, async local => {
       track(local);
       let remote;
       try {

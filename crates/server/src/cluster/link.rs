@@ -128,6 +128,23 @@ impl Peer {
         lock(&self.inner).clone()
     }
 
+    /// The link, or the next one if it was lost a moment ago: a renewed
+    /// certificate or a restart replaces it within seconds.
+    async fn connected(&self, patience: Duration) -> Option<Arc<Pipe>> {
+        let mut status = self.status.subscribe();
+        loop {
+            let offline = status.borrow_and_update().offline_since;
+            if let Some(pipe) = self.pipe() {
+                return Some(pipe);
+            }
+            let lost = offline?;
+            tokio::time::timeout_at(lost + patience, status.changed())
+                .await
+                .ok()?
+                .ok()?;
+        }
+    }
+
     fn attach(
         self: &Arc<Self>,
         pipe: Arc<Pipe>,
@@ -523,7 +540,10 @@ impl Link {
             };
         }
         let peer = state.peer(member(node).context("invalid target node id")?)?;
-        let pipe = peer.pipe().context("control link is disconnected")?;
+        let pipe = peer
+            .connected(state.timing.hello)
+            .await
+            .context("control link is disconnected")?;
         ensure!(pipe.boot == node, "target boot is no longer connected");
         let asking = async {
             let sending = pipe.request(body, sent_ms, limit);
@@ -736,7 +756,8 @@ async fn dial_loop(state: Arc<State>, peer: Arc<Peer>) {
         if let Err(error) = result {
             peer.error(&error);
         }
-        if start.elapsed() >= state.timing.idle {
+        // It was connected in between.
+        if peer.status.borrow().offline_since > Some(start) {
             delay = state.timing.retry_min;
         }
         let lower = delay.mul_f64(0.75).max(state.timing.retry_min);

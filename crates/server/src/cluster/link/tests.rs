@@ -661,6 +661,31 @@ async fn dropping_an_rpc_does_not_cancel_the_operation_and_a_break_fails_the_cal
 }
 
 #[tokio::test]
+async fn a_request_waits_for_a_link_that_is_being_replaced_but_not_for_a_lost_one() {
+    let (network, a, b) = Network::pair(timing()).await;
+    let _serving = b.link.serve(|body| async move { Ok(body) }).unwrap();
+    network.paused.store(true, Ordering::Release);
+    network.first_wire().set(CUT);
+    disconnected(&a, "b").await;
+    let mut waiting = Box::pin(a.link.rpc(&b.id, Bytes::from_static(b"again")));
+    assert!(
+        timeout(Duration::from_millis(30), &mut waiting)
+            .await
+            .is_err()
+    );
+    network.paused.store(false, Ordering::Release);
+    assert_eq!(timeout(TEST, waiting).await.unwrap().unwrap(), "again");
+
+    network.paused.store(true, Ordering::Release);
+    network.last_wire().set(CUT);
+    disconnected(&a, "b").await;
+    sleep(timing().hello).await;
+    let asked = Instant::now();
+    assert!(a.link.rpc(&b.id, Bytes::new()).await.is_err());
+    assert!(asked.elapsed() < timing().hello);
+}
+
+#[tokio::test]
 async fn a_strangers_reply_cannot_complete_another_members_call() {
     let network = Arc::new(Network::default());
     let c = network.server("c", &["a"], timing());

@@ -210,6 +210,8 @@ pub(super) async fn connect(
     let peer = state.peer(member(node).context("invalid requester member")?)?;
     let deadline = Instant::now() + state.timing.session;
     let establish = async {
+        // What has just cut the control link would cut this one, too.
+        let _ = peer.connected(state.timing.hello).await;
         let (boot, mut stream) = state.connector()?.dial(&peer.member).await?;
         let ours = Hello::new(
             &state.identity,
