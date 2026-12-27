@@ -1737,6 +1737,7 @@ pub(super) async fn send_in(
         native_session_id: c.native_session_id.clone(),
         candidate_session: String::new(),
         error: String::new(),
+        api_token_origin: i64::from(crate::members::ownership::via_token()),
         usage: "null".into(),
         decisions: "{}".into(),
         created_at: now,
@@ -1982,6 +1983,48 @@ async fn apply_cancellation(
     let ended = (row.state == "cancelled").then_some(row.id);
     row.into_active_model().reset_all().update(conn).await?;
     Ok(ended)
+}
+
+pub(crate) async fn cancel_machine_turns(
+    s: &AppState,
+    tx: &sea_orm::DatabaseTransaction,
+    workspace: i64,
+    host: i64,
+) -> Result<()> {
+    use crate::entities::{ai_chat_turns as links, ai_chat_worktrees as trees};
+    use crate::notifications::events::{Event, publish_in};
+    let mut ended = Vec::new();
+    for tree in trees::Entity::find()
+        .filter(trees::Column::WorkspaceId.eq(workspace))
+        .filter(trees::Column::HostId.eq(host))
+        .filter(trees::Column::CurrentSlot.eq(1_i16))
+        .all(tx)
+        .await?
+    {
+        let mut pending = turns::Entity::find()
+            .filter(turns::Column::ConversationId.eq(tree.conversation_id))
+            .filter(turns::Column::State.is_in(["queued", "waiting", "held"]));
+        if tree.chat_agent_id == 0 {
+            queue::pause(tx, tree.conversation_id, false).await?;
+        } else {
+            let ids = sea_orm::sea_query::Query::select()
+                .column(links::Column::Id)
+                .from(links::Entity)
+                .and_where(links::Column::ChatAgentId.eq(tree.chat_agent_id))
+                .to_owned();
+            pending = pending.filter(turns::Column::Id.in_subquery(ids));
+        }
+        for row in pending.lock_exclusive().all(tx).await? {
+            relay::revoke(tx, row.id, 0.into()).await?;
+            if let Some(id) = apply_cancellation(s, tx, row).await? {
+                ended.push(id);
+            }
+        }
+    }
+    if !ended.is_empty() {
+        publish_in(s, tx, Event::Ended(workspace, ended)).await?;
+    }
+    Ok(())
 }
 
 async fn cancel(

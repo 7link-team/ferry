@@ -1,11 +1,9 @@
 use super::{Config, Raft, store::Applied};
 use crate::cluster::{
     channel::{self, Peers, Purpose},
-    entry::Upstream,
     node::Store,
 };
 use anyhow::{Context, ensure};
-use ferry_protocol::cluster::members::RemoveRequest;
 use openraft::{
     OptionalSend,
     alias::{LogIdOf, SnapshotMetaOf, VoteOf},
@@ -29,7 +27,6 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 const VERSION: u8 = 1;
 const LIMIT: usize = 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(2);
-const REMOVE_DEADLINE: Duration = Duration::from_secs(34);
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -42,7 +39,6 @@ pub(super) enum Request {
     Reachable,
     Describe,
     RetireVoter(u64),
-    RemoveMember(RemoveRequest),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -55,7 +51,6 @@ pub(super) enum Reply {
     Reachable(bool),
     Description(super::Status),
     Retired,
-    Removed(Result<(), String>),
 }
 
 impl Request {
@@ -65,7 +60,7 @@ impl Request {
             Self::PreVote(rpc) | Self::Vote(rpc) => Some(&rpc.vote),
             Self::Snapshot(vote, ..) => Some(vote),
             Self::Transfer(rpc) => Some(rpc.from_leader()),
-            Self::Reachable | Self::Describe | Self::RetireVoter(_) | Self::RemoveMember(_) => None,
+            Self::Reachable | Self::Describe | Self::RetireVoter(_) => None,
         }
     }
 
@@ -109,28 +104,18 @@ async fn write(
 pub(in crate::cluster) async fn answer(
     mut stream: impl AsyncRead + AsyncWrite + Unpin,
     store: &Arc<Store>,
-    upstream: &Upstream,
     member: &str,
 ) -> anyhow::Result<()> {
     let request: Request = tokio::time::timeout(DEADLINE, read(&mut stream))
         .await
         .context("Raft 请求超时")??;
-    let deadline = request.deadline();
-    tokio::time::timeout(deadline, async {
+    tokio::time::timeout(DEADLINE, async {
         let node = store.get();
         ensure!(!node.removed, "本机已被移出集群");
         ensure!(
             node.members.active.iter().any(|m| m.id == member),
             "成员已被移除"
         );
-        if let Request::RemoveMember(body) = request {
-            // The existing member-removal operation is coordinated on the database host.
-            let peers = Peers::new(store.clone());
-            let result = super::remove_on_database(store, upstream, body, &Network::member(&peers))
-                .await
-                .map_err(|error| format!("{error:#}"));
-            return write(&mut stream, &Reply::Removed(result)).await;
-        }
         let consensus = store.consensus().context("本机未参加 Raft 共识组")?;
         if matches!(request, Request::Describe) {
             return write(
@@ -187,7 +172,7 @@ pub(super) async fn dispatch(raft: &Raft, request: Request) -> anyhow::Result<Re
         ),
         Request::Transfer(rpc) => Reply::Transfer(raft.handle_transfer_leader(rpc).await?),
         Request::Reachable => Reply::Reachable(super::has_quorum(raft).await),
-        Request::Describe | Request::RetireVoter(_) | Request::RemoveMember(_) => {
+        Request::Describe | Request::RetireVoter(_) => {
             anyhow::bail!("请求需要本机的集群状态")
         }
     })
@@ -226,7 +211,6 @@ impl Network {
         target: u64,
         request: Request,
     ) -> Result<Reply, Unreachable<Config>> {
-        let deadline = request.deadline();
         let exchange = async {
             match self {
                 Self::Member(peers) => {
@@ -266,20 +250,11 @@ impl Network {
                 Self::Memory(links) => links.send(target, request).await,
             }
         };
-        tokio::time::timeout(deadline, exchange)
+        tokio::time::timeout(DEADLINE, exchange)
             .await
             .context("Raft 请求超时")
             .and_then(|r| r)
             .map_err(|error| Unreachable::new(&io::Error::other(error)))
-    }
-}
-
-impl Request {
-    fn deadline(&self) -> Duration {
-        match self {
-            Self::RemoveMember(_) => REMOVE_DEADLINE,
-            _ => DEADLINE,
-        }
     }
 }
 

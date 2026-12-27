@@ -337,6 +337,15 @@ where
     let lease = loop {
         active(s, run).await?;
         let tx = crate::variables::transaction(s, run.workspace_id.into()).await?;
+        if crate::members::ownership::enabled() && !group {
+            use crate::entities::hosts;
+            let host = hosts::Entity::find_by_id(target)
+                .filter(hosts::Column::WorkspaceId.eq(run.workspace_id))
+                .one(&tx)
+                .await?
+                .ok_or_else(ApiError::missing)?;
+            crate::members::ownership::usable(&tx, &host, run.workspace_id.into()).await?;
+        }
         let candidates = execution::candidates(
             &tx,
             run.workspace_id,
@@ -373,7 +382,8 @@ where
         tokio::time::sleep(Duration::from_millis(250)).await;
     };
     let lease = std::sync::Arc::new(lease);
-    let result = async {
+    let machine = crate::members::ownership::is_machine(&s.db, lease.host).await;
+    let work = async {
         let (_idle, idle) = tokio::sync::watch::channel(false);
         let mut stop = crate::executions::stop_signal().unwrap_or(idle);
         let lease_ref = &*lease;
@@ -413,8 +423,18 @@ where
                 body(row, lease.clone()).await
             })
             .await
-    }
-    .await;
+    };
+    let result = match machine {
+        Ok(false) => work.await,
+        Ok(true) => tokio::select! {
+            result = work => result,
+            _ = crate::members::ownership::wait_for_revocation(|| async {
+                active(s, run).await?;
+                crate::members::ownership::require_machine_share(&s.db, lease.host, run.workspace_id).await
+            }) => Err(ApiError::forbidden()),
+        },
+        Err(error) => Err(error),
+    };
     lease.release(&s.db).await?;
     result
 }

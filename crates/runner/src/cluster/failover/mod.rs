@@ -408,36 +408,11 @@ pub(super) async fn remove(
     body: RemoveRequest,
 ) -> anyhow::Result<()> {
     let node = store.get();
-    if node.role == MemberRole::Database {
-        return remove_on_database(store, upstream, body, &Network::member(peers)).await;
-    }
-    let target = body.id.parse::<u64>().ok();
-    let known = store
-        .consensus()
-        .and_then(|c| c.disk.applied().ok())
-        .is_some_and(|a| a.membership.voter_ids().any(|id| Some(id) == target));
-    let possible = target.is_some_and(|id| {
-        copies(&node.members).contains(&id)
-            || (node.members.active.len() < 3
-                && node
-                    .members
-                    .active
-                    .iter()
-                    .any(|m| m.id == body.id && m.role != MemberRole::Database))
-    });
-    if (known || possible)
-        && let Some(database) = database_id(&node.members)
-    {
-        return match Network::member(peers)
-            .send(database, Request::RemoveMember(body))
-            .await?
-        {
-            Reply::Removed(result) => result.map_err(anyhow::Error::msg),
-            _ => anyhow::bail!("无法识别成员移除响应"),
-        };
-    }
-    let _: serde_json::Value = upstream.call("/remove", &body).await?;
-    Ok(())
+    ensure!(
+        node.role == MemberRole::Database && node.operator_token().is_some(),
+        "请在初始机器仍为主库时使用本地移除命令，其他情况请使用平台管理"
+    );
+    remove_on_database(store, upstream, body, &Network::member(peers)).await
 }
 
 async fn remove_on_database(

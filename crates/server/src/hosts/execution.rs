@@ -142,7 +142,7 @@ fn normalize_arch(value: &str) -> &str {
         other => other,
     }
 }
-fn matches(host: &hosts::Model, labels: &[String], tags: &[String]) -> bool {
+pub(crate) fn matches(host: &hosts::Model, labels: &[String], tags: &[String]) -> bool {
     labels.iter().all(|label| {
         let label = label.to_ascii_lowercase();
         match label.as_str() {

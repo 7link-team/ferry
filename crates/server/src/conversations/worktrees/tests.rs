@@ -2,6 +2,25 @@ use super::*;
 use crate::conversations::tests::assert_wakes;
 
 #[tokio::test]
+async fn unsharing_the_pinned_host_ends_the_waiting_turn() {
+    use sea_orm::TransactionTrait;
+    let (_dir, s, room) = waiting_fixture(1).await;
+    let tree = protected(&s, room).await;
+    let tx = s.db.begin().await.unwrap();
+    crate::conversations::cancel_machine_turns(&s, &tx, tree.workspace_id, tree.host_id)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let row = turns::Entity::find()
+        .filter(turns::Column::ConversationId.eq(room))
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.state, "cancelled");
+}
+
+#[tokio::test]
 async fn p1_commit_recovery_outcome() {
     for lost in [false, true] {
         let (_dir, s, room) = crate::conversations::tests::seeded().await;

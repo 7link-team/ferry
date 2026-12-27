@@ -11,7 +11,7 @@ use super::{
 };
 use anyhow::{Context, anyhow, bail, ensure};
 use ferry_protocol::cluster::{
-    certificates::{node_name, serial},
+    certificates::{matches_public_key, node_name, serial},
     members::{Member, MemberRole, Members, Path},
 };
 use std::{
@@ -170,7 +170,7 @@ async fn answer(
     let mut members = offer.store.members();
     let shown = certificate(&stream)?;
     let member = identify(&shown, &members.borrow_and_update());
-    if purpose == Purpose::Check && denied(&shown, &members.borrow()) {
+    if purpose == Purpose::Check && rejected_member(&shown, &members.borrow()) {
         // It cannot hear it from the server any more.
         stream.write_all(&REMOVED).await?;
         stream.shutdown().await?;
@@ -195,7 +195,7 @@ async fn answer(
         return tokio::select! {
             biased;
             () = removed(&mut members, &member, Some(&shown)) => bail!("成员已被移除，Raft 连接断开"),
-            result = super::failover::network::answer(stream, &offer.store, &offer.server, &member) => result,
+            result = super::failover::network::answer(stream, &offer.store, &member) => result,
         };
     }
     let own = offer.store.get().role == MemberRole::Database;
@@ -258,6 +258,21 @@ pub(super) fn denied(shown: &CertificateDer<'_>, members: &Members) -> bool {
     serial(shown).is_none_or(|number| members.denied.contains(&number))
 }
 
+fn rejected_member(shown: &CertificateDer<'_>, members: &Members) -> bool {
+    denied(shown, members)
+        || ParsedCertificate::try_from(shown).is_ok_and(|parsed| {
+            members
+                .removed
+                .iter()
+                .any(|(id, key)| names_member(&parsed, id, key))
+        })
+}
+
+fn names_member(parsed: &ParsedCertificate<'_>, id: &str, key: &str) -> bool {
+    ServerName::try_from(node_name(id)).is_ok_and(|name| verify_server_name(parsed, &name).is_ok())
+        && matches_public_key(parsed.subject_public_key_info().as_ref(), key)
+}
+
 pub(super) async fn removed(
     members: &mut watch::Receiver<Arc<Members>>,
     id: &str,
@@ -267,7 +282,7 @@ pub(super) async fn removed(
         let listed = {
             let members = members.borrow_and_update();
             members.active.iter().any(|member| member.id == id)
-                && shown.is_none_or(|cert| !denied(cert, &members))
+                && shown.is_none_or(|cert| identify(cert, &members).is_ok_and(|peer| peer == id))
         };
         if !listed {
             return;
@@ -283,11 +298,10 @@ pub(super) async fn removed(
 fn identify(shown: &CertificateDer<'_>, members: &Members) -> anyhow::Result<String> {
     ensure!(!denied(shown, members), "证书已被停用");
     let parsed = ParsedCertificate::try_from(shown)?;
-    let is = |member: &&Member| {
-        ServerName::try_from(node_name(&member.id))
-            .is_ok_and(|name| verify_server_name(&parsed, &name).is_ok())
-    };
-    let member = members.active.iter().find(is);
+    let member = members
+        .active
+        .iter()
+        .find(|member| names_member(&parsed, &member.id, &member.public_key));
     Ok(member.context("对方不是集群成员")?.id.clone())
 }
 
@@ -393,6 +407,16 @@ impl Peers {
             let mut stream = TlsConnector::from(Arc::new(config))
                 .connect(name, stream)
                 .await?;
+            let shown = stream
+                .get_ref()
+                .1
+                .peer_certificates()
+                .and_then(|certificates| certificates.first())
+                .context("missing member certificate")?;
+            ensure!(
+                identify(shown, &self.store.members().borrow())? == id,
+                "wrong cluster member"
+            );
             if purpose == Purpose::Web {
                 let mut answer = [0; WELCOME.len()];
                 stream.read_exact(&mut answer).await?;

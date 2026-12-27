@@ -239,6 +239,7 @@ pub(super) struct Store {
     node: Mutex<Node>,
     tls: watch::Sender<Arc<Tls>>,
     members: watch::Sender<Arc<Members>>,
+    share: Mutex<Option<(String, tokio::time::Instant)>>,
     pub(super) member_id: watch::Sender<String>,
     consensus: Mutex<Option<Consensus>>,
     pub(super) raft_membership: tokio::sync::Mutex<()>,
@@ -266,6 +267,7 @@ impl Store {
             dir: dir.to_owned(),
             tls: watch::Sender::new(Arc::new(node.certificates.tls()?)),
             members: watch::Sender::new(Arc::new(node.members.clone())),
+            share: Mutex::new(None),
             member_id: watch::Sender::new(node.id.clone()),
             consensus: Mutex::new(None),
             raft_membership: tokio::sync::Mutex::new(()),
@@ -275,6 +277,19 @@ impl Store {
 
     pub(super) fn get(&self) -> Node {
         self.node.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub(super) fn update_share(&self, host: Option<String>, requested_at: tokio::time::Instant) {
+        *self.share.lock().unwrap_or_else(|e| e.into_inner()) =
+            host.map(|host| (host, requested_at + Duration::from_secs(30)));
+    }
+
+    pub(super) fn share_grant(&self) -> Option<(String, tokio::time::Instant)> {
+        let share = self.share.lock().unwrap_or_else(|e| e.into_inner());
+        share
+            .as_ref()
+            .filter(|(_, until)| *until > tokio::time::Instant::now())
+            .cloned()
     }
 
     pub(super) fn tls(&self) -> Arc<Tls> {
@@ -516,6 +531,14 @@ impl Node {
         plan
     }
 
+    pub(super) fn operator_token(&self) -> Option<String> {
+        (!self.setup_token.is_empty()).then(|| {
+            ferry_protocol::cluster::certificates::fingerprint(
+                self.certificates.node_key.as_bytes(),
+            )
+        })
+    }
+
     /// What this host runs apart from the database.
     pub(super) fn plan(
         &self,
@@ -570,10 +593,18 @@ impl Node {
                     self.host_name.replace(char::is_control, ""),
                 ),
             ]);
-            vec![
+            let mut files = vec![
                 file("setup-token", &self.setup_token),
                 file("host-token", &self.host_token),
-            ]
+            ];
+            if let Some(token) = self.operator_token() {
+                env.push((
+                    "FERRY_LOCAL_OPERATOR_TOKEN_FILE",
+                    "/etc/ferry/local-operator-token".into(),
+                ));
+                files.push(file("local-operator-token", &token));
+            }
+            files
         } else {
             vec![]
         };
@@ -1130,7 +1161,10 @@ async fn ask_activation(
         ready,
         reason: reason.map(str::to_owned),
     };
-    running.upstream.call("/activation", &request).await
+    running
+        .upstream
+        .call_as(node, "/activation", &request)
+        .await
 }
 
 const MEMORY: u64 = 1536 * 1024 * 1024;

@@ -49,12 +49,14 @@ pub(crate) fn command_aad(workspace: Id, host: Id) -> String {
 
 async fn command_host(s: &AppState, scope: &Scope, id: Id) -> Result<hosts::Model> {
     scope.require("hosts.enroll")?;
-    hosts::Entity::find_by_id(i64::from(id))
+    let host = hosts::Entity::find_by_id(i64::from(id))
         .filter(hosts::Column::WorkspaceId.eq(scope.workspace_id))
         .filter(hosts::Column::Connection.eq("runner"))
         .one(&s.db)
         .await?
-        .ok_or_else(ApiError::missing)
+        .ok_or_else(ApiError::missing)?;
+    crate::members::ownership::protect_host(&s.db, host.id).await?;
+    Ok(host)
 }
 
 pub async fn connection_command(
@@ -245,6 +247,7 @@ pub async fn create_token(
                     crate::i18n::Message::new("runner.hostMissing"),
                 )
             })?;
+        crate::members::ownership::protect_host(&s.db, host_id.into()).await?;
     }
 
     let (id, now, token) = (s.next_id()?, db::now(), secret());
@@ -375,9 +378,19 @@ pub(super) async fn enrol(
         .one(&s.db)
         .await?;
     let (token_id, workspace_id, bound_host) = if let Some(host) = persistent {
+        crate::members::ownership::check_host(
+            &s.db,
+            host.id.into(),
+            host.workspace_id.into(),
+            false,
+        )
+        .await?;
         (None, Id::from(host.workspace_id), Id::from(host.id))
     } else {
         let (token_id, workspace_id, bound_host) = consume_token(&s.db, token).await?;
+        if bound_host != Id::from(0) {
+            crate::members::ownership::protect_host(&s.db, bound_host.into()).await?;
+        }
         (Some(token_id), workspace_id, bound_host)
     };
     let (key, now) = (secret(), db::now());
@@ -473,7 +486,7 @@ pub(super) async fn enrol(
 
 /// Checks a stored key against the one host it could belong to.
 pub(super) async fn verify_key(s: &AppState, host_id: &str, key: &str) -> Result<hosts::Model> {
-    hosts::Entity::find_by_id(i64::from(Id::reference(host_id)?))
+    let host = hosts::Entity::find_by_id(i64::from(Id::reference(host_id)?))
         .filter(hosts::Column::Connection.eq("runner"))
         .filter(hosts::Column::RunnerKeyHash.ne(""))
         .filter(hosts::Column::RunnerKeyHash.eq(fingerprint(key)))
@@ -484,7 +497,10 @@ pub(super) async fn verify_key(s: &AppState, host_id: &str, key: &str) -> Result
                 StatusCode::UNAUTHORIZED,
                 crate::i18n::Message::new("runner.credentials"),
             )
-        })
+        })?;
+    crate::members::ownership::check_host(&s.db, host.id.into(), host.workspace_id.into(), false)
+        .await?;
+    Ok(host)
 }
 
 // ------------------------------------------------------------ 控制连接

@@ -69,6 +69,48 @@ pub struct Body {
 fn retry_delay() -> u64 {
     30
 }
+
+fn stored_config(mut config: Value) -> String {
+    if crate::members::ownership::via_token() {
+        config["api_token"] = json!(true);
+    }
+    config.to_string()
+}
+
+pub(crate) async fn cancel_for_machine(
+    conn: &impl ConnectionTrait,
+    workspace: i64,
+    host: i64,
+    group: i64,
+) -> Result<()> {
+    use sea_orm::Condition;
+    let mut target = Condition::any().add(
+        Condition::all()
+            .add(runs::Column::TargetKind.eq("host"))
+            .add(runs::Column::TargetRef.eq(host)),
+    );
+    if group != 0 {
+        target = target.add(
+            Condition::all()
+                .add(runs::Column::TargetKind.eq("host-group"))
+                .add(runs::Column::TargetRef.eq(group)),
+        );
+    }
+    runs::Entity::update_many()
+        .col_expr(runs::Column::State, Expr::value("skipped"))
+        .col_expr(runs::Column::FinishedAt, Expr::value(db::now()))
+        .col_expr(runs::Column::UpdatedAt, Expr::value(db::now()))
+        .col_expr(
+            runs::Column::Output,
+            Expr::value(StoredText::from_message(Message::new("cron.targetUnavailable")).stored()),
+        )
+        .filter(runs::Column::WorkspaceId.eq(workspace))
+        .filter(runs::Column::State.eq("queued"))
+        .filter(target)
+        .exec(conn)
+        .await?;
+    Ok(())
+}
 #[cfg(test)]
 fn next(body: &Body, after: i64) -> Result<i64> {
     next_schedule(&body.schedule, &body.timezone, after)
@@ -379,7 +421,7 @@ pub(crate) async fn create_in(
         scope: Set(b.scope.clone()),
         target_kind: Set(b.target_kind.clone()),
         target_ref: Set(Id::reference(&b.target_ref)?.into()),
-        config: Set(serde_json::to_string(&b).unwrap()),
+        config: Set(stored_config(json!(&b))),
         enabled: Set(i64::from(b.enabled)),
         run_as: Set(scope.user.id.into()),
         run_as_name: Set(scope.user.name.clone()),
@@ -428,10 +470,7 @@ pub async fn update(
             jobs::Column::Description,
             Expr::value(b.description.clone()),
         )
-        .col_expr(
-            jobs::Column::Config,
-            Expr::value(serde_json::to_string(&b).unwrap()),
-        )
+        .col_expr(jobs::Column::Config, Expr::value(stored_config(json!(&b))))
         .col_expr(jobs::Column::TargetKind, Expr::value(b.target_kind.clone()))
         .col_expr(
             jobs::Column::TargetRef,
@@ -540,7 +579,11 @@ pub(crate) async fn insert_run(
         job_id: Set(job.id),
         job_name: Set(job.name.clone()),
         scope: Set(job.scope.clone()),
-        config: Set(job.config.clone()),
+        config: Set(if crate::members::ownership::via_token() {
+            stored_config(serde_json::from_str(&job.config).map_err(std::io::Error::other)?)
+        } else {
+            job.config.clone()
+        }),
         target_kind: Set(job.target_kind.clone()),
         target_ref: Set(job.target_ref),
         state: Set(state.into()),
@@ -1074,7 +1117,17 @@ async fn once(
                     return Ok(Outcome::new("failed", output, true));
                 }
             };
-            let result = tokio::select! { result=channel.exec(&b.command,Duration::from_secs(policy.task_timeout_seconds.unwrap_or(0)))=>result, _=stop.changed()=>return Ok(Outcome::message("needs-review",Message::new("cron.remoteInterrupted"),false)) };
+            let machine = crate::members::ownership::is_machine(&s.db, id.into()).await?;
+            let result = tokio::select! {
+                result = channel.exec(&b.command, Duration::from_secs(policy.task_timeout_seconds.unwrap_or(0))) => result,
+                _ = stop.changed() => return Ok(Outcome::message("needs-review", Message::new("cron.remoteInterrupted"), false)),
+                _ = crate::members::ownership::wait_for_revocation(|| async {
+                    let scope = Scope::for_actor(s, run.workspace_id.into(), run.triggered_by.into()).await?;
+                    scope.require("hosts.terminal")?;
+                    scope.require("cron-jobs.run")?;
+                    crate::members::ownership::require_machine_share(&s.db, id.into(), run.workspace_id).await
+                }), if machine => return Ok(Outcome::message("needs-review", Message::new("cron.remoteInterrupted"), false)),
+            };
             let out = match result {
                 Ok(out) => out,
                 Err(_) => {
@@ -1193,7 +1246,9 @@ async fn execute(
     mut stop: watch::Receiver<bool>,
     mut drain: watch::Receiver<bool>,
 ) -> Result<()> {
-    let b: Body = serde_json::from_str(&run.config).map_err(|_| {
+    let config: Value = serde_json::from_str(&run.config).map_err(std::io::Error::other)?;
+    let api_token = config["api_token"].as_bool().unwrap_or(false);
+    let b: Body = serde_json::from_value(config).map_err(|_| {
         ApiError::localized(
             axum::http::StatusCode::BAD_REQUEST,
             crate::i18n::Message::new("cron.configCorrupt"),
@@ -1206,7 +1261,12 @@ async fn execute(
             .filter(runs::Column::Id.eq(run.id))
             .exec(&s.db)
             .await?;
-        let result = match once(&s, &run, &b, &mut stop, &mut drain).await {
+        let result = match crate::members::ownership::with_token_origin(
+            api_token,
+            once(&s, &run, &b, &mut stop, &mut drain),
+        )
+        .await
+        {
             Ok(result) => result,
             Err(error) => Outcome::message(
                 "needs-review",

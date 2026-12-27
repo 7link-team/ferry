@@ -41,6 +41,7 @@ fn row(id: i64, kind: &str, created: i64, status: &str, iteration: i64) -> items
         assignee_id: 0,
         start_date: String::new(),
         due_date: String::new(),
+        api_token_origin: 0,
         estimate_minutes: 0,
         blocked_reason: String::new(),
         conversation_id: 0,

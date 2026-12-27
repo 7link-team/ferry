@@ -11,6 +11,7 @@ pub(crate) mod password;
 pub(crate) mod platform;
 pub(crate) mod platform_scripts;
 pub(crate) mod preferences;
+pub(crate) mod reauth;
 pub(crate) mod resource_policy;
 pub(crate) mod session_policy;
 pub(crate) mod sessions;

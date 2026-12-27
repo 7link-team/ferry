@@ -46,6 +46,7 @@ mod knowledge_versions;
 pub(crate) mod live_execution;
 mod login_guard;
 mod login_records;
+mod machine_job_origin;
 mod marketplace_platform;
 mod milestone_release_notes;
 mod model_host_mode;
@@ -316,6 +317,7 @@ impl MigratorTrait for Migrator {
             Box::new(cluster_leases::Migration),
             Box::new(scheduler_run_parameters::Migration),
             Box::new(cluster_files::Migration),
+            Box::new(machine_job_origin::Migration),
         ]
     }
 }

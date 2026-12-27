@@ -12,12 +12,14 @@ pub struct UpdateBody {
 }
 
 pub(super) async fn update_host(s: &AppState, scope: &Scope, id: Id) -> Result<hosts::Model> {
-    hosts::Entity::find_by_id(i64::from(id))
+    let host = hosts::Entity::find_by_id(i64::from(id))
         .filter(hosts::Column::WorkspaceId.eq(scope.workspace_id))
         .filter(hosts::Column::Connection.eq("runner"))
         .one(&s.db)
         .await?
-        .ok_or_else(ApiError::missing)
+        .ok_or_else(ApiError::missing)?;
+    crate::members::ownership::usable(&s.db, &host, scope.workspace_id).await?;
+    Ok(host)
 }
 
 pub async fn update_status(

@@ -219,6 +219,7 @@ impl Fixture {
                 native_session_id: String::new(),
                 candidate_session: String::new(),
                 error: String::new(),
+                api_token_origin: 0,
                 usage: "null".into(),
                 decisions: "{}".into(),
                 purpose: "message".into(),

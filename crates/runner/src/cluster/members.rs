@@ -115,18 +115,28 @@ async fn step(store: &Store, server: &Upstream, peers: &Peers) -> anyhow::Result
     }
     let report = Sync {
         id: node.id.clone(),
-        serial: store.get().certificates.serial,
         paths: peers.paths().borrow().clone(),
         version: node.members.version,
     };
-    match server.call("/sync", &report).await? {
-        Synced::Members(members) => store.update_members(members)?,
+    let sent = tokio::time::Instant::now();
+    match server.call_as(&node, "/sync", &report).await? {
+        Synced::Members(members) => {
+            let host = members
+                .active
+                .iter()
+                .find(|member| member.id == node.id)
+                .and_then(|member| member.host_id.clone());
+            store.update_members(members)?;
+            store.update_share(host, sent);
+        }
         // The host with the database cannot be removed; it is unknown to a
         // database that was restored from before it had registered.
         Synced::Removed if node.role == MemberRole::Database => {
+            store.update_share(None, sent);
             store.update(|node| node.id.clear())?;
         }
         Synced::Removed => {
+            store.update_share(None, sent);
             store.update(|node| node.removed = true)?;
             return Ok(false);
         }
@@ -164,7 +174,7 @@ pub(super) async fn renew(store: &Store, server: &Upstream) -> anyhow::Result<()
         id: node.id.clone(),
         public_key: node.certificates.public_key()?,
     };
-    let issued: Issued = server.call("/renew", &body).await?;
+    let issued: Issued = server.call_as(&node, "/renew", &body).await?;
     store.try_update(|node| node.certificates.accept(issued))?;
     tracing::info!("证书已续期");
     Ok(())

@@ -31,12 +31,14 @@ pub(crate) async fn candidates(
         if exclude.contains(&fixed.host) {
             return Ok(vec![]);
         }
-        return Ok(runners(workspace)
+        let row = runners(workspace)
             .filter(hosts::Column::Id.eq(fixed.host))
             .one(conn)
-            .await?
-            .into_iter()
-            .collect());
+            .await?;
+        if let Some(host) = &row {
+            crate::members::ownership::usable(conn, host, workspace).await?;
+        }
+        return Ok(row.into_iter().collect());
     }
     let preferred = crate::models::cli_hosts(conn, workspace, agent).await?;
     let mut named = vec![];
@@ -53,6 +55,7 @@ pub(crate) async fn candidates(
             .one(conn)
             .await?
         {
+            crate::members::ownership::usable(conn, &row, workspace).await?;
             rows.push(row);
         }
     }
@@ -64,6 +67,12 @@ pub(crate) async fn candidates(
             .await?
         {
             if !exclude.contains(&row.id) && !rows.iter().any(|known| known.id == row.id) {
+                if crate::members::ownership::via_token()
+                    && crate::members::ownership::is_machine(conn, row.id).await?
+                {
+                    continue;
+                }
+                crate::members::ownership::usable(conn, &row, workspace).await?;
                 rows.push(row);
             }
         }

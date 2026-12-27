@@ -8,6 +8,7 @@ pub struct Model {
     pub workspace_id: i64,
     pub conversation_id: i64,
     pub client_id: String,
+    pub api_token_origin: i64,
     pub position: i64,
     pub state: String,
     pub reason: String,

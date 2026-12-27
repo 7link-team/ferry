@@ -1,11 +1,8 @@
-//! The hosts of this cluster. Their node programs keep the list here and get
-//! it back; only they can use these paths, by proving that they have the
-//! master key. The web entry of a node does not forward the paths at all.
+//! Membership reports prove possession of the registered machine key.
+//! The web entry does not forward internal membership routes.
 use crate::{
     db,
-    entities::{
-        cluster_info as info, cluster_nodes as nodes, cluster_tokens as tokens, workspaces,
-    },
+    entities::{cluster_info as info, cluster_nodes as nodes, cluster_tokens as tokens},
     error::{ApiError, Json, Result},
     snowflake::Id,
     state::AppState,
@@ -23,7 +20,7 @@ use ferry_protocol::cluster::{
     members::{
         ActivationReply, ActivationRequest, Applicant, CreatedToken, INTERNAL, Identity, Issued,
         Join, JoinAnswer, Member, MemberRole, Members, NewToken, Path, Place, Refused, Register,
-        RemoveRequest, Renew, SignedJoin, Sync, Synced, internal_secret,
+        RemoveRequest, Renew, SignedCall, SignedJoin, Sync, Synced, internal_secret,
     },
 };
 use sea_orm::{
@@ -32,17 +29,18 @@ use sea_orm::{
 };
 use std::{collections::BTreeSet, sync::OnceLock, time::Duration};
 
+pub(crate) mod ownership;
+
 /// A member that has not reported for this long is shown as away.
 const ONLINE_MS: i64 = 30_000;
-/// How long a host may ask again for what its token has already given it.
-const RETRY_MS: i64 = 24 * 3_600_000;
+const JOIN_LIFETIME_MS: i64 = 3_600_000;
 /// Certificates, leases and the order of events rely on clocks this close.
 const CLOCK_MS: i64 = 30_000;
 /// How long a report waits for news. Shorter than a member counts as online.
-const WAIT: Duration = Duration::from_secs(10);
+const WAIT: Duration = Duration::from_secs(3);
 
-/// In place of a host's ID: this member is not to become one.
-const NO_HOST: i64 = -1;
+/// Setup explicitly opted in, but its administrator has yet to create a workspace.
+const SHARE_AT_SETUP: i64 = -1;
 
 static SECRET: OnceLock<String> = OnceLock::new();
 
@@ -64,7 +62,9 @@ pub fn routes() -> Router<AppState> {
         .route("/sync", post(sync))
         .route("/activation", post(activation))
         .route("/remove", post(remove));
-    Router::new().nest(INTERNAL, routes)
+    Router::new()
+        .nest(INTERNAL, routes)
+        .merge(ownership::routes())
 }
 
 pub struct NodeProgram;
@@ -301,19 +301,6 @@ async fn insert(
         .exec(conn)
         .await?;
     changed(conn).await?;
-    let first = workspaces::Entity::find()
-        .order_by_asc(workspaces::Column::Id)
-        .one(conn)
-        .await?;
-    if let Some(workspace) = first {
-        if role == MemberRole::Database {
-            // Installed before there was this list: it is a host already, or
-            // the operator has since decided otherwise.
-            let host = crate::node::host_with(conn, &applicant.host_token.0).await?;
-            set_host(conn, id, host.unwrap_or(NO_HOST)).await?;
-        }
-        adopt(s, conn, Id::from(workspace.id)).await?;
-    }
     Ok(node)
 }
 
@@ -326,27 +313,82 @@ async fn set_host(conn: &impl ConnectionTrait, node: i64, host: i64) -> Result<(
     Ok(())
 }
 
-/// Makes every member that is no host yet one of this workspace.
-pub async fn adopt(s: &AppState, conn: &impl ConnectionTrait, workspace: Id) -> Result<()> {
-    let waiting = nodes::Entity::find()
+pub(crate) async fn opt_in_at_setup(conn: &impl ConnectionTrait, actor: Id) -> Result<()> {
+    let node = nodes::Entity::find()
         .filter(nodes::Column::State.eq("active"))
-        .filter(nodes::Column::HostId.eq(0))
+        .filter(nodes::Column::Role.eq("database"))
         .order_by_asc(nodes::Column::Id)
-        .all(conn)
+        .one(conn)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    nodes::Entity::update_many()
+        .col_expr(nodes::Column::HostId, Expr::value(SHARE_AT_SETUP))
+        .col_expr(nodes::Column::UpdatedBy, Expr::value(i64::from(actor)))
+        .col_expr(nodes::Column::UpdatedAt, Expr::value(db::now()))
+        .filter(nodes::Column::Id.eq(node.id))
+        .filter(nodes::Column::HostId.eq(0))
+        .exec(conn)
         .await?;
-    for node in waiting {
-        let token = s.vault.open_secret(&node.host_token, &token_aad(node.id))?;
-        let host = crate::node::add_host(s, conn, workspace, &token, &node.name).await?;
-        set_host(conn, node.id, host).await?;
+    Ok(())
+}
+
+pub(crate) async fn share_from_setup(
+    s: &AppState,
+    conn: &impl ConnectionTrait,
+    workspace: Id,
+    actor: Id,
+) -> Result<()> {
+    let node = nodes::Entity::find()
+        .filter(nodes::Column::State.eq("active"))
+        .filter(nodes::Column::HostId.eq(SHARE_AT_SETUP))
+        .filter(nodes::Column::UpdatedBy.eq(i64::from(actor)))
+        .one(conn)
+        .await?;
+    if let Some(node) = node {
+        let host = share_with(s, conn, &node, workspace).await?;
+        let user = crate::entities::users::Entity::find_by_id(i64::from(actor))
+            .one(conn)
+            .await?
+            .ok_or_else(ApiError::missing)?;
+        crate::accounts::platform::audit(
+            s,
+            conn,
+            &crate::accounts::auth::User {
+                id: actor,
+                email: user.email,
+                name: user.name,
+                is_superadmin: user.is_superadmin != 0,
+            },
+            "share",
+            "machines",
+            node.id.into(),
+            serde_json::json!({
+                "workspace_id": workspace, "host_id": Id::from(host), "setup": true,
+            }),
+        )
+        .await?;
     }
     Ok(())
+}
+
+async fn share_with(
+    s: &AppState,
+    conn: &impl ConnectionTrait,
+    node: &nodes::Model,
+    workspace: Id,
+) -> Result<i64> {
+    let token = s.vault.open_secret(&node.host_token, &token_aad(node.id))?;
+    let host = crate::node::add_host(s, conn, workspace, &token, &node.name).await?;
+    set_host(conn, node.id, host).await?;
+    changed(conn).await?;
+    Ok(host)
 }
 
 /// The first host says who it is, with every start: the first time this
 /// creates the cluster's record, also for one installed before there was any.
 async fn register(
     State(s): State<AppState>,
-    _: NodeProgram,
+    operator: LocalOperator,
     Json(body): Json<Register>,
 ) -> Result<Json<Identity>> {
     if let Err(refused) = check(&body.node) {
@@ -387,7 +429,21 @@ async fn register(
         .await?;
     let node = match node {
         Some(node) => node,
-        None => insert(&s, &tx, &info, &body.node, MemberRole::Database).await?,
+        None if active(&tx).await?.is_empty() => {
+            let node = insert(&s, &tx, &info, &body.node, MemberRole::Database).await?;
+            crate::accounts::platform::audit(
+                &s,
+                &tx,
+                &operator.0,
+                "register",
+                "machines",
+                node.id.into(),
+                serde_json::json!({"fingerprint": fingerprint(&node.public_key)}),
+            )
+            .await?;
+            node
+        }
+        None => return Err(ApiError::forbidden()),
     };
     tx.commit().await?;
     Ok(Json(Identity {
@@ -398,15 +454,36 @@ async fn register(
 
 async fn create_token(
     State(s): State<AppState>,
-    _: NodeProgram,
-    Json(body): Json<NewToken>,
+    operator: LocalOperator,
+    Json(_body): Json<NewToken>,
+) -> Result<Json<CreatedToken>> {
+    create_credential(&s, &operator.0, None).await
+}
+
+async fn create_token_platform(
+    State(s): State<AppState>,
+    proof: crate::accounts::reauth::Reauthenticated,
+) -> Result<Json<CreatedToken>> {
+    proof.require(crate::accounts::reauth::Operation::JoinCredential, None)?;
+    create_credential(&s, &proof.admin.0.user, Some(&proof.admin)).await
+}
+
+async fn create_credential(
+    s: &AppState,
+    actor: &crate::accounts::auth::User,
+    admin: Option<&crate::accounts::platform::Admin>,
 ) -> Result<Json<CreatedToken>> {
     let tx = s.db.begin().await?;
+    crate::accounts::platform::lock(&tx).await?;
+    if let Some(admin) = admin {
+        crate::accounts::platform::check_admin(&tx, admin).await?;
+    }
     known(lock(&tx).await?)?;
     let (token, now) = (secret(), db::now());
-    let expires_at = now + i64::from(body.minutes) * 60_000;
+    let expires_at = now + JOIN_LIFETIME_MS;
+    let id = s.next_id()?;
     tokens::Entity::insert(tokens::ActiveModel {
-        id: Set(s.next_id()?.into()),
+        id: Set(id.into()),
         token_hash: Set(fingerprint(&token)),
         public_key: Set(String::new()),
         node_id: Set(0),
@@ -415,11 +492,21 @@ async fn create_token(
         used_at: Set(0),
         used_by: Set(0),
         created_at: Set(now),
-        created_by: Set(0),
+        created_by: Set(actor.id.into()),
         updated_at: Set(now),
-        updated_by: Set(0),
+        updated_by: Set(actor.id.into()),
     })
     .exec(&tx)
+    .await?;
+    crate::accounts::platform::audit(
+        s,
+        &tx,
+        actor,
+        "create-join-credential",
+        "machines",
+        id,
+        serde_json::json!({"expires_at": expires_at}),
+    )
     .await?;
     tx.commit().await?;
     Ok(Json(CreatedToken {
@@ -437,6 +524,16 @@ async fn join(
         Ok(identity) => JoinAnswer::Accepted(identity),
         Err(refused) => {
             tracing::warn!(?refused, "a host was not taken into the cluster");
+            crate::accounts::platform::audit(
+                &s,
+                &s.db,
+                &machine_actor("cluster join"),
+                "join-refused",
+                "machines",
+                0.into(),
+                serde_json::json!({"reason": refused}),
+            )
+            .await?;
             JoinAnswer::Refused(refused)
         }
     }))
@@ -481,7 +578,7 @@ async fn decide(
         if token.public_key != request.node.public_key {
             return Ok(Err(Refused::UsedToken));
         }
-        if now > token.expires_at + RETRY_MS {
+        if now >= token.expires_at {
             return Ok(Err(Refused::ExpiredToken));
         }
         let node = nodes::Entity::find_by_id(token.node_id).one(&tx).await?;
@@ -493,7 +590,7 @@ async fn decide(
             None => Err(Refused::Removed),
         });
     }
-    if now > token.expires_at {
+    if now >= token.expires_at {
         return Ok(Err(Refused::ExpiredToken));
     }
     let taken: BTreeSet<_> = active(&tx)
@@ -526,8 +623,24 @@ async fn decide(
         .filter(tokens::Column::Id.eq(token.id))
         .exec(&tx)
         .await?;
+    crate::accounts::platform::audit(
+        s,
+        &tx,
+        &machine_actor(&node.name),
+        "join",
+        "machines",
+        node.id.into(),
+        serde_json::json!({"fingerprint": fingerprint(&node.public_key)}),
+    )
+    .await?;
     tx.commit().await?;
     tracing::info!(node = node.id, name = %node.name, "a host joined the cluster");
+    let (notification, name, key) = (s.clone(), node.name.clone(), fingerprint(&node.public_key));
+    tokio::spawn(async move {
+        if let Err(error) = ownership::notify_join(&notification, &name, &key).await {
+            tracing::warn!(status = %error.0, "machine join notification failed");
+        }
+    });
     Ok(Ok(Identity {
         id: node.id.to_string(),
         issued: issued(&node),
@@ -545,17 +658,12 @@ pub(crate) async fn active(conn: &impl ConnectionTrait) -> Result<Vec<nodes::Mod
 async fn renew(
     State(s): State<AppState>,
     _: NodeProgram,
-    Json(body): Json<Renew>,
+    Json(proof): Json<SignedCall>,
 ) -> Result<Json<Issued>> {
-    let id = body.id.parse::<Id>().map_err(|_| ApiError::missing())?;
     let tx = s.db.begin().await?;
     let info = known(lock(&tx).await?)?;
-    let node = nodes::Entity::find_by_id(i64::from(id))
-        .filter(nodes::Column::State.eq("active"))
-        .filter(nodes::Column::PublicKey.eq(&body.public_key))
-        .one(&tx)
-        .await?
-        .ok_or_else(ApiError::missing)?;
+    let node = authenticate_call(&tx, "/renew", &proof).await?;
+    let _: Renew = serde_json::from_str(&proof.payload.0).map_err(|_| ApiError::missing())?;
     let issued = issue(&s, &info, &node)?;
     nodes::Entity::update_many()
         .col_expr(nodes::Column::Certificate, Expr::value(&issued.certificate))
@@ -572,6 +680,16 @@ async fn renew(
         .exec(&tx)
         .await?;
     changed(&tx).await?;
+    crate::accounts::platform::audit(
+        &s,
+        &tx,
+        &machine_actor(&node.name),
+        "renew",
+        "machines",
+        node.id.into(),
+        serde_json::json!({"serial": issued.serial}),
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(issued))
 }
@@ -579,15 +697,18 @@ async fn renew(
 async fn sync(
     State(s): State<AppState>,
     _: NodeProgram,
-    Json(body): Json<Sync>,
+    Json(proof): Json<SignedCall>,
 ) -> Result<Json<Synced>> {
-    let id = i64::from(body.id.parse::<Id>().map_err(|_| ApiError::missing())?);
+    let node = authenticate_call(&s.db, "/sync", &proof).await?;
+    if node.state != "active" {
+        return Ok(Json(Synced::Removed));
+    }
+    let body: Sync = serde_json::from_str(&proof.payload.0).map_err(|_| ApiError::missing())?;
+    let id = node.id;
     let paths = serde_json::to_string(&body.paths).map_err(|_| broken("paths"))?;
     let kept = nodes::Entity::update_many()
         .col_expr(nodes::Column::SeenAt, Expr::value(db::now()))
         .col_expr(nodes::Column::Paths, Expr::value(paths))
-        // After an offline renewal this host knows its serial and we do not.
-        .col_expr(nodes::Column::CertificateSerial, Expr::value(&body.serial))
         .filter(nodes::Column::Id.eq(id))
         .filter(nodes::Column::State.eq("active"))
         .exec(&s.db)
@@ -608,6 +729,27 @@ async fn sync(
     }
 }
 
+async fn authenticate_call(
+    conn: &impl ConnectionTrait,
+    path: &str,
+    proof: &SignedCall,
+) -> Result<nodes::Model> {
+    if db::now().abs_diff(proof.sent_at) > CLOCK_MS as u64 {
+        return Err(ApiError::missing());
+    }
+    let id = proof.id.parse::<Id>().map_err(|_| ApiError::missing())?;
+    let node = nodes::Entity::find_by_id(i64::from(id))
+        .one(conn)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    if !certificates::verify(&node.public_key, &proof.message(path), &proof.signature)
+        || (node.state != "active" && path != "/sync")
+    {
+        return Err(ApiError::missing());
+    }
+    Ok(node)
+}
+
 async fn list(s: &AppState, version: i64) -> Result<Members> {
     let now = db::now();
     let (active, removed): (Vec<_>, Vec<_>) = nodes::Entity::find()
@@ -626,15 +768,25 @@ async fn list(s: &AppState, version: i64) -> Result<Members> {
                 _ => MemberRole::Server,
             },
             serial: node.certificate_serial,
+            public_key: node.public_key,
+            host_id: (node.host_id > 0).then(|| node.host_id.to_string()),
             online: node.seen_at > now - ONLINE_MS,
             paths: serde_json::from_str::<Vec<Path>>(&node.paths).unwrap_or_default(),
         })
     };
-    let denied = removed.into_iter().map(|node| node.certificate_serial);
     Ok(Members {
         version,
         active: active.into_iter().filter_map(member).collect(),
-        denied: denied.filter(|serial| !serial.is_empty()).collect(),
+        denied: removed
+            .iter()
+            .map(|node| &node.certificate_serial)
+            .filter(|serial| !serial.is_empty())
+            .cloned()
+            .collect(),
+        removed: removed
+            .into_iter()
+            .map(|node| (node.id.to_string(), node.public_key))
+            .collect(),
     })
 }
 
@@ -794,9 +946,11 @@ async fn activation_wait(
 async fn activation(
     State(s): State<AppState>,
     _: NodeProgram,
-    Json(body): Json<ActivationRequest>,
+    Json(proof): Json<SignedCall>,
 ) -> Result<Json<ActivationReply>> {
-    let id = body.id.parse::<i64>().map_err(|_| ApiError::missing())?;
+    let id = authenticate_call(&s.db, "/activation", &proof).await?.id;
+    let body: ActivationRequest =
+        serde_json::from_str(&proof.payload.0).map_err(|_| ApiError::missing())?;
     let files = s
         .cluster
         .as_ref()
@@ -874,8 +1028,44 @@ async fn activation(
 
 async fn remove(
     State(s): State<AppState>,
-    _: NodeProgram,
+    operator: LocalOperator,
     Json(body): Json<RemoveRequest>,
+) -> Result<Json<serde_json::Value>> {
+    remove_machine(&s, body, &operator.0, None, None).await
+}
+
+#[derive(serde::Deserialize)]
+struct PlatformRemoval {
+    confirm_lost: Option<u64>,
+    confirm_name: Option<String>,
+}
+
+async fn remove_platform(
+    State(s): State<AppState>,
+    proof: crate::accounts::reauth::Reauthenticated,
+    crate::error::Path(id): crate::error::Path<Id>,
+    Json(body): Json<PlatformRemoval>,
+) -> Result<Json<serde_json::Value>> {
+    proof.require(crate::accounts::reauth::Operation::RemoveMachine, Some(id))?;
+    remove_machine(
+        &s,
+        RemoveRequest {
+            id: id.to_string(),
+            confirm_lost: body.confirm_lost,
+        },
+        &proof.admin.0.user,
+        Some(&proof.admin),
+        body.confirm_name.as_deref(),
+    )
+    .await
+}
+
+async fn remove_machine(
+    s: &AppState,
+    body: RemoveRequest,
+    actor: &crate::accounts::auth::User,
+    admin: Option<&crate::accounts::platform::Admin>,
+    confirm_name: Option<&str>,
 ) -> Result<Json<serde_json::Value>> {
     let id = i64::from(body.id.parse::<Id>().map_err(|_| ApiError::missing())?);
     if body.confirm_lost.is_none()
@@ -892,6 +1082,10 @@ async fn remove(
         let _ = tokio::time::timeout(Duration::from_secs(8), files.drain(id)).await;
     }
     let tx = s.db.begin().await?;
+    crate::accounts::platform::lock(&tx).await?;
+    if let Some(admin) = admin {
+        crate::accounts::platform::check_admin(&tx, admin).await?;
+    }
     known(lock(&tx).await?)?;
     let node = nodes::Entity::find_by_id(id)
         .one(&tx)
@@ -901,7 +1095,14 @@ async fn remove(
         let text = "the host with the database cannot be removed";
         return Err(ApiError(StatusCode::CONFLICT, text.into(), None));
     }
+    let mut previews = Vec::new();
     if node.state == "active" {
+        if admin.is_some()
+            && body.confirm_lost.is_some()
+            && confirm_name != Some(node.name.as_str())
+        {
+            return Err(ApiError::forbidden());
+        }
         if body.confirm_lost.is_some()
             && s.cluster
                 .as_ref()
@@ -934,19 +1135,60 @@ async fn remove(
         nodes::Entity::update_many()
             .col_expr(nodes::Column::State, Expr::value("removed"))
             .col_expr(nodes::Column::RemovedAt, Expr::value(now))
+            .col_expr(nodes::Column::RemovedBy, Expr::value(i64::from(actor.id)))
             .col_expr(nodes::Column::UpdatedAt, Expr::value(now))
+            .col_expr(nodes::Column::UpdatedBy, Expr::value(i64::from(actor.id)))
             .filter(nodes::Column::Id.eq(id))
             .exec(&tx)
             .await?;
-        changed(&tx).await?;
+        previews = ownership::revoke_host(s, &tx, &node).await?;
         use crate::entities::file_copies;
         file_copies::Entity::delete_many()
             .filter(file_copies::Column::NodeId.eq(id))
             .exec(&tx)
             .await?;
+        crate::accounts::platform::audit(
+            s,
+            &tx,
+            actor,
+            "remove",
+            "machines",
+            id.into(),
+            serde_json::json!({"name": node.name, "confirmed_files_lost": body.confirm_lost}),
+        )
+        .await?;
     }
     tx.commit().await?;
+    crate::holes::close_all(&previews);
     Ok(Json(serde_json::json!({"id": body.id})))
+}
+
+fn machine_actor(name: &str) -> crate::accounts::auth::User {
+    crate::accounts::auth::User {
+        id: 0.into(),
+        email: String::new(),
+        name: name.into(),
+        is_superadmin: false,
+    }
+}
+
+struct LocalOperator(crate::accounts::auth::User);
+
+impl FromRequestParts<AppState> for LocalOperator {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, s: &AppState) -> Result<Self> {
+        NodeProgram::from_request_parts(parts, s).await?;
+        let token = parts
+            .headers
+            .get("x-ferry-local-operator")
+            .and_then(|value| value.to_str().ok());
+        if !allowed(crate::node::operator_token(), token) {
+            return Err(ApiError::missing());
+        }
+        let name = crate::node::host_name().unwrap_or("local");
+        Ok(Self(machine_actor(&format!("{name} (local root)"))))
+    }
 }
 
 #[cfg(test)]

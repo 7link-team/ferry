@@ -38,6 +38,8 @@ pub(crate) struct VariableSnapshot {
     /// Persist delegated identity across background scheduling; never supplied by clients.
     #[serde(default)]
     pub(crate) origin_agent_id: Option<Id>,
+    #[serde(default)]
+    api_token: bool,
     pub(crate) values: BTreeMap<String, String>,
     pub(crate) sources: Vec<Value>,
     /// Actions runs: the secrets and vars contexts every job receives,
@@ -587,6 +589,9 @@ pub(crate) async fn trigger_with_analysis_source(
             })?,
         )
     };
+    if let Some(host) = &host {
+        crate::members::ownership::usable(&tx, host, scope.workspace_id).await?;
+    }
     let repo = if p.repository_id != 0 {
         Some(
             repositories::Entity::find_by_id(p.repository_id)
@@ -680,8 +685,20 @@ pub(crate) async fn trigger_with_analysis_source(
         ),
         None => None,
     };
+    if let Some(actions) = &actions {
+        for job in &actions.jobs {
+            crate::members::ownership::check_host(
+                &tx,
+                job.host_id.into(),
+                scope.workspace_id,
+                crate::members::ownership::via_token(),
+            )
+            .await?;
+        }
+    }
     let mut snapshot = VariableSnapshot::default();
     snapshot.origin_agent_id = crate::platform_tools::current_agent();
+    snapshot.api_token = crate::members::ownership::via_token();
     let environment_id = Id::from(environment.as_ref().map(|e| e.id).unwrap_or(0));
     // Actions: GitHub semantics (dynamic indexing delivers every authorized
     // value; undefined names are "").
@@ -855,6 +872,7 @@ pub(crate) async fn trigger_with_analysis_source(
     let variable_snapshot = if snapshot.values.is_empty()
         && snapshot.secrets.is_none()
         && snapshot.origin_agent_id.is_none()
+        && !snapshot.api_token
     {
         None
     } else {
@@ -1532,6 +1550,28 @@ async fn finish_in(conn: &impl ConnectionTrait, id: i64, state: &str) -> Result<
     }
     Ok((Vec::new(), false))
 }
+
+pub(crate) async fn cancel_for_machine(
+    conn: &impl ConnectionTrait,
+    workspace: i64,
+    host: i64,
+) -> Result<Vec<i64>> {
+    let mut previews = Vec::new();
+    for run in runs::Entity::find()
+        .filter(runs::Column::WorkspaceId.eq(workspace))
+        .filter(runs::Column::State.eq("queued"))
+        .all(conn)
+        .await?
+    {
+        if run.host_id == host
+            || crate::pipelines::actions::snapshot(&run.definition)
+                .is_some_and(|snapshot| snapshot.jobs.iter().any(|job| job.host_id == host))
+        {
+            previews.extend(finish_in(conn, run.id, "cancelled").await?.0);
+        }
+    }
+    Ok(previews)
+}
 pub(crate) async fn active(s: &AppState, id: i64) -> Result<bool> {
     Ok(runs::Entity::find_by_id(id)
         .filter(crate::executions::pipeline_condition(id))
@@ -1742,7 +1782,12 @@ async fn dispatch(
     stop: &mut tokio::sync::watch::Receiver<bool>,
 ) -> Result<()> {
     let r = &r;
-    if execute(s, r, stop).await.is_err() {
+    let result = if crate::members::ownership::enabled() {
+        dispatch_in_cluster(s, r, stop).await
+    } else {
+        execute(s, r, stop).await
+    };
+    if result.is_err() {
         // Never log arbitrary remote errors here: they may contain credentials.
         append_message(
             s,
@@ -1762,6 +1807,46 @@ async fn dispatch(
         finish(s, r.id, "failed").await?;
     }
     Ok(())
+}
+async fn dispatch_in_cluster(
+    s: &AppState,
+    r: &runs::Model,
+    stop: &mut tokio::sync::watch::Receiver<bool>,
+) -> Result<()> {
+    let api_token = open_variables(s, r)?.api_token;
+    let mut targets = vec![r.host_id];
+    if let Some(snapshot) = crate::pipelines::actions::snapshot(&r.definition) {
+        targets.extend(snapshot.jobs.iter().map(|job| job.host_id));
+    }
+    let mut machines = Vec::new();
+    targets.sort_unstable();
+    targets.dedup();
+    for host in targets {
+        if crate::members::ownership::is_machine(&s.db, host).await? {
+            machines.push(host);
+        }
+    }
+    let machine = !machines.is_empty();
+    let check = || async {
+        for host in &machines {
+            crate::members::ownership::require_machine_share(&s.db, *host, r.workspace_id).await?;
+        }
+        if r.triggered_by == 0 {
+            return Ok(());
+        }
+        let scope = Scope::for_actor(s, r.workspace_id.into(), r.triggered_by.into()).await?;
+        scope.require("pipelines.run")?;
+        access::require_pipeline(&s.db, &scope, r.pipeline_id.into(), Operation::Run).await?;
+        Ok::<(), ApiError>(())
+    };
+    let recheck = machine;
+    if machine && (api_token || (recheck && check().await.is_err())) {
+        return finish(s, r.id, "cancelled").await;
+    }
+    tokio::select! {
+        result = crate::members::ownership::with_token_origin(api_token, execute(s, r, stop)) => result,
+        _ = crate::members::ownership::wait_for_revocation(check), if recheck => finish(s, r.id, "cancelled").await,
+    }
 }
 pub(crate) fn quote(v: &str) -> String {
     format!("'{}'", v.replace('\'', "'\\''"))

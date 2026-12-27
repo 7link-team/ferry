@@ -528,3 +528,32 @@ async fn resource_policy_default_ignores_preserved_workspace_pipeline_ceiling() 
         .unwrap();
     assert_eq!(legacy.value, 1);
 }
+
+#[tokio::test]
+async fn a_corrupt_snapshot_finishes_an_ordinary_run_as_failed() {
+    let (_dir, s) = crate::agents::tests::setup().await;
+    let mut row = run(7001);
+    row.workspace_id = 1;
+    row.state = "running".into();
+    row.definition = json!({
+        "engine": "github-actions",
+        "document": {"engine": "github-actions", "workflow": ""},
+        "jobs": [],
+    })
+    .to_string();
+    row.variable_snapshot = Some("damaged snapshot".into());
+    assert!(crate::pipelines::actions::snapshot(&row.definition).is_some());
+    runs::Entity::insert(row.clone().into_active_model())
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let (_stop, mut stopped) = tokio::sync::watch::channel(false);
+    dispatch(&s, row, &mut stopped).await.unwrap();
+    let stored = runs::Entity::find_by_id(7001)
+        .one(&s.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.state, "failed");
+    assert!(stored.finished_at > 0);
+}

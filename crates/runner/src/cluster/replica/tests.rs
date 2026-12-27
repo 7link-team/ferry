@@ -25,6 +25,8 @@ pub(super) fn members(ids: &[&str]) -> Members {
                 MemberRole::Server
             },
             serial: String::new(),
+            public_key: String::new(),
+            host_id: None,
             online: false,
             paths: vec![],
         })

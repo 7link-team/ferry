@@ -535,7 +535,9 @@ async fn dirty(s: &AppState, tx: &impl ConnectionTrait, source: i64, workspace: 
         // the back of the queue. A completed job starts a fresh enqueue age.
         if row.generation <= row.completed_generation {
             row.updated_at = db::now();
+            row.api_token_origin = 0;
         }
+        row.api_token_origin |= i64::from(crate::members::ownership::via_token());
         row.generation += 1;
         row.retry_at = 0;
         if row.state != "running" {
@@ -551,6 +553,7 @@ async fn dirty(s: &AppState, tx: &impl ConnectionTrait, source: i64, workspace: 
                 id: source,
                 workspace_id: workspace,
                 generation: 1,
+                api_token_origin: i64::from(crate::members::ownership::via_token()),
                 completed_generation: 0,
                 state: "queued".into(),
                 cursor: String::new(),

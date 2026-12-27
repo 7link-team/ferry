@@ -143,6 +143,10 @@ pub(super) async fn run_with_cluster(
             _ = stopped.wait_for(|value| *value) => break,
             result = hold(&cfg, &cluster, &control_url, &mut sessions, &mut forwards) => result,
         };
+        if cluster.is_node() {
+            sessions.abort_all();
+            forwards.abort_all();
+        }
         // A connection that worked for a while and then broke (e.g. TLS cut by
         // the network) is a fresh incident: start the schedule again.
         if connected_at.elapsed() >= HEALTHY_CONNECTION {
@@ -236,11 +240,17 @@ async fn hold_sampled(
     sample: fn() -> wire::Report,
     sampler_slot: &'static tokio::sync::Semaphore,
 ) -> anyhow::Result<()> {
+    let shared_host = cluster.shared_host();
+    anyhow::ensure!(
+        !cluster.is_node() || shared_host.is_some(),
+        "cluster machine is not shared"
+    );
     let mut socket = dial(control_url).await?;
     let installation = crate::agent::worktree::connection_installation(&cfg.state_dir);
     let protected = installation.is_some();
     let (hostname, os, arch) = facts();
-    let stored = Enrolment::load(&cfg.state_dir);
+    let stored = Enrolment::load(&cfg.state_dir)
+        .filter(|stored| shared_host.as_ref().is_none_or(|id| id == &stored.host_id));
     // A stored key wins over a token: re-running the install command on an
     // already-enrolled host must not burn a second token.
     let auth = match (&stored, &cfg.token) {
@@ -355,9 +365,18 @@ async fn hold_sampled(
     // the socket still looks open — the other half of the heartbeat.
     let silence = Duration::from_secs(heartbeat_seconds.max(5).saturating_mul(3));
     let mut last_incoming = tokio::time::Instant::now();
-
     loop {
+        let check_share_at = if cluster.is_node() {
+            let (host, expiry) = cluster
+                .share_grant()
+                .context("cluster machine share expired")?;
+            anyhow::ensure!(host == host_id, "cluster machine share expired");
+            Some(expiry.min(tokio::time::Instant::now() + Duration::from_secs(1)))
+        } else {
+            None
+        };
         tokio::select! {
+            _ = async { tokio::time::sleep_until(check_share_at.unwrap()).await }, if check_share_at.is_some() => {},
             _ = tokio::time::sleep_until(last_incoming + silence) => {
                 anyhow::bail!("control connection silence exceeded {}s", silence.as_secs());
             },
@@ -386,6 +405,9 @@ async fn hold_sampled(
                             }
                         }
                         wire::Control::OpenSession { session: id, kind, resource_policy } => {
+                            anyhow::ensure!(!cluster.is_node() ||
+                                cluster.shared_host().as_deref() == Some(host_id.as_str()),
+                                "cluster machine share expired");
                             if kind == wire::SessionKind::AgentWorktree && (!protected || resource_policy.is_none()) {
                                 send(&mut socket,&wire::Report::SessionFailed{session:id,error:"unsupported".into(),message:None}).await?;
                                 continue;

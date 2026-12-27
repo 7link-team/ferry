@@ -115,6 +115,8 @@ fn members(ids: impl IntoIterator<Item = u64>) -> Members {
                     MemberRole::Server
                 },
                 serial: String::new(),
+                public_key: String::new(),
+                host_id: None,
                 online: false,
                 paths: vec![],
             })

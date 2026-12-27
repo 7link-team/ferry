@@ -483,7 +483,7 @@ function Workspace({ identity, reload, onSignedOut, conversationSessions }: { id
           {!canVisit(item) ? <p role="alert">{commonText("shell.forbidden")}</p> : nodeCatalogPending ? nodeCatalogFeedback : route.mode === "list" ? (
             item.resource === "dashboard" ? <Dashboard key={current.id} workspace={current.id} /> :
             item.resource === "notification-inbox" || item.resource === "notification-push-deliveries" ?
-              <NotificationCenter key={`${current.id}/${item.resource}`} workspace={current.id} inbox={item.resource === "notification-inbox"} permissions={permissions} /> :
+              <NotificationCenter key={`${current.id}/${item.resource}`} workspace={current.id} inbox={item.resource === "notification-inbox"} permissions={permissions} machineAlerts={identity.cluster_machine_alerts} /> :
             item.resource === "okr-objectives" ? <GoalsPage key={current.id} workspace={current.id} permissions={permissions} me={identity?.user.id ?? "0"}
               renderTable={(config, refreshKey) => <ResourceTable config={config} workspace={current.id} permissions={permissions} refreshKey={refreshKey} />} /> :
             item.resource === "work-items" ? <CollaborationPage

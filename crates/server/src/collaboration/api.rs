@@ -1089,6 +1089,7 @@ pub async fn create(
             assignee_id: f.assignee_id,
             start_date: f.start_date,
             due_date: f.due_date,
+            api_token_origin: i64::from(crate::members::ownership::via_token()),
             estimate_minutes: f.estimate_minutes,
             blocked_reason: f.blocked_reason,
             conversation_id: 0,
@@ -1266,6 +1267,9 @@ pub async fn update(
     next.assignee_id = after.assignee_id;
     next.start_date = after.start_date.clone();
     next.due_date = after.due_date.clone();
+    if next.due_date != row.due_date {
+        next.api_token_origin = i64::from(crate::members::ownership::via_token());
+    }
     next.estimate_minutes = after.estimate_minutes;
     next.blocked_reason = after.blocked_reason.clone();
     next.iteration_id = after.iteration_id;

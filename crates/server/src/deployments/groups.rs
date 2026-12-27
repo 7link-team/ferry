@@ -542,6 +542,13 @@ pub(super) async fn enqueue(
         ));
     }
     for (position, (host, artifact)) in plans.into_iter().enumerate() {
+        crate::members::ownership::deployment_target(
+            conn,
+            host,
+            app.workspace_id.into(),
+            &artifact,
+        )
+        .await?;
         hosts::Entity::find_by_id(i64::from(host))
             .filter(hosts::Column::WorkspaceId.eq(app.workspace_id))
             .one(conn)

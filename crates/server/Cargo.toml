@@ -100,4 +100,5 @@ rustix = { version = "1", features = ["time"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_System_SystemInformation", "Win32_Security", "Win32_System_JobObjects", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite = "0.30"

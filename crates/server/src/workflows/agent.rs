@@ -587,7 +587,10 @@ impl Session<'_> {
                         } else if !allows(self.policy.agent_turn_output_bytes, self.received) {
                             fail!(ApiError::localized(StatusCode::PAYLOAD_TOO_LARGE, Message::new("workflow.agentOutputLimit")));
                         } else if failure.is_none() {
-                            tasks.spawn(platform_call(self.s.clone(), self.run.clone(), self.agent, request_id, name, arguments));
+                            tasks.spawn(crate::members::ownership::with_token_origin(
+                                crate::members::ownership::via_token(),
+                                platform_call(self.s.clone(), self.run.clone(), self.agent, request_id, name, arguments),
+                            ));
                         }
                         continue;
                     }

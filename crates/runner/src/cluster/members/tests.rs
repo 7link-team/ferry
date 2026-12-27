@@ -70,6 +70,8 @@ impl Lab {
             place: node.arguments.place(),
             role,
             serial: node.certificates.serial.clone(),
+            public_key: node.certificates.public_key().unwrap(),
+            host_id: None,
             online: true,
             paths: vec![],
         });
@@ -180,6 +182,35 @@ async fn a_removed_member_loses_what_it_has_and_gets_nothing_new() {
 }
 
 #[tokio::test]
+async fn an_offline_renewal_works_until_the_member_is_removed() {
+    let mut lab = Lab::new(2).await;
+    let kept = lab.hosts.pop().unwrap();
+    let serial = kept.store.get().certificates.serial;
+    kept.store.renew_alone(None).unwrap();
+    assert_ne!(kept.store.get().certificates.serial, serial);
+    let mut live = kept.peers.dial(Purpose::Database).await.unwrap();
+    assert!(echo(&mut live).await);
+    lab.announce(|members| {
+        let removed = members.active.pop().unwrap();
+        members.removed.insert(removed.id, removed.public_key);
+        members.denied.push(serial);
+    });
+    let end = tokio::time::timeout(Duration::from_secs(5), live.read(&mut [0; 1]))
+        .await
+        .unwrap();
+    assert!(matches!(end, Ok(0) | Err(_)));
+    let mut again = kept.peers.dial(Purpose::Database).await.unwrap();
+    assert!(!echo(&mut again).await);
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        look_around(kept.store.clone(), kept.peers, None),
+    )
+    .await
+    .unwrap();
+    assert!(kept.store.get().removed);
+}
+
+#[tokio::test]
 async fn a_stopped_certificate_is_refused_even_for_a_member() {
     let mut lab = Lab::new(2).await;
     let serial = lab.hosts[1].store.get().certificates.serial;
@@ -265,7 +296,8 @@ struct Answers {
 
 async fn server(authority: Authority, answers: Arc<Mutex<Answers>>) -> SocketAddr {
     let note = answers.clone();
-    let sync = move |Json(report): Json<Sync>| async move {
+    let sync = move |Json(proof): Json<ferry_protocol::cluster::members::SignedCall>| async move {
+        let report: Sync = serde_json::from_str(&proof.payload.0).unwrap();
         let mut answers = note.lock().unwrap();
         answers
             .calls
@@ -291,7 +323,8 @@ async fn server(authority: Authority, answers: Arc<Mutex<Answers>>) -> SocketAdd
         })
     };
     let note = answers;
-    let renew = move |Json(body): Json<Renew>| async move {
+    let renew = move |Json(proof): Json<ferry_protocol::cluster::members::SignedCall>| async move {
+        let body: Renew = serde_json::from_str(&proof.payload.0).unwrap();
         note.lock()
             .unwrap()
             .calls

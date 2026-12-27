@@ -14,6 +14,23 @@ pub(crate) enum Outcome {
 /// Sets a new password for `email`, signs out every session and records the
 /// change as a system action.
 pub(crate) async fn reset_password(s: &AppState, email: &str, new: &str) -> Result<Outcome> {
+    reset(s, email, new, false).await
+}
+
+pub(crate) async fn recover_administrator(s: &AppState, email: &str, new: &str) -> Result<Outcome> {
+    let status = std::fs::read_to_string("/proc/self/status")?;
+    if !status
+        .lines()
+        .find_map(|line| line.strip_prefix("Uid:"))
+        .and_then(|ids| ids.split_whitespace().nth(1))
+        .is_some_and(|uid| uid == "0")
+    {
+        return Err(crate::error::ApiError::forbidden());
+    }
+    reset(s, email, new, true).await
+}
+
+async fn reset(s: &AppState, email: &str, new: &str, recover: bool) -> Result<Outcome> {
     let email = auth::email(email)?;
     auth::password(new)?;
     let tx = crate::notifications::devices::begin_change(&s.db).await?;
@@ -25,6 +42,9 @@ pub(crate) async fn reset_password(s: &AppState, email: &str, new: &str) -> Resu
     else {
         return Ok(Outcome::NoSuchUser);
     };
+    if recover && (user.is_superadmin == 0 || user.active == 0) {
+        return Ok(Outcome::NoSuchUser);
+    }
     let id = Id::from(user.id);
     password::ensure_not_reused(&tx, id, new).await?;
     users::Entity::update_many()
@@ -35,17 +55,32 @@ pub(crate) async fn reset_password(s: &AppState, email: &str, new: &str) -> Resu
         .exec(&tx)
         .await?;
     password::remember(s, &tx, id, &user.password_hash, Id::from(0)).await?;
+    if recover {
+        crate::entities::user_otp::Entity::delete_by_id(user.id)
+            .exec(&tx)
+            .await?;
+    }
     let revoked = sessions::revoke_all(&tx, id, None).await?;
     let tokens_revoked = super::api_tokens::revoke_all(&tx, id, Id::from(0)).await?;
+    let mut details = serde_json::json!({"via": "cli", "sessions_revoked": revoked, "tokens_revoked": tokens_revoked});
+    let (name, action) = if recover {
+        details["second_factor_reset"] = serde_json::json!(true);
+        (
+            format!("{} (local root)", crate::worker::hostname()),
+            "admin.recover_administrator",
+        )
+    } else {
+        (String::new(), "admin.reset_password")
+    };
     crate::hosts::activity_record(
         s,
         &tx,
         Id::from(0),
-        (Id::from(0), ""),
-        "admin.reset_password",
+        (Id::from(0), &name),
+        action,
         "users",
         id,
-        serde_json::json!({"via": "cli", "sessions_revoked": revoked, "tokens_revoked": tokens_revoked}),
+        details,
     )
     .await?;
     tx.commit().await?;
@@ -58,6 +93,66 @@ mod tests {
     use crate::entities::{activity, sessions, users};
     use crate::snowflake::Id;
     use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+
+    #[tokio::test]
+    async fn recovery_resets_password_second_factor_and_sessions() {
+        use crate::entities::user_otp;
+        use sea_orm::{Set, sea_query::Expr};
+        let (_dir, s) = crate::agents::tests::setup().await;
+        users::Entity::update_many()
+            .col_expr(users::Column::IsSuperadmin, Expr::value(1_i64))
+            .filter(users::Column::Id.eq(1))
+            .exec(&s.db)
+            .await
+            .unwrap();
+        user_otp::Entity::insert(user_otp::ActiveModel {
+            user_id: Set(1),
+            payload: Set("existing-factor".into()),
+            created_at: Set(0),
+            created_by: Set(1),
+            updated_at: Set(0),
+            updated_by: Set(1),
+        })
+        .exec(&s.db)
+        .await
+        .unwrap();
+        for _ in 0..2 {
+            auth::start_session(&s, &Id::from(1), &s.db).await.unwrap();
+        }
+        let new = "local-recovery-password-2";
+        assert_eq!(
+            reset(&s, "user1@example.invalid", new, true).await.unwrap(),
+            Outcome::Reset
+        );
+        let user = users::Entity::find_by_id(1)
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(auth::verify(new, &user.password_hash));
+        assert!(
+            user_otp::Entity::find_by_id(1)
+                .one(&s.db)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            sessions::Entity::find()
+                .filter(sessions::Column::UserId.eq(1))
+                .one(&s.db)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let audit = activity::Entity::find()
+            .filter(activity::Column::Action.eq("admin.recover_administrator"))
+            .one(&s.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(audit.resource_id, 1);
+    }
 
     #[tokio::test]
     async fn admin_reset_password() {

@@ -238,6 +238,8 @@ enum AdminCommand {
     },
     /// 重置账号密码：新密码从标准输入读取一行，并使该账号所有会话失效。
     ResetPassword { email: String },
+    /// 重置管理员的密码和二次验证，并退出全部会话。
+    RecoverAdministrator { email: String },
     /// 只升级数据库然后退出，供集群在启动副本前执行。
     Migrate {
         /// 仅 MySQL：接管由指定进程留下的未完成升级。
@@ -310,16 +312,13 @@ async fn main() -> anyhow::Result<()> {
         cfg.setup_token_file.take(),
         cfg.host_token_file.as_deref(),
         cfg.host_name.take(),
+        std::env::var_os("FERRY_LOCAL_OPERATOR_TOKEN_FILE")
+            .as_deref()
+            .map(std::path::Path::new),
+        cfg.cluster_member
+            .as_deref()
+            .is_some_and(|id| !id.is_empty()),
     )?;
-    // Every server of a cluster answers the node programs, not just the first:
-    // the database may be anywhere.
-    if cfg
-        .cluster_member
-        .as_deref()
-        .is_some_and(|id| !id.is_empty())
-    {
-        members::configure();
-    }
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -1046,7 +1045,7 @@ async fn connect(cfg: &Config) -> anyhow::Result<sea_orm::DatabaseConnection> {
 /// Operator commands share the database and master key with the server but
 /// start no HTTP listener or background work, so they run beside it.
 async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
-    let email = match command {
+    let (email, recover) = match command {
         AdminCommand::Backup {
             target,
             control,
@@ -1116,7 +1115,8 @@ async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
             println!("{}", manifest.report());
             return Ok(());
         }
-        AdminCommand::ResetPassword { email } => email,
+        AdminCommand::ResetPassword { email } => (email, false),
+        AdminCommand::RecoverAdministrator { email } => (email, true),
         AdminCommand::Migrate {
             take_over,
             confirm_stopped,
@@ -1192,10 +1192,13 @@ async fn admin(cfg: &Config, command: AdminCommand) -> anyhow::Result<()> {
         ids: worker.generator.clone(),
     });
     let outcome = accounts::sessions::RESET
-        .scope(
-            (s.clone(), true),
-            accounts::admin_cli::reset_password(&s, &email, &password),
-        )
+        .scope((s.clone(), true), async {
+            if recover {
+                accounts::admin_cli::recover_administrator(&s, &email, &password).await
+            } else {
+                accounts::admin_cli::reset_password(&s, &email, &password).await
+            }
+        })
         .await;
     worker.release(&db).await?;
     match outcome.map_err(|error| anyhow::anyhow!("{}", error.1))? {
@@ -1347,6 +1350,13 @@ pub async fn channel_open(
     s: &state::AppState,
     host: &hosts::remote::Host,
 ) -> error::Result<Box<dyn hosts::channel::HostChannel>> {
+    members::ownership::check_host(
+        &s.db,
+        host.id,
+        host.workspace_id,
+        members::ownership::via_token(),
+    )
+    .await?;
     let timezone = match hosts::channel::execution_timezone() {
         Some(frozen) => frozen,
         None => accounts::workspace::business_timezone(&s.db, host.workspace_id)
@@ -2129,7 +2139,9 @@ fn workspace_routes() -> Router<state::AppState> {
         .merge(workflows::integration::routes())
         .merge(collaboration::routes())
         .fallback(|| async { error::ApiError::missing() });
-    workspace_api
+    workspace_api.layer(axum::middleware::from_fn(
+        members::ownership::credential_context,
+    ))
 }
 
 #[cfg(test)]

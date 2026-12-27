@@ -594,6 +594,7 @@ async fn record(s: &AppStateInner, hole: i64, outcome: (&str, String), always: b
 /// Opens one forward session. The channel, and with it the Runner upgrade
 /// reservation, is dropped as soon as the session exists.
 async fn open(s: &AppState, target: &Target) -> Result<Socket, ApiError> {
+    crate::members::ownership::preview_destination(&s.db, &target.address, target.port).await?;
     if !target.address.is_empty() {
         let host = crate::entities::hosts::Entity::find_by_id(target.host)
             .one(&s.db)
@@ -790,12 +791,27 @@ async fn valid(s: &AppState, hole: i64, domain: &str) -> bool {
     }
 }
 
+async fn machine_preview_allowed(s: &AppState, row: &holes::Model) -> Result<(), ApiError> {
+    let scope = crate::accounts::workspace::Scope::for_actor(
+        s,
+        row.workspace_id.into(),
+        row.created_by.into(),
+    )
+    .await?;
+    scope.require(match row.source_kind.as_str() {
+        "pipeline" => "pipelines.run",
+        "workflow" => "workflows.run",
+        _ => "holes.create",
+    })?;
+    crate::members::ownership::require_machine_share(&s.db, row.host_id, row.workspace_id).await
+}
+
 async fn pump(
     s: AppState,
     hole: i64,
     mut socket: Socket,
     io: DuplexStream,
-    _held: Held,
+    held: Held,
     mut closing: watch::Receiver<bool>,
 ) {
     let (mut reader, mut writer) = tokio::io::split(io);
@@ -804,27 +820,51 @@ async fn pump(
         .map(|c| c.preview_domain)
         .unwrap_or_default();
     let mut buffer = vec![0u8; CHUNK];
+    let machine = match crate::members::ownership::is_machine(&s.db, held.host).await {
+        Ok(machine) => machine,
+        Err(_) => return,
+    };
     let mut check = tokio::time::interval_at(tokio::time::Instant::now() + REVALIDATE, REVALIDATE);
-    loop {
-        tokio::select! {
-            read = reader.read(&mut buffer) => match read {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    let frame = Frame::Binary(bytes::Bytes::copy_from_slice(&buffer[..n]));
-                    if socket.send(frame).await.is_err() { break }
-                }
-            },
-            frame = socket.recv() => match frame {
-                Some(Ok(Frame::Binary(bytes))) => {
-                    if writer.write_all(&bytes).await.is_err() { break }
-                }
-                Some(Ok(Frame::Ping(_) | Frame::Pong(_))) => {}
-                // Text after `ForwardReady` can only be `Failed`; close either way.
-                _ => break,
-            },
-            _ = closing.changed() => break,
-            _ = check.tick() => if !valid(&s, hole, &domain).await { break },
+    let revoked = crate::members::ownership::wait_for_revocation(|| async {
+        let row = holes::Entity::find_by_id(hole)
+            .one(&s.db)
+            .await?
+            .filter(|row| state(row, db::now()) == "active")
+            .ok_or_else(ApiError::missing)?;
+        machine_preview_allowed(&s, &row).await
+    });
+    let mut transfer_closing = closing.clone();
+    let transfer = async {
+        loop {
+            tokio::select! {
+                read = reader.read(&mut buffer) => match read {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let frame = Frame::Binary(bytes::Bytes::copy_from_slice(&buffer[..n]));
+                        if socket.send(frame).await.is_err() { break }
+                    }
+                },
+                frame = socket.recv() => match frame {
+                    Some(Ok(Frame::Binary(bytes))) => {
+                        if writer.write_all(&bytes).await.is_err() { break }
+                    }
+                    Some(Ok(Frame::Ping(_) | Frame::Pong(_))) => {}
+                    // Text after `ForwardReady` can only be `Failed`; close either way.
+                    _ => break,
+                },
+                _ = transfer_closing.changed(), if !machine => break,
+                _ = check.tick(), if !machine => if !valid(&s, hole, &domain).await { break },
+            }
         }
+    };
+    if machine {
+        tokio::select! {
+            _ = transfer => {}
+            _ = closing.changed() => return,
+            _ = revoked => return,
+        }
+    } else {
+        transfer.await;
     }
     let _ = writer.shutdown().await;
     let _ = socket.send(Frame::Close(None)).await;
@@ -976,6 +1016,11 @@ pub(super) async fn serve_entry(
     let Some(target) = Target::of(&row) else {
         return not_found();
     };
+    match crate::members::ownership::is_machine(&s.db, row.host_id).await {
+        Ok(true) if machine_preview_allowed(&s, &row).await.is_err() => return not_found(),
+        Err(_) => return not_found(),
+        _ => {}
+    }
     let cookies = Cookies::for_entry(&s, expected).await;
     if request.method() == Method::OPTIONS
         && request

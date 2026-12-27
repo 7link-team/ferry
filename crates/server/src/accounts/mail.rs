@@ -86,6 +86,26 @@ impl Configuration {
     pub fn available(&self) -> bool {
         self.enabled && self.verified_at.is_some()
     }
+
+    pub(crate) async fn send_machine_joined(
+        &self,
+        to: &str,
+        name: &str,
+        fingerprint: &str,
+        policy: &ferry_protocol::resources::ResourcePolicy,
+    ) -> Result<()> {
+        let subject = crate::i18n::message("mail.machineJoinedSubject");
+        let text = crate::i18n::render(
+            crate::i18n::current_locale(),
+            &crate::i18n::Message::new("mail.machineJoinedBody")
+                .with("name", name)
+                .with("fingerprint", fingerprint),
+        );
+        let body = include_str!("../../../../src/shared/mail/layout.html")
+            .replacen("{{title}}", &escape_html(&subject), 1)
+            .replacen("{{content}}", &plain_html(&text), 1);
+        self.send(to, subject, body, policy).await
+    }
     pub(super) fn tag(&self) -> &str {
         &self.tag
     }

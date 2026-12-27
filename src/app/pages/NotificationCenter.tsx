@@ -49,14 +49,50 @@ function PhonePages({ total, size }: { total: number; size: number }) {
   );
 }
 
+export function MachineJoinAlerts({ revision = 0, timezone = null, standalone = false }: {
+  revision?: number;
+  timezone?: string | null;
+  standalone?: boolean;
+}) {
+  type Join = { id: string; name: string; fingerprint: string; created_at: number };
+  const [joins, setJoins] = useState<Join[]>();
+  const [error, setError] = useState(false);
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    const request = new AbortController();
+    setError(false);
+    void api<{ items: Join[] }>("/platform/machine-join-alerts", { signal: request.signal })
+      .then(({ items }) => { if (!request.signal.aborted) setJoins(items); })
+      .catch(() => { if (!request.signal.aborted) setError(true); });
+    return () => request.abort();
+  }, [revision, attempt]);
+  if (error) return <Button onClick={() => retry(n => n + 1)}>{t("common.retry")}</Button>;
+  if (!joins) return standalone ? <p role="status">{t("common.loading")}</p> : null;
+  if (!joins.length) return standalone ? <p>{t("table.empty")}</p> : null;
+  return (
+    <section aria-label={t("cluster.machineJoined")} className={standalone ? "min-w-0" : "mb-3 max-h-48 overflow-y-auto rounded-xl border p-3"}>
+      <ul className="space-y-2">
+        {joins.map(join => (
+          <li key={join.id} className="break-all">
+            <p>{t("cluster.machineJoined")} ? {join.name}</p>
+            <p className="text-sm text-muted-foreground">{formatDate(join.created_at, timezone)} ? {join.fingerprint}</p>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 export function NotificationCenter({
   workspace,
   inbox,
   permissions,
+  machineAlerts,
 }: {
   workspace: string;
   inbox: boolean;
   permissions: Set<string>;
+  machineAlerts?: boolean;
 }) {
   const resource = inbox ? "notification-inbox" : "notification-push-deliveries";
   const timezone = useWorkspaceTimezone();
@@ -345,6 +381,7 @@ export function NotificationCenter({
         {!detail && feedback}
         {countError && <Button onClick={count}>{t("common.retry")}</Button>}
         {loading && !detail && <span role="status">{t("common.loading")}</span>}
+        {inbox && machineAlerts && <MachineJoinAlerts revision={revision} timezone={timezone} />}
         {inbox ? (
           <ResourceTable
             config={inboxConfig}

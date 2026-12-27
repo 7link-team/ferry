@@ -725,6 +725,9 @@ impl Cluster {
                     diagnostic(transport, "open", "ownership_changed");
                     return Err(unavailable());
                 }
+                let host_id = host.parse::<Id>().map_err(|_| ApiError::missing())?;
+                crate::members::ownership::check_host(&s.db, host_id, owner.workspace, false)
+                    .await?;
                 crate::hosts::runner::cluster_open(
                     &host,
                     &session,

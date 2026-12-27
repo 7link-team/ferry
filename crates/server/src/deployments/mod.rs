@@ -1632,6 +1632,13 @@ async fn trigger(
                     crate::i18n::Message::new("deployment.error.043"),
                 )
             })?;
+        crate::members::ownership::deployment_target(
+            &tx,
+            r.target_ref.into(),
+            scope.workspace_id,
+            &artifact,
+        )
+        .await?;
     }
     crate::pipelines::artifacts::freeze(s, &tx, scope.workspace_id, id, &artifact).await?;
     let variable_snapshot = seal_snapshot(&s.vault, r.workspace_id, i64::from(id), &files)?;
@@ -1673,6 +1680,7 @@ async fn trigger(
             number: current.revision_number,
             action: action.into(),
             source_revision: source,
+            api_token_origin: i64::from(crate::members::ownership::via_token()),
             manifest,
             rendered,
             artifact,
@@ -1801,6 +1809,68 @@ async fn finish(s: &AppState, rev: &revisions::Model, state: &str, output: &str)
     tx.commit().await?;
     Ok(())
 }
+pub(crate) async fn cancel_queued_for_machine(
+    conn: &impl sea_orm::ConnectionTrait,
+    workspace: i64,
+    host: i64,
+) -> Result<()> {
+    use crate::entities::deployment_revision_targets as targets;
+    use sea_orm::Condition;
+    let direct = apps::Entity::find()
+        .select_only()
+        .column(apps::Column::Id)
+        .filter(apps::Column::WorkspaceId.eq(workspace))
+        .filter(apps::Column::TargetKind.eq("host"))
+        .filter(apps::Column::TargetRef.eq(host));
+    let grouped = targets::Entity::find()
+        .select_only()
+        .column(targets::Column::RevisionId)
+        .filter(targets::Column::WorkspaceId.eq(workspace))
+        .filter(targets::Column::HostId.eq(host));
+    let queued = revisions::Entity::find()
+        .filter(revisions::Column::WorkspaceId.eq(workspace))
+        .filter(revisions::Column::State.eq("queued"))
+        .filter(
+            Condition::any()
+                .add(revisions::Column::DeploymentId.in_subquery(direct.into_query()))
+                .add(revisions::Column::Id.in_subquery(grouped.into_query())),
+        )
+        .all(conn)
+        .await?;
+    let now = db::now();
+    let output =
+        StoredText::from_message(Message::new("deployment.output.permissionRevoked")).stored();
+    for rev in queued {
+        if revisions::Entity::update_many()
+            .col_expr(revisions::Column::State, Expr::value("failed"))
+            .col_expr(revisions::Column::Output, Expr::value(&output))
+            .col_expr(revisions::Column::FinishedAt, Expr::value(now))
+            .col_expr(revisions::Column::UpdatedAt, Expr::value(now))
+            .filter(revisions::Column::Id.eq(rev.id))
+            .filter(revisions::Column::State.eq("queued"))
+            .exec(conn)
+            .await?
+            .rows_affected
+            == 1
+        {
+            groups::settle(conn, rev.id).await?;
+            apps::Entity::update_many()
+                .col_expr(apps::Column::State, Expr::value("failed"))
+                .col_expr(apps::Column::UpdatedAt, Expr::value(now))
+                .col_expr(
+                    apps::Column::Version,
+                    Expr::col(apps::Column::Version).add(1),
+                )
+                .filter(apps::Column::Id.eq(rev.deployment_id))
+                .filter(apps::Column::WorkspaceId.eq(workspace))
+                .filter(apps::Column::State.eq("queued"))
+                .exec(conn)
+                .await?;
+        }
+    }
+    Ok(())
+}
+
 /// Running revisions whose owner is gone need review; queued ones wait for any
 /// node to claim them. An uncertain remote mutation is never replayed.
 pub(crate) async fn recover_orphans(
@@ -1926,7 +1996,7 @@ pub(crate) async fn dispatch(
         .exec(&s.db)
         .await?;
     let outcome = tokio::select! {
-        v=execute(s,&rev)=>v,
+        v=crate::members::ownership::with_token_origin(rev.api_token_origin != 0, execute(s,&rev))=>v,
         _=stop.changed()=>Err(ApiError::localized(axum::http::StatusCode::BAD_REQUEST, crate::i18n::Message::new("deployment.error.047"))),
     };
     match outcome {
@@ -1993,6 +2063,40 @@ async fn execute_inner(
     execute_host(s, rev, protected, &r).await
 }
 async fn execute_host(
+    s: &AppState,
+    rev: &revisions::Model,
+    protected: bool,
+    r: &apps::Model,
+) -> Result<(bool, String)> {
+    crate::members::ownership::deployment_target(
+        &s.db,
+        r.target_ref.into(),
+        r.workspace_id.into(),
+        &rev.artifact,
+    )
+    .await?;
+    let work = execute_on_host(s, rev, protected, r);
+    if !crate::members::ownership::is_machine(&s.db, r.target_ref).await? {
+        return work.await;
+    }
+    let check = || async {
+        crate::members::ownership::require_machine_share(&s.db, r.target_ref, r.workspace_id)
+            .await?;
+        let scope = Scope::for_actor(s, r.workspace_id.into(), rev.triggered_by.into()).await?;
+        scope.require(if rev.action == "rollback" {
+            "deployments.rollback"
+        } else {
+            "deployments.apply"
+        })
+    };
+    check().await?;
+    tokio::select! {
+        result = work => result,
+        _ = crate::members::ownership::wait_for_revocation(check) => Err(ApiError::forbidden()),
+    }
+}
+
+async fn execute_on_host(
     s: &AppState,
     rev: &revisions::Model,
     protected: bool,
@@ -2386,6 +2490,7 @@ pub(crate) mod variable_snapshot_tests {
     }
     pub(crate) fn revision() -> revisions::Model {
         revisions::Model {
+            api_token_origin: 0,
             node: 0,
             node_boot: String::new(),
             id: 10,

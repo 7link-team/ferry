@@ -445,12 +445,15 @@ pub(crate) struct NewHole {
 /// The one place a preview row is created: the host must be a runner host in
 /// the caller's workspace, and only a hash and a sealed copy of the token are kept.
 async fn prepare_row(s: &AppState, scope: &Scope, new: NewHole) -> Result<holes::Model> {
-    hosts::Entity::find_by_id(i64::from(new.host_id))
+    let host = hosts::Entity::find_by_id(i64::from(new.host_id))
         .filter(hosts::Column::WorkspaceId.eq(scope.workspace_id))
         .filter(hosts::Column::Connection.eq("runner"))
         .one(&s.db)
         .await?
         .ok_or_else(invalid)?;
+    crate::members::ownership::usable(&s.db, &host, scope.workspace_id).await?;
+    crate::members::ownership::preview_destination(&s.db, &new.target_host, new.target_port as u16)
+        .await?;
     let id = s.next_id()?;
     let now = db::now();
     let token = crate::hosts::runner::secret();

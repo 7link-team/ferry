@@ -111,10 +111,10 @@ enum Command {
         #[arg(long)]
         first: String,
     },
-    /// Create a token with which one more host can join.
+    /// Create a one-hour token with which one more host can join.
     Token {
-        /// How long it can be used.
-        #[arg(long, default_value_t = 24 * 60, value_parser = clap::value_parser!(u32).range(1..=7 * 24 * 60))]
+        /// Token lifetime in minutes. Only 60 is accepted.
+        #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(60..=60))]
         minutes: u32,
     },
     /// Take a member out of the cluster: its connections end at once and its

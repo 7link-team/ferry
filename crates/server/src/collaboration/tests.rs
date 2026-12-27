@@ -708,6 +708,7 @@ pub(crate) async fn insert_turn(
             native_session_id: String::new(),
             candidate_session: String::new(),
             error: String::new(),
+            api_token_origin: 0,
             usage: String::new(),
             decisions: "{}".into(),
             purpose: "message".into(),

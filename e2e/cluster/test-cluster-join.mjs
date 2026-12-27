@@ -111,12 +111,12 @@ class Machine {
     }, `${this.name} serves its own entry`, seconds);
   }
   /** One request to this machine's own web entry. */
-  send(method, path, body, cookies = '', type = 'application/json') {
+  send(method, path, body, cookies = '', type = 'application/json', headers = {}) {
     const data = body === undefined || Buffer.isBuffer(body) ? body : JSON.stringify(body);
     return new Promise((done, fail) => {
       const request = httpsRequest({
         host: at('public', this.n), port: this.port, ca, method, path, agent: false, timeout: 40000,
-        headers: { 'x-ferry-request': '1', cookie: cookies, ...(data ? { 'content-type': type, 'content-length': Buffer.byteLength(data) } : {}) },
+        headers: { 'x-ferry-request': '1', cookie: cookies, ...(data ? { 'content-type': type, 'content-length': Buffer.byteLength(data) } : {}), ...headers },
       }, response => {
         const chunks = [];
         response.on('data', part => chunks.push(part)).on('end', () => {
@@ -343,6 +343,11 @@ ENTRYPOINT ["/start.sh"]
   let { cookies } = await two.ok('POST', '/api/setup', { ...person, token: link.split('#setup=')[1] });
   const instances = await Promise.all([one, two, three].map(machine => machine.working()));
   assert.equal(new Set(instances).size, 3);
+  const joinAlerts = (await two.ok('GET', '/api/platform/machine-join-alerts', undefined, cookies)).json.items;
+  for (const machine of [two, three]) {
+    const alert = joinAlerts.find(item => item.name === machine.name);
+    assert(alert?.fingerprint, 'the platform inbox has a join alert with the machine fingerprint');
+  }
   for (const machine of [one, two, three]) {
     assert.match((await machine.ok('GET', '/')).text, /<!doctype html>/i);
     const env = machine.serverEnv();
@@ -354,8 +359,31 @@ ENTRYPOINT ["/start.sh"]
       assert.equal(env.some(pair => pair.startsWith(key)), machine === one);
     }
   }
+  const administrator = (await two.ok('GET', '/api/me', undefined, cookies)).json.user;
+  const userPath = '/api/platform/users/' + administrator.id;
+  const { version } = (await two.ok('GET', userPath, undefined, cookies)).json;
+  assert.equal((await two.send('DELETE', userPath, undefined, cookies)).status, 405);
+  assert.equal((await two.send('PATCH', userPath, {
+    version, active: true, is_superadmin: true, new_password: null,
+  }, cookies)).status, 422);
+  await login(two);
   const [secondReplica, thirdReplica] = await waitForReplicas(one, [two, three], 65);
   const workspace = (await three.ok('POST', '/api/workspaces', { name: 'First', slug: `first-${id}` }, cookies)).json.id;
+  const root = `/api/workspaces/${workspace}`;
+  assert.deepEqual((await three.ok('GET', `${root}/nodes`, undefined, cookies)).json.items, []);
+  const { items: machines } = (await two.ok('GET', '/api/platform/machines', undefined, cookies)).json;
+  assert.equal(machines.length, 3);
+  for (const machine of machines) {
+    assert.equal(machine.share, null);
+    assert.equal((await three.send('POST', `${root}/nodes/${machine.id}/commands`,
+      { command: 'hostname', timeout_seconds: 10 }, cookies)).status, 404);
+    const { proof } = (await two.ok('POST', '/api/platform/reauth', {
+      operation: 'share_machine', target_id: machine.id, password: person.password,
+    }, cookies)).json;
+    await three.ok('POST', `/api/platform/machines/${machine.id}/share`, {
+      workspace_id: workspace, confirm_name: machine.name,
+    }, cookies, 'application/json', { 'x-ferry-reauth': proof });
+  }
   const graph = { engine: 'ferry-graph', schema: 1, nodes: [{ id: 'start', name: 'Start', type: 'core.trigger.manual', type_version: 1, params: { input_schema: { type: 'object', properties: {} } }, position: [0, 0] }], connections: [] };
   const workflow = (await two.ok('POST', `/api/workspaces/${workspace}/workflows`, { name: 'Shared file', definition: JSON.stringify(graph) }, cookies)).json.id;
   const assets = `/api/workspaces/${workspace}/workflows/${workflow}/assets`;
@@ -376,7 +404,7 @@ ENTRYPOINT ["/start.sh"]
   const nodes = await until(async () => {
     const { items } = (await one.ok('GET', `/api/workspaces/${workspace}/nodes`, undefined, cookies)).json;
     return items.length === 3 && items.every(node => node.state === 'online') && items;
-  }, 'all three are hosts of the first workspace', 90);
+  }, 'all three explicitly shared machines are online', 90);
   const command = async (via, machine, session) => {
     const node = nodes.find(node => node.name === machine.name);
     const answer = await via.ok('POST', `/api/workspaces/${workspace}/nodes/${node.id}/commands`, { command: 'hostname', timeout_seconds: 20 }, session);
@@ -488,6 +516,10 @@ ENTRYPOINT ["/start.sh"]
   await two.ready();
   await until(() => login(two), 'the second is back', 60);
   const gone = one.status().node.members.find(member => member.name === two.name).id;
+  const replicationSlotCount = "select count(*) from pg_replication_slots where slot_name ~ '^r_[a-f0-9]{32}$'";
+  const replicationRoleCount = "select count(*) from pg_roles where rolname ~ '^r_[a-f0-9]{32}$'";
+  assert.equal(readDatabase(one, primaryDatabase, replicationSlotCount), '2');
+  assert.equal(readDatabase(one, primaryDatabase, replicationRoleCount), '2');
   assert.equal(one.ferry('remove', gone).status, 0);
   await until(() => {
     const { id, failover } = one.status().node;
@@ -500,8 +532,8 @@ ENTRYPOINT ["/start.sh"]
     const noReplica = machine => !machine.must('docker', 'ps', '-a', '--format', '{{.Names}}')
       .split('\n').some(name => replicaName.test(name) || name.startsWith('ferry-cluster-copy-'));
     return noReplica(two) && noReplica(three)
-      && readDatabase(one, primaryDatabase, "select count(*) from pg_replication_slots where slot_name ~ '^r_[a-f0-9]{32}$'") === '0'
-      && readDatabase(one, primaryDatabase, "select count(*) from pg_roles where rolname ~ '^r_[a-f0-9]{32}$'") === '0';
+      && readDatabase(one, primaryDatabase, replicationSlotCount) === '0'
+      && readDatabase(one, primaryDatabase, replicationRoleCount) === '0';
   }, 'removal leaves two members and retires both copies and their primary grants', 15);
   await login(three);
   assert.notEqual(one.ferry('remove', one.status().node.id).status, 0, 'not the one with the data');
@@ -516,8 +548,9 @@ ENTRYPOINT ["/start.sh"]
   three.start(three.args);
   await three.ready();
   assert(offline.stdout.includes(await three.shown()), 'the one that was printed');
-  await login(three);
-  passed('after a long absence the recovery file is enough');
+  cookies = await login(three);
+  await command(one, three, cookies);
+  passed('after a long absence the recovery file is enough to resume peer operations');
 
   two.stop();
   const left = two.ferry('leave');

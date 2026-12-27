@@ -27,7 +27,7 @@ import { InlineAlert } from "../shared/ui/inline-alert";
 
 type Step = "setup" | "sign-in" | "register" | "workspace";
 
-type SetupStatus = { required: boolean; has_users: boolean; registration_enabled: boolean; email_verification_required?:boolean; password_reset?: boolean };
+type SetupStatus = { required: boolean; has_users: boolean; registration_enabled: boolean; email_verification_required?:boolean; password_reset?: boolean; cluster_setup?: boolean };
 // Remove the local sidecar proof before any API request; never persist it.
 let desktopSetupToken = new URLSearchParams(location.hash.slice(1)).get("setup") ?? "";
 if (desktopSetupToken) history.replaceState(history.state, "", location.pathname + location.search);
@@ -45,6 +45,7 @@ export function Entry({ onReady, error: outerError, signedIn = false, initialize
   useEffect(()=>{setStepState(initialize || route.workspace === "_initialize" ? "setup" : signedIn ? "workspace" : route.workspace === "_register" ? "register" : "sign-in");},[route.workspace,signedIn,initialize]);
   const [setup, setSetup] = useState<SetupStatus>();
   const [token, setToken] = useState(desktopSetupToken);
+  const [runApplicationsHere, setRunApplicationsHere] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let live = true;
@@ -163,7 +164,10 @@ export function Entry({ onReady, error: outerError, signedIn = false, initialize
             void run(async () => {
               if (body.password !== body.confirm_password) throw new Error(commonText("auth.passwordMismatch"));
               try {
-                await api("/setup", { method: "POST", body: JSON.stringify({ email: body.email, name: body.name, password: body.password, token }) });
+                await api("/setup", { method: "POST", body: JSON.stringify({
+                  email: body.email, name: body.name, password: body.password, token,
+                  ...(setup.cluster_setup && { run_applications_here: runApplicationsHere }),
+                }) });
               } catch (cause) {
                 if (cause instanceof ApiError && cause.status === 409) {
                   const status = await api<SetupStatus>("/setup", { cache: "no-store" });
@@ -192,6 +196,17 @@ export function Entry({ onReady, error: outerError, signedIn = false, initialize
             <AutoField label={commonText("auth.email")} className="block space-y-1 text-sm"><Input name="email" type="email" required autoComplete="username" /></AutoField>
             <AutoField label={commonText("auth.password")} name="password" required help={commonText("auth.setupPasswordHelp")}><Input id="setup-password" name="password" type="password" required minLength={8} autoComplete="new-password" /></AutoField>
             <AutoField label={commonText("auth.confirmPassword")} className="block space-y-1 text-sm"><Input name="confirm_password" type="password" required minLength={8} autoComplete="new-password" /></AutoField>
+            {setup.cluster_setup && <div className="space-y-1">
+              <label className="flex min-h-11 items-center gap-3 text-sm">
+                <input type="checkbox" checked={runApplicationsHere}
+                  onChange={event => setRunApplicationsHere(event.target.checked)}
+                  aria-describedby="setup-machine-share-warning" />
+                {commonText("auth.setupMachineShare")}
+              </label>
+              <p id="setup-machine-share-warning" className="text-sm text-muted-foreground">
+                {commonText("auth.setupMachineShareWarning")}
+              </p>
+            </div>}
             <Button type="submit" className="w-full" disabled={busy}>{busy && <Loader2 className="animate-spin" />}{commonText("auth.initialize")}</Button>
             {signedIn ? <Button type="button" variant="link" className="w-full" disabled={busy} onClick={onReady}>{commonText("auth.deferSetup")}</Button>
               : setup.has_users && <Button type="button" variant="link" className="w-full" disabled={busy} onClick={() => { setStep("sign-in"); setError(""); }}>{commonText("auth.existingSignIn")}</Button>}
