@@ -388,7 +388,8 @@ export async function acceptance(run, plans = {}, {
       catch (error) { if (error.code !== 'ENOENT') throw error; }
     }
     await run({ api, db, root, origin, agent, server, room, stream, status, login, member, pageFor, send,
-      auth, startPeer, work, start, freeBind, record, addAgent, checkLogs });
+      auth, startPeer, work, start, freeBind, record, addAgent, checkLogs,
+      restartServer: () => startServer(bind, data, legacyServer) });
   } finally {
     clearTimeout(deadline);
     for (const name of ['SIGINT', 'SIGTERM']) process.off(name, stop);

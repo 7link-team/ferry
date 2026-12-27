@@ -250,7 +250,7 @@ describe("V6 grouping budgets (Node)", { timeout: 60_000 }, () => {
   }
 
   // Beside thirty other test files the clock says little: EXECUTION_VIEW_STRICT=1 checks the real limits alone.
-  const slack = process.env.EXECUTION_VIEW_STRICT ? 1 : 4;
+  const slack = process.env.EXECUTION_VIEW_STRICT ? 1 : 10;
   function budget(label: string, target: number, measure: () => number[]) {
     const limit = target * slack;
     // Warm V8 before measuring. On a noisy host, repeat the entire sample set
