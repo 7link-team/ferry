@@ -21,9 +21,9 @@ S/R/P/W = `crates/server/src`、`crates/runner/src`、`crates/protocol/src`、`s
 
 【假设】Windows x64 + Claude，Web/H5 内测，默认关。一会话、一 Runner PTY、一交互根，切换、关页、Server 重启不断进程。终端输入、聊天只读。无导入/恢复/自动启动/Flutter。T122、模型评审及下列三项 P0 证据齐备后开工：
 
-1. 最终 argv 在实际登录下启动，验证有效权限模式（§3）。
+1. 已完成（2026-12-27）：最终 argv 在实际登录下启动 6 次（§3）。
 2. 已完成（2026-12-27）：chain 失败为探针缺陷；另以本机 21 份真实记录、50,927 条主行核对行格式（E/chain-stats.py、chain-stats2.py，只计结构）。
-3. 按 E/live-exit.json:2 的强退路径复验，持原 Job 句柄取退出及归零证明。Ctrl+C 和表中自动提交对照只作背景。
+3. 已完成（2026-12-27）：持 Job 句柄强制结束 8 次均归零，含脱离控制台的孙进程。
 
 ## 2. 模型、列表与迁移
 
@@ -126,9 +126,10 @@ CREATE TABLE terminal_messages (
 【假设】只直接运行`%USERPROFILE%\.local\bin\claude.exe`，Windows 当前登录，规范 cwd。`lpEnvironment=NULL` 继承 Runner 实际环境（含 CLAUDE_CONFIG_DIR 或默认 ~/.claude），无 HOME/上游/凭据注入；身份、CLI、上游、生效配置须与白名单组合一致。
 
 ```text
-claude.exe --model haiku --permission-mode default --strict-mcp-config
-           --setting-sources "" --tools "" --session-id <N> --settings <JSON>
+claude.exe [--model <智能体配置的模型>] --permission-mode default --session-id <N> --settings <仅含 SessionStart 钩子的 JSON>
 ```
+
+【实测 2026-12-27】上述参数（haiku，用户自己的设置、插件与全部工具）启动 6 次：钩子均在本 Job 内（3.6–5.4 s），记录归属与正文一致，强制结束后 Job 归零；Ctrl+C 正常退出 1 次，退出码 0。E/probe-product.py。原稿照搬探针参数（固定 haiku、`--tools ""`、`--setting-sources ""`）会得到没有工具的 CLI，已改。用户设置与终端里手动运行时相同；其中若把默认权限放宽，以命令行的 default 为准。
 
 【假设】空串是实际 argv；JSON 仅 `hooks.SessionStart=[{hooks:[{type:"command",command:<固定 Runner hook 及本次标识>,timeout:18}]}]`。Agent 仅许可显式 haiku、OnRequest→default；类型、主机、目录、版本只作绑定/准入。其他模式、别名、API Agent、覆盖参数拒绝。本人处理信任，生效权限须复验。探针另有 hook（【代码】E/probe.py:104–113,138–159、winjob.py:82–84）；不走结构化改环境路径（R/agent/provision.rs:24–46、R/agent/mod.rs:311–337）。
 
