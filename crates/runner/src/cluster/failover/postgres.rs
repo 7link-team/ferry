@@ -256,8 +256,11 @@ pub(in crate::cluster) async fn restore(
 }
 
 pub(in crate::cluster) async fn protect(peers: &Arc<Peers>) -> anyhow::Result<()> {
-    let store = peers.store();
     let status = confirmed(peers).await?;
+    request_protection(peers.store(), &status).await
+}
+
+pub(super) async fn request_protection(store: &Store, status: &Status) -> anyhow::Result<()> {
     if status.record.protected {
         return Ok(());
     }
@@ -283,10 +286,18 @@ pub(in crate::cluster) async fn protect(peers: &Arc<Peers>) -> anyhow::Result<()
         crate::cluster::i18n::text("runner.switchInProgress")
     );
     let (send, answer) = tokio::sync::oneshot::channel();
-    *pending = Some(send);
+    *pending = Some(ProtectionRequest {
+        epoch: status.record.epoch,
+        result: send,
+    });
     store.protect_wake.notify_one();
     drop(pending);
     answer.await?
+}
+
+pub(in crate::cluster) struct ProtectionRequest {
+    epoch: u64,
+    result: tokio::sync::oneshot::Sender<anyhow::Result<()>>,
 }
 
 pub(in crate::cluster) struct PlannedSwitch {
@@ -635,13 +646,11 @@ impl Actuator {
                 return Ok(());
             }
             let request = store.protect.lock().await.take();
-            if request.is_some() || store.get().protection_intent {
-                let answer = self.activate_protection(status).await;
-                if let Some(request) = request {
-                    let _ = request.send(answer);
-                } else {
-                    answer?;
-                }
+            if let Some(request) = request.filter(|request| !request.result.is_closed()) {
+                let answer = self.requested_protection(status, &request).await;
+                let _ = request.result.send(answer);
+            } else if store.get().protection_intent {
+                self.activate_protection(status).await?;
             }
             return Ok(());
         }
@@ -946,6 +955,25 @@ impl Actuator {
                 replica_id,
             })
             .collect()
+    }
+
+    async fn requested_protection(
+        &self,
+        status: &Status,
+        request: &ProtectionRequest,
+    ) -> anyhow::Result<()> {
+        let _maintenance = upgrade::ordinary_action(&self.store().dir).await?;
+        ensure!(
+            status.record.maintenance.is_none(),
+            "{}",
+            upgrade::message("upgradeBusy")
+        );
+        ensure!(
+            status.record.epoch == request.epoch && !request.result.is_closed(),
+            "{}",
+            crate::cluster::i18n::text("runner.switchInProgress")
+        );
+        self.activate_protection(status).await
     }
 
     async fn activate_protection(&self, status: &Status) -> anyhow::Result<()> {

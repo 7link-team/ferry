@@ -71,7 +71,7 @@ function parseRoute(pathname: string, search: string): Route {
     .split("/");
   if (workspace === "_platform") {
     const mode = item === "new" ? "new" : item ? (third === "edit" ? "edit" : "view") : "list";
-    return { workspace, group: "platform", item: ["users", "workspaces", "settings", "server-nodes", "monitor", "marketplace-sources", "notification-inbox"].includes(group) ? group : "workspaces",
+    return { workspace, group: "platform", item: ["ferry-system", "ferry-system-machines", "ferry-system-backups", "users", "workspaces", "settings", "server-nodes", "monitor", "marketplace-sources", "notification-inbox"].includes(group) ? group : "workspaces",
       mode, ...(mode === "view" || mode === "edit" ? { id: item } : {}) };
   }
   if (group === "workflow" && item === "credentials") return {workspace,group:"ops",item:"ai-models",mode:third === "new" ? "new" : "list"};

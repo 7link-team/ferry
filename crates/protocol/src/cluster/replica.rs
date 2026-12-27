@@ -20,6 +20,8 @@ pub enum Request {
         backup: bool,
     },
     Report {
+        #[serde(default)]
+        epoch: u64,
         progress: Progress,
         #[serde(default)]
         streaming: bool,
@@ -34,7 +36,7 @@ pub enum Reply {
     Prepared(Secret),
     Discarded,
     Streaming,
-    Status(Vec<Status>),
+    Status { epoch: u64, copies: Vec<Status> },
     Refused(String),
 }
 
@@ -49,7 +51,7 @@ pub struct Primary {
     pub lag_seconds: Option<f64>,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Progress {
     #[default]
@@ -62,7 +64,7 @@ pub enum Progress {
     },
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Status {
     pub member: String,
     pub host: String,

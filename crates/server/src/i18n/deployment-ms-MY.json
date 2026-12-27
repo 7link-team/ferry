@@ -1,4 +1,5 @@
 {
+  "deployment.clusterBackupPrimaryChanged": "Pangkalan data utama telah berubah. Hantar permintaan sandaran baharu.",
   "deployment.upgradeCatalog": "Gagal mengesahkan keluaran kluster.",
   "deployment.upgradeCatalogSize": "Respons keluaran kluster terlalu besar.",
   "deployment.clusterRemovalFilesPending": "Tunggu sehingga dua salinan fail kekal pada mesin lain.",

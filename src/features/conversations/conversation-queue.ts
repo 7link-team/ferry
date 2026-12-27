@@ -91,7 +91,8 @@ export async function sendWithQueueFallback(endpoint: string, write: QueueWrite,
       headers: { "Content-Type": "application/json", "X-Ferry-Request": "1" },
       body: JSON.stringify(body),
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof ApiError && error.recovering) throw error;
     throw new ApiError(i18n.t("errors.network"), 0);
   }
   const value = await response.json().catch(() => undefined);

@@ -360,7 +360,7 @@ try {
     const { id, failover } = one.status().node;
     return failover?.reachable && failover.voters.length === 1 && failover.voters[0] === Number(id);
   }, 'Raft returns to the database host as its sole voter', 10);
-  await until(async () => (await two.send('GET', '/api/ready')).status === 502, 'its way in is closed', 10);
+  await until(async () => (await two.send('GET', '/api/ready')).status === 503, 'its way in is closed', 10);
   await until(() => two.status().node.membership.state === 'refused', 'it is told', 60);
   assert.equal(three.status().node.members.length, 2);
   const { json: afterRemoval } = await one.ok('GET', '/api/platform/machines', undefined, offlineSession);

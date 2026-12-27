@@ -1,4 +1,5 @@
 {
+  "deployment.clusterBackupPrimaryChanged": "主库已切换。请重新提交备份请求。",
   "deployment.upgradeCatalog": "无法验证集群版本。",
   "deployment.upgradeCatalogSize": "集群版本文件过大。",
   "deployment.clusterRemovalFilesPending": "请等文件在其他机器上保留两份副本。",

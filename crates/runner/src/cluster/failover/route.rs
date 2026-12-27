@@ -9,6 +9,10 @@ use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
 pub(in crate::cluster) struct Route {
     pub(in crate::cluster) protected: bool,
     #[serde(default)]
+    pub(in crate::cluster) requires_lease: bool,
+    #[serde(default)]
+    pub(in crate::cluster) epoch: u64,
+    #[serde(default)]
     pub(in crate::cluster) maintenance: bool,
     pub(in crate::cluster) primary: Option<String>,
     pub(in crate::cluster) generation: Option<String>,
@@ -27,6 +31,8 @@ impl Route {
         let record = &status.record;
         Self {
             protected: record.protected,
+            requires_lease: record.requires_lease(),
+            epoch: record.epoch,
             maintenance: record.maintenance.is_some(),
             primary: record.active_copy().map(|copy| copy.member_id.to_string()),
             generation,
@@ -152,6 +158,8 @@ pub(in crate::cluster) async fn follow(peers: Arc<Peers>, sockets: std::path::Pa
                         .send(copy.member_id, Request::Routing)
                         .await
                         && open.protected == route.protected
+                        && open.requires_lease == route.requires_lease
+                        && open.epoch == route.epoch
                         && open.primary == route.primary
                         && open.listed == route.listed
                         && open.voters == route.voters
@@ -216,6 +224,7 @@ pub(in crate::cluster) fn ready_admin(store: &Store) -> anyhow::Result<()> {
         }
         ensure!(
             route.primary.as_deref() == Some(primary.member_id.to_string().as_str())
+                && route.epoch == record.epoch
                 && route.generation.is_some()
                 && route.protected == record.protected,
             "Database gate closed"

@@ -104,6 +104,7 @@ pub enum Failure {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
     pub domain: Option<String>,
+    pub automatic: Option<bool>,
     pub phase: Phase,
     pub active_domain: Option<String>,
     pub valid_until: Option<i64>,

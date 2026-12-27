@@ -10,12 +10,18 @@ pub(super) const TAKEOVER_WINDOW: Duration = Duration::from_secs(30);
 #[derive(Deserialize)]
 pub(crate) struct Decision {
     pub(crate) protected: bool,
+    #[serde(default)]
+    pub(crate) requires_lease: bool,
     pub(crate) primary: Option<String>,
-    generation: Option<String>,
+    pub(crate) generation: Option<String>,
+    #[serde(default)]
+    pub(crate) epoch: u64,
+    #[serde(default)]
+    pub(crate) listed: std::collections::BTreeSet<String>,
     #[serde(default)]
     pub(crate) retired: Option<String>,
     #[serde(default)]
-    maintenance: bool,
+    pub(crate) maintenance: bool,
 }
 
 #[derive(Default)]
@@ -64,6 +70,10 @@ impl DatabaseRoute {
         read(decision, &observed)
     }
 
+    pub(crate) fn snapshot(&self) -> Option<Decision> {
+        self.observe(|decision, _| decision)
+    }
+
     pub(crate) fn decision(&self) -> Option<Decision> {
         self.observe(|decision, _| decision.filter(|value| value.generation.is_some()))
     }
@@ -93,7 +103,10 @@ mod tests {
     fn decision(generation: Option<&str>) -> Decision {
         Decision {
             protected: true,
+            requires_lease: true,
             primary: Some("2".into()),
+            epoch: 0,
+            listed: Default::default(),
             generation: generation.map(str::to_owned),
             retired: None,
             maintenance: false,
@@ -156,6 +169,7 @@ mod tests {
         )
         .unwrap();
         assert!(route.maintenance());
+        assert!(route.snapshot().unwrap().protected);
         assert!(route.decision().is_none());
     }
 }

@@ -1,4 +1,5 @@
 {
+  "deployment.clusterBackupPrimaryChanged": "プライマリデータベースが切り替わりました。バックアップを再度リクエストしてください。",
   "deployment.upgradeCatalog": "クラスターのリリースを確認できません。",
   "deployment.upgradeCatalogSize": "クラスターのリリース応答が大きすぎます。",
   "deployment.clusterRemovalFilesPending": "ファイルのコピーが他のマシンに 2 つ揃うまで待ってください。",

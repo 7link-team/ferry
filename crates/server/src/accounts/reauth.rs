@@ -22,7 +22,10 @@ pub(crate) enum Operation {
     ShareMachine,
     UnshareMachine,
     RemoveMachine,
+    BackupRecovery,
     ChangeDomainCertificate,
+    ProtectDatabase,
+    SwitchDatabase,
     GrantPlatformAdministrator,
 }
 

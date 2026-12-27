@@ -409,7 +409,7 @@ async fn clock_skew_is_reported_without_renewing_and_does_not_prevent_sync() {
         .into(),
     );
     let peers = Peers::new(store.clone());
-    assert!(step(&store, &server, &peers).await.unwrap());
+    assert!(step(&store, &server, &peers, None, None).await.unwrap());
     {
         let answer = answers.lock().unwrap();
         assert_eq!(answer.calls, ["sync 7 0"]);
@@ -419,7 +419,7 @@ async fn clock_skew_is_reported_without_renewing_and_does_not_prevent_sync() {
         assert!(report.disks[&Filesystem::Docker].below(10));
     }
     answers.lock().unwrap().reference_offset_ms = 0;
-    assert!(step(&store, &server, &peers).await.unwrap());
+    assert!(step(&store, &server, &peers, None, None).await.unwrap());
     assert_eq!(
         answers.lock().unwrap().calls,
         ["sync 7 0", "sync 7 0", "renew 7"]
@@ -445,7 +445,7 @@ async fn the_first_host_registers_once_and_keeps_the_list_it_gets() {
     let dir = tempfile::tempdir().unwrap();
     let (store, answers, server) = alone(dir.path(), "", MemberRole::Database).await;
     let peers = Peers::new(store.clone());
-    assert!(step(&store, &server, &peers).await.unwrap());
+    assert!(step(&store, &server, &peers, None, None).await.unwrap());
     assert_eq!(store.get().id, "41");
     let list = Members {
         version: 5,
@@ -457,18 +457,18 @@ async fn the_first_host_registers_once_and_keeps_the_list_it_gets() {
         .unwrap()
         .next
         .push(Synced::Members(list.clone()));
-    assert!(step(&store, &server, &peers).await.unwrap());
+    assert!(step(&store, &server, &peers, None, None).await.unwrap());
     let kept = Store::load(dir.path()).unwrap().unwrap().get();
     assert_eq!(
         (kept.id.as_str(), &kept.members),
         ("41", &list),
         "after a restart too"
     );
-    step(&store, &server, &peers).await.unwrap();
+    step(&store, &server, &peers, None, None).await.unwrap();
     // A database from before the registration: it is done again.
     answers.lock().unwrap().next.push(Synced::Removed);
-    assert!(step(&store, &server, &peers).await.unwrap());
-    assert!(step(&store, &server, &peers).await.unwrap());
+    assert!(step(&store, &server, &peers, None, None).await.unwrap());
+    assert!(step(&store, &server, &peers, None, None).await.unwrap());
     let calls = answers.lock().unwrap().calls.join(",");
     assert_eq!(calls, "register,sync 41 0,sync 41 5,sync 41 5,register");
 }
@@ -480,10 +480,30 @@ async fn a_removed_host_stops_asking_also_after_a_restart() {
     answers.lock().unwrap().next.push(Synced::Removed);
     let (health, seen) = watch::channel(Health::Waiting(String::new()));
     let (server, peers) = (Arc::new(server), Peers::new(store.clone()));
-    keep(store, server.clone(), peers.clone(), health.clone(), TICK).await;
+    keep(
+        store,
+        server.clone(),
+        peers.clone(),
+        health.clone(),
+        TICK,
+        #[cfg(target_os = "linux")]
+        watch::channel(super::super::replica::Snapshot::default()).1,
+        watch::channel(super::super::failover::Status::default()).1,
+    )
+    .await;
     assert!(matches!(&*seen.borrow(), Health::Refused(why) if why.contains("移出")));
     let again = Arc::new(Store::load(dir.path()).unwrap().unwrap());
-    keep(again, server, peers, health, TICK).await;
+    keep(
+        again,
+        server,
+        peers,
+        health,
+        TICK,
+        #[cfg(target_os = "linux")]
+        watch::channel(super::super::replica::Snapshot::default()).1,
+        watch::channel(super::super::failover::Status::default()).1,
+    )
+    .await;
     assert_eq!(answers.lock().unwrap().calls.len(), 1);
 }
 
@@ -496,7 +516,7 @@ async fn the_original_database_host_can_be_removed_under_protection() {
     store.decision.send_replace(record);
     answers.lock().unwrap().next.push(Synced::Removed);
     let peers = Peers::new(store.clone());
-    assert!(!step(&store, &server, &peers).await.unwrap());
+    assert!(!step(&store, &server, &peers, None, None).await.unwrap());
     let kept = Store::load(dir.path()).unwrap().unwrap().get();
     assert!(kept.removed);
     assert_eq!(kept.id, "1");
@@ -517,7 +537,7 @@ async fn a_certificate_is_renewed_long_before_it_ends() {
         .unwrap();
     let peers = Peers::new(store.clone());
     for _ in 0..2 {
-        step(&store, &server, &peers).await.unwrap();
+        step(&store, &server, &peers, None, None).await.unwrap();
     }
     assert_ne!(store.get().certificates.serial, before.serial);
     let calls = answers.lock().unwrap().calls.join(",");
@@ -537,7 +557,16 @@ async fn an_old_server_is_named_as_the_reason() {
     tokio::spawn(async move { axum::serve(listener, Router::new()).await });
     let server = Arc::new(Upstream::fixed(address, &store));
     let (health, mut seen) = watch::channel(Health::Waiting(String::new()));
-    let keeping = tokio::spawn(keep(store.clone(), server, Peers::new(store), health, TICK));
+    let keeping = tokio::spawn(keep(
+        store.clone(),
+        server,
+        Peers::new(store),
+        health,
+        TICK,
+        #[cfg(target_os = "linux")]
+        watch::channel(super::super::replica::Snapshot::default()).1,
+        watch::channel(super::super::failover::Status::default()).1,
+    ));
     let refused =
         |health: &Health| matches!(health, Health::Refused(why) if why.contains("--image"));
     let waited = tokio::time::timeout(Duration::from_secs(5), seen.wait_for(refused)).await;

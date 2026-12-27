@@ -113,6 +113,150 @@ pub(super) fn status(dir: &Path) -> anyhow::Result<serde_json::Value> {
     Ok(status)
 }
 
+pub(super) fn member_status(
+    store: &Store,
+) -> Option<ferry_protocol::cluster::members::BackupStatus> {
+    if !store.is_primary(false) {
+        return None;
+    }
+    let dir = store.directory();
+    let mut status = status(dir).ok()?;
+    status["configured_s3"] = serde_json::Value::Bool(credentials(&dir.join(CREDENTIALS)).is_ok());
+    serde_json::from_value(status).ok()
+}
+
+pub(super) async fn web_requests(
+    dir: PathBuf,
+    store: Arc<Store>,
+    server: Arc<super::entry::Upstream>,
+) {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use ferry_protocol::cluster::members::{
+        BackupAction, BackupCompletion, BackupResult, BackupWork,
+    };
+    let mut completion: Option<BackupCompletion> = None;
+    loop {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let node = store.get();
+        if node.id.is_empty() || node.removed {
+            continue;
+        }
+        if completion.is_none() && (!store.is_primary(false) || isolating(&dir).unwrap_or(true)) {
+            continue;
+        }
+        let answer: anyhow::Result<Option<BackupWork>> =
+            server.call_as(&node, "/backup-work", &completion).await;
+        let Ok(answer) = answer else {
+            continue;
+        };
+        completion = None;
+        let Some(work) = answer else {
+            continue;
+        };
+        let valid = || web_authority(&store, &work.generation);
+        let result = if !valid() {
+            BackupResult::PrimaryChanged
+        } else {
+            let result = async {
+                match work.action {
+                    BackupAction::Run => {
+                        backup_with_authority(&dir, None, None, valid).await?;
+                        Ok(BackupResult::Succeeded)
+                    }
+                    BackupAction::Target {
+                        target,
+                        credentials,
+                    } => {
+                        let _maintenance = super::upgrade::ordinary_action(&dir).await?;
+                        web_target(
+                            &dir,
+                            &target,
+                            credentials.as_ref().map(|secret| secret.0.as_bytes()),
+                            valid,
+                        )?;
+                        Ok(BackupResult::Succeeded)
+                    }
+                    BackupAction::Recovery { passphrase } => {
+                        let _maintenance = super::upgrade::ordinary_action(&dir).await?;
+                        ensure!(valid(), "Database primary changed");
+                        let dir = dir.clone();
+                        let bytes = tokio::task::spawn_blocking(move || {
+                            let passphrase = zeroize::Zeroizing::new(passphrase.0);
+                            super::recovery::encrypted_file(&dir, passphrase.as_bytes())
+                        })
+                        .await??;
+                        Ok(BackupResult::Recovery {
+                            encrypted: ferry_protocol::cluster::Secret(STANDARD.encode(bytes)),
+                        })
+                    }
+                }
+            }
+            .await;
+            if valid() {
+                result.unwrap_or(BackupResult::Failed)
+            } else {
+                BackupResult::PrimaryChanged
+            }
+        };
+        completion = Some(BackupCompletion {
+            id: work.id,
+            result,
+        });
+    }
+}
+
+fn web_authority(store: &Store, generation: &str) -> bool {
+    store.is_primary(false)
+        && super::failover::route::ready(store).is_ok()
+        && store.route.borrow().admits(Some(generation))
+}
+
+pub(super) fn configure(dir: &Path, target: &str, supplied: Option<&Path>) -> anyhow::Result<()> {
+    let _maintenance = super::upgrade::ordinary(dir)?;
+    let store = Store::load(dir)?.context("此主机不是集群节点")?;
+    ensure!(store.is_primary(false), "请在数据库所在机器上设置备份");
+    let supplied = supplied
+        .map(credentials)
+        .transpose()?
+        .map(zeroize::Zeroizing::new);
+    web_target(
+        dir,
+        target,
+        supplied.as_ref().map(|bytes| bytes.as_slice()),
+        || store.is_primary(false),
+    )
+}
+
+fn web_target(
+    dir: &Path,
+    target: &str,
+    supplied: Option<&[u8]>,
+    authorized: impl Fn() -> bool + Sync,
+) -> anyhow::Result<()> {
+    let _lock = acquire(dir)?;
+    ensure!(authorized(), "Database primary changed");
+    let mut state = State::load(dir)?;
+    let repository = Repository::target(target)?;
+    if repository.remote {
+        if let Some(bytes) = supplied {
+            private_file(dir, CREDENTIALS, bytes)?;
+        } else {
+            credentials(&dir.join(CREDENTIALS))?;
+        }
+    } else {
+        ensure!(supplied.is_none(), "只有 S3 备份需要凭据文件");
+    }
+    let target = repository.location();
+    if state.target != target {
+        state.last_backup = None;
+        state.last_id = None;
+        state.last_test_restore = None;
+        state.outside_machine = false;
+    }
+    state.target = target;
+    state.save(dir)
+}
+
 pub(super) fn local_target(dir: &Path) -> anyhow::Result<Option<PathBuf>> {
     Ok(Repository::target(&State::load(dir)?.target)?.host)
 }
@@ -704,6 +848,15 @@ pub(super) async fn backup(
     to: Option<&str>,
     supplied: Option<&Path>,
 ) -> anyhow::Result<String> {
+    backup_with_authority(dir, to, supplied, || true).await
+}
+
+async fn backup_with_authority(
+    dir: &Path,
+    to: Option<&str>,
+    supplied: Option<&Path>,
+    authorized: impl Fn() -> bool + Sync,
+) -> anyhow::Result<String> {
     let store = Store::load(dir)?.context("此主机不是集群节点")?;
     // The lock of the backup keeps an upgrade from starting; plans, copies and
     // members must not wait until a long backup is done.
@@ -711,6 +864,7 @@ pub(super) async fn backup(
         let _maintenance = super::upgrade::ordinary_action(dir).await?;
         acquire(dir)?
     };
+    ensure!(authorized(), "Database primary changed");
     let mut state = State::load(dir)?;
     let repository = Repository::target(to.unwrap_or(&state.target))?;
     let replacement = supplied.map(credentials).transpose()?;
@@ -725,7 +879,16 @@ pub(super) async fn backup(
         None
     };
     let files = store.get().data_volume().to_owned();
-    let manifest = make_backup(dir, &store, &repository, creds.as_deref(), &files, None).await?;
+    let manifest = make_backup(
+        dir,
+        &store,
+        &repository,
+        creds.as_deref(),
+        &files,
+        None,
+        &authorized,
+    )
+    .await?;
     if let Some(bytes) = replacement {
         private_file(dir, CREDENTIALS, &bytes)?;
     }
@@ -872,6 +1035,7 @@ pub(super) async fn make_upgrade(dir: &Path, backup: &UpgradeBackup) -> anyhow::
         creds.as_deref(),
         node.data_volume(),
         Some(backup),
+        &|| true,
     )
     .await?;
     backup.verify(&manifest)?;
@@ -923,17 +1087,15 @@ async fn make_backup(
     credentials: Option<&[u8]>,
     files: &str,
     upgrade: Option<&UpgradeBackup>,
+    authorized: &(impl Fn() -> bool + Sync),
 ) -> anyhow::Result<Manifest> {
     let node = store.get();
     ensure!(store.is_primary(false), "请在数据库主机上运行备份");
     ensure!(!isolating(dir)?, "恢复隔离期间不能备份");
     let sockets = dir.join("sockets");
     let host = Docker::new(dir, &sockets)?;
-    let sockets = if upgrade.is_some() {
-        sockets.join(super::upgrade::ADMIN_SOCKET)
-    } else {
-        sockets
-    };
+    // The admin socket cannot forward a new connection to another machine.
+    let sockets = sockets.join(super::upgrade::ADMIN_SOCKET);
     ensure!(
         host.volume(files).await?.flatten().as_deref() == Some(node.cluster_id.as_str()),
         "缺少本集群的文件卷"
@@ -985,6 +1147,7 @@ async fn make_backup(
         args.extend(command(&["--id", &upgrade.id]));
     }
     let result = async {
+        ensure!(authorized(), "Database primary changed");
         let mut server = std::pin::pin!(docker(&args, LONG));
         let snapshot = loop {
             if let Some(snapshot) = read::<Snapshot>(control.join("snapshot.json"))? {
@@ -1034,6 +1197,7 @@ async fn make_backup(
                 _ = tokio::time::sleep(Duration::from_millis(200)) => {}
             }
         }
+        ensure!(authorized(), "Database primary changed");
         private_file(control, "publish.ready", b"")?;
         let output = server.await?;
         serde_json::from_str(&output).context("备份没有返回清单")

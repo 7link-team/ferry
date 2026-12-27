@@ -1,10 +1,12 @@
 //! Cluster-wide certificate lifecycle. The membership row serializes changes
 //! to this record with changes to the set of entries expected to acknowledge.
-use super::{LocalOperator, NodeProgram, acme, authenticate_call, broken, known, lock};
+use super::{
+    LocalOperator, NodeProgram, acme, authenticate_call, broken, known, lock, system::SystemAdmin,
+};
 use crate::{
     accounts::{
         auth::User,
-        platform::{self, Admin},
+        platform,
         reauth::{Operation, Reauthenticated},
     },
     db,
@@ -294,6 +296,10 @@ impl Lifecycle {
                 Work::Staging(staged) => Some(staged.certificate.domain.clone()),
                 _ => self.domain.clone(),
             },
+            automatic: match &self.work {
+                Work::Staging(staged) => Some(!staged.uploaded),
+                _ => self.domain.as_ref().map(|_| self.acme),
+            },
             phase,
             active_domain: self.active.as_ref().map(|item| item.domain.clone()),
             valid_until: self.active.as_ref().map(|item| item.valid_until),
@@ -408,15 +414,19 @@ pub(super) async fn reseal(s: &AppState, tx: &DatabaseTransaction) -> Result<()>
     Ok(())
 }
 
-async fn status(State(s): State<AppState>, _: Admin) -> Result<Json<Status>> {
-    let (row, mut state) = load(&s, &s.db).await?;
+async fn status(State(s): State<AppState>, _: SystemAdmin) -> Result<Json<Status>> {
+    Ok(Json(overview_status(&s).await?))
+}
+
+pub(super) async fn overview_status(s: &AppState) -> Result<Status> {
+    let (row, mut state) = load(s, &s.db).await?;
     if row.is_none() {
-        return Ok(Json(Status::default()));
+        return Ok(Status::default());
     }
     let entries = entries(&s.db).await?;
     let now = now(&s.db).await?;
     state.advance(now, &entries);
-    Ok(Json(state.status(entries.len(), now)))
+    Ok(state.status(entries.len(), now))
 }
 
 pub(super) async fn configure_initial(
@@ -462,6 +472,7 @@ pub(super) async fn configure_address(
 
 async fn configure(
     State(s): State<AppState>,
+    _: SystemAdmin,
     proof: Reauthenticated,
     Json(body): Json<Request>,
 ) -> Result<Json<Status>> {
@@ -931,6 +942,7 @@ mod tests {
 
         let now = STAGE_MS + 1;
         state.stage(certificate(3), now, entries.clone(), true);
+        assert_eq!(state.status(2, now).automatic, Some(false));
         state.report(1, &report(None, Some(3), Some(1)), now, now);
         assert_eq!(state.active.as_ref().unwrap().generation, 1);
         state.report(2, &report(None, Some(3), Some(1)), now, now);

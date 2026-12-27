@@ -425,6 +425,12 @@ mod tests {
         for (method, path, expected) in [
             ("GET", "/api/ready", StatusCode::OK),
             ("GET", "/", StatusCode::OK),
+            ("GET", "/en-US/platform/ferry-system", StatusCode::OK),
+            (
+                "GET",
+                "/api/platform/ferry-system/overview",
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
             ("GET", "/api/restore", StatusCode::UNAUTHORIZED),
             (
                 "GET",
@@ -461,6 +467,15 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(response.status(), expected, "{method} {path}");
+            if path == "/en-US/platform/ferry-system" {
+                let body = axum::body::to_bytes(response.into_body(), 32 * 1024)
+                    .await
+                    .unwrap();
+                let html = std::str::from_utf8(&body).unwrap();
+                assert!(html.contains(&format!("<h1>{}</h1>", i18n::message("restore.title"))));
+                assert!(html.contains(&i18n::message("restore.instruction")));
+                assert!(html.contains("id=\"release\""));
+            }
         }
     }
 

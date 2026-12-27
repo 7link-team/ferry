@@ -2,6 +2,7 @@ import { prepareReport, resetReport } from "./clientInfo";
 import { i18n } from "../i18n/i18n";
 import { localeHeaders } from "../i18n/locale";
 import { beginActivity } from "./progress";
+import { observeRecoveryResponse, mayWrite, recoveryText } from "./availability";
 import { clearSession, deferUnauthorized, observeSession, restoreInitialSession, waitForSessionRenewal } from "./session";
 
 export interface AvatarValue {
@@ -17,18 +18,22 @@ export class ApiError extends Error {
     message: string,
     readonly status: number,
     readonly details?: unknown,
+    readonly recovering = false,
   ) {
     super(message);
   }
 }
 
-/** Raw same-origin API requests retain streaming bodies and response handling. */
+/** Raw same-origin API requests retain streaming bodies and ordinary response handling. */
 export async function localizedFetch(input: string, options: RequestInit = {}): Promise<Response> {
   const finish = beginActivity("request", input);
   try {
     if (input.startsWith("/api/")) await waitForSessionRenewal(input.slice(4));
     // Raw streams finish their initial request at headers, without consuming the body.
-    return await fetch(input, { ...options, headers: localeHeaders(options.headers) });
+    const response = await fetch(input, { ...options, headers: localeHeaders(options.headers) });
+    if (input.startsWith("/api/") && observeRecoveryResponse(response.status, response.headers?.get("x-error-code")) && mayWrite(options.method))
+      throw new ApiError(recoveryText(options.method), response.status, undefined, true);
+    return response;
   } finally { finish(); }
 }
 
@@ -60,6 +65,9 @@ async function requestApi<T>(path: string, options: RequestInit): Promise<T> {
     throw new ApiError(i18n.t("errors.network"), 0);
   }
   if (!response.ok) finishReport?.(false);
+  if (observeRecoveryResponse(response.status, response.headers?.get("x-error-code"))) {
+    throw new ApiError(recoveryText(options.method), response.status, undefined, true);
+  }
   if (response.status === 401 && (!options.method || options.method === "GET") && await restoreInitialSession(path))
     return requestApi<T>(path, options);
   if (response.status === 401 && path !== "/sessions" && !deferUnauthorized())

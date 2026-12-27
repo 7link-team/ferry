@@ -1,4 +1,5 @@
 {
+  "deployment.clusterBackupPrimaryChanged": "The primary database changed. Submit a new backup request.",
   "deployment.upgradeCatalog": "Could not verify the cluster release.",
   "deployment.upgradeCatalogSize": "The cluster release response is too large.",
   "deployment.clusterRemovalFilesPending": "Wait until two file copies remain on other machines.",

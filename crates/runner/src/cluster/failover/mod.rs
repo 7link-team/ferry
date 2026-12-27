@@ -5,6 +5,8 @@ pub(super) mod postgres;
 pub(super) mod route;
 mod state;
 mod store;
+#[cfg(target_os = "linux")]
+pub(super) mod web;
 
 #[cfg(test)]
 mod tests;
@@ -19,6 +21,7 @@ use super::{
 };
 use anyhow::{Context, ensure};
 use ferry_protocol::cluster::members::{MemberRole, Members, RemoveRequest};
+use ferry_protocol::cluster::verdict::AUTOMATIC_SWITCH;
 use network::{Network, Reply, Request};
 use openraft::{
     BasicNode, EntryPayload, Membership, ReadPolicy, SnapshotPolicy,
@@ -41,7 +44,6 @@ type Raft = openraft::Raft<Config, store::Store>;
 const EVERY: Duration = Duration::from_millis(500);
 const PROBE: Duration = Duration::from_secs(2);
 const RETIRE: Duration = Duration::from_secs(6);
-const AUTOMATIC_SWITCH: bool = false;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Promotion {

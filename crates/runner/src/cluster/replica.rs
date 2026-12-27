@@ -264,6 +264,7 @@ pub(super) fn valid_id(id: &str) -> bool {
 
 #[derive(Clone)]
 struct Report {
+    epoch: Option<u64>,
     progress: Progress,
     streaming: bool,
     lag_bytes: Option<u64>,
@@ -273,6 +274,7 @@ struct Report {
 impl Report {
     fn progress(progress: Progress) -> Self {
         Self {
+            epoch: None,
             progress,
             streaming: false,
             lag_bytes: None,
@@ -280,7 +282,7 @@ impl Report {
         }
     }
 
-    fn from_info(info: Info) -> Self {
+    fn from_info(info: Info, epoch: u64) -> Self {
         let progress = if info.catching_up {
             Progress::Behind
         } else if !info.streaming {
@@ -293,6 +295,7 @@ impl Report {
             Progress::Streaming
         };
         Self {
+            epoch: Some(epoch),
             progress,
             streaming: info.streaming,
             lag_bytes: info.lag_bytes,
@@ -316,7 +319,7 @@ pub(super) fn follow(
     store: Arc<Store>,
     peers: Arc<Peers>,
     sockets: &Path,
-    status: watch::Sender<Vec<Status>>,
+    status: watch::Sender<Snapshot>,
 ) -> anyhow::Result<()> {
     std::fs::create_dir_all(sockets)?;
     let listener = database::bind_socket_for(sockets, ".s.PGSQL.5432", POSTGRES)?;
@@ -353,39 +356,51 @@ async fn request(peers: &Peers, request: Request) -> anyhow::Result<Reply> {
     .context("主库副本管理请求超时")?
 }
 
+#[derive(Clone, Default)]
+pub(super) struct Snapshot {
+    pub(super) epoch: Option<u64>,
+    pub(super) copies: Vec<Status>,
+}
+
 async fn send_reports(
     store: Arc<Store>,
     peers: Arc<Peers>,
     mut report: watch::Receiver<Report>,
-    statuses: watch::Sender<Vec<Status>>,
+    statuses: watch::Sender<Snapshot>,
 ) {
     loop {
         let node = store.get();
         let picked = picked(&store);
         let own = report.borrow_and_update().clone();
+        let epoch = store.record().epoch;
         if !node.removed && picked.iter().any(|m| m.id == node.id) {
             let update = Request::Report {
+                epoch: own.epoch.unwrap_or(epoch),
                 progress: own.progress.clone(),
                 streaming: own.streaming,
                 lag_bytes: own.lag_bytes,
                 lag_seconds: own.lag_seconds,
             };
             match request(&peers, update).await {
-                Ok(Reply::Status(status)) => {
-                    statuses.send_replace(status);
+                Ok(Reply::Status { epoch, copies }) => {
+                    statuses.send_replace(Snapshot {
+                        epoch: Some(epoch),
+                        copies,
+                    });
                 }
                 _ => {
-                    statuses.send_replace(
-                        picked
+                    statuses.send_replace(Snapshot {
+                        epoch: None,
+                        copies: picked
                             .iter()
                             .filter(|m| m.id == node.id)
                             .map(|m| own.status(m))
                             .collect(),
-                    );
+                    });
                 }
             }
-        } else {
-            statuses.send_replace(vec![]);
+        } else if !store.is_primary(true) {
+            statuses.send_replace(Snapshot::default());
         }
         tokio::select! {
             result = report.changed() => {
@@ -439,7 +454,7 @@ async fn listen(listener: UnixListener, store: Arc<Store>, peers: Arc<Peers>) {
                     &mut remote,
                     &Request::Stream {
                         id: id.into(),
-                        epoch,
+                        epoch: own.epoch.unwrap_or(epoch),
                         backup,
                     },
                 )
@@ -597,7 +612,8 @@ impl<H: Host, R: Remote> Follower<H, R> {
                         })?;
                     }
                 }
-                self.report.send_replace(Report::from_info(info));
+                self.report
+                    .send_replace(Report::from_info(info, copy.epoch));
             } else {
                 self.discard(cluster, &copy).await?;
             }
@@ -620,7 +636,8 @@ impl<H: Host, R: Remote> Follower<H, R> {
                     .update(|node| node.replicas.installed = Some(copy.clone()))?;
             }
             if let Some(info) = self.resume(cluster, &copy).await? {
-                self.report.send_replace(Report::from_info(info));
+                self.report
+                    .send_replace(Report::from_info(info, copy.epoch));
                 return Ok(());
             }
             if node.database_volume() != copy.volume {
@@ -674,7 +691,8 @@ impl<H: Host, R: Remote> Follower<H, R> {
         })
         .await;
         if let Ok(Ok(info)) = streaming {
-            self.report.send_replace(Report::from_info(info));
+            self.report
+                .send_replace(Report::from_info(info, copy.epoch));
             return Ok(true);
         }
         self.remove_container(cluster, copy, false).await?;

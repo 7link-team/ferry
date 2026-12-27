@@ -112,6 +112,17 @@ pub(crate) fn service_owner(root: &Path, name: &str) -> anyhow::Result<Option<bo
     Ok(Installation::load(root)?.map(|state| state.owner == Owner::Service(name.to_owned())))
 }
 
+pub(in crate::cluster) fn installation_kind(root: &Path) -> Option<String> {
+    let state = Installation::load(root).ok()??;
+    match state.owner {
+        Owner::Service(_) => Some("service".into()),
+        Owner::Container => std::env::var("FERRY_CLUSTER_INSTALLATION")
+            .ok()
+            .filter(|kind| matches!(kind.as_str(), "docker" | "compose" | "stack"))
+            .or_else(|| Some("container".into())),
+    }
+}
+
 pub(crate) fn launcher_owns(root: &Path, service: Option<&str>) -> anyhow::Result<bool> {
     let expected = service.map_or(Owner::Container, |name| Owner::Service(name.to_owned()));
     Ok(Installation::load(root)?.is_some_and(|state| state.owner == expected))
@@ -821,6 +832,7 @@ pub(super) fn swarm_stack(
     join: &str,
     first: &str,
     secret: &str,
+    replace: Option<u64>,
 ) -> anyhow::Result<()> {
     for address in join.split(',') {
         join::address(address).map_err(anyhow::Error::msg)?;
@@ -840,12 +852,13 @@ pub(super) fn swarm_stack(
     let secret = stack_value(secret)?;
     let root = stack_value(root_text)?;
     let mount = stack_value(&format!("{parent}:{parent}"))?;
+    let replace = replace.map_or_else(String::new, |id| format!(", \"--replace\", \"{id}\""));
     println!(
         r#"version: "3.8"
 services:
   installer:
     image: {image}
-    command: ["cluster", "swarm-install", "--state-dir", {root}, "--image", {image}, "--join", {join}, "--first", {first}]
+    command: ["cluster", "swarm-install", "--state-dir", {root}, "--image", {image}, "--join", {join}, "--first", {first}{replace}]
     environment:
       SWARM_NODE_HOSTNAME: "{{{{.Node.Hostname}}}}"
     volumes:
@@ -874,6 +887,7 @@ pub(super) fn swarm_install(
     image: &str,
     join: &str,
     first: &str,
+    replace: Option<u64>,
 ) -> anyhow::Result<()> {
     let hostname = std::env::var("SWARM_NODE_HOSTNAME").context("缺少 Swarm 主机名")?;
     if hostname == first {
@@ -896,7 +910,7 @@ pub(super) fn swarm_install(
             // Check both Docker and the durable mark each time.
             tokio::select! {
                 _ = stopped.recv() => return Ok(()),
-                result = ensure_swarm_node(root, image, join, &credential) => { result?; }
+                result = ensure_swarm_node(root, image, join, &credential, replace) => { result?; }
             }
             tokio::select! {
                 _ = stopped.recv() => return Ok(()),
@@ -911,6 +925,7 @@ async fn ensure_swarm_node(
     image: &str,
     join: &str,
     credential: &Token,
+    replace: Option<u64>,
 ) -> anyhow::Result<()> {
     if let Some(state) = Installation::load(root)? {
         if state.mode != Mode::Active || state.owner != Owner::Container {
@@ -964,16 +979,25 @@ async fn ensure_swarm_node(
         "/var/run/docker.sock:/var/run/docker.sock",
         "--volume",
         &mount,
+        "--env",
+        "FERRY_CLUSTER_INSTALLATION=stack",
         image,
         "cluster",
-        "start",
+    ];
+    let old = replace.map(|id| id.to_string());
+    if let Some(old) = old.as_deref() {
+        args.extend(["replace", old]);
+    } else {
+        args.push("start");
+    }
+    args.extend([
         "--state-dir",
         root,
         "--join",
         join,
         "--token",
         credential_path,
-    ];
+    ]);
     if let Some(address) = &address {
         args.extend(["--private-ip", address.as_str()]);
     }

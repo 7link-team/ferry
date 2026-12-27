@@ -61,9 +61,20 @@ pub(super) async fn keep(
     peers: Arc<Peers>,
     health: watch::Sender<Health>,
     second: Duration,
+    #[cfg(target_os = "linux")] replicas: watch::Receiver<super::replica::Snapshot>,
+    failover: watch::Receiver<super::failover::Status>,
 ) {
     loop {
-        match step(&store, &server, &peers).await {
+        #[cfg(target_os = "linux")]
+        let copies = Some(replicas.borrow().clone());
+        #[cfg(not(target_os = "linux"))]
+        let copies = None;
+        let mut status = failover.borrow().clone();
+        if let Some(maintenance) = &mut status.record.maintenance {
+            maintenance.checkpoint = None;
+        }
+        let switching = serde_json::to_value(&status).ok();
+        match step(&store, &server, &peers, copies, switching).await {
             Ok(true) => {
                 health.send_if_modified(|health| {
                     let changed = *health != Health::Ready;
@@ -94,7 +105,13 @@ pub(super) async fn keep(
 }
 
 /// One report and its answer. `false` once this host is no member any more.
-async fn step(store: &Store, server: &Upstream, peers: &Peers) -> anyhow::Result<bool> {
+async fn step(
+    store: &Store,
+    server: &Upstream,
+    peers: &Peers,
+    replicas: Option<super::replica::Snapshot>,
+    failover: Option<serde_json::Value>,
+) -> anyhow::Result<bool> {
     let node = store.get();
     if node.removed {
         return Ok(false);
@@ -137,6 +154,18 @@ async fn step(store: &Store, server: &Upstream, peers: &Peers) -> anyhow::Result
     let report = Sync {
         id: node.id.clone(),
         paths: peers.paths().borrow().clone(),
+        replica_epoch: replicas.as_ref().and_then(|report| report.epoch),
+        replicas: replicas.map(|report| report.copies),
+        #[cfg(target_os = "linux")]
+        upgrade: super::upgrade::summary(store.directory()),
+        #[cfg(not(target_os = "linux"))]
+        upgrade: None,
+        failover,
+        telemetry: Some(store.machine_telemetry()),
+        #[cfg(target_os = "linux")]
+        backup: super::backup::member_status(store),
+        #[cfg(not(target_os = "linux"))]
+        backup: None,
         clock: Some(wall),
         clock_offset_ms: store.clock().map(|clock| wall.saturating_sub(clock.now())),
         disks: store.disks.borrow().clone(),

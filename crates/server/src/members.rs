@@ -32,11 +32,34 @@ use std::{collections::BTreeSet, sync::OnceLock, time::Duration};
 
 mod acme;
 mod addresses;
+mod backup;
 mod domain;
 pub(crate) mod health;
 pub(crate) mod ownership;
+mod protection;
 mod replacement;
 pub(crate) mod rotation;
+mod system;
+
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+struct MemberReport {
+    paths: Vec<Path>,
+    telemetry: Option<ferry_protocol::cluster::members::MachineTelemetry>,
+    replicas: Option<Vec<ferry_protocol::cluster::replica::Status>>,
+    backup: Option<ferry_protocol::cluster::members::BackupStatus>,
+    #[serde(default)]
+    failover: Option<serde_json::Value>,
+    #[serde(default)]
+    replica_epoch: Option<u64>,
+    #[serde(default)]
+    upgrade: Option<ferry_protocol::cluster::verdict::UpgradeSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mailbox: Option<String>,
+}
+
+fn machine_report(node: &nodes::Model) -> MemberReport {
+    serde_json::from_str(&node.paths).unwrap_or_default()
+}
 
 /// A member that has not reported for this long is shown as away.
 const ONLINE_MS: i64 = 30_000;
@@ -63,6 +86,11 @@ pub fn routes() -> Router<AppState> {
         .route("/join", post(join))
         .route("/renew", post(renew))
         .route("/sync", post(sync))
+        .route("/backup-work", post(backup::work))
+        .route(
+            ferry_protocol::cluster::protection::WORK,
+            post(protection::work),
+        )
         .route("/clock", post(health::clock))
         .route(
             ferry_protocol::cluster::members::ADDRESSES,
@@ -81,6 +109,9 @@ pub fn routes() -> Router<AppState> {
         .nest(INTERNAL, routes)
         .merge(domain::routes())
         .merge(ownership::routes())
+        .merge(system::routes())
+        .merge(backup::routes())
+        .merge(protection::routes())
 }
 
 pub struct NodeProgram;
@@ -494,12 +525,34 @@ async fn create_token(
     create_credential(&s, &operator.0, None, body.replace.as_deref()).await
 }
 
-async fn create_token_platform(
-    State(s): State<AppState>,
-    proof: crate::accounts::reauth::Reauthenticated,
-) -> Result<Json<CreatedToken>> {
-    proof.require(crate::accounts::reauth::Operation::JoinCredential, None)?;
-    create_credential(&s, &proof.admin.0.user, Some(&proof.admin), None).await
+fn database_route(s: &AppState) -> Option<&crate::cluster::database_route::DatabaseRoute> {
+    s.cluster
+        .as_ref()
+        .and_then(|cluster| cluster.database_route())
+}
+
+fn database_primary(s: &AppState, members: &[nodes::Model]) -> Option<i64> {
+    primary_member(
+        database_route(s)
+            .and_then(|route| route.snapshot())
+            .as_ref(),
+        members,
+    )
+}
+
+fn primary_member(
+    decision: Option<&crate::cluster::database_route::Decision>,
+    members: &[nodes::Model],
+) -> Option<i64> {
+    if let Some(decision) =
+        decision.filter(|decision| decision.protected || decision.requires_lease)
+    {
+        return decision.primary.as_deref()?.parse().ok();
+    }
+    members
+        .iter()
+        .find(|node| node.role == "database")
+        .map(|node| node.id)
 }
 
 async fn create_credential(
@@ -515,6 +568,23 @@ async fn create_credential(
     }
     known(lock(&tx).await?)?;
     if let Some(old) = replace {
+        if admin.is_some() {
+            if database_route(s).is_some_and(|route| route.protected_or_unavailable()) {
+                return Err(replacement::conflict(
+                    "deployment.clusterReplacementInvalid",
+                ));
+            }
+            let old_id = old.parse::<i64>().map_err(|_| ApiError::missing())?;
+            let node = nodes::Entity::find_by_id(old_id)
+                .one(&tx)
+                .await?
+                .ok_or_else(ApiError::missing)?;
+            if node.state != "removed" && system::fresh(&node, db::now()) {
+                return Err(replacement::conflict(
+                    "deployment.clusterReplacementInvalid",
+                ));
+            }
+        }
         replacement::available(&replacement::placement(&tx).await?, old)?;
     }
     let (token, now) = (secret(), db::now());
@@ -550,6 +620,7 @@ async fn create_credential(
     Ok(Json(CreatedToken {
         secret: Secret(token),
         expires_at,
+        credential_id: admin.map(|_| id.to_string()),
     }))
 }
 
@@ -774,18 +845,18 @@ async fn sync(
     let body: Sync = serde_json::from_str(&proof.payload.0).map_err(|_| ApiError::missing())?;
     let id = node.id;
     let tx = s.db.begin().await?;
-    let paths = serde_json::to_string(&body.paths).map_err(|_| broken("paths"))?;
-    let kept = nodes::Entity::update_many()
-        .col_expr(nodes::Column::SeenAt, Expr::value(db::now()))
-        .col_expr(nodes::Column::Paths, Expr::value(paths))
-        .filter(nodes::Column::Id.eq(id))
-        .filter(nodes::Column::State.eq("active"))
-        .exec(&tx)
-        .await?
-        .rows_affected;
-    if kept != 1 {
+    let Some(node) = lock_report(&tx, id).await? else {
         return Ok(Json(Synced::Removed));
-    }
+    };
+    let mut report = machine_report(&node);
+    report.paths = body.paths.clone();
+    report.telemetry = body.telemetry.clone();
+    report.replicas = body.replicas.clone();
+    report.backup = body.backup.clone();
+    report.failover = body.failover.clone();
+    report.replica_epoch = body.replica_epoch;
+    report.upgrade = body.upgrade.clone();
+    save_report(&tx, id, &report, Some(db::now())).await?;
     if let Some(clock) = body.clock {
         let offset = body
             .clock_offset_ms
@@ -804,6 +875,37 @@ async fn sync(
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
+}
+
+async fn lock_report(tx: &sea_orm::DatabaseTransaction, id: i64) -> Result<Option<nodes::Model>> {
+    use sea_orm::sea_query::Expr;
+    nodes::Entity::update_many()
+        .col_expr(nodes::Column::Paths, Expr::col(nodes::Column::Paths).into())
+        .filter(nodes::Column::Id.eq(id))
+        .filter(nodes::Column::State.eq("active"))
+        .exec(tx)
+        .await?;
+    Ok(nodes::Entity::find_by_id(id)
+        .filter(nodes::Column::State.eq("active"))
+        .one(tx)
+        .await?)
+}
+
+async fn save_report(
+    tx: &sea_orm::DatabaseTransaction,
+    id: i64,
+    report: &MemberReport,
+    seen: Option<i64>,
+) -> Result<()> {
+    let report = serde_json::to_string(report).map_err(|_| broken("member report"))?;
+    let mut update = nodes::Entity::update_many()
+        .col_expr(nodes::Column::Paths, Expr::value(report))
+        .filter(nodes::Column::Id.eq(id));
+    if let Some(seen) = seen {
+        update = update.col_expr(nodes::Column::SeenAt, Expr::value(seen));
+    }
+    update.exec(tx).await?;
+    Ok(())
 }
 
 async fn authenticate_call(
@@ -850,7 +952,7 @@ async fn list(s: &AppState, version: i64) -> Result<Members> {
             public_key: node.public_key,
             host_id: (node.host_id > 0).then(|| node.host_id.to_string()),
             online: node.seen_at > now - ONLINE_MS,
-            paths: serde_json::from_str::<Vec<Path>>(&node.paths).unwrap_or_default(),
+            paths: machine_report(&node).paths,
             health: health
                 .get(&node.id.to_string())
                 .cloned()
@@ -1153,6 +1255,7 @@ struct PlatformRemoval {
 
 async fn remove_platform(
     State(s): State<AppState>,
+    _: system::SystemAdmin,
     proof: crate::accounts::reauth::Reauthenticated,
     crate::error::Path(id): crate::error::Path<Id>,
     Json(body): Json<PlatformRemoval>,

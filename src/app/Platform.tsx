@@ -17,6 +17,8 @@ import { nav } from "./nav";
 import { ResourceForm } from "./resources/ResourceForm";
 import { ResourceTable } from "./resources/ResourceTable";
 import { PlatformServerNodes } from "./PlatformServerNodes";
+import { FerrySystem } from "./FerrySystem";
+import { machinesRoute, overviewRoute, SystemLink } from "./FerrySystemControls";
 import { MobileNavigation } from "./MobileNavigation";
 import { PlatformActivity } from "./PlatformActivity";
 import { MachineJoinAlerts } from "./pages/NotificationCenter";
@@ -231,7 +233,9 @@ export function Platform({ identity, reload, headerActions }: { identity: Identi
   const legacySiteSection = route.item === "settings" ? new URLSearchParams(location.search).get("section") : null;
   const legacyServerNodes = route.item === "settings" && new URLSearchParams(location.search).get("section") === "server-nodes";
   const serverNodes = route.item === "monitor" && (!route.id || route.id === "server-nodes");
-  const item = route.workspace === "_platform" && (route.item !== "notification-inbox" || identity.cluster_machine_alerts) ? route.item : "workspaces";
+  const systemPage = route.item === "ferry-system" || route.item === "ferry-system-machines" || route.item === "ferry-system-backups";
+  const systemEnabled = identity.cluster_machine_alerts === true;
+  const item = route.workspace === "_platform" && ((!systemPage || systemEnabled) && (route.item !== "notification-inbox" || identity.cluster_machine_alerts)) ? route.item : "workspaces";
   useEffect(() => {
     if (legacySiteSection === "页脚设置" || legacySiteSection === "页面脚本") {
       navigate(route, {...Object.fromEntries(new URLSearchParams(location.search)), section:"site", form_tab:legacySiteSection === "页脚设置" ? "footer" : "scripts"}, {replace:true});
@@ -245,13 +249,13 @@ export function Platform({ identity, reload, headerActions }: { identity: Identi
   if (!identity.user.is_superadmin) return <div className="p-6 space-y-4"><div className="flex justify-end">{headerActions}</div><p>{commonText("resource-domain:platform.forbidden")}</p><Button onClick={() => navigate({ workspace: identity.workspaces[0]?.id ?? "", mode: "list" }, {})}>{commonText("common-domain:shell.backWorkspace")}</Button></div>;
   if (item === "server-nodes" || legacyServerNodes) return null;
   const form = item === "users" ? platformUserForm(route.mode === "edit") : forms[item]!;
-  const mobileItems = Object.entries(labels).filter(([key]) => key !== "notification-inbox" || identity.cluster_machine_alerts).map(([key, label]) => {
+  const mobileItems = Object.entries(systemEnabled ? { "ferry-system": "ferry-system:title", ...labels } : labels).filter(([key]) => key !== "notification-inbox" || identity.cluster_machine_alerts).map(([key, label]) => {
     const target = {workspace:"_platform",item:key,mode:key==="settings"?"edit" as const:key==="monitor"?"view" as const:"list" as const,...(key==="settings"?{id:"1"}:key==="monitor"?{id:"server-nodes"}:{})};
     return {key,label:commonText(label),href:href(target,{}),onClick:(event:React.MouseEvent<HTMLAnchorElement>)=>{if(event.button||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();navigate(target,{});}};
   });
   return <div className="flex h-full min-h-0 min-w-0 flex-col">
-    <AppHeader menu={{ label: commonText("resource-domain:platform.management"), items: mobileItems.map(({ key, label, ...link }) => ({ key, label, active: key === item, link })) }} actions={headerActions} />
-    <div className="flex shrink-0 items-center justify-between gap-3 border-b px-5 py-3">
+    <AppHeader menu={{ label: commonText("resource-domain:platform.management"), items: mobileItems.map(({ key, label, ...link }) => ({ key, label, active: key === item || (key === "ferry-system" && systemPage), link })) }} actions={headerActions} />
+    {!(systemPage && systemEnabled) && <div className="flex shrink-0 items-center justify-between gap-3 border-b px-5 py-3">
       <nav aria-label={commonText("common-domain:shell.breadcrumbs")} className="max-sm:hidden"><ol className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
         <li>{commonText("resource-domain:platform.management")}</li><li aria-hidden="true">/</li>
         <li><a className="hover:text-foreground" aria-current={!route.id?"page":undefined} href={href({workspace:"_platform",item,mode:item==="settings"?"edit":item==="monitor"?"view":"list",...(item==="settings"?{id:"1"}:item==="monitor"?{id:"server-nodes"}:{})},{})} onClick={event=>{if(event.button||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();navigate({workspace:"_platform",item,mode:item==="settings"?"edit":item==="monitor"?"view":"list",...(item==="settings"?{id:"1"}:item==="monitor"?{id:"server-nodes"}:{})},{});}}>{commonText(labels[item]!)}</a></li>
@@ -259,73 +263,29 @@ export function Platform({ identity, reload, headerActions }: { identity: Identi
         {route.mode==="new"&&<><li aria-hidden="true">/</li><li aria-current="page" className="text-foreground">{commonText(`common-domain:common.${new URLSearchParams(location.search).get("copy")?"clone":"create"}`)}</li></>}
       </ol></nav>
       {item === "workspaces" && route.id && <Button asChild variant="outline"><a href={href(workspaceEntry(route.id), {})} onClick={event => { if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; event.preventDefault(); navigate(workspaceEntry(route.id!), {}); }}><LogIn className="size-4" />{commonText("resource-domain:platform.enter")}</a></Button>}
-    </div>
+    </div>}
     {item === "monitor" && <div className="shrink-0 px-4 pt-3 md:hidden"><DropdownMenu key={route.id}><DropdownMenuTrigger asChild><Button variant="outline" className="min-h-11 w-full justify-between"><span className="min-w-0 truncate">{serverNodes ? commonText("resource-domain:platform.serverNodes") : commonText(`resource-domain:monitor.${route.id ?? "server-nodes"}`)}</span><ChevronDown className="size-4 shrink-0" /></Button></DropdownMenuTrigger><DropdownMenuContent align="start" collisionPadding={8} className="max-h-[60dvh] w-[min(24rem,calc(100vw-2rem))] overflow-y-auto">{monitorMenu.map(section=><DropdownMenuItem key={section} asChild><a className="min-h-11 whitespace-normal break-words" aria-current={(route.id??"server-nodes")===section?"page":undefined} href={href({workspace:"_platform",item:"monitor",id:section,mode:"view"},{})} onClick={event=>{if(event.button||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();navigate({workspace:"_platform",item:"monitor",id:section,mode:"view"},{});}}>{commonText(section==="server-nodes"?"resource-domain:platform.serverNodes":`resource-domain:monitor.${section}`)}</a></DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu></div>}
     <div className={`flex ${item === "settings" ? "min-h-96" : "min-h-0"} flex-1 flex-col md:flex-row`}>
       {item === "monitor" && <nav data-menu aria-label={commonText("resource-domain:monitor.title")} className="hidden w-48 shrink-0 flex-col gap-1 overflow-auto border-r p-3 md:flex">
         {monitorMenu.map(section => <a key={section} className={`rounded px-3 py-2 text-sm ${(route.id ?? "server-nodes") === section ? "bg-accent font-medium" : "text-muted-foreground hover:bg-accent/50"}`} aria-current={(route.id ?? "server-nodes") === section ? "page" : undefined} href={href({workspace:"_platform",item:"monitor",id:section,mode:"view"},{})} onClick={event=>{if(event.button||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();navigate({workspace:"_platform",item:"monitor",id:section,mode:"view"},{});}}>{commonText(section === "server-nodes" ? "resource-domain:platform.serverNodes" : `resource-domain:monitor.${section}`)}</a>)}
       </nav>}
     <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto p-5">
-      {item === "notification-inbox" ? <div className="min-h-0 flex-1 overflow-auto"><MachineJoinAlerts standalone /></div> : item === "monitor" ? serverNodes ? <PlatformServerNodes /> : route.id === "activity" ? <PlatformActivity /> : route.id === "logins" ? <PlatformLogins /> : route.id === "geoip" ? <PlatformGeoip /> : route.id === "scheduler" ? <PlatformScheduler /> : <PlatformMonitor key={route.id ?? "database"} section={route.id ?? "database"} /> : route.mode === "list" && item !== "settings" ? <ResourceTable key={item} config={lists[item]!} workspace="_platform" permissions={permissions} />
+      {systemPage && systemEnabled ? <FerrySystem route={route} /> : item === "notification-inbox" ? <div className="min-h-0 flex-1 overflow-auto"><MachineJoinAlerts standalone /></div> : item === "monitor" ? serverNodes ? (systemEnabled ? <div><SystemLink route={machinesRoute}>{commonText("ferry-system:title")}</SystemLink></div> : <PlatformServerNodes />) : route.id === "activity" ? <PlatformActivity /> : route.id === "logins" ? <PlatformLogins /> : route.id === "geoip" ? <PlatformGeoip /> : route.id === "scheduler" ? <PlatformScheduler /> : <PlatformMonitor key={route.id ?? "database"} section={route.id ?? "database"} /> : route.mode === "list" && item !== "settings" ? <ResourceTable key={item} config={lists[item]!} workspace="_platform" permissions={permissions} />
         : <div className="min-h-0 min-w-0 space-y-8 overflow-auto"><ResourceForm key={`${item}/${route.id}/${route.mode}/${settingsRevision}`} config={form} workspace="_platform" permissions={permissions} editInPlace={item === "settings"}
           onSaved={() => { if (item === "settings") {setSettingsRevision(value => value + 1); toast.success(commonText("resource-domain:platform.saved")); window.dispatchEvent(new Event(FOOTER_UPDATED));} reload(); }} /></div>}
     </main>
     </div>
-    <MobileNavigation items={mobileItems} active={item} primary={["workspaces", "users", "monitor", "settings"]} />
+    <MobileNavigation items={mobileItems} active={systemPage && systemEnabled ? "ferry-system" : item} primary={systemEnabled ? ["ferry-system", "workspaces", "users", "monitor"] : ["workspaces", "users", "monitor", "settings"]} />
   </div>;
 }
 
-const clusterHostReasonKeys = {
-  platform_not_initialized: "resource-domain:platform.clusterHostNeedsSetup",
-  catalogue_import_pending: "resource-domain:platform.clusterHostNeedsImport",
-  file_copies_missing: "resource-domain:platform.clusterHostNeedsCopies",
-  waiting_for_previous_member: "resource-domain:platform.clusterHostWaitingForPeer",
-  file_probe_failed: "resource-domain:platform.clusterHostProbeFailed",
-  server_readiness_failed: "resource-domain:platform.clusterHostReadinessFailed",
-  file_service_unavailable: "resource-domain:platform.clusterStorageUnavailable",
-  waiting_for_activation: "resource-domain:platform.clusterHostWaiting",
-};
-type ClusterStorage = {
-  hosts: { id: string; name: string; state: string; reason?: keyof typeof clusterHostReasonKeys | null }[];
-  missing: number;
-  importing: boolean;
-  repairing: boolean;
-  confirmation: "database_host" | "two_hosts";
-  highly_available: boolean;
-};
-type StorageState = { ok: boolean; reason?: string; cluster?: ClusterStorage };
+type StorageState = { ok: boolean; reason?: string };
 export function StorageStatus({ status, clustered = false }: { status: StorageState | undefined; clustered?: boolean }) {
   const label = commonText("resource-domain:platform.storageStatus");
+  if (clustered) return <AutoField label={label}><SystemLink route={overviewRoute}>{commonText("ferry-system:title")}</SystemLink></AutoField>;
   return <AutoField label={label}><div className="min-w-0 space-y-2 break-words">
     {!status ? <p role="status" className="text-sm text-muted-foreground">—</p>
       : status.ok ? <p role="status" className="text-sm text-muted-foreground">{commonText("resource-domain:platform.storageStatusOk")}</p>
       : <InlineAlert>{commonText("resource-domain:platform.storageStatusFailed", { reason: status.reason ?? "" })}</InlineAlert>}
-    {clustered && status && <ClusterStorageStatus cluster={status.cluster} />}
   </div></AutoField>;
-}
-
-function ClusterStorageStatus({ cluster }: { cluster: ClusterStorage | undefined }) {
-  if (!cluster) return <InlineAlert>{commonText("resource-domain:platform.clusterStorageUnavailable")}</InlineAlert>;
-  return <div className="min-w-0 space-y-2 text-sm">
-    <p>{commonText(cluster.missing ? "resource-domain:platform.clusterFilesMissing"
-      : cluster.importing ? "resource-domain:platform.clusterFilesImporting" : "resource-domain:platform.clusterFilesComplete", { count: cluster.missing })}</p>
-    {cluster.missing > 0 && cluster.importing && <p role="status">{commonText("resource-domain:platform.clusterFilesImporting")}</p>}
-    {cluster.repairing && <p role="status">{commonText("resource-domain:platform.clusterFilesRepairing")}</p>}
-    <p>{commonText(cluster.confirmation === "two_hosts" ? "resource-domain:platform.clusterTwoHosts" : "resource-domain:platform.clusterDatabaseHost")}</p>
-    {!cluster.highly_available && <InlineAlert>{commonText("resource-domain:platform.clusterNotHighlyAvailable")}</InlineAlert>}
-    <div>
-      <p className="font-medium">{commonText("resource-domain:platform.clusterStorageHosts")}</p>
-      {cluster.hosts.length ? <ul className="space-y-1">
-        {cluster.hosts.map(host => <li key={host.id} className="min-w-0 break-words">
-          <span>{host.name}</span>{" · "}<span>{commonText(
-            host.state === "working" ? "resource-domain:platform.clusterHostWorking"
-              : host.state === "standby" ? "resource-domain:platform.clusterHostStandby"
-              : host.state === "offline" ? "resource-domain:platform.clusterHostOffline"
-              : "resource-domain:platform.clusterHostUnknown",
-          )}</span>
-          {host.reason && <p>{commonText(clusterHostReasonKeys[host.reason] ?? "resource-domain:platform.clusterHostWaiting")}</p>}
-        </li>)}
-      </ul> : <p>{commonText("resource-domain:platform.clusterStorageNoHosts")}</p>}
-    </div>
-  </div>;
 }

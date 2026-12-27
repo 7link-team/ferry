@@ -63,7 +63,7 @@ pub(in crate::cluster) struct Primary {
     peers: Arc<Peers>,
     control: tokio::sync::Mutex<Option<u64>>,
     allowed: watch::Sender<BTreeSet<String>>,
-    reports: Mutex<BTreeMap<String, (Instant, Report)>>,
+    reports: Mutex<BTreeMap<String, (Instant, u64, Report)>>,
 }
 
 fn admitted(members: &Members, member: &str, gate: Option<SocketAddr>) -> anyhow::Result<()> {
@@ -74,12 +74,16 @@ fn admitted(members: &Members, member: &str, gate: Option<SocketAddr>) -> anyhow
     gate.context("主库尚未开放").map(drop)
 }
 
+fn current_report(age: Duration, leased: bool, epoch: u64, sampled: u64) -> bool {
+    age <= 5 * EVERY && (!leased || sampled == epoch)
+}
+
 impl Primary {
     pub(in crate::cluster) fn start(
         host: Docker,
         store: Arc<Store>,
         gate: Gate,
-        status: watch::Sender<Vec<Status>>,
+        status: watch::Sender<Snapshot>,
         upstream: Arc<Upstream>,
         peers: Arc<Peers>,
     ) -> Arc<Self> {
@@ -172,6 +176,7 @@ impl Primary {
         request: Request,
     ) -> anyhow::Result<Reply> {
         if let Request::Report {
+            epoch,
             progress,
             streaming,
             lag_bytes,
@@ -186,7 +191,9 @@ impl Primary {
                     member.to_owned(),
                     (
                         Instant::now(),
+                        epoch,
                         Report {
+                            epoch: Some(epoch),
                             streaming: streaming || matches!(progress, Progress::Streaming),
                             progress,
                             lag_bytes,
@@ -194,7 +201,11 @@ impl Primary {
                         },
                     ),
                 );
-            return Ok(Reply::Status(self.status()));
+            let epoch = self.store.record().epoch;
+            return Ok(Reply::Status {
+                epoch,
+                copies: self.status(epoch),
+            });
         }
         let _upgrade = crate::cluster::upgrade::mutation(&self.store.dir)?;
         let follows_selected = match &request {
@@ -413,13 +424,14 @@ impl Primary {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .filter(|(_, (at, report))| report.streaming && at.elapsed() <= 5 * EVERY)
+            .filter(|(_, (at, _, report))| report.streaming && at.elapsed() <= 5 * EVERY)
             .filter_map(|(id, _)| id.parse().ok())
             .collect()
     }
 
-    fn status(&self) -> Vec<Status> {
+    fn status(&self, epoch: u64) -> Vec<Status> {
         let node = self.store.get();
+        let leased = self.store.record().requires_lease();
         let chosen = picked(&self.store);
         let mut reports = self.reports.lock().unwrap_or_else(|e| e.into_inner());
         reports.retain(|id, _| chosen.iter().any(|m| &m.id == id));
@@ -430,7 +442,11 @@ impl Primary {
                     Report::progress(stopped("主库未开放"))
                 } else {
                     match reports.get(&member.id) {
-                        Some((last, report)) if last.elapsed() <= 5 * EVERY => report.clone(),
+                        Some((last, sampled, report))
+                            if current_report(last.elapsed(), leased, epoch, *sampled) =>
+                        {
+                            report.clone()
+                        }
                         Some(_) => Report::progress(stopped("备用主机未报告状态")),
                         None if node.replicas.grants.contains_key(&member.id) => {
                             Report::progress(stopped("备用主机未报告状态"))
@@ -443,11 +459,17 @@ impl Primary {
             .collect()
     }
 
-    async fn reconcile(self: Arc<Self>, status: watch::Sender<Vec<Status>>) {
+    async fn reconcile(self: Arc<Self>, status: watch::Sender<Snapshot>) {
         let mut members = self.store.members();
         loop {
-            let current = self.status();
-            status.send_replace(current.clone());
+            let epoch = self.store.record().epoch;
+            let current = self.status(epoch);
+            if self.store.is_primary(true) {
+                status.send_replace(Snapshot {
+                    epoch: Some(epoch),
+                    copies: current.clone(),
+                });
+            }
             let primary_open = self.gate.borrow().is_some();
             if primary_open && let Err(error) = self.confirm_replacement(&current).await {
                 tracing::warn!(%error, "{}", super::super::i18n::text("clusterReplacementConfirmFailed"));
@@ -567,6 +589,14 @@ impl Primary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shadow_election_does_not_hide_fresh_legacy_copies() {
+        assert!(current_report(EVERY, false, 1, 0));
+        assert!(!current_report(EVERY, true, 1, 0));
+        assert!(current_report(EVERY, true, 1, 1));
+        assert!(!current_report(6 * EVERY, false, 1, 0));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn wal_budget_decreases_with_free_space_and_waits_for_reload() {

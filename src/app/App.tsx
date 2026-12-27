@@ -22,7 +22,8 @@ import { CollaborationPage } from "../features/collaboration/CollaborationPage";
 import { GoalsPage } from "../features/collaboration/goals/GoalsPage";
 import { SECTION_KEYS, sectionOf } from "../features/collaboration/types";
 import { Invitation } from "../features/workspaces/Invitation";
-import { api,errorText,type Identity } from "../shared/api/api";
+import { api,ApiError,errorText,type Identity } from "../shared/api/api";
+import { SERVICE_RECOVERED } from "../shared/api/availability";
 import { watchSessionActivity } from "../shared/api/session";
 import { commonText,workflowText,useCommonTranslation } from "../shared/i18n/i18n";
 import { LanguageSwitcher } from "../shared/i18n/LanguageSwitcher";
@@ -122,30 +123,39 @@ export function App() {
   useEffect(() => { if (identity) rememberPage(identity); }, [identity, url]);
 
   const identityRequest = useRef(0);
+  const identityNeedsRecovery = useRef(false);
   const reload = useCallback(() => {
     const request = ++identityRequest.current;
     Promise.all([api<Identity>("/me", { cache: "no-store" }), api<{ required: boolean }>("/setup", { cache: "no-store" })])
       .then(([value, setup]) => {
         if (request !== identityRequest.current) return;
+        identityNeedsRecovery.current = false;
         setIdentity(value);
         setSetupRequired(setup.required);
         setError("");
       })
       .catch((cause: unknown) => {
         if (request !== identityRequest.current) return;
+        identityNeedsRecovery.current = cause instanceof ApiError && cause.recovering;
+        if (identityNeedsRecovery.current) return;
         const unauthorized = cause instanceof Error && "status" in cause && cause.status === 401;
         if (unauthorized) setIdentity(undefined);
         else toast.error(errorText(cause));
         // 401 is the normal unauthenticated state, not an error to show.
         setError(cause instanceof Error && "status" in cause && cause.status === 401 ? "" : errorText(cause));
       })
-      .finally(() => { if (request === identityRequest.current) setLoading(false); });
+      .finally(() => { if (request === identityRequest.current && !identityNeedsRecovery.current) setLoading(false); });
   }, []);
   useEffect(reload, []);
   useEffect(watchSessionActivity, []);
   useEffect(() => {
+    const recover = () => { if (identityNeedsRecovery.current) reload(); };
     window.addEventListener("session:renewed", reload);
-    return () => window.removeEventListener("session:renewed", reload);
+    window.addEventListener(SERVICE_RECOVERED, recover);
+    return () => {
+      window.removeEventListener("session:renewed", reload);
+      window.removeEventListener(SERVICE_RECOVERED, recover);
+    };
   }, [reload]);
   useEffect(() => {
     if (!loading && !identity && !error && !isPublicEntryPath()) navigateToLogin();

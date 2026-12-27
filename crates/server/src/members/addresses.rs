@@ -460,6 +460,7 @@ mod tests {
             clock_offset_ms: None,
             disks: BTreeMap::new(),
             version: 6,
+            ..Default::default()
         };
         assert!(!confirms(&edit, 2, &report));
         report.version = 7;

@@ -18,7 +18,7 @@ use crate::{
     update::{ClusterRelease, Installed},
 };
 use anyhow::{Context, bail, ensure};
-use ferry_protocol::cluster::{Phase, Plan, Ready, Role, members::Member};
+use ferry_protocol::cluster::{Phase, Plan, Ready, Role, members::Member, verdict::UpgradeSummary};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use state::{Fence, Progress, Step};
@@ -1337,7 +1337,90 @@ pub(super) fn status(dir: &Path) -> anyhow::Result<Option<Value>> {
     })))
 }
 
+pub(super) fn summary(dir: &Path) -> Option<UpgradeSummary> {
+    summarize(&status(dir).ok()??)
+}
+
+fn summarize(status: &Value) -> Option<UpgradeSummary> {
+    let phase = [&status["intent"], &status["next_step"]]
+        .into_iter()
+        .find_map(|value| {
+            let name = value
+                .as_str()
+                .or_else(|| value.as_object()?.keys().next().map(String::as_str))?;
+            [
+                "prepare",
+                "freeze",
+                "drain",
+                "backup",
+                "stop",
+                "migrate",
+                "start",
+                "activate",
+                "check",
+                "allow_writes",
+                "open",
+                "release",
+                "restore",
+                "return",
+            ]
+            .into_iter()
+            .find(|phase| phase.eq_ignore_ascii_case(name))
+        });
+    let outcome = status["outcome"]
+        .as_str()
+        .filter(|name| ["continued", "back"].contains(name));
+    let phase = phase.unwrap_or(if outcome.is_some() || status["open"] == true {
+        "complete"
+    } else {
+        "waiting"
+    });
+    let next_command = "ferry cluster upgrade --continue";
+    Some(UpgradeSummary {
+        version: semver::Version::parse(status["version"].as_str()?)
+            .ok()?
+            .to_string(),
+        phase: phase.to_owned(),
+        outcome: outcome.map(str::to_owned),
+        generation: status["generation"].as_u64()?,
+        lossless_return: status["lossless_return"] == true,
+        writes_allowed: status["writes_allowed"] == true,
+        failed: status["failure"].is_string(),
+        next_command: (status["next"] == next_command).then(|| next_command.to_owned()),
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn summary_omits_upgrade_secrets_and_raw_errors() {
+    let private = "private upgrade value";
+    let summary = summarize(&json!({
+        "version": "1.2.3", "generation": 4,
+        "intent": {"prepare": {"offline": private}},
+        "backup": private, "failure": private, "primary": private,
+        "next": "ferry cluster upgrade --continue",
+        "lossless_return": true,
+    }))
+    .unwrap();
+    assert!(summary.failed && summary.lossless_return);
+    assert_eq!(summary.phase, "prepare");
+    assert_eq!(
+        summary.next_command.as_deref(),
+        Some("ferry cluster upgrade --continue")
+    );
+    assert!(!serde_json::to_string(&summary).unwrap().contains(private));
+}
+
 pub(super) fn print_status(status: &Value) {
+    print_status_details(status);
+    println!(
+        "{} {}",
+        message("upgradeNext"),
+        status["next"].as_str().unwrap_or_default()
+    );
+}
+
+pub(super) fn print_status_details(status: &Value) {
     println!(
         "{} {}",
         message("upgradeVersionLabel"),
@@ -1380,11 +1463,6 @@ pub(super) fn print_status(status: &Value) {
     if status["writes_allowed"] == true {
         println!("{}", message("upgradeWritesAllowed"));
     }
-    println!(
-        "{} {}",
-        message("upgradeNext"),
-        status["next"].as_str().unwrap_or_default()
-    );
 }
 
 async fn ask_host(

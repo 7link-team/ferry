@@ -181,7 +181,7 @@ ENTRYPOINT ["/usr/local/bin/ferry-server"]
   const saved = ferry('backup', '--to', source).split(/\r?\n/).at(-1);
   assert.equal(dirname(saved), source);
   assert(existsSync(join(saved, 'manifest.json')));
-  assert.equal(JSON.parse(ferry('status')).backup.outside_machine, false);
+  assert.equal(JSON.parse(ferry('status', '--json')).backup.outside_machine, false);
 
   // Stop the driver after the snapshot handshake. Feed its one-shot container a dump
   // with the same database contents and leave the publish acknowledgement absent.

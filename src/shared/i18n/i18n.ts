@@ -9,6 +9,7 @@ import hostRepositoryMessages from "./locales/host-repository-domain.json";
 import insightMessages from "./locales/insight-domain.json";
 import insightZh from "./locales/insight-zh.json";
 import resourceMessages from "./locales/resource-domain.json";
+import ferrySystemMessages from "./locales/ferry-system.json";
 import themeMessages from "./locales/theme.json";
 import typedMessages from "./locales/typed-domain.json";
 import workflowMessages from "./locales/workflow-domain.json";
@@ -39,6 +40,7 @@ void i18n.use(initReactI18next).init({
 });
 
 for (const locale of typedLocales) i18n.addResourceBundle(locale, "workflow-domain", Object.fromEntries(Object.entries(workflowMessages).map(([key, values]) => [key, values[typedLocales.indexOf(locale)]])));
+for (const [index, locale] of typedLocales.entries()) i18n.addResourceBundle(locale, "ferry-system", Object.fromEntries(Object.entries(ferrySystemMessages).map(([key, values]) => [key, values[index]])));
 for (const locale of typedLocales) i18n.addResourceBundle(locale, "agents", Object.fromEntries(Object.entries(agentMessages).map(([key, values]) => [key, values[typedLocales.indexOf(locale)]])));
 for (const locale of typedLocales) i18n.addResourceBundle(locale, "models", Object.fromEntries(Object.entries(modelMessages).map(([key, values]) => [key, values[typedLocales.indexOf(locale)]])));
 for (const locale of typedLocales) i18n.addResourceBundle(locale, "conversations", Object.fromEntries(Object.entries(conversationMessages).map(([key, values]) => [key, values[typedLocales.indexOf(locale)]])));

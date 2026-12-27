@@ -292,8 +292,7 @@ pub(super) struct Store {
     #[cfg(target_os = "linux")]
     pub(super) database_authority: watch::Sender<Option<(u64, Duration)>>,
     #[cfg(target_os = "linux")]
-    pub(super) protect:
-        tokio::sync::Mutex<Option<tokio::sync::oneshot::Sender<anyhow::Result<()>>>>,
+    pub(super) protect: tokio::sync::Mutex<Option<failover::postgres::ProtectionRequest>>,
     #[cfg(target_os = "linux")]
     pub(super) protect_wake: tokio::sync::Notify,
     #[cfg(target_os = "linux")]
@@ -312,6 +311,17 @@ impl Store {
     #[cfg(target_os = "linux")]
     pub(super) fn directory(&self) -> &Path {
         &self.dir
+    }
+
+    pub(super) fn machine_telemetry(&self) -> ferry_protocol::cluster::members::MachineTelemetry {
+        #[cfg(target_os = "linux")]
+        let installation = self.dir.parent().and_then(super::local::installation_kind);
+        #[cfg(not(target_os = "linux"))]
+        let installation = None;
+        ferry_protocol::cluster::members::MachineTelemetry {
+            version: env!("CARGO_PKG_VERSION").into(),
+            installation,
+        }
     }
 
     pub(super) fn load(dir: &Path) -> anyhow::Result<Option<Self>> {
@@ -919,6 +929,8 @@ pub(super) struct NodeStatus {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) replicas: Vec<ferry_protocol::cluster::replica::Status>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) replica_epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) replica_notice: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) failover: Option<failover::Status>,
@@ -948,7 +960,7 @@ pub(super) struct Running {
     membership: watch::Receiver<Health>,
     activation: watch::Receiver<ActivationStatus>,
     #[cfg(target_os = "linux")]
-    replicas: watch::Receiver<Vec<ferry_protocol::cluster::replica::Status>>,
+    replicas: watch::Receiver<super::replica::Snapshot>,
     failover: watch::Receiver<failover::Status>,
     redeploy: Arc<tokio::sync::Notify>,
 }
@@ -983,9 +995,12 @@ impl Running {
             });
         let activation = self.activation.borrow().clone();
         #[cfg(target_os = "linux")]
-        let replicas = self.replicas.borrow().clone();
+        let (replica_epoch, replicas) = {
+            let report = self.replicas.borrow().clone();
+            (report.epoch, report.copies)
+        };
         #[cfg(not(target_os = "linux"))]
-        let replicas: Vec<_> = vec![];
+        let (replica_epoch, replicas) = (None, Vec::new());
         let mut members = node.members.active;
         // Of its own ways this host knows more than the server has heard.
         if let Some(own) = members.iter_mut().find(|member| member.id == node.id) {
@@ -1018,6 +1033,7 @@ impl Running {
                     .then(|| "备用副本目前不能接管数据库".into())
             },
             replicas,
+            replica_epoch,
             failover: Some(failover),
         })
     }
@@ -1131,7 +1147,7 @@ pub(super) fn start(
     #[cfg(target_os = "linux")]
     let (replication, replication_open) = watch::channel(None);
     #[cfg(target_os = "linux")]
-    let (replicas, replicas_seen) = watch::channel(vec![]);
+    let (replicas, replicas_seen) = watch::channel(super::replica::Snapshot::default());
     let (database_health, database_seen) = waiting("数据库正在启动");
     let looking = docker.clone();
     let lookup = move || -> futures_util::future::BoxFuture<'static, _> {
@@ -1168,7 +1184,10 @@ pub(super) fn start(
             sockets,
             failover::route::Route {
                 protected: record.protected || (node.protection_intent && !record.requires_lease()),
+                requires_lease: record.requires_lease() || node.protection_intent,
                 maintenance: record.maintenance.is_some(),
+                epoch: record.epoch,
+                listed: record.listed.keys().map(u64::to_string).collect(),
                 ..Default::default()
             },
         )?;
@@ -1214,6 +1233,14 @@ pub(super) fn start(
         }
     };
     let failover_seen = failover::start(dir.to_owned(), store.clone(), peers.clone(), streaming);
+    #[cfg(target_os = "linux")]
+    tokio::spawn(failover::web::requests(peers.clone(), upstream.clone()));
+    #[cfg(target_os = "linux")]
+    tokio::spawn(super::backup::web_requests(
+        dir.to_owned(),
+        store.clone(),
+        upstream.clone(),
+    ));
     #[cfg(target_os = "linux")]
     let looking = {
         tokio::spawn(super::backup::schedule(dir.to_owned(), store.clone()));
@@ -1298,6 +1325,9 @@ pub(super) fn start(
         keeping.2,
         membership_health,
         second,
+        #[cfg(target_os = "linux")]
+        replicas_seen.clone(),
+        failover_seen.clone(),
     ));
     let (server_health, _) = waiting("Ferry 服务端尚未部署");
     let (activation, activation_seen) = watch::channel(ActivationStatus {

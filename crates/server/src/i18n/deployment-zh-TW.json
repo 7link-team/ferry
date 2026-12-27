@@ -1,4 +1,5 @@
 {
+  "deployment.clusterBackupPrimaryChanged": "主資料庫已切換。請重新送出備份請求。",
   "deployment.upgradeCatalog": "無法驗證叢集版本。",
   "deployment.upgradeCatalogSize": "叢集版本檔案過大。",
   "deployment.clusterRemovalFilesPending": "請等檔案在其他機器上保留兩份副本。",

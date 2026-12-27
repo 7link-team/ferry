@@ -251,11 +251,27 @@ pub enum Enrolled {
     },
 }
 
-/// A member reports and waits for news.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MachineTelemetry {
+    pub version: String,
+    pub installation: Option<String>,
+}
+
+/// A member reports and waits for news.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Sync {
     pub id: String,
     pub paths: Vec<Path>,
+    #[serde(default)]
+    pub telemetry: Option<MachineTelemetry>,
+    #[serde(default)]
+    pub replicas: Option<Vec<super::replica::Status>>,
+    #[serde(default)]
+    pub failover: Option<serde_json::Value>,
+    #[serde(default)]
+    pub replica_epoch: Option<u64>,
+    #[serde(default)]
+    pub upgrade: Option<super::verdict::UpgradeSummary>,
     #[serde(default)]
     pub clock: Option<i64>,
     #[serde(default)]
@@ -264,6 +280,55 @@ pub struct Sync {
     pub disks: std::collections::BTreeMap<Filesystem, Space>,
     /// Of the list it has; the answer waits a little for a newer one.
     pub version: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<BackupStatus>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupStatus {
+    pub target: String,
+    pub last_backup: Option<u64>,
+    pub last_test_restore: Option<u64>,
+    pub outside_machine: bool,
+    pub test_restore_overdue: bool,
+    pub last_backup_location: Option<String>,
+    pub configured_s3: bool,
+}
+
+/// Private commands exchanged with the signed database member.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum BackupAction {
+    Run,
+    Target {
+        target: String,
+        credentials: Option<Secret>,
+    },
+    Recovery {
+        passphrase: Secret,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupWork {
+    pub id: String,
+    pub generation: String,
+    pub action: BackupAction,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum BackupResult {
+    Succeeded,
+    Failed,
+    PrimaryChanged,
+    Recovery { encrypted: Secret },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupCompletion {
+    pub id: String,
+    pub result: BackupResult,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -349,6 +414,8 @@ pub struct NewToken {
 pub struct CreatedToken {
     pub secret: Secret,
     pub expires_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

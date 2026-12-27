@@ -114,7 +114,7 @@ Swarm 的全局服务负责在目标主机上创建普通节点容器。每台�
 
 | 操作 | 命令与结果 |
 | --- | --- |
-| 查看节点 | `cluster status` 查看本机状态，`cluster version` 查看本机选中的程序版本。 |
+| 查看节点 | `cluster status` 查看本机状态和下一步，`cluster status --json` 输出机器可读状态，`cluster version` 查看本机选中的程序版本。 |
 | 查看日志或诊断 | `cluster logs --lines 100` 查看本机节点和集群容器日志。`cluster diagnose --output cluster.tar` 保存不含密钥的状态摘要。 |
 | 释放应急空间 | `cluster free-space` 删除本机 1 GiB 预留文件。 |
 | 更换副本机器 | 在主库机器运行 `cluster token --replace <旧成员编号>`，在新机器用此令牌运行 `cluster replace <旧成员编号> --join <地址> --token <文件>`，并加上常用的本机 IP 参数。新副本补齐后再移除旧机器。 |

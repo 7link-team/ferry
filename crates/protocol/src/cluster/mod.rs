@@ -6,7 +6,9 @@
 pub mod certificates;
 pub mod domain;
 pub mod members;
+pub mod protection;
 pub mod replica;
+pub mod verdict;
 
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
