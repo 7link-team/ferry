@@ -29,6 +29,12 @@ impl MigrationTrait for Migration {
             )
             .col(long_text("value", backend).not_null().to_owned())
             .col(
+                ColumnDef::new(Alias::new("fence"))
+                    .string_len(64)
+                    .not_null()
+                    .default(""),
+            )
+            .col(
                 ColumnDef::new(Alias::new("member"))
                     .string_len(64)
                     .not_null()

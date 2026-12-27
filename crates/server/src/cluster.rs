@@ -26,6 +26,8 @@ mod broker;
 #[allow(dead_code)]
 pub(crate) mod leases;
 pub(crate) mod nats;
+#[allow(dead_code)]
+pub(crate) mod ownership;
 pub(crate) mod replicas;
 
 /// Host ownership is renewed this often: three chances within one TTL.
@@ -36,6 +38,25 @@ pub fn unavailable() -> ApiError {
         StatusCode::SERVICE_UNAVAILABLE,
         crate::i18n::Message::new("runner.clusterUnavailable"),
     )
+}
+
+async fn reader_may_reserve(db: &sea_orm::DatabaseConnection, host: &str) -> Result<bool> {
+    use sea_orm::EntityTrait;
+    let Ok(id) = host.parse::<i64>() else {
+        return Ok(true);
+    };
+    let row = crate::entities::hosts::Entity::find_by_id(id)
+        .one(db)
+        .await?;
+    Ok(!row
+        .and_then(|host| host.agent_update)
+        .and_then(|value| serde_json::from_str::<Value>(&value).ok())
+        .is_some_and(|job| {
+            matches!(
+                job["state"].as_str(),
+                Some("draining" | "updating" | "unknown")
+            )
+        }))
 }
 
 /// Intentionally accept only static classifications: transport errors can carry

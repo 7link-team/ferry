@@ -13,7 +13,7 @@
 //! lost; `None` and `false` mean that somebody else has it.
 use crate::{db::now_expr, entities::cluster_leases as leases, lock};
 use sea_orm::{
-    ConnectionTrait, DatabaseConnection, DbErr, QuerySelect,
+    ConnectionTrait, DatabaseConnection, DbErr, QuerySelect, TransactionTrait,
     entity::prelude::*,
     sea_query::{ExprTrait, OnConflict, Query, SimpleExpr},
 };
@@ -34,6 +34,7 @@ pub const GIVE_UP: Duration = Duration::from_secs(25);
 /// than a caller may take to ask again.
 const FORGET: Duration = Duration::from_secs(24 * 3600);
 const ATTEMPTS: u32 = 5;
+const RECORD_EXPIRY: i64 = i64::MAX;
 
 #[derive(Clone)]
 pub struct Leases {
@@ -60,6 +61,29 @@ pub struct Lease {
     pub over: bool,
 }
 
+#[derive(Debug)]
+pub struct Record {
+    pub value: String,
+    pub fence: String,
+    pub revision: i64,
+}
+
+#[derive(Clone, Copy)]
+pub enum RecordChange<'a> {
+    Insert {
+        value: &'a str,
+        fence: &'a str,
+    },
+    Replace {
+        old: i64,
+        value: &'a str,
+        fence: &'a str,
+    },
+    Delete {
+        old: i64,
+    },
+}
+
 impl Leases {
     pub fn new(db: DatabaseConnection, member: String) -> anyhow::Result<Self> {
         // MySQL ignores spaces at the end when it compares.
@@ -74,6 +98,10 @@ impl Leases {
             patience: PATIENCE,
             watched: Arc::default(),
         })
+    }
+
+    pub(super) fn database(&self) -> &DatabaseConnection {
+        &self.db
     }
 
     /// Lets go of everything this host held before it was restarted. Only
@@ -110,6 +138,7 @@ impl Leases {
         checked(name)?;
         let over = Expr::col(leases::Column::ExpiresAt).lte(self.now());
         let row = leases::Entity::find_by_id(name)
+            .filter(leases::Column::Member.ne(""))
             .select_only()
             .columns([leases::Column::Value, leases::Column::Revision])
             // As a number: MySQL and SQLite have no other answer.
@@ -135,18 +164,21 @@ impl Leases {
         checked(name)?;
         let revision = new_revision();
         for attempt in 1..=ATTEMPTS {
-            let added = retry(|| self.insert(name, value, revision)).await;
+            let added = retry(|| self.insert(&self.db, name, value, revision, None)).await;
             match added {
                 // Not to be told from a refusal: MySQL counts both alike.
                 Ok(()) => {}
                 Err(error) if lock::definite(&error) => return self.answered(Err(error)),
                 Err(error) => return self.look_up(name, revision, error).await,
             }
-            let Some(held) = self.revision_of(name).await? else {
+            let Some((held, shared)) = self.revision_of(&self.db, name).await? else {
                 // Whoever had it let go of it in between.
                 pause(attempt).await;
                 continue;
             };
+            if shared {
+                return Ok(None);
+            }
             if held == revision {
                 self.forget(name);
                 return Ok(Some(revision));
@@ -158,6 +190,18 @@ impl Leases {
         }
         // Each time somebody else had it.
         Ok(None)
+    }
+
+    /// A boot ID is never reused or taken over.
+    pub async fn create_once(&self, name: &str, value: &str) -> Result<Option<i64>, DbErr> {
+        self.change_record(
+            None,
+            name,
+            RecordChange::Insert { value, fence: "" },
+            false,
+            new_revision(),
+        )
+        .await
     }
 
     /// Renews and changes a lease held with `revision`.
@@ -176,9 +220,183 @@ impl Leases {
         checked(name)?;
         let letting_go = leases::Entity::delete_many()
             .filter(leases::Column::Name.eq(name))
+            .filter(leases::Column::Member.ne(""))
             .filter(leases::Column::Revision.eq(revision));
         let done = retry(|| letting_go.clone().exec(&self.db)).await;
         Ok(self.answered(done)?.rows_affected == 1)
+    }
+
+    pub async fn remove_abandoned(&self, name: &str, revision: i64) -> Result<bool, DbErr> {
+        checked(name)?;
+        let watched = self
+            .watched()
+            .get(name)
+            .is_some_and(|seen| seen.revision == revision && seen.since.elapsed() >= self.patience);
+        if !watched {
+            return Ok(false);
+        }
+        let removal = leases::Entity::delete_many()
+            .filter(leases::Column::Name.eq(name))
+            .filter(leases::Column::Revision.eq(revision))
+            .filter(leases::Column::Member.ne(""))
+            .filter(leases::Column::Member.ne(&self.member));
+        let done = self.answered(retry(|| removal.clone().exec(&self.db)).await)?;
+        if done.rows_affected == 1 {
+            self.forget(name);
+        }
+        Ok(done.rows_affected == 1)
+    }
+
+    pub async fn record(&self, name: &str) -> Result<Option<Record>, DbErr> {
+        checked(name)?;
+        let row = leases::Entity::find_by_id(name)
+            .filter(leases::Column::Member.eq(""))
+            .select_only()
+            .columns([
+                leases::Column::Value,
+                leases::Column::Fence,
+                leases::Column::Revision,
+            ])
+            .into_tuple::<(String, String, i64)>()
+            .one(&self.db)
+            .await;
+        Ok(self.answered(row)?.map(|(value, fence, revision)| Record {
+            value,
+            fence,
+            revision,
+        }))
+    }
+
+    /// `None` means that the compare-and-swap or the node check was refused.
+    /// For a successful delete the returned revision is the removed revision.
+    pub async fn edit_record(
+        &self,
+        node: Option<&str>,
+        name: &str,
+        change: RecordChange<'_>,
+    ) -> Result<Option<i64>, DbErr> {
+        self.edit_record_at(node, name, change, new_revision())
+            .await
+    }
+
+    pub(super) async fn edit_record_at(
+        &self,
+        node: Option<&str>,
+        name: &str,
+        change: RecordChange<'_>,
+        revision: i64,
+    ) -> Result<Option<i64>, DbErr> {
+        self.change_record(node, name, change, true, revision).await
+    }
+
+    async fn change_record(
+        &self,
+        node: Option<&str>,
+        name: &str,
+        change: RecordChange<'_>,
+        shared: bool,
+        revision: i64,
+    ) -> Result<Option<i64>, DbErr> {
+        checked(name)?;
+        if let RecordChange::Insert { fence, .. } | RecordChange::Replace { fence, .. } = change {
+            if fence.chars().count() > 64 {
+                return Err(DbErr::Custom("invalid record fence".into()));
+            }
+        }
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        let run = || async {
+            let Some(node) = node else {
+                return self.apply(&self.db, name, change, shared, revision).await;
+            };
+            let txn = self.db.begin().await?;
+            if !self.touch_node(&txn, node, &nonce).await? {
+                txn.rollback().await?;
+                return Ok(None);
+            }
+            let changed = self.apply(&txn, name, change, shared, revision).await?;
+            if changed.is_some() {
+                txn.commit().await?;
+            } else {
+                txn.rollback().await?;
+            }
+            Ok(changed)
+        };
+        match self.answered(retry(run).await) {
+            Err(error) if !lock::definite(&error) => match change {
+                RecordChange::Delete { old } => match self.revision_of(&self.db, name).await {
+                    Ok(None) => Ok(Some(old)),
+                    _ => Err(error),
+                },
+                _ => self.look_up(name, revision, error).await,
+            },
+            outcome => outcome,
+        }
+    }
+
+    /// Wait for a possibly committed record edit before reconciling its result.
+    pub(super) async fn settle_node_writes(&self, node: &str) -> Result<bool, DbErr> {
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        self.answered(retry(|| self.touch_node(&self.db, node, &nonce)).await)
+    }
+
+    async fn touch_node(
+        &self,
+        db: &impl ConnectionTrait,
+        node: &str,
+        nonce: &str,
+    ) -> Result<bool, DbErr> {
+        // An actual write also conflicts with deletion under Galera certification.
+        // The nonce leaves the lease revision and its renewal deadline untouched.
+        let held = leases::Entity::update_many()
+            .col_expr(leases::Column::Fence, Expr::value(nonce))
+            .filter(leases::Column::Name.eq(node))
+            .filter(leases::Column::Member.eq(&self.member))
+            .exec(db)
+            .await?;
+        Ok(held.rows_affected == 1)
+    }
+
+    async fn apply(
+        &self,
+        db: &impl ConnectionTrait,
+        name: &str,
+        change: RecordChange<'_>,
+        shared: bool,
+        revision: i64,
+    ) -> Result<Option<i64>, DbErr> {
+        use leases::Column::{Fence, Member, Name, Revision, UpdatedAt, Value};
+        match change {
+            RecordChange::Insert { value, fence } => {
+                self.insert(db, name, value, revision, shared.then_some(fence))
+                    .await?;
+                Ok(
+                    (self.revision_of(db, name).await? == Some((revision, shared)))
+                        .then_some(revision),
+                )
+            }
+            RecordChange::Replace { old, value, fence } => {
+                let done = leases::Entity::update_many()
+                    .col_expr(Value, Expr::value(value))
+                    .col_expr(Fence, Expr::value(fence))
+                    .col_expr(Revision, Expr::value(revision))
+                    .col_expr(UpdatedAt, self.now())
+                    .filter(Name.eq(name))
+                    .filter(Member.eq(""))
+                    .filter(Revision.eq(old))
+                    .exec(db)
+                    .await?;
+                Ok((done.rows_affected == 1).then_some(revision))
+            }
+            RecordChange::Delete { old } => {
+                let done = leases::Entity::delete_many()
+                    .filter(Name.eq(name))
+                    .filter(Member.eq(""))
+                    .filter(Revision.eq(old))
+                    .exec(db)
+                    .await?;
+                Ok((done.rows_affected == 1).then_some(old))
+            }
+        }
     }
 
     /// Removes what was left behind for longer than `age` by the database's
@@ -187,6 +405,7 @@ impl Leases {
     pub async fn sweep(&self, age: Duration) -> Result<u64, DbErr> {
         let age = i64::try_from(age.as_millis()).unwrap_or(i64::MAX / 2);
         let left = leases::Entity::find()
+            .filter(leases::Column::Member.ne(""))
             .filter(Expr::col(leases::Column::ExpiresAt).lt(self.now().sub(age)))
             .limit(1000)
             .all(&self.db)
@@ -211,24 +430,42 @@ impl Leases {
         self.now().add(PATIENCE.as_millis() as i64)
     }
 
-    async fn insert(&self, name: &str, value: &str, revision: i64) -> Result<(), DbErr> {
-        use leases::Column::{CreatedAt, ExpiresAt, Member, Name, Revision, UpdatedAt, Value};
+    async fn insert(
+        &self,
+        db: &impl ConnectionTrait,
+        name: &str,
+        value: &str,
+        revision: i64,
+        fence: Option<&str>,
+    ) -> Result<(), DbErr> {
+        use leases::Column::{
+            CreatedAt, ExpiresAt, Fence, Member, Name, Revision, UpdatedAt, Value,
+        };
         let mut row = Query::insert();
         row.into_table(leases::Entity)
             .columns([
-                Name, Value, Member, Revision, ExpiresAt, CreatedAt, UpdatedAt,
+                Name, Value, Fence, Member, Revision, ExpiresAt, CreatedAt, UpdatedAt,
             ])
             .values_panic([
                 Expr::value(name),
                 Expr::value(value),
-                Expr::value(self.member.as_str()),
+                Expr::value(fence.unwrap_or_default()),
+                Expr::value(if fence.is_some() {
+                    ""
+                } else {
+                    self.member.as_str()
+                }),
                 Expr::value(revision),
-                self.until(),
+                if fence.is_some() {
+                    Expr::value(RECORD_EXPIRY)
+                } else {
+                    self.until()
+                },
                 self.now(),
                 self.now(),
             ])
             .on_conflict(OnConflict::column(Name).do_nothing_on([Name]).to_owned());
-        self.db.execute(&row).await.map(|_| ())
+        db.execute(&row).await.map(|_| ())
     }
 
     async fn replace(
@@ -245,6 +482,7 @@ impl Leases {
             .col_expr(leases::Column::ExpiresAt, self.until())
             .col_expr(leases::Column::UpdatedAt, self.now())
             .filter(leases::Column::Name.eq(name))
+            .filter(leases::Column::Member.ne(""))
             .filter(leases::Column::Revision.eq(old));
         match retry(|| statement.clone().exec(&self.db)).await {
             Ok(done) => {
@@ -259,21 +497,27 @@ impl Leases {
     /// The answer got lost, the write maybe not. Nobody else can have made up
     /// this revision.
     async fn look_up(&self, name: &str, revision: i64, error: DbErr) -> Result<Option<i64>, DbErr> {
-        match self.revision_of(name).await {
-            Ok(Some(held)) if held == revision => Ok(Some(revision)),
+        match self.revision_of(&self.db, name).await {
+            Ok(Some((held, _))) if held == revision => Ok(Some(revision)),
             // Looking it up has noticed if the database is away.
             _ => Err(error),
         }
     }
 
-    async fn revision_of(&self, name: &str) -> Result<Option<i64>, DbErr> {
+    async fn revision_of(
+        &self,
+        db: &impl ConnectionTrait,
+        name: &str,
+    ) -> Result<Option<(i64, bool)>, DbErr> {
         let row = leases::Entity::find_by_id(name)
             .select_only()
-            .column(leases::Column::Revision)
-            .into_tuple::<i64>()
-            .one(&self.db)
+            .columns([leases::Column::Revision, leases::Column::Member])
+            .into_tuple::<(i64, String)>()
+            .one(db)
             .await;
-        self.answered(row)
+        Ok(self
+            .answered(row)?
+            .map(|(revision, member)| (revision, member.is_empty())))
     }
 
     /// How long this server has known the lease with this very revision.
@@ -317,7 +561,7 @@ impl Leases {
 }
 
 /// Not from a clock, which could go back and repeat one that is still stored.
-fn new_revision() -> i64 {
+pub(super) fn new_revision() -> i64 {
     let (high, low) = uuid::Uuid::new_v4().as_u64_pair();
     ((high ^ low) >> 1) as i64
 }
@@ -349,4 +593,4 @@ async fn retry<T, F: Future<Output = Result<T, DbErr>>>(run: impl Fn() -> F) -> 
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

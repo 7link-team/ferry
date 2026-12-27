@@ -809,6 +809,7 @@ pub mod cluster_leases {
         pub name: String,
         #[sea_orm(column_type = "Text")]
         pub value: String,
+        pub fence: String,
         pub member: String,
         pub revision: i64,
         pub expires_at: i64,

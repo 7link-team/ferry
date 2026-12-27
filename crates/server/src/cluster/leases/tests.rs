@@ -7,15 +7,15 @@ use std::sync::atomic::{AtomicI32, Ordering::SeqCst};
 static ALONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const SHORT: Duration = Duration::from_millis(1500);
 
-struct Lab {
+pub(in crate::cluster) struct Lab {
     _dir: Option<tempfile::TempDir>,
     _alone: tokio::sync::MutexGuard<'static, ()>,
-    db: DatabaseConnection,
+    pub(in crate::cluster) db: DatabaseConnection,
 }
 
 impl Lab {
     /// SQLite, or the empty database `CLUSTER_LEASES_TEST_URL` names.
-    async fn new() -> Self {
+    pub(in crate::cluster) async fn new() -> Self {
         let alone = ALONE.lock().await;
         let (dir, url) = match std::env::var("CLUSTER_LEASES_TEST_URL") {
             Ok(url) => (None, url),
@@ -37,9 +37,15 @@ impl Lab {
         }
     }
 
-    fn server(&self, member: &str) -> Leases {
+    pub(in crate::cluster) fn server(&self, member: &str) -> Leases {
         let mut server = Leases::new(self.db.clone(), member.into()).unwrap();
         server.patience = SHORT;
+        server
+    }
+
+    pub(in crate::cluster) fn with_patience(&self, member: &str, patience: Duration) -> Leases {
+        let mut server = self.server(member);
+        server.patience = patience;
         server
     }
 
