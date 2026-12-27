@@ -8,7 +8,10 @@ use super::{
     recovery,
 };
 use anyhow::{Context, bail, ensure};
-use ferry_protocol::cluster::{Phase, members::Issued};
+use ferry_protocol::cluster::{
+    Phase,
+    members::{Issued, MemberRole},
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::BTreeMap,
@@ -107,6 +110,112 @@ pub(super) fn status(dir: &Path) -> anyhow::Result<serde_json::Value> {
             format!("{}/{id}", state.target.trim_end_matches('/')).into();
     }
     Ok(status)
+}
+
+pub(super) fn member_status(dir: &Path) -> Option<ferry_protocol::cluster::members::BackupStatus> {
+    let mut status = status(dir).ok()?;
+    status["configured_s3"] = serde_json::Value::Bool(credentials(&dir.join(CREDENTIALS)).is_ok());
+    serde_json::from_value(status).ok()
+}
+
+pub(super) async fn web_requests(
+    dir: PathBuf,
+    store: Arc<Store>,
+    server: Arc<super::entry::Upstream>,
+) {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use ferry_protocol::cluster::members::{
+        BackupAction, BackupCompletion, BackupResult, BackupWork,
+    };
+    let mut completion: Option<BackupCompletion> = None;
+    loop {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let node = store.get();
+        if node.id.is_empty()
+            || node.removed
+            || node.role != MemberRole::Database
+            || isolating(&dir).unwrap_or(true)
+        {
+            continue;
+        }
+        let answer: anyhow::Result<Option<BackupWork>> =
+            server.call_as(&node, "/backup-work", &completion).await;
+        let Ok(answer) = answer else {
+            continue;
+        };
+        completion = None;
+        let Some(work) = answer else {
+            continue;
+        };
+        let result = match work.action {
+            BackupAction::Run => backup(&dir, None, None)
+                .await
+                .map(|_| BackupResult::Succeeded),
+            BackupAction::Target {
+                target,
+                credentials,
+            } => web_target(
+                &dir,
+                &target,
+                credentials.as_ref().map(|secret| secret.0.as_bytes()),
+            )
+            .map(|()| BackupResult::Succeeded),
+            BackupAction::Recovery { passphrase } => {
+                let dir = dir.clone();
+                tokio::task::spawn_blocking(move || {
+                    let passphrase = zeroize::Zeroizing::new(passphrase.0);
+                    super::recovery::encrypted_file(&dir, passphrase.as_bytes())
+                })
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|result| result)
+                .map(|bytes| BackupResult::Recovery {
+                    encrypted: ferry_protocol::cluster::Secret(STANDARD.encode(bytes)),
+                })
+            }
+        };
+        completion = Some(BackupCompletion {
+            id: work.id,
+            result: result.unwrap_or(BackupResult::Failed),
+        });
+    }
+}
+
+pub(super) fn configure(dir: &Path, target: &str, supplied: Option<&Path>) -> anyhow::Result<()> {
+    let store = Store::load(dir)?.context("此主机不是集群节点")?;
+    ensure!(
+        store.get().role == MemberRole::Database,
+        "请在数据库所在机器上设置备份"
+    );
+    let supplied = supplied
+        .map(credentials)
+        .transpose()?
+        .map(zeroize::Zeroizing::new);
+    web_target(dir, target, supplied.as_ref().map(|bytes| bytes.as_slice()))
+}
+
+fn web_target(dir: &Path, target: &str, supplied: Option<&[u8]>) -> anyhow::Result<()> {
+    let _lock = acquire(dir)?;
+    let mut state = State::load(dir)?;
+    let repository = Repository::target(target)?;
+    if repository.remote {
+        if let Some(bytes) = supplied {
+            private_file(dir, CREDENTIALS, bytes)?;
+        } else {
+            credentials(&dir.join(CREDENTIALS))?;
+        }
+    } else {
+        ensure!(supplied.is_none(), "只有 S3 备份需要凭据文件");
+    }
+    let target = repository.location();
+    if state.target != target {
+        state.last_backup = None;
+        state.last_id = None;
+        state.last_test_restore = None;
+        state.outside_machine = false;
+    }
+    state.target = target;
+    state.save(dir)
 }
 
 fn read<T: DeserializeOwned>(path: impl AsRef<Path>) -> anyhow::Result<Option<T>> {

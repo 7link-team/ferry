@@ -1,4 +1,4 @@
-use super::{active, changed, known, lock, nodes, set_host, share_with};
+use super::{active, changed, info, known, lock, nodes, set_host, share_with, tokens};
 use crate::{
     accounts::{
         platform::{self, Admin},
@@ -6,24 +6,26 @@ use crate::{
         workspace::Scope,
     },
     entities::{ai_agents, cron_jobs, deployments, holes, hosts, pipelines, users, workspaces},
-    error::{ApiError, Json, Path, Result},
+    error::{ApiError, Json, Path, Query, Result},
+    resources::resource::{self, ListQuery, Spec},
     snowflake::Id,
     state::AppState,
 };
 use axum::{
     Router,
     extract::State,
-    http::StatusCode,
+    http::{StatusCode, header},
     routing::{get, post},
 };
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
+    ColumnTrait, Condition, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
     TransactionTrait,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{future::Future, time::Duration};
+use std::{collections::HashMap, future::Future, time::Duration};
 use tokio::time::{Instant, sleep_until, timeout_at};
+use tokio_rustls::rustls::pki_types::{CertificateDer, pem::PemObject};
 
 pub(crate) async fn wait_for_revocation<T, F: Future<Output = Result<T>>>(
     mut check: impl FnMut() -> F,
@@ -75,16 +77,28 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/platform/reauth", post(crate::accounts::reauth::issue))
         .route("/api/platform/machines", get(list))
-        .route("/api/platform/machine-join-alerts", get(join_alerts))
-        .route("/api/platform/machines/{id}/share", post(share))
-        .route("/api/platform/machines/{id}/unshare", post(unshare))
+        .route("/api/platform/machines/{id}", get(detail))
         .route(
             "/api/platform/machines/{id}/remove",
-            post(super::remove_platform),
+            get(remove_impact).post(super::remove_platform),
         )
         .route(
+            "/api/platform/machines/{id}/unshare",
+            get(unshare_impact).post(unshare),
+        )
+        .route(
+            "/api/platform/machine-join-credentials/{id}",
+            get(join_progress),
+        )
+        .route(
+            "/api/platform/workspaces/{id}/machine-controllers",
+            get(workspace_controllers),
+        )
+        .route("/api/platform/machine-join-alerts", get(join_alerts))
+        .route("/api/platform/machines/{id}/share", post(share))
+        .route(
             "/api/platform/machine-join-credentials",
-            post(super::create_token_platform),
+            post(join_credential),
         )
 }
 
@@ -304,29 +318,244 @@ async fn controllers(s: &AppState, workspace: Id) -> Result<Vec<Value>> {
     Ok(people)
 }
 
-async fn list(State(s): State<AppState>, _: Admin) -> Result<Json<Value>> {
-    let mut items = Vec::new();
-    for node in active(&s.db).await? {
-        let share = if let Some(host) = hosts::Entity::find_by_id(node.host_id)
-            .filter(hosts::Column::WorkspaceId.gt(0))
+const MACHINE_LIST: Spec = Spec {
+    search: &["name"],
+    filters: &[],
+    sortable: &["id", "name"],
+    default_sort: "id",
+};
+
+async fn list(
+    State(s): State<AppState>,
+    _: super::system::SystemAdmin,
+    Query(raw): Query<HashMap<String, String>>,
+) -> Result<Json<Value>> {
+    let query = ListQuery::parse(&MACHINE_LIST, &raw)?;
+    let (rows, total): (Vec<nodes::Model>, _) = resource::list_with(
+        &s.db,
+        &MACHINE_LIST,
+        nodes::Entity::find(),
+        Condition::all().add(nodes::Column::State.eq("active")),
+        &query,
+    )
+    .await?;
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        items.push(machine(&s, row, false).await?);
+    }
+    Ok(Json(json!({
+        "items": items, "total": total, "page": query.page, "page_size": query.page_size,
+    })))
+}
+
+async fn active_machine(s: &AppState, id: Id) -> Result<nodes::Model> {
+    nodes::Entity::find_by_id(i64::from(id))
+        .filter(nodes::Column::State.eq("active"))
+        .one(&s.db)
+        .await?
+        .ok_or_else(ApiError::missing)
+}
+
+async fn shared_host(s: &AppState, node: &nodes::Model) -> Result<Option<hosts::Model>> {
+    Ok(hosts::Entity::find_by_id(node.host_id)
+        .filter(hosts::Column::WorkspaceId.gt(0))
+        .one(&s.db)
+        .await?)
+}
+
+async fn machine(s: &AppState, node: nodes::Model, include_controllers: bool) -> Result<Value> {
+    let share = if let Some(host) = shared_host(s, &node).await? {
+        let workspace_name = workspaces::Entity::find_by_id(host.workspace_id)
             .one(&s.db)
             .await?
-        {
-            let workspace = Id::from(host.workspace_id);
-            Some(json!({
-                "workspace_id": workspace,
-                "host_id": Id::from(host.id),
-                "controllers": controllers(&s, workspace).await?,
-            }))
-        } else {
-            None
-        };
-        items.push(json!({
-            "id": Id::from(node.id), "name": node.name, "role": node.role, "share": share,
-            "fingerprint": super::fingerprint(&node.public_key),
-        }));
+            .map(|workspace| workspace.name);
+        let workspace = Id::from(host.workspace_id);
+        Some(json!({
+            "workspace_id": workspace,
+            "workspace_name": workspace_name,
+            "host_id": Id::from(host.id),
+            "controllers": if include_controllers { Some(controllers(s, workspace).await?) } else { None },
+        }))
+    } else {
+        None
+    };
+    let online = node.seen_at > crate::db::now() - super::ONLINE_MS;
+    Ok(json!({
+        "id": Id::from(node.id), "name": node.name, "role": node.role, "share": share,
+        "fingerprint": super::fingerprint(&node.public_key),
+        "seen_at": node.seen_at,
+        "state": if online { "online" } else if node.seen_at > 0 { "offline" } else { "joining" },
+        "telemetry": super::machine_report(&node).telemetry,
+    }))
+}
+
+async fn detail(
+    State(s): State<AppState>,
+    _: super::system::SystemAdmin,
+    Path(id): Path<Id>,
+) -> Result<Json<Value>> {
+    Ok(Json(
+        machine(&s, active_machine(&s, id).await?, true).await?,
+    ))
+}
+
+async fn workspace_controllers(
+    State(s): State<AppState>,
+    _: super::system::SystemAdmin,
+    Path(id): Path<Id>,
+) -> Result<Json<Value>> {
+    workspaces::Entity::find_by_id(i64::from(id))
+        .one(&s.db)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    Ok(Json(json!({"items": controllers(&s, id).await?})))
+}
+
+async fn unshare_impact(
+    State(s): State<AppState>,
+    _: super::system::SystemAdmin,
+    Path(id): Path<Id>,
+) -> Result<Json<Value>> {
+    let node = active_machine(&s, id).await?;
+    let host = shared_host(&s, &node)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    Ok(Json(
+        json!({"dependencies": dependencies(&s.db, &host).await?}),
+    ))
+}
+
+async fn remove_impact(
+    State(s): State<AppState>,
+    _: super::system::SystemAdmin,
+    Path(id): Path<Id>,
+) -> Result<Json<Value>> {
+    let node = active_machine(&s, id).await?;
+    let (short, lost) =
+        crate::artifact_store::cluster::ClusterStore::removal_impact(&s.db, node.id)
+            .await
+            .map_err(|error| super::broken(&error.to_string()))?;
+    let connected = s
+        .cluster
+        .as_ref()
+        .and_then(|cluster| cluster.stored_files())
+        .is_some_and(|files| files.member_connected(node.id));
+    Ok(Json(json!({
+        "files_need_copies": short, "files_lost": lost, "connected": connected,
+        "database": node.role == "database",
+    })))
+}
+
+async fn join_credential(
+    State(s): State<AppState>,
+    _: super::system::SystemAdmin,
+    proof: Reauthenticated,
+) -> Result<([(header::HeaderName, &'static str); 1], Json<Value>)> {
+    proof.require(Operation::JoinCredential, None)?;
+    let cluster = known(info::Entity::find_by_id(1).one(&s.db).await?)?;
+    let ca = CertificateDer::from_pem_slice(cluster.ca_certificate.as_bytes())
+        .map_err(|_| super::broken("invalid cluster CA certificate"))?;
+    let authority = ferry_protocol::cluster::certificates::fingerprint(&ca);
+    let addresses: Vec<_> = active(&s.db)
+        .await?
+        .iter()
+        .filter_map(|node| serde_json::from_str::<super::Place>(&node.place).ok())
+        .flat_map(|place| {
+            place
+                .addresses()
+                .map(|address| address.to_string())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    if addresses.is_empty() {
+        return Err(ApiError::missing());
     }
-    Ok(Json(json!({"items": items})))
+    let Json(token) = super::create_token_platform(State(s), proof).await?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({
+            "credential_id": token.credential_id,
+            "secret": format!("{authority}.{}", token.secret.0),
+            "expires_at": token.expires_at,
+            "addresses": addresses,
+        })),
+    ))
+}
+
+async fn join_progress(
+    State(s): State<AppState>,
+    _: super::system::SystemAdmin,
+    Path(id): Path<Id>,
+) -> Result<Json<Value>> {
+    let token = tokens::Entity::find_by_id(i64::from(id))
+        .one(&s.db)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    if token.node_id == 0 {
+        let stage = if token.expires_at <= crate::db::now() {
+            "expired"
+        } else {
+            "waiting"
+        };
+        return Ok(Json(json!({"stage": stage})));
+    }
+    let node = nodes::Entity::find_by_id(token.node_id)
+        .one(&s.db)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    use super::FileActivation;
+    let stage = if node.state != "active" {
+        "removed"
+    } else if node.seen_at == 0 {
+        "joined"
+    } else if node.seen_at <= crate::db::now() - super::ONLINE_MS {
+        "offline"
+    } else {
+        match super::file_activation(&s.db, node.id).await? {
+            FileActivation::Waiting => "copying_files",
+            FileActivation::Granted => "starting",
+            FileActivation::Working => database_join_stage(&s, node.id).await?,
+            FileActivation::Refused(_) => "failed",
+        }
+    };
+    Ok(Json(
+        json!({"stage": stage, "machine_id": Id::from(node.id), "name": node.name}),
+    ))
+}
+
+async fn database_join_stage(s: &AppState, id: i64) -> Result<&'static str> {
+    use ferry_protocol::cluster::{
+        members::{MemberRole, replica_members},
+        replica::Progress,
+        verdict::current_copy,
+    };
+    let nodes = active(&s.db).await?;
+    let expected = replica_members(nodes.iter().filter_map(|node| {
+        let role = if node.role == "database" {
+            MemberRole::Database
+        } else {
+            MemberRole::Server
+        };
+        Some((u64::try_from(node.id).ok()?, role))
+    }));
+    if !expected.contains(&(id as u64)) {
+        return Ok("ready");
+    }
+    let now = crate::db::now();
+    let copy = nodes
+        .iter()
+        .find(|node| node.role == "database" && super::system::fresh(node, now))
+        .and_then(|node| super::machine_report(node).replicas)
+        .and_then(|copies| {
+            copies
+                .into_iter()
+                .find(|copy| copy.member == id.to_string())
+        });
+    Ok(match copy {
+        Some(copy) if current_copy(&copy) => "ready",
+        Some(copy) if matches!(copy.progress, Progress::Stopped { .. }) => "database_copy_failed",
+        _ => "copying_database",
+    })
 }
 
 #[derive(Deserialize)]
@@ -337,6 +566,7 @@ struct Share {
 
 async fn share(
     State(s): State<AppState>,
+    _: super::system::SystemAdmin,
     proof: Reauthenticated,
     Path(id): Path<Id>,
     Json(body): Json<Share>,
@@ -387,6 +617,7 @@ struct Unshare {
 
 async fn unshare(
     State(s): State<AppState>,
+    _: super::system::SystemAdmin,
     proof: Reauthenticated,
     Path(id): Path<Id>,
     Json(body): Json<Unshare>,

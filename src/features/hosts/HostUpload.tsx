@@ -4,6 +4,7 @@ import { Dialog } from "radix-ui";
 import { Check, File, Folder, Loader2, Upload, X } from "lucide-react";
 import { Button } from "../../shared/ui/button";
 import { api, errorText, localizedFetch } from "../../shared/api/api";
+import { observeRecoveryResponse, recoveryText } from "../../shared/api/availability";
 import { localeHeaders } from "../../shared/i18n/locale";
 import { hostRepositoryText as t } from "../../shared/i18n/i18n";
 import {
@@ -189,6 +190,10 @@ export function HostUpload({
       };
       xhr.onload = () => {
         request.current = null;
+        if (observeRecoveryResponse(xhr.status, xhr.getResponseHeader("x-error-code"))) {
+          reject(Error(recoveryText("PUT")));
+          return;
+        }
         if (xhr.status >= 200 && xhr.status < 300) {
           patch(index, {
             state: "succeeded",

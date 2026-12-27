@@ -95,6 +95,10 @@ async fn token(s: &AppState, minutes: u32) -> String {
 
 async fn members(s: &AppState, key: &str, id: &str, version: i64) -> Synced {
     let body = Sync {
+        telemetry: None,
+        replicas: None,
+        failover: None,
+        backup: None,
         id: id.into(),
         paths: vec![],
         version,
@@ -117,6 +121,79 @@ fn only_the_holder_of_the_master_key_is_a_node_program() {
     assert!(!allowed(Some(&secret), None));
     assert!(!allowed(None, Some(&secret)), "no cluster, nobody");
     assert!(!allowed(None, None));
+}
+
+#[tokio::test]
+async fn workspace_owners_do_not_have_system_access_on_a_cluster() {
+    use crate::{accounts::auth, entities::users};
+    use axum::{body::Body, http::Request};
+    use tower_service::Service;
+
+    let (_dir, s) = setup().await;
+    let mut app = routes().with_state(s.clone());
+    let owner = auth::start_session(&s, &Id::from(1), &s.db).await.unwrap();
+    users::Entity::update_many()
+        .col_expr(users::Column::IsSuperadmin, Expr::value(1))
+        .filter(users::Column::Id.eq(2))
+        .exec(&s.db)
+        .await
+        .unwrap();
+    let admin = auth::start_session(&s, &Id::from(2), &s.db).await.unwrap();
+    let request = |method: &str, path: &str, token: &str| {
+        Request::builder()
+            .method(method)
+            .uri(format!("/api/platform/{path}"))
+            .header("cookie", format!("{}={token}", auth::COOKIE))
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))
+            .unwrap()
+    };
+    let overview = "ferry-system/overview";
+    assert_eq!(
+        app.call(request("GET", overview, &admin.token))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    crate::node::TEST_CLUSTER_MACHINE
+        .scope((), async {
+            for (method, path) in [
+                ("GET", overview),
+                ("GET", "ferry-system/backups"),
+                ("POST", "ferry-system/backups/run"),
+                ("PUT", "ferry-system/backups/target"),
+                ("POST", "ferry-system/backups/recovery"),
+                ("GET", "machines"),
+                ("GET", "machines/20"),
+                ("POST", "machines/20/share"),
+                ("POST", "machines/20/unshare"),
+                ("POST", "machines/20/remove"),
+                ("GET", "machines/20/unshare"),
+                ("GET", "machines/20/remove"),
+                ("POST", "machine-join-credentials"),
+                ("GET", "machine-join-credentials/20"),
+                ("GET", "workspaces/1/machine-controllers"),
+            ] {
+                let response = app.call(request(method, path, &owner.token)).await.unwrap();
+                assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {path}");
+            }
+            let response = app
+                .call(request("GET", overview, &admin.token))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let response = app
+                .call(request(
+                    "POST",
+                    "ferry-system/backups/recovery",
+                    &admin.token,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        })
+        .await;
 }
 
 #[tokio::test]

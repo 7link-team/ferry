@@ -15,7 +15,7 @@ use ferry_protocol::cluster::{
 use futures_util::future::BoxFuture;
 use http_body_util::{BodyExt, Full, combinators::BoxBody};
 use hyper::{
-    HeaderMap, Request, Response, StatusCode,
+    HeaderMap, Method, Request, Response, StatusCode,
     body::{Bytes, Incoming},
     client::conn::http1::SendRequest,
     header::{self, HeaderName, HeaderValue},
@@ -44,6 +44,8 @@ const HEADERS: Duration = Duration::from_secs(30);
 const CONNECT: Duration = Duration::from_secs(5);
 /// Above the time the server lets a report wait for news.
 const CALL: Duration = Duration::from_secs(25);
+const RETRY_SECONDS: &str = "5";
+const RECOVERY_PAGE: &str = include_str!("recovery.html");
 
 pub(super) trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
@@ -293,18 +295,61 @@ pub(super) async fn serve(
 }
 
 async fn answer(request: Request<Incoming>, client: IpAddr, upstream: &Upstream) -> Response<Body> {
+    let path = request.uri().path();
+    let api = path == "/api" || path.starts_with("/api/");
+    let head = request.method() == Method::HEAD;
+    let document = !api
+        && (request.method() == Method::GET || head)
+        && (path == "/"
+            || request
+                .headers()
+                .get_all(header::ACCEPT)
+                .iter()
+                .any(|value| {
+                    value.to_str().is_ok_and(|value| {
+                        value.split(',').any(|media| {
+                            media
+                                .split(';')
+                                .next()
+                                .unwrap_or_default()
+                                .trim()
+                                .eq_ignore_ascii_case("text/html")
+                        })
+                    })
+                }));
     forward(request, client, upstream)
         .await
         .unwrap_or_else(|error| {
             tracing::warn!(error = %format!("{error:#}"), "Ferry 服务端没有回应");
-            let text = "Ferry is not available on this host right now.\n";
-            let body = Full::new(Bytes::from_static(text.as_bytes()));
-            let mut response = Response::new(body.map_err(|never| match never {}).boxed());
-            *response.status_mut() = StatusCode::BAD_GATEWAY;
-            let seconds = HeaderValue::from_static("5");
-            response.headers_mut().insert(header::RETRY_AFTER, seconds);
-            response
+            recovery(document, api, head)
         })
+}
+
+fn recovery(document: bool, api: bool, head: bool) -> Response<Body> {
+    let (content_type, text) = if document {
+        ("text/html; charset=utf-8", RECOVERY_PAGE)
+    } else if api {
+        (
+            "application/json",
+            r#"{"error":"The service is recovering."}"#,
+        )
+    } else {
+        ("text/plain; charset=utf-8", "The service is recovering.\n")
+    };
+    let bytes = if head {
+        Bytes::new()
+    } else {
+        Bytes::from_static(text.as_bytes())
+    };
+    Response::builder()
+        .status(StatusCode::SERVICE_UNAVAILABLE)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CONTENT_LENGTH, text.len().to_string())
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::RETRY_AFTER, RETRY_SECONDS)
+        .header("x-error-code", "service_recovering")
+        .body(Full::new(bytes).map_err(|never| match never {}).boxed())
+        .expect("static recovery response")
 }
 
 async fn forward(
@@ -641,8 +686,53 @@ mod tests {
             certificates: store.get().certificates,
         };
         tokio::spawn(serve(listener, store.watch_tls(), upstream));
-        let answer = lab.client().get(lab.url("/")).send().await.unwrap();
-        assert_eq!(answer.status(), 502);
+        let client = lab.client();
+        let answer = client
+            .get(lab.url("/workspaces/1?tab=active"))
+            .header(header::ACCEPT, "text/html,application/xhtml+xml,*/*;q=0.8")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            answer.headers()[header::CONTENT_TYPE],
+            "text/html; charset=utf-8"
+        );
+        assert_eq!(answer.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(answer.headers()[header::RETRY_AFTER], RETRY_SECONDS);
+        let page = answer.text().await.unwrap();
+        assert!(page.contains(&format!(
+            r#"http-equiv="refresh" content="{RETRY_SECONDS}""#
+        )));
+        assert!(page.contains(r#"lang="zh-CN""#));
+        assert!(page.contains(r#"lang="en""#));
+        assert_eq!(page.matches("ferry cluster status").count(), 2);
+        assert!(!page.contains("127.0.0.1"));
+        assert!(!page.contains("src="));
+
+        let answer = client
+            .post(lab.url("/api/workspaces/1"))
+            .header(header::ACCEPT, "text/html")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(answer.headers()[header::CONTENT_TYPE], "application/json");
+        assert_eq!(answer.headers()["x-error-code"], "service_recovering");
+        assert_eq!(
+            answer.json::<serde_json::Value>().await.unwrap(),
+            serde_json::json!({"error":"The service is recovering."})
+        );
+
+        let answer = client.get(lab.url("/assets/main.js")).send().await.unwrap();
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            answer.headers()[header::CONTENT_TYPE],
+            "text/plain; charset=utf-8"
+        );
+        let answer = client.head(lab.url("/api/ready")).send().await.unwrap();
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(answer.bytes().await.unwrap().is_empty());
 
         for body in ["one", "two"] {
             let server = TcpListener::bind("127.0.0.1:0").await.unwrap();

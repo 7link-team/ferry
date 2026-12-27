@@ -9,7 +9,10 @@ use super::{
 };
 use ferry_protocol::cluster::{
     Secret,
-    members::{Identity, Issued, Member, MemberRole, Members, Register, Renew, Sync, Synced},
+    members::{
+        Identity, Issued, Member, MemberRole, Members, Register, Renew, Sync, Synced,
+        replica_members,
+    },
 };
 use std::{
     sync::Arc,
@@ -23,30 +26,20 @@ const RENEW_BEFORE_MS: i64 = 120 * 24 * 3_600_000;
 const CHECK_EVERY: Duration = Duration::from_secs(30);
 
 pub(super) fn chosen(members: &Members) -> Vec<&Member> {
-    if members.active.len() < 3
-        || !members
+    replica_members(
+        members
             .active
             .iter()
-            .any(|m| m.role == MemberRole::Database)
-    {
-        return vec![];
-    }
-    let mut candidates: Vec<_> = members
-        .active
-        .iter()
-        .filter_map(|member| {
-            if member.role == MemberRole::Database {
-                return None;
-            }
-            Some((member.id.parse::<u64>().ok()?, member))
-        })
-        .collect();
-    candidates.sort_unstable_by_key(|(number, _)| *number);
-    candidates
-        .into_iter()
-        .take(2)
-        .map(|(_, member)| member)
-        .collect()
+            .filter_map(|member| Some((member.id.parse().ok()?, member.role))),
+    )
+    .into_iter()
+    .filter_map(|id| {
+        members
+            .active
+            .iter()
+            .find(|member| member.id.parse() == Ok(id))
+    })
+    .collect()
 }
 
 fn now() -> i64 {
@@ -65,9 +58,18 @@ pub(super) async fn keep(
     peers: Arc<Peers>,
     health: watch::Sender<Health>,
     second: Duration,
+    #[cfg(target_os = "linux")] replicas: watch::Receiver<
+        Vec<ferry_protocol::cluster::replica::Status>,
+    >,
+    failover: watch::Receiver<super::failover::Status>,
 ) {
     loop {
-        match step(&store, &server, &peers).await {
+        #[cfg(target_os = "linux")]
+        let copies = Some(replicas.borrow().clone());
+        #[cfg(not(target_os = "linux"))]
+        let copies = None;
+        let switching = serde_json::to_value(&*failover.borrow()).ok();
+        match step(&store, &server, &peers, copies, switching).await {
             Ok(true) => {
                 health.send_if_modified(|health| {
                     let changed = *health != Health::Ready;
@@ -98,7 +100,13 @@ pub(super) async fn keep(
 }
 
 /// One report and its answer. `false` once this host is no member any more.
-async fn step(store: &Store, server: &Upstream, peers: &Peers) -> anyhow::Result<bool> {
+async fn step(
+    store: &Store,
+    server: &Upstream,
+    peers: &Peers,
+    replicas: Option<Vec<ferry_protocol::cluster::replica::Status>>,
+    failover: Option<serde_json::Value>,
+) -> anyhow::Result<bool> {
     let node = store.get();
     if node.removed {
         return Ok(false);
@@ -116,6 +124,15 @@ async fn step(store: &Store, server: &Upstream, peers: &Peers) -> anyhow::Result
     let report = Sync {
         id: node.id.clone(),
         paths: peers.paths().borrow().clone(),
+        replicas,
+        failover,
+        telemetry: Some(store.machine_telemetry()),
+        #[cfg(target_os = "linux")]
+        backup: (node.role == MemberRole::Database)
+            .then(|| super::backup::member_status(store.directory()))
+            .flatten(),
+        #[cfg(not(target_os = "linux"))]
+        backup: None,
         version: node.members.version,
     };
     let sent = tokio::time::Instant::now();

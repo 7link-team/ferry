@@ -155,6 +155,18 @@ pub(super) fn export(
     path: &Path,
     passphrase_file: Option<&Path>,
 ) -> anyhow::Result<()> {
+    let passphrase = passphrase(passphrase_file, true)?;
+    let bytes = encrypted_file(dir, &passphrase)?;
+    write(path, &bytes)?;
+    println!("{} {}", message("runner.recoveryExported"), path.display());
+    Ok(())
+}
+
+pub(super) fn encrypted_file(dir: &Path, passphrase: &[u8]) -> anyhow::Result<Vec<u8>> {
+    ensure!(
+        !passphrase.is_empty() && passphrase.len() <= MAX_PASSPHRASE_BYTES,
+        message("runner.recoveryFormat")
+    );
     let node = Store::load(dir)?
         .context(message("runner.recoveryNode"))?
         .get();
@@ -171,11 +183,7 @@ pub(super) fn export(
         },
     };
     bundle.validate()?;
-    let passphrase = passphrase(passphrase_file, true)?;
-    let bytes = seal(&bundle, &passphrase)?;
-    write(path, &bytes)?;
-    println!("{} {}", message("runner.recoveryExported"), path.display());
-    Ok(())
+    seal(&bundle, passphrase)
 }
 
 fn write(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {

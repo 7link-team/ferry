@@ -19,6 +19,8 @@ use ferry_protocol::cluster::{
     members::{CreatedToken, MemberRole},
 };
 #[cfg(target_os = "linux")]
+pub(super) use installation::installation_kind;
+#[cfg(target_os = "linux")]
 pub(crate) use installation::{
     active, check_node_state, launcher_owns, lock, service_owner, worker, write_state,
 };
@@ -80,6 +82,9 @@ enum Command {
         to: Option<String>,
         #[arg(long)]
         s3_credentials: Option<PathBuf>,
+        /// Save the backup target without starting a backup.
+        #[arg(long, requires = "to")]
+        configure_only: bool,
     },
     Pause,
     Continue,
@@ -140,7 +145,10 @@ enum Command {
         command: RecoveryCommand,
     },
     /// Show the plan, its phase and whether each role is ready.
-    Status,
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
     /// Try a failed plan again.
     Resume,
     /// Return from an unfinished or failed plan to the last completed one.
@@ -272,10 +280,21 @@ pub(crate) fn dispatch(container: bool) -> anyhow::Result<()> {
         | Command::Version
         | Command::SwarmInstaller { .. }
         | Command::SwarmInstall { .. } => bail!("集群主机需要 Linux"),
-        Command::Backup { to, s3_credentials } => {
+        Command::Backup {
+            to,
+            s3_credentials,
+            configure_only,
+        } => {
             #[cfg(target_os = "linux")]
             {
                 ensure!(unsafe { libc::geteuid() } == 0, "请以 root 运行");
+                if configure_only {
+                    return super::backup::configure(
+                        &directory(&state_dir),
+                        to.as_deref().context("需要备份位置")?,
+                        s3_credentials.as_deref(),
+                    );
+                }
                 let result = runtime()?.block_on(super::backup::backup(
                     &directory(&state_dir),
                     to.as_deref(),
@@ -286,7 +305,7 @@ pub(crate) fn dispatch(container: bool) -> anyhow::Result<()> {
             }
             #[cfg(not(target_os = "linux"))]
             {
-                let _ = (to, s3_credentials);
+                let _ = (to, s3_credentials, configure_only);
                 bail!("集群主机需要 Linux");
             }
         }
@@ -314,54 +333,24 @@ pub(crate) fn dispatch(container: bool) -> anyhow::Result<()> {
         } => {
             return recovery::export(&directory(&state_dir), &output, passphrase_file.as_deref());
         }
-        Command::Status => Action::Status,
+        Command::Status { json } => return show_status(&directory(&state_dir), json),
         Command::Resume => Action::Resume,
         Command::Rollback => Action::Rollback,
     };
     let dir = directory(&state_dir);
-    let reading = matches!(action, Action::Status);
-    let mut answer = match runtime()?.block_on(ask(&dir, &action)) {
-        Ok(answer) => answer,
-        // Reading is still possible, and is when it is needed most.
-        Err(error) if reading => {
-            eprintln!("{error:#}；以下是最后保存的状态，未检查就绪情况");
-            Answer {
-                status: Journal::load(&dir)?
-                    .map(|journal| journal.status(&Default::default()))
-                    .unwrap_or_default(),
-                node: None,
-                problem: None,
-                token: None,
-            }
-        }
-        Err(error) => {
-            return Err(error.context("请先启动代理服务；未完成的计划会在启动后自动继续"));
-        }
-    };
+    let mut answer = runtime()?
+        .block_on(ask(&dir, &action))
+        .context("请先启动代理服务；未完成的计划会在启动后自动继续")?;
     let problem = answer.problem.take();
-    let mut output = serde_json::to_value(&answer)?;
-    #[cfg(target_os = "linux")]
-    if reading
-        && Store::load(&dir)
-            .ok()
-            .flatten()
-            .is_some_and(|store| store.get().role == MemberRole::Database)
-    {
-        let status = super::backup::status(&dir)?;
-        if status["outside_machine"] != true {
-            eprintln!("{}", recovery::message("runner.backupNoExternal"));
-        }
-        if status["test_restore_overdue"] == true {
-            eprintln!("{}", recovery::message("runner.backupDrillOverdue"));
-        }
-        output["backup"] = status;
-    }
-    println!("{}", serde_json::to_string_pretty(&output)?);
+    println!("{}", serde_json::to_string_pretty(&answer)?);
     match problem {
         Some(problem) => bail!(problem),
         None => Ok(()),
     }
 }
+
+mod status_view;
+use status_view::show_status;
 
 fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
     let mut builder = tokio::runtime::Builder::new_current_thread();

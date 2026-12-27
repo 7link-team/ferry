@@ -1,8 +1,33 @@
 import { afterEach,expect,it,vi } from "vitest";
 import { setLocale } from "../i18n/locale";
 import { api,localizedFetch } from "./api";
+import { finishRecovery, isRecovering } from "./availability";
 
-afterEach(() => { localStorage.clear(); vi.unstubAllGlobals(); });
+afterEach(() => { finishRecovery(); localStorage.clear(); vi.unstubAllGlobals(); });
+
+it("warns that an interrupted save is unconfirmed without replaying either request path", async () => {
+  setLocale("en-US", false);
+  const fetch = vi.fn(async () => new Response('{"error":"The service is recovering."}', {
+    status: 503,
+    headers: { "Content-Type": "application/json", "X-Error-Code": "service_recovering" },
+  }));
+  vi.stubGlobal("fetch", fetch);
+  const options = { method: "POST", body: '{"draft":"unsent"}' };
+  const expected = { status: 503, message: "This may not have been saved. Check after reloading." };
+  await expect(api("/workspaces", options)).rejects.toMatchObject(expected);
+  await expect(localizedFetch("/api/workspaces", options)).rejects.toMatchObject(expected);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(isRecovering()).toBe(true);
+});
+
+it("leaves unrelated service errors with their original response", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response('{"error":"Storage is unavailable"}', {
+    status: 503,
+    headers: { "Content-Type": "application/json", "X-Error-Code": "service_unavailable" },
+  })));
+  await expect(api("/workspaces/1/files")).rejects.toMatchObject({ status: 503, message: "Storage is unavailable" });
+  expect(isRecovering()).toBe(false);
+});
 
 it("shows Ferry's own localized plain-text rejection instead of a generic error", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response("不允许此来源发起操作。", {

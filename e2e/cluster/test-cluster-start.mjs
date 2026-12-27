@@ -331,7 +331,7 @@ COPY --chmod=0755 docker-shim /usr/local/bin/docker
   docker('volume', 'rm', DATABASE);
   must('systemctl', 'start', service);
   await until(() => {
-    const { stdout } = run(builtBinary('ferry-runner'), ['cluster', 'status', '--name', service]);
+    const { stdout } = run(builtBinary('ferry-runner'), ['cluster', 'status', '--json', '--name', service]);
     const { node } = JSON.parse(stdout);
     return node.database.state === 'refused' && node.database.reason.includes(DATABASE);
   }, 'the missing volume is reported', 60);

@@ -362,7 +362,7 @@ async fn the_first_host_registers_once_and_keeps_the_list_it_gets() {
     let dir = tempfile::tempdir().unwrap();
     let (store, answers, server) = alone(dir.path(), "", MemberRole::Database).await;
     let peers = Peers::new(store.clone());
-    assert!(step(&store, &server, &peers).await.unwrap());
+    assert!(step(&store, &server, &peers, None, None).await.unwrap());
     assert_eq!(store.get().id, "41");
     let list = Members {
         version: 5,
@@ -374,18 +374,18 @@ async fn the_first_host_registers_once_and_keeps_the_list_it_gets() {
         .unwrap()
         .next
         .push(Synced::Members(list.clone()));
-    assert!(step(&store, &server, &peers).await.unwrap());
+    assert!(step(&store, &server, &peers, None, None).await.unwrap());
     let kept = Store::load(dir.path()).unwrap().unwrap().get();
     assert_eq!(
         (kept.id.as_str(), &kept.members),
         ("41", &list),
         "after a restart too"
     );
-    step(&store, &server, &peers).await.unwrap();
+    step(&store, &server, &peers, None, None).await.unwrap();
     // A database from before the registration: it is done again.
     answers.lock().unwrap().next.push(Synced::Removed);
-    assert!(step(&store, &server, &peers).await.unwrap());
-    assert!(step(&store, &server, &peers).await.unwrap());
+    assert!(step(&store, &server, &peers, None, None).await.unwrap());
+    assert!(step(&store, &server, &peers, None, None).await.unwrap());
     let calls = answers.lock().unwrap().calls.join(",");
     assert_eq!(calls, "register,sync 41 0,sync 41 5,sync 41 5,register");
 }
@@ -419,7 +419,7 @@ async fn a_certificate_is_renewed_long_before_it_ends() {
         .unwrap();
     let peers = Peers::new(store.clone());
     for _ in 0..2 {
-        step(&store, &server, &peers).await.unwrap();
+        step(&store, &server, &peers, None, None).await.unwrap();
     }
     assert_ne!(store.get().certificates.serial, before.serial);
     let calls = answers.lock().unwrap().calls.join(",");

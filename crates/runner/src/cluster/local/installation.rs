@@ -90,6 +90,17 @@ pub(crate) fn service_owner(root: &Path, name: &str) -> anyhow::Result<Option<bo
     Ok(Installation::load(root)?.map(|state| state.owner == Owner::Service(name.to_owned())))
 }
 
+pub(in crate::cluster) fn installation_kind(root: &Path) -> Option<String> {
+    let state = Installation::load(root).ok()??;
+    match state.owner {
+        Owner::Service(_) => Some("service".into()),
+        Owner::Container => std::env::var("FERRY_CLUSTER_INSTALLATION")
+            .ok()
+            .filter(|kind| matches!(kind.as_str(), "docker" | "compose" | "stack"))
+            .or_else(|| Some("container".into())),
+    }
+}
+
 pub(crate) fn launcher_owns(root: &Path, service: Option<&str>) -> anyhow::Result<bool> {
     let expected = service.map_or(Owner::Container, |name| Owner::Service(name.to_owned()));
     Ok(Installation::load(root)?.is_some_and(|state| state.owner == expected))
@@ -772,6 +783,8 @@ async fn ensure_swarm_node(
         "/var/run/docker.sock:/var/run/docker.sock",
         "--volume",
         &mount,
+        "--env",
+        "FERRY_CLUSTER_INSTALLATION=stack",
         image,
         "cluster",
         "start",

@@ -246,6 +246,28 @@ pub(super) struct Store {
 }
 
 impl Store {
+    pub(super) fn directory(&self) -> &Path {
+        &self.dir
+    }
+
+    pub(super) fn machine_telemetry(&self) -> ferry_protocol::cluster::members::MachineTelemetry {
+        let disks = sysinfo::Disks::new_with_refreshed_list();
+        let disk = disks
+            .iter()
+            .filter(|disk| self.dir.starts_with(disk.mount_point()))
+            .max_by_key(|disk| disk.mount_point().as_os_str().len());
+        #[cfg(target_os = "linux")]
+        let installation = self.dir.parent().and_then(super::local::installation_kind);
+        #[cfg(not(target_os = "linux"))]
+        let installation = None;
+        ferry_protocol::cluster::members::MachineTelemetry {
+            version: env!("CARGO_PKG_VERSION").into(),
+            disk_total: disk.map(sysinfo::Disk::total_space),
+            disk_available: disk.map(sysinfo::Disk::available_space),
+            installation,
+        }
+    }
+
     pub(super) fn load(dir: &Path) -> anyhow::Result<Option<Self>> {
         match std::fs::read(dir.join(FILE)) {
             Ok(bytes) => {
@@ -896,6 +918,12 @@ pub(super) fn start(
         }
     };
     let failover_seen = failover::start(dir.to_owned(), store.clone(), peers.clone(), streaming);
+    #[cfg(target_os = "linux")]
+    tokio::spawn(super::backup::web_requests(
+        dir.to_owned(),
+        store.clone(),
+        upstream.clone(),
+    ));
     let looking = if own {
         #[cfg(target_os = "linux")]
         tokio::spawn(super::backup::schedule(dir.to_owned(), store.clone()));
@@ -942,6 +970,9 @@ pub(super) fn start(
         keeping.2,
         membership_health,
         second,
+        #[cfg(target_os = "linux")]
+        replicas_seen.clone(),
+        failover_seen.clone(),
     ));
     let (server_health, _) = waiting("Ferry 服务端尚未部署");
     let (activation, activation_seen) = watch::channel(ActivationStatus {

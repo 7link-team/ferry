@@ -9,6 +9,7 @@ import {Tabs, TabsList, TabsTrigger} from "../shared/ui/tabs";
 import {typedText} from "../shared/i18n/i18n";
 import {defaultSiteSettings, SiteSettingsContext, type SiteSettings} from "../shared/site/settings";
 import {useRoute} from "./router";
+import {RecoveryNotice} from "./RecoveryNotice";
 
 const RichTextEditor = lazy(() => import("../features/maintenance/RichTextValueEditor"));
 export const FOOTER_UPDATED = "platform:footer-updated";
@@ -97,6 +98,7 @@ export function PlatformFrame({children}: {children: ReactNode}) {
   const clean = useMemo(() => sanitizeRichText(content), [content]);
   const visible = clean.replace(/<[^>]*>/g, "").replace(/&nbsp;/g, " ").trim() || /<img\b/i.test(clean);
   return <SiteSettingsContext.Provider value={site}><div data-app-viewport className="flex h-full min-h-0 min-w-0 flex-col">
+    <RecoveryNotice />
     <div data-platform-content className="min-h-0 min-w-0 flex-1 overflow-auto">{children}</div>
     {visible && <footer data-platform-footer className={`${route.group !== "entry" ? "max-md:hidden " : ""}max-h-[25vh] shrink-0 overflow-auto border-t bg-background px-4 py-2`}><FooterContent value={clean} /></footer>}
   </div></SiteSettingsContext.Provider>;

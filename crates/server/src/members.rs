@@ -29,7 +29,25 @@ use sea_orm::{
 };
 use std::{collections::BTreeSet, sync::OnceLock, time::Duration};
 
+mod backup;
 pub(crate) mod ownership;
+mod system;
+
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+struct MemberReport {
+    paths: Vec<Path>,
+    telemetry: Option<ferry_protocol::cluster::members::MachineTelemetry>,
+    replicas: Option<Vec<ferry_protocol::cluster::replica::Status>>,
+    backup: Option<ferry_protocol::cluster::members::BackupStatus>,
+    #[serde(default)]
+    failover: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mailbox: Option<String>,
+}
+
+fn machine_report(node: &nodes::Model) -> MemberReport {
+    serde_json::from_str(&node.paths).unwrap_or_default()
+}
 
 /// A member that has not reported for this long is shown as away.
 const ONLINE_MS: i64 = 30_000;
@@ -60,11 +78,14 @@ pub fn routes() -> Router<AppState> {
         .route("/join", post(join))
         .route("/renew", post(renew))
         .route("/sync", post(sync))
+        .route("/backup-work", post(backup::work))
         .route("/activation", post(activation))
         .route("/remove", post(remove));
     Router::new()
         .nest(INTERNAL, routes)
         .merge(ownership::routes())
+        .merge(system::routes())
+        .merge(backup::routes())
 }
 
 pub struct NodeProgram;
@@ -512,6 +533,7 @@ async fn create_credential(
     Ok(Json(CreatedToken {
         secret: Secret(token),
         expires_at,
+        credential_id: admin.map(|_| id.to_string()),
     }))
 }
 
@@ -705,18 +727,18 @@ async fn sync(
     }
     let body: Sync = serde_json::from_str(&proof.payload.0).map_err(|_| ApiError::missing())?;
     let id = node.id;
-    let paths = serde_json::to_string(&body.paths).map_err(|_| broken("paths"))?;
-    let kept = nodes::Entity::update_many()
-        .col_expr(nodes::Column::SeenAt, Expr::value(db::now()))
-        .col_expr(nodes::Column::Paths, Expr::value(paths))
-        .filter(nodes::Column::Id.eq(id))
-        .filter(nodes::Column::State.eq("active"))
-        .exec(&s.db)
-        .await?
-        .rows_affected;
-    if kept != 1 {
+    let tx = s.db.begin().await?;
+    let Some(node) = lock_report(&tx, id).await? else {
         return Ok(Json(Synced::Removed));
-    }
+    };
+    let mut report = machine_report(&node);
+    report.paths = body.paths;
+    report.telemetry = body.telemetry;
+    report.replicas = body.replicas;
+    report.backup = body.backup;
+    report.failover = body.failover;
+    save_report(&tx, id, &report, Some(db::now())).await?;
+    tx.commit().await?;
     let deadline = tokio::time::Instant::now() + WAIT;
     loop {
         let version = known(info::Entity::find_by_id(1).one(&s.db).await?)?.version;
@@ -727,6 +749,37 @@ async fn sync(
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
+}
+
+async fn lock_report(tx: &sea_orm::DatabaseTransaction, id: i64) -> Result<Option<nodes::Model>> {
+    use sea_orm::sea_query::Expr;
+    nodes::Entity::update_many()
+        .col_expr(nodes::Column::Paths, Expr::col(nodes::Column::Paths).into())
+        .filter(nodes::Column::Id.eq(id))
+        .filter(nodes::Column::State.eq("active"))
+        .exec(tx)
+        .await?;
+    Ok(nodes::Entity::find_by_id(id)
+        .filter(nodes::Column::State.eq("active"))
+        .one(tx)
+        .await?)
+}
+
+async fn save_report(
+    tx: &sea_orm::DatabaseTransaction,
+    id: i64,
+    report: &MemberReport,
+    seen: Option<i64>,
+) -> Result<()> {
+    let report = serde_json::to_string(report).map_err(|_| broken("member report"))?;
+    let mut update = nodes::Entity::update_many()
+        .col_expr(nodes::Column::Paths, Expr::value(report))
+        .filter(nodes::Column::Id.eq(id));
+    if let Some(seen) = seen {
+        update = update.col_expr(nodes::Column::SeenAt, Expr::value(seen));
+    }
+    update.exec(tx).await?;
+    Ok(())
 }
 
 async fn authenticate_call(
@@ -771,7 +824,7 @@ async fn list(s: &AppState, version: i64) -> Result<Members> {
             public_key: node.public_key,
             host_id: (node.host_id > 0).then(|| node.host_id.to_string()),
             online: node.seen_at > now - ONLINE_MS,
-            paths: serde_json::from_str::<Vec<Path>>(&node.paths).unwrap_or_default(),
+            paths: machine_report(&node).paths,
         })
     };
     Ok(Members {
@@ -1042,6 +1095,7 @@ struct PlatformRemoval {
 
 async fn remove_platform(
     State(s): State<AppState>,
+    _: system::SystemAdmin,
     proof: crate::accounts::reauth::Reauthenticated,
     crate::error::Path(id): crate::error::Path<Id>,
     Json(body): Json<PlatformRemoval>,

@@ -45,6 +45,24 @@ pub enum MemberRole {
     Server,
 }
 
+/// Once there are three members, the first two server members host database copies.
+pub fn replica_members(members: impl IntoIterator<Item = (u64, MemberRole)>) -> Vec<u64> {
+    let mut servers = Vec::new();
+    let mut database = false;
+    for (id, role) in members {
+        match role {
+            MemberRole::Database => database = true,
+            MemberRole::Server => servers.push(id),
+        }
+    }
+    if !database || servers.len() < 2 {
+        return Vec::new();
+    }
+    servers.sort_unstable();
+    servers.truncate(2);
+    servers
+}
+
 /// One attempt of a host to reach another.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Path {
@@ -195,13 +213,74 @@ pub enum Enrolled {
     },
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MachineTelemetry {
+    pub version: String,
+    pub disk_total: Option<u64>,
+    pub disk_available: Option<u64>,
+    pub installation: Option<String>,
+}
+
 /// A member reports and waits for news.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Sync {
     pub id: String,
     pub paths: Vec<Path>,
+    #[serde(default)]
+    pub telemetry: Option<MachineTelemetry>,
+    #[serde(default)]
+    pub replicas: Option<Vec<super::replica::Status>>,
+    #[serde(default)]
+    pub failover: Option<serde_json::Value>,
     /// Of the list it has; the answer waits a little for a newer one.
     pub version: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<BackupStatus>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupStatus {
+    pub target: String,
+    pub last_backup: Option<u64>,
+    pub last_test_restore: Option<u64>,
+    pub outside_machine: bool,
+    pub test_restore_overdue: bool,
+    pub last_backup_location: Option<String>,
+    pub configured_s3: bool,
+}
+
+/// Private commands exchanged with the signed database member.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum BackupAction {
+    Run,
+    Target {
+        target: String,
+        credentials: Option<Secret>,
+    },
+    Recovery {
+        passphrase: Secret,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupWork {
+    pub id: String,
+    pub action: BackupAction,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum BackupResult {
+    Succeeded,
+    Failed,
+    Recovery { encrypted: Secret },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupCompletion {
+    pub id: String,
+    pub result: BackupResult,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -255,6 +334,8 @@ pub struct NewToken {
 pub struct CreatedToken {
     pub secret: Secret,
     pub expires_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

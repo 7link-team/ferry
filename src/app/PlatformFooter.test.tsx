@@ -3,6 +3,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PlatformFrame } from "./PlatformFooter";
 import * as api from "../shared/api/api";
+import { finishRecovery, startRecovery } from "../shared/api/availability";
+import { setLocale } from "../shared/i18n/locale";
 
 let host: HTMLDivElement, root: Root;
 beforeEach(() => {
@@ -13,7 +15,34 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await act(async()=>root.unmount());host.remove();
+  finishRecovery();
   vi.useRealTimers();vi.restoreAllMocks();vi.unstubAllGlobals();
+});
+
+it("keeps the edited draft and focus through an unsuccessful probe and reconnection", async () => {
+  setLocale("en-US", false);
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ ready: true }));
+  vi.stubGlobal("fetch", fetch);
+  await act(async () => root.render(<PlatformFrame><textarea /></PlatformFrame>));
+  const draft = host.querySelector("textarea")!;
+  draft.value = "Unsent draft";
+  draft.focus();
+  await act(async () => startRecovery());
+  expect(host.querySelector('[role="status"]')?.textContent).toContain("Reconnecting automatically");
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(host.querySelector('[role="status"]')?.textContent).toContain("Reconnecting automatically");
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(host.querySelector('[role="status"]')?.textContent).toBe("");
+  for (const [path, options] of fetch.mock.calls) {
+    expect(path).toBe("/api/ready");
+    expect(options.method).toBeUndefined();
+  }
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(host.querySelector("textarea")).toBe(draft);
+  expect(draft.value).toBe("Unsent draft");
+  expect(document.activeElement).toBe(draft);
 });
 it("tracks visual viewport and focus without remounting the editor, preserving pinch zoom", async () => {
   const viewport=Object.assign(new EventTarget(), {height:667,scale:1,offsetTop:0});

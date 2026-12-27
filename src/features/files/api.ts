@@ -1,4 +1,5 @@
-import { localizedFetch } from "../../shared/api/api";
+import { ApiError as RequestError, localizedFetch } from "../../shared/api/api";
+import { observeRecoveryResponse, recoveryText } from "../../shared/api/availability";
 import { i18n } from "../../shared/i18n/i18n";
 import { localeHeaders } from "../../shared/i18n/locale";
 
@@ -148,6 +149,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     response = await localizedFetch(path, { ...init, headers, credentials: "same-origin" });
   } catch (cause) {
     if (cause instanceof DOMException && cause.name === "AbortError") throw cause;
+    if (cause instanceof RequestError && cause.recovering)
+      throw new ApiError(cause.status, "service_recovering", cause.message);
     throw new ApiError(0, "network", i18n.t("errors.network"));
   }
   if (response.status === 401) window.dispatchEvent(new Event("ferry:unauthorized"));
@@ -175,6 +178,8 @@ export function send<T>(path: string, body: FormData, onProgress?: (loaded: numb
     const done = () => signal?.removeEventListener("abort", abort);
     xhr.onload = () => {
       done();
+      if (observeRecoveryResponse(xhr.status, xhr.getResponseHeader("x-error-code")))
+        return reject(new ApiError(xhr.status, "service_recovering", recoveryText("POST")));
       if (xhr.status === 401) window.dispatchEvent(new Event("ferry:unauthorized"));
       let parsed: { error?: string; code?: number; data?: unknown } | null = null;
       try { parsed = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch { parsed = null; }

@@ -99,7 +99,7 @@ Swarm 的全局服务负责在目标主机上创建普通节点容器。每台�
 
 | 操作 | 命令与结果 |
 | --- | --- |
-| 查看节点 | `cluster status` 查看本机状态，`cluster version` 查看本机选中的程序版本。 |
+| 查看节点 | `cluster status` 查看本机状态和下一步，`cluster status --json` 输出机器可读状态，`cluster version` 查看本机选中的程序版本。 |
 | 暂停或恢复 | `cluster pause` 保存暂停状态，Docker 重启后仍保持。运行 `cluster continue` 恢复。 |
 | 更换安装方式 | 停止旧安装者，再使用新的安装方式，以同一状态目录运行 `cluster start --takeover`。 |
 | 离开本机 | 多节点部署先在健康成员执行 `cluster remove <成员编号>`，再在本机运行 `cluster leave` 写入离开标记。重新运行旧容器和 Compose 配置时，离开标记仍生效。显式重新加入时使用新的加入令牌。 |
