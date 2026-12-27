@@ -1,5 +1,7 @@
 # Ferry 集群：安装、加入、内置故障转移（T105 第二阶段）
 
+> 归属、安装方式、升级、备份与页面以 [ferry-self-management.md](./ferry-self-management.md) 为准。
+
 状态：第 9 版，定稿。安装加入与内置替代已通过 Claude 与 Codex 评审；故障转移的最后四点（来源记录先落盘、移出可取消、卡死触发、随时可开新一轮）按评审给出的改法写入，编码前再核对一次。故障转移规则按两轮评审改写，并用模型穷举检查（`models/failover.rs`）。对应清单 T105-E、F、J、K、L、N。上位文档：`ferry-high-availability.md`；冲突处以本文为准。第 1–5 版（通用部署引擎、种子接管、外部 NATS/HAProxy/SeaweedFS/Patroni）已放弃，见 Git 历史。
 
 ## 1. 目标
