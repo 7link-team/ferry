@@ -1,0 +1,5 @@
+"NSCameraUsageDescription" = "メッセージに添付する写真を撮影します。";
+"NSPhotoLibraryUsageDescription" = "メッセージに添付する写真を選択します。";
+"NSMicrophoneUsageDescription" = "メッセージに添付する音声を録音します。";
+"NSFaceIDUsageDescription" = "Face ID でアプリのロックを解除します。";
+"NSLocalNetworkUsageDescription" = "ローカルネットワークで選択したサーバーに接続します。";

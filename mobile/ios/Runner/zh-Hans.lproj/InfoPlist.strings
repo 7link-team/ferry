@@ -1,0 +1,5 @@
+"NSCameraUsageDescription" = "拍摄照片并作为消息附件发送。";
+"NSPhotoLibraryUsageDescription" = "选择照片并作为消息附件发送。";
+"NSMicrophoneUsageDescription" = "录制音频并作为消息附件发送。";
+"NSFaceIDUsageDescription" = "使用面容 ID 解锁应用。";
+"NSLocalNetworkUsageDescription" = "连接你在局域网中选择的服务器。";
